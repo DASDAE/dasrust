@@ -1,11 +1,13 @@
-//! Files read with no Python: a miniSEED file of the test data, and a SAC
-//! file this test writes, as a caller who only links the crate reads them.
+//! Files read with no Python: a miniSEED file of the test data, and SAC
+//! and miniSEED files this test writes, as a caller who only links the
+//! crate reads them.
 #![cfg(feature = "readers")]
 
 use std::path::{Path, PathBuf};
 
-use dasrust::{Coord, Data, Patch, Value, get_format, read, scan};
+use dasrust::{Coord, Data, Error, Patch, Value, get_format, read, scan};
 use dasrust_core::values::num::Num;
+use libmseed::{FormatVersion, NsTime, PackOptions, Record, Samples};
 
 /// `tests/data/mseed_small.py` writes it: two stations of 300 Steim-2
 /// samples at 100 Hz from 2024-01-02T03:04:05.5.
@@ -63,6 +65,21 @@ fn sac(path: &Path) {
             .flat_map(|v| v.to_be_bytes()),
     );
     std::fs::write(path, raw).unwrap();
+}
+
+/// A miniSEED 3 trace of 100,000 samples at 99.99923456789012 Hz, a rate
+/// measured in double precision, from 2023-11-14T22:13:20 (DASDAE/dasrust#30).
+fn measured_rate(path: &Path) {
+    let start = NsTime::from_nanos(1_700_000_000_000_000_000);
+    let mut record = Record::new("FDSN:XX_STA_00_H_H_Z", start);
+    record.sample_rate = 99.99923456789012;
+    record.samples = Some(Samples::Int32((0..100_000).collect()));
+    let options = PackOptions {
+        format: Some(FormatVersion::V3),
+        flush: true,
+        ..Default::default()
+    };
+    std::fs::write(path, record.pack(&options).unwrap().concat()).unwrap();
 }
 
 fn written(name: &str) -> PathBuf {
@@ -158,5 +175,24 @@ fn a_big_endian_sac_file_reads_native() {
     assert_eq!(
         patch.attrs().get("tag"),
         Some(&Value::Str("NT.ABC.10.HSF".into()))
+    );
+}
+
+#[test]
+fn a_file_declined_over_the_engines_refusal_says_why_filled() {
+    // the step is the reciprocal of the rate's shortest decimal, so its
+    // grid's arithmetic passes what datetime64[ns] holds
+    let path = written("rate.mseed");
+    measured_rate(&path);
+    let error = read(&path).unwrap_err();
+    assert!(matches!(error, Error::Declined { .. }), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "{} was not read: Coord: A grid of 100000 samples with step \
+             100000000000000000000000/9999923456789011 ticks from 1700000000000000000 \
+             exceeds the datetime64[ns] range.",
+            path.display()
+        )
     );
 }

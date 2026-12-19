@@ -542,6 +542,33 @@ class TestKept:
         ours, theirs = apart(coord_of("nmile"), use=use)
         assert ours == theirs
 
+    @pytest.mark.parametrize(
+        "pair",
+        [
+            ("nmile", "nmi"),
+            ("nmi", "nmile"),
+            ("nmile", "nmile"),
+            ("mm*km", "m**2"),
+            ("kHz", "1/ms"),
+            ("km", "1000 m"),
+            ("m", "meter"),
+            (None, "m"),
+            ("m", "s"),
+        ],
+    )
+    def test_through_a_concatenation(self, pair):
+        """Units concatenate where dascore's quantities of them are one,
+        the first coordinate's kept.
+        """
+        make = f"({coord_of(pair[0])}, {coord_of(pair[1], '[3.0, 4.0]')})"
+        joined = "(lambda c: (c.unit_str, repr(c.units), c.values.tolist()))"
+        for use in [
+            f"{joined}(dc.core.coords.concat_coords(*made))",
+            f"{joined}(dc.get_coord(segments=made))",
+        ]:
+            ours, theirs = apart(make, use=use)
+            assert ours == theirs
+
 
 def same_quantity(a, b) -> bool:
     """The same magnitude and units, of one type each and in one order."""

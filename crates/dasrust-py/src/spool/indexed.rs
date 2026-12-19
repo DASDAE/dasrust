@@ -1053,7 +1053,9 @@ fn coords<'py>(
         return manager(grid, first).map(Some);
     }
     let joinable: Vec<Arc<NumericCoord>> = parts.filter(|c| !c.degenerate()).collect();
-    match concat::concat(&joinable) {
+    let units: Vec<_> = joinable.iter().map(|c| c.units.as_ref()).collect();
+    let same_units = crate::request::same_units(py, &units)?;
+    match concat::concat(&joinable, same_units) {
         Ok(joined) => manager(coord(joined)?, first).map(Some),
         // labels that do not join as segments merge by their values
         Err(_) => {

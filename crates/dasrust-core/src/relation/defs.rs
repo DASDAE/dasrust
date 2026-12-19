@@ -147,6 +147,13 @@ impl Def {
         Terms::stated(num, den, phase, self.len?)
     }
 
+    /// Whether it states one run of several labels and no step for them,
+    /// so nothing can size an array along it without reading the labels.
+    pub fn one_run_of_no_step(&self) -> bool {
+        let stepped = self.step.is_some() || self.terms.is_some() || self.float.is_some();
+        !stepped && self.min != self.max && self.run_count == Some(1)
+    }
+
     /// The float grid the definition records for its labels.
     pub fn float_grid(&self) -> Option<FloatGrid> {
         let dtype = DType::named(self.dtype.as_deref()?)?;
@@ -369,6 +376,38 @@ mod tests {
             matches!(zero.clone().max(negative.clone()), Bound::Num(x) if x.is_sign_positive())
         );
         assert!(matches!(zero.min(negative), Bound::Num(x) if x.is_sign_positive()));
+    }
+
+    #[test]
+    fn only_one_run_of_several_labels_without_a_step_has_none() {
+        let labels = Def {
+            key: Arc::from("sum:a"),
+            family: Family::Num,
+            dtype: Some(Arc::from("float64")),
+            len: Some(3),
+            units: None,
+            exact: false,
+            min: Some(Bound::Num(0.0)),
+            max: Some(Bound::Num(5.0)),
+            step: None,
+            terms: None,
+            float: None,
+            run_count: Some(1),
+            direction: Some(1),
+            runs: vec![],
+        };
+        assert!(labels.one_run_of_no_step());
+        let but = |change: fn(&mut Def)| {
+            let mut def = labels.clone();
+            change(&mut def);
+            def.one_run_of_no_step()
+        };
+        assert!(!but(|d| d.step = Some(Bound::Num(2.5))));
+        assert!(!but(|d| d.terms = Some((1, 3, 0))));
+        // one label needs no step, and each of several runs has its own
+        assert!(!but(|d| d.max = d.min.clone()));
+        assert!(!but(|d| d.run_count = Some(2)));
+        assert!(!but(|d| d.run_count = None));
     }
 
     #[test]

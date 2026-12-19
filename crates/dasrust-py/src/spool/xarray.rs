@@ -100,11 +100,9 @@ fn file_of_no_step(chunked: &Bound<'_, PyAny>, i: usize, dims: &HashSet<String>)
     };
     // a name may ride another dimension in this file
     let of_no_step = |c: &CoordCol| {
-        c.held(member.row) && c.dims.value(member.row) == &*c.name && {
-            let def = rows.defs.get(c.def.value(member.row));
-            let grid = def.step.is_some() || def.terms.is_some() || def.float.is_some();
-            !grid && def.min != def.max && def.run_count == Some(1)
-        }
+        c.held(member.row)
+            && c.dims.value(member.row) == &*c.name
+            && rows.defs.get(c.def.value(member.row)).one_run_of_no_step()
     };
     if member.modified
         || !dims

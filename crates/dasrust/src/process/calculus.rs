@@ -18,7 +18,7 @@ use dasrust_core::values::reduce;
 use dasrust_core::values::{Column, DType, Num};
 use ndarray::ArrayD;
 
-use super::call::{Arg, Call};
+use super::call::Call;
 use super::dims::Dims;
 use super::rate::{Spaced, spaced, unsegmented};
 use super::{PLACED, refused};
@@ -95,6 +95,10 @@ impl Patch {
         }
         let step = options.step.max(1);
         let attrs = self.calculated(&axes, true)?;
+        let call = Call::new("differentiate", "1.3")
+            .given("dim", dims.arg())
+            .option("order", 2_usize, 2)
+            .option("step", options.step, 1);
         let shape = self.shape();
         for along in &axes {
             let n = shape[along.axis];
@@ -108,6 +112,9 @@ impl Patch {
                     least (edge_order + 1) elements are required.";
                 return Err(refused(Kind::Value, message));
             }
+        }
+        if axes.is_empty() {
+            return self.processed(&attrs, self.coords().clone(), self.data().clone(), &call);
         }
         let (mut dense, float) = self.data().floats()?;
         for Along1 { axis, spaced, .. } in &axes {
@@ -126,12 +133,12 @@ impl Patch {
             };
             dense = out.expect(PLACED);
         }
-        let data = Data::made(dense, float)?;
-        let call = Call::new("differentiate", "1.3")
-            .given("dim", dims.arg())
-            .option("order", Arg::Int(2), Arg::Int(2))
-            .option("step", Arg::Int(options.step as i64), Arg::Int(1));
-        self.processed(&attrs, self.coords().clone(), data, &call)
+        self.processed(
+            &attrs,
+            self.coords().clone(),
+            Data::made(dense, float)?,
+            &call,
+        )
     }
 
     /// The integral along a dimension, or along several in turn, by the
@@ -151,10 +158,13 @@ impl Patch {
             false => self.coords().clone(),
         };
         let attrs = self.calculated(&axes, false)?;
-        let data = integrated(self.data(), &axes, options.definite)?;
+        let data = match axes.is_empty() {
+            true => self.data().clone(),
+            false => integrated(self.data(), &axes, options.definite)?,
+        };
         let call = Call::new("integrate", "1.4")
             .given("dim", dims.arg())
-            .option("definite", Arg::Bool(options.definite), Arg::Bool(false));
+            .option("definite", options.definite, false);
         self.processed(&attrs, coords, data, &call)
     }
 

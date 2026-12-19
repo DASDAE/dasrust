@@ -23,7 +23,7 @@ use ndarray::{ArrayD, IxDyn};
 use super::along::samples;
 use super::amount::Amount;
 use super::built::{built, put};
-use super::call::{Arg, Call};
+use super::call::Call;
 use super::grown::gridded;
 use super::interpolate::numbers;
 use super::rate::even;
@@ -161,11 +161,11 @@ impl Patch {
         let data = spectra(self.data(), &op)?;
         let call = Call::new("stft", "2.2")
             .given(dim, given.into())
-            .option("taper_window", options.taper.name().into(), "hann".into())
-            .option("overlap", options.overlap.as_ref().into(), half().into())
-            .option("samples", Arg::Bool(options.samples), Arg::Bool(false))
-            .option("detrend", Arg::Bool(false), Arg::Bool(false))
-            .option("nfft", options.nfft.as_ref().into(), Arg::Null);
+            .option("taper_window", options.taper.name(), "hann")
+            .option("overlap", options.overlap.as_ref(), Some(&half()))
+            .option("samples", options.samples, false)
+            .option("detrend", false, false)
+            .option("nfft", options.nfft.as_ref(), None);
         self.processed(&attrs, coords, data, &call)
     }
 

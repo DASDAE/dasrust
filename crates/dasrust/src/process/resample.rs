@@ -16,13 +16,14 @@ use dasrust_core::values::{Column, DType, Num, Store, TimeTy};
 
 use super::along::whole;
 use super::amount::Amount;
-use super::call::{Arg, Call};
+use super::call::Call;
 use super::interpolate::{numbers, placed};
 use super::rate::even;
+use super::units::pints_along;
 use super::{PLACED, by_float, refused};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::patch::Patch;
 
 /// The options of `Patch::resample`, dascore's defaults by `Default`.
@@ -71,6 +72,10 @@ impl Patch {
         even(self.coords(), dim, "resample")?;
         let coord = numbers(self.coords().coord(dim)?, dim)?;
         let length = self.shape()[axis];
+        if length < 2 {
+            let message = format!("index {length} is out of bounds for axis 0 with size {length}");
+            return Err(refused(Kind::Index, message));
+        }
         let (period, made) = match options.samples {
             true => (None, count(&to)?),
             false => {
@@ -117,8 +122,8 @@ impl Patch {
         let data = Data::made(out, float)?;
         let call = Call::new("resample", "1.1")
             .given(dim, to.into())
-            .option("interp_kind", "linear".into(), "linear".into())
-            .option("samples", Arg::Bool(options.samples), Arg::Bool(false));
+            .option("interp_kind", "linear", "linear")
+            .option("samples", options.samples, false);
         self.processed(self.attrs(), coords, data, &call)
     }
 }
@@ -144,10 +149,7 @@ fn period(coord: &NumericCoord, dim: &str, to: &Amount) -> Result<Num> {
             let inverse = coord.units.as_ref().map(|units| format!("1/({units})"));
             let read =
                 bounds::inverted([given, None], inverse.as_deref(), "", &mut Reads::default());
-            let read = read.ok_or_else(|| Error::NeedsDascore {
-                why: format!("the units of a period along {dim} are pint's to read"),
-            })?;
-            let [low, high] = read?;
+            let [low, high] = read.ok_or_else(|| pints_along("a period", dim))??;
             low.or(high).expect("a bound is given")
         }
     };
@@ -187,10 +189,6 @@ fn fits(num: usize, lanes: usize) -> Result<()> {
 
 /// `num` labels from the coordinate's first, over the span of its `length`.
 fn spread(coord: &NumericCoord, length: usize, num: usize) -> Result<Arc<NumericCoord>> {
-    if length < 2 {
-        let message = format!("index {length} is out of bounds for axis 0 with size {length}");
-        return Err(refused(Kind::Index, message));
-    }
     let labels = coord.labels()?;
     let (first, second) = (labels.get(0), labels.get(1));
     let step = ((second - first)? * Num::PyFloat(length as f64 / num as f64))?;

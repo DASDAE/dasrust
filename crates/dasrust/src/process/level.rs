@@ -8,7 +8,7 @@ use dasrust_core::values::text::py_tuple;
 
 use super::along::along;
 use super::amount::Amount;
-use super::call::{Arg, Call};
+use super::call::Call;
 use super::window::window;
 use super::{PLACED, by_float, refused};
 use crate::data::Data;
@@ -129,11 +129,9 @@ impl Patch {
             Trend::Linear => (Along::Detrend, "linear"),
             Trend::Constant => (Along::Demean, "constant"),
         };
-        let call = Call::new("detrend", "1.1").given("dim", dim.into()).option(
-            "type",
-            name.into(),
-            "linear".into(),
-        );
+        let call = Call::new("detrend", "1.1")
+            .given("dim", dim)
+            .option("type", name, "linear");
         let data = trended(self.data(), axis, &op)?;
         self.processed(self.attrs(), self.coords().clone(), data, &call)
     }
@@ -143,7 +141,7 @@ impl Patch {
     pub fn demean(&self, dim: &str) -> Result<Patch> {
         let axis = self.coords().axis(dim)?;
         let data = along(self.data(), axis, &Along::Demean)?;
-        let call = Call::new("demean", "1.0").option("dim", dim.into(), "time".into());
+        let call = Call::new("demean", "1.0").option("dim", dim, "time");
         self.processed(self.attrs(), self.coords().clone(), data, &call)
     }
 
@@ -153,7 +151,7 @@ impl Patch {
     pub fn standardize(&self, dim: &str) -> Result<Patch> {
         let axis = self.coords().axis(dim)?;
         let data = along(self.data(), axis, &Along::Standardize)?;
-        let call = Call::new("standardize", "1.0").given("dim", dim.into());
+        let call = Call::new("standardize", "1.0").given("dim", dim);
         let attrs = self.attrs().restated("data_type", "".into());
         self.processed(&attrs, self.coords().clone(), data, &call)
     }
@@ -189,10 +187,10 @@ impl Patch {
             }
         };
         let call = Call::new("normalize", "1.0")
-            .given("dim", dim.into())
-            .option("norm", options.norm.name().into(), "l2".into())
-            .option("window", options.window.as_ref().into(), Arg::Null)
-            .option("samples", Arg::Bool(options.samples), Arg::Bool(false));
+            .given("dim", dim)
+            .option("norm", options.norm.name(), "l2")
+            .option("window", options.window.as_ref(), None)
+            .option("samples", options.samples, false);
         let attrs = self.attrs().restated("data_type", "".into());
         self.processed(&attrs, self.coords().clone(), data, &call)
     }

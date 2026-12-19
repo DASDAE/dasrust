@@ -7,6 +7,7 @@ use dasrust_core::manager::CoordManager;
 use dasrust_core::values::text::{py_float, py_list};
 use dasrust_core::values::{FloatTy, Num};
 
+use super::interpolate::numbers;
 use super::refused;
 use crate::error::Result;
 
@@ -115,10 +116,7 @@ pub(super) fn spaced(coords: &CoordManager, dim: &str) -> Result<Spaced> {
             format!("Coordinate {dim} is not sorted as required by _get_dx_or_spacing_and_axes");
         return Err(refused(Kind::Coord, message));
     }
-    let held = (coord.numeric()).ok_or_else(|| {
-        let message = format!("Coordinate {dim} holds no numbers to calculate by.");
-        refused(Kind::Type, message)
-    })?;
+    let held = numbers(coord, dim)?;
     if let Some(step) = held.step.filter(|_| held.evenly_sampled()) {
         return Ok(Spaced::Step(seconds(step)?, step.is_time()));
     }

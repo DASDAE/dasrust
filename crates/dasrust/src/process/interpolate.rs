@@ -72,11 +72,9 @@ impl Patch {
             lanes::narrowed::<T>(linear.interpolated_any(&x))
         });
         let data = crate::data::Data::made(out, float)?;
-        let call = Call::new("interpolate", "1.1").given(dim, given).option(
-            "kind",
-            "linear".into(),
-            "linear".into(),
-        );
+        let call = Call::new("interpolate", "1.1")
+            .given(dim, given)
+            .option("kind", "linear", "linear");
         self.processed(self.attrs(), coords, data, &call)
     }
 }
@@ -176,7 +174,7 @@ fn rider(entry: &Entry, linear: impl Fn() -> Result<Linear>) -> Result<Option<Co
 /// The numbers of a dimension's coordinate.
 pub(super) fn numbers<'a>(coord: &'a Coord, dim: &str) -> Result<&'a Arc<NumericCoord>> {
     coord.numeric().ok_or_else(|| {
-        let message = format!("Coordinate {} holds no numbers to sample.", py_repr(dim));
+        let message = format!("Coordinate {} holds no numbers.", py_repr(dim));
         refused(Kind::Type, message)
     })
 }

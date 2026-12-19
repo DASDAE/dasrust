@@ -99,7 +99,7 @@ impl Patch {
         let data = Data::made(out, float)?;
         let call = Call::new("stalta", "1.1")
             .given(dim, Arg::Tuple(vec![short.into(), long.into()]))
-            .option("samples", Arg::Bool(options.samples), Arg::Bool(false));
+            .option("samples", options.samples, false);
         self.processed(&attrs, coords, data, &call)
     }
 }

@@ -48,7 +48,7 @@ impl Patch {
             return Err(refused(Kind::Value, "x must be real."));
         }
         let (dense, float) = transformed(&dense, float, axis, op)?;
-        let call = Call::new(name, "1.0").given("dim", dim.into());
+        let call = Call::new(name, "1.0").given("dim", dim);
         let attrs = self.attrs().restated("data_type", kind.into());
         let data = Data::made(dense, float)?;
         self.processed(&attrs, self.coords().clone(), data, &call)

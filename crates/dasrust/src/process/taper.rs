@@ -8,11 +8,11 @@ use dasrust_core::kernels::ops::Along;
 use dasrust_core::kernels::samples::Ramps;
 use dasrust_core::kernels::tapers::Window;
 use dasrust_core::values::Num;
-use dasrust_core::values::text::py_repr;
 
 use super::along::{along, bound};
 use super::amount::Amount;
 use super::call::{Arg, Call};
+use super::interpolate::numbers;
 use super::rate::unsegmented;
 use super::refused;
 use crate::error::Result;
@@ -139,10 +139,7 @@ impl Patch {
         let axis = self.one_axis(dim, &edges.arg())?;
         unsegmented(self.coords(), dim, "taper")?;
         let length = self.shape()[axis];
-        let coord = self.coords().coord(dim)?.numeric().ok_or_else(|| {
-            let message = format!("Coordinate {} holds no numbers to taper by.", py_repr(dim));
-            refused(Kind::Type, message)
-        })?;
+        let coord = numbers(self.coords().coord(dim)?, dim)?;
         let cut = |amount: &Option<Amount>, last| match amount {
             Some(amount) => sample_at(coord, dim, amount, last),
             None => Ok(None),
@@ -167,8 +164,8 @@ impl Patch {
         let data = along(self.data(), axis, &Along::Taper(Ramps { head, tail }))?;
         let call = Call::new("taper", "1.0").given(dim, edges.arg()).option(
             "window_type",
-            options.window.name().into(),
-            Window::default().name().into(),
+            options.window.name(),
+            Window::default().name(),
         );
         self.processed(self.attrs(), self.coords().clone(), data, &call)
     }

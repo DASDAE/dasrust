@@ -29,6 +29,18 @@ impl From<Amount> for Arg {
     }
 }
 
+impl From<bool> for Arg {
+    fn from(flag: bool) -> Arg {
+        Arg::Bool(flag)
+    }
+}
+
+impl From<usize> for Arg {
+    fn from(count: usize) -> Arg {
+        Arg::Int(count as i64)
+    }
+}
+
 impl From<&str> for Arg {
     fn from(text: &str) -> Arg {
         Arg::Text(text.into())
@@ -117,13 +129,14 @@ impl Call {
     }
 
     /// An argument dascore has no default for.
-    pub(super) fn given(mut self, name: &str, value: Arg) -> Call {
-        self.args.push((name.into(), value, false));
+    pub(super) fn given(mut self, name: &str, value: impl Into<Arg>) -> Call {
+        self.args.push((name.into(), value.into(), false));
         self
     }
 
     /// An argument with a default, which the id holds only where it differs.
-    pub(super) fn option(mut self, name: &str, value: Arg, default: Arg) -> Call {
+    pub(super) fn option<A: Into<Arg>>(mut self, name: &str, value: A, default: A) -> Call {
+        let (value, default) = (value.into(), default.into());
         let plain = value == default;
         self.args.push((name.into(), value, plain));
         self
@@ -160,7 +173,7 @@ mod tests {
         let call = |zerophase| {
             Call::new("pass_filter", "1.2")
                 .given("time", Arg::Tuple(vec![Arg::Null, Arg::Int(10)]))
-                .option("zerophase", Arg::Bool(zerophase), Arg::Bool(true))
+                .option("zerophase", zerophase, true)
         };
         assert_eq!(
             call(true).line(),

@@ -12,9 +12,10 @@ use dasrust_core::units::{self, bounds, num::Num as Number, registry::Reads};
 use dasrust_core::values::Num;
 
 use super::amount::Amount;
+use super::units::pints_along;
 use super::{PLACED, refused};
 use crate::data::Data;
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 /// `op` run along an axis of the data, in the data's float.
 pub(super) fn along(data: &Data, axis: usize, op: &Along) -> Result<Data> {
@@ -38,10 +39,7 @@ pub(super) fn converted(coord: &NumericCoord, dim: &str, amount: &Amount) -> Res
     };
     let held = coord.units.as_deref();
     let read = bounds::converted((number, text), held, &mut Reads::default());
-    let read = read.ok_or_else(|| Error::NeedsDascore {
-        why: format!("the units of an amount along {dim} are pint's to read"),
-    });
-    Ok(read??)
+    Ok(read.ok_or_else(|| pints_along("an amount", dim))??)
 }
 
 /// An amount along a coordinate as the engine reads one counted from its

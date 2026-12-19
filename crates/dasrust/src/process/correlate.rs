@@ -175,9 +175,9 @@ impl Patch {
         let lag_dim = options.lag_dim.as_deref().map_or(Arg::Null, Arg::from);
         let call = Call::new("correlate", "1.3")
             .given(dim, given)
-            .option("samples", Arg::Bool(options.samples), Arg::Bool(false))
+            .option("samples", options.samples, false)
             .option("lag_dim", lag_dim, Arg::Null)
-            .option("normalize", Arg::Bool(options.normalize), Arg::Bool(false));
+            .option("normalize", options.normalize, false);
         self.processed(&attrs, coords, data, &call)
     }
 

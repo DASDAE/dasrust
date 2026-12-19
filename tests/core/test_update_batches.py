@@ -293,6 +293,37 @@ class TestMissingDependency:
 
         assert both(update).value == 0
 
+    @pytest.mark.parametrize("native", [True, False])
+    def test_warned_as_an_error_after_a_batch(
+        self, tmp_path, unreadable_pickles, native
+    ):
+        """Files needing it in a batch and the next, then a patch: its
+        warning raised as an error keeps the first batch, met before the
+        patch; the next update, scoped, walks the whole directory.
+        """
+        source = tmp_path / "source"
+        (source / "p").mkdir(parents=True)
+        (source / "z").mkdir()
+        _small(source / "p" / "000.pkl", "PICKLE")
+        for k in range(1, BATCH + 100):
+            shutil.copy(source / "p" / "000.pkl", source / "p" / f"{k:03}.pkl")
+        _small(source / "z" / "zz.h5", "DASDAE")
+
+        def update(dc):
+            # one folder for both, as the warnings name it
+            work = _work(source, tmp_path, dascore)
+            with dasrust.native_readers(native):
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("error", UserWarning)
+                        dc.spool(work).update(paths=["p", "z"], progress=None)
+                except UserWarning:
+                    kept = _sources(dc, work)
+                spool = dc.spool(work).update(paths=["z"], progress=None)
+            return kept, len(spool), _sources(dc, work)
+
+        assert both(update).value == (BATCH, 1, BATCH + 101)
+
     def test_a_resumed_first_update(self, seconds, tmp_path, unreadable_pickles):
         """A first update stopped after a batch of patches, then resumed over
         a file needing it alone, warns as one update of them all would.

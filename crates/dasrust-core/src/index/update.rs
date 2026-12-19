@@ -335,8 +335,10 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
                     }
                 }
                 waiting.push(records);
-                if found && (k + 1 < last || !own) {
-                    for records in std::mem::take(&mut waiting) {
+                if found {
+                    // all but the last of the update's own batches
+                    let held = usize::from(own && k + 1 == last);
+                    for records in waiting.drain(..waiting.len() - held) {
                         write_records(dir, &records, host, standing.initial_done)?;
                     }
                 }
@@ -575,6 +577,16 @@ mod tests {
             assert!(update_in(&base, &Update::default(), &mut host, 2).is_err());
             assert_eq!(paths(&base).len(), written);
         }
+    }
+
+    #[test]
+    fn a_patch_met_in_the_last_batch_writes_those_waiting() {
+        // the first two batches give no patch, the last gives one
+        let (_dir, base) = indexed(5);
+        let mut host = Counting::new(usize::MAX);
+        (host.reads_from, host.refuses) = (2, true);
+        assert!(update_in(&base, &Update::default(), &mut host, 2).is_err());
+        assert_eq!(paths(&base).len(), 4);
     }
 
     #[test]

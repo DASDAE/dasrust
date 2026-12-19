@@ -15,6 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 from dascore.utils.downloader import fetch
 
@@ -248,6 +249,22 @@ class TestFill:
                 lambda s=select: both(lambda dc: dc.read(path, samples=True, **s))
             )
             assert read or select.get("time") == (3, 3)
+
+
+class TestParsedOnce:
+    """Reads parse the file once while it is held."""
+
+    def test_bands(self, tmp_path):
+        """Five segments of the smaller file, past a fill band (4 MiB), read
+        whole: the bands' reads share one parse.
+        """
+        path = _edited(tmp_path, lambda raw: raw * 5)
+        before = _engine.kernel_parses()
+        _, read = counted(
+            lambda: both(lambda dc: [np.asarray(p.data) for p in dc.read(path)])
+        )
+        assert read > 1
+        assert _engine.kernel_parses() - before == 1
 
 
 class TestDetection:

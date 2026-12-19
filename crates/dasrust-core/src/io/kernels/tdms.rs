@@ -558,7 +558,13 @@ impl Kernel for Tdms {
         dtype: &CoordDType,
         out: &mut [u8],
     ) -> Result<()> {
-        let info = parse(file, true)?;
+        // parsed, and its segments found, once while the file is held
+        let held = file.parsed(|file| {
+            let info = parse(file, true)?;
+            let segments = segments(file, &info)?;
+            Ok((info, segments))
+        })?;
+        let (info, segments) = &*held;
         if *dtype != CoordDType::native(info.dtype.clone()) {
             return declined("data of another dtype");
         }
@@ -573,8 +579,8 @@ impl Kernel for Tdms {
             return declined("a buffer of another size");
         }
         let mut offset = 0;
-        for segment in segments(file, &info)? {
-            let (start, stop) = (offset, offset + samples_in(&info, segment));
+        for &segment in segments {
+            let (start, stop) = (offset, offset + samples_in(info, segment));
             offset = stop;
             if start >= t1 {
                 break;
@@ -585,14 +591,7 @@ impl Kernel for Tdms {
             let low = t0.saturating_sub(start);
             let high = (t1 - start).min(stop - start);
             let at = start + low - t0;
-            segment_rows(
-                file,
-                &info,
-                segment,
-                (low, high),
-                (c0, c1),
-                (out, at, width),
-            )?;
+            segment_rows(file, info, segment, (low, high), (c0, c1), (out, at, width))?;
         }
         if offset < t1 {
             return declined("a window past the samples");

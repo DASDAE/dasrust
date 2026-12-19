@@ -2,6 +2,8 @@
 //! labels as numbers, and what is said of one sampled otherwise.
 
 use dasrust_core::coords::Coord;
+use dasrust_core::coords::numeric::NumericCoord;
+use dasrust_core::coords::run::Run;
 use dasrust_core::error::Kind;
 use dasrust_core::manager::CoordManager;
 use dasrust_core::values::text::{py_float, py_list};
@@ -34,12 +36,9 @@ impl Rate {
 /// evenly spaced, which `caller` asks.
 pub(super) fn sampling_rate(coords: &CoordManager, dim: &str, caller: &str) -> Result<Rate> {
     let coord = coords.coord(dim)?;
-    let step = coord
-        .numeric()
-        .filter(|c| c.evenly_sampled())
-        .and_then(|c| c.step)
-        .filter(|step| !step.is_null());
-    let Some(step) = step else {
+    let held = coord.numeric().filter(|c| c.evenly_sampled());
+    let step = held.and_then(|c| c.step.filter(|step| !step.is_null()));
+    let (Some(held), Some(step)) = (held, step) else {
         return Err(refused(Kind::CoordData, uneven(dim, coord, caller)?));
     };
     Ok(match step {
@@ -48,7 +47,7 @@ pub(super) fn sampling_rate(coords: &CoordManager, dim: &str, caller: &str) -> R
             single: true,
         },
         _ => Rate {
-            hertz: 1.0 / seconds(step)?,
+            hertz: 1.0 / spacing(held, step)?,
             single: false,
         },
     })
@@ -120,7 +119,7 @@ pub(super) fn spaced(coords: &CoordManager, dim: &str) -> Result<Spaced> {
         refused(Kind::Type, message)
     })?;
     if let Some(step) = held.step.filter(|_| held.evenly_sampled()) {
-        return Ok(Spaced::Step(seconds(step)?, step.is_time()));
+        return Ok(Spaced::Step(spacing(held, step)?, step.is_time()));
     }
     let labels = held.labels()?;
     let first = labels.get_or_zero();
@@ -129,6 +128,17 @@ pub(super) fn spaced(coords: &CoordManager, dim: &str) -> Result<Spaced> {
         false => seconds(label),
     });
     Ok(Spaced::Labels(offsets.collect::<Result<_>>()?))
+}
+
+/// The step of a coordinate as a number, seconds along times: those of its
+/// grid, whose fractions of a nanosecond the step it shows is cut of, as is
+/// the one dascore reckons with.
+fn spacing(coord: &NumericCoord, step: Num) -> Result<f64> {
+    let shown = seconds(step)?;
+    Ok(match coord.grid() {
+        Some(Run::Exact(grid)) if coord.is_time() => grid.step_exact(coord.num_dtype()).to_f64(),
+        _ => shown,
+    })
 }
 
 /// A step as a number: a duration in seconds, as numpy divides it by one,

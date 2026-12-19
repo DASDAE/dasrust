@@ -444,6 +444,12 @@ Test: `tests/rust_api/test_process.py::TestResample::test_coordinates`.
 
 Test: `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
+### Steps and rates keep the fractions of a nanosecond
+
+The Rust API's methods reckon with the exact step of a dimension of times, 976562.5 ns at 1024 Hz. dascore takes the step its coordinate shows, rounded to whole nanoseconds: a relative error of 5e-7 at 1024 Hz and 4e-5 at 204.8 kHz. `dft`'s frequencies are off by as much in dascore, the highest of an hour at 1024 Hz by one of its bins, and so are its scale, the derivatives and integrals of `differentiate` and `integrate`, and the corners of `pass_filter` and `notch_filter`.
+
+Test: `tests/rust_api/test_process.py::TestAsDascore::test_steps_of_no_whole_nanosecond`.
+
 ### `idft` says what is wrong with a spectrum it cannot invert
 
 A spectrum whose number of frequencies is not that of its samples' transform is refused by its own message (`Kind::CoordData`), and so is a one-sided one along falling labels: dascore transforms it and then refuses the result's shape or, where the labels left begin at zero, takes the frequencies missing at the end as zeros. A transform that would name a dimension as another is named is refused too, such as `dft` along `time`, and `idft` along `ft_time`, of the patch with both that dascore's `stft` gives: dascore gives a patch with two dimensions of one name. So is a dimension named twice (`Kind::Parameter`), where dascore refuses the result's coordinates.

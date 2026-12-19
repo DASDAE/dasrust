@@ -92,6 +92,10 @@ def _refused_alike(rust, python):
     if python.error is not None:
         assert type(rust.error) is type(python.error)
         said = str(python.error).replace("_get_idft_dims_steps_axis", "idft")
+        if "missing required coordinates" in said:
+            # in a set's order
+            assert sorted(str(rust.error)) == sorted(said)
+            return
         assert str(rust.error) == said
 
 
@@ -1360,10 +1364,11 @@ PATCHES |= {
 
 def _same_transform(got, expected):
     """Within the bound docs/deviations.md gives of a transform, and NaN
-    where dascore's is not finite.
+    where dascore's is not finite, but for a sample nothing transformed.
     """
     finite = np.isfinite(expected)
-    np.testing.assert_array_equal(np.isnan(got), ~finite)
+    kept = ~finite & (got == expected)
+    np.testing.assert_array_equal(np.isnan(got) | kept, ~finite)
     got, expected = np.where(finite, got, 0), np.where(finite, expected, 0)
     epsilon = np.finfo(expected.dtype).eps * np.log2(max(expected.size, 2))
     bound = 4 * epsilon * np.abs(expected).max(initial=0)
@@ -1459,6 +1464,10 @@ LEAVES = {
 }
 
 
+# where the Rust API reckons with the fractions of a nanosecond
+EXACT = {("dft", "thirds")}
+
+
 class TestAsDascore:
     """Every call gives on every patch what it gives in Python: its data,
     coordinates, attrs, history and ids, or its refusal, word for word.
@@ -1469,6 +1478,8 @@ class TestAsDascore:
     def test_alike(self, call, patch):
         """One call on one patch."""
         name, (call, same) = call.split("(")[0], CALLS[call]
+        if (name, patch) in EXACT:
+            pytest.skip("compared in test_steps_of_no_whole_nanosecond")
         rust, python = _both(call, PATCHES[patch])
         if (name, patch) in LEAVES and re.search(LEFT, str(rust.error)):
             return
@@ -1495,6 +1506,23 @@ class TestAsDascore:
         assert (
             np.abs(got - expected) * np.abs(long) <= bound * (2 + np.abs(got))
         ).all()
+
+    @pytest.mark.parametrize("rate", [300, 1024, 204800])
+    def test_steps_of_no_whole_nanosecond(self, rate):
+        """The frequencies and the scale are those of the step itself, as the
+        same samples at numbers of seconds have them (docs/deviations.md).
+        """
+        start, shape = np.datetime64("2023-01-01", "ns"), (4096,)
+        times = dasrust.get_coord(start=start, step=(1, rate), shape=shape)
+        numbers = dasrust.get_coord(start=0.0, step=1 / rate, shape=shape, units="s")
+        patch = _labelled(time=times)
+        for real in (True, None):
+            got = RUST.dft(patch, "time", real=real)
+            same = patch.update_coords(time=numbers).dft("time", real=real)
+            _same_transform(got["data"], np.asarray(same.data))
+            bins = np.arange(2049 if real else 4096) - (0 if real else 2048)
+            held = got["coords"]["ft_time"]["values"]
+            np.testing.assert_allclose(held, bins * (rate / 4096), rtol=1e-14)
 
     def test_a_dimension_named_twice(self):
         """Refused before its samples are transformed twice."""

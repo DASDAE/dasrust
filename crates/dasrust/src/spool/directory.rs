@@ -153,10 +153,12 @@ impl Spool {
     /// A spool of the patches of every file under `dir` a native kernel
     /// reads, as `dascore.spool(dir)` gives them: the directory's index,
     /// which dascore keeps in `dir` or under its index map, as it stands, no
-    /// file read and the directory not walked. Where no update has finished
-    /// building the index, as where there is none yet, it is built first,
-    /// every file scanned, in the map where `dir` cannot be written, as
-    /// dasrust's Python builds it when a spool's rows are first read.
+    /// file read and the directory not walked. One of an older version is
+    /// brought up to `INDEX_VERSION` first, where it can be written. Where no
+    /// update has finished building the index, as where there is none yet,
+    /// it is built first, every file scanned, in the map where `dir` cannot
+    /// be written, as dasrust's Python builds it when a spool's rows are
+    /// first read.
     /// `update` brings it up to date. Members are read from their files
     /// when asked for; a file changed since it was indexed gives the error
     /// its read gives now (`Error::Io` where it is gone,

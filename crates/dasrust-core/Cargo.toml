@@ -25,6 +25,8 @@ ndarray = "0.17"
 num-integer = "0.1.47"
 num-rational = { version = "0.4.2", default-features = false, features = ["std"] }
 num-traits = "0.2.19"
+# The engine's pool, and ndarray's parallel iterators on it.
+rayon = { version = "1.12.0", optional = true }
 # FFTs for the spectral kernels: realfft's real transforms over rustfft's.
 realfft = "3.5.1"
 # The index is SQLite, bundled, so the engine never shares the process's
@@ -40,7 +42,11 @@ libc = "0.2"
 [dev-dependencies]
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 
-# Pyodide (wasm) runs without threads; the pool is the calling thread there.
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-ndarray = { version = "0.17", features = ["rayon"] }
-rayon = "1.12.0"
+# Every feature is on by default; `--no-default-features` leaves the data
+# model, and each feature adds its part. docs/design/features.md lists them.
+[features]
+default = ["parallel"]
+# The pool's threads, on rayon. Without it, or on wasm, which has no
+# threads, the pool is the calling thread, with the same results; a wasm
+# build leaves it off so as not to build rayon.
+parallel = ["dep:rayon", "ndarray/rayon"]

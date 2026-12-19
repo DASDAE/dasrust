@@ -163,7 +163,7 @@ impl Descriptor {
         let zip = Zip::from(x.lanes(Axis(self.axis)))
             .and(&mut out_p)
             .and(&mut out_f);
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(threaded)]
         if crate::pool::splits(x.len()) {
             crate::pool::install(|| zip.par_for_each(lane));
             return self.settled(out_p, out_f, declined.into_inner());

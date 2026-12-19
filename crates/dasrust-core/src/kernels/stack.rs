@@ -133,13 +133,13 @@ impl PhaseStack {
                 .and(a.lanes(Axis(self.stack)))
                 .and(amplitudes.lanes(Axis(self.stack)))
                 .and(x.lanes(Axis(self.stack)));
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(threaded)]
             if crate::pool::splits(x.len()) {
                 crate::pool::install(|| zip.par_for_each(stack));
             } else {
                 zip.for_each(stack);
             }
-            #[cfg(target_family = "wasm")]
+            #[cfg(not(threaded))]
             zip.for_each(stack);
         }
         Some(match self.squeeze {

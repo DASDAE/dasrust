@@ -56,7 +56,7 @@ impl Map {
     pub fn in_place<T: Sample>(self, values: &mut ArrayViewMutD<'_, T>) {
         let large = crate::pool::splits(values.len());
         let zip = Zip::from(values);
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(threaded)]
         if large {
             crate::pool::install(|| zip.par_for_each(|v| *v = self.sample(*v)));
             return;
@@ -222,7 +222,7 @@ impl<T: Sample> Pass<T, T> for InPlace<'_, '_, T> {
 /// pool once they are many, and whether every call said true.
 fn in_chunks<U: Send>(values: &mut [U], f: impl Fn(usize, &mut [U]) -> bool + Sync) -> bool {
     const CHUNK: usize = 1 << 16;
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if crate::pool::splits(values.len()) {
         use rayon::prelude::*;
         return crate::pool::install(|| {
@@ -248,7 +248,7 @@ fn zipped<T: Sync, U: Plain + Send>(
 ) {
     let large = crate::pool::splits(x.len());
     let zip = Zip::from(out).and(x);
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if large {
         crate::pool::install(|| zip.par_for_each(f));
         return;
@@ -389,7 +389,7 @@ fn scale_lanes<T: Sample>(
                 .and(x.lanes(Axis(axis)))
                 .and(gains);
             let each = |o, v, g| lane(o, Some(v), g);
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(threaded)]
             if large {
                 crate::pool::install(|| zip.par_for_each(each));
                 return !bad.into_inner();
@@ -399,7 +399,7 @@ fn scale_lanes<T: Sample>(
         None => {
             let zip = Zip::from(out.lanes_mut(Axis(axis))).and(gains);
             let each = |o, g| lane(o, None, g);
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(threaded)]
             if large {
                 crate::pool::install(|| zip.par_for_each(each));
                 return !bad.into_inner();

@@ -202,7 +202,7 @@ fn each_chunk<U: Send, H>(
     init: impl Fn() -> H + Sync + Send,
     f: impl Fn(usize, &mut [U], &mut H) + Sync + Send,
 ) {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if large {
         use rayon::prelude::*;
         crate::pool::install(|| {
@@ -227,7 +227,7 @@ fn each_of<I: Sync, H>(
     init: impl Fn() -> H + Sync + Send,
     f: impl Fn(&mut H, &I) + Sync + Send,
 ) {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if large {
         use rayon::prelude::*;
         crate::pool::install(|| items.par_iter().for_each_init(&init, &f));

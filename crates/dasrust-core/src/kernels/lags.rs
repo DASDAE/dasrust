@@ -143,7 +143,7 @@ impl Lags {
             }
         };
         let rows = out.axis_iter_mut(Axis(self.source_axis));
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(threaded)]
         if crate::pool::splits(x.len() * self.sources.len()) {
             use rayon::prelude::*;
             crate::pool::install(|| {

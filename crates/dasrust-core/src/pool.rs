@@ -4,9 +4,9 @@
 //! through `set_threads` before first use, else one thread inside a worker
 //! process and every core elsewhere. Kernels split work only past
 //! `PARALLEL` items, and run on the calling thread where there are no
-//! threads (wasm). The size and the pool belong to the process that made
-//! them: a forked child, which has none of its parent's threads, is a
-//! worker and starts its own.
+//! threads (wasm, or a build without the `parallel` feature). The size and
+//! the pool belong to the process that made them: a forked child, which
+//! has none of its parent's threads, is a worker and starts its own.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -44,9 +44,9 @@ pub fn alone<R>(f: impl FnOnce() -> R) -> R {
 /// outside a job kept to its thread, and where the pool has threads to
 /// split them across, started (rayon's own pool would take them otherwise).
 pub fn splits(n: usize) -> bool {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     let pooled = || threaded::parallel().is_some();
-    #[cfg(target_family = "wasm")]
+    #[cfg(not(threaded))]
     let pooled = || threads() > 1;
     n >= PARALLEL && !ALONE.get() && pooled()
 }
@@ -138,7 +138,7 @@ fn size_for(chosen: Option<usize>) -> usize {
     from_env.or(chosen).unwrap_or_else(default)
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(threaded)]
 mod threaded {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex, TryLockError};
@@ -254,7 +254,7 @@ mod threaded {
 /// inside it (ndarray's among them) split across the engine's threads; on
 /// the calling thread where there is one thread.
 pub fn install<R: Send>(f: impl FnOnce() -> R + Send) -> R {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if let Some(pool) = threaded::parallel() {
         return pool.install(f);
     }
@@ -263,7 +263,7 @@ pub fn install<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 
 /// `f` of `0..n`, in order, split across the pool past `PARALLEL` items.
 pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if splits(n)
         && let Some(pool) = threaded::parallel()
     {
@@ -275,7 +275,7 @@ pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
 /// `f` of `0..n`, in order, one item a task: for few items that each wait
 /// on the system, such as listing directories.
 pub fn each<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if n > 1
         && !ALONE.get()
         && let Some(pool) = threaded::parallel()
@@ -288,7 +288,7 @@ pub fn each<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
 /// Whether `f` holds for all of `0..n`, split across the pool past
 /// `PARALLEL` items.
 pub fn all(n: usize, f: impl Fn(usize) -> bool + Sync + Send) -> bool {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if splits(n)
         && let Some(pool) = threaded::parallel()
     {
@@ -305,7 +305,7 @@ pub fn alongside<R>(
     work: impl Fn(usize) + Sync + Send,
     meanwhile: impl FnOnce() -> R,
 ) -> R {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if let Some(pool) = threaded::pool() {
         return threaded::alongside(&pool, n, work, meanwhile);
     }
@@ -342,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     fn work_runs_here_when_no_thread_starts() {
         threaded::REFUSE.set(true);
         locked(&threaded::POOL).take();
@@ -360,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn no_split_where_no_thread_starts() {
         // a child, alone, so no other test starts the pool meanwhile
         let pid = forked(|| {
@@ -372,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn a_child_forked_before_the_size_is_fixed_is_a_worker() {
         set_worker(false);
         let pid = forked(|| {
@@ -384,7 +384,7 @@ mod tests {
     }
 
     /// A child forked to run `f`, which leaves with `_exit`.
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn forked(f: fn() -> bool) -> libc::pid_t {
         // SAFETY: the child runs `f`, which takes only the engine's own
         // locks, and leaves with `_exit`.
@@ -400,7 +400,7 @@ mod tests {
 
     /// Whether the child `pid` exits well within 30 s; killed and reaped
     /// where it does not.
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn exits_well(pid: libc::pid_t) -> bool {
         let mut status = 0;
         for _ in 0..600 {
@@ -426,7 +426,7 @@ mod tests {
 
     /// Whether a child forked while another thread holds `mutex` gets
     /// through `f`: the lock it inherits has no thread to let it go.
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn forked_past<T: Send>(mutex: &'static Mutex<T>, f: fn() -> bool) -> bool {
         let (held, holding) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
@@ -443,7 +443,7 @@ mod tests {
     }
 
     /// A child's work on a pool of two threads, as the environment allows.
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn two_threads() -> bool {
         set_threads(Some(2));
         let n = 2 * PARALLEL;
@@ -451,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn a_child_forked_while_the_pool_is_taken_runs_its_work() {
         threaded::pool();
         assert!(forked_past(&threaded::POOL, two_threads));
@@ -460,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn a_child_of_a_started_pool_starts_its_own() {
         threaded::pool();
         assert!(exits_well(forked(two_threads)));

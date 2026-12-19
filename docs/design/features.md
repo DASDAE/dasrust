@@ -1,0 +1,9 @@
+# The core's Cargo features
+
+`dasrust-core` builds whole by default, as the bindings and the fuzz targets use it. A crate that builds on the core for its coordinates or its kernels turns the default features off and names the parts it needs: each feature brings its modules and their dependencies, and nothing else changes. Without `parallel`, or on wasm, the pool is the calling thread, with the same results.
+
+| feature | what it holds | implies | dependencies |
+|---|---|---|---|
+| `parallel` | the pool's threads, and the kernels' parallel paths | | `rayon` (and ndarray's parallel iterators) |
+
+The pool's threads are the build script's `threaded` cfg: `parallel` on, for a target that has threads. A kernel splits its lanes, rows or blocks across them past `PARALLEL` items, each written by one task as the calling thread writes it alone; its reductions over the parts are of booleans, or of extremes in a fixed order. So a build without the threads gives the same results, and `cargo test --no-default-features` checks the kernels on the calling thread.

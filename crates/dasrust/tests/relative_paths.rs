@@ -1,5 +1,6 @@
 //! A file read by a relative path loads after the working directory
 //! changes. A test binary of its own, as it changes the process's.
+#![cfg(feature = "readers")]
 
 use std::path::Path;
 

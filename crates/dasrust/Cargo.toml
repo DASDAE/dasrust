@@ -10,7 +10,26 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-dasrust-core = { path = "../dasrust-core" }
+# The data model, and the kernels its lazy data fills through; the rest of
+# the core comes with the features below.
+dasrust-core = { path = "../dasrust-core", default-features = false, features = ["kernels"] }
 arrow-buffer = "60.1"
 ndarray = "0.17"
 num-rational = { version = "0.4.2", default-features = false, features = ["std"] }
+
+# Every feature is on by default; each forwards the core's of its name
+# (docs/design/features.md). A WebAssembly build turns the defaults off and
+# leaves out `parallel`, as the core's does.
+[features]
+default = ["spool", "index", "readers", "hdf5", "parallel"]
+# Memory spools: the catalog's views over a relation of patches.
+spool = ["dasrust-core/spool"]
+# The index of a directory's patches, which directory spools read.
+index = ["spool", "dasrust-core/index"]
+# Reading files: detection and the native kernels of the formats read as
+# bytes.
+readers = ["dasrust-core/readers"]
+# The HDF5 formats' detectors and kernels.
+hdf5 = ["readers", "dasrust-core/hdf5"]
+# The engine's pool on threads.
+parallel = ["dasrust-core/parallel"]

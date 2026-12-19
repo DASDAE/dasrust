@@ -614,6 +614,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "readers")]
     fn other_data_are_no_window_of_a_read() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),

@@ -20,3 +20,9 @@ A build with `readers` but not `hdf5` reads no file as HDF5: one starting with t
 The pool's threads are the build script's `threaded` cfg: `parallel` on, for a target that has threads. A kernel splits its lanes, rows or blocks across them past `PARALLEL` items, each written by one task as the calling thread writes it alone; its reductions over the parts are of booleans, or of extremes in a fixed order. Without the threads the pool is one thread, whatever size `set_threads` asks, and splits nothing, so a build without them gives the same results; `cargo test -p dasrust-core --no-default-features --features readers` checks the kernels on the calling thread.
 
 `scripts/check.sh rust` lints the build without features and each feature alone over it (clippy checks as it lints), checks the build without features at the declared minimum Rust, tests it alone and with `spool,readers`, and checks it for `wasm32-unknown-unknown` alone, with `spool` and with `hdf5`. The wasm checks need no C compiler; `index` alone does not build for wasm, since it compiles SQLite's C.
+
+## The Rust API's features
+
+The Rust API (`crates/dasrust`) builds on the core's data model and `kernels`, which fill lazy data, and forwards the rest under the core's names: `spool` for memory spools, `index` for directory spools (P2b), `readers` for `read`, `scan` and `get_format`, `hdf5` for the HDF5 formats, `parallel` for the pool's threads. All are on by default, as seis builds it. A WebAssembly build turns the defaults off and names what it needs short of `index` and `parallel`; the bindings name every feature, and `parallel` only off wasm, as they do the core's. Without `readers`, data is filled from memory and constants alone.
+
+`scripts/check.sh rust` lints the Rust API without features and with each alone, tests it without features, and checks it for `wasm32-unknown-unknown` with `spool,hdf5`.

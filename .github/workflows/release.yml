@@ -119,6 +119,13 @@ jobs:
           enable-cache: false
       - name: Build a wheel from the sdist, so it holds all a build reads
         run: uv build --wheel --out-dir built dist/*.tar.gz
+      - name: Install the sdist's wheel and read with it
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          uv venv smoke
+          uv pip install --python smoke built/*.whl
+          smoke/bin/python scripts/smoke.py "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-sdist

@@ -236,6 +236,43 @@ fn a_merge_again_plans_over_the_first_merges_members() {
     assert_eq!(out.shape(), [1, 3]);
 }
 
+/// A coordinate riding time in units spelled two ways joins, as dascore
+/// compares the quantities; one stating no units stays apart from one
+/// stating them.
+#[test]
+fn riders_in_units_spelled_two_ways_join() {
+    let ridden = |start: i64, units: Option<&str>| {
+        let p = trace("A", start, 10);
+        let time = exact_time(T0 + start * STEP, Ratio::from(STEP as i128), 10).unwrap();
+        let coords = manager(
+            &["channel", "time"],
+            vec![
+                ("channel", None, range(0i64, 1, 1, None).unwrap()),
+                ("time", None, time),
+                (
+                    "label",
+                    Some("time"),
+                    range(start as f64, 1.0, 10, units).unwrap(),
+                ),
+            ],
+        )
+        .unwrap();
+        Patch::new(p.data().clone(), coords, p.attrs().clone()).unwrap()
+    };
+    let [out] = <[Patch; 1]>::try_from(
+        merge(&[ridden(0, Some("m")), ridden(10, Some("meter"))], "time").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out.shape(), [1, 20]);
+    let label = coordinate(out.coords(), "label").unwrap();
+    assert_eq!(label.units(), Some("m"));
+    let apart = merge(&[ridden(0, Some("m")), ridden(10, None)], "time");
+    assert!(
+        matches!(&apart, Err(e) if e.kind() == Some(Kind::CoordMerge)),
+        "{apart:?}"
+    );
+}
+
 #[test]
 fn units_spelled_two_ways_merge_as_one() {
     let out = merge(&[along(5, 5, "meter"), along(0, 5, "m")], "distance").unwrap();

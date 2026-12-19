@@ -263,15 +263,21 @@ fn joined(dim: &str, members: &[Patch], order: &[usize]) -> Result<Coord> {
 }
 
 /// A coordinate along `dim`'s `axis` of its dimensions joined as the
-/// members' labels in the data's `order`, which must all be in one unit.
+/// members' labels in the data's `order`, which must all state one
+/// quantity, as dascore compares their units, or all state none; in the
+/// first's units.
 fn ridden(entry: &Entry, axis: usize, members: &[Patch], order: &[usize]) -> Result<Coord> {
     let mut parts = vec![];
     for &k in order {
         parts.push(members[k].coords().coord(&entry.name)?);
     }
+    let alike = |a: Option<&Arc<str>>, b: Option<&Arc<str>>| match (a, b) {
+        (Some(a), Some(b)) => one_quantity(a, b),
+        (a, b) => a == b,
+    };
     let mut units: Vec<Option<&Arc<str>>> = vec![];
     for c in &parts {
-        if !units.contains(&c.units()) {
+        if !units.iter().any(|&u| alike(u, c.units())) {
             units.push(c.units());
         }
     }

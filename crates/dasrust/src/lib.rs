@@ -11,6 +11,9 @@ mod coords;
 mod data;
 mod error;
 mod ids;
+// a merge lays attrs out by `base_attrs` and plans under `MAX_SHIFT`,
+// which are the readers'
+#[cfg(all(feature = "spool", feature = "readers"))]
 mod merge;
 mod patch;
 #[cfg(feature = "readers")]
@@ -26,7 +29,6 @@ pub use coords::{
 };
 pub use data::{Data, Element};
 pub use error::{EngineError, Error, Result};
-pub use merge::merge;
 pub use patch::Patch;
 #[cfg(feature = "readers")]
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};

@@ -1,9 +1,9 @@
 """
-The Rust API's merge (`crates/dasrust/src/merge`) against
+The Rust API's `Spool::merge` (`crates/dasrust/src/merge`) against
 `dasrust.spool(patches).chunk(<dim>=None)`, which the boundary suite keeps
-equal to dascore's, through `_engine._rust_api`: each output's data,
-coordinates, attrs and ids, the refusals, and the merges the Rust API
-declines (`docs/deviations.md`, "The Rust API").
+equal to dascore's, through `_engine._rust_api`'s spool hook: each
+output's data, coordinates, attrs and ids, the refusals, and the merges
+the Rust API declines (`docs/deviations.md`, "The Rust API").
 """
 
 import warnings
@@ -82,8 +82,14 @@ def _outcome(call):
         return None, error
 
 
-def _python(patches, dim="time"):
-    return list(dasrust.spool(patches).chunk(**{dim: None}))
+def _python(patches, dim="time", **selected):
+    spool = dasrust.spool(patches).select(**selected)
+    return list(spool.chunk(**{dim: None}))
+
+
+def _rust(patches, dim="time", **selected):
+    steps = [(selected, False)] if selected else []
+    return RUST.spool(patches, steps, merge=dim)[1]
 
 
 def _assert_same(got, patch):
@@ -110,10 +116,10 @@ def _assert_same(got, patch):
         assert value == held or (value != value and held != held), key
 
 
-def _assert_merged(patches, dim="time"):
-    """Rust merges the patches into Python's outputs, in order."""
-    python = _python(patches, dim)
-    rust = RUST.merge(patches, dim)
+def _assert_merged(patches, dim="time", **selected):
+    """Rust merges the patches, selected, into Python's outputs, in order."""
+    python = _python(patches, dim, **selected)
+    rust = _rust(patches, dim, **selected)
     assert len(rust) == len(python)
     for got, patch in zip(rust, python, strict=True):
         _assert_same(got, patch)
@@ -125,7 +131,7 @@ def _assert_refused(patches, error, dim="time"):
     with pytest.raises(error) as python:
         _python(patches, dim)
     with pytest.raises(error) as rust:
-        RUST.merge(patches, dim)
+        _rust(patches, dim)
     assert str(rust.value) == str(python.value)
 
 
@@ -133,7 +139,7 @@ def _assert_declined(patches, why, dim="time"):
     """Python merges the patches; Rust declines, saying why."""
     assert _python(patches, dim)
     with pytest.raises(ValueError, match=DECLINED) as rust:
-        RUST.merge(patches, dim)
+        _rust(patches, dim)
     assert why in str(rust.value)
 
 
@@ -172,6 +178,18 @@ class TestMerged:
         (out,) = _assert_merged(patches)
         joined = np.concatenate([p.get_coord("time").values for p in patches])
         assert not np.array_equal(out["coords"]["time"]["values"], joined)
+
+    def test_a_selections_members_merge_as_selected(self):
+        """A spool selected along time merges its members as cut."""
+        window = (START + np.timedelta64(500, "ms"), START + np.timedelta64(1490, "ms"))
+        patches = [_trace(100, 50), _trace(0, 100), _trace(150, 10)]
+        (out,) = _assert_merged(patches, time=window)
+        np.testing.assert_array_equal(out["data"][0], np.arange(50, 150))
+
+    def test_a_patch_given_twice_is_one_member(self):
+        """A spool holds a patch given twice once, as dascore's does."""
+        patch = _trace(0, 10)
+        _assert_merged([patch, _trace(10, 10), patch])
 
     def test_irregular_labels(self):
         """Labels on no grid join where they touch, as one list."""
@@ -233,7 +251,7 @@ class TestAttrs:
         patches = [_trace(0, 10, history=("a",)), _trace(10, 10, history=("b",))]
         with pytest.warns(UserWarning, match="histories differ"):
             python = _python(patches)
-        (out,) = RUST.merge(patches, "time")
+        (out,) = _rust(patches)
         _assert_same(out, python[0])
 
     def test_ids_derive_from_the_members_in_the_order_given(self):
@@ -260,7 +278,7 @@ class TestSeeded:
         """As Python merges them, refused alike, or declined for units."""
         patches = [build_patch(dasrust, spec) for spec in spool_case(case)["patches"]]
         python, refused = _outcome(lambda: _python(patches, dim))
-        rust, declined = _outcome(lambda: RUST.merge(patches, dim))
+        rust, declined = _outcome(lambda: _rust(patches, dim))
         if refused is not None:
             assert declined is not None
             assert DECLINED in str(declined) or isinstance(declined, type(refused))
@@ -304,7 +322,7 @@ class TestDeviations:
         patches = [_trace(0, 10).update_attrs(data_id=""), _trace(10, 10)]
         (python,) = _python(patches)
         assert python.attrs.data_id
-        (out,) = RUST.merge(patches, "time")
+        (out,) = _rust(patches)
         assert out["attrs"]["data_id"] == ""
 
     def test_differing_histories_merge_without_a_warning(self):
@@ -312,7 +330,7 @@ class TestDeviations:
         patches = [_trace(0, 10, history=("a",)), _trace(10, 10, history=("b",))]
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            RUST.merge(patches, "time")
+            _rust(patches)
 
     @COLLIDING
     def test_an_attr_named_for_a_coordinates_units_is_planned_with(self):
@@ -321,4 +339,4 @@ class TestDeviations:
         with pytest.raises(AttributeMergeError):
             _python(patches)
         with pytest.raises(CoordMergeError, match="channel_units holds conflicting"):
-            RUST.merge(patches, "time")
+            _rust(patches)

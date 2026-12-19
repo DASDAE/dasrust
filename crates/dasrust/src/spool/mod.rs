@@ -123,6 +123,18 @@ impl Spool {
         loaded.into_iter().collect()
     }
 
+    /// The spool of the members merged along `dim` (`Spool.chunk(dim=None)`
+    /// under dascore's defaults): an output each stretch of members that
+    /// touch or overlap along it, of one kind and with equal other
+    /// coordinates, in the planner's order, lazy until viewed or loaded.
+    /// What needs units converted, dtypes promoted or riders joined is
+    /// declined as `Error::Unmerged` (`docs/design/rust-api.md`, §2.7).
+    #[cfg(feature = "readers")]
+    pub fn merge(&self, dim: &str) -> Result<Spool> {
+        let members = self.iter().collect::<Result<Vec<Patch>>>()?;
+        Spool::new(crate::merge::merge(&members, dim)?)
+    }
+
     /// The spool of the members these queries select (`Spool.select`): a
     /// name an attr of some patch selects its values, else a coordinate's
     /// selects its range, as dascore resolves bare names. Attrs take text

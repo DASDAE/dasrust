@@ -5,8 +5,10 @@
 //! where dascore gives a random one. Marked to move into the core with
 //! select (`manager::query`).
 
+#[cfg(all(feature = "spool", feature = "readers"))]
+use dasrust_core::values::ids::hash_array;
 use dasrust_core::values::ids::read::derive;
-use dasrust_core::values::ids::{Json, h, hash_array};
+use dasrust_core::values::ids::{Json, h};
 
 use crate::attrs::{Attrs, Value};
 use crate::select::{End, Query, Samples};
@@ -92,6 +94,7 @@ pub(crate) fn update_operation(params: &[(String, Value)]) -> String {
 /// The data id of a merge of the arrays `parents` names along `dim`, each
 /// from its offset in the result (`derive` of `merge_operation(
 /// merge_layout(dim, offsets))`).
+#[cfg(all(feature = "spool", feature = "readers"))]
 pub(crate) fn merged(parents: &[&str], dim: &str, offsets: &[usize]) -> String {
     let offsets = offsets.iter().map(|&n| Json::Int(n as i128)).collect();
     let params = vec![
@@ -105,6 +108,7 @@ pub(crate) fn merged(parents: &[&str], dim: &str, offsets: &[usize]) -> String {
 /// its units, and the labels themselves, a block at a time. Each block is
 /// an array `encode` spells by its hash, encoded again among the params,
 /// where its tag is a key, so spelled as a pair.
+#[cfg(all(feature = "spool", feature = "readers"))]
 pub(crate) fn regrid_operation(
     dim: &str,
     (dtype, units): (&str, Option<&str>),
@@ -135,6 +139,7 @@ pub(crate) fn regrid_operation(
 
 /// `fold_origin_ids`: the distinct origins in the order first met, one
 /// kept as it is, several hashed together, none empty.
+#[cfg(all(feature = "spool", feature = "readers"))]
 pub(crate) fn folded(origins: &[&str]) -> String {
     let mut seen: Vec<&str> = vec![];
     for &o in origins {

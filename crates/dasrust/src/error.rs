@@ -35,7 +35,7 @@ pub enum Error {
     #[non_exhaustive]
     DType { asked: String, held: String },
     /// Patches dascore would merge that this crate does not merge yet,
-    /// and why (`docs/design/rust-api.md`, §2.6).
+    /// and why (`docs/design/rust-api.md`, §2.7).
     #[non_exhaustive]
     Unmerged { why: String },
     /// The engine's refusal, as dascore would raise it.
@@ -90,6 +90,7 @@ impl Error {
     }
 
     /// A merge this crate declines, and why.
+    #[cfg(all(feature = "spool", feature = "readers"))]
     pub(crate) fn unmerged(why: impl Into<String>) -> Error {
         Error::Unmerged { why: why.into() }
     }

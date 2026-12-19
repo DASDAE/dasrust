@@ -29,7 +29,8 @@ const EXEMPT: [&str; 2] = ["history", "segy_text_header"];
 pub(crate) fn combined(members: &[&Attrs], dim: &str, offsets: &[usize]) -> Result<Attrs> {
     let first = members[0];
     let compared = |attrs: &Attrs| -> Vec<(Arc<str>, Value)> {
-        let skipped = |name: &str| name.starts_with('_') || IDS.contains(&name) || EXEMPT.contains(&name);
+        let skipped =
+            |name: &str| name.starts_with('_') || IDS.contains(&name) || EXEMPT.contains(&name);
         (attrs.iter())
             .filter(|(name, _)| !skipped(name))
             .map(|(name, value)| (Arc::from(name), value.clone()))

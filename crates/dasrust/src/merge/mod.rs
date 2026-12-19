@@ -1,10 +1,11 @@
-//! Patches merged along a dimension, as dascore's `spool.chunk(dim=None)`
-//! merges them: members that touch or overlap along it, of one kind and
-//! with equal other coordinates, become one patch; a gap starts another.
-//! The core's planner decides what each output reads and in what order;
-//! each output is assembled here, its data joined lazily, so it is read
-//! only when viewed or loaded. What this crate does not merge yet is
-//! refused with `Error::Unmerged` (`docs/design/rust-api.md`, §2.6).
+//! A spool's members merged along a dimension, as dascore's
+//! `spool.chunk(dim=None)` merges them: members that touch or overlap
+//! along it, of one kind and with equal other coordinates, become one
+//! patch; a gap starts another. The core's planner decides what each
+//! output reads and in what order; each output is assembled here, its
+//! data joined lazily, so it is read only when viewed or loaded. What this
+//! crate does not merge yet is refused with `Error::Unmerged`
+//! (`docs/design/rust-api.md`, §2.7).
 
 mod attrs;
 mod grid;
@@ -17,7 +18,7 @@ use crate::patch::Patch;
 /// The patches merged along `dim`, an output a stretch of members that
 /// touch or overlap, in the planner's order; each output's data are lazy
 /// until viewed or loaded.
-pub fn merge(patches: &[Patch], dim: &str) -> Result<Vec<Patch>> {
+pub(crate) fn merge(patches: &[Patch], dim: &str) -> Result<Vec<Patch>> {
     let plan = plan::planned(patches, dim)?;
     (0..plan.members.len())
         .map(|output| output::assembled(&plan, output, patches))

@@ -1,11 +1,13 @@
-//! Patches merged along a dimension with no Python, as
-//! `spool.chunk(time=None)` merges them: contiguous members joined
+//! A spool merged along a dimension with no Python, as
+//! `spool.chunk(time=None)` merges one: contiguous members joined
 //! whatever their order, a gap starting another output, an overlap kept
-//! once, one output per kind; and the merges this crate declines, refused
-//! with why.
+//! once, one output per kind, a selection's members merged as selected;
+//! and the merges this crate declines, refused with why.
+#![cfg(all(feature = "spool", feature = "readers"))]
 
 use dasrust::{
-    Attrs, Data, Error, Kind, Patch, Ratio, Value, exact_time, labels, manager, merge, range,
+    Attrs, Data, Error, Kind, Patch, Query, Range, Ratio, Result, Spool, Value, exact_time, labels,
+    manager, range,
 };
 
 const T0: i64 = 1_700_000_000_000_000_000;
@@ -45,6 +47,11 @@ fn along(start: i64, n: usize, units: &str) -> Patch {
     .unwrap();
     let data = Data::from_vec(vec![0f32; n], vec![n]).unwrap();
     Patch::new(data, coords, Attrs::new()).unwrap()
+}
+
+/// The members of a spool of these patches merged along `dim`.
+fn merge(patches: &[Patch], dim: &str) -> Result<Vec<Patch>> {
+    Spool::new(patches.to_vec())?.merge(dim)?.iter().collect()
 }
 
 fn samples(patch: &Patch) -> Vec<f32> {
@@ -117,4 +124,15 @@ fn mixed_dtypes_are_declined() {
 fn units_differing_as_text_are_declined() {
     let error = merge(&[along(0, 5, "m"), along(5, 5, "meter")], "distance").unwrap_err();
     assert!(matches!(error, Error::Unmerged { .. }), "{error}");
+}
+
+#[test]
+fn a_selections_members_merge_as_selected() {
+    let spool = Spool::new([trace("A", 0, 100), trace("A", 100, 100)]).unwrap();
+    let time = Range::times(T0 + 50 * STEP, T0 + 149 * STEP);
+    let selected = spool.select(&[("time", Query::Range(time))]).unwrap();
+    let merged = selected.merge("time").unwrap();
+    assert_eq!(merged.len().unwrap(), 1);
+    let expected: Vec<f32> = (50..150).map(|k| k as f32).collect();
+    assert_eq!(samples(&merged.get(0).unwrap()), expected);
 }

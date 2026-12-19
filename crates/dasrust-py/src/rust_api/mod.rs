@@ -3,7 +3,6 @@
 //! so the tests can compare it with dasrust's Python, which the boundary
 //! suite keeps equal to dascore's.
 
-mod merge;
 mod patch;
 mod read;
 mod spool;
@@ -13,7 +12,6 @@ use pyo3::prelude::*;
 /// Add `_rust_api` to the engine's module.
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = PyModule::new(parent.py(), "_rust_api")?;
-    merge::register(&m)?;
     patch::register(&m)?;
     read::register(&m)?;
     spool::register(&m)?;

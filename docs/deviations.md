@@ -205,7 +205,7 @@ Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_s
 
 ### A merge declines units it would convert
 
-`merge` converts no units until L5, and holds them as text. Where members state their merge dimension in units that differ as text, as metres beside feet, or `m` beside `meter`, it is refused as `Error::Unmerged`, where dascore converts the others to the first's units and merges.
+`Spool::merge` converts no units until L5, and holds them as text. Where members state their merge dimension in units that differ as text, as metres beside feet, or `m` beside `meter`, it is refused as `Error::Unmerged`, where dascore converts the others to the first's units and merges.
 
 Tests: `tests/rust_api/test_merge.py::TestDeviations::test_units_needing_conversion_are_declined`, `crates/dasrust/tests/merge.rs::units_differing_as_text_are_declined`.
 

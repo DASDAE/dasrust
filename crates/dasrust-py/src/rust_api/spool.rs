@@ -24,15 +24,18 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 /// A Rust spool of `patches`, a patch given twice given once, put through
-/// `steps` in turn, each `(queries, samples)`: its length, and its members
-/// as the patch hooks give a patch, made by `iter`. A query reads as the
-/// patch hooks read one; a list of other than text, a set, a number, a
-/// time, a bool or None as a `Query::Value`. A refusal is raised.
+/// `steps` in turn, each `(queries, samples)`, then merged along `merge`
+/// where given: its length, and its members as the patch hooks give a
+/// patch, made by `iter`. A query reads as the patch hooks read one; a
+/// list of other than text, a set, a number, a time, a bool or None as a
+/// `Query::Value`. A refusal is raised.
 #[pyfunction]
+#[pyo3(signature = (patches, steps, merge = None))]
 fn spool<'py>(
     py: Python<'py>,
     patches: &Bound<'py, PyList>,
     steps: &Bound<'py, PyList>,
+    merge: Option<&str>,
 ) -> PyResult<(usize, Vec<Bound<'py, PyDict>>)> {
     let mut made: HashMap<usize, Patch> = HashMap::new();
     let mut given = vec![];
@@ -60,6 +63,9 @@ fn spool<'py>(
             spool.select(&asked)
         }
         .map_err(|e| raised(py, e))?;
+    }
+    if let Some(dim) = merge {
+        spool = spool.merge(dim).map_err(|e| raised(py, e))?;
     }
     let len = spool.len().map_err(|e| raised(py, e))?;
     let members = (spool.iter())

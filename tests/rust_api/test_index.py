@@ -1245,6 +1245,27 @@ class TestOpen:
             for path in paths:
                 path.chmod(0o755 if path.is_dir() else 0o644)
 
+    def test_a_read_only_archive_the_rust_api_built(self, traces):
+        """One the Rust API built: dasrust's update, nothing changed, leaves
+        it as it stands, as the Rust API's does, though it would read every
+        file again were the index writable.
+        """
+        _rust(traces, members=False)
+        paths = [traces, *traces.rglob("*")]
+        for path in paths:
+            path.chmod(0o555 if path.is_dir() else 0o444)
+        try:
+            if os.access(traces, os.W_OK):
+                pytest.skip("the filesystem lets a read-only directory be written")
+            stat = _stat(traces / INDEX)
+            decoded, spool = _decoded(lambda: _python(traces))
+            assert (decoded, len(spool)) == (0, len(TRACES))
+            assert _stat(traces / INDEX) == stat
+            assert _rust(traces, members=False, update=True)["scanned"] == 0
+        finally:
+            for path in paths:
+                path.chmod(0o755 if path.is_dir() else 0o644)
+
 
 class TestUpdate:
     """`update` scans only what changed."""

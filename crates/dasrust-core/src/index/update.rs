@@ -4,7 +4,7 @@
 //! runs while one is open; every step on the index or the walk's listing
 //! runs detached from the caller (`Host::detached`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::Category;
@@ -17,7 +17,7 @@ use crate::index::ingest::plan_units;
 use crate::index::order;
 use crate::index::records::Source;
 use crate::index::sync::{self, Stored};
-use crate::index::walk::{self, abs_of};
+use crate::index::walk::{self, Entry, abs_of};
 use crate::index::write::{self, Move, Wrote};
 use crate::values::text::py_float;
 
@@ -295,9 +295,6 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     // a full host's first update over an index a native-only host built
     // makes every row and attr again, as its own alone would
     let rebuilt = standing.native_built && !host.native_only() && scoped.is_none();
-    if rebuilt {
-        detached(host, || dir.write(write::unsettle_attrs))?;
-    }
     let plan = sync::plan(
         root,
         &listing,
@@ -311,6 +308,24 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
         &mut rules,
         host,
     )?;
+    // an update that would only read files again whose stats are as
+    // stored, and settle what it read, leaves an index it cannot write as
+    // it stands, as one finding nothing changed does
+    let held: HashMap<&str, Option<(i64, i64)>> =
+        stored.iter().map(|s| (s.path.as_str(), s.stats)).collect();
+    let restated = |e: &Entry| held.get(e.rel.as_str()) == Some(&Some((e.mtime, e.size)));
+    let only_again =
+        plan.stale.is_empty() && plan.moves.is_empty() && plan.changed.iter().all(restated);
+    let settles = rebuilt
+        || !plan.changed.is_empty()
+        || !standing.initial_done
+        || (!host.native_only() && detached(host, || dir.read(write::holds_provisional_attrs))?);
+    if only_again && settles && !detached(host, || dir.writable())? {
+        return Ok(());
+    }
+    if rebuilt {
+        detached(host, || dir.write(write::unsettle_attrs))?;
+    }
     let mut moves = vec![];
     for (old, new) in &plan.moves {
         let attrs = rules.attrs_warned(&new.rel, host)?;

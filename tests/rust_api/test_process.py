@@ -1347,7 +1347,7 @@ CUT = {
     *itertools.product(["pass_filter", "notch_filter", "resample"], ["thirds"]),
     *itertools.product(["resample"], ["falling", "coarse"]),
     *itertools.product(["interpolate"], ["riders", "distance riders", "taken"]),
-    ("interpolate", "float32 tenths"),
+    *itertools.product(["interpolate"], ["magnitudes of windows", "float32 tenths"]),
 }
 
 

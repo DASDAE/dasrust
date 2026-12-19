@@ -1,6 +1,8 @@
 //! The dasrust engine: logic with no Python in it.
 
+#[cfg(feature = "spool")]
 pub mod assemble;
+#[cfg(feature = "spool")]
 pub mod catalog;
 pub mod coords;
 pub mod error;
@@ -12,8 +14,10 @@ pub mod io;
 pub mod kernels;
 pub mod lazy;
 pub mod manager;
+#[cfg(feature = "spool")]
 pub mod plan;
 pub mod pool;
+#[cfg(feature = "spool")]
 pub mod relation;
 #[cfg(all(test, any(feature = "index", feature = "readers")))]
 mod tempdir;

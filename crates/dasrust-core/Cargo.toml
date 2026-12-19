@@ -9,10 +9,10 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-arrow-array = "60.1"
-arrow-buffer = "60.1"
+arrow-array = { version = "60.1", optional = true }
+arrow-buffer = { version = "60.1", optional = true }
 arrow-schema = "60.1"
-arrow-select = "60.1"
+arrow-select = { version = "60.1", optional = true }
 blake2 = "0.10.6"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 # HDF5 read without the C library: lock-free, read-only.
@@ -33,25 +33,32 @@ realfft = { version = "3.5.1", optional = true }
 # other SQLite library and its locks.
 rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }
 # A faster hasher for the replay's per-row maps.
-rustc-hash = "2.1"
+rustc-hash = { version = "2.1", optional = true }
 rustfft = { version = "6.4.1", optional = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 
+# The pool's tests fork.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
 # Every feature is on by default; `--no-default-features` leaves the data
 # model, and each feature adds its part. docs/design/features.md lists them.
 [features]
-default = ["index", "kernels", "readers", "hdf5", "parallel"]
-# The index of a directory's patches, in SQLite, and SQLite's GLOB, which
-# string coordinates and the catalog's attr selections match by.
-index = ["dep:rusqlite"]
+default = ["spool", "index", "kernels", "readers", "hdf5", "parallel"]
+# Spools' patches as a relation in Arrow: the catalog and its selections,
+# the planner, and assembly.
+spool = ["dep:arrow-array", "dep:arrow-select", "dep:rustc-hash"]
+# The index of a directory's patches, in SQLite, which holds the catalog's
+# relation.
+index = ["spool", "dep:libc", "dep:rusqlite"]
 # The compute kernels, and the lazy fill, which runs them: the recipes
 # themselves need neither.
-kernels = ["dep:ndarray", "dep:realfft", "dep:rustfft"]
+kernels = ["dep:arrow-buffer", "dep:libc", "dep:ndarray", "dep:realfft", "dep:rustfft"]
 # The native readers: the formats' detectors and kernels, which fill
 # through the lazy fill. Without `hdf5`, these are the formats read as bytes.
 readers = ["kernels", "dep:libmseed"]

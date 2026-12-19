@@ -4,13 +4,14 @@
 
 | feature | what it holds | implies | dependencies |
 |---|---|---|---|
-| `index` | `index`, a directory's index in SQLite | | `rusqlite`, SQLite bundled (C) |
-| `kernels` | `kernels`, the compute kernels; the lazy fill that runs them (`lazy::fill`, `jobs`, `chain_jobs`) | | `ndarray`, `realfft`, `rustfft` |
+| `spool` | the relation (`relation`), in Arrow; the catalog and its selections (`catalog`); the planner (`plan`); assembly (`assemble`) | | `arrow-array`, `arrow-select`, `rustc-hash` |
+| `index` | `index`, a directory's index in SQLite, holding the catalog's relation | `spool` | `rusqlite`, SQLite bundled (C) |
+| `kernels` | `kernels`, the compute kernels; the lazy fill that runs them (`lazy::fill`, `jobs`, `chain_jobs`, `output`) | | `ndarray`, `realfft`, `rustfft`, `arrow-buffer` |
 | `readers` | `io`: detection, and the native kernels of the formats read as bytes (MiniSEED, SAC, SEG-Y, TDMS) | `kernels` | `libmseed` |
 | `hdf5` | `io::h5`, HDF5 read without the C library; the HDF5 formats' detectors and kernels (`io::detect::hdf5`, `io::kernels::hdf5`) | `readers` | `hdf5-reader`, `flate2` |
 | `parallel` | the pool's threads, and the kernels' parallel paths | | `rayon` (and ndarray's parallel iterators) |
 
-The build without features holds the data model: coordinates, managers, values, the relation, the catalog, the planner, assembly, the pool, and lazy recipes, which compose without reading. The index needs the recipes' rows and sources, not the fill, so it implies nothing.
+The build without features holds the data model: coordinates, managers, values, the pool, and lazy recipes, which compose without reading. Spools are `spool`'s: a crate that reads and computes on patches leaves Arrow out. The index needs the catalog's relation and the recipes' rows and sources, not the fill, so it implies `spool` alone.
 
 Globs (`values::glob`) are in every build, with the string coordinates' `glob` and the catalog's `AttrTest::Glob`: a matcher of SQLite's GLOB rules in Rust, so a build without SQLite matches labels and attrs as the index's SQL matches them, which keeps SQLite's own GLOB. Under `index` a seeded test holds the two to agree, over patterns and texts of `*?[]^-`, non-ASCII, lone surrogates and NUL. No crate matches by these rules: `glob`, `globset`, `glob-match`, `fast-glob` and `wax` read paths, with `[!...]`, braces, escapes or separators; `wildmatch` has no sets; `wildcard` escapes with `\`.
 

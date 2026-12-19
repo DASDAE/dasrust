@@ -12,6 +12,7 @@ use pyo3::prelude::*;
 use super::{spool_of, state, with_ids};
 use crate::convert::numpy;
 use crate::errors::dascore;
+use dasrust_core::catalog::positions::Positions;
 use dasrust_core::pool::locked;
 
 /// What a split has left to give.
@@ -20,10 +21,12 @@ enum Left {
     /// The first spool is being found, which a second caller may not wait
     /// for, as a generator already executing refuses it.
     Starting,
+    /// The spool's positions, the steps of windows over its kept rows and
+    /// over those dascore's positions count, and how many were given.
     Windows {
-        ids: Vec<i64>,
-        step: usize,
-        at: usize,
+        positions: Positions,
+        steps: (usize, usize),
+        given: usize,
     },
     Done,
 }
@@ -76,9 +79,16 @@ impl Split {
             return Ok(Left::Done);
         }
         let s = state(spool)?;
-        let ids = s.get().engine(py, |v| v.ordered_ids())?;
-        let step = step_of(ids.len())?;
-        Ok(Left::Windows { ids, step, at: 0 })
+        let positions = s.get().engine(py, |v| v.positions())?;
+        let steps = (
+            step_of(positions.kept().len())?,
+            step_of(positions.counted())?,
+        );
+        Ok(Left::Windows {
+            positions,
+            steps,
+            given: 0,
+        })
     }
 }
 
@@ -112,11 +122,20 @@ impl Split {
         let picked = {
             let mut left = locked(&self.left);
             match &mut *left {
-                Left::Windows { ids, step, at } if *at < ids.len() => {
-                    let end = at.saturating_add(*step).min(ids.len());
-                    let picked = ids[*at..end].to_vec();
-                    *at = end;
-                    picked
+                Left::Windows {
+                    positions,
+                    steps,
+                    given,
+                } if given.saturating_mul(steps.0) < positions.kept().len() => {
+                    let k = *given;
+                    *given += 1;
+                    let window = |step: usize| {
+                        move |n: usize| {
+                            let start = k.saturating_mul(step).min(n);
+                            Ok::<_, PyErr>((start..start.saturating_add(step).min(n)).collect())
+                        }
+                    };
+                    positions.window(window(steps.0), window(steps.1), false)?
                 }
                 _ => {
                     *left = Left::Done;

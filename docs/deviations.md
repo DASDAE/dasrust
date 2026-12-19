@@ -386,6 +386,22 @@ Test: `tests/core/test_deviations.py::TestPlanSamples`.
 
 Test: `tests/core/test_deviations.py::TestSpoolSelection::test_sample_selector_error_at_load`.
 
+### Positions are of the rows a selection keeps
+
+A value range after a sample range, or one landing in a hole between a coordinate's runs, drops rows the candidates keep, and both libraries' `len` and iteration leave them out. So does a range in units over rows holding its coordinate without units, which dascore counts as the next entry says. dascore 1.0.0b1's slices, integer arrays, boolean masks and `split` still count the dropped rows, taking positions from its index's candidates (`PatchCatalog.ordered_rows`): of patches A, B and C with B dropped, `s[1:2]` and `s[[1]]` hold none, `split(size=1)` gives an empty spool between A and C, and a mask of two raises IndexError (DASDAE/dascore#1832). dasrust's positions are of the rows `len` counts (decided 2026-12-19), so `s[1:2]` and `s[[1]]` hold C.
+
+A slice or `split` window also holds the dropped rows dascore's same window over its candidates holds, in the candidates' order. They replay to nothing, so where dascore's windows agree with its iteration, as `s[:]`, `split(count=1)`, `unselect` and windows of those do, dasrust's hold the same patches and the same contents. A window of no kept rows lists none where dascore's holds dropped rows and raises where dascore's holds none; one past the kept rows, where dascore's holds kept rows only, holds a dropped row and lists none, as its positions say.
+
+Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_positions_follow_the_selection`, `tests/core/test_spool_positions.py`.
+
+### A range in units counts rows without units by their samples
+
+A range in units keeps the candidates that hold its coordinate without units, and the replay compares their numbers with the range's. Where no row holds a coordinate in runs, dascore 1.0.0b1 counts those candidates until the spool is first read, as its count (`PatchCatalog.__len__`) replays only after a sample range, for runs, or for a range that may hold no sample; with runs anywhere in the base, it counts the kept rows from the start. Of patches A, B and C without units, `x` from 0, 20 and 25, `x=(20 * m, 29 * m)` drops A, and dascore counts 3, then 2; its suite pins that refinement (`tests/test_io/test_index/test_bounded.py::TestBoundedMetadata::test_unitless_quantity_filter`). dasrust replays to count, so `len` is 2 before and after reading (decided 2026-12-19).
+
+Positions follow each count. dascore's `s[0:1]` holds none, `s[[1]]` holds B, `split(size=1)` gives an empty spool before B and C, a mask of two raises ParameterError and one of three holds B and C. dasrust's `s[0:1]` holds B, `s[[1]]` holds C, `split(size=1)` gives B and C, a mask of two holds them and one of three raises ParameterError.
+
+Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_a_range_in_units_drops_rows_without_units`.
+
 ## Spools
 
 ### Re-planned members load as the plain path loads them

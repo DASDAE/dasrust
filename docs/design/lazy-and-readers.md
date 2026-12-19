@@ -230,7 +230,7 @@ Declining is a normal, silent answer: the whole file goes to dascore's FiberIO, 
 | DASDAE | legacy patch groups (no `__attrs_coords_separate__`: every PyTables-written file and pickled attr); missing version; a dataset among patch groups; a group named like a node; undeclared coordinate nodes; a dangling soft link in an old-style group (dascore crashes there, so the native kernel declines to match, unlike P3b) |
 | PRODML | compound `GaugeLength` (both readers then fail alike) |
 | Febus | a zone dataset that is not 3-D; any zone that may hold power spectral density (a dataset name holding PSD, or `DataDomain` [4, 3, 13]), which dascore skips with a warning, or refuses where no time series remain |
-| MiniSEED | what dascore's reader refuses: a record cut short or bytes past the last, a failed CRC, a rate not positive and finite, a version 2 record without blockette 1000, an encoding mapped to no dtype; and identifiers past ASCII, text and numbers in one patch, two patches of one key |
+| MiniSEED | what dascore's reader refuses: a record cut short or bytes past the last, a failed CRC, a rate not positive and finite, a version 2 record without blockette 1000, an encoding mapped to no dtype, a start the C library refuses (a year before 1678 as the header states it, or exactly 1902-001T00:00:00, version 2's on its BTIME before any correction), on a record of no samples too; and identifiers past ASCII, text and numbers in one patch, two patches of one key |
 | per read | a window the kernel cannot place: that member is read by dascore inside the fill (§4.2) |
 
 ### 5.6 dascore objects into dasrust, without copying data

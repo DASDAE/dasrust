@@ -81,6 +81,14 @@ pub(crate) fn transpose_operation(dims: &[&str]) -> String {
     operation("transpose", params)
 }
 
+/// The id of `update_attrs(**params)`.
+pub(crate) fn update_operation(params: &[(String, Value)]) -> String {
+    let params = (params.iter())
+        .map(|(name, v)| (name.clone(), value_json(v)))
+        .collect();
+    operation("update_attrs", params)
+}
+
 /// `operation_id(name, params)`.
 fn operation(name: &str, params: Vec<(String, Json)>) -> String {
     let payload = vec![
@@ -117,6 +125,19 @@ fn query_json(query: &Query) -> Json {
         Query::Range(r) => Json::List(vec![end(r.start), end(r.stop)]),
         Query::Equal(label) | Query::Glob(label) => Json::str(label.as_str()),
         Query::In(labels) => Json::List(labels.iter().map(|l| Json::str(l.as_str())).collect()),
+    }
+}
+
+fn value_json(value: &Value) -> Json {
+    match value {
+        Value::Null => Json::Null,
+        Value::Bool(b) => tagged("$bool", Json::Bool(*b)),
+        Value::Int(i) => Json::Int((*i).into()),
+        Value::Float(x) => float_json(*x),
+        Value::Str(s) => Json::str(&**s),
+        Value::Time(ns) => tagged("$datetime64", Json::Int((*ns).into())),
+        Value::Duration(ns) => tagged("$timedelta64", Json::Int((*ns).into())),
+        Value::List(items) => Json::List(items.iter().map(value_json).collect()),
     }
 }
 

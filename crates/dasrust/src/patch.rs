@@ -10,7 +10,7 @@ use dasrust_core::values::CoordDType;
 use dasrust_core::values::text::py_list;
 use ndarray::ArrayViewD;
 
-use crate::attrs::Attrs;
+use crate::attrs::{Attrs, Value};
 use crate::data::{Data, Element};
 use crate::error::{Error, Result};
 use crate::ids;
@@ -151,6 +151,42 @@ impl Patch {
         })))
     }
 
+    /// This patch with these attributes set (`Patch.update_attrs`): raw, as
+    /// nothing here validates them, and where one changed, the data id
+    /// dascore derives for the change, unless the change states its own.
+    pub fn update_attrs<K: AsRef<str>, V: Into<Value>>(
+        &self,
+        changes: impl IntoIterator<Item = (K, V)>,
+    ) -> Result<Patch> {
+        let before = &self.0.attrs;
+        let mut attrs = before.clone();
+        let mut named: Vec<String> = vec![];
+        for (name, value) in changes {
+            let name = name.as_ref();
+            attrs.insert(name, value);
+            if !UNSTAMPED.contains(&name) && !named.iter().any(|n| n == name) {
+                named.push(name.to_string());
+            }
+        }
+        let params: Vec<(String, Value)> = (named.into_iter())
+            .map(|name| {
+                let value = attrs.get(&name).cloned().expect("an attribute set");
+                (name, value)
+            })
+            .collect();
+        let changed = (params.iter()).any(|(name, value)| !equal(before.get(name), Some(value)));
+        let given = attrs.get("data_id") != before.get("data_id");
+        if changed && !given {
+            let operation = ids::update_operation(&params);
+            attrs = ids::restamped(&attrs, |base| ids::derived(base, &operation));
+        }
+        Ok(Patch(Arc::new(Inner {
+            coords: self.0.coords.clone(),
+            attrs,
+            data: self.0.data.clone(),
+        })))
+    }
+
     /// Refuse names no coordinate has (`_check_coord_names`).
     fn known<'a>(&self, names: impl Iterator<Item = &'a str>) -> Result<()> {
         let mut unknown: Vec<&str> = names.filter(|n| self.0.coords.entry(n).is_none()).collect();
@@ -205,6 +241,18 @@ impl Patch {
     }
 }
 
+/// What an attrs change never counts as a change of: which data a patch is,
+/// and how it was reached (`_UNSTAMPED`).
+const UNSTAMPED: [&str; 3] = ["origin_id", "data_id", "history"];
+
+/// Whether two attribute values are one, NaN being NaN (`values_equal`).
+fn equal(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (Some(Value::Float(x)), Some(Value::Float(y))) => x == y || (x.is_nan() && y.is_nan()),
+        _ => a == b,
+    }
+}
+
 /// Whether a coordinate riding no dimension changed, which no window of
 /// the data says (`_only_the_window_moved`).
 fn loose_moved(before: &CoordManager, after: &CoordManager) -> Result<bool> {
@@ -224,7 +272,6 @@ fn loose_moved(before: &CoordManager, after: &CoordManager) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attrs::Value;
     use crate::coords::{exact_time, labels, manager, range};
     use crate::select::{End, Range};
     use dasrust_core::lazy::recipe::Recipe;
@@ -472,6 +519,24 @@ mod tests {
         );
         assert_eq!(refused(patch.transpose(&["time"])), Kind::Parameter);
         assert_eq!(refused(patch.transpose(&["time", "time"])), Kind::Parameter);
+    }
+
+    #[test]
+    fn new_attrs_derive_an_id_unless_they_state_one() {
+        let patch = identified();
+        let out = patch.update_attrs([("tag", "x")]).unwrap();
+        assert_eq!(out.attrs().get("tag"), Some(&Value::from("x")));
+        assert!(!out.attrs().is_complete());
+        let params = [("tag".to_string(), Value::from("x"))];
+        let expected = ids::derived("base", &ids::update_operation(&params));
+        assert_eq!(data_id(&out), Some(&Value::from(expected)));
+        let same = out.update_attrs([("tag", "x")]).unwrap();
+        assert_eq!(data_id(&same), data_id(&out));
+        let stated = patch
+            .update_attrs([("tag", "y"), ("data_id", "mine")])
+            .unwrap();
+        assert_eq!(data_id(&stated), Some(&Value::from("mine")));
+        assert_eq!(values(&out), values(&patch));
     }
 
     #[test]

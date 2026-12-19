@@ -224,8 +224,13 @@ fn chosen(
             let number = match percent(amount) {
                 // a position, whatever its units
                 _ if counted => amount.parts().0.into(),
-                Some(percent) => compatible(coord, Bound::Percent(percent), false)?
-                    .expect("a percent of the labels' span"),
+                Some(percent) => {
+                    // in float64, as dascore has it of an array of sources
+                    let span = (coord.max()? - coord.min()?)?;
+                    let share = (Num::f64(percent / 100.0) * span)?;
+                    let at = compatible(coord, Bound::Value(share), true)?;
+                    at.expect("a percent of the labels' span")
+                }
                 None => Num::from(converted(coord, dim, amount)?),
             };
             Column::from_nums(&number.dtype(), [number]).expect("a number")

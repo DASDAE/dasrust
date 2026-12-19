@@ -1,10 +1,12 @@
 //! `scan` and `scan_to_df`: dascore's, the engine answering for the
 //! built-in readers it stands for (`provider`), so the walk, hints,
-//! reports and ids are dascore's and the engine reads the files.
+//! reports and ids are dascore's and the engine reads the files. The bar
+//! a scan draws is stopped where it raises (`progress::stopped`).
 
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+use super::progress::stopped;
 use super::provider::natively;
 use crate::py::Maybe;
 
@@ -38,9 +40,8 @@ pub fn scan<'py>(
         "on_error",
         on_error.or("warn".into_pyobject(py)?.into_any()),
     )?;
-    natively(py, || {
-        python!(py, "dascore", "scan")?.call((path,), Some(&kwargs))
-    })
+    let scan = || python!(py, "dascore", "scan")?.call((path,), Some(&kwargs));
+    natively(py, || stopped(py, scan))
 }
 
 /// Scan a path, returning a frame of its contents.
@@ -71,7 +72,6 @@ pub fn scan_to_df<'py>(
         "exclude",
         exclude.or(("history",).into_pyobject(py)?.into_any()),
     )?;
-    natively(py, || {
-        python!(py, "dascore", "scan_to_df")?.call((path,), Some(&kwargs))
-    })
+    let scan = || python!(py, "dascore", "scan_to_df")?.call((path,), Some(&kwargs));
+    natively(py, || stopped(py, scan))
 }

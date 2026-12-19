@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 dasrust-core = { path = "../dasrust-core" }
+dasrust = { path = "../dasrust" }
 arrow-array = "60.1"
 arrow-buffer = "60.1"
 arrow-data = { version = "60.1", features = ["ffi"] }

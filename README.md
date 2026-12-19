@@ -2,9 +2,30 @@
 
 Rust implementations of [dascore](https://github.com/DASDAE/dascore)'s spool, catalog, coordinates and lazy arrays, behind thin Python wrappers.
 
+## Installation
+
+DASRust needs Python 3.13 or newer. There are wheels for Linux (x86_64, arm64), macOS (Intel, Apple silicon) and Windows (x86_64), so no Rust compiler is needed.
+
+With pip:
+
 ```bash
 pip install dasrust
 ```
+
+With uv, name the dascore version too. DASRust depends on a pre-release of dascore, which uv installs only when asked for it:
+
+```bash
+uv pip install dasrust dascore==1.0.0b1   # in an environment
+uv add dasrust dascore==1.0.0b1           # in a project
+```
+
+For Rust, with no Python:
+
+```bash
+cargo add dasrust
+```
+
+## Usage
 
 ```python
 import dasrust as dc   # in place of: import dascore as dc

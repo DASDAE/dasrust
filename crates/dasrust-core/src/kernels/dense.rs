@@ -50,7 +50,9 @@ impl Dense {
     /// would lie outside it, or where ndarray could not address its layout
     /// (`addressable`). An empty array has no element to place, so its
     /// offset is taken as 0: its first element's address is the buffer's,
-    /// never a pointer outside it.
+    /// never a pointer outside it. An axis of length 0 or 1 moves to no
+    /// other element, so its stride is taken as 0, whatever it was given
+    /// (numpy's are arbitrary there), and no consumer turns it around.
     pub fn viewing(
         buffer: Buffer,
         offset: usize,
@@ -63,6 +65,9 @@ impl Dense {
         }
         let empty = shape.contains(&0);
         let offset = if empty { 0 } else { offset };
+        let strides: Vec<isize> = (shape.iter().zip(strides))
+            .map(|(&n, s)| if n > 1 { s } else { 0 })
+            .collect();
         let (low, high) = reach(itemsize, &shape, &strides)?;
         let inside = empty
             || (isize::try_from(offset).ok())
@@ -356,6 +361,23 @@ mod tests {
         let broadcast = Dense::viewing(one, 0, vec![many], vec![0], 8).unwrap();
         assert_eq!(broadcast.size(), many);
         assert!(!addressable(&[many, 8], &[0, 0], 8));
+    }
+
+    #[test]
+    fn an_axis_of_one_element_moves_nowhere() {
+        let buffer = Buffer::from_vec(vec![7u8, 8, 9]);
+        let one = Dense::viewing(buffer.clone(), 0, vec![1], vec![isize::MIN], 1).unwrap();
+        assert_eq!(one.strides(), [0]);
+        let rows = Dense::viewing(
+            buffer,
+            2,
+            vec![1, 3, 0],
+            vec![isize::MIN, -1, isize::MAX],
+            1,
+        );
+        assert_eq!(rows.unwrap().strides(), [0, -1, 0]);
+        let view = crate::kernels::lanes::view::<u8>(&one).unwrap();
+        assert_eq!(view.iter().copied().collect::<Vec<_>>(), [7]);
     }
 
     #[test]

@@ -66,18 +66,23 @@ pub fn view<T: Plain>(dense: &Dense) -> Option<ArrayViewD<'_, T>> {
             first = first.wrapping_offset(s * (n as isize - 1));
         }
     }
-    let steps: Vec<usize> = dense
-        .strides()
-        .iter()
-        .map(|s| (s.unsigned_abs()) / item as usize)
+    // an axis of one element steps nowhere, and is never turned around
+    let steps: Vec<usize> = (dense.shape().iter().zip(dense.strides()))
+        .map(|(&n, s)| {
+            if n > 1 {
+                s.unsigned_abs() / item as usize
+            } else {
+                0
+            }
+        })
         .collect();
     let shape = IxDyn(dense.shape()).strides(IxDyn(&steps));
     // SAFETY: the elements lie in the buffer, and the layout is one ndarray
     // can address (`Dense::viewing`), aligned and of T's size, any bytes of
     // which are a T (`Plain`), and the buffer is never written.
     let mut out: ArrayViewD<'_, T> = unsafe { ArrayViewD::from_shape_ptr(shape, first.cast()) };
-    for (axis, &s) in dense.strides().iter().enumerate() {
-        if s < 0 {
+    for (axis, (&n, &s)) in dense.shape().iter().zip(dense.strides()).enumerate() {
+        if n > 1 && s < 0 {
             out.invert_axis(Axis(axis));
         }
     }

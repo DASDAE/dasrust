@@ -25,4 +25,4 @@ The pool's threads are the build script's `threaded` cfg: `parallel` on, for a t
 
 The Rust API (`crates/dasrust`) builds on the core's data model and `kernels`, which fill lazy data, and forwards the rest under the core's names: `spool` for memory spools, `index` for directory spools (P2b), `readers` for `read`, `scan` and `get_format`, `hdf5` for the HDF5 formats, `parallel` for the pool's threads. All are on by default, as seis builds it. A WebAssembly build turns the defaults off and names what it needs short of `index` and `parallel`; the bindings name every feature, and `parallel` only off wasm, as they do the core's. Without `readers`, data is filled from memory and constants alone.
 
-`scripts/check.sh rust` lints the Rust API without features and with each alone, tests it without features, and checks it for `wasm32-unknown-unknown` with `spool,hdf5`.
+`scripts/check.sh rust` lints the Rust API without features and with each alone, tests it without features and with `spool,readers`, its spools and reads on the calling thread, and checks it for `wasm32-unknown-unknown` with `spool,hdf5`.

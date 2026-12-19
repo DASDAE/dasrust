@@ -213,6 +213,29 @@ fn a_merged_spool_selects_and_merges_again() {
     assert_eq!(shapes(&cut.load_all().unwrap()), [[1, 10], [1, 5]]);
 }
 
+/// A merged spool selected and merged again plans over the first merge's
+/// members, as dascore does (`collapse_working_df`): the member holding an
+/// attr that would refuse the first output is left out, and the second
+/// merge reads.
+#[test]
+fn a_merge_again_plans_over_the_first_merges_members() {
+    let held = |start: i64, units: &str| {
+        let mut attrs = trace("A", start, 3).attrs().clone();
+        attrs.insert("channel_units", Value::from(units));
+        let p = trace("A", start, 3);
+        Patch::new(p.data().clone(), p.coords().clone(), attrs).unwrap()
+    };
+    let merged = Spool::new([held(0, "a"), held(3, "b")])
+        .unwrap()
+        .merge("time")
+        .unwrap();
+    assert!(merged.get(0).is_err());
+    let time = Range::times(T0, T0 + 2 * STEP);
+    let cut = merged.select(&[("time", Query::Range(time))]).unwrap();
+    let [out] = <[Patch; 1]>::try_from(cut.merge("time").unwrap().load_all().unwrap()).unwrap();
+    assert_eq!(out.shape(), [1, 3]);
+}
+
 #[test]
 fn units_spelled_two_ways_merge_as_one() {
     let out = merge(&[along(5, 5, "meter"), along(0, 5, "m")], "distance").unwrap();

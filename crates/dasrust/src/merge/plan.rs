@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use dasrust_core::assemble;
+use dasrust_core::assemble::{self, collapse};
 use dasrust_core::error::{Error as CoreError, Kind, Result as CoreResult};
 use dasrust_core::plan::along::Units;
 use dasrust_core::plan::chunk::{self, Args, Host, Length, PartInfo};
@@ -48,6 +48,7 @@ pub(crate) fn planned(planning: Planning, dim: &str) -> Result<(assemble::Planne
         over,
         residuals,
         runs,
+        ..
     } = planning;
     let stale: Vec<String> = over.trimmed(&residuals).into_iter().collect();
     let kinds: Vec<String> = KINDS.iter().map(|k| k.to_string()).collect();
@@ -70,7 +71,18 @@ pub(crate) fn planned(planning: Planning, dim: &str) -> Result<(assemble::Planne
         fill: false,
     };
     let mut host = Plain::default();
-    let planned = chunk::plan(&over.rel, &over.cands, &args, &mut host, &mut false);
+    // a collapse's members are planned by position, as a frame of members
+    // carries no row ids of its own
+    let planned = match over.raw {
+        true => {
+            let (rel, cands) = (
+                collapse::numbered(&over.rel),
+                collapse::numbered(&over.cands),
+            );
+            chunk::plan(&rel, &cands, &args, &mut host, &mut false)
+        }
+        false => chunk::plan(&over.rel, &over.cands, &args, &mut host, &mut false),
+    };
     if let Some(why) = host.declined {
         return Err(Error::unmerged(why));
     }
@@ -93,7 +105,7 @@ pub(crate) fn planned(planning: Planning, dim: &str) -> Result<(assemble::Planne
         conflict: Conflict::Raise,
         rows: over.rel,
         dim: dim.to_string(),
-        raw: false,
+        raw: over.raw,
         ranged: over.ranged,
         origins: over.origins,
         restated: over.restated,

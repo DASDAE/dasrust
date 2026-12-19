@@ -57,6 +57,11 @@ struct Inner {
 pub(crate) trait Source: Send + Sync {
     /// The patch of a row, untrimmed.
     fn patch(&self, row: i64) -> Result<Patch>;
+
+    /// The merge whose outputs the rows are, where they are one's.
+    fn merged(&self) -> Option<&crate::merge::Merged> {
+        None
+    }
 }
 
 /// A memory spool's patches, its row `k` the patch at `k - 1`.
@@ -426,6 +431,18 @@ impl Spool {
     fn realized(&self) -> Result<Arc<Relation>> {
         self.runs()?;
         Ok(self.0.view.realized()?)
+    }
+
+    /// This spool's rows, their members taking `then`'s selections after
+    /// this spool's own, as a collapsed merge's members take the view's.
+    pub(crate) fn taking(&self, then: &Spool) -> Spool {
+        let steps = [&self.0.steps[..], &then.0.steps[..]].concat();
+        Spool(Arc::new(Inner {
+            source: self.0.source.clone(),
+            view: self.0.view.narrowed(self.0.view.spec.clone()),
+            steps,
+            rows: OnceLock::new(),
+        }))
     }
 
     /// The member of a row: its patch, each selection applied in turn.

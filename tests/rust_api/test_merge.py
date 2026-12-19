@@ -112,7 +112,7 @@ def _python(patches, dim="time", **selected):
 def _rust(patches, dim="time", **selected):
     samples = selected.pop("samples", False)
     steps = [(selected, samples)] if selected else []
-    return RUST.spool(patches, steps, merge=dim)[1]
+    return RUST.spool(patches, steps, after=[("merge", dim)])[1]
 
 
 def _assert_same(got, patch):
@@ -145,6 +145,30 @@ def _assert_merged(patches, dim="time", **selected):
     rust = _rust(patches, dim, **selected)
     assert len(rust) == len(python)
     for got, patch in zip(rust, python, strict=True):
+        _assert_same(got, patch)
+    return rust
+
+
+def _assert_after(patches, steps, dim="time"):
+    """Rust merges the patches along `dim` and then takes `steps` in turn,
+    each `("merge", dim)`, `("select", queries)` or `("iselect", queries)`,
+    into Python's outputs, or the refusal each output's read gives.
+    """
+    spool = dasrust.spool(patches).chunk(**{dim: None})
+    for kind, arg in steps:
+        if kind == "merge":
+            spool = spool.chunk(**{arg: None})
+        else:
+            spool = spool.select(samples=kind == "iselect", **arg)
+    length, rust, _ = RUST.spool(
+        patches, [], members="each", after=[("merge", dim), *steps]
+    )
+    assert length == len(spool)
+    for k, got in enumerate(rust):
+        patch, error = _outcome(lambda k=k: spool[k])
+        if error is not None:
+            assert type(got) is type(error) and str(got) == str(error)
+            continue
         _assert_same(got, patch)
     return rust
 
@@ -346,6 +370,71 @@ class TestMerged:
     def test_irregular_labels(self):
         """Labels on no grid join where they touch, as one list."""
         _assert_merged([_irregular(0, 10), _irregular(200, 10), _irregular(400, 3)])
+
+
+class TestAfter:
+    """A merged spool selected and merged again, as dascore merges one
+    again: over the first merge's members, unless a selection by samples
+    comes between (`collapse_working_df`).
+    """
+
+    @staticmethod
+    def _floats(i, start, count):
+        """`count` float times a second apart from `start`, valued 1000 i on."""
+        coords = {"channel": [0], "time": start + np.arange(count) * 1.0}
+        data = np.arange(count, dtype="f8")[None] + 1000 * i
+        patch = dasrust.Patch(data=data, coords=coords, dims=("channel", "time"))
+        return patch.update_attrs(data_id=f"id{i}", origin_id=f"o{i}")
+
+    def test_merged_twice(self):
+        """A second merge keeps the first's outputs: it plans over the
+        members, whose seams kept the last one apart, not over the outputs.
+        """
+        specs = [(0.0, 10), (10.15, 10), (19.9, 10)]
+        patches = [self._floats(i, *x) for i, x in enumerate(specs)]
+        outs = _assert_after(patches, [("merge", "time")])
+        assert [o["data"].shape for o in outs] == [(1, 20), (1, 10)]
+
+    def test_merged_selected_and_merged(self):
+        """A selection then a merge plans over the members cut to it, the
+        second's own labels kept: 1 kHz traces, the second 0.1 ms late.
+        """
+
+        def trace(i, start_us, count):
+            begin = START + np.timedelta64(start_us, "us")
+            step = np.timedelta64(1, "ms")
+            time = dasrust.get_coord(start=begin, step=step, shape=(count,))
+            data = np.arange(count, dtype="f4")[None] + 1000 * i
+            coords = {"channel": [0], "time": time}
+            patch = dasrust.Patch(data=data, coords=coords, dims=("channel", "time"))
+            return patch.update_attrs(data_id=f"id{i}", origin_id=f"o{i}")
+
+        patches = [trace(0, 0, 19), trace(1, 18100, 37)]
+        us = np.timedelta64(1, "us")
+        selected = (START + 31100 * us, START + 36000 * us)
+        steps = [("select", {"time": selected}), ("merge", "time")]
+        (out,) = _assert_after(patches, steps)
+        assert out["data"][0, 0] == 1013
+
+    def test_a_member_the_selection_leaves_out(self):
+        """Attrs that would refuse the first merge's output do not refuse
+        the second's, whose members leave out the patch holding them.
+        """
+        patches = [
+            self._floats(0, 0.0, 3).update_attrs(channel_units="a"),
+            self._floats(1, 3.0, 3).update_attrs(channel_units="b"),
+        ]
+        steps = [("select", {"time": (0.0, 2.0)}), ("merge", "time")]
+        (out,) = _assert_after(patches, steps)
+        assert out["data"].shape == (1, 3)
+
+    def test_selected_by_samples_merges_the_outputs(self):
+        """A selection by samples between keeps the second merge over the
+        first's outputs.
+        """
+        specs = [(0.0, 10), (10.15, 10), (19.9, 10)]
+        patches = [self._floats(i, *x) for i, x in enumerate(specs)]
+        _assert_after(patches, [("iselect", {"time": (2, -2)}), ("merge", "time")])
 
 
 @HISTORIES

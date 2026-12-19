@@ -41,14 +41,15 @@ fn merge_defaults() -> (Vec<&'static str>, f64, f64) {
 /// A Rust spool of `patches`, an instance given twice given once, or of
 /// the patches the Rust API reads at `path`, put through `steps` in turn,
 /// each `(queries, samples)`, each spool's members read after it is made
-/// where `realize`, then merged along `merge` where given: its length, its
-/// members as the patch hooks give a patch, made by `members` (`"iter"`,
-/// `"get"` or `"load_all"`), and whether every member was lazy as made. A
-/// query reads as the patch hooks read one; a list of other than text, a
-/// set, a number, a time, a bool or None as a `Query::Value`. A refusal is
-/// raised.
+/// where `realize`, then through `after` in turn, each `("merge", dim)`,
+/// `("select", queries)` or `("iselect", queries)`: its length, its members
+/// as the patch hooks give a patch, made by `members` (`"iter"`, `"get"` or
+/// `"load_all"`, or `"each"`, each by `get` or the error it raised), and
+/// whether every member was lazy as made. A query reads
+/// as the patch hooks read one; a list of other than text, a set, a number,
+/// a time, a bool or None as a `Query::Value`. A refusal is raised.
 #[pyfunction]
-#[pyo3(signature = (patches, steps, realize=false, members="iter", path=None, merge=None))]
+#[pyo3(signature = (patches, steps, realize=false, members="iter", path=None, after=None))]
 fn spool<'py>(
     py: Python<'py>,
     patches: &Bound<'py, PyList>,
@@ -56,8 +57,8 @@ fn spool<'py>(
     realize: bool,
     members: &str,
     path: Option<PathBuf>,
-    merge: Option<&str>,
-) -> PyResult<(usize, Vec<Bound<'py, PyDict>>, bool)> {
+    after: Option<&Bound<'py, PyList>>,
+) -> PyResult<(usize, Vec<Bound<'py, PyAny>>, bool)> {
     let given = match path {
         Some(path) => dasrust::read(&path).map_err(|e| raised(py, e))?,
         None => instances(patches)?,
@@ -65,29 +66,30 @@ fn spool<'py>(
     let mut spool = Spool::new(given).map_err(|e| raised(py, e))?;
     for step in steps.iter() {
         let (queries, samples): (Bound<'py, PyDict>, bool) = step.extract()?;
-        let names: Vec<String> = queries.keys().extract()?;
-        let value = |n: &String| queries.as_any().get_item(n);
-        spool = if samples {
-            let asked = (names.iter())
-                .map(|n| Ok((n.as_str(), samples_in(&value(n)?)?)))
-                .collect::<PyResult<Vec<_>>>()?;
-            spool.iselect(&asked)
-        } else {
-            let asked = (names.iter())
-                .map(|n| Ok((n.as_str(), spool_query_in(&value(n)?)?)))
-                .collect::<PyResult<Vec<_>>>()?;
-            spool.select(&asked)
-        }
-        .map_err(|e| raised(py, e))?;
+        spool = selected(&spool, &queries, samples)?.map_err(|e| raised(py, e))?;
         if realize {
             let read: dasrust::Result<Vec<Patch>> = spool.iter().collect();
             read.map_err(|e| raised(py, e))?;
         }
     }
-    if let Some(dim) = merge {
-        spool = spool.merge(dim).map_err(|e| raised(py, e))?;
+    for op in after.into_iter().flat_map(|a| a.iter()) {
+        let (kind, arg): (String, Bound<'py, PyAny>) = op.extract()?;
+        spool = match kind.as_str() {
+            "merge" => Ok(spool.merge(arg.extract::<&str>()?)),
+            "select" => selected(&spool, arg.cast::<PyDict>()?, false),
+            "iselect" => selected(&spool, arg.cast::<PyDict>()?, true),
+            other => return Err(PyTypeError::new_err(format!("no step {other:?}"))),
+        }?
+        .map_err(|e| raised(py, e))?;
     }
     let len = spool.len().map_err(|e| raised(py, e))?;
+    if members == "each" {
+        let each = (0..len).map(|i| match spool.get(i) {
+            Ok(p) => answer(py, &p).map(Bound::into_any),
+            Err(e) => Ok(raised(py, e).into_value(py).into_bound(py).into_any()),
+        });
+        return Ok((len, each.collect::<PyResult<_>>()?, false));
+    }
     let made: dasrust::Result<Vec<Patch>> = match members {
         "iter" => spool.iter().collect(),
         "get" => (0..len).map(|i| spool.get(i)).collect(),
@@ -98,9 +100,31 @@ fn spool<'py>(
     let lazy = made.iter().all(|p| !p.is_loaded());
     let answers = made
         .iter()
-        .map(|p| answer(py, p))
+        .map(|p| answer(py, p).map(Bound::into_any))
         .collect::<PyResult<_>>()?;
     Ok((len, answers, lazy))
+}
+
+/// The spool's members these queries select, by their values, or by their
+/// samples where `samples`.
+fn selected(
+    spool: &Spool,
+    queries: &Bound<'_, PyDict>,
+    samples: bool,
+) -> PyResult<dasrust::Result<Spool>> {
+    let names: Vec<String> = queries.keys().extract()?;
+    let value = |n: &String| queries.as_any().get_item(n);
+    Ok(if samples {
+        let asked = (names.iter())
+            .map(|n| Ok((n.as_str(), samples_in(&value(n)?)?)))
+            .collect::<PyResult<Vec<_>>>()?;
+        spool.iselect(&asked)
+    } else {
+        let asked = (names.iter())
+            .map(|n| Ok((n.as_str(), spool_query_in(&value(n)?)?)))
+            .collect::<PyResult<Vec<_>>>()?;
+        spool.select(&asked)
+    })
 }
 
 /// Dasrust patches as Rust ones, each instance once: those dascore's

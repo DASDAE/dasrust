@@ -17,6 +17,7 @@ mod plan;
 pub use plan::{KINDS, SAMPLING_TOLERANCE};
 
 use dasrust_core::assemble::Planned;
+use dasrust_core::catalog::residual::Residuals;
 use dasrust_core::error::Kind;
 use dasrust_core::relation::Relation;
 
@@ -29,7 +30,26 @@ use crate::spool::{Source, Spool};
 /// output that cannot merge is refused only where it is read.
 pub(crate) struct Merged {
     plan: Planned,
+    /// The spool whose members the plan's rows are, made with every
+    /// selection they take.
     parent: Spool,
+    /// The selections a collapsed plan's members take after their first
+    /// merge's parent's, as a later collapse replays them; none otherwise.
+    outer: Residuals,
+}
+
+impl Merged {
+    pub(crate) fn plan(&self) -> &Planned {
+        &self.plan
+    }
+
+    pub(crate) fn parent(&self) -> &Spool {
+        &self.parent
+    }
+
+    pub(crate) fn outer(&self) -> &Residuals {
+        &self.outer
+    }
 }
 
 impl Source for Merged {
@@ -40,13 +60,25 @@ impl Source for Merged {
         let member = |at: usize| (self.parent).member(self.plan.rows.rows.patch_row.value(at));
         output::assembled(&self.plan, output, member)
     }
+
+    fn merged(&self) -> Option<&Merged> {
+        Some(self)
+    }
 }
 
 /// The spool's members merged along `dim`: the outputs, an output a
 /// stretch of members that touch or overlap, and their rows, in the
 /// planner's order. Planning refuses what dascore's planning refuses.
 pub(crate) fn merged(spool: &Spool, dim: &str) -> Result<(Merged, Relation)> {
-    let (plan, rows) = plan::planned(spool.planning(dim)?, dim)?;
-    let parent = spool.clone();
-    Ok((Merged { plan, parent }, rows))
+    let planning = spool.planning(dim)?;
+    let (parent, outer) = (planning.parent.clone(), planning.over.outer.clone());
+    let (plan, rows) = plan::planned(planning, dim)?;
+    Ok((
+        Merged {
+            plan,
+            parent,
+            outer,
+        },
+        rows,
+    ))
 }

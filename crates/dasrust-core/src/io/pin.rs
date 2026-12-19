@@ -1,7 +1,8 @@
 //! The dascore release a `pyproject.toml` pins: its one requirement on
-//! dascore in `[project].dependencies`, which must read `dascore==<release>`
-//! (spaces around `==` allowed), the release a public version as PEP 440
-//! spells it. The build script reads it, so any other form fails the build.
+//! dascore in `[project].dependencies`, which must read `dascore==` and a
+//! public version in PEP 440's canonical form, without an epoch or a local
+//! part (spaces around `==` and letters in any case allowed). The build
+//! script reads it, so any other form fails the build.
 
 /// The release `[project].dependencies` pins dascore to, or why it pins none.
 pub fn dependency_pin(project: &str) -> Result<&str, String> {
@@ -13,7 +14,12 @@ pub fn dependency_pin(project: &str) -> Result<&str, String> {
     if named.next().is_some() {
         return Err("more than one requirement on dascore in [project].dependencies".into());
     }
-    release(found).ok_or_else(|| format!("the requirement {found:?} is not dascore==<release>"))
+    release(found).ok_or_else(|| {
+        format!(
+            "the requirement {found:?} is not dascore== a public version in canonical \
+             form, without an epoch or a local part"
+        )
+    })
 }
 
 /// A requirement's name, as PEP 503 normalizes it.
@@ -36,9 +42,9 @@ fn release(requirement: &str) -> Option<&str> {
     is_version(out).then_some(out)
 }
 
-/// Whether `text` is a public version as PEP 440 spells it, its letters in
-/// any case: a release `N(.N)*`, then optionally a pre-release (`aN`, `bN`
-/// or `rcN`), a `.postN` and a `.devN`.
+/// Whether `text` is a public version in PEP 440's canonical form, without
+/// an epoch, its letters in any case: a release `N(.N)*`, then optionally a
+/// pre-release (`aN`, `bN` or `rcN`), a `.postN` and a `.devN`.
 fn is_version(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     let mut rest = text.as_str();
@@ -174,6 +180,7 @@ mod tests {
             "\"dascore==1.0b\"",
             "\"dascore==1.0.post\"",
             "\"dascore==1.0.0b1+local\"",
+            "\"dascore==1!1.0\"",
             "\"dascore==\"",
             "\"dascore[extras]==1.0.0b1\"",
             "\"dascore==1.0.0b1; python_version >= '3.13'\"",

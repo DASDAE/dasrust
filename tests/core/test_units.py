@@ -195,6 +195,22 @@ class TestNames:
             lambda dc: dc.get_coord(data=np.arange(3.0), units="m").convert_units(text)
         )
 
+    @pytest.mark.parametrize(
+        ("first", "then"),
+        [
+            ("milliarcseconds", "mas"),
+            ("kilometer_per_seconds", "kps"),
+            ("kmps", "kilometer_per_second"),
+        ],
+    )
+    def test_units_a_parse_replaces(self, first, then):
+        """Reading a prefixed name, pint makes a prefixed unit over the unit
+        it defines by that name; the core leaves that unit to dascore.
+        """
+        du.get_quantity(first)
+        assert _engine.units_core("spelled", then) == (False, None)
+        both(lambda dc: dc.get_coord(data=np.arange(3.0), units=then).unit_str)
+
     @pytest.mark.parametrize("text", ["m (1e-9)", "m (3)", "strain (1e-9)"])
     def test_bracketed_factors_warn_as_dascore(self, text):
         """A bracketed number is left to dascore, which warns about it."""

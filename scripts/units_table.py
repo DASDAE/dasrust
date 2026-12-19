@@ -117,7 +117,9 @@ class Table:
         return "&[" + ", ".join(terms) + "]"
 
     def is_native(self, d) -> bool:
-        """Whether the core reads a unit: multiplicative all the way down."""
+        """Whether the core reads a unit: multiplicative all the way down,
+        and none that a parse can replace.
+        """
         if d.name not in self.native:
             self.native[d.name] = False
             own = d.is_multiplicative and math.isfinite(d.converter.scale)
@@ -127,9 +129,20 @@ class Table:
                 if not k.startswith("[")
             ]
             refs = [self.ureg._units[k] for k in under if k]
-            ok = own and not d.name.startswith("delta_")
+            ok = own and not d.name.startswith("delta_") and not self.replaced(d)
             self.native[d.name] = ok and all(self.is_native(r) for r in refs)
         return self.native[d.name]
+
+    def replaced(self, d) -> bool:
+        """Whether pint can make a prefixed unit over one it defines: its
+        name a prefix's and another unit's, which `get_name` keys a prefixed
+        unit by as it reads one (`milliarcsecond`, after `milliarcseconds`).
+        """
+        return self.keys.get(d.name) is d and any(
+            d.name.startswith(p.name) and d.name[len(p.name) :] in self.index
+            for p in self.prefixes
+            if p.name
+        )
 
     def def_rows(self) -> list[str]:
         """Each unit definition."""

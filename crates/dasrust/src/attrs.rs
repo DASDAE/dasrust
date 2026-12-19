@@ -1,0 +1,145 @@
+//! A patch's attributes: named values in order, marked complete where they
+//! equal what dascore's validated attrs would hold, raw otherwise.
+
+use std::sync::Arc;
+
+/// One attribute's value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(Arc<str>),
+    /// Nanoseconds since the epoch.
+    Time(i64),
+    /// Nanoseconds.
+    Duration(i64),
+    List(Vec<Value>),
+}
+
+impl From<bool> for Value {
+    fn from(value: bool) -> Value {
+        Value::Bool(value)
+    }
+}
+
+impl From<i64> for Value {
+    fn from(value: i64) -> Value {
+        Value::Int(value)
+    }
+}
+
+impl From<f64> for Value {
+    fn from(value: f64) -> Value {
+        Value::Float(value)
+    }
+}
+
+impl From<&str> for Value {
+    fn from(value: &str) -> Value {
+        Value::Str(value.into())
+    }
+}
+
+impl From<String> for Value {
+    fn from(value: String) -> Value {
+        Value::Str(value.into())
+    }
+}
+
+impl From<Vec<Value>> for Value {
+    fn from(value: Vec<Value>) -> Value {
+        Value::List(value)
+    }
+}
+
+/// Attributes by name, in the order first given; cheap to clone, so a
+/// selection shares its patch's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Attrs {
+    entries: Arc<Vec<(Arc<str>, Value)>>,
+    complete: bool,
+}
+
+impl Attrs {
+    /// No attributes, raw.
+    pub fn new() -> Attrs {
+        Attrs::default()
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.entries
+            .iter()
+            .find(|(n, _)| &**n == name)
+            .map(|(_, v)| v)
+    }
+
+    /// Set an attribute, in its place where it is already held. A change
+    /// leaves the attributes raw, as nothing here validates them.
+    pub fn insert(&mut self, name: &str, value: impl Into<Value>) {
+        let value = value.into();
+        let entries = Arc::make_mut(&mut self.entries);
+        match entries.iter_mut().find(|(n, _)| &**n == name) {
+            Some((_, held)) => *held = value,
+            None => entries.push((name.into(), value)),
+        }
+        self.complete = false;
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.entries.iter().map(|(n, v)| (&**n, v))
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Whether these equal what dascore's validated attrs hold, defaults
+    /// and ids included; raw attributes are only what was stated.
+    pub fn is_complete(&self) -> bool {
+        self.complete
+    }
+}
+
+impl<K: AsRef<str>, V: Into<Value>> FromIterator<(K, V)> for Attrs {
+    /// Raw attributes; a name given again takes its last value.
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(items: I) -> Attrs {
+        let mut out = Attrs::new();
+        for (name, value) in items {
+            out.insert(name.as_ref(), value);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_set_again_keeps_its_place() {
+        let mut attrs: Attrs = [("tag", Value::from("a")), ("station", "STA".into())]
+            .into_iter()
+            .collect();
+        attrs.insert("tag", "b");
+        let names: Vec<&str> = attrs.iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["tag", "station"]);
+        assert_eq!(attrs.get("tag"), Some(&Value::from("b")));
+        assert_eq!(attrs.get("network"), None);
+    }
+
+    #[test]
+    fn a_clone_is_unchanged_by_the_original() {
+        let mut attrs = Attrs::new();
+        attrs.insert("tag", "a");
+        let copy = attrs.clone();
+        attrs.insert("tag", "b");
+        assert_eq!(copy.get("tag"), Some(&Value::from("a")));
+        assert!(!attrs.is_complete());
+    }
+}

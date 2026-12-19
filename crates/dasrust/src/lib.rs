@@ -1,0 +1,27 @@
+//! Patches of DAS and seismic data in Rust, on dasrust's engine: data that
+//! is lazy or read in place from the caller's memory, the coordinates
+//! labelling it as dascore labels it, and selection by value with dascore's
+//! answers. No Python is needed.
+//!
+//! The stable surface is what this crate defines and the engine types it
+//! re-exports below; `docs/design/rust-api.md` states what may change.
+
+mod attrs;
+mod coords;
+mod data;
+mod error;
+mod patch;
+mod select;
+
+pub use attrs::{Attrs, Value};
+pub use coords::{MAX_INDEX_RUNS, Number, exact_time, labels, manager, range};
+pub use data::{Data, Element};
+pub use error::{Error, Result};
+pub use patch::Patch;
+pub use select::{End, Indexer, Range, select_indexers};
+
+pub use dasrust_core::coords::Coord;
+pub use dasrust_core::lazy::recipe::Recipe;
+pub use dasrust_core::lazy::source::Region;
+pub use dasrust_core::manager::CoordManager;
+pub use dasrust_core::values::{CoordDType, DType};

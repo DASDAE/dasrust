@@ -12,6 +12,7 @@ states but those stated below, which the format's attrs class converts.
 """
 
 import importlib.util
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -430,6 +431,18 @@ class TestLoads:
         """A scanned patch whose file cannot be opened again: Io."""
         _write_mseed(tmp_path / "one.mseed", sorted(MSEED)[0])
         assert _under_limit(tmp_path, 50, "fill") == "Io"
+
+    def test_a_path_not_utf8_is_unsupported(self, tmp_path):
+        """Refused as it is read, rather than loaded from another name."""
+        name = os.path.join(os.fsencode(tmp_path), b"\xff.mseed")
+        try:
+            _write_mseed(Path(os.fsdecode(name)), sorted(MSEED)[0])
+        except OSError:
+            pytest.skip("the file system takes no such name")
+        for find in (API.read, API.scan):
+            with pytest.raises(ValueError, match="not UTF-8") as error:
+                find(os.fsdecode(name))
+            assert error.value.args[0] == "Unsupported"
 
     def test_a_record_not_decoded_is_declined(self, tmp_path):
         """A file whose samples do not decode, found as it reads: Declined."""

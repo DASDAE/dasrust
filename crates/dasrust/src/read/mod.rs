@@ -91,6 +91,10 @@ fn unsupported(path: &Path, why: String) -> Error {
 /// A file's patches, its file held for their reads or not.
 fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
     let file = Arc::new(open(path)?);
+    // a stored array names its file in text, which loads open
+    if file.path.to_str().is_none() {
+        return Err(unsupported(path, "a path that is not UTF-8".into()));
+    }
     let Some((name, version)) = detect(&file, path)? else {
         return Err(unsupported(path, "no reader claims it".into()));
     };

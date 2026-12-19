@@ -1,6 +1,6 @@
 # The core's Cargo features
 
-`dasrust-core` builds whole by default, as the bindings and the fuzz targets use it. A crate that builds on the core for its coordinates or its kernels turns the default features off and names the parts it needs: each feature brings its modules and their dependencies, and nothing else changes. Without `parallel`, or on wasm, the pool is the calling thread, with the same results.
+`dasrust-core` builds whole by default, as the fuzz targets use it; the bindings name every feature, and `parallel` only off wasm, so their wasm build (Pyodide) builds no rayon. A crate that builds on the core for its coordinates or its kernels turns the default features off and names the parts it needs: each feature brings its modules and their dependencies, and nothing else changes. Without `parallel`, or on wasm, the pool is the calling thread, with the same results.
 
 | feature | what it holds | implies | dependencies |
 |---|---|---|---|

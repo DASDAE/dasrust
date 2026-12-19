@@ -81,11 +81,19 @@ const EMPTIED: &str = "No patch remained after applying load filters; the reques
                        have trimmed it to nothing.";
 
 /// Whether an error is a member's read cut to nothing by its hints, as a
-/// file of times of no step is where a selection falls in its gap: dascore's
-/// iteration skips that member (#583), and its planning counts it emptied.
-/// A file that no longer holds its patch is not one.
+/// file of times of no step is where a selection falls in its gap, which
+/// planning counts emptied. A file that no longer holds its patch is not
+/// one.
 pub(crate) fn read_empty(e: &Error) -> bool {
     matches!(e, Error::Core(e) if e.kind() == Kind::MissingPatch && e.message() == EMPTIED)
+}
+
+/// Whether an error is a member's `Kind::MissingPatch`: its read cut to
+/// nothing, or its file no longer holding its patch. dascore's iteration
+/// skips such a member (#583), as its reader, filtered to the patch's key,
+/// finds nothing in either.
+fn missing(e: &Error) -> bool {
+    matches!(e, Error::Core(e) if e.kind() == Kind::MissingPatch)
 }
 
 /// What a spool's rows stand for: the patch of each, by the row as the
@@ -310,9 +318,11 @@ impl Spool {
     }
 
     /// The member at `index`, its data still lazy where its patch's is;
-    /// `Kind::MissingPatch` with dascore's message where a selection left
-    /// it no sample its row could not tell of (a file of times of no step
-    /// whose gap the selection falls in), as dascore's `spool[i]` raises.
+    /// `Kind::MissingPatch` where none is: with dascore's message where a
+    /// selection left it no sample its row could not tell of (a file of
+    /// times of no step whose gap the selection falls in), as dascore's
+    /// `spool[i]` raises, and naming the file and the patch where its file
+    /// no longer holds it, as one rewritten since its index was updated.
     pub fn get(&self, index: usize) -> Result<Patch> {
         let rows = self.realized()?;
         if index >= rows.len() {
@@ -322,10 +332,10 @@ impl Spool {
         self.member(&rows, index)
     }
 
-    /// The members in order, each made as it is reached. A member a
-    /// selection left no sample (`get`'s `Kind::MissingPatch`) is skipped,
-    /// as dascore's iteration skips it, with no warning: the members given
-    /// may be fewer than `len`.
+    /// The members in order, each made as it is reached. A missing member
+    /// (`get`'s `Kind::MissingPatch`) is skipped, as dascore's iteration
+    /// skips it, but with no warning, where dascore warns "Skipping patch
+    /// at index k (see #583)": the members given may be fewer than `len`.
     pub fn iter(&self) -> impl Iterator<Item = Result<Patch>> + '_ {
         let (rows, failed) = match self.realized() {
             Ok(rows) => (Some(rows), None),
@@ -334,7 +344,7 @@ impl Spool {
         let count = rows.as_ref().map_or(0, |r| r.len());
         let members = (0..count)
             .map(move |i| self.member(rows.as_ref().expect("realized"), i))
-            .filter(|made| !matches!(made, Err(e) if read_empty(e)));
+            .filter(|made| !matches!(made, Err(e) if missing(e)));
         failed.map(Err).into_iter().chain(members)
     }
 
@@ -354,7 +364,7 @@ impl Spool {
             }
         });
         (loaded.into_iter())
-            .filter(|made| !matches!(made, Err(e) if read_empty(e)))
+            .filter(|made| !matches!(made, Err(e) if missing(e)))
             .collect()
     }
 

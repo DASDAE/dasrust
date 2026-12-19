@@ -390,6 +390,45 @@ class TestSelect:
             for got, patch in zip(rust, iterated, strict=True):
                 MERGE._assert_same(got, patch)
 
+    def test_a_member_its_file_no_longer_holds(self, tmp_path):
+        """A file rewritten in its format since the index was updated, its
+        first patch's key gone: dascore's member there is the emptied read's
+        `MissingPatchError`, as dasrust's is, and their iteration skips it
+        with a warning. The Rust API's names the file and the patch, and its
+        iteration and load of every member skip it, with no warning.
+        """
+
+        def two(a, b, n=600):
+            return MSEED.trace(sid=f"FDSN:XX_{a}_00_H_H_Z", count=n) + MSEED.trace(
+                sid=f"FDSN:XX_{b}_00_B_H_N", count=900
+            )
+
+        root = tmp_path / "rewritten"
+        root.mkdir()
+        (root / "a.mseed").write_bytes(two("AAA", "BBB"))
+        (root / "b.mseed").write_bytes(two("CCC", "DDD"))
+        _python(root)
+        dc.spool(root).update(progress=None)
+        (root / "a.mseed").write_bytes(two("EEE", "FFF", n=700))
+        maps = dc.get_config().directory_index_map_dir
+        each = RUST.open_spool(root, [], False, maps, None, "each")["answers"]
+        gone = f"{root / 'a.mseed'} no longer holds the MSEED 2 patch"
+        assert isinstance(each[0], MissingPatchError)
+        assert str(each[0]).startswith(gone)
+        skipping = r"^Skipping patch at index 0 \(see #583\): No patch remained"
+        for library in (dc, dasrust):
+            spool = library.spool(root)
+            with pytest.raises(MissingPatchError, match=r"^No patch remained"):
+                spool[0]
+            with pytest.warns(UserWarning, match=skipping):
+                iterated = list(spool)
+            assert len(iterated) == len(spool) - 1 == len(each) - 1
+        for by in ("iter", "load_all"):
+            rust = RUST.open_spool(root, [], False, maps, None, by)["answers"]
+            assert len(rust) == len(iterated)
+            for got, patch in zip(rust, iterated, strict=True):
+                MERGE._assert_same(got, patch)
+
     def test_counted_without_members(self, traces):
         """A select counts the rows it keeps, no member made."""
         decoded, rust = _decoded(lambda: _rust(traces, {"tag": "*BHN"}, members=False))

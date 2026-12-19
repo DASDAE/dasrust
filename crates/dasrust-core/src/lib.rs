@@ -1,4 +1,6 @@
-//! The dasrust engine: logic with no Python in it.
+//! The dasrust engine: logic with no Python in it, which the `dasrust`
+//! crate and DASRust's Python bindings build on. It is internal, and its
+//! API may change in any release: use [`dasrust`](https://docs.rs/dasrust).
 
 #[cfg(feature = "spool")]
 pub mod assemble;

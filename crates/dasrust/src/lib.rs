@@ -4,7 +4,9 @@
 //! answers. No Python is needed.
 //!
 //! The stable surface is what this crate defines and the engine types it
-//! re-exports below; `docs/design/rust-api.md` states what may change.
+//! re-exports below; the repository's
+//! [`docs/design/rust-api.md`](https://github.com/DASDAE/dasrust/blob/main/docs/design/rust-api.md)
+//! states what may change.
 
 mod attrs;
 mod coords;
@@ -60,3 +62,8 @@ pub use dasrust_core::values::tolerance::MAX_SHIFT;
 pub use dasrust_core::values::{CoordDType, DType, Num};
 /// The exact step, in nanoseconds, `exact_time` takes.
 pub use num_rational::Ratio;
+
+/// The README's example, compiled with the doctests.
+#[cfg(all(doctest, feature = "readers", feature = "spool"))]
+#[doc = include_str!("../README.md")]
+struct Readme;

@@ -1,9 +1,16 @@
 [package]
 name = "dasrust-core"
+description = "The engine behind the dasrust crate, with no stable API of its own: use dasrust"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/dasrust-core"
+readme = "README.md"
+keywords = ["das", "seismology", "geophysics", "miniseed", "dascore"]
+categories = ["science::geo"]
+include = ["/src/**/*.rs", "/build.rs", "/README.md", "/LICENSE"]
 
 [lints]
 workspace = true
@@ -19,7 +26,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 hdf5-reader = { version = "0.13.0", default-features = false, optional = true }
 # MiniSEED 2 and 3 records: EarthScope's pure-Rust port of libmseed, the
 # library dascore's reader binds.
-libmseed = { version = "=0.1.4", optional = true }
+libmseed = { version = "0.1.4", optional = true }
 ndarray = { version = "0.17", optional = true }
 num-integer = "0.1.47"
 num-rational = { version = "0.4.2", default-features = false, features = ["std"] }
@@ -72,3 +79,6 @@ hdf5 = ["readers", "dep:hdf5-reader"]
 # no dependency on wasm, but ndarray's parallel iterators would build it
 # there, so a wasm build leaves this off, as the bindings do.
 parallel = ["dep:rayon", "ndarray?/rayon"]
+
+[package.metadata.docs.rs]
+all-features = true

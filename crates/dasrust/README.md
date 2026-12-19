@@ -1,0 +1,57 @@
+# dasrust
+
+Patches and spools of DAS and seismic data in Rust, with no Python: files read natively, data lazy or read in place from the caller's memory, coordinates labelled as [dascore](https://github.com/DASDAE/dascore) labels them, and selections and merges with dascore's answers. It is the Rust API of [DASRust](https://github.com/DASDAE/dasrust), whose Python package stands in for dascore's spools, coordinates and lazy arrays.
+
+It reads miniSEED, SAC, SEG-Y, TDMS and several HDF5 DAS formats; selects patches and spools by value, by sample, by attrs and by text codes; and merges a spool's members along a dimension. Spools are held in memory: directory spools, backed by an index, are not here yet. Releases before 0.1 may change any part of the API; the [changelog](https://github.com/DASDAE/dasrust/blob/main/CHANGELOG.md) says what changed.
+
+## Usage
+
+Read a day of hourly miniSEED files, pick one station's channels over ten minutes, and join the pieces across files:
+
+```rust,no_run
+use dasrust::{Query, Range, Spool};
+
+fn main() -> dasrust::Result<()> {
+    // Each file's patches, their samples decoded only when viewed or loaded.
+    let mut patches = Vec::new();
+    for hour in 0..24 {
+        patches.extend(dasrust::read(format!("day/{hour:02}.mseed"))?);
+    }
+    let spool = Spool::new(patches)?;
+
+    // Codes are text coordinates along `channel`; times are nanoseconds
+    // since the epoch.
+    let start = 1_704_164_645_000_000_000;
+    let picked = spool.select(&[
+        ("station", Query::Equal("STA1".into())),
+        ("seed_channel", Query::Glob("HH?".into())),
+        ("time", Range::times(start, start + 600_000_000_000).into()),
+    ])?;
+
+    // One patch for each contiguous stretch, as `spool.chunk(time=None)`.
+    for patch in picked.merge("time")?.iter() {
+        let patch = patch?;
+        let samples = patch.view::<i32>()?;
+        println!("{:?} {:?}, first {:?}", patch.dims(), patch.shape(), samples.first());
+    }
+    Ok(())
+}
+```
+
+## Features
+
+Every feature is on by default:
+
+| feature | adds |
+|---|---|
+| `spool` | memory spools, their selections and merges |
+| `index` | the index of a directory's patches (directory spools are not in this API yet) |
+| `readers` | reading files: detection and the native kernels of the formats read as bytes |
+| `hdf5` | the HDF5 formats, read without the C library |
+| `parallel` | the engine's pool on threads |
+
+A WebAssembly build turns the defaults off and takes `spool`, `readers` and `hdf5`, as the repository's checks build it.
+
+## Licence
+
+MIT.

@@ -6,8 +6,8 @@
 #![cfg(all(feature = "spool", feature = "readers"))]
 
 use dasrust::{
-    Attrs, Data, Error, Kind, Label, Patch, Query, Range, Ratio, Result, Spool, Value, coordinate,
-    exact_time, labels, manager, range,
+    Attrs, Data, Error, Kind, Label, Patch, Query, Range, Ratio, Result, Samples, Spool, Value,
+    coordinate, exact_time, labels, manager, range,
 };
 
 const T0: i64 = 1_700_000_000_000_000_000;
@@ -181,4 +181,15 @@ fn a_selections_members_merge_as_selected() {
     assert_eq!(merged.len().unwrap(), 1);
     let expected: Vec<f32> = (50..150).map(|k| k as f32).collect();
     assert_eq!(samples(&merged.get(0).unwrap()), expected);
+}
+
+#[test]
+fn members_a_selection_empties_are_left_out() {
+    let spool = Spool::new([trace("A", 0, 100), trace("A", 100, 50)]).unwrap();
+    let selected = spool
+        .iselect(&[("time", Samples::Range(Some(50), Some(99)))])
+        .unwrap();
+    let merged = selected.merge("time").unwrap();
+    assert_eq!(merged.len().unwrap(), 1);
+    assert_eq!(merged.get(0).unwrap().shape(), [1, 49]);
 }

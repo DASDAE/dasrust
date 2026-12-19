@@ -129,9 +129,17 @@ impl Spool {
     /// coordinates, in the planner's order, lazy until viewed or loaded.
     /// What needs units converted, dtypes promoted or riders joined is
     /// declined as `Error::Unmerged` (`docs/design/rust-api.md`, §2.7).
+    /// Members a selection left no samples along `dim` are left out, as
+    /// dascore drops the rows a selection empties.
     #[cfg(feature = "readers")]
     pub fn merge(&self, dim: &str) -> Result<Spool> {
-        let members = self.iter().collect::<Result<Vec<Patch>>>()?;
+        let mut members = vec![];
+        for &row in self.rows()? {
+            let member = self.member(row)?;
+            if along(&member, dim) != Some(0) || along(&self.0.source.patch(row)?, dim) == Some(0) {
+                members.push(member);
+            }
+        }
         Spool::new(crate::merge::merge(&members, dim)?)
     }
 
@@ -216,6 +224,14 @@ impl Spool {
         view.give_runs(runs);
         Ok(())
     }
+}
+
+/// How many samples a patch holds along `dim`, None where it has no such
+/// dimension.
+#[cfg(feature = "readers")]
+fn along(patch: &Patch, dim: &str) -> Option<usize> {
+    let axis = patch.dims().iter().position(|d| d == dim)?;
+    Some(patch.shape()[axis])
 }
 
 impl std::fmt::Debug for Spool {

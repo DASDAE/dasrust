@@ -90,7 +90,8 @@ def _python(patches, dim="time", **selected):
 
 
 def _rust(patches, dim="time", **selected):
-    steps = [(selected, False)] if selected else []
+    samples = selected.pop("samples", False)
+    steps = [(selected, samples)] if selected else []
     return RUST.spool(patches, steps, merge=dim)[1]
 
 
@@ -215,6 +216,12 @@ class TestMerged:
         patches = [_trace(100, 50), _trace(0, 100), _trace(150, 10)]
         (out,) = _assert_merged(patches, time=window)
         np.testing.assert_array_equal(out["data"][0], np.arange(50, 150))
+
+    @pytest.mark.parametrize("window", [(50, 99), (20, None), (200, 300)])
+    def test_members_a_selection_empties_are_dropped(self, window):
+        """Members a samples selection leaves no samples are left out."""
+        patches = [_trace(0, 100), _trace(100, 50)]
+        _assert_merged(patches, time=window, samples=True)
 
     def test_a_patch_given_twice_is_one_member(self):
         """A spool holds a patch given twice once, as dascore's does."""

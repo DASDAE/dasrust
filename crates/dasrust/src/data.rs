@@ -16,7 +16,7 @@ use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::io::kernels::Natives;
 use dasrust_core::kernels::dense::{Dense, addressable, c_layout};
 use dasrust_core::lazy::block::Block;
-use dasrust_core::lazy::fill::{self, Host, NoReaders, Place, Readers};
+use dasrust_core::lazy::fill::{self, Host, NoReaders, Place};
 use dasrust_core::lazy::jobs::Task;
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{Memory, Region, Source};
@@ -395,6 +395,15 @@ impl Data {
         })
     }
 
+    /// These samples, as no window of a stored array: where nothing says
+    /// they still are one (`Patch::with_data`).
+    pub(crate) fn unstored(self) -> Data {
+        Data {
+            stored: None,
+            ..self
+        }
+    }
+
     /// The id of the window of a stored array these samples are, while they
     /// are one: where a read made them, and only slices have been taken.
     pub(crate) fn stored_id(&self) -> Option<String> {
@@ -467,11 +476,10 @@ impl Data {
         if let Some(dense) = self.loaded.dense.get() {
             return Ok(dense);
         }
-        let readers: &dyn Readers = match &self.readers {
-            Some(natives) => &**natives,
-            None => &NoReaders,
+        let dense = match &self.readers {
+            Some(natives) => crate::read::fill(&self.recipe, natives)?,
+            None => fill::prepare(&self.recipe)?.dense(&mut Unread, &NoReaders)?,
         };
-        let dense = fill::prepare(&self.recipe)?.dense(&mut Unread, readers)?;
         Ok(self.loaded.dense.get_or_init(|| dense))
     }
 }
@@ -649,7 +657,7 @@ fn native_order(recipe: Recipe) -> Result<Recipe> {
 }
 
 /// The host of a fill without an interpreter, which reads nothing itself.
-struct Unread;
+pub(crate) struct Unread;
 
 impl Host for Unread {
     fn read(&mut self, _: &Task<'_>, _: &mut Place<'_>) -> std::result::Result<(), CoreError> {

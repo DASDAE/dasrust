@@ -43,9 +43,16 @@ impl Patch {
         })))
     }
 
-    /// This patch with other data of its shape.
+    /// This patch with other data of its shape. Nothing says the data are
+    /// the ones the attrs' data id names, so it is left out and the attrs
+    /// raw, where dascore gives a random one.
     pub fn with_data(&self, data: Data) -> Result<Patch> {
-        Patch::new(data, self.0.coords.clone(), self.0.attrs.clone())
+        let mut attrs = self.0.attrs.clone();
+        if attrs.get("data_id").is_some() {
+            attrs.insert("data_id", "");
+        }
+        // nor that they are a window of the array a read stored
+        Patch::new(data.unstored(), self.0.coords.clone(), attrs)
     }
 
     pub fn dims(&self) -> &[String] {
@@ -604,6 +611,18 @@ mod tests {
             .unwrap();
         assert_eq!(data_id(&stated), Some(&Value::from("mine")));
         assert_eq!(values(&out), values(&patch));
+    }
+
+    #[test]
+    fn other_data_are_no_window_of_a_read() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/data/mseed_small.mseed"
+        );
+        let read = &crate::read(path).unwrap()[0];
+        assert!(read.data().stored_id().is_some());
+        let other = read.with_data(read.data().clone()).unwrap();
+        assert_eq!(other.data().stored_id(), None);
     }
 
     #[test]

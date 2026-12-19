@@ -1,14 +1,15 @@
 //! A read patch's attrs, built as its reader builds the dict it validates:
 //! the attrs its file's patches share, through the reader's unit steps,
 //! then the patch's own fields over them; then `PatchAttrs`' fields in
-//! order with their defaults, the rest after, and the ids the read stamps.
-//! They are complete where the class is plain `PatchAttrs` and it holds
-//! every value as given, and raw otherwise. Moves to the core's
-//! `io::native` once the core's features land.
+//! order with their defaults, the rest after, and the ids the read stamps
+//! from what they state (`_stamp_source_ids`). They are complete where the
+//! class is plain `PatchAttrs` and it holds every value as given, and raw
+//! otherwise. Moves to the core's `io::native` once the core's features
+//! land.
 
 use std::sync::Arc;
 
-use dasrust_core::io::h5::Value as Stated;
+use dasrust_core::io::h5::Value as H5Value;
 use dasrust_core::io::kernels::found::{Field, Fields, Payload, Then};
 use dasrust_core::values::Num;
 use dasrust_core::values::ids::read::Ids;
@@ -38,6 +39,21 @@ const TAG_CHARS: usize = 100;
 /// names, whose values the stamped ids replace.
 const TAKEN_OFF: [&str; 3] = ["dims", "patch_id", "processing_id"];
 
+/// The names a read stamps its ids from, then drops: the origin id a file
+/// stores, and the dims its labels were snapped on.
+const STORED_ORIGIN_ID: &str = "_stored_origin_id";
+const SNAPPED_DIMS: &str = "_snapped_dims";
+
+/// What a patch's attrs state of its read, as `_stamp_source_ids` reads
+/// them: the origin id its file stores (else empty); the data id beside
+/// it, None where dascore mints a random one; and the dims its labels were
+/// snapped on.
+pub struct Stated {
+    pub stored: String,
+    pub given: Option<String>,
+    pub snapped: Option<String>,
+}
+
 /// Attrs being built: each value, and whether `PatchAttrs` holds it as
 /// given.
 #[derive(Default)]
@@ -63,11 +79,42 @@ impl Built {
         Some(self.entries.remove(at).1)
     }
 
+    /// What the attrs state of their read: each name's text, empty where
+    /// it is unset or empty; the data id only beside a stored origin id.
+    fn stated(&self) -> Result<Stated, String> {
+        let text = |name: &str| match self.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Str(s)) => Ok(Some(s.to_string())),
+            Some(_) => Err(format!("a stated {name} that is not text")),
+        };
+        // an id unstated takes the value of its old name
+        let id = |name: &str, old: &str| match self.get(name) {
+            Some(_) => text(name),
+            None => text(old),
+        };
+        let stored = text(STORED_ORIGIN_ID)?.unwrap_or_default();
+        let origin = id("origin_id", "patch_id")?.unwrap_or_default();
+        let data = id("data_id", "processing_id")?.unwrap_or_default();
+        let given = match (stored.is_empty(), origin.is_empty() && data.is_empty()) {
+            (true, _) => Some(String::new()),
+            // `with_ids` mints both ids of attrs naming neither
+            (false, true) => None,
+            (false, false) => Some(data),
+        };
+        let snapped = text(SNAPPED_DIMS)?;
+        Ok(Stated {
+            stored,
+            given,
+            snapped,
+        })
+    }
+
     /// Each field set in turn, as the reader puts them in its dict; a
     /// value the API cannot hold is left out, and the attrs then raw.
     fn fill(&mut self, fields: &Fields) {
         for (name, field) in &fields.0 {
-            match value(field) {
+            let own = base().iter().any(|(n, _)| n == name);
+            match value(field, own) {
                 Some((value, plain)) => {
                     self.plain &= plain;
                     self.set(name, value);
@@ -116,9 +163,9 @@ fn float(value: &Value) -> Option<f64> {
     }
 }
 
-/// A field's value, and whether `PatchAttrs` holds it as given; None where
-/// it is left out.
-fn value(field: &Field) -> Option<(Value, bool)> {
+/// A field's value, and whether `PatchAttrs` holds it as given, of one of
+/// its own fields or another; None where it is left out.
+fn value(field: &Field, own: bool) -> Option<(Value, bool)> {
     Some(match field {
         Field::Text(t) => (Value::from(t.as_str()), true),
         Field::Float(x) => (Value::Float(*x), true),
@@ -136,28 +183,29 @@ fn value(field: &Field) -> Option<(Value, bool)> {
             let found = text.or(other.as_ref()).filter(|t| !t.is_empty())?;
             (Value::from(found.as_str()), false)
         }
-        Field::Attr(stated, _) => attribute(stated)?,
+        // `PatchAttrs` unpacks an array of one element for names not its own
+        Field::Attr(stated, unpack) => attribute(stated, *unpack || !own)?,
     })
 }
 
 /// An attribute's value as h5py gives it, `unbyte`d: an array of one
-/// element as that element (as `PatchAttrs` unpacks one), any other as a
-/// list, which `PatchAttrs` refuses.
-fn attribute(stated: &Stated) -> Option<(Value, bool)> {
+/// element as that element, held as given where it is unpacked; any other
+/// as a list, which `PatchAttrs` refuses.
+fn attribute(stated: &H5Value, unpacked: bool) -> Option<(Value, bool)> {
     if let Some(text) = stated.text() {
         return Some((Value::from(text), true));
     }
     let items: Vec<Value> = match stated {
-        Stated::Number(n) => return number(*n).map(|v| (v, true)),
-        Stated::Numbers(store) => store.column()?.nums().map(number).collect::<Option<_>>()?,
-        Stated::Strings { items, .. } => items
+        H5Value::Number(n) => return number(*n).map(|v| (v, true)),
+        H5Value::Numbers(store) => store.column()?.nums().map(number).collect::<Option<_>>()?,
+        H5Value::Strings { items, .. } => items
             .iter()
             .map(|b| String::from_utf8(b.clone()).ok().map(Value::from))
             .collect::<Option<_>>()?,
         _ => return None,
     };
     match <[Value; 1]>::try_from(items) {
-        Ok([one]) => Some((one, true)),
+        Ok([one]) => Some((one, unpacked)),
         Err(items) => Some((Value::List(items), false)),
     }
 }
@@ -189,8 +237,14 @@ fn kept(name: &str, value: Value) -> (Value, bool) {
 
 /// A patch's attrs: the file's shared ones through `then`, the payload's
 /// fields over them, `PatchAttrs`' fields first with their defaults, and
-/// the ids its read stamps.
-pub fn attrs(shared: &Fields, then: &[Then], payload: &Payload, ids: &Ids) -> Attrs {
+/// the ids `stamp` gives of what they state, with the ids. Refused, with
+/// why, where a name the ids are stamped from holds other than text.
+pub fn attrs(
+    shared: &Fields,
+    then: &[Then],
+    payload: &Payload,
+    stamp: impl FnOnce(&Stated) -> Ids,
+) -> Result<(Attrs, Ids), String> {
     // a payload of known names only keeps those its class takes
     let mut built = Built {
         plain: payload.class == "PatchAttrs" && !payload.known,
@@ -201,6 +255,13 @@ pub fn attrs(shared: &Fields, then: &[Then], payload: &Payload, ids: &Ids) -> At
         built.convert(step);
     }
     built.fill(&payload.fields);
+    let stated = built.stated()?;
+    let mut ids = stamp(&stated);
+    // a data id dascore mints at random is left out, the attrs raw
+    if stated.given.is_none() {
+        ids.data_id.clear();
+        built.plain = false;
+    }
     let mut entries: Vec<(Arc<str>, Value)> = vec![];
     for (name, default) in base() {
         let value = match built.remove(name) {
@@ -214,7 +275,8 @@ pub fn attrs(shared: &Fields, then: &[Then], payload: &Payload, ids: &Ids) -> At
         entries.push((name.into(), value));
     }
     for (name, value) in built.entries {
-        if TAKEN_OFF.contains(&name.as_str()) {
+        if TAKEN_OFF.contains(&name.as_str()) || [STORED_ORIGIN_ID, SNAPPED_DIMS].contains(&&*name)
+        {
             continue;
         }
         // coordinates as attrs, which `PatchAttrs` refuses
@@ -225,7 +287,7 @@ pub fn attrs(shared: &Fields, then: &[Then], payload: &Payload, ids: &Ids) -> At
         let at = entries.iter().position(|(n, _)| &**n == name);
         entries[at.expect("a field of PatchAttrs")].1 = Value::from(id.as_str());
     }
-    Attrs::stated(entries, built.plain)
+    Ok((Attrs::stated(entries, built.plain), ids))
 }
 
 #[cfg(test)]
@@ -242,11 +304,13 @@ mod tests {
         }
     }
 
-    fn ids() -> Ids {
-        Ids {
+    /// The attrs built, stamped with ids of their own.
+    fn built(shared: &Fields, then: &[Then], payload: &Payload) -> Attrs {
+        let ids = |_: &Stated| Ids {
             origin_id: "o".into(),
             data_id: "d".into(),
-        }
+        };
+        attrs(shared, then, payload, ids).unwrap().0
     }
 
     fn names(attrs: &Attrs) -> Vec<&str> {
@@ -259,12 +323,7 @@ mod tests {
             ("sample_rate", Field::Float(100.0)),
             ("tag", Field::Text("XX.00.HHZ".into())),
         ];
-        let made = attrs(
-            &Fields::default(),
-            &[],
-            &payload("PatchAttrs", fields),
-            &ids(),
-        );
+        let made = built(&Fields::default(), &[], &payload("PatchAttrs", fields));
         assert!(made.is_complete());
         assert_eq!(
             names(&made)[..5],
@@ -283,31 +342,68 @@ mod tests {
     }
 
     #[test]
+    fn the_ids_are_stamped_from_what_the_attrs_state_which_is_dropped() {
+        let fields = vec![
+            ("_stored_origin_id", Field::Text("saved".into())),
+            ("data_id", Field::Text("given".into())),
+            ("_snapped_dims", Field::Text("time".into())),
+        ];
+        let mut seen = None;
+        let stamp = |s: &Stated| {
+            seen = Some((s.stored.clone(), s.given.clone(), s.snapped.clone()));
+            Ids {
+                origin_id: s.stored.clone(),
+                data_id: s.given.clone().unwrap_or_default(),
+            }
+        };
+        let fields = payload("PatchAttrs", fields);
+        let (made, _) = attrs(&Fields::default(), &[], &fields, stamp).unwrap();
+        let stated = ("saved".into(), Some("given".into()), Some("time".into()));
+        assert_eq!(seen, Some(stated));
+        assert_eq!(made.get("origin_id"), Some(&Value::from("saved")));
+        assert_eq!(made.get("data_id"), Some(&Value::from("given")));
+        assert!(made.get("_stored_origin_id").is_none() && made.get("_snapped_dims").is_none());
+        assert!(made.is_complete());
+        // a data id stated with no stored origin id is the read's to stamp
+        let alone = payload("PatchAttrs", vec![("data_id", Field::Text("given".into()))]);
+        let none = || Ids {
+            origin_id: String::new(),
+            data_id: String::new(),
+        };
+        let given = |s: &Stated| {
+            assert_eq!(s.given.as_deref(), Some(""));
+            none()
+        };
+        attrs(&Fields::default(), &[], &alone, given).unwrap();
+        // a stored origin id alone: dascore mints the data id at random
+        let minted = payload(
+            "PatchAttrs",
+            vec![("_stored_origin_id", Field::Text("s".into()))],
+        );
+        let stamp = |s: &Stated| Ids {
+            origin_id: s.stored.clone(),
+            data_id: s.stored.clone(),
+        };
+        let (made, ids) = attrs(&Fields::default(), &[], &minted, stamp).unwrap();
+        assert_eq!(ids.data_id, "");
+        assert_eq!(made.get("data_id"), Some(&Value::from("")));
+        assert!(!made.is_complete());
+        let number = payload("PatchAttrs", vec![("_snapped_dims", Field::Int(3))]);
+        let refused = attrs(&Fields::default(), &[], &number, |_| none());
+        assert!(refused.is_err());
+    }
+
+    #[test]
     fn another_class_or_a_coerced_value_is_raw() {
         let plain = vec![("tag", Field::Text("a".into()))];
-        let other = attrs(
-            &Fields::default(),
-            &[],
-            &payload("FebusPatchAttrs", plain),
-            &ids(),
-        );
+        let other = built(&Fields::default(), &[], &payload("FebusPatchAttrs", plain));
         assert!(!other.is_complete());
         let units = vec![("data_units", Field::Text("m/s".into()))];
-        let made = attrs(
-            &Fields::default(),
-            &[],
-            &payload("PatchAttrs", units),
-            &ids(),
-        );
+        let made = built(&Fields::default(), &[], &payload("PatchAttrs", units));
         assert!(!made.is_complete());
         assert_eq!(made.get("data_units"), Some(&Value::from("m/s")));
         let long = vec![("tag", Field::Text("x".repeat(101)))];
-        let made = attrs(
-            &Fields::default(),
-            &[],
-            &payload("PatchAttrs", long),
-            &ids(),
-        );
+        let made = built(&Fields::default(), &[], &payload("PatchAttrs", long));
         assert!(!made.is_complete());
     }
 
@@ -331,7 +427,7 @@ mod tests {
                 from: "",
             },
         ];
-        let made = attrs(&shared, &then, &payload("X", vec![]), &ids());
+        let made = built(&shared, &then, &payload("X", vec![]));
         assert_eq!(made.get("gauge_length"), Some(&Value::Float(10.0)));
         assert_eq!(made.get("gauge_length_units"), None);
         assert_eq!(made.get("pulse_width"), Some(&Value::Float(20.0)));
@@ -339,21 +435,35 @@ mod tests {
     }
 
     #[test]
-    fn one_element_arrays_unpack() {
-        let one = Stated::Strings {
+    fn one_element_arrays_unpack_for_extras_and_where_the_reader_unpacks() {
+        let one = H5Value::Strings {
             vlen: true,
             width: 0,
             items: vec![b"a".to_vec()],
             shape: vec![1],
         };
-        assert_eq!(attribute(&one), Some((Value::from("a"), true)));
-        let two = Stated::Strings {
+        assert_eq!(attribute(&one, true), Some((Value::from("a"), true)));
+        let two = H5Value::Strings {
             vlen: true,
             width: 0,
             items: vec![b"a".to_vec(), b"b".to_vec()],
             shape: vec![2],
         };
         let listed = Value::List(vec!["a".into(), "b".into()]);
-        assert_eq!(attribute(&two), Some((listed, false)));
+        assert_eq!(attribute(&two, true), Some((listed, false)));
+        let field = |unpack| {
+            payload(
+                "PatchAttrs",
+                vec![("tag", Field::Attr(one.clone(), unpack))],
+            )
+        };
+        let packed = built(&Fields::default(), &[], &field(false));
+        assert!(!packed.is_complete());
+        assert!(built(&Fields::default(), &[], &field(true)).is_complete());
+        let extra = payload(
+            "PatchAttrs",
+            vec![("gain", Field::Attr(one.clone(), false))],
+        );
+        assert!(built(&Fields::default(), &[], &extra).is_complete());
     }
 }

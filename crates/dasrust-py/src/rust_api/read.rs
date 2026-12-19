@@ -19,6 +19,7 @@ use crate::py::none;
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read, m)?)?;
     m.add_function(wrap_pyfunction!(scan, m)?)?;
+    m.add_function(wrap_pyfunction!(load_all, m)?)?;
     m.add_function(wrap_pyfunction!(get_format, m)?)?;
     m.add_function(wrap_pyfunction!(readers, m)?)?;
     m.add_function(wrap_pyfunction!(order, m)?)?;
@@ -63,6 +64,36 @@ fn scan<'py>(py: Python<'py>, path: PathBuf) -> PyResult<Bound<'py, PyList>> {
     for patch in &patches {
         let made = patch_out(py, patch)?;
         made.set_item("loaded", patch.is_loaded())?;
+        out.append(made)?;
+    }
+    Ok(out)
+}
+
+/// Many files' patches, every one found before any loads: as
+/// `dasrust::scan` gives them, or `read` where not `scanned`; then
+/// `between` called, then their data loaded, each patch as `read` gives it.
+#[pyfunction]
+#[pyo3(signature = (paths, scanned, between=None))]
+fn load_all<'py>(
+    py: Python<'py>,
+    paths: Vec<PathBuf>,
+    scanned: bool,
+    between: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyList>> {
+    let find = if scanned {
+        dasrust::scan
+    } else {
+        dasrust::read
+    };
+    let found = py.detach(|| paths.iter().map(find).collect::<Result<Vec<_>, _>>());
+    let patches = found.map_err(raised)?.concat();
+    if let Some(between) = between {
+        between.call0()?;
+    }
+    let out = PyList::empty(py);
+    for patch in &patches {
+        let made = patch_out(py, patch)?;
+        made.set_item("data", data_out(py, patch.data())?)?;
         out.append(made)?;
     }
     Ok(out)

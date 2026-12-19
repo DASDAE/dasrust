@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use dasrust::{Coord, Patch, Value, get_format, read, scan};
+use dasrust::{Coord, Data, Patch, Value, get_format, read, scan};
 use dasrust_core::values::num::Num;
 
 /// `tests/data/mseed_small.py` writes it: two stations of 300 Steim-2
@@ -99,6 +99,17 @@ fn a_mseed_file_reads_as_one_patch_of_its_stations() {
         patch.attrs().get("tag"),
         Some(&Value::Str("XX.00.HHZ".into()))
     );
+}
+
+#[test]
+fn other_data_leaves_the_data_id_out() {
+    let patch = &read(MSEED).unwrap()[0];
+    assert!(matches!(patch.attrs().get("data_id"), Some(Value::Str(id)) if !id.is_empty()));
+    let data = Data::from_vec(vec![7i32; 600], vec![2, 300]).unwrap();
+    let other = patch.with_data(data).unwrap();
+    assert_eq!(other.attrs().get("data_id"), Some(&Value::from("")));
+    assert!(!other.attrs().is_complete());
+    assert_eq!(other.attrs().get("tag"), patch.attrs().get("tag"));
 }
 
 #[test]

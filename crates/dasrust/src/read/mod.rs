@@ -6,6 +6,8 @@
 
 mod attrs;
 pub mod detect;
+mod load;
+mod ruled;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,10 +15,10 @@ use std::sync::Arc;
 use dasrust_core::io::h5::{Decline, File};
 use dasrust_core::io::kernels::dasdae::DASDAE;
 use dasrust_core::io::kernels::found::{self, Constant, Ctx, NameSet, Named, Snap};
-use dasrust_core::io::kernels::{self, Kernel, Natives};
+use dasrust_core::io::kernels::{self, Kernel};
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{OnChange, Source, Stored};
-use dasrust_core::values::ids::read::{Origin, stamp};
+use dasrust_core::values::ids::read::{Ids, Origin, SnapNames, read_operation, stamp};
 use dasrust_core::values::{CoordDType, DType, Opaque};
 
 use crate::coords::MAX_INDEX_RUNS;
@@ -26,6 +28,7 @@ use crate::patch::Patch;
 use detect::{Snapped, detect, reader_of};
 
 pub use attrs::base as base_attrs;
+pub(crate) use load::fill;
 
 /// dascore's default `max_shift`, under which reads snap labels, and its
 /// text, as its warnings name it.
@@ -59,17 +62,19 @@ pub fn get_format(path: impl AsRef<Path>) -> Result<Option<(String, String)>> {
     Ok(found.map(|(name, version)| (name.to_string(), version)))
 }
 
-/// A file opened natively.
+/// A file opened natively, by its absolute path, so its patches load from
+/// it wherever the working directory is then.
 fn open(path: &Path) -> Result<File> {
     let refused = |why: Decline| Error::Declined {
         path: path.to_path_buf(),
         why: why.0,
     };
-    match File::open(path).map_err(refused)? {
+    let absolute = std::path::absolute(path)?;
+    match File::open(&absolute).map_err(refused)? {
         Some(file) => Ok(file),
         None => {
             // the file's own error, else an HDF5 file past a userblock
-            std::fs::File::open(path)?;
+            std::fs::File::open(&absolute)?;
             let why = "an HDF5 file after a userblock".into();
             Err(unsupported(path, why))
         }
@@ -86,6 +91,10 @@ fn unsupported(path: &Path, why: String) -> Error {
 /// A file's patches, its file held for their reads or not.
 fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
     let file = Arc::new(open(path)?);
+    // a stored array names its file in text, which loads open
+    if file.path.to_str().is_none() {
+        return Err(unsupported(path, "a path that is not UTF-8".into()));
+    }
     let Some((name, version)) = detect(&file, path)? else {
         return Err(unsupported(path, "no reader claims it".into()));
     };
@@ -101,7 +110,7 @@ fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
         path: path.to_path_buf(),
         why: why.0,
     })?;
-    let natives = Arc::new(Natives::new(vec![(name.to_uppercase(), version.clone())]));
+    let natives = &*load::NATIVES;
     if hold {
         natives.hold(file.clone());
     }
@@ -118,9 +127,13 @@ fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
             size_bytes: Some(file.stat.size as i64),
             mtime_ns: Some(file.stat.mtime_ns),
         };
-        // read under the format's default snap and `max_shift`: no decode
-        let ids = stamp(&origin, "", "", None);
-        let attrs = attrs::attrs(&found.shared, &found.then, &patch.attrs, &ids);
+        let (attrs, ids) = attrs::attrs(&found.shared, &found.then, &patch.attrs, |stated| {
+            stamped(&origin, stated)
+        })
+        .map_err(|why| Error::Declined {
+            path: path.to_path_buf(),
+            why,
+        })?;
         let stored =
             stored(&file, reader, &patch, (index, count), &ids.data_id).ok_or_else(|| {
                 Error::Declined {
@@ -133,6 +146,20 @@ fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
         out.push(Patch::new(data, patch.coords, attrs)?);
     }
     Ok(out)
+}
+
+/// A patch's ids, as `_stamp_source_ids` stamps them: an origin id its file
+/// stores, and the data id beside it, win; the decode derives the data id
+/// of labels its attrs say were snapped, the read itself none, as it runs
+/// under the format's default snap and `max_shift`. A data id dascore
+/// mints is the attrs' to leave out.
+fn stamped(origin: &Origin<'_>, stated: &attrs::Stated) -> Ids {
+    let decode = stated
+        .snapped
+        .as_deref()
+        .and_then(|text| read_operation(&SnapNames::listed(text), &SnapNames::of([]), MAX_SHIFT.0));
+    let given = stated.given.as_deref().unwrap_or_default();
+    stamp(origin, &stated.stored, given, decode.as_deref())
 }
 
 /// What a kernel finds in a file under a snap, with dascore's default
@@ -261,5 +288,47 @@ mod tests {
     fn tdms_names_are_dascores() {
         assert!(stated_names("tdms.attr_names").contains(&"data_type".to_string()));
         assert!(stated_names("no such constant").is_empty());
+    }
+
+    /// A miniSEED 2 record of 512 bytes holding text, one sample a byte,
+    /// at 1 Hz from 2024-001.
+    fn text_record(text: &[u8]) -> Vec<u8> {
+        let mut record = vec![0u8; 512];
+        record[..20].copy_from_slice(b"000001D STA  00LOGXX");
+        record[20..22].copy_from_slice(&2024u16.to_be_bytes());
+        record[22..24].copy_from_slice(&1u16.to_be_bytes());
+        record[30..32].copy_from_slice(&(text.len() as u16).to_be_bytes());
+        record[32..36].copy_from_slice(&[0, 1, 0, 1]);
+        record[39] = 1;
+        record[44..48].copy_from_slice(&[0, 64, 0, 48]);
+        // blockette 1000: text, big-endian, records of 2^9 bytes
+        record[48..56].copy_from_slice(&[0x03, 0xe8, 0, 0, 0, 1, 9, 0]);
+        record[64..64 + text.len()].copy_from_slice(text);
+        record
+    }
+
+    #[test]
+    fn text_samples_load_as_the_bytes_stored() {
+        let dir = std::env::temp_dir().join(format!("dasrust-text-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.mseed");
+        let text = b"a log line, then another";
+        std::fs::write(&path, text_record(text)).unwrap();
+        let read = &patches(&path, false).unwrap()[0];
+        assert_eq!(
+            (read.data().dtype().name(), read.data().shape()),
+            ("|S1".into(), &[1, 24][..])
+        );
+        // the samples a read's data loads, which no `Element` views
+        let file = open(&path).unwrap();
+        let (name, version) = detect(&file, &path).unwrap().unwrap();
+        let kernel = kernels::kernel(name, &version).unwrap();
+        let snap = reader_of(name, &version).unwrap().snap;
+        let found = found_in(kernel, &file, snap).unwrap();
+        let patch = &found.patches[0];
+        let stored = stored(&file, (name, &version), patch, (0, 1), "").unwrap();
+        let dense = fill(&recipe(stored, patch).unwrap(), &load::NATIVES).unwrap();
+        assert_eq!(dense.bytes(), Some(&text[..]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

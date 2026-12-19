@@ -12,19 +12,25 @@ states but those stated below, which the format's attrs class converts.
 """
 
 import importlib.util
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import dascore as dc
 import numpy as np
 import pytest
+from dascore.exceptions import UnknownFiberFormatError
 from dascore.io.core import FiberIO
 from dascore.units import get_quantity, get_quantity_str
 from dascore.utils.downloader import fetch, fetcher
+from pint.errors import UndefinedUnitError
+from pydantic import ValidationError
 
 import dasrust
 from dasrust import _engine
 from dasrust._borrowed import _default_snap
-from h5edits import edited, replace
+from h5edits import edited, replace, set_attr
 from parity import counted
 
 API = _engine._rust_api
@@ -40,7 +46,8 @@ def _module(name):
 
 
 MSEED = _module("test_mseed").WRITTEN
-SAC = _module("test_sac").WRITTEN
+SAC_FILES = _module("test_sac")
+SAC = SAC_FILES.WRITTEN
 # H5Simple files of edited attrs and arrays that dasrust reads natively,
 # and those of them whose attrs are raw: units to parse, an array attr.
 H5SIMPLE = {k: v for k, v in _module("test_h5simple").EDITS.items() if v[2]}
@@ -51,6 +58,36 @@ RAW_EDITS = {
     "units_parse",
     "units_prose",
 }
+
+# Root attrs of an H5Simple file a read stamps its ids from: an origin id
+# the file stores and a data id beside it, and the dims it was snapped on.
+STAMPED = {
+    "stored_ids": {"_stored_origin_id": "saved-origin", "data_id": "saved-data"},
+    "stored_origin": {"_stored_origin_id": "saved-origin"},
+    "stored_empty": {"_stored_origin_id": "", "data_id": "saved-data"},
+    "stated_data_id": {"data_id": "saved-data"},
+    "snapped": {"_snapped_dims": "time"},
+    "snapped_two": {"_snapped_dims": "distance,time"},
+    "snapped_none": {"_snapped_dims": ""},
+    "stored_and_snapped": {
+        "_stored_origin_id": "saved-origin",
+        "_snapped_dims": "time",
+    },
+    "stored_beside_origin": {"_stored_origin_id": "saved-origin", "origin_id": "o"},
+    "stored_beside_old_id": {"_stored_origin_id": "saved-origin", "processing_id": "p"},
+}
+# `PatchAttrs`' own fields stated as arrays of one element, which it
+# validates as arrays, unpacking only other names': raw.
+PACKED = {
+    "tag": np.array([b"abc"]),
+    "data_type": np.array([b"velocity"]),
+    "data_category": np.array([b"DAS"]),
+    "acquisition_key": np.array([b""]),
+}
+
+# Of those, the ones whose data id dascore mints at random: a stored origin
+# id beside neither id, which the Rust API leaves out, its attrs raw.
+MINTED = {"stored_origin", "stored_and_snapped"}
 
 # The registry files dasrust reads natively, by whether the Rust API's attrs
 # of them are complete.
@@ -112,13 +149,7 @@ NOT_READ = {
 # The fields of raw attrs the format's attrs class converts: units parsed,
 # values converted to the units the class states, text made numbers.
 CONVERTED = {
-    "PRODML": {
-        "data_units",
-        "pulse_width",
-        "pulse_width_units",
-        "laser_wavelength",
-        "laser_wavelength_units",
-    },
+    "PRODML": {"data_units", "pulse_width", "laser_wavelength"},
     "PRODML_FLAT": {"data_units"},
     "febus": {"data_units"},
     "febus_bsl_h5": {"data_units"},
@@ -127,18 +158,23 @@ CONVERTED = {
     "NeubrexDAS": {"data_units"},
     "NeubrexRFS": {"data_units"},
     "ODH4": {"data_units"},
-    "GDR_DAS": {"gauge_length", "gauge_length_units"},
-    # and an array attr, which `PatchAttrs` drops
-    "H5Simple": {"data_units", "wiggles"},
-    # the class keeps only the names it takes
+    "GDR_DAS": {"gauge_length"},
+    "H5Simple": {"data_units"},
+    "Silixa_H5": {"gauge_length", "pulse_width"},
+}
+
+# And those it drops: units it converts into, an array attr, and those
+# Silixa's class does not take.
+DROPPED = {
+    "PRODML": {"pulse_width_units", "laser_wavelength_units"},
+    "GDR_DAS": {"gauge_length_units"},
+    "H5Simple": {"wiggles"},
     "Silixa_H5": {
         "cpu_timestamp",
         "fiber_length_multiplier",
         "fiber_length_per_metre",
-        "gauge_length",
         "gps_timestamp",
         "measured_length",
-        "pulse_width",
         "pulse_width_units",
         "sample_rate",
         "sampling_frequency",
@@ -149,6 +185,10 @@ CONVERTED = {
         "stop_distance",
     },
 }
+
+# Data units the Rust API keeps as their file spells them (until L4) that
+# pint reads only spelled otherwise: an Energistics power.
+SPELLED = {"rad2/Hz": "rad**2/Hz"}
 
 # Names a renamed copy of a file takes: no extension, the name upper-cased,
 # and an SDS archive's.
@@ -182,10 +222,27 @@ def _same_attrs(rust, patch, form, complete):
         assert _same_values(rust["attrs"], stated)
         if form != "TDMS":
             assert list(rust["attrs"]) == list(stated)
-    converted = CONVERTED.get(form, set()) if not complete else set()
     for name, value in rust["attrs"].items():
-        if name in converted:
-            continue
+        _same_attr(name, value, stated, None if complete else form)
+
+
+def _same_data_units(value, stated):
+    """Data units the quantity dascore parses, or prose it keeps elsewhere."""
+    try:
+        return get_quantity(value) == get_quantity(stated["data_units"])
+    except UndefinedUnitError:
+        return stated["data_units"] is None and value in stated.values()
+
+
+def _same_attr(name, value, stated, form):
+    """An attr as validated: of raw attrs of a form, dropped where its class
+    drops it, and data units the same quantity where it parses them.
+    """
+    if name in DROPPED.get(form, ()):
+        assert name not in stated, name
+    elif name == "data_units" and name in CONVERTED.get(form, ()):
+        assert _same_data_units(SPELLED.get(value, value), stated)
+    elif name not in CONVERTED.get(form, ()):
         assert name in stated, name
         assert _equal(value, stated[name]), (name, value, stated[name])
 
@@ -248,6 +305,45 @@ PREFERRED = sorted(
 )
 
 
+# A script run in a process of its own, as it lowers the open-file limit
+# to that many past the descriptors open: it finds and loads every file in
+# a folder, opening as many more files as it may between, if asked to.
+UNDER_LIMIT = """
+import os, resource, sys
+from pathlib import Path
+from dasrust import _engine
+
+folder, room, fill = sys.argv[1], int(sys.argv[2]), sys.argv[3] == "fill"
+top = max(int(fd) for fd in os.listdir("/proc/self/fd"))
+_, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (top + room, hard))
+held = []
+
+
+def between():
+    while fill:
+        try:
+            held.append(open(os.devnull))
+        except OSError:
+            return
+
+
+try:
+    paths = sorted(Path(folder).iterdir())
+    print(len(_engine._rust_api.load_all(paths, fill, between)))
+except ValueError as error:
+    print(error.args[0])
+"""
+
+
+def _under_limit(folder, room, fill):
+    """What the script prints: the patches loaded, or the error's kind."""
+    script = [sys.executable, "-c", UNDER_LIMIT, str(folder), str(room)]
+    done = subprocess.run([*script, fill], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
 def _write_mseed(path, case):
     path.write_bytes(MSEED[case]())
     return path
@@ -302,9 +398,13 @@ class TestRegistry:
         assert raised.value.args[0] == NOT_READ[name]
 
     def test_every_native_file_is_listed(self):
-        """Every registry file detected natively is read or refused above."""
+        """Every registry file detected natively, by the bindings and by the
+        Rust API, is read or refused above.
+        """
         detected = [n for n in fetcher.registry if _engine.native_format(fetch(n))]
         assert set(detected) == set(NATIVE) | set(NOT_READ)
+        found = {n: _rust_format(fetch(n)) for n in fetcher.registry}
+        assert {n for n, f in found.items() if isinstance(f, tuple)} == set(detected)
 
     @pytest.mark.parametrize("name", ["aragon_netcdf_1.h5", "xdas_netcdf.nc"])
     def test_undecided(self, name):
@@ -339,6 +439,58 @@ class TestScan:
             if rust["complete"]:
                 assert _same_values(scanned["attrs"], summary.attrs.model_dump())
 
+    @pytest.mark.parametrize("name", sorted(NATIVE))
+    def test_scanned_loads(self, name):
+        """A scanned patch loads the data a read gives, opening its file."""
+        path = fetch(name)
+        loaded = API.load_all([path], scanned=True)
+        for scanned, rust in zip(loaded, API.read(path), strict=True):
+            if rust["data"] is None:
+                assert scanned["data"] is None
+            else:
+                assert scanned["data"].tobytes() == rust["data"].tobytes()
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="lists open files")
+class TestLoads:
+    """Loads hold a bounded number of files open, and say why one failed."""
+
+    def test_files_held_are_bounded(self, tmp_path):
+        """Patches of many more files than may be open all read and load."""
+        raw = MSEED[sorted(MSEED)[0]]()
+        for i in range(400):
+            (tmp_path / f"{i:03}.mseed").write_bytes(raw)
+        each = len(API.scan(tmp_path / "000.mseed"))
+        assert _under_limit(tmp_path, 200, "read") == str(400 * each)
+
+    def test_a_file_not_opened_is_io(self, tmp_path):
+        """A scanned patch whose file cannot be opened again: Io."""
+        _write_mseed(tmp_path / "one.mseed", sorted(MSEED)[0])
+        assert _under_limit(tmp_path, 50, "fill") == "Io"
+
+    def test_a_path_not_utf8_is_unsupported(self, tmp_path):
+        """Refused as it is read, rather than loaded from another name."""
+        name = os.path.join(os.fsencode(tmp_path), b"\xff.mseed")
+        try:
+            _write_mseed(Path(os.fsdecode(name)), sorted(MSEED)[0])
+        except OSError:
+            pytest.skip("the file system takes no such name")
+        for find in (API.read, API.scan):
+            with pytest.raises(ValueError, match="not UTF-8") as error:
+                find(os.fsdecode(name))
+            assert error.value.args[0] == "Unsupported"
+
+    def test_a_record_not_decoded_is_declined(self, tmp_path):
+        """A file whose samples do not decode, found as it reads: Declined."""
+        raw = bytearray(MSEED[sorted(MSEED)[0]]())
+        raw[100:104] = b"\x7f\x00\x00\x01"
+        path = tmp_path / "broken.mseed"
+        path.write_bytes(bytes(raw))
+        for load in (API.read, lambda p: API.load_all([p], scanned=True)):
+            with pytest.raises(ValueError, match="only decoded") as error:
+                load(path)
+            assert error.value.args[0] == "Declined"
+
 
 class TestWritten:
     """The MiniSEED and SAC files `tests/io` writes, read as dasrust reads
@@ -370,6 +522,36 @@ class TestEdited:
         path = edited(tmp_path, name, *edits)
         _same_read(path, case not in RAW_EDITS)
 
+    @pytest.mark.parametrize("case", sorted(STAMPED))
+    def test_stamped(self, tmp_path, case):
+        """Ids stamped from what the file states, the names stamped from
+        dropped, complete.
+        """
+        edits = [set_attr("/", n, v) for n, v in STAMPED[case].items()]
+        path = edited(tmp_path, "h5_simple_2.h5", *edits)
+        made = API.read(path)[0]
+        assert not {"_stored_origin_id", "_snapped_dims"} & set(made["attrs"])
+        if case not in MINTED:
+            _same_read(path)
+            return
+        minted = [dasrust.read(path)[0].attrs.model_dump() for _ in range(2)]
+        assert minted[0]["data_id"] != minted[1]["data_id"]
+        assert (made["complete"], made["attrs"]["data_id"]) == (False, "")
+        rest = lambda attrs: {k: v for k, v in attrs.items() if k != "data_id"}  # noqa: E731
+        assert _same_values(rest(made["attrs"]), rest(minted[0]))
+
+    @pytest.mark.parametrize("name", sorted(PACKED))
+    def test_own_field_of_an_array(self, tmp_path, name):
+        """Raw, where dasrust validates the array as it is, or refuses it."""
+        path = edited(tmp_path, "h5_simple_2.h5", set_attr("/", name, PACKED[name]))
+        made = API.read(path)[0]
+        assert not made["complete"]
+        try:
+            stated = dasrust.read(path)[0].attrs
+        except ValidationError:
+            return
+        assert stated.get(name) != made["attrs"].get(name)
+
     def test_swapped_numbers_load_native(self, tmp_path):
         """Numbers stored big-endian load in native order, where dascore
         keeps the file's (docs/deviations.md).
@@ -389,8 +571,53 @@ def _renamed(path, tmp_path, name):
     return link
 
 
+def _dascore_format(path):
+    """The format dascore finds a file is in; None where no reader claims it."""
+    try:
+        return tuple(dc.get_format(path))
+    except UnknownFiberFormatError:
+        return None
+
+
+def _rust_format(path):
+    """The Rust API's format of a file, or the kind of error it raises."""
+    try:
+        return API.get_format(path)
+    except ValueError as error:
+        return error.args[0]
+
+
+# The registry files of formats the Rust API does not read.
+OTHERS = sorted(set(fetcher.registry) - set(NATIVE) - set(NOT_READ))
+
+# Files of formats with no detector in the engine, under the names dascore
+# finds them by, whose samples a SEG-Y detector would take for a binary
+# header (`_as_segy`): dascore's reader of each claims it first.
+COLLIDED = {
+    "kolsass_dts_netcdf3.nc": "dts.nc",
+    "sintela_binary_v3_test_1.raw": "sintela_binary_v3_test_1.raw",
+    "DASDMSShot00_20230328155653619.das": "DASDMSShot00_20230328155653619.das",
+    "ofl100_1.sor": "ofl100_1.sor",
+    "nokia_ofdr_1": "nokia_ofdr_1",
+}
+
+
+def _as_segy(path, out):
+    """A copy of a file whose bytes 3220 to 3504 pass for a SEG-Y binary
+    header's: a sample interval, a format code, a revision and a flag.
+    """
+    raw = bytearray(path.read_bytes())
+    raw[3220:3222] = (1).to_bytes(2, "big")
+    raw[3224:3226] = (5).to_bytes(2, "big")
+    raw[3500:3504] = b"\x01\x00\x00\x00"
+    out.write_bytes(bytes(raw))
+    return out
+
+
 class TestDetection:
-    """Files renamed as archives name them are found as dascore finds them."""
+    """Files renamed as archives name them are found as dascore finds them,
+    and a file of a format with no detector here is never found as another.
+    """
 
     @pytest.mark.parametrize("name", RENAMED)
     @pytest.mark.parametrize("fixture", sorted(NATIVE))
@@ -420,3 +647,42 @@ class TestDetection:
         """Each written SAC file."""
         path = _renamed(SAC[case](tmp_path / f"{case}.sac"), tmp_path, name)
         assert API.get_format(path) == tuple(dc.get_format(path))
+
+    @pytest.mark.parametrize("name", ["", *RENAMED])
+    @pytest.mark.parametrize("fixture", OTHERS)
+    def test_others(self, tmp_path, fixture, name):
+        """A registry file the Rust API does not read, as named and
+        renamed: undecided, refused, or found as dascore finds it.
+        """
+        path = Path(fetch(fixture))
+        path = _renamed(path, tmp_path, name) if name != "" else path
+        found = _rust_format(path)
+        assert found in ("Undecided", "Unsupported") or found == _dascore_format(path)
+
+    @pytest.mark.parametrize("fixture", sorted(COLLIDED))
+    def test_collided(self, tmp_path, fixture):
+        """A file a reader with no detector here claims before the SEG-Y
+        detector would is undecided, and its read refused.
+        """
+        path = _as_segy(Path(fetch(fixture)), tmp_path / COLLIDED[fixture])
+        assert _dascore_format(path) not in (None, ("segy", "1.0"))
+        assert _rust_format(path) == "Undecided"
+        with pytest.raises(ValueError) as raised:
+            API.read(path)
+        assert raised.value.args[0] == "Undecided"
+
+    def test_sentek_before_sac(self, tmp_path):
+        """A SAC file named as Sentek's are, whose first floats pass for
+        Sentek's header, is Sentek's in dascore: undecided here.
+        """
+        path = tmp_path / "DASDMSShot00_20230328155652124.das"
+        path = SAC_FILES.write(path, samples=5)
+        raw = bytearray(path.read_bytes())
+        for index, value in enumerate([2, 2, 1, 0, 0, 0, 0, 1, 0, 1]):
+            if index not in (0, 5):
+                raw[4 * index : 4 * index + 4] = np.float32(value).tobytes()
+        raw[0:4] = np.float32(2).tobytes()
+        path.write_bytes(bytes(raw))
+        assert _dascore_format(path) == ("sentek", "5")
+        assert dasrust.get_format(path) == ("sentek", "5")
+        assert _rust_format(path) == "Undecided"

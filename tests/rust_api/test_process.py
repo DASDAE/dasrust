@@ -1425,7 +1425,7 @@ class TestAsDascore:
 
     @pytest.mark.parametrize("rate", [300, 1024, 204800])
     def test_spectra_of_no_whole_nanosecond(self, rate):
-        """The frequencies and the scale are those of the step itself."""
+        """The frequencies, the scale and the lags are those of the step itself."""
         patch, numbers = self._sampled(rate)
         for real in (True, None):
             got = RUST.dft(patch, "time", real=real)
@@ -1435,12 +1435,12 @@ class TestAsDascore:
             held = got["coords"]["ft_time"]["values"]
             np.testing.assert_allclose(held, bins * (rate / 4096), rtol=1e-14)
         got = RUST.stft(patch, time=64, samples=True)
-        same = patch.update_coords(time=numbers).stft(time=64, samples=True)
+        same = numbers.stft(time=64, samples=True)
         _same_transform(got["data"], np.asarray(same.data))
         held = got["coords"]["ft_time"]["values"]
         np.testing.assert_allclose(held, np.arange(33) * (rate / 64), rtol=1e-14)
         got = RUST.correlate(patch, distance=1, samples=True)
-        same = patch.update_coords(time=numbers).correlate(distance=1, samples=True)
+        same = numbers.correlate(distance=1, samples=True)
         _same_transform(got["data"], np.asarray(same.data))
         held = got["coords"]["lag_time"]["values"].astype("int64")
         lags = range(-(held.size // 2), held.size - held.size // 2)

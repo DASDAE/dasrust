@@ -2,7 +2,8 @@
 //!
 //! A source is changed when its stats differ from the stored ones (or it
 //! gave no patches and the update retries those, or a native-only scan left
-//! it provisional and the update's host reads fully), stale when the walk no
+//! it provisional and the update's host reads fully, or no reader of it is
+//! recorded, as in an index of version 3), stale when the walk no
 //! longer finds it, and moved when a stale source and a new one share
 //! `(mtime_ns, size)`, each unique on its side, and the new path keeps
 //! every hive key of the old one. A scoped update compares only the stored
@@ -28,13 +29,16 @@ pub struct Stored {
     pub unread: bool,
     /// Left by a native-only scan for a full one.
     pub provisional: bool,
+    /// Of no recorded reader: made before an index recorded which reader
+    /// made a source's rows, by version 3.
+    pub unknown: bool,
 }
 
 /// Every stored source, in table order.
 pub fn stored(conn: &Connection) -> Result<Vec<Stored>> {
     let mut stmt = conn.prepare_cached(
         "SELECT source_path, mtime_ns, size_bytes, COALESCE(source_format, '') = '', \
-         provisional IS 1 FROM sources WHERE base_uri = ''",
+         provisional IS 1, native IS NULL FROM sources WHERE base_uri = ''",
     )?;
     let rows = stmt.query_map([], |row| {
         let mtime: Option<i64> = row.get(1)?;
@@ -44,9 +48,18 @@ pub fn stored(conn: &Connection) -> Result<Vec<Stored>> {
             stats: mtime.zip(size),
             unread: row.get(3)?,
             provisional: row.get(4)?,
+            unknown: row.get(5)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Whether the stored source at `path` records no reader of it
+/// (`Stored::unknown`).
+pub fn reader_unknown(conn: &Connection, path: &str) -> Result<bool> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM sources WHERE base_uri = '' AND source_path = ? \
+               AND native IS NULL)";
+    Ok(conn.query_row(sql, [path], |r| r.get(0))?)
 }
 
 /// Whether the index holds any source.
@@ -66,11 +79,17 @@ pub struct Rescan {
     /// host built, so its rows and attrs are made in the order a full
     /// host's alone makes them.
     pub all: bool,
+    /// Those of no recorded reader (`Stored::unknown`), once, so the
+    /// update records it.
+    pub unknown: bool,
 }
 
 impl Rescan {
     fn wants(&self, s: &Stored) -> bool {
-        self.all || (self.unread && s.unread) || (self.provisional && s.provisional)
+        self.all
+            || (self.unread && s.unread)
+            || (self.provisional && s.provisional)
+            || (self.unknown && s.unknown)
     }
 }
 
@@ -251,6 +270,7 @@ mod tests {
             stats,
             unread: false,
             provisional: false,
+            unknown: false,
         };
         let stored = [stored("a.h5", None), stored(".", Some((1, 2)))];
         let entry = Entry {
@@ -284,6 +304,7 @@ mod tests {
             stats: Some(stats),
             unread,
             provisional: false,
+            unknown: false,
         }
     }
 
@@ -341,6 +362,7 @@ mod tests {
             unread: true,
             provisional: false,
             all: false,
+            unknown: false,
         };
         let plan = planned(&stored, entries(), retry);
         let want = ["grown.h5", "touched.h5", "unread.txt", "new.h5"];
@@ -370,6 +392,7 @@ mod tests {
             unread: false,
             provisional: true,
             all: false,
+            unknown: false,
         };
         let plan = planned(&stored, entries(), full);
         assert_eq!(rels(&plan.changed), ["raw.h5", "notes.txt"]);
@@ -386,6 +409,27 @@ mod tests {
         // a native-only host renames it, still provisional
         let plan = planned(&stored, moved, Rescan::default());
         assert_eq!(plan.moves.len(), 1);
+    }
+
+    #[test]
+    fn a_source_of_no_recorded_reader_is_scanned_again() {
+        let mut old = held("old.mseed", (1, 2), false);
+        old.unknown = true;
+        let stored = [held("same.mseed", (1, 2), false), old];
+        let entries = || vec![entry("same.mseed", 1, 2), entry("old.mseed", 1, 2)];
+        let once = Rescan {
+            unknown: true,
+            ..Rescan::default()
+        };
+        assert!(
+            planned(&stored, entries(), Rescan::default())
+                .changed
+                .is_empty()
+        );
+        assert_eq!(
+            rels(&planned(&stored, entries(), once).changed),
+            ["old.mseed"]
+        );
     }
 
     #[test]

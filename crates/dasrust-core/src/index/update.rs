@@ -304,6 +304,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
             unread: opts.retry,
             provisional: !host.native_only(),
             all: rebuilt,
+            unknown: true,
         },
         &mut rules,
         host,
@@ -918,6 +919,7 @@ mod tests {
             stats: None,
             unread: false,
             provisional: false,
+            unknown: false,
         }];
         let given = |p: &str| (p.to_string(), p.to_string());
         let paths = [given("a/b"), given("/data/spool/c/../d"), given(".")];
@@ -944,6 +946,7 @@ mod tests {
             stats: None,
             unread: false,
             provisional: false,
+            unknown: false,
         }];
         assert_eq!(scopes(root, &[given(".")], &unit).unwrap(), ["."]);
         let Err(e) = scopes(root, &[given("x")], &unit) else {

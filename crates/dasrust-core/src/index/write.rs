@@ -320,11 +320,17 @@ fn attrs_without(conn: &Connection, dead: &[String]) -> Result<()> {
 }
 
 /// The records a write keeps: all but the provisional ones of sources the
-/// index holds settled under the same stats.
+/// index holds settled under the same stats. Where such a source records
+/// no reader, as in an index of version 3, the record's reader is recorded
+/// for it, its rows kept: a kernel that reads the file now read it then.
 fn unsettling<'a>(conn: &Connection, records: &'a [Source]) -> Result<Vec<&'a Source>> {
     let mut settled = conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM sources WHERE base_uri = '' AND source_path = ? \
          AND provisional IS NOT 1 AND mtime_ns = ? AND size_bytes = ?)",
+    )?;
+    let mut reader = conn.prepare_cached(
+        "UPDATE sources SET native = ? WHERE base_uri = '' AND source_path = ? \
+         AND native IS NULL",
     )?;
     let mut out = Vec::with_capacity(records.len());
     for s in records {
@@ -337,6 +343,8 @@ fn unsettling<'a>(conn: &Connection, records: &'a [Source]) -> Result<Vec<&'a So
         };
         if kept {
             out.push(s);
+        } else {
+            reader.execute(rusqlite::params![s.native, s.path])?;
         }
     }
     Ok(out)

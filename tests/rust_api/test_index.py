@@ -201,7 +201,7 @@ def _snapshot(root):
             "max_time_span FROM meta_data"
         ).fetchall()
         known = query(
-            "SELECT attr_name, value_kind, units, provisional FROM attr_meta "
+            "SELECT attr_name, value_kind, units, provisional IS 1 FROM attr_meta "
             "ORDER BY rowid"
         ).fetchall()
         named = {
@@ -1045,6 +1045,8 @@ def _version_3(index):
     """
     with contextlib.closing(sqlite3.connect(index)) as conn:
         conn.execute("PRAGMA foreign_keys = OFF")
+        # a table renamed leaves the references to it in others as they are
+        conn.execute("PRAGMA legacy_alter_table = ON")
         conn.execute("DROP INDEX idx_sources_provisional")
         triggers = conn.execute(
             "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"
@@ -1085,6 +1087,30 @@ def _meta(root, *columns):
         return conn.execute(sql).fetchone()
 
 
+# The directory dasrust 0.0.1 indexed (`tests/data/index_0_0_1.py`): its
+# index of version 3, a file a kernel declines among its files.
+RELEASED = Path(__file__).parents[1] / "data" / "index_0_0_1"
+DECLINED = "text_with_numbers.mseed"
+
+
+def _released(tmp_path):
+    """A copy of the directory dasrust 0.0.1 indexed, its files stamped
+    with the times its index stores.
+    """
+    root = tmp_path / "released"
+    shutil.copytree(RELEASED, root)
+    with contextlib.closing(sqlite3.connect(root / INDEX)) as conn:
+        for path, mtime in conn.execute("SELECT source_path, mtime_ns FROM sources"):
+            os.utime(root / path, ns=(mtime, mtime))
+    return root
+
+
+def _readers(root):
+    """Each source's recorded reader: 1 a kernel, 0 dascore's, None none."""
+    with contextlib.closing(sqlite3.connect(root / INDEX)) as conn:
+        return dict(conn.execute("SELECT source_path, native FROM sources"))
+
+
 class TestSchema:
     """The index's version is 4: a version 3 index is added to in place, an
     older one is built again, and a newer one is read where it says this
@@ -1099,11 +1125,13 @@ class TestSchema:
 
     @pytest.mark.parametrize("first", ["rust", "python", "python unupdated"])
     def test_a_version_3_index_is_kept(self, registry, first):
-        """A version 3 index, made by dasrust's Python, keeps its rows: no
-        file is read again, whichever library opens it first.
+        """A version 3 index, made by dasrust's Python, keeps its rows,
+        whichever library opens it first: an open reads no file, and
+        dasrust's first update reads each again, once, as building the
+        index read them, to record which reader read it.
         """
-        _python(registry)
-        rows = _rows(registry)
+        built, _ = _decoded(lambda: _python(registry))
+        rows, snapshot = _rows(registry), _snapshot(registry)
         _version_3(registry / INDEX)
         with contextlib.closing(sqlite3.connect(registry / INDEX)) as conn:
             columns = [r[1] for r in conn.execute("PRAGMA table_info(sources)")]
@@ -1112,6 +1140,11 @@ class TestSchema:
             decoded, opened = _decoded(lambda: _rust(registry, members=False))
             assert opened["scanned"] == 0
         elif first == "python":
+            decoded, _ = _decoded(lambda: _python(registry))
+            assert decoded == built
+            # its patches' rows written again, as they were
+            assert _snapshot(registry) == snapshot
+            rows = _rows(registry)
             decoded, _ = _decoded(lambda: _python(registry))
         else:
             decoded, spool = _decoded(lambda: dasrust.spool(registry))
@@ -1156,6 +1189,64 @@ class TestSchema:
             _rust(traces, members=False)
         with pytest.raises(Exception, match="written by a newer dasrust"):
             len(dasrust.spool(traces))
+
+    @pytest.mark.parametrize("first", ["rust", "python"])
+    def test_the_index_dasrust_0_0_1_wrote(self, tmp_path, first):
+        """The index dasrust 0.0.1 wrote, of a file a kernel declines that
+        dascore's reader read: it is read as it stands, the declined file's
+        row a missing member to the Rust API, until the first update, either
+        library's, reads each file again, once, and records its reader. The
+        Rust API then leaves the declined file out, as dascore's reader's.
+        """
+        root = _released(tmp_path)
+        maps = dc.get_config().directory_index_map_dir
+        each = RUST.open_spool(root, [], False, maps, None, "each")
+        missing = [a for a in each["answers"] if isinstance(a, MissingPatchError)]
+        assert (each["len"], len(missing)) == (3, 1)
+        declined = f"{root / DECLINED} was not read: text with numbers."
+        assert str(missing[0]).startswith(declined)
+        loaded = RUST.open_spool(root, [], False, maps, None, "load_all")["answers"]
+        assert len(loaded) == 2
+        assert set(_readers(root).values()) == {None}
+        update = {"rust": lambda: _rust(root, members=False, update=True)}
+        update["python"] = lambda: _python(root)
+        decoded, _ = _decoded(update[first])
+        assert decoded == 2
+        readers = {"ok.mseed": 1, "station=ANMO/hive.mseed": 1, DECLINED: 0}
+        assert _readers(root) == readers
+        rust = _rust(root, members=False)
+        assert rust["len"] == 2
+        skipped = [(Path(p).name, why) for p, why in rust["skipped"]]
+        assert skipped == [(DECLINED, "it was read by dascore's reader")]
+        assert len(dasrust.spool(root)) == 3
+        for again in update.values():
+            assert _decoded(again)[0] == 0
+
+    def test_a_read_only_archive_dasrust_0_0_1_indexed(self, tmp_path):
+        """The same, an archive that cannot be written: both libraries read
+        its index as it stands, nothing added to the file, and their updates,
+        nothing changed, leave it so. The Rust API's members leave out the
+        declined file's, as missing.
+        """
+        root = _released(tmp_path)
+        before = (root / INDEX).read_bytes()
+        maps = dc.get_config().directory_index_map_dir
+        paths = [root, *root.rglob("*")]
+        for path in paths:
+            path.chmod(0o555 if path.is_dir() else 0o444)
+        try:
+            if os.access(root, os.W_OK):
+                pytest.skip("the filesystem lets a read-only directory be written")
+            assert _rust(root, members=False)["len"] == 3
+            loaded = RUST.open_spool(root, [], False, maps, None, "load_all")
+            assert len(loaded["answers"]) == 2
+            assert len(dasrust.spool(root)) == 3
+            assert _rust(root, members=False, update=True)["len"] == 3
+            assert len(_python(root)) == 3
+            assert (root / INDEX).read_bytes() == before
+        finally:
+            for path in paths:
+                path.chmod(0o755 if path.is_dir() else 0o644)
 
 
 def _changed(traces):

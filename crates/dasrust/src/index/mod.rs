@@ -280,11 +280,26 @@ impl Indexed {
 
     /// The patch of a row, read from its file now: the patch it holds under
     /// the row's key. Its file is held, so its data loads from the parse
-    /// this read made.
+    /// this read made. A row of an index that records no reader of its
+    /// source, as one of version 3 before an update, whose file no kernel
+    /// reads, is dascore's reader's, and missing here (`Kind::MissingPatch`),
+    /// as an update that records the reader leaves it out.
     pub fn patch(&self, held: &Held) -> Result<Patch> {
         let path = self.dir.file_path(held.path);
         let shift = self.shift.clone().unwrap_or_default();
-        let read = read::file(&path, true, &shift)?;
+        let read = match read::file(&path, true, &shift) {
+            Err(e @ (Error::Declined { .. } | Error::Unsupported { .. }))
+                if self.dir.read(|c| sync::reader_unknown(c, held.path))? =>
+            {
+                let msg = format!(
+                    "{e} Its index, made before an index recorded which reader read a \
+                     file, holds the rows dascore's reader made of it; update the spool to \
+                     leave them out."
+                );
+                return Err(CoreError::text(Kind::MissingPatch, msg).into());
+            }
+            read => read?,
+        };
         let count = read.found.len();
         let recorded = (held.format, held.version);
         let same = (read.format, read.version.as_str()) == recorded;

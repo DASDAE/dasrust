@@ -244,8 +244,10 @@ fn units(text: &str) -> Result<Option<Arc<str>>> {
 }
 
 /// The names of a set dascore holds, as the kernels copy them.
-fn sets(set: NameSet<'_>) -> Result<Vec<String>> {
-    let NameSet::Held(name) = set;
+fn sets(set: NameSet) -> Result<Vec<String>> {
+    let name = match set {
+        NameSet::TdmsAttrs => "tdms.attr_names",
+    };
     let names = kernels::constants().find_map(|(n, c)| match c {
         Constant::Names(names) if *n == name => Some(*names),
         _ => None,

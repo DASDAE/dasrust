@@ -50,40 +50,103 @@ class TestUnits:
     def fresh():
         """Empty dascore's and pint's caches, as a session starts them."""
         units = dascore.units
-        cache = units.get_registry()._cache
-        for found in (cache.root_units, cache.conversion_factor, cache.dimensionality):
+        for found in vars(units.get_registry()._cache).values():
             found.clear()
         units.get_registry()._base_units_cache.clear()
-        units._get_conversion_factors.cache_clear()
-        units._unit_to_str.cache_clear()
+        for name in dir(units):
+            getattr(getattr(units, name), "cache_clear", lambda: None)()
 
-    def test_conversion_factors_are_a_first_calls(self):
-        """Equal units in another order reuse an earlier conversion's factors."""
+    @pytest.mark.parametrize(
+        ("before", "own", "to", "theirs", "fresh"),
+        [
+            (("mm*mile", "cm**2"), "mile*mm", "cm**2", 16093.439999999999, 16093.44),
+            (("0.001 km", "ft"), "m", "ft", 3.280839895013124, 3.2808398950131235),
+        ],
+    )
+    def test_conversion_factors_are_a_first_calls(self, before, own, to, theirs, fresh):
+        """Quantities equal by value, in another order or of another
+        magnitude and unit, reuse an earlier conversion's factors.
+        """
 
         def converted(dc):
             self.fresh()
-            dascore.units.conversion_factors("mm*mile", "cm**2")
-            coord = dc.get_coord(data=np.array([1.0]), units="mile*mm")
-            return coord.convert_units("cm**2").values[0]
+            dascore.units.conversion_factors(*before)
+            coord = dc.get_coord(data=np.array([1.0]), units=own)
+            return coord.convert_units(to).values[0]
 
-        assert converted(dascore) == 16093.439999999999
-        assert converted(dasrust) == (16093.44 if self.on else 16093.439999999999)
+        assert converted(dascore) == theirs
+        assert converted(dasrust) == (fresh if self.on else theirs)
         self.fresh()
-        assert dascore.units.conversion_factors("mile*mm", "cm**2")[0] == 16093.44
+        assert dascore.units.conversion_factors(own, to)[0] == fresh
 
-    def test_rounded_exponents_keep_their_order(self):
-        """A rounded exponent is spelled in the first order dascore met."""
+    @pytest.mark.parametrize(
+        ("before", "own", "to", "cached"),
+        [
+            (
+                ("m", "12 inch"),
+                "m",
+                "ft",
+                (39.37007874015748, 0.0, 0.08333333333333333),
+            ),
+            (("1.0 min", "s"), "min", "s", (60.0, 0.0, 1.0)),
+        ],
+    )
+    def test_cached_factors_are_an_earlier_calls(self, before, own, to, cached):
+        """After a conversion equal by value, dascore's factors are that
+        one's, of their types; the core's are a first call's.
+        """
+        self.fresh()
+        dascore.units.conversion_factors(*before)
+        theirs = dascore.units.conversion_factors(own, to)
+        self.fresh()
+        first = dascore.units.conversion_factors(own, to)
+        assert repr(theirs) == repr(cached) != repr(first)
+        if self.on:
+            assert repr(dasrust._engine.units_core("factors", own, to)) == repr(
+                (True, first)
+            )
+
+    @pytest.mark.parametrize(
+        ("before", "spells"),
+        [
+            (
+                lambda units: units.get_quantity_str(units.get_quantity("s**(1/3)*m")),
+                False,
+            ),
+            (
+                lambda units: (
+                    units.get_factor_and_unit("s**(1/3)*m", simplify=True),
+                    units._unit_to_str.cache_clear(),
+                ),
+                True,
+            ),
+        ],
+        ids=["spelling", "base units"],
+    )
+    def test_rounded_exponents_keep_their_order(self, before, spells):
+        """A rounded exponent is spelled in the first order dascore met,
+        whether it spelled the units or found their base units first.
+        dasrust spells a coordinate's units as it makes it, where dascore
+        waits for `unit_str`, so with dascore answering, that spelling
+        comes first where `spells`.
+        """
 
         def spelled(dc):
             self.fresh()
-            units = dascore.units
-            units.get_quantity_str(units.get_quantity("s**(1/3)*m"))
-            return dc.get_coord(data=np.array([1.0]), units="m*s**(1/3)").unit_str
+            before(dascore.units)
+            coord = dc.get_coord(data=np.array([1.0]), units="m*s**(1/3)")
+            # simplified first, as reading the units' own spelling would
+            # cache it for the simplified units too
+            simplest = coord.simplify_units().unit_str
+            return simplest, coord.unit_str
 
         first = "s ** 0.3333333333333333 * m ** 1"
-        assert spelled(dascore) == first
         own = "m ** 1 * s ** 0.3333333333333333"
-        assert spelled(dasrust) == (own if self.on else first)
+        self.fresh()
+        fresh = dascore.get_coord(data=np.array([1.0]), units="m*s**(1/3)")
+        assert (fresh.simplify_units().unit_str, fresh.unit_str) == (own, own)
+        assert spelled(dascore) == (first, first)
+        assert spelled(dasrust) == ((own, own) if self.on or spells else (first, first))
 
 
 class TestManager:

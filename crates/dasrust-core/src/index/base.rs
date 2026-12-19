@@ -176,10 +176,11 @@ impl Directory {
     }
 
     /// A file row's stored path against the root, as `resolve_against_root`
-    /// joins it; a spool of one file names it as given.
+    /// joins it; a spool of one file names it as given, as `Path` takes it.
     pub fn file_path(&self, stored: &str) -> PathBuf {
         match stored {
-            _ if self.file.is_some() => stored.into(),
+            _ if self.file.is_some() && stored.contains("://") => stored.into(),
+            _ if self.file.is_some() => crate::path::native(stored),
             "." => self.root.clone(),
             _ => self.root.join(stored).components().collect(),
         }

@@ -124,7 +124,7 @@ mod tests {
     use super::*;
     use crate::io::kernels::{Failure, Natives, kernel};
     use crate::lazy::fill::Readers;
-    use crate::lazy::source::{OnChange, Stored, identity_of_open, stat_of};
+    use crate::lazy::source::{OnChange, Stored, stat_of};
     use crate::values::DType;
 
     #[test]
@@ -255,6 +255,7 @@ mod tests {
         ignore = "Miri's stat states no inode, which tells the files apart"
     )]
     fn found_rows_need_the_file_they_were_found_in() {
+        use crate::lazy::source::identity_of_open;
         // Rows the engine found are read only from the very file it found
         // them in: another file of the same size and time, or the same file
         // written again with its time put back, is not read by them.

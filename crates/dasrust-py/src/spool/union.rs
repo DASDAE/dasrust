@@ -98,10 +98,10 @@ fn part_of<'py>(py: Python<'py>, s: &Bound<'py, State>) -> PyResult<Taken<'py>> 
     Ok(((*rows).clone(), rows, root, held))
 }
 
-/// The folder a state's relative paths are under.
+/// The folder a state's relative paths are under, as `as_posix()` spells it.
 fn root_of(s: &State) -> Option<String> {
     match &s.source {
-        Source::Directory(dir) => Some(dir.root.to_string_lossy().to_string()),
+        Source::Directory(dir) => Some(dasrust_core::path::posix(&dir.root)),
         _ => None,
     }
 }

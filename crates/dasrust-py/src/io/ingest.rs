@@ -18,6 +18,7 @@ use dasrust_core::index::host::Scan;
 use dasrust_core::index::records::{Attr, Coord, Patch, Source as Record, Value as AttrValue};
 use dasrust_core::io::h5::{Decline, File};
 use dasrust_core::io::kernels::found::{Make, NameSet, Named};
+use dasrust_core::path::posix;
 use dasrust_core::relation::defs::Def as Defined;
 use dasrust_core::values::ids::read::SnapNames;
 use pyo3::prelude::*;
@@ -289,11 +290,6 @@ fn ahead(
         }
     };
     Some(Ahead::Claimed(format, version, read, warned))
-}
-
-fn posix(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 /// A reader of the detection order, and what the engine makes of it.

@@ -42,6 +42,13 @@ def chunked_times(tmp_path, kind="regular", stated=True, unit=True, compression=
     return path
 
 
+# Linux's strace, which counts the reads; Git for Windows ships another.
+TRACED = pytest.mark.skipif(
+    sys.platform != "linux" or shutil.which("strace") is None,
+    reason="Linux's strace unavailable",
+)
+
+
 def _trace(path, tmp_path, library):
     """Count full time-chunk reads and require the native reader to run."""
     trace = tmp_path / f"{library}.trace"
@@ -95,7 +102,7 @@ class TestChunkedTimes:
         decoded, _ = directory(tmp_path, [path])
         assert decoded
 
-    @pytest.mark.skipif(shutil.which("strace") is None, reason="strace unavailable")
+    @TRACED
     @pytest.mark.parametrize("unit", [False, True])
     def test_time_chunk_reads(self, tmp_path, unit):
         """A single scan reads no more complete time chunks than the reference."""
@@ -103,7 +110,7 @@ class TestChunkedTimes:
         counts = {lib: _trace(path, tmp_path, lib) for lib in ("dascore", "dasrust")}
         assert counts["dasrust"] <= counts["dascore"], counts
 
-    @pytest.mark.skipif(shutil.which("strace") is None, reason="strace unavailable")
+    @TRACED
     @pytest.mark.parametrize("ends", [False, True])
     def test_unwritten_chunks(self, tmp_path, ends):
         """An unwritten sampled chunk triggers at most one full-label read."""

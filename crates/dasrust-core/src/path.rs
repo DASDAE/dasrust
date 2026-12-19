@@ -1,5 +1,7 @@
-//! A local path as dascore spells it where an id is derived from it
-//! (`_canonical_path`, `str(Path.resolve())`).
+//! A local path as dascore spells it: where an id is derived from it
+//! (`_canonical_path`, `str(Path.resolve())`), where it states one
+//! (`as_posix()`), and where a reader names the file it opens
+//! (`str(Path(text))`).
 //!
 //! On Windows the filesystem resolves a path to its verbatim form
 //! (`\\?\C:\data`, `\\?\UNC\server\share\data`), and Python's resolve
@@ -9,6 +11,24 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+
+/// `path` as `as_posix()` spells it: on Windows, its separators `/`.
+pub fn posix(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    match cfg!(windows) {
+        true => text.replace('\\', "/"),
+        false => text.into_owned(),
+    }
+}
+
+/// A local path's text as `Path(text)` takes it: on Windows, its
+/// separators `\`.
+pub fn native(text: &str) -> PathBuf {
+    match cfg!(windows) {
+        true => text.replace('/', r"\").into(),
+        false => text.into(),
+    }
+}
 
 /// `path` absolute, every link resolved, as Python's `Path.resolve()`
 /// gives it: on Windows, without the verbatim prefix the resolution gives
@@ -83,6 +103,17 @@ mod tests {
             std::fs::canonicalize(&file).unwrap()
         );
         assert!(canonical(&dir.path().join("absent")).is_err());
+    }
+
+    #[test]
+    fn a_path_is_spelled_with_the_platform_s_separators() {
+        let (stated, opened) = match cfg!(windows) {
+            true => ("C:/data/a b/x.h5", r"C:\data\a b\x.h5"),
+            false => ("/data/a b/x.h5", "/data/a b/x.h5"),
+        };
+        assert_eq!(native(stated).to_str(), Some(opened));
+        assert_eq!(posix(Path::new(opened)), stated);
+        assert_eq!(posix(&native(stated)), stated);
     }
 
     #[cfg(unix)]

@@ -133,7 +133,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test -p dasrust-core -p dasrust --locked
+      - run: cargo test -p dasrust-core -p dasrust --locked --no-fail-fast
 
   # The engine built on Windows and macOS, and the tests of what differs by
   # platform: paths, files and directories (the readers, the Rust API's
@@ -184,7 +184,7 @@ jobs:
           python=.venv/bin/python
           [ -x "$python" ] || python=.venv/Scripts/python.exe
           "$python" -c 'from dascore.utils.downloader import fetcher; [fetcher.fetch(name) for name in fetcher.registry]'
-      - run: scripts/check.sh tests -n logical -rs $TESTS
+      - run: scripts/check.sh tests -n logical -rfEs $TESTS
         env:
           TESTS: >-
             tests/guards tests/io tests/lazy tests/rust_api

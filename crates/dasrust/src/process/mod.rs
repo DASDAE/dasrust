@@ -82,17 +82,40 @@ impl Patch {
     /// The axis of a dimension a call names, `given` for it, of as many as
     /// dascore's takes (`get_dim_axis_value`).
     fn axis_of(&self, dim: &str, given: &Arg, many: &str) -> Result<usize> {
-        let dims = self.dims();
-        dims.iter().position(|held| held == dim).ok_or_else(|| {
-            let message = format!(
-                "You must specify {many} dimension name in args or kwargs. You passed the \
-                 following kwargs: {{{}: {}}} args: () to a patch with dimensions {}",
-                py_repr(dim),
-                given.repr(),
-                py_tuple(dims)
-            );
-            refused(Kind::Parameter, message)
-        })
+        let at = self.dims().iter().position(|held| held == dim);
+        at.ok_or_else(|| self.undimensioned(&[(dim, given.clone())], many))
+    }
+
+    /// Refused unless every name is a dimension's, and there is one
+    /// (`get_dim_axis_value`).
+    fn named(&self, given: &[(&str, Arg)]) -> Result<()> {
+        let known = |dim: &str| self.dims().iter().any(|held| held == dim);
+        if !given.iter().any(|(dim, _)| known(dim)) {
+            return Err(self.undimensioned(given, "at least one"));
+        }
+        let unknown: Vec<String> = (given.iter().filter(|(dim, _)| !known(dim)))
+            .map(|(dim, _)| py_repr(dim))
+            .collect();
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        let message = format!(
+            "The following input dimensions are not found in the patch. {{{}}}",
+            unknown.join(", ")
+        );
+        Err(refused(Kind::PatchCoordinate, message))
+    }
+
+    /// What dascore says of a call that names none of the dimensions.
+    fn undimensioned(&self, given: &[(&str, Arg)], many: &str) -> Error {
+        let shown = |(dim, given): &(&str, Arg)| format!("{}: {}", py_repr(dim), given.repr());
+        let message = format!(
+            "You must specify {many} dimension name in args or kwargs. You passed the following \
+             kwargs: {{{}}} args: () to a patch with dimensions {}",
+            given.iter().map(shown).collect::<Vec<_>>().join(", "),
+            py_tuple(self.dims())
+        );
+        refused(Kind::Parameter, message)
     }
 }
 

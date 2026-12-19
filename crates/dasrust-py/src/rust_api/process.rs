@@ -373,9 +373,10 @@ fn dft<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let mut options = Dft::default();
     if let Some(real) = real {
-        options = match real.is_instance_of::<PyBool>() {
-            true => options.real(),
-            false => options.real_along(&real.extract::<String>()?),
+        options = match real.extract::<bool>() {
+            Ok(true) => options.real(),
+            Ok(false) => return Err(PyValueError::new_err("the Rust API has no real=False")),
+            Err(_) => options.real_along(&real.extract::<String>()?),
         };
     }
     if let Some(pad) = pad {

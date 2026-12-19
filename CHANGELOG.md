@@ -19,6 +19,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `Data` and `Patch` hold complex samples, viewed as `Complex<f32>` or `Complex<f64>`, which the crate re-exports.
 - `Patch::stft` and `istft`: dascore's methods of those names, for real data along one dimension.
 - `Patch::correlate`: dascore's method of that name, with sources among the patch's own traces.
+- `Data` and `Patch` hold complex samples, viewed as `Complex<f32>` or `Complex<f64>`, which the crate re-exports. `Element` covers them, so it no longer implies `ArrowNativeType`: name that bound beside it where it is needed.
 
 ## [0.0.1] - 2026-12-19
 

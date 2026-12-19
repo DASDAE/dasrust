@@ -6,6 +6,7 @@ dasrust with dascore at the pin, through the public names they reach.
 import copy
 import datetime as dt
 import importlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,10 +15,13 @@ import warnings
 from pathlib import Path
 
 import dascore
+import h5py
 import numpy as np
 import pytest
+from dascore.exceptions import PatchConversionError
 from dascore.io._index.catalog import PatchCatalog
 from dascore.utils.coordmanager import merge_coord_managers
+from dascore.utils.downloader import fetch
 
 import dasrust
 from boundary import assert_same, both, run
@@ -685,6 +689,55 @@ class TestSpoolToXarray:
             return _leaves(spool.io.to_xarray())
 
         both(stepless)
+
+    @pytest.mark.parametrize("chunked", [False, True])
+    @pytest.mark.parametrize("stepped_first", [False, True])
+    def test_stepless_file_refused_unread(
+        self, xarray, tmp_path, chunked, stepped_first
+    ):
+        """A file of labels off its grid is refused without its snap warning."""
+        source = fetch("prodml_2.1.h5")
+        shutil.copy(source, tmp_path / "b.h5")
+        with h5py.File(tmp_path / "b.h5", "r+") as file:
+            times = file["Acquisition/Raw[0]/RawDataTime"]
+            labels = times[:] + 10**12
+            half = len(labels) // 2
+            labels[half:] += 41 * (labels[1] - labels[0]) + np.arange(half) % 7 * 3
+            times[:] = labels
+        if stepped_first:
+            shutil.copy(source, tmp_path / "a.h5")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for lib in (dascore, dasrust):
+                lib.spool(tmp_path).update(progress=None)
+
+        def refused(dc):
+            spool = dc.spool(tmp_path)
+            spool = spool.chunk(time=None) if chunked else spool
+            return _leaves(spool.io.to_xarray())
+
+        outcome = both(refused)
+        assert isinstance(outcome.error, PatchConversionError)
+        assert not outcome.warnings
+
+    def test_stepless_merge_refused_unmerged(self, xarray, tmp_path):
+        """Files joined in time, off the grid in distance, give no merge warning."""
+        patch = dascore.get_example_patch(shape=(12, 40))
+        time = patch.get_coord("time")
+        distance = patch.get_coord("distance").values.astype(float)
+        distance[3] += 0.4
+        for num in range(2):
+            later = time.values + num * len(time) * time.step
+            # separate updates give the patches differing histories
+            part = patch.update_coords(distance=distance)
+            part = part.update_coords(time=later) if num else part
+            part.io.write(tmp_path / f"{num}.h5", "DASDAE")
+        for lib in (dascore, dasrust):
+            lib.spool(tmp_path).update(progress=None)
+
+        outcome = both(lambda dc: _leaves(dc.spool(tmp_path).io.to_xarray()))
+        assert isinstance(outcome.error, PatchConversionError)
+        assert not outcome.warnings
 
     def test_tolerance_joins_recorded_labels(self, xarray, tmp_path):
         """Files joined across a gap keep their labels, and convert."""

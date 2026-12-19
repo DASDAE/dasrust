@@ -4,6 +4,10 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ## [Unreleased]
 
+### Python package
+
+- Fixed: `Spool.io.to_xarray` refuses labels off the grid from the index, without reading or merging the files, and so without those steps' warnings, as dascore does (#20).
+
 ## [0.0.1] - 2026-12-19
 
 The first release.

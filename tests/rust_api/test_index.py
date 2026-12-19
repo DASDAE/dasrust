@@ -1595,18 +1595,26 @@ class TestDecode:
         dasrust reads it.
         """
         added = "h5_simple_1.h5"
-        shutil.move(registry / added, tmp_path / added)
-        with dc.config_context(max_shift=0.3):
-            _python(registry)
-        rows = _rows(registry)
-        shutil.move(tmp_path / added, registry / added)
+
+        def without():
+            shutil.move(registry / added, tmp_path / added)
+            with dc.config_context(max_shift=0.3):
+                _python(registry)
+            rows = _rows(registry)
+            shutil.move(tmp_path / added, registry / added)
+            return rows
+
+        rows = without()
         opened = _rust(registry, members=False, update=True)
         assert opened["scanned"] == 1
         assert {p: r for p, r in _rows(registry).items() if p != added} == rows
         assert _meta(registry, "snap", "max_shift") == ("null", 0.3)
         assert not _provisional(registry) & {added}
         rust = _snapshot(registry)
+        # dasrust adds the file last too: the order its walk meets it in
+        # among the others, which a file system decides, orders the attrs
         (registry / INDEX).unlink()
+        without()
         with dc.config_context(max_shift=0.3):
             _python(registry)
         assert rust == _snapshot(registry)

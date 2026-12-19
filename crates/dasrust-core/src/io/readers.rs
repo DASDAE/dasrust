@@ -21,12 +21,6 @@ pub fn builtin(name: &str, version: &str) -> Option<Role> {
         .map(|(_, role)| *role)
 }
 
-/// The dependency release the engine was written against, as the package's
-/// `[project].dependencies` pins it (read at build time, `io/pin.rs`).
-pub fn pin() -> &'static str {
-    env!("DASRUST_DASCORE_PIN")
-}
-
 /// Each built-in reader's public format name and version, and its role.
 const BUILTINS: &[((&str, &str), Role)] = {
     use Detector::*;
@@ -120,11 +114,5 @@ mod tests {
     fn reader_keys_are_unique() {
         let keys: std::collections::HashSet<_> = BUILTINS.iter().map(|(key, _)| key).collect();
         assert_eq!(keys.len(), BUILTINS.len());
-    }
-
-    #[test]
-    fn the_pin_is_a_release() {
-        assert!(pin().starts_with(|c: char| c.is_ascii_digit()));
-        assert!(!pin().contains('+'));
     }
 }

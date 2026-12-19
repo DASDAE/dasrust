@@ -1,8 +1,8 @@
 //! The dascore release a `pyproject.toml` pins: its one requirement on
 //! dascore in `[project].dependencies`, which must read `dascore==` and a
 //! public version in PEP 440's canonical form, without an epoch or a local
-//! part (spaces around `==` and letters in any case allowed). The build
-//! script reads it, so any other form fails the build.
+//! part (spaces around `==` and letters in any case allowed). The bindings'
+//! build script reads it, so any other form fails their build.
 
 /// The release `[project].dependencies` pins dascore to, or why it pins none.
 pub fn dependency_pin(project: &str) -> Result<&str, String> {
@@ -131,12 +131,6 @@ mod tests {
 
     fn project(listed: &str) -> String {
         format!("[project]\nname = \"x\"\ndependencies = [\n    {listed}\n]\n")
-    }
-
-    #[test]
-    fn the_shipped_pin() {
-        let shipped = include_str!("../../../../pyproject.toml");
-        assert_eq!(dependency_pin(shipped), Ok(env!("DASRUST_DASCORE_PIN")));
     }
 
     #[test]

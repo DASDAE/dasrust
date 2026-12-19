@@ -13,7 +13,6 @@ pub use held::{Held, Reading, hold, reading};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use dasrust_core::io::readers;
 use dasrust_core::units::registry::Reads;
 use dasrust_core::units::{self as core, num::Num};
 use pyo3::exceptions::PyValueError;
@@ -38,7 +37,7 @@ pub fn check(py: Python<'_>) -> PyResult<()> {
         let version = pint
             .getattr("__version__")
             .and_then(|v| v.extract::<String>());
-        let dascore = crate::io::eligible::pinned() && readers::pin() == core::DASCORE;
+        let dascore = crate::io::eligible::pinned() && crate::io::eligible::PIN == core::DASCORE;
         let _ = RELEASES.set(version.is_ok_and(|v| v == core::PINT) && dascore);
     }
     Ok(())

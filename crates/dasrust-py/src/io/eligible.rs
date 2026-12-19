@@ -11,6 +11,10 @@ use dasrust_core::pool::locked;
 use pyo3::prelude::*;
 use pyo3::types::PyType;
 
+/// The dascore release the engine was written against, as the package's
+/// `[project].dependencies` pins it (read at build time, `build.rs`).
+pub const PIN: &str = env!("DASRUST_DASCORE_PIN");
+
 /// Whether the installed dascore is the pin, as found at import.
 static PINNED: OnceLock<bool> = OnceLock::new();
 /// A reader class met so far, and its role.
@@ -34,7 +38,7 @@ fn is_pin(py: Python<'_>, version: &str) -> PyResult<bool> {
     };
     parse
         .call1((installed.getattr("public")?,))?
-        .eq(parse.call1((readers::pin(),))?)
+        .eq(parse.call1((PIN,))?)
 }
 
 /// Check that the installed dascore is the pinned release; where it is not,
@@ -54,7 +58,7 @@ pub fn check_pin(py: Python<'_>) -> PyResult<()> {
     let msg = format!(
         "dasrust reads every format through dascore's readers: dascore {version} is \
          not the release dasrust was written against ({}).",
-        readers::pin()
+        PIN
     );
     let category = py.get_type::<pyo3::exceptions::PyUserWarning>();
     PyErr::warn(py, &category, &std::ffi::CString::new(msg)?, 1)

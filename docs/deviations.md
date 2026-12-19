@@ -101,7 +101,7 @@ Tests: `tests/core/test_deviations.py::TestPast64Bits`.
 
 ## Units
 
-Both come from caches pint and dascore keep. Writing to those caches directly (pint's `_cache` and `_base_units_cache`, dascore's `lru_cache`s) is unsupported: the units core never reads them.
+The first two come from caches pint and dascore keep. Writing to those caches directly (pint's `_cache` and `_base_units_cache`, dascore's `lru_cache`s) is unsupported: the units core never reads them.
 
 ### A conversion's factors are its own
 
@@ -120,6 +120,17 @@ Test: `tests/core/test_deviations.py::TestUnits::test_conversion_factors_are_a_f
 Units whose exponent the six-digit format would round are spelled term by term, in the order the units hold their terms. dascore takes that order from caches keyed by unit, which ignore order, so the first order a session meets wins for every later order of the same units. Two caches do this. dascore caches each spelling: after `s**(1/3)*m` is spelled, a coordinate in `m*s**(1/3)` reads `s ** 0.3333333333333333 * m ** 1` in dascore. pint caches each unit's base units: after `get_factor_and_unit("s**(1/3)*m", simplify=True)`, `simplify_units()` of a coordinate in `m*s**(1/3)` gives the same in dascore, even with the spelling cache emptied. dasrust gives `m ** 1 * s ** 0.3333333333333333` for both, as dascore spells it first.
 
 Test: `tests/core/test_deviations.py::TestUnits::test_rounded_exponents_keep_their_order`.
+
+### Units keep the table's reading through a later registry change
+
+A coordinate made while the units core answered keeps its units as the table read them when it was made. Where a later change to dascore's registry or its settings would read them otherwise, their quantity is made again from the table's reading, by the units' names (`docs/design/units.md` §1). dascore keeps the quantity object it made, so the two differ where pint would make a definition only on first use, or apply changed magnitude settings, at that later point:
+
+- A prefixed unit pint makes on first use, its prefix redefined. After `get_coord(units="qm")` and `define("quecto- = 1e-27 = q-")`, dascore's coordinate holds the `quectometer` pint made as it read `qm`, under the old prefix, and converts to `m` by 1e-30. dasrust's names `quectometer`, which pint then makes under the new prefix, and converts by 1e-27.
+- A magnitude setting. After `get_coord(units="m/m")` and `ureg.force_ndarray = True`, dascore's `units.magnitude` is the float it made, and dasrust's an array.
+
+Coordinates made after the change, and every later one, read their units through pint and hold its quantity, as dascore does: a coordinate in `qs` made after the prefix's change converts by 1e-27 in both, and with `force_ndarray` set, both refuse units given to a coordinate ("Units must name a single unit").
+
+Tests: `tests/core/test_deviations.py::TestUnits::test_units_keep_the_tables_reading_of_a_made_prefix`, `tests/core/test_deviations.py::TestUnits::test_units_keep_the_tables_reading_of_a_magnitude`.
 
 ## Coordinate managers
 

@@ -17,6 +17,7 @@ import dascore
 import h5py
 import numpy as np
 import pandas as pd
+import pint
 import pytest
 from dascore.io.pickle.core import PickleIO
 from dascore.utils.downloader import fetch
@@ -147,6 +148,83 @@ class TestUnits:
         assert (fresh.simplify_units().unit_str, fresh.unit_str) == (own, own)
         assert spelled(dascore) == (first, first)
         assert spelled(dasrust) == ((own, own) if self.on or spells else (first, first))
+
+    LATER = """
+import warnings; warnings.simplefilter("ignore")
+import pint; pint.__version__ = {pint!r}
+import numpy as np
+import dascore.units as du
+import dasrust
+import {lib} as dc
+ureg = du.get_registry()
+dasrust.get_coord(data=np.array([1.0]), units="km/s").convert_units("m/s")
+before = dc.get_coord(data=np.array([1.0]), units={units!r})
+{change}
+def tried(f):
+    try:
+        return f()
+    except Exception as error:
+        return type(error).__name__, [e["msg"] for e in error.errors()]
+print(repr((tried(lambda: {kept}), tried(lambda: {after}))))
+"""
+
+    def later(self, units, change, kept, after) -> list[str]:
+        """What dasrust and dascore give, each in a process of its own under
+        this pint's version, of a coordinate made while the core answers
+        and then `change` made, and of one made after.
+        """
+        out = []
+        for lib in ("dasrust", "dascore"):
+            script = self.LATER.format(
+                lib=lib,
+                pint=pint.__version__,
+                units=units,
+                change=change,
+                kept=kept,
+                after=after,
+            )
+            done = subprocess.run(
+                [sys.executable, "-c", script],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            out.append(done.stdout.strip())
+        return out
+
+    def test_units_keep_the_tables_reading_of_a_made_prefix(self):
+        """A prefixed unit pint makes on first use, its prefix redefined:
+        dascore's coordinate holds the unit pint made then, dasrust's the
+        name, which pint makes again under the new prefix. One made after
+        reads as pint does in both.
+        """
+        ours, theirs = self.later(
+            "qm",
+            'ureg.define("quecto- = 1e-27 = q-")',
+            "before.convert_units('m').values.tolist()",
+            "dc.get_coord(data=np.array([1.0]), units='qs')"
+            ".convert_units('s').values.tolist()",
+        )
+        assert theirs == repr(([1e-30], [1e-27]))
+        assert ours == (repr(([1e-27], [1e-27])) if self.on else theirs)
+
+    def test_units_keep_the_tables_reading_of_a_magnitude(self):
+        """A magnitude setting changed: dascore's coordinate holds the float
+        it made, dasrust's quantity is made again under the setting. Units
+        given after are refused in both, as their quantity has no hash.
+        """
+        ours, theirs = self.later(
+            "m/m",
+            "ureg.force_ndarray = True",
+            "type(before.units.magnitude).__name__",
+            "dc.get_coord(data=np.array([1.0]), units='mm/s')",
+        )
+        refused = (
+            "ValidationError",
+            ["Value error, Units must name a single unit, got 'mm/s'."],
+        )
+        assert theirs == repr(("float", refused))
+        assert ours == (repr(("ndarray", refused)) if self.on else theirs)
 
 
 class TestManager:

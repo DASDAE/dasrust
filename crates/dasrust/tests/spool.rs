@@ -144,6 +144,22 @@ fn attrs_select_by_label_glob_membership_and_value() {
 }
 
 #[test]
+fn attrs_match_any_pattern_of_a_list() {
+    let spool = Spool::new(traces()).unwrap();
+    let selected = |query: Query| stations(&spool.select(&[("station", query)]).unwrap());
+    let items = |items: &[&str]| Query::In(items.iter().map(|s| s.to_string()).collect());
+    // ANMO COLA SEP ANTO AN01 B01
+    assert_eq!(selected(items(&["SEP", "AN0*"])), ["SEP", "AN01"]);
+    assert_eq!(selected(items(&["[!A]*"])), ["COLA", "SEP", "B01"]);
+    assert_eq!(selected(Query::Glob("AN[!M]?".into())), ["ANTO", "AN01"]);
+    let mixed = Value::List(vec![Value::from("B*"), Value::Int(3), Value::from("SEP")]);
+    assert_eq!(selected(Query::Value(mixed)), ["SEP", "B01"]);
+    // `Equal` is its text, and a value its text where it holds no pattern
+    assert!(selected(Query::Equal("AN*".into())).is_empty());
+    assert_eq!(selected(Query::Value(Value::from("SE?"))), ["SEP"]);
+}
+
+#[test]
 fn units_attrs_select_by_their_units() {
     // as dascore states them, and an extra attr's own text
     let stated = [("m / s", "meter/second"), ("ϵ", "m*s"), ("°C", "m")];

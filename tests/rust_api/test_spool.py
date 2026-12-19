@@ -14,6 +14,7 @@ import copy
 import re
 import types
 import warnings
+from fnmatch import fnmatchcase
 from numbers import Real
 from pathlib import Path
 
@@ -745,6 +746,36 @@ class TestDeviations:
         patches = [dasrust.get_example_patch().update_attrs(shot=START)]
         assert self._held(patches, {"shot": "2024-01-02"}) == (1, 0)
         assert self._held(patches, {"shot": START}) == (1, 1)
+
+    @pytest.mark.parametrize(
+        ("query", "kept"),
+        [
+            ({"AB01", "CD*"}, ["AB01"]),
+            (["AB01", "CD*"], ["AB01"]),
+            (["A?0[!1]", 7], []),
+            ("AB0[!1]", ["AB01"]),
+            ("AB0[^1]", ["AB02"]),
+        ],
+    )
+    def test_attr_text_follows_one_glob_rule(self, query, kept):
+        """A string is a Unix-style pattern and a set or list matches where
+        any of its patterns does (dascore#1833), as `fnmatch` reads them;
+        dascore keeps `kept`, a list's items as text and `[!...]` as a set
+        holding `!`.
+        """
+        stations = ["AB01", "AB02", "CD01"]
+        patches = [
+            p.update_attrs(station=s)
+            for p, s in zip(_traces(0, count=3), stations, strict=True)
+        ]
+        patterns = [query] if isinstance(query, str) else query
+        patterns = [p.replace("[^", "[!") for p in patterns if isinstance(p, str)]
+        wanted = [s for s in stations if any(fnmatchcase(s, p) for p in patterns)]
+        python = dasrust.spool(patches).select(station=query)
+        assert [p.attrs.station for p in python] == kept
+        count, members, _ = RUST.spool(patches, [({"station": query}, False)])
+        assert count == len(wanted)
+        assert [m["attrs"]["station"] for m in members] == wanted
 
     def test_units_left_to_pint_compare_as_text(self):
         """A `*_units` attr's query is units to dascore, any spelling of them;

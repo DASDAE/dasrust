@@ -221,7 +221,8 @@ fn dtypes(name: &str) -> Vec<CoordDType> {
     out
 }
 
-/// A window at the start of an array and one at its end, each at most
+/// A window at the start of an array, one about its middle (past the
+/// first record or chunk of a long axis) and one at its end, each at most
 /// `AXIS` samples an axis and `READ_BYTES` in all.
 fn windows(shape: &[u64], item: u64) -> Vec<Vec<(u64, u64)>> {
     let mut lengths: Vec<u64> = shape.iter().map(|&n| n.min(AXIS)).collect();
@@ -236,12 +237,17 @@ fn windows(shape: &[u64], item: u64) -> Vec<Vec<(u64, u64)>> {
         *longest /= 2;
     }
     let head = lengths.iter().map(|&k| (0, k)).collect();
+    let middle = shape
+        .iter()
+        .zip(&lengths)
+        .map(|(&n, &k)| (n / 2 - k / 2, n / 2 - k / 2 + k))
+        .collect();
     let tail = shape
         .iter()
         .zip(&lengths)
         .map(|(&n, &k)| (n - k, n))
         .collect();
-    vec![head, tail]
+    vec![head, middle, tail]
 }
 
 fn bytes(windows: &[(u64, u64)], item: u64) -> usize {

@@ -27,6 +27,17 @@ DASRust (`dasrust`) implements dascore's spool, catalog, coordinates and lazy ar
 - `bench/`: the ledger, with a dascore column for each row.
 - `docs/`: the plan, the MVP API, deviations and design notes.
 
+## Worktrees
+
+Work in a git worktree under `worktrees/` in the main checkout, which git ignores. Never create one beside the repository or inside another worktree. The main checkout is the first entry of `git worktree list`; from there:
+
+```bash
+git fetch origin
+git worktree add worktrees/NAME -b NAME --no-track origin/main
+```
+
+Each worktree has its own `.venv` (see "Checks") and its own `target/`, which can pass 10 GB. Once its branch is merged or dropped, run `git worktree remove worktrees/NAME` from the main checkout. That deletes ignored files too, so first move anything worth keeping out of `.scratch/`. If git refuses because of uncommitted changes, ask before forcing it.
+
 ## Checks
 
 `scripts/check.sh` runs every check, in this order, inside `.venv`; `scripts/check.sh STAGE` runs one stage:

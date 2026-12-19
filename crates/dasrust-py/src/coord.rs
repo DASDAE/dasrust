@@ -129,7 +129,7 @@ impl Coord {
         let kwargs = PyDict::new(py);
         kwargs.set_item("data", labels)?;
         let reading = crate::units::reading(py, slf.get().inner.units.as_ref());
-        kwargs.set_item("units", reading.value(py)?)?;
+        kwargs.set_item("units", reading.given(py)?)?;
         if !slf.get().inner.evenly_sampled() {
             kwargs.set_item("snap", false)?;
         }

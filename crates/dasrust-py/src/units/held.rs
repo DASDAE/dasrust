@@ -9,7 +9,10 @@
 //! held here, keyed by the spelling's allocation, which every coordinate
 //! made from it shares. Each entry keeps a weak reference to the spelling,
 //! so the allocation is not reused while the entry stands, and entries
-//! whose coordinates are gone are dropped as the table grows.
+//! whose coordinates are gone are dropped as the table grows. Units read
+//! through dascore are held as its quantity, so they keep what they were
+//! made as whatever the registry becomes; a unit string the core read
+//! reads as the table reads it (`units::quantity`).
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -17,6 +20,8 @@ use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
 use pyo3::types::PyString;
 use rustc_hash::FxHashMap;
+
+use crate::py::none;
 
 /// What a units argument read as, where its spelling reads otherwise.
 pub enum Held {
@@ -100,11 +105,26 @@ impl Reading<'_> {
         })
     }
 
-    /// The quantity dascore holds for them.
+    /// The quantity dascore holds for them, as they were made
+    /// (`units::quantity`).
     pub fn quantity<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         match self {
             Reading::Held(Held::Quantity(q)) => Ok(q.bind(py).clone()),
-            _ => python!(py, "dascore.units", "get_quantity")?.call1((self.value(py)?,)),
+            Reading::Held(Held::Text(text)) => super::quantity(py, text),
+            Reading::Spelled(Some(text)) => super::quantity(py, text),
+            Reading::Spelled(None) => {
+                python!(py, "dascore.units", "get_quantity")?.call1((none(py),))
+            }
+        }
+    }
+
+    /// The units argument a coordinate made again from them is given: the
+    /// unit string, but their quantity where dascore's registry has
+    /// changed since and could read the string otherwise.
+    pub fn given<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        match self.text() {
+            Some(Some(text)) if !super::agrees(py, text) => self.quantity(py),
+            _ => self.value(py),
         }
     }
 }

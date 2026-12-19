@@ -17,8 +17,9 @@ use dasrust_core::io::readers;
 use dasrust_core::units::registry::Reads;
 use dasrust_core::units::{self as core, num::Num};
 use pyo3::exceptions::PyValueError;
+use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyDict, PyTuple};
 
 use crate::py::{none, obj};
 
@@ -81,6 +82,41 @@ pub fn given<'a>(value: &'a Bound<'_, PyAny>) -> Option<Option<&'a str>> {
 pub fn spelled(py: Python<'_>, text: &str) -> Option<Option<(Arc<str>, bool)>> {
     let found = answer(py, |reads| core::spelling(text, reads))?;
     Some(found.map(|(shown, back)| (Arc::from(shown), back)))
+}
+
+/// Whether calls reach the core: the releases are the table's, and the
+/// registry dascore holds is as dascore built it.
+pub fn live(py: Python<'_>) -> bool {
+    answer(py, |_| Some(())).is_some()
+}
+
+/// The quantity dascore holds for a coordinate's unit string: dascore's
+/// reading of it, but where the core found dascore's registry the table's
+/// and it now reads the string otherwise, the table's. A coordinate made
+/// since reads its units through dascore (`edge::units`), which hold the
+/// quantity, so a unit string unheld was read as the table reads it, and
+/// pint keeps a quantity's units by name, as this one is made.
+pub fn quantity<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
+    if RELEASES.get() == Some(&true)
+        && follow::found()
+        && !agrees(py, text)
+        && let Some(Some((magnitude, units))) = core::quantity(text, &mut Reads::default())
+    {
+        let ureg = python!(py, "dascore.units", "get_registry")?.call0()?;
+        let named = PyDict::new(py);
+        for (name, exponent) in units {
+            named.set_item(&*name, number(py, exponent)?)?;
+        }
+        let units = ureg.call_method1(intern!(py, "UnitsContainer"), (named,))?;
+        return ureg.call_method1(intern!(py, "Quantity"), (number(py, magnitude)?, units));
+    }
+    python!(py, "dascore.units", "get_quantity")?.call1((text,))
+}
+
+/// Whether dascore's registry reads a unit string as the table does, as
+/// far as calls reach the core.
+pub fn agrees(py: Python<'_>, text: &str) -> bool {
+    answer(py, |reads| core::quantity(text, reads)).is_some()
 }
 
 /// dascore's `units_match`; None where the core leaves it.
@@ -152,7 +188,7 @@ pub fn units_core<'py>(
         })
     };
     let answer = match op {
-        "on" => Some(obj(py, answer(py, |_| Some(())).is_some())?),
+        "on" => Some(obj(py, live(py))?),
         "table" => Some(PyTuple::new(py, [core::PINT, core::DASCORE])?.into_any()),
         "enable" | "disable" => {
             ENABLED.store(op == "enable", Ordering::Relaxed);

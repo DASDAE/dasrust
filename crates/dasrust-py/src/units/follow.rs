@@ -10,6 +10,7 @@
 //! entry the answer read (`Reads`), each the definition found there at
 //! first.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use dasrust_core::units::registry::{self, Read, Reads, Table};
@@ -24,6 +25,14 @@ use rustc_hash::FxHashMap;
 /// dascore's registry as the core found it: None until it looks, then
 /// None within where it is not the table's and the core leaves it to pint.
 static LIVE: Mutex<Option<Option<Live>>> = Mutex::new(None);
+/// Whether the core found dascore's registry the table's, as it first
+/// looked: the unit strings it read since were read as the table reads them.
+static FOUND: AtomicBool = AtomicBool::new(false);
+
+/// Whether the core found dascore's registry the table's (`FOUND`).
+pub fn found() -> bool {
+    FOUND.load(Ordering::Relaxed)
+}
 
 /// A registry found to be the table's, and what it held then.
 struct Live {
@@ -126,7 +135,9 @@ fn look(py: Python<'_>, reads: &Reads) -> PyResult<bool> {
         .unwrap_or_else(PoisonError::into_inner);
     if live.is_none() {
         let ureg = python!(py, "dascore.units", "get_registry")?.call0()?;
-        *live = Some(Live::found(&ureg).unwrap_or(None));
+        let found = Live::found(&ureg).unwrap_or(None);
+        FOUND.store(found.is_some(), Ordering::Relaxed);
+        *live = Some(found);
     }
     let Some(Some(found)) = live.as_mut() else {
         return Ok(false);

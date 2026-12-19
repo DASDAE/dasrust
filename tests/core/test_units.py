@@ -393,6 +393,42 @@ class TestPublic:
         assert "km/ms" in calls
 
 
+# a session's own process for one library: `made` of it, then `change`,
+# then what `use` gives of it; the core has answered before
+APART = """
+import warnings; warnings.simplefilter("ignore")
+import numpy as np
+import dascore.units as du
+import dasrust
+import {lib} as dc
+ureg = du.get_registry()
+dasrust.get_coord(data=np.array([1.0]), units="km/s").convert_units("m/s")
+made = {make}
+{change}
+try:
+    print(repr({use}))
+except Exception as error:
+    print(repr(error))
+"""
+
+
+def apart(make: str = "None", change: str = "", use: str = "made") -> list[str]:
+    """The answers of dasrust and of dascore, each from a process of its own."""
+    out = []
+    for lib in ("dasrust", "dascore"):
+        script = APART.format(lib=lib, make=make, change=change, use=use)
+        done = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, check=True
+        )
+        out.append(done.stdout.strip())
+    return out
+
+
+def coord_of(units, data="[1.0, 2.0]") -> str:
+    """The text of a coordinate in these units, for `apart`."""
+    return f"dc.get_coord(data=np.array({data}), units={units!r})"
+
+
 # units whose spelling reads back as other units: a few named, then a
 # seeded sample of the core's answers for every name under every prefix
 OTHERWISE = [
@@ -455,6 +491,43 @@ class TestHeld:
         ours = _engine.from_dascore(theirs)
         assert isinstance(ours.get_coord("x"), dasrust.core.coords.NumericCoord)
         assert repr(ours.get_coord("x").units) == repr(theirs.get_coord("x").units)
+
+
+class TestKept:
+    """A coordinate's units keep what they were made as, through a change
+    to dascore's registry, a copy of dascore's twin, and a concatenation,
+    each in its own process.
+    """
+
+    @pytest.mark.parametrize(
+        ("units", "change"),
+        [
+            ("nmile", 'ureg.define("@alias meter = nmile")'),
+            ("nmi", 'ureg.define("nmi = 2 * meter")'),
+            ("km", 'ureg.define("km = 2 * meter")'),
+        ],
+    )
+    def test_through_a_registry_change(self, units, change):
+        """Units made before a change convert as made, and index as made."""
+        for use in [
+            "(made.convert_units('m').values.tolist(), repr(made.units))",
+            "made[[0]].convert_units('m').values.tolist()",
+        ]:
+            ours, theirs = apart(coord_of(units), change, use)
+            assert ours == theirs
+
+    def test_each_as_made(self):
+        """Every quantity a unit string was made as is kept as dascore keeps
+        it where a change turns the core off: magnitude, names, exponents,
+        their types and their order.
+        """
+        texts = [t for t in [*COMMON, *OTHERWISE, *TEXTS[:300]] if dims(t) is not None]
+        make = f"[dc.get_coord(data=np.array([1.0]), units=u) for u in {texts!r}]"
+        items = "[(k, type(e), e) for k, e in q.unit_items()]"
+        each = f"(type(q.magnitude), q.magnitude, {items})"
+        use = f"[(lambda q: {each})(c.units) for c in made]"
+        ours, theirs = apart(make, 'ureg.define("@alias meter = zzmeter")', use)
+        assert ours == theirs
 
 
 def same_quantity(a, b) -> bool:

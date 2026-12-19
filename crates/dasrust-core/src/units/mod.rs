@@ -22,6 +22,8 @@ mod table;
 mod terms;
 mod tree;
 
+use std::borrow::Cow;
+
 use num::Num::{self, Int};
 use registry::{Reads, Unit};
 use terms::Terms;
@@ -39,6 +41,21 @@ fn units_of(text: Option<&str>, reads: &mut Reads) -> Option<Option<(Num, Terms<
         .same(Int(1))
         .then_some(Some((q.magnitude, q.units)))
 }
+
+/// The quantity pint reads a unit string as: its magnitude, and each
+/// unit's canonical name and exponent in pint's order, as a quantity's
+/// container holds them; None where the core leaves the string to pint,
+/// `Some(None)` for the empty string.
+pub fn quantity(text: &str, reads: &mut Reads) -> Option<Option<Named>> {
+    let found = units_of(Some(text), reads)?;
+    Some(found.map(|(magnitude, units)| {
+        let units = units.0.into_iter().map(|(u, e)| (u.name(), e)).collect();
+        (magnitude, units)
+    }))
+}
+
+/// A quantity by its units' names (`quantity`).
+pub type Named = (Num, Vec<(Cow<'static, str>, Num)>);
 
 /// dascore's `get_quantity_str(get_quantity(text))`: the unit string as
 /// dascore spells it, `Some(None)` for the empty string.

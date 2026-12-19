@@ -13,14 +13,14 @@ use crate::py::{none, obj, time_like};
 use crate::units::Held;
 
 /// The unit string a units argument names, spelled as dascore spells it.
-/// Where the spelling reads back as other units than the argument, the
-/// argument is held beside it (`units::hold`), for the coordinate's units
-/// to be read from as dascore reads them.
+/// Where the spelling reads back as other units than the argument, or
+/// dascore read it, what it read as is held beside it (`units::hold`), for
+/// the coordinate's units to be read from as dascore reads them.
 pub fn units(value: &Bound<'_, PyAny>) -> PyResult<Option<Arc<str>>> {
     match crate::units::given(value) {
         Some(Some(text)) => units_text(value.py(), text),
         Some(None) => Ok(None),
-        None => pint_units(value, None),
+        None => pint_units(value),
     }
 }
 
@@ -34,12 +34,13 @@ pub fn units_text(py: Python<'_>, text: &str) -> PyResult<Option<Arc<str>>> {
             Ok(Some(spelled))
         }
         Some(None) => Ok(None),
-        None => pint_units(&PyString::new(py, text), Some(text)),
+        None => pint_units(&PyString::new(py, text)),
     }
 }
 
-/// `units` through dascore's own helpers; `text` where the value is one.
-fn pint_units(value: &Bound<'_, PyAny>, text: Option<&str>) -> PyResult<Option<Arc<str>>> {
+/// `units` through dascore's own helpers, the quantity held: it keeps what
+/// it was read as whatever dascore's registry becomes.
+fn pint_units(value: &Bound<'_, PyAny>) -> PyResult<Option<Arc<str>>> {
     let py = value.py();
     let quantity = python!(py, "dascore.units", "get_quantity")?.call1((value,))?;
     let spelled: Option<String> = python!(py, "dascore.units", "get_quantity_str")?
@@ -48,13 +49,7 @@ fn pint_units(value: &Bound<'_, PyAny>, text: Option<&str>) -> PyResult<Option<A
     let Some(spelled) = spelled.map(Arc::<str>::from) else {
         return Ok(None);
     };
-    if !reads_back(&spelled, &quantity)? {
-        let held = match text {
-            Some(text) => Held::Text(Arc::from(text)),
-            None => Held::Quantity(quantity.unbind()),
-        };
-        crate::units::hold(py, &spelled, held);
-    }
+    crate::units::hold(py, &spelled, Held::Quantity(quantity.unbind()));
     Ok(Some(spelled))
 }
 

@@ -13,7 +13,7 @@ pub mod jobs;
 pub mod join;
 pub mod laid;
 pub mod members;
-mod output;
+pub mod output;
 pub mod recipe;
 pub mod rows;
 pub mod source;

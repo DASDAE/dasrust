@@ -18,6 +18,7 @@ use dasrust_core::kernels::dense::{Dense, addressable, c_layout};
 use dasrust_core::lazy::block::Block;
 use dasrust_core::lazy::fill::{self, Host, NoReaders, Place};
 use dasrust_core::lazy::jobs::Task;
+use dasrust_core::lazy::output;
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{Memory, Region, Source};
 use dasrust_core::pool::locked;
@@ -591,12 +592,15 @@ fn gathered(dense: &Dense, picks: &[Vec<usize>]) -> Result<Dense> {
     }
     let item = dense.itemsize();
     let shape: Vec<usize> = picks.iter().map(Vec::len).collect();
-    let count = if shape.contains(&0) {
-        0
-    } else {
-        shape.iter().product()
+    let count = match shape.contains(&0) {
+        true => Some(0),
+        false => (shape.iter()).try_fold(1usize, |all, &n| all.checked_mul(n)),
     };
-    let mut out = MutableBuffer::from_len_zeroed(count * item);
+    let len = count.and_then(|count| count.checked_mul(item));
+    let out = len.and_then(|len| MutableBuffer::try_from_len_zeroed(len).ok());
+    let (Some(count), Some(mut out)) = (count, out) else {
+        return Err(output::unallocated(len.unwrap_or(usize::MAX)).into());
+    };
     if count > 0 {
         let (from, to) = (dense.ptr(), out.as_mut_ptr());
         // each pick as bytes from the first element
@@ -913,6 +917,28 @@ mod tests {
         fn as_any(&self) -> &dyn std::any::Any {
             self
         }
+    }
+
+    #[test]
+    fn an_output_past_what_can_be_allocated_is_refused() {
+        // 2^60 float64s: their strides and span fit an isize, their bytes not
+        let constant = Source::Constant(Constant {
+            value: Num::PyFloat(0.5),
+            dtype: native::<f64>(),
+        });
+        let n = 1i64 << 60;
+        let data = Data::lazy(Recipe::of_source(constant, vec![n], vec![0], vec![n])).unwrap();
+        assert!(matches!(data.load(), Err(Error::Core(_))));
+        // numpy holds isize::MAX int8s, which Arrow's rounding to 64 bytes
+        // cannot allocate: refused as memory not given, not a panic
+        let zeros = Source::Constant(Constant {
+            value: Num::PyInt(0),
+            dtype: native::<i8>(),
+        });
+        let n = i64::MAX;
+        let data = Data::lazy(Recipe::of_source(zeros, vec![n], vec![0], vec![n])).unwrap();
+        let refused = data.load().unwrap_err();
+        assert_eq!(refused.kind(), Some(Kind::Memory), "{refused}");
     }
 
     #[test]

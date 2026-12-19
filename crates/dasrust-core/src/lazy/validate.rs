@@ -57,13 +57,16 @@ pub fn validate(block: &Block) -> Result<()> {
     }
     check_cover(block)?;
     // the output is laid out in C order, which ndarray and a machine word
-    // must address, empty or not: an empty axis keeps the others' strides
+    // must address, empty or not: an empty axis keeps the others' strides;
+    // and its bytes fit an isize, as numpy asks of an array; Arrow's
+    // rounding past that is the allocation's to refuse (`output::written`)
     let item = block.dtype.dtype.itemsize();
     let lengths: Option<Vec<usize>> = shape.iter().map(|&n| usize::try_from(n).ok()).collect();
-    if lengths
-        .and_then(|lengths| c_layout(&lengths, item))
-        .is_none()
-    {
+    let Some(lengths) = lengths.filter(|lengths| c_layout(lengths, item).is_some()) else {
+        return refused();
+    };
+    let bytes = (lengths.iter()).try_fold(item, |all, &n| all.checked_mul(n));
+    if bytes.is_none_or(|bytes| bytes > isize::MAX as usize) {
         return refused();
     }
     Ok(())

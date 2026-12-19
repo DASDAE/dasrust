@@ -5,12 +5,24 @@
 
 use arrow_buffer::{Buffer, MutableBuffer};
 
+use crate::error::{Error, Kind};
+
+/// The refusal of a buffer of `len` bytes the system cannot give, or Arrow
+/// cannot lay out once it rounds the length up to its 64-byte alignment.
+pub fn unallocated(len: usize) -> Error {
+    Error::new(
+        Kind::Memory,
+        "Unable to allocate {} bytes for an array",
+        vec![len.into()],
+    )
+}
+
 /// A new buffer of `len` bytes, 64-byte aligned, that `fill` writes through
-/// the address of its first byte.
+/// the address of its first byte; refused where it cannot be allocated.
 ///
 /// # Safety
 /// `fill` writes every one of the `len` bytes wherever it returns `Ok`.
-pub unsafe fn written<E>(
+pub unsafe fn written<E: From<Error>>(
     len: usize,
     fill: impl FnOnce(*mut u8) -> Result<(), E>,
 ) -> Result<Buffer, E> {
@@ -25,7 +37,7 @@ pub unsafe fn written<E>(
         // which gives the mapping back only when the last of them drops.
         return Ok(unsafe { Buffer::from_custom_allocation(at, len, owner) });
     }
-    let mut bytes = MutableBuffer::with_capacity(len);
+    let mut bytes = MutableBuffer::try_with_capacity(len).map_err(|_| unallocated(len))?;
     fill(bytes.as_mut_ptr())?;
     // SAFETY: the caller's contract; the capacity holds `len` bytes.
     unsafe { bytes.set_len(len) };
@@ -213,7 +225,7 @@ mod kept {
             let write = |at: *mut u8| {
                 // SAFETY: the output holds `len` bytes.
                 unsafe { std::ptr::write_bytes(at, 7, len) };
-                Ok::<_, ()>(())
+                Ok::<_, crate::error::Error>(())
             };
             // SAFETY: the fill writes every byte.
             drop(unsafe { super::super::written(len, write) });

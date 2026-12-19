@@ -12,6 +12,7 @@ use arrow_buffer::MutableBuffer;
 use ndarray::{ArrayViewD, ArrayViewMutD, Axis, IxDyn, ShapeBuilder};
 
 use super::fill::{Dest, Prepared, Readers, prepare};
+use super::output;
 use super::recipe::Recipe;
 use crate::error::Error;
 use crate::kernels::chain;
@@ -225,7 +226,7 @@ pub fn run(
         Some((Step::Pad { widths, value }, before)) => (before, Some((widths, *value))),
         _ => (rest, None),
     };
-    let mut out = MutableBuffer::with_capacity(len);
+    let mut out = MutableBuffer::try_with_capacity(len).map_err(|_| output::unallocated(len))?;
     // SAFETY: the buffer's allocation holds `len` bytes.
     unsafe { advise_huge(out.as_ptr(), len) };
     let place = Out(out.as_mut_ptr());
@@ -252,7 +253,8 @@ pub fn run(
             let values = unsafe { std::slice::from_raw_parts_mut(to, bytes) };
             return Ok(chain::in_place(leading, values, &lengths, float));
         }
-        let mut held = MutableBuffer::with_capacity(bytes);
+        let mut held =
+            MutableBuffer::try_with_capacity(bytes).map_err(|_| output::unallocated(bytes))?;
         // SAFETY: the buffer holds `bytes` bytes, aligned, written only by
         // the fill until it returns.
         let dest = unsafe { Dest::new(held.as_mut_ptr(), bytes) };

@@ -11,6 +11,7 @@ import warnings
 import numpy as np
 import pytest
 from dascore.exceptions import AttributeMergeError, CoordMergeError
+from dascore.units import get_quantity
 
 import dasrust
 from core.spool_cases import build_patch, spool_case
@@ -23,11 +24,12 @@ START = np.datetime64("2024-01-02T00:00:00", "ns")
 DECLINED = "The patches were not merged"
 
 
-def _trace(start, count, *, dtype="f4", unit="ns", **attrs):
+def _trace(start, count, *, dtype="f4", unit="ns", late=0, **attrs):
     """A one-channel `(channel, time)` patch of 100 Hz samples from sample
-    `start`, valued by their sample numbers.
+    `start`, `late` microseconds after it, valued by their sample numbers.
     """
-    begin = (START + np.timedelta64(10 * start, "ms")).astype(f"M8[{unit}]")
+    begin = START + np.timedelta64(10 * start, "ms") + np.timedelta64(late, "us")
+    begin = begin.astype(f"M8[{unit}]")
     step = np.timedelta64(10, "ms").astype(f"m8[{unit}]")
     time = dasrust.get_coord(start=begin, step=step, shape=(count,))
     data = np.arange(start, start + count).astype(dtype)[None]
@@ -178,6 +180,34 @@ class TestMerged:
         (out,) = _assert_merged(patches)
         joined = np.concatenate([p.get_coord("time").values for p in patches])
         assert not np.array_equal(out["coords"]["time"]["values"], joined)
+
+    def test_a_member_a_tenth_of_a_sample_late(self):
+        """An hour starting 1 ms late moves onto its stretch's grid, which
+        the id records with the time's units, `s`.
+        """
+        (out,) = _assert_merged([_trace(0, 100), _trace(100, 100, late=1000)])
+        assert out["coords"]["time"]["units"] == get_quantity("s")
+
+    def test_microsecond_times_the_grid_moves(self):
+        """Moved microsecond labels are hashed as nanoseconds."""
+        patches = [_trace(0, 10, unit="us"), _trace(10, 10, unit="us", late=1000)]
+        (out,) = _assert_merged(patches)
+        assert out["coords"]["time"]["values"].dtype == np.dtype("M8[us]")
+
+    @pytest.mark.parametrize(
+        "units", ["s", "ms", "10 s", "0.5 s", "m / s", "1 / s", "m ** 2", "s ** 0.5"]
+    )
+    def test_units_of_labels_the_grid_moves(self, units):
+        """The grid's units join the id as a quantity, its magnitude and
+        symbols, as `encode` spells one.
+        """
+        patches = [_floats(0.0, 10, 0.1), _floats(1.0, 7, 0.1)]
+        _assert_merged([p.set_units(time=units) for p in patches])
+
+    def test_distance_in_metres_the_grid_moves(self):
+        """Metres a tenth of a sample off join the grid, units and all."""
+        (out,) = _assert_merged([_along(0, 5, "m"), _along(5.1, 5, "m")], "distance")
+        assert out["data"].shape == (10,)
 
     def test_a_selections_members_merge_as_selected(self):
         """A spool selected along time merges its members as cut."""

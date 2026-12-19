@@ -105,36 +105,68 @@ pub(crate) fn merged(parents: &[&str], dim: &str, offsets: &[usize]) -> String {
 }
 
 /// The id of putting `dim`'s labels on a grid (`_regridded`): its dtype,
-/// its units, and the labels themselves, a block at a time. Each block is
-/// an array `encode` spells by its hash, encoded again among the params,
-/// where its tag is a key, so spelled as a pair.
+/// its units, and the labels themselves, as `label_block`s.
 #[cfg(all(feature = "spool", feature = "readers"))]
 pub(crate) fn regrid_operation(
     dim: &str,
     (dtype, units): (&str, Option<&str>),
-    blocks: impl Iterator<Item = (String, usize, Vec<u8>)>,
+    labels: Vec<Json>,
 ) -> String {
-    let labels = blocks
-        .map(|(descr, n, bytes)| {
-            let held = vec![
-                ("dtype".to_string(), Json::str(descr.as_str())),
-                ("shape".to_string(), Json::List(vec![Json::Int(n as i128)])),
-                (
-                    "hash".to_string(),
-                    Json::str(hash_array(Json::str(descr), &[n], &bytes)),
-                ),
-            ];
-            let pair = Json::List(vec![Json::str("$array"), Json::Dict(held)]);
-            tagged("$dict", Json::List(vec![pair]))
-        })
-        .collect();
     let params = vec![
         ("dim".to_string(), Json::str(dim)),
         ("dtype".to_string(), Json::str(dtype)),
-        ("units".to_string(), units.map_or(Json::Null, Json::str)),
+        ("units".to_string(), units.map_or(Json::Null, quantity)),
         ("labels".to_string(), Json::List(labels)),
     ];
     operation("Regrid", params)
+}
+
+/// One block of a grid's labels, of dtype `descr` and `bytes`: an array
+/// `encode` spells by its hash, encoded again among the params, where its
+/// tag is a key, so spelled as a pair.
+#[cfg(all(feature = "spool", feature = "readers"))]
+pub(crate) fn label_block(descr: &str, n: usize, bytes: &[u8]) -> Json {
+    let held = vec![
+        ("dtype".to_string(), Json::str(descr)),
+        ("shape".to_string(), Json::List(vec![Json::Int(n as i128)])),
+        (
+            "hash".to_string(),
+            Json::str(hash_array(Json::str(descr), &[n], bytes)),
+        ),
+    ];
+    let pair = Json::List(vec![Json::str("$array"), Json::Dict(held)]);
+    tagged("$dict", Json::List(vec![pair]))
+}
+
+/// A unit string as `encode` spells the quantity it reads as: the
+/// magnitude it starts with, else 1, then its symbols. The quantity is
+/// the string evaluated, so its magnitude is a float where it divides or
+/// takes a power no whole number gives, as Python's arithmetic makes one.
+#[cfg(all(feature = "spool", feature = "readers"))]
+fn quantity(units: &str) -> Json {
+    let (stated, symbols) = match units.split_once(' ') {
+        Some((head, rest)) if head.parse::<f64>().is_ok() => (Some(head), rest),
+        _ if units.parse::<f64>().is_ok() => (Some(units), ""),
+        _ => (None, units),
+    };
+    let symbols = match symbols {
+        "dimensionless" => String::new(),
+        s if s.starts_with('/') => format!("1 {s}"),
+        s => s.to_string(),
+    };
+    let fraction = |power: &str| {
+        power
+            .split(' ')
+            .next()
+            .is_some_and(|p| p.parse::<u32>().is_err())
+    };
+    let divides = symbols.contains('/') || symbols.split(" ** ").skip(1).any(fraction);
+    let whole = stated.map_or(Some(1), |s| s.parse::<i128>().ok());
+    let magnitude = match whole {
+        Some(n) if !divides => Json::Int(n),
+        _ => float_json(stated.and_then(|s| s.parse().ok()).unwrap_or(1.0)),
+    };
+    tagged("$quantity", Json::List(vec![magnitude, Json::Str(symbols)]))
 }
 
 /// `fold_origin_ids`: the distinct origins in the order first met, one

@@ -16,7 +16,12 @@ const STEP: i64 = 10_000_000;
 /// A one-channel `(channel, time)` trace at `station` of `n` samples from
 /// sample `start` of a 100 Hz grid, valued by their sample numbers.
 fn trace(station: &str, start: i64, n: usize) -> Patch {
-    let time = exact_time(T0 + start * STEP, Ratio::from(STEP as i128), n).unwrap();
+    trace_at(station, start, n, 0)
+}
+
+/// `trace`, its samples `late` nanoseconds after their grid's.
+fn trace_at(station: &str, start: i64, n: usize, late: i64) -> Patch {
+    let time = exact_time(T0 + start * STEP + late, Ratio::from(STEP as i128), n).unwrap();
     let coords = manager(
         &["channel", "time"],
         vec![
@@ -85,6 +90,22 @@ fn an_overlap_is_kept_once() {
     let out = merge(&parts, "time").unwrap();
     let expected: Vec<f32> = (0..110).map(|k| k as f32).collect();
     assert_eq!(samples(&out[0]), expected);
+}
+
+/// The data ids dascore 1.0.0b1 gives these merges, of patches it holds
+/// with `trace`'s data ids.
+#[test]
+fn a_member_a_tenth_of_a_sample_late_moves_onto_the_grid_and_into_the_id() {
+    let id = |parts: &[Patch]| {
+        merge(parts, "time").unwrap()[0]
+            .attrs()
+            .get("data_id")
+            .cloned()
+    };
+    let on = [trace("A", 0, 100), trace("A", 100, 100)];
+    assert_eq!(id(&on), Some("7fe520aa12d1cee73f65005753eaaacb".into()));
+    let late = [trace("A", 0, 100), trace_at("A", 100, 100, 1_000_000)];
+    assert_eq!(id(&late), Some("f6dbbdf74a6376eb5169a537b10d75d5".into()));
 }
 
 #[test]

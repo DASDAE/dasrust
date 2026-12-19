@@ -10,8 +10,10 @@ use dasrust_core::coords::Coord;
 use dasrust_core::coords::build::labelled;
 use dasrust_core::coords::exact_grid::ExactGrid;
 use dasrust_core::coords::float_grid::FloatGrid;
+use dasrust_core::coords::index::{self, Span};
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::run::Run;
+use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::reshape;
 use dasrust_core::plan::output::Stretch;
 use dasrust_core::values::{Column, CoordDType, DType, Num, TimeTy};
@@ -123,7 +125,7 @@ fn exact(
 
 /// Whether two coordinates hold exactly the same labels, dtype and units
 /// (`_same_labels`), compared a run at a time.
-fn same_labels(a: &NumericCoord, b: &NumericCoord) -> Result<bool> {
+fn same_labels(a: &Arc<NumericCoord>, b: &Arc<NumericCoord>) -> Result<bool> {
     if a.data_id()? == b.data_id()? {
         return Ok(true);
     }
@@ -140,41 +142,40 @@ fn same_labels(a: &NumericCoord, b: &NumericCoord) -> Result<bool> {
     Ok(true)
 }
 
-/// A coordinate's labels from sample `start` to `stop`, a run at a time,
-/// none of them cached.
-fn labels_in(coord: &NumericCoord, start: usize, stop: usize) -> Result<Column> {
-    let mut parts = vec![];
-    for (run, &offset) in coord.runs().iter().zip(coord.offsets()) {
-        let (low, high) = (offset.max(start), (offset + run.len()).min(stop));
-        if low < high {
-            let local: Vec<i64> = ((low - offset) as i64..(high - offset) as i64).collect();
-            parts.push(coord.run_labels(run, Some(&local))?);
-        }
-    }
-    let dtype = coord.num_dtype();
-    Column::concat(dtype, &parts).ok_or_else(|| unlabelled(dtype))
+/// A coordinate's labels from sample `start` to `stop`, made from its
+/// runs' slices there, none of them cached.
+fn labels_in(coord: &Arc<NumericCoord>, start: usize, stop: usize) -> Result<Column> {
+    let span = Span {
+        start: start as i64,
+        stop: stop as i64,
+        step: 1,
+    };
+    Ok(index::slice_runs(coord, span)?.labels()?.clone())
 }
 
-/// The id of labelling `dim` with this grid (`_regridded`).
-fn regrid_operation(dim: &str, grid: &NumericCoord) -> Result<String> {
-    let dtype = grid.num_dtype();
+/// The id of labelling `dim` with this grid (`_regridded`), its labels
+/// hashed a block at a time, times as nanoseconds whatever unit they count
+/// (`_normalize_array`).
+fn regrid_operation(dim: &str, grid: &Arc<NumericCoord>) -> Result<String> {
+    let hashed = match grid.num_dtype() {
+        DType::Time(ty) => DType::Time(TimeTy::ns(ty.delta)),
+        other => other.clone(),
+    };
+    let descr = hashed.descr(false);
     let n = grid.len()?;
     let mut blocks = vec![];
     for start in (0..n).step_by(BLOCK) {
         let stop = (start + BLOCK).min(n);
-        let labels = labels_in(grid, start, stop)?;
-        blocks.push((dtype.descr(false), stop - start, labels.to_bytes()));
+        let labels = labels_in(grid, start, stop)?.try_cast(&hashed);
+        let labels = labels.ok().flatten().ok_or_else(past_ns)?;
+        blocks.push(ids::label_block(&descr, stop - start, &labels.to_bytes()));
     }
     let shown = (grid.dtype.name(), grid.units.as_deref());
-    Ok(ids::regrid_operation(
-        dim,
-        (&shown.0, shown.1),
-        blocks.into_iter(),
-    ))
+    Ok(ids::regrid_operation(dim, (&shown.0, shown.1), blocks))
 }
 
-/// The refusal of labels of a dtype no column holds, which a numeric
-/// coordinate's never are.
-fn unlabelled(dtype: &DType) -> Error {
-    Error::unmerged(format!("its labels of {dtype} could not be joined"))
+/// `_times_as_nanoseconds`' refusal of times nanoseconds cannot hold.
+fn past_ns() -> Error {
+    let why = "Some times in the array cannot be represented in nanoseconds.";
+    CoreError::text(Kind::Parameter, why).into()
 }

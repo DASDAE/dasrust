@@ -46,8 +46,14 @@ Each worktree has its own `.venv` (see "Checks") and its own `target/`, which ca
 # rust
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
+# the core without its default features (core=-p dasrust-core --no-default-features), and with each alone
+cargo clippy $core [--features F] --all-targets -- -D warnings   # F: spool index kernels readers hdf5 parallel
 cargo +1.89 check --workspace --all-targets   # the declared rust-version, where installed
+cargo +1.89 check $core --all-targets
 cargo test
+cargo test $core
+cargo test $core --features spool,readers   # spools and kernels on the calling thread
+cargo check $core [--features F] --target wasm32-unknown-unknown   # F: none, spool, hdf5; where installed
 cargo check --manifest-path fuzz/Cargo.toml --bins --target-dir target --locked   # the fuzz targets
 # engine
 maturin develop --release --skip-install   # rebuilds dasrust/_engine in place

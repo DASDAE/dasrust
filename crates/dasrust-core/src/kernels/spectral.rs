@@ -479,7 +479,7 @@ pub(super) fn in_blocks<T: Copy + Zero + Sync, U: Copy + Zero + Send, B>(
     let ins: Vec<ArrayView1<'_, T>> = x.lanes(Axis(axis)).into_iter().collect();
     let gathers = ins.first().is_some_and(|l| l.as_slice().is_none());
     let scatters = made > 1 && out.strides()[axis] != 1;
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if scatters && crate::pool::splits(x.len()) {
         // every task writes across all of the output's pages: fault them
         // in first, a stretch a thread, or the tasks wait on each other's
@@ -528,7 +528,7 @@ pub(super) fn in_blocks<T: Copy + Zero + Sync, U: Copy + Zero + Send, B>(
             }
         }
     };
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if crate::pool::splits(x.len()) {
         use rayon::prelude::*;
         crate::pool::install(|| {

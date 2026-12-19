@@ -10,7 +10,8 @@ use std::io::Read;
 use libmseed::{ByteOrder, Encoding, FormatVersion, MsReader, NsTime, ParseFlags, Record, Samples};
 
 use crate::io::bytes;
-use crate::io::h5::{Decline, File, Result, declined};
+use crate::io::decline::{Decline, Result, declined};
+use crate::io::file::File;
 
 /// What a record's samples decode to (`_record_dtype`, by its encoding).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

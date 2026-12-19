@@ -1,22 +1,35 @@
 //! A file the native readers read: its bytes and its stat when opened,
 //! where it is an HDF5 file its structure as h5py shows it, and what a
 //! kernel parsed of it, kept while the file is held.
+//!
+//! A build without the `hdf5` feature reads no file as HDF5: one starting
+//! with the signature is declined at open, so it is dascore's.
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
-use hdf5_reader::Hdf5File;
-
-use super::h5::tree::Obj;
-use super::h5::{Decline, Result, open};
+use super::decline::{Decline, Result};
+#[cfg(feature = "hdf5")]
+use super::h5::open::Structure;
 use crate::lazy::source::{Identity, Stat, identity_of_open, stat_of};
 
-/// The largest HDF5 file read whole when opened, its structure parsed from
-/// memory rather than by a read per object.
-const WHOLE_BYTES: u64 = 1 << 18;
+/// The bytes every HDF5 file starts with, at offset 0 or past a userblock.
+pub const SIGNATURE: &[u8; 8] = b"\x89HDF\r\n\x1a\n";
+
+/// Where libhdf5 finds the signature in a file of `size` bytes: at offset
+/// 0, or at the first power of two from 512 on that holds it; None where
+/// no place does.
+fn signed_at(raw: &std::fs::File, size: u64) -> Option<u64> {
+    let places = std::iter::once(0).chain((9..64).map(|n| 1u64 << n));
+    places
+        .take_while(|at| at.saturating_add(SIGNATURE.len() as u64) <= size)
+        .find(|&at| {
+            let mut head = [0u8; 8];
+            read_exact_at(raw, &mut head, at).is_ok() && &head == SIGNATURE
+        })
+}
 
 /// What a kernel parsed of a file, of the type it parsed to.
 type Parsed = (TypeId, Result<Arc<dyn Any + Send + Sync>>);
@@ -28,8 +41,8 @@ pub fn parses() -> usize {
     PARSES.load(Ordering::Relaxed)
 }
 
-/// An open file, the HDF5 objects parsed from it so far, and the one
-/// parse a kernel keeps of it.
+/// An open file, its HDF5 structure where it is HDF5, and the one parse a
+/// kernel keeps of it.
 pub struct File {
     pub path: PathBuf,
     pub stat: Stat,
@@ -37,16 +50,16 @@ pub struct File {
     /// platform states none.
     pub identity: Option<Identity>,
     raw: std::fs::File,
-    h5: Option<Hdf5File>,
-    pub(crate) objs: Mutex<HashMap<String, Arc<Obj>>>,
+    pub(super) h5: Option<Structure>,
     canonical: OnceLock<String>,
     parsed: OnceLock<Parsed>,
 }
 
 impl File {
     /// Open a file: as HDF5 where it starts with the signature (declined
-    /// where libhdf5 would refuse it or this cannot be sure it reads what
-    /// libhdf5 would), as bytes where libhdf5 finds no signature at all.
+    /// where libhdf5 would refuse it, this cannot be sure it reads what
+    /// libhdf5 would, or the build reads no HDF5), as bytes where libhdf5
+    /// finds no signature at all.
     /// None where it finds one past a userblock (h5py opens that file, so
     /// it is dascore's), or the file cannot be opened.
     pub fn open(path: &Path) -> Result<Option<File>> {
@@ -55,9 +68,9 @@ impl File {
             return Ok(None);
         };
         let size = before.map_or(0, |s| s.size);
-        let h5 = match open::signed_at(&raw, size) {
+        let h5 = match signed_at(&raw, size) {
             None => None,
-            Some(0) => Some(open::opened(path, size, whole(&raw, size))?),
+            Some(0) => Some(Structure::open(path, &raw, size)?),
             Some(_) => return Ok(None),
         };
         let Some(stat) = before.filter(|s| Some(*s) == stat_of(path)) else {
@@ -69,7 +82,6 @@ impl File {
             identity: identity_of_open(&raw),
             raw,
             h5,
-            objs: Mutex::new(HashMap::new()),
             canonical: OnceLock::new(),
             parsed: OnceLock::new(),
         }))
@@ -89,11 +101,6 @@ impl File {
     /// Whether the file is HDF5.
     pub fn is_hdf5(&self) -> bool {
         self.h5.is_some()
-    }
-
-    /// The parsed HDF5 file, declined for any other file.
-    pub fn hdf5(&self) -> Result<&Hdf5File> {
-        self.h5.as_ref().ok_or_else(|| Decline::new("not HDF5"))
     }
 
     /// What `parse` makes of the file, made once while the file is held
@@ -133,13 +140,15 @@ impl File {
     }
 }
 
-/// The bytes of a file small enough to read whole.
-fn whole(raw: &std::fs::File, size: u64) -> Option<Vec<u8>> {
-    if size > WHOLE_BYTES {
-        return None;
+/// No file is read as HDF5 in a build without the `hdf5` feature.
+#[cfg(not(feature = "hdf5"))]
+pub(super) enum Structure {}
+
+#[cfg(not(feature = "hdf5"))]
+impl Structure {
+    fn open(_path: &Path, _raw: &std::fs::File, _size: u64) -> Result<Structure> {
+        Err(Decline::new("an HDF5 file, in a build that reads no HDF5"))
     }
-    let mut bytes = vec![0; size as usize];
-    read_exact_at(raw, &mut bytes, 0).ok().map(|()| bytes)
 }
 
 /// Read exactly `buf.len()` bytes of a file at `offset`.
@@ -188,6 +197,34 @@ pub(crate) mod tests {
         MAX_READ_SIZE.with(|max| max.set(0));
         let result = read();
         (result, MAX_READ_SIZE.with(Cell::get))
+    }
+
+    #[test]
+    fn signatures_require_a_complete_signature_at_an_allowed_offset() {
+        let dir = crate::tempdir::Dir::new("h5-signature");
+        let path = dir.path().join("signature.h5");
+        for (offset, expected) in [
+            (0, Some(0)),
+            (512, Some(512)),
+            (768, None),
+            (1024, Some(1024)),
+        ] {
+            let mut bytes = vec![0; offset + SIGNATURE.len()];
+            bytes[offset..].copy_from_slice(SIGNATURE);
+            std::fs::write(&path, &bytes).unwrap();
+            let raw = std::fs::File::open(&path).unwrap();
+            assert_eq!(signed_at(&raw, bytes.len() as u64), expected);
+            assert_eq!(signed_at(&raw, bytes.len() as u64 - 1), None);
+        }
+    }
+
+    #[cfg(not(feature = "hdf5"))]
+    #[test]
+    fn hdf5_files_are_declined_without_the_hdf5_feature() {
+        let dir = crate::tempdir::Dir::new("h5-unread");
+        let path = dir.path().join("signed.h5");
+        std::fs::write(&path, SIGNATURE).unwrap();
+        assert!(File::open(&path).is_err());
     }
 
     #[test]
@@ -241,19 +278,5 @@ pub(crate) mod tests {
             assert_eq!(declined.err().map(|d| d.0).as_deref(), Some("refused"));
         }
         assert_eq!(made.load(Ordering::Relaxed), 4);
-    }
-
-    #[test]
-    fn large_files_stay_out_of_the_whole_file_buffer() {
-        let dir = crate::tempdir::Dir::new("whole-file-limit");
-        let raw = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(dir.path().join("large"))
-            .unwrap();
-        let size = 512 * 1024;
-        raw.set_len(size).unwrap();
-        assert!(whole(&raw, size).is_none());
     }
 }

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Run the checks inside the venv from .agents/agents.md "Checks". A stage runs
 # alone; with none, all four run in order, and any options go to pytest:
-#   rust    Rust format, lints, the declared minimum Rust, tests and a
-#           check of the fuzz targets
+#   rust    Rust format, lints, the declared minimum Rust, tests, the
+#           core's features and its WebAssembly build, and a check of the
+#           fuzz targets
 #   engine  rebuild dasrust/_engine in place
 #   lint    Python lint, format and line cap
 #   tests   pytest, with the remaining arguments
@@ -18,16 +19,36 @@ unset CONDA_PREFIX
 rust() {
     cargo fmt --all --check
     cargo clippy --all-targets -- -D warnings
+    # the core without its default features, and with each alone
+    local core=(-p dasrust-core --no-default-features) feature
+    for feature in "" spool index kernels readers hdf5 parallel; do
+        cargo clippy "${core[@]}" ${feature:+--features "$feature"} --all-targets -- -D warnings
+    done
     # the declared minimum Rust, where that toolchain is installed
     local msrv
     msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
     if rustup run "$msrv" rustc --version >/dev/null 2>&1; then
         cargo "+$msrv" check --workspace --all-targets
+        cargo "+$msrv" check "${core[@]}" --all-targets
     else
         echo "Rust $msrv is not installed; the minimum is not checked." >&2
         [ -z "${CI:-}" ] || return 1
     fi
     cargo test
+    # the core's data model alone, and its spools and kernels on the
+    # calling thread
+    cargo test "${core[@]}"
+    cargo test "${core[@]}" --features spool,readers
+    # the core for WebAssembly, where that target is installed: alone, its
+    # spools, and its readers (with the kernels and HDF5)
+    if rustup target list --installed | grep -x wasm32-unknown-unknown >/dev/null; then
+        for feature in "" spool hdf5; do
+            cargo check "${core[@]}" ${feature:+--features "$feature"} --target wasm32-unknown-unknown
+        done
+    else
+        echo "The wasm32-unknown-unknown target is not installed; it is not checked." >&2
+        [ -z "${CI:-}" ] || return 1
+    fi
     # the fuzz targets, their own workspace, still compiling
     cargo check --manifest-path fuzz/Cargo.toml --bins --target-dir target --locked
 }

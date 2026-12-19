@@ -10,12 +10,12 @@
 use chrono::{NaiveDate, NaiveTime};
 
 use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
-use super::header::{days_from_civil, py_space};
 use super::{Kernel, manager};
 use crate::coords::build;
-use crate::io::bytes::{self, Header, Order};
-use crate::io::h5::open::SIGNATURE;
-use crate::io::h5::{Decline, File, Result, declined};
+use crate::io::bytes::{self, Header, Order, py_space};
+use crate::io::decline::{Decline, Result, declined};
+use crate::io::file::{File, SIGNATURE};
+use crate::values::calendar::days_from_civil;
 use crate::values::{Column, CoordDType, DType, FloatTy, IntTy};
 
 const TEXT: usize = 3200;
@@ -816,6 +816,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "hdf5")]
     #[test]
     fn an_hdf5_signature_precedes_plausible_trace_header_bytes() {
         let dir = crate::tempdir::Dir::new("segy-signature");

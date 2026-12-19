@@ -13,8 +13,9 @@ use hdf5_reader::{Dataset, Datatype};
 use super::File;
 use super::chunks::Chunks;
 use super::layout::{self, Stored};
-use super::values::{self, Attrs, Elem};
+use super::values::{self, Elem};
 use super::{Decline, Result};
+use crate::io::value::{Attrs, Value};
 use crate::lazy::source::Layout;
 use crate::pool::locked;
 
@@ -170,7 +171,8 @@ impl File {
     /// does not resolve it as h5py would.
     pub fn obj(&self, path: &str) -> Result<Option<Arc<Obj>>> {
         let path = normalize(path)?;
-        if let Some(found) = locked(&self.objs).get(&path) {
+        let objs = &self.structure()?.objs;
+        if let Some(found) = locked(objs).get(&path) {
             return Ok(Some(found.clone()));
         }
         let made = if path == "/" {
@@ -197,8 +199,7 @@ impl File {
             }
         };
         let made = Arc::new(made);
-        let mut objs = locked(&self.objs);
-        Ok(Some(objs.entry(path).or_insert(made).clone()))
+        Ok(Some(locked(objs).entry(path).or_insert(made).clone()))
     }
 
     /// The root group.
@@ -219,7 +220,7 @@ impl File {
         members.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         let mut attrs = values::attrs(group.attributes()?);
         for name in values::unusual(group.raw_attributes()?) {
-            attrs.insert(name, values::Value::Unsupported);
+            attrs.insert(name, Value::Unsupported);
         }
         Ok(Obj {
             path,
@@ -240,7 +241,7 @@ impl File {
         let flags = flags(self, address)?;
         let mut attrs = values::attrs(ds.attributes());
         for name in values::unusual(ds.raw_attributes()?) {
-            attrs.insert(name, values::Value::Unsupported);
+            attrs.insert(name, Value::Unsupported);
         }
         let elem = match Elem::of(ds.dtype()) {
             Elem::Num(..) if !values::standard(&ds.raw_datatype()?) => Elem::Other,

@@ -157,7 +157,7 @@ fn trailing_medians<T: Sample>(x: &mut ArrayViewMutD<'_, T>, axis: usize, size: 
                 .expect("two axes");
             trailing_columns(block, size);
         };
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(threaded)]
         if large {
             use rayon::prelude::*;
             crate::pool::install(|| blocks.into_par_iter().for_each(each));
@@ -182,7 +182,7 @@ fn trailing_medians<T: Sample>(x: &mut ArrayViewMutD<'_, T>, axis: usize, size: 
         }
     };
     let zip = Zip::from(x.lanes_mut(Axis(axis)));
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if large {
         crate::pool::install(|| zip.par_for_each(lane));
         return;

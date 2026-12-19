@@ -2,8 +2,14 @@
 //! HDF5: header fields at offsets in a byte order, values read in turn,
 //! and blocks of samples placed into a buffer of native ones.
 
+use super::decline::{Decline, Result, declined};
 use super::file::File;
-use super::h5::{Decline, Result, declined};
+
+/// Whether Python's `str.isspace` holds for a character: Unicode's
+/// white space and the four information separators.
+pub fn py_space(c: char) -> bool {
+    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
 
 /// A byte order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

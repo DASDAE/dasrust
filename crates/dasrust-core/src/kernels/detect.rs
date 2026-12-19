@@ -112,7 +112,7 @@ impl Kurtosis {
         let group = |(ins, outs): (&[ArrayView1<'_, T>], &mut [ArrayViewMut1<'_, f64>])| {
             recursion(ins, outs, c, order)
         };
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(threaded)]
         if crate::pool::splits(x.len()) {
             use rayon::prelude::*;
             crate::pool::install(|| {

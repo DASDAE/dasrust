@@ -97,7 +97,7 @@ impl Correlation {
             Some(x) => {
                 let zip = Zip::from(out.lanes_mut(axis)).and(x.lanes(axis));
                 let each = |o, v| lane(o, Some(v));
-                #[cfg(not(target_family = "wasm"))]
+                #[cfg(threaded)]
                 if large {
                     crate::pool::install(|| zip.par_for_each(each));
                     return !bad.into_inner();
@@ -107,7 +107,7 @@ impl Correlation {
             None => {
                 let zip = Zip::from(out.lanes_mut(axis));
                 let each = |o| lane(o, None);
-                #[cfg(not(target_family = "wasm"))]
+                #[cfg(threaded)]
                 if large {
                     crate::pool::install(|| zip.par_for_each(each));
                     return !bad.into_inner();
@@ -316,16 +316,17 @@ impl Correlation {
                 o.iter_mut().zip(&acc).for_each(|(o, a)| *o = T::narrow(*a));
             }
         };
-        let width = out.len_of(Axis(1));
+        let large = crate::pool::splits(n * out.len_of(Axis(1)) * w.len());
         let blocks: Vec<_> = (out.axis_chunks_iter_mut(Axis(1), STRETCH))
             .zip(source.axis_chunks_iter(Axis(1), STRETCH))
             .collect();
-        #[cfg(not(target_family = "wasm"))]
-        if crate::pool::splits(n * width * w.len()) {
+        #[cfg(threaded)]
+        if large {
             use rayon::prelude::*;
             crate::pool::install(|| blocks.into_par_iter().for_each(|(b, x)| stretch(b, x)));
             return !bad.into_inner();
         }
+        let _ = large;
         blocks.into_iter().for_each(|(b, x)| stretch(b, x));
         !bad.into_inner()
     }

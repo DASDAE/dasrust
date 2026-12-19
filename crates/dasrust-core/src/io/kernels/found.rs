@@ -5,7 +5,8 @@
 
 use std::sync::Arc;
 
-use crate::io::h5::{Result, Value};
+use crate::io::decline::Result;
+use crate::io::value::Value;
 use crate::lazy::source::Layout;
 use crate::manager::CoordManager;
 

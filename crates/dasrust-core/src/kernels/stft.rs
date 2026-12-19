@@ -335,7 +335,7 @@ impl Istft {
         };
         let values = out.as_slice_mut().expect("a new array");
         let each = tiles.grid * bins;
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(threaded)]
         if crate::pool::splits(values.len()) {
             use rayon::prelude::*;
             crate::pool::install(|| {

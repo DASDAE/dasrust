@@ -137,7 +137,7 @@ pub fn staggered<T: Sample>(
         *o = T::narrow((a - b).wide() / gauge);
         finite & o.is_finite()
     };
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if large {
         return crate::pool::install(|| zip.par_fold(|| true, each, |a, b| a & b));
     }

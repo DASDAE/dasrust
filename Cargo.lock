@@ -260,11 +260,9 @@ version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
- "arrow-schema",
  "arrow-select",
  "blake2",
  "chrono",
- "flate2",
  "hdf5-reader",
  "libc",
  "libmseed",

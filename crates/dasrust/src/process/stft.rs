@@ -172,7 +172,8 @@ impl Patch {
     /// and blended under the dual of its taper, the dimension's labels, what
     /// rode them, the data type and the units given back. Windows may be
     /// missing, or in another order, and then count as zeros; frequencies
-    /// left out at the top do too.
+    /// left out at the top do too. Another dimension transformed since is
+    /// inverted first.
     pub fn istft(&self) -> Result<Patch> {
         let (held, attrs) = (self.coords(), self.attrs());
         let source = |dim: &str| format!("_tile_source_{dim}");

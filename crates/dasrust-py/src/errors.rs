@@ -153,6 +153,7 @@ pub fn to_py_with<'py>(
         Kind::CoordSort => dascore("CoordSortError"),
         Kind::CoordData => dascore("CoordDataError"),
         Kind::CoordMerge => dascore("CoordMergeError"),
+        Kind::AttributeMerge => dascore("AttributeMergeError"),
         Kind::PatchBroadcast => dascore("PatchBroadcastError"),
         Kind::Patch => dascore("PatchError"),
         Kind::MissingPatch => dascore("MissingPatchError"),

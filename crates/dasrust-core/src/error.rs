@@ -21,6 +21,8 @@ pub enum Kind {
     CoordSort,
     CoordData,
     CoordMerge,
+    /// Attrs a merge finds in conflict (`AttributeMergeError`).
+    AttributeMerge,
     PatchBroadcast,
     Patch,
     /// A patch, or what it holds, that is not there to read.

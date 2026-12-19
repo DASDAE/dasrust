@@ -266,7 +266,7 @@ As dascore (spool.py 3419): read-only raises; a view raises `InvalidSpoolError` 
 
 ### 3.11 `map` and `get_patch_names`
 
-These are bound from dascore unchanged (`dascore.utils.misc._spool_map`, `dascore.utils.patch.get_patch_names`). They use only the public spool surface: iteration, `split`, `get_contents` through `scan_to_df`. That works because `dasrust.Spool` subclasses dascore's spool interface, `BaseSpool` (P5, #1755), with dascore's namespace mixin and display, which dascore's checks of any spool ask: `dascore.io.core.scan_to_df`, `dascore.io.core.write`, `dc.spool`'s dispatch and the `patch_function` wrapper. `isinstance(x, dascore.Spool)` asks for dascore's own spool and is False for dasrust's (Derrick, 2026-11-26). Nothing of dascore's `Spool` is inherited, so a verb dasrust does not define is missing rather than a stub, and a verb dascore adds later never runs dascore's catalog code on a spool that has none.
+These are bound from dascore unchanged (`dascore.utils.misc._spool_map`, `dascore.utils.patch.get_patch_names`). They use only the public spool surface: iteration, `split`, `get_contents` through `scan_to_df`. That works because `dasrust.Spool` subclasses dascore's spool interface, `BaseSpool` (P5, #1755), with dascore's namespace mixin and display, which dascore's checks of any spool ask: `dascore.io.core.scan_to_df`, `dascore.io.core.write`, `dc.spool`'s dispatch and the `patch_function` wrapper. `isinstance(x, dascore.Spool)` asks for dascore's own spool and is False for dasrust's (decided 2026-11-26). Nothing of dascore's `Spool` is inherited, so a verb dasrust does not define is missing rather than a stub, and a verb dascore adds later never runs dascore's catalog code on a spool that has none.
 
 ### 3.12 Construction and equality
 
@@ -384,7 +384,7 @@ Coexistence tests build and read each library's own index in the same directory 
 
 Bench rows (dascore column): q20k get_contents, select station+hour, `spool[i]`, union; chunk50k chunk-all-10 min, `time=None`, gaps, coverage; memory 5k contents, select and chunk; update noop, small change and rename at 30k; walk 200k; dir 3k fresh scan.
 
-## 8. Oddities (match unless Derrick says otherwise)
+## 8. Oddities (matched unless decided otherwise)
 
 1. **Fill `x_max` one past what loads.** A `fill_gaps` over an int coordinate selected between samples states `x_max` 75 where the loaded patch ends at 74 (P4b). `fill_gaps` is outside the MVP; this is carried to when it lands.
 2. **Multi-kind sorts.** Sorting by an attr held under several kinds orders by the first kind's column only; the other kinds' rows sort last in ordinal order. `time` alone sorts absolute times first and then compares durations (in ns) and float seconds on one number line, so a 1 s duration sorts after a 5.0 s float. Datetimes and durations under any other coordinate name share the `min_int` key and interleave the same way.
@@ -393,11 +393,11 @@ Bench rows (dascore column): q20k get_contents, select station+hour, `spool[i]`,
 5. **Duplicates.** Duplicate int positions collapse (`spool[[0, 0]]` holds one patch), while explicit-window `select` keeps duplicates.
 6. **`len` vs iteration.** `len` can exceed what iteration yields (#583 skip).
 7. **Contents vs loaded patches.** An inexact coordinate selected twice keeps the first selection's envelope ("left to the patch"), so `get_contents` can state a wider range than the patches load.
-8. **Equality ignores ids.** Spool `==` drops `origin_id`, `data_id` and def keys, so spools over different data with equal metadata compare equal. No longer followed for `data_id` (Derrick, 2026-11-22; `docs/deviations.md`).
+8. **Equality ignores ids.** Spool `==` drops `origin_id`, `data_id` and def keys, so spools over different data with equal metadata compare equal. No longer followed for `data_id` (decided 2026-11-22; `docs/deviations.md`).
 9. **`group=` vs config names.** Explicit `group=` names must exist, but config's `patch_kind_attrs` names are ignored where absent: the same name can raise or not depending on how it was given.
 10. **float32 double selection.** A trim applied as a read hint and then again at load can drop a sample on float32 coordinates (seen on dev in September). To verify at the pin; dasrust applies each selection once, so a match needs a deliberate repeat.
 
-## 9. Decisions for Derrick
+## 9. Open decisions
 
 1. **One predicate evaluator.** Rust over Arrow decides for every base; SQL only narrows a directory's candidates to a superset. Alternative: memory spools write an in-memory SQLite index as dascore does, so SQL is the one evaluator. That costs about 40 ms per 5k-patch spool and keeps the union fixed cost.
 2. **The index file.** Owned by dasrust (PB1 decision 1; §2.1).

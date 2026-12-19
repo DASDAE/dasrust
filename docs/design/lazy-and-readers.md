@@ -183,7 +183,7 @@ dascore decides the order, and the engine only answers steps of it.
 
 1. The edge asks dascore for the readers in detection order: `FiberIO.manager.yield_fiberio(format, version, extension, fiber_io_hint, input_type)` (`dascore.io.core._FiberIOManager.yield_fiberio`). That covers format and version hints, the previous file's reader as a hint unless `after` or a `before` forbids it, extension preference, catch-alls last, newest version first, then name, then `before`/`after` moves and plugins.
 2. Each reader becomes a step:
-   - `Native(kernel)`: a built-in dascore class the registry stands for, the class dascore's module defines at its name, while the installed dascore is the pinned commit (checked once at import, from dascore's version; off the pin every format goes through FiberIO, with one warning at import). Methods replaced on a built-in are not followed (Derrick, 2026-11-22; `docs/deviations.md`); a plugin or a subclass is `Python`.
+   - `Native(kernel)`: a built-in dascore class the registry stands for, the class dascore's module defines at its name, while the installed dascore is the pinned commit (checked once at import, from dascore's version; off the pin every format goes through FiberIO, with one warning at import). Methods replaced on a built-in are not followed (decided 2026-11-22; `docs/deviations.md`); a plugin or a subclass is `Python`.
    - `RuledOut`: a built-in reader whose check at offset 0 contradicts the HDF5 signature, and which has no detector here. These are DASARROW, FEBUS_G1_CSV, NETCDF3, NOKIAOFDR, PICKLE, RSF, SENTEK, SINTELA_BINARY, SINTELA_PROTOBUF, SR4731, WAV and WITSML; P6a checked them (with MSEED, SEGY and TDMS, which D6b gave detectors) over 42 HDF5 files under 15 extensions, 13,230 calls, with no claim. On a file that is not HDF5 a ruled-out step is dascore's.
    - `Python` otherwise.
 3. The engine opens the file and walks the steps. A file is HDF5 where the signature is at offset 0, and not HDF5 where libhdf5 finds it nowhere (offset 0, then each power of two from 512); one holding it past a userblock goes to dascore from the start. A `Claim` answers. `No` moves on, as does `RuledOut` on an HDF5 file. `Ask`, a `Python` step, or a `RuledOut` step on a file that is not HDF5, before any claim makes the whole call dascore's `get_format`, so its errors and warnings are dascore's. On a file that is not HDF5 the HDF5 detectors say no (h5py cannot open it, which detection reads as no) and the byte detectors (SAC, TDMS, SEG-Y, MiniSEED) read its bytes.
@@ -341,7 +341,7 @@ Every case runs through `boundary.both` (dascore vs dasrust) and, for native for
 
 Each row records the engine's thread count (§4.1).
 
-## 10. Oddities (match unless Derrick says otherwise)
+## 10. Oddities (matched unless decided otherwise)
 
 1. **`LazyArray.__array__` re-reads.** dascore's reads and computes again on every call; dasrust caches the first read. Timing only.
 2. **`LazyArray.__bool__` loads** the array to answer.
@@ -354,7 +354,7 @@ Each row records the engine's thread count (§4.1).
 9. **`None` windows.** `read_array` must accept `None` entries in `windows`, because the framework passes them.
 10. **gzip speed.** On one thread, the HDF5 crate's pure-Rust deflate read a 69 MB gzip PRODML file in 328 ms against libhdf5's 303 ms (P6a). The fill inflates gzip chunks on the pool instead (§4.1).
 
-## 11. Decisions for Derrick
+## 11. Open decisions
 
 1. **Patch data model.** `_data` holds the engine's `LazyArray`, and `.data` fills once and returns a read-only ndarray, so dascore's processing always sees numpy and `backend` stays `"numpy"`. Patch-core methods and metadata operations stay lazy.
 2. **When spool patches read.** Spool rows stay lazy until `.data`, with a stat check that raises if the file changed after the patch was made (a deviation), while `dc.read` fills at once. The alternative is filling at `spool[i]`, as dascore reads then, which gives up lazy `spool[i].select(...)`.
@@ -370,7 +370,7 @@ Each row records the engine's thread count (§4.1).
 
 ## Decided (2026-11-21)
 
-- Spool patches stay lazy until `.data`. If the source file has changed since its metadata were read, `.data` raises `PatchError`. This is a deviation from dascore, logged with its test; Derrick may still choose to fill at `spool[i]` instead.
+- Spool patches stay lazy until `.data`. If the source file has changed since its metadata were read, `.data` raises `PatchError`. This is a deviation from dascore, logged with its test; the maintainers may still choose to fill at `spool[i]` instead.
 - Vendor attrs are validated in Python through the reader's own attrs constructor, once per distinct payload.
 - Legacy PyTables DASDAE stays with dascore's reader. Big-endian data is byte-swapped natively.
 - The native switch is a dasrust config value, so a test can force dascore's readers.

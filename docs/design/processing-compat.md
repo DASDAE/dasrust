@@ -168,7 +168,7 @@ Ordered list of what D2 must handle:
 
 ## 5. Processing kernels: dasrust as an array backend
 
-Direction (Derrick's idea, 2026-11-21; confirmed or revised when D2 starts): dasrust writes no patch processor of its own. It plugs Rust kernels into dascore's processor as an array backend.
+Direction (proposed 2026-11-21; confirmed or revised when D2 starts): dasrust writes no patch processor of its own. It plugs Rust kernels into dascore's processor as an array backend.
 
 **The seam at the pin.** dascore's `PatchProcessor` already splits an operation in two:
 - `get_metadata(meta)` derives the output metadata and a kernel plan from metadata alone. On a dasrust patch this runs on dasrust coordinates through mechanism (e).
@@ -192,11 +192,11 @@ So dasrust needs no change in dascore for this route.
 **Since #1737 (the pin).** dasrust's own array backend for K is a registered `ArrayBackend`, named `dasrust`, whose kernels are registered under that name through the `dascore.kernels` entry point of the same name; `kernel_for(_kernel_key, name)` asks a kernel registered under the backend's name first, and an operation with none runs what the array runs anyway, with no warning. The cheapest shape is #1737's `Numba` example, a subclass of `NumpyBackend`: its arrays stay NumPy's (or the engine's `LazyArray`, which counts as what it loads to), so the no-mixing rule never meets a third library, the 61 `array_namespace` sites see numpy, and the bridge kernels are not needed. What K needs from it: `from_source` making the engine's `LazyArray` of a stored window, as the unregistered reader backend does now; Rust kernels registered under `dasrust`; and a decision on where patches state it, since a patch of a backend states it as `Patch.backend` where dascore's of no backend states `None` (only under `set_backend("dasrust")`, or everywhere with the comparator taught to pair it with `None`).
 
 **Open.**
-- **The data type (settled).** `patch.data` is array-like. From dascore 1.0 on, its docs say it is not guaranteed to be a numpy array (Derrick, 2026-11-21). A dasrust array there is therefore within dascore's contract, not a deviation. Code that needs numpy calls `np.asarray(patch.data)`, which costs no copy here.
+- **The data type (settled).** `patch.data` is array-like. From dascore 1.0 on, its docs say it is not guaranteed to be a numpy array (noted 2026-11-21). A dasrust array there is therefore within dascore's contract, not a deviation. Code that needs numpy calls `np.asarray(patch.data)`, which costs no copy here.
 - **The backend's name.** It is `dasrust`, from the namespace package. Calling it `arrow` would need a one-line dascore change letting an array name its own backend.
 - **Subclasses.** `kernel_for` reads each class's own registrations, so a Rust kernel registered on a parent processor does not answer for a subclass. Bridges are registered per class for the same reason.
 
-## Decisions for Derrick
+## Open decisions
 
 - **Mechanism (e), with no change to dascore.** The hook in (d) waits until the plan's later step, and it removes conversion sites rather than reworking dasrust.
 - **ABC registration is not needed** for the gate: no gate path tests a coordinate class. If a later path needs it, the only route that does not modify dascore is registering dasrust classes as virtual subclasses of dascore's pydantic models. pydantic's metaclass short-circuits `isinstance` unless the instance has `__pydantic_decorators__`, so it would also need a fake attribute; verify before relying on it. The recommendation is not to.
@@ -225,7 +225,7 @@ So dasrust needs no change in dascore for this route.
 
 ### Revised for D2c (2026-11-21)
 
-Derrick: dascore may change on a dev-based branch. The hooks are on a local hooks branch (`daso3-hooks-5` since dev 4da98a87), which dasrust pins, all in `dascore/core/provider.py`:
+Decided: dascore may change on a dev-based branch. The hooks are on a local hooks branch (`daso3-hooks-5` since dev 4da98a87), which dasrust pins, all in `dascore/core/provider.py`:
 - **A provider** (sketch (d)): `Provider(get_coord, get_coord_manager, lazy_array)`, set as `PatchMeta._provider`; `lazy_array` is the array `Patch.__init__` makes of a recipe. `PatchProcessor.run` makes the patch class's provider active, and dascore's `get_coord` and `get_coord_manager` hand their arguments to the active one, so an operation on a dasrust patch builds dasrust's objects. `attrs_from_dict` is not taken: attrs stay dascore's (D2).
 - **The construction seam** (item 2): `Patch.__init__`, `PatchMeta.__init__` and `update` build their manager through `PatchMeta._coord_manager`, with the class's provider active. dasrust overrides construction nowhere; only `drop_data`, which names dascore's `PatchMeta`, stays.
 - **Registries for type checks**: `NumericCoordLike` and `CoordManagerLike` (ABCs, dascore's classes registered) are what the constructors' dims checks, `split_gaps` and `_fill_layout` ask; dasrust registers its classes.

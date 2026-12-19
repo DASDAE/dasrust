@@ -1,5 +1,5 @@
 """
-Boundary tests for the scope items Derrick settled (H2): each compares
+Boundary tests for the scope items settled in H2: each compares
 dasrust with dascore at the pin, through the public names they reach.
 """
 
@@ -929,7 +929,7 @@ class TestDatetimeEnds:
 
 
 class TestLogged:
-    """The scope items Derrick left out, as they stand (docs/deviations.md)."""
+    """The scope items left out, as they stand (docs/deviations.md)."""
 
     @pytest.mark.parametrize(
         ("labels", "named", "kept", "refused"),

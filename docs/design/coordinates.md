@@ -489,7 +489,7 @@ Within the tiers:
 - repeated `patch.get_array(dim)` on one patch;
 - repeated `coord_map[name]` access.
 
-## 7. Oddities (match unless Derrick says otherwise)
+## 7. Oddities (matched unless decided otherwise)
 
 Each is matched within the comparator's tiers (§6): where an oddity is an incidental exception, its class is matched and its text is counted.
 
@@ -514,7 +514,7 @@ Each is matched within the comparator's tiers (§6): where an oddity is an incid
 19. **Big-endian times read as null.** `pd.isnull` reads a datetime or timedelta array's bytes as native int64, so in a big-endian array every label whose byte-swapped value is NaT's (128 µs is one) counts as null, and `get_coord(data=...)` stores such labels rather than inferring their grid (found by the D1 chains).
 20. **`degenerate` is a numpy bool** for any non-empty shape (`np.prod(shape) == 0`), a Python bool only for a 0-d one.
 
-## 8. Decisions for Derrick
+## 8. Open decisions
 
 1. **Correct `docs/mvp_api.md`** to the pinned commit: `NumericCoord`, `CoordString`, `CoordSummary`, `concat_coords`; `data_id` for `fingerprint`; drop `update_data` and the public `get_slice_tuple`; add `runs_count`, `segments`, `step_exact`, `evenly_sampled`, `sorted`, `reverse_sorted`, `degenerate`, `from_labels` and `get_discontinuities`, plus `CoordManager.isel` and `select_indexers`, which the processing gate needs.
 2. **Ids name dascore's classes.** dasrust hashes `dascore.core.coords.NumericCoord`/`CoordString` into `data_id`, which byte-for-byte parity requires.
@@ -528,7 +528,7 @@ Each is matched within the comparator's tiers (§6): where an oddity is an incid
 - Ids hash dascore's class paths, for byte-for-byte parity.
 - bool, complex, float16, longdouble and object coordinates are stored labels supporting values, indexing, equality and ids only. Their other operations raise. Each is logged in `docs/deviations.md` with its test.
 - The four numpy-semantics calls (unstable `argsort` ties, N-d fancy indexing, reduction callables, compiled regex) and the repr stay at the Python edge, built from dascore's own functions.
-- All 20 oddities in section 7 are matched. Fixing any of them is Derrick's call, and each fix gets a deviation entry.
+- All 20 oddities in section 7 are matched. Fixing any of them is a decision for the maintainers, and each fix gets a deviation entry.
 
 ### Revised after the design review (2026-11-21)
 

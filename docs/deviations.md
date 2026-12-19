@@ -6,7 +6,7 @@ Each deliberate difference between dasrust and dascore at the pinned release (1.
 
 ### Only dascore's public names are forwarded
 
-dasrust's modules forward to dascore only names in dascore's frozen public list and its provisional extension tier (`tests/guards/dascore_public.txt`, `dascore_extensions.txt`), as PB2 decision 1 settled (Derrick). Spellings dascore answers at the pin that raise `AttributeError` in dasrust:
+dasrust's modules forward to dascore only names in dascore's frozen public list and its provisional extension tier (`tests/guards/dascore_public.txt`, `dascore_extensions.txt`), as PB2 decision 1 settled. Spellings dascore answers at the pin that raise `AttributeError` in dasrust:
 
 - `dc.core.<name>` for dascore.core's submodules (`dc.core.inventory`, `dc.core._spool_inventory`, …) and the classes it holds besides dasrust's own (`dc.core.Inventory`; `dc.Inventory` stays);
 - `dc.lazy.<module>` for `dascore._lazy`'s modules other than dasrust's `array`;
@@ -65,19 +65,19 @@ Test: `tests/core/test_deviations.py::TestGlobs`.
 
 ### float16, float128, complex and void coordinates hold values only
 
-A float16, float128, complex or void coordinate holds its values and id; selecting on one, or computing with it (`min`, `sort`, `snap`, its summary, so a spool's contents of a patch holding one), raises NotImplementedError ("dasrust coordinates of dtype complex128 support values, indexing, equality and ids only"), and a float128 number given to `get_coord` raises TypeError ("dasrust cannot compute with float128 scalars"). Its slices, and its takes and masks of two or more positions, none repeated, are dascore's; an integer index, a take or mask of one position, or a take repeating one (`coord[0]`, `coord[[0]]`, `coord[[0, 0]]`) raises NotImplementedError too, where dascore's gives the label or the coordinate. Equality is dascore's: float16, float128 and complex coordinates compare, and void ones raise TypeError in both. dascore builds a void coordinate of one label only (two or more are refused in both), so slices are the only indexing dasrust's takes; its `sort` and `select` work there and raise here, and a take repeating its label raises TypeError there. A float16 or float128 piece taken by position keeps its labels, where dascore's is a grid wherever the labels taken are evenly spaced: `get_coord(data=np.array([0, 1, 2, 4], dtype="float16"))[:3]` has the step `1` there and none here, so the pieces' ids differ. dascore computes with float16, float128 and complex labels (Derrick: out of scope, 2026-11-26 for float16 and float128, 2026-11-29 for complex and void).
+A float16, float128, complex or void coordinate holds its values and id; selecting on one, or computing with it (`min`, `sort`, `snap`, its summary, so a spool's contents of a patch holding one), raises NotImplementedError ("dasrust coordinates of dtype complex128 support values, indexing, equality and ids only"), and a float128 number given to `get_coord` raises TypeError ("dasrust cannot compute with float128 scalars"). Its slices, and its takes and masks of two or more positions, none repeated, are dascore's; an integer index, a take or mask of one position, or a take repeating one (`coord[0]`, `coord[[0]]`, `coord[[0, 0]]`) raises NotImplementedError too, where dascore's gives the label or the coordinate. Equality is dascore's: float16, float128 and complex coordinates compare, and void ones raise TypeError in both. dascore builds a void coordinate of one label only (two or more are refused in both), so slices are the only indexing dasrust's takes; its `sort` and `select` work there and raise here, and a take repeating its label raises TypeError there. A float16 or float128 piece taken by position keeps its labels, where dascore's is a grid wherever the labels taken are evenly spaced: `get_coord(data=np.array([0, 1, 2, 4], dtype="float16"))[:3]` has the step `1` there and none here, so the pieces' ids differ. dascore computes with float16, float128 and complex labels (out of scope, decided 2026-11-26 for float16 and float128, 2026-11-29 for complex and void).
 
 Tests: `tests/core/test_xarray_and_indexer.py::TestLogged::test_opaque_coordinates_hold_values_only` (`[float16]`, `[void]`), `::test_float128_scalars_refused`, `::test_complex_coordinates_hold_values_only`, `::test_evenly_spaced_pieces_keep_their_labels`.
 
 ### Labels of a structured dtype are refused
 
-dascore holds labels of a structured dtype (`np.array([(3, 4.0), (1, 2.0)], dtype=[("a", "i4"), ("b", "f8")])`) in a coordinate, a manager and a patch: their values, slices, takes by position, equality, id, summary, repr and `sort`, a `select` of open bounds, and a selection along the dimension they ride; their `min`, `max` and `snap`, and a `select` of bounds, raise numpy's UFuncTypeError, and a spool's contents of such a patch raise TypeError ("data type ... not understood"). dasrust refuses them wherever they are given (`get_coord`, a manager, a patch) with TypeError ("dasrust coordinates do not hold record arrays.") (Derrick, 2026-11-29).
+dascore holds labels of a structured dtype (`np.array([(3, 4.0), (1, 2.0)], dtype=[("a", "i4"), ("b", "f8")])`) in a coordinate, a manager and a patch: their values, slices, takes by position, equality, id, summary, repr and `sort`, a `select` of open bounds, and a selection along the dimension they ride; their `min`, `max` and `snap`, and a `select` of bounds, raise numpy's UFuncTypeError, and a spool's contents of such a patch raise TypeError ("data type ... not understood"). dasrust refuses them wherever they are given (`get_coord`, a manager, a patch) with TypeError ("dasrust coordinates do not hold record arrays.") (decided 2026-11-29).
 
 Test: `tests/core/test_deviations.py::TestRecordLabels`.
 
 ### `datetime` ends make a datetime64 grid
 
-`get_coord(start=datetime.datetime(...), stop=..., step=datetime.timedelta(...))` builds the `datetime64[ns]` grid numpy's nanosecond scalars of the same instants give, and `timedelta` ends a `timedelta64[ns]` one; dascore keeps a grid of the Python objects (object dtype), whose labels print as Python's (Derrick, 2026-11-26).
+`get_coord(start=datetime.datetime(...), stop=..., step=datetime.timedelta(...))` builds the `datetime64[ns]` grid numpy's nanosecond scalars of the same instants give, and `timedelta` ends a `timedelta64[ns]` one; dascore keeps a grid of the Python objects (object dtype), whose labels print as Python's (decided 2026-11-26).
 
 Test: `tests/core/test_xarray_and_indexer.py::TestDatetimeEnds`.
 
@@ -89,7 +89,7 @@ Tests: `tests/core/test_deviations.py::TestStepPastU64`.
 
 ### uint64 labels past an int64 are held as a grid
 
-`get_coord(data=np.array([2**63 + 2, 2**63 + 4, 2**63 + 6], dtype="uint64"))` holds its labels in dascore, with no step (not `evenly_sampled`), and is an exact grid of step 2 in dasrust, whose `data_id` is the one dascore gives the grid of the same start, step and length (`get_coord(start=np.uint64(2**63 + 2), step=np.uint64(2), shape=(3,))`), not its labels' id. Their values, selections and `get_next_index` agree. One quirk of dascore's labels is not followed: descending labels at the top of uint64 (`[2**64 - 1, 2**64 - 2, 2**64 - 3]`) selected from `2**64` (`select((2**64, None))`) give all three in dascore and none in dasrust, as ascending ones give none in both (Derrick, 2026-11-29).
+`get_coord(data=np.array([2**63 + 2, 2**63 + 4, 2**63 + 6], dtype="uint64"))` holds its labels in dascore, with no step (not `evenly_sampled`), and is an exact grid of step 2 in dasrust, whose `data_id` is the one dascore gives the grid of the same start, step and length (`get_coord(start=np.uint64(2**63 + 2), step=np.uint64(2), shape=(3,))`), not its labels' id. Their values, selections and `get_next_index` agree. One quirk of dascore's labels is not followed: descending labels at the top of uint64 (`[2**64 - 1, 2**64 - 2, 2**64 - 3]`) selected from `2**64` (`select((2**64, None))`) give all three in dascore and none in dasrust, as ascending ones give none in both (decided 2026-11-29).
 
 Tests: `tests/core/test_deviations.py::TestUnsignedPastInt64`, `tests/core/test_coord_value_fixes.py::TestCoords::test_unsigned_labels_past_an_i64`.
 
@@ -142,7 +142,7 @@ Test: `tests/core/test_deviations.py::TestManager::test_blank_keeps_its_fraction
 
 ### A blank's step of a pair of Fractions is held as their quotient
 
-`get_coord(step=(Fraction(1, 2), Fraction(1, 4)), shape=(3,))` keeps the pair as its step in dascore, dumped as `('1/2', '1/4')`, with no id (`data_id` raises ParameterError, "hash_array does not support object arrays."), and a manager given it reads the dumped text back and raises TypeError ("both arguments should be Rational instances"). dasrust holds their quotient, `Fraction(2, 1)`, dumped as `'2'`, with the id dascore gives `get_coord(step=Fraction(2), shape=(3,))`. So it holds a pair of ints past an i128 (`(2**128, 2**128)` as `Fraction(1, 1)`), which dascore keeps, with no id. A pair of ints within an i128 (`(1, 2)`) is the pair in both, and a coordinate with values takes any pair's quotient in both (Derrick, 2026-11-29).
+`get_coord(step=(Fraction(1, 2), Fraction(1, 4)), shape=(3,))` keeps the pair as its step in dascore, dumped as `('1/2', '1/4')`, with no id (`data_id` raises ParameterError, "hash_array does not support object arrays."), and a manager given it reads the dumped text back and raises TypeError ("both arguments should be Rational instances"). dasrust holds their quotient, `Fraction(2, 1)`, dumped as `'2'`, with the id dascore gives `get_coord(step=Fraction(2), shape=(3,))`. So it holds a pair of ints past an i128 (`(2**128, 2**128)` as `Fraction(1, 1)`), which dascore keeps, with no id. A pair of ints within an i128 (`(1, 2)`) is the pair in both, and a coordinate with values takes any pair's quotient in both (decided 2026-11-29).
 
 Test: `tests/core/test_deviations.py::TestManager::test_blank_holds_a_pair_step_as_its_quotient`.
 
@@ -154,7 +154,7 @@ Test: `tests/core/test_deviations.py::TestManager::test_unknown_private_says_so`
 
 ### `merge_coord_managers` merges into dascore's managers
 
-dascore's `dascore.utils.coordmanager.merge_coord_managers` builds dascore's manager and coordinates from dasrust's; dasrust does not wrap it (Derrick, 2026-11-26: out of scope).
+dascore's `dascore.utils.coordmanager.merge_coord_managers` builds dascore's manager and coordinates from dasrust's; dasrust does not wrap it (decided 2026-11-26: out of scope).
 
 Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_merge_coord_managers_is_dascores`.
 
@@ -162,13 +162,13 @@ Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_merge_coord_manag
 
 ### A patch never equals another library's
 
-A dasrust patch's `equals` given a dascore one is False whatever they hold, since dascore's `Patch.equals` asks the other to be of the patch's own class, and `==` either way asks the dasrust patch first, as a subclass's; only a dascore patch's `equals` given a dasrust one holding the same is True, since managers compare across libraries (#1755). A dascore reader's own output is dascore's patch, so dascore's tests comparing it with a dasrust patch fail under the swap (Derrick, 2026-11-26: a swap artefact).
+A dasrust patch's `equals` given a dascore one is False whatever they hold, since dascore's `Patch.equals` asks the other to be of the patch's own class, and `==` either way asks the dasrust patch first, as a subclass's; only a dascore patch's `equals` given a dasrust one holding the same is True, since managers compare across libraries (#1755). A dascore reader's own output is dascore's patch, so dascore's tests comparing it with a dasrust patch fail under the swap (decided 2026-11-26: a swap artefact).
 
 Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_equals_across_libraries`.
 
 ### A patch function hands dasrust's spool back as it is
 
-A function made with `patch_function` (dascore's, which dasrust forwards) that returns a dasrust spool hands that spool back as it is, its members keeping the ids they were made with, where dascore stamps each member of a spool of its own with an id derived from the input's, the call's and its position. dascore keeps another package's spool as it is (#1755), and dasrust leaves the decorator dascore's (Derrick, 2026-11-26).
+A function made with `patch_function` (dascore's, which dasrust forwards) that returns a dasrust spool hands that spool back as it is, its members keeping the ids they were made with, where dascore stamps each member of a spool of its own with an id derived from the input's, the call's and its position. dascore keeps another package's spool as it is (#1755), and dasrust leaves the decorator dascore's (decided 2026-11-26).
 
 Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_patch_function_hands_dasrusts_spool_back`.
 
@@ -330,7 +330,7 @@ Test: `tests/core/test_deviations.py::TestIncidental`.
 
 ### Integer overflow raises
 
-numpy wraps integer arithmetic past its type, silently on arrays and with a RuntimeWarning on scalars, and dascore computes on the wrapped values. dasrust raises OverflowError instead ("add overflows int8; dasrust.integer_wrapping() wraps it as numpy does") wherever it computes on numbers as numpy would: a coordinate's start, stop and step, the spacings it infers its grid from (`np.diff` of its labels), its labels shifted by `update`, relative selections, and durations scaled by floats past int64 (which numpy makes NaT). Times added, subtracted or multiplied by integers past int64 raise numpy's own OverflowError ("Overflow in datetime64 + timedelta64 addition") in both, wrapping or not. `with dasrust.integer_wrapping(): ...` restores numpy's wrapping for a block of code, the way to opt out; `dasrust.set_integer_wrapping(True)` sets it for the process (Derrick, 2026-11-23). The boundary comparator runs a call dasrust refused this way again inside the opt-out, and compares that with dascore's outcome, counting the refusal in its ledger.
+numpy wraps integer arithmetic past its type, silently on arrays and with a RuntimeWarning on scalars, and dascore computes on the wrapped values. dasrust raises OverflowError instead ("add overflows int8; dasrust.integer_wrapping() wraps it as numpy does") wherever it computes on numbers as numpy would: a coordinate's start, stop and step, the spacings it infers its grid from (`np.diff` of its labels), its labels shifted by `update`, relative selections, and durations scaled by floats past int64 (which numpy makes NaT). Times added, subtracted or multiplied by integers past int64 raise numpy's own OverflowError ("Overflow in datetime64 + timedelta64 addition") in both, wrapping or not. `with dasrust.integer_wrapping(): ...` restores numpy's wrapping for a block of code, the way to opt out; `dasrust.set_integer_wrapping(True)` sets it for the process (decided 2026-11-23). The boundary comparator runs a call dasrust refused this way again inside the opt-out, and compares that with dascore's outcome, counting the refusal in its ledger.
 
 Test: `tests/core/test_deviations.py::TestIntegerOverflow`.
 
@@ -472,13 +472,13 @@ Test: `tests/core/test_deviations.py::TestPlanContents::test_windows_after_an_un
 
 ### A member made from its index row does not repeat a dropped value's warning
 
-A file's read warns each time it drops a value stated in units its reader cannot convert (`convert_attr_units`: PRODML's pulse width and rate, gauge length and laser wavelength, and the values GDR, Neubrex and Silixa convert). A spool's member of a native format is made from its index row once its run's first member was read from its file and matched (DASDAE, hive folders and rows the index states incompletely excepted), and a row cannot tell a value never stated from one dropped, so such a member says nothing where dascore's read of it warns again; the update said it once, when it indexed the file. A run whose first member's read warned reads every member from its file, warning each time (Derrick, 2026-11-27).
+A file's read warns each time it drops a value stated in units its reader cannot convert (`convert_attr_units`: PRODML's pulse width and rate, gauge length and laser wavelength, and the values GDR, Neubrex and Silixa convert). A spool's member of a native format is made from its index row once its run's first member was read from its file and matched (DASDAE, hive folders and rows the index states incompletely excepted), and a row cannot tell a value never stated from one dropped, so such a member says nothing where dascore's read of it warns again; the update said it once, when it indexed the file. A run whose first member's read warned reads every member from its file, warning each time (decided 2026-11-27).
 
 Test: `tests/io/test_rows.py::TestDroppedValueSaidOnce`.
 
 ### A member made from its index row describes its file as indexed
 
-A member made from its index row (as above) states what the index read from its file, where dascore's read opens the file each time. Only the stat tells a changed file, as for every lazy read (DAS files are written once; Derrick, 2026-11-24): a file rewritten in place keeping its size, its mtime set back, hands out what its row states until an update reads it again.
+A member made from its index row (as above) states what the index read from its file, where dascore's read opens the file each time. Only the stat tells a changed file, as for every lazy read (DAS files are written once; decided 2026-11-24): a file rewritten in place keeping its size, its mtime set back, hands out what its row states until an update reads it again.
 
 Test: `tests/io/test_rows.py::TestRewrittenInPlace`.
 
@@ -544,7 +544,7 @@ Test: `tests/lazy/test_rows.py::TestRowsChanged`.
 
 ### `PatchCatalog` builds dascore's patches
 
-dascore's `PatchCatalog` (`dascore.io._index.catalog`), which dasrust does not implement, hands out dascore's patches, read by dascore's readers, so `isinstance(patch, dasrust.Patch)` is false for them; dasrust's spool over the same files hands out dasrust's (Derrick, 2026-11-26).
+dascore's `PatchCatalog` (`dascore.io._index.catalog`), which dasrust does not implement, hands out dascore's patches, read by dascore's readers, so `isinstance(patch, dasrust.Patch)` is false for them; dasrust's spool over the same files hands out dasrust's (decided 2026-11-26).
 
 Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_patch_catalog_builds_dascores_patches`.
 
@@ -635,7 +635,7 @@ h5py's file locking refuses a file another process holds open for writing; the e
 
 ### A dasrust spool's patches are on `lazy[dasrust]`
 
-A spool over files is on `lazy[dasrust]` until `set_backend` says otherwise (Derrick, 2026-11-26), so `spool.backend` is that backend where dascore's is None, and each patch it hands out states it as `patch.backend` until it is loaded, then `dasrust`, and holds a `dasrust.Array` (read-only, numpy's dtype and layout, read by numpy in place) where dascore's holds a numpy array: `isinstance(patch.data, np.ndarray)` is false, and code that needs an exact `ndarray` (a C extension's typed argument) reads `np.asarray(patch.data)`, a view; dascore code that branches on it takes its other path (`Patch.rolling` slides NumPy over every window where it would reduce long ones through pandas, slower but equal within rounding). The data are read when they are first used, so an error reading them (a compression filter not installed, a file cut short) surfaces there, at `np.asarray(patch.data)`, a computation, `Spool.load` or printing the patch, with dascore's class and message, not at `spool[i]` or a selection's `[i]`, where dascore's reads and raises. `set_backend(None)` hands them out as dascore's are. A spool of patches hands each back as given, as dascore's does. Spool equality takes `lazy[dasrust]` and none as one, so a spool of files equals a spool of the patches written to them, as in dascore. `tests/boundary.py` pairs a dasrust patch of this default, loaded or not, with a dascore patch of no backend, and dascore's spool tests (`dascore.testing.BaseSpoolTests`) compare a dasrust spool of files with dascore's set to `lazy[dasrust]`.
+A spool over files is on `lazy[dasrust]` until `set_backend` says otherwise (decided 2026-11-26), so `spool.backend` is that backend where dascore's is None, and each patch it hands out states it as `patch.backend` until it is loaded, then `dasrust`, and holds a `dasrust.Array` (read-only, numpy's dtype and layout, read by numpy in place) where dascore's holds a numpy array: `isinstance(patch.data, np.ndarray)` is false, and code that needs an exact `ndarray` (a C extension's typed argument) reads `np.asarray(patch.data)`, a view; dascore code that branches on it takes its other path (`Patch.rolling` slides NumPy over every window where it would reduce long ones through pandas, slower but equal within rounding). The data are read when they are first used, so an error reading them (a compression filter not installed, a file cut short) surfaces there, at `np.asarray(patch.data)`, a computation, `Spool.load` or printing the patch, with dascore's class and message, not at `spool[i]` or a selection's `[i]`, where dascore's reads and raises. `set_backend(None)` hands them out as dascore's are. A spool of patches hands each back as given, as dascore's does. Spool equality takes `lazy[dasrust]` and none as one, so a spool of files equals a spool of the patches written to them, as in dascore. `tests/boundary.py` pairs a dasrust patch of this default, loaded or not, with a dascore patch of no backend, and dascore's spool tests (`dascore.testing.BaseSpoolTests`) compare a dasrust spool of files with dascore's set to `lazy[dasrust]`.
 
 Tests: `tests/test_default_backend.py` (`TestReadErrors` for the errors), `tests/test_interfaces.py::TestSpool::test_call`.
 

@@ -33,15 +33,28 @@ use crate::errors::Raised;
 use crate::spool::host::record;
 use crate::typed::states_something_else;
 
-/// A delegated scan, optionally advancing the update's shared progress bar.
+/// A delegated scan's steps (`_iter_scan_steps`, as `dc.scan` iterates
+/// them), optionally advancing the update's shared progress bar.
 type ScanCall<'a, 'py> =
     dyn Fn(&Bound<'py, PyList>, Option<&Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyAny>> + 'a;
 
-/// The records of some units, in unit order, their paths relative to `root`;
-/// the attrs their hive paths override are added to `overridden`, for one
-/// warning of an update's (`warn_overridden`). `met` is set once a native
-/// read, made before dascore scans the rest, gives a patch.
-#[expect(clippy::too_many_arguments)]
+/// What an update keeps of its batches' scans for its end, and what the
+/// last of them met.
+#[derive(Default)]
+pub struct Kept {
+    /// The attrs the update's hive paths override, each with the first
+    /// path naming it, for one warning once its batches are written
+    /// (`warn_overridden`).
+    pub overridden: Vec<(String, String)>,
+    /// The missing-dependency errors of the scans that found no patch,
+    /// judged once the update's batches are all scanned.
+    pub missing: Vec<PyErr>,
+    /// Whether the last scan, where it failed, had met a patch first, in
+    /// the order of its units.
+    pub met: bool,
+}
+
+/// The records of some units, in unit order, their paths relative to `root`.
 pub fn records<'py>(
     py: Python<'py>,
     root: &Path,
@@ -49,9 +62,9 @@ pub fn records<'py>(
     native: bool,
     steps: Option<&Bound<'py, PyIterator>>,
     scan: &ScanCall<'_, 'py>,
-    overridden: &mut Vec<(String, String)>,
-    met: &std::cell::Cell<bool>,
+    kept: &mut Kept,
 ) -> PyResult<Vec<Record>> {
+    kept.met = false;
     let mut ingest = match native && super::switch::enabled(py)? {
         true => Some(Ingest::new(py)?),
         false => None,
@@ -68,9 +81,6 @@ pub fn records<'py>(
         for (batch, output) in units.chunks(size).zip(native.chunks_mut(size)) {
             let read = ingest.units(batch)?;
             let made = ingest.records(read)?;
-            if made.iter().flatten().any(|r| !r.patches.is_empty()) {
-                met.set(true);
-            }
             if let Some(steps) = steps {
                 advance(steps, made.iter().filter(|x| x.is_some()).count())?;
             }
@@ -79,8 +89,8 @@ pub fn records<'py>(
             }
         }
     }
-    let mut out = delegated(py, units, native, steps, scan)?;
-    relative(py, root, &mut out, overridden)?;
+    let mut out = delegated(py, units, native, steps, scan, kept)?;
+    relative(py, root, &mut out, &mut kept.overridden)?;
     Ok(out)
 }
 
@@ -93,43 +103,53 @@ pub(crate) fn advance(steps: &Bound<'_, PyIterator>, count: usize) -> PyResult<(
 }
 
 /// Scan every remaining source together so reader hints and aggregate warnings
-/// span the core batch, independently of native progress batches.
+/// span the core batch, independently of native progress batches. A
+/// missing-dependency error, raised where the scan found no patch, is kept
+/// for the update's end; where the scan fails, `kept.met` says whether it
+/// met a patch first: one it gave, or a native read's walked before the
+/// input it had reached.
 fn delegated<'py>(
     py: Python<'py>,
     units: &[Scan],
     native: Vec<Option<Record>>,
     steps: Option<&Bound<'py, PyIterator>>,
     scan: &ScanCall<'_, 'py>,
+    kept: &mut Kept,
 ) -> PyResult<Vec<Record>> {
-    let others: Vec<&Scan> = units
-        .iter()
-        .zip(&native)
-        .filter(|(_, made)| made.is_none())
-        .map(|(unit, _)| unit)
-        .collect();
+    let others: Vec<usize> = (0..units.len()).filter(|&k| native[k].is_none()).collect();
     let text = python!(py, "builtins", "str")?;
     let mut scanned: HashMap<String, Record> = HashMap::new();
     if !others.is_empty() {
-        let paths = PyList::new(py, others.iter().map(|u| u.abs.as_os_str()))?;
+        let paths = PyList::new(py, others.iter().map(|&k| units[k].abs.as_os_str()))?;
         // The delegated scanner suppresses bars for fewer than twenty files.
         let proxy = steps
             .filter(|_| paths.len() >= 20)
             .map(super::progress::proxy)
             .transpose()?;
-        let summaries = scan(&paths, proxy.as_ref());
-        if let Some(steps) = steps.filter(|_| paths.len() < 20) {
-            let missing = python!(py, "dascore.exceptions", "MissingOptionalDependencyError")?;
-            if summaries.is_ok()
-                || summaries
-                    .as_ref()
-                    .is_err_and(|e| e.value(py).is_instance(missing).unwrap_or(false))
-            {
-                advance(steps, paths.len())?;
+        let summaries = PyList::empty(py);
+        let walked = scan(&paths, proxy.as_ref())
+            .map_err(|e| (e, None))
+            .and_then(|scanning| summarized(&scanning, &paths, &summaries));
+        let missing = python!(py, "dascore.exceptions", "MissingOptionalDependencyError")?;
+        let walked = match walked {
+            Err((e, _)) if e.is_instance(py, missing) => {
+                kept.missing.push(e);
+                Ok(())
             }
+            Err((e, reached)) => {
+                let before = &native[..others[reached.unwrap_or(0)]];
+                kept.met =
+                    !summaries.is_empty() || before.iter().flatten().any(|r| !r.patches.is_empty());
+                Err(e)
+            }
+            Ok(()) => Ok(()),
+        };
+        if let Some(steps) = steps.filter(|_| paths.len() < 20 && walked.is_ok()) {
+            advance(steps, paths.len())?;
         }
-        let summaries = summaries?;
+        walked?;
         let (mtimes, sizes) = (PyDict::new(py), PyDict::new(py));
-        for (unit, path) in others.iter().zip(paths.iter()) {
+        for (unit, path) in others.iter().map(|&k| &units[k]).zip(paths.iter()) {
             let key = text.call1((path,))?;
             mtimes.set_item(&key, unit.mtime_ns)?;
             sizes.set_item(&key, unit.size_bytes)?;
@@ -149,6 +169,34 @@ fn delegated<'py>(
         out.extend(made.or_else(|| scanned.remove(&posix(&unit.abs))));
     }
     Ok(out)
+}
+
+/// The summaries of a delegated scan's patches added to `out`, as `dc.scan`
+/// collects them from its steps; where the scan fails, its error and the
+/// input of `paths` it had reached, as dascore's indexer places it.
+fn summarized<'py>(
+    scanning: &Bound<'py, PyAny>,
+    paths: &Bound<'py, PyList>,
+    out: &Bound<'py, PyList>,
+) -> Result<(), (PyErr, Option<usize>)> {
+    let mut reached = None;
+    let walked = (|| {
+        let text = python!(scanning.py(), "builtins", "str")?;
+        let position = PyDict::new(scanning.py());
+        for (k, path) in paths.iter().enumerate() {
+            position.set_item(text.call1((path,))?, k)?;
+        }
+        for step in scanning.try_iter()? {
+            let (patch, input): (Bound<'py, PyAny>, Bound<'py, PyAny>) = step?.extract()?;
+            if !patch.is_none() {
+                out.append(patch.getattr("summary")?)?;
+            } else if let Some(k) = position.get_item(text.call1((input,))?)? {
+                reached = Some(k.extract()?);
+            }
+        }
+        Ok(())
+    })();
+    walked.map_err(|e| (e, reached))
 }
 
 /// The record of one file a kernel reads, as `dc.scan` with its format and

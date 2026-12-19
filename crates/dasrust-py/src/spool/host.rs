@@ -19,6 +19,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyIterator, PyList, PyTuple};
 
 use crate::errors::host;
+use crate::io::ingest::Kept;
 use crate::py::{kwarg, none};
 
 /// The snap a directory's files are read under, from the decode its index
@@ -44,14 +45,8 @@ pub struct PyHost<'py> {
     snap: Bound<'py, PyAny>,
     /// The client's batches of the update's changed units, as it scans them.
     scanning: Option<Bound<'py, PyIterator>>,
-    /// The missing-dependency errors of the update's own batches, judged
-    /// once they are all scanned.
-    missing: std::cell::RefCell<Vec<PyErr>>,
-    /// The attrs the update's hive paths override, each with the first
-    /// path naming it, for one warning once its batches are written.
-    overridden: std::cell::RefCell<Vec<(String, String)>>,
-    /// The scan of a batch has met a patch.
-    met: std::cell::Cell<bool>,
+    /// What the update keeps of its batches' scans for its end.
+    kept: std::cell::RefCell<Kept>,
 }
 
 impl<'py> PyHost<'py> {
@@ -65,9 +60,7 @@ impl<'py> PyHost<'py> {
             max_shift,
             snap: none(py),
             scanning: None,
-            missing: Default::default(),
-            overridden: Default::default(),
-            met: Default::default(),
+            kept: Default::default(),
         }
     }
 
@@ -106,7 +99,6 @@ impl<'py> PyHost<'py> {
         let config = python!(py, "dascore.config", "config_context")?;
         let context = config.call((), Some(&kwarg(py, "max_shift", self.max_shift)?))?;
         let native = self.snap.is_none();
-        self.met.set(false);
         crate::py::within(&context, |_| match &self.client {
             // the files a native kernel reads become records natively
             None => crate::io::ingest::records(
@@ -120,20 +112,10 @@ impl<'py> PyHost<'py> {
                     kwargs.set_item("progress", progress)?;
                     kwargs.set_item("snap", &self.snap)?;
                     kwargs.set_item("on_error", &self.on_error)?;
-                    let missing =
-                        python!(py, "dascore.exceptions", "MissingOptionalDependencyError")?;
-                    match python!(py, "dascore", "scan")?.call((paths,), Some(&kwargs)) {
-                        // judged over the whole update, as one scan of it
-                        // would judge it
-                        Err(e) if e.is_instance(py, missing) => {
-                            self.missing.borrow_mut().push(e);
-                            Ok(PyList::empty(py).into_any())
-                        }
-                        out => out,
-                    }
+                    python!(py, "dasrust._borrowed", "_iter_scan_steps")?
+                        .call((paths,), Some(&kwargs))
                 },
-                &mut self.overridden.borrow_mut(),
-                &self.met,
+                &mut self.kept.borrow_mut(),
             ),
             Some(_) => self.client_scanned(root, units),
         })
@@ -215,7 +197,7 @@ impl<'py> PyHost<'py> {
         let records = python!(py, "dasrust._borrowed", "summaries_to_records")?
             .call((summaries,), Some(&kwargs))?;
         let records = records.try_iter()?.map(|r| record(&r?)).collect();
-        let mut overridden = self.overridden.borrow_mut();
+        let overridden = &mut self.kept.borrow_mut().overridden;
         for (name, path) in overrides.iter() {
             let name: String = name.extract()?;
             if !overridden.iter().any(|(n, _)| *n == name) {
@@ -344,9 +326,7 @@ impl Host for PyHost<'_> {
     }
 
     fn met_a_patch(&mut self) -> bool {
-        // dascore's scan of the rest says nothing of what it met before
-        // failing (docs/deviations.md)
-        self.met.get()
+        self.kept.get_mut().met
     }
 
     fn batches(&mut self, units: &[Scan]) -> Result<Option<Vec<usize>>> {
@@ -358,7 +338,7 @@ impl Host for PyHost<'_> {
     }
 
     fn scanned_all(&mut self, found: bool) -> Result<()> {
-        let mut held = std::mem::take(self.missing.get_mut()).into_iter();
+        let mut held = std::mem::take(&mut self.kept.get_mut().missing).into_iter();
         // a scan finding no patch raises its error; one finding some warns
         if !found && let Some(e) = held.next() {
             return Err(host(e));
@@ -378,7 +358,7 @@ impl Host for PyHost<'_> {
             let msg = "the client gave more batches than asked for";
             return Err(host(PyValueError::new_err(msg)));
         }
-        let overridden = std::mem::take(self.overridden.get_mut());
+        let overridden = std::mem::take(&mut self.kept.get_mut().overridden);
         let out = crate::io::ingest::warn_overridden(self.py, overridden);
         out.map_err(host)
     }

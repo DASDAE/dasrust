@@ -2,8 +2,8 @@
 An update scanning and writing its sources in batches as dascore 1.0.0b1's
 does (dascore#1825): 500 at a time, or the batches a caller's executor is
 handed, each written as the scan moves past it, those giving no patch once
-the scan meets one and the last at its end, and a reader's missing
-dependency judged over the whole update.
+the scan meets one, in walk order, and the last at its end, and a reader's
+missing dependency judged over the whole update.
 """
 
 import shutil
@@ -65,6 +65,14 @@ def uneven(tmp_path_factory):
         shutil.copy(first, root / "a" / f"{k:04}.h5")
     shutil.copy(first, root / "b" / "last.h5")
     return root
+
+
+def _small(path, file_format):
+    """A small patch written to path."""
+    patch = dascore.get_example_patch().select(
+        time=(None, 3), distance=(None, 2), samples=True
+    )
+    patch.io.write(path, file_format)
 
 
 def _work(source, root, dc):
@@ -161,31 +169,54 @@ class TestInterrupted:
 
         assert both(kept).value == (True, 0)
 
-    def test_batches_waiting_kept_once_a_patch_is_met(self, tmp_path):
-        """A batch of files no reader reads, waiting, is kept once the scan
-        meets a patch, though the scan then stops in the same batch.
+    @pytest.mark.parametrize("native", [True, False])
+    @pytest.mark.parametrize("stop", ["error", "interrupt"])
+    @pytest.mark.parametrize(("patch", "kept"), [("b", BATCH), ("c", 0)])
+    def test_batches_waiting_kept_once_a_patch_is_met(
+        self, tmp_path, monkeypatch, native, stop, patch, kept
+    ):
+        """A batch of files no reader reads, waiting, is kept where the scan
+        meets a patch before it stops in the next batch, at a file walked
+        after the patch or before it; the next update, of the patch's
+        folder, walks the whole directory where some were kept.
         """
         source = tmp_path / "source"
         for name in "abc":
             (source / name).mkdir(parents=True)
         for k in range(BATCH):
             (source / "a" / f"{k:04}.txt").write_text("x")
-        dascore.get_example_patch().io.write(source / "b" / "good.h5", "DASDAE")
+        _small(source / patch / "good.h5", "DASDAE")
+        other = "c" if patch == "b" else "b"
 
-        def kept(dc):
-            work = _work(source, tmp_path, dc)
-            bad = work / "c" / "bad.h5"
-            bad.write_bytes(b"x")
-            bad.chmod(0)
-            try:
-                spool = dc.spool(work)
-                spool.update(paths=["a", "b", "c"], on_error="raise", progress=None)
-            except ScanError:
-                return _sources(dc, work)
-            finally:
-                bad.chmod(0o644)
+        def interrupted(self, *args, **kwargs):
+            raise KeyboardInterrupt
 
-        assert both(kept).value == BATCH
+        monkeypatch.setattr(PickleIO, "scan", interrupted)
+
+        def update(dc):
+            # one folder for both, as the warnings name it
+            work = _work(source, tmp_path, dascore)
+            if stop == "error":
+                bad = work / other / "bad.h5"
+                bad.write_bytes(b"x")
+                bad.chmod(0)
+            else:
+                bad = work / other / "bad.pkl"
+                _small(bad, "PICKLE")
+            config = dascore.config_context(allow_pickle_format=True)
+            with dasrust.native_readers(native), config:
+                try:
+                    spool = dc.spool(work)
+                    spool.update(paths=["a", "b", "c"], on_error="raise", progress=None)
+                except (ScanError, KeyboardInterrupt):
+                    written = _sources(dc, work)
+                finally:
+                    bad.chmod(0o644)
+                bad.unlink()
+                spool = dc.spool(work).update(paths=[patch], progress=None)
+            return written, len(spool), _sources(dc, work)
+
+        assert both(update).value == (kept, 1, kept + 1)
 
     def test_resumed_under_another_snap(self, uneven, tmp_path):
         """Resumed under another snap, the batch kept is scanned again, so no

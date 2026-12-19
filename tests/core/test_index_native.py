@@ -55,10 +55,10 @@ class TestNativeIndex:
             dascore.write(moved, tmp_path / f"p{i}.h5", "DASDAE")
         theirs = dascore.spool(tmp_path).get_contents()
         code = (
-            "import pickle, sys, dascore, dasrust\n"
+            "import pickle, sys, dascore, dasrust, dasrust._borrowed as borrowed\n"
             "def refused(*args, **kwargs):\n"
             "    raise AssertionError('a file was scanned by dascore')\n"
-            "dascore.scan = refused\n"
+            "borrowed._iter_scan_steps = refused\n"
             f"frame = dasrust.spool({str(tmp_path)!r}).get_contents()\n"
             "pickle.dump(frame, sys.stdout.buffer)\n"
         )

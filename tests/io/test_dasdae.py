@@ -302,13 +302,13 @@ class TestIngest:
 
         decoded, _ = _native(lambda: both(seen))
         assert decoded >= len(self.NAMES)
-        scanned, real = [], dc.io.core._iter_scan_results
+        scanned, real = [], dc.io.core._scan_candidates
 
-        def spy(path, **kwargs):
+        def spy(path, *args, **kwargs):
             scanned.extend(Path(x).name for x in path)
-            return real(path, **kwargs)
+            return real(path, *args, **kwargs)
 
-        monkeypatch.setattr(dc.io.core, "_iter_scan_results", spy)
+        monkeypatch.setattr(dc.io.core, "_scan_candidates", spy)
         seen(dasrust)
         assert scanned == ["float32.h5"]
 

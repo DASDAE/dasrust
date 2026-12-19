@@ -109,6 +109,26 @@ complex! {
     f64 => "complex128",
 }
 
+/// `$run` with `$t` the number type elements of `$dtype` are, or `$other`
+/// where they are no numbers; not part of the stable surface.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! by_number {
+    ($dtype:expr, $t:ident => $run:expr, _ => $other:expr $(,)?) => {
+        $crate::by_number!(@match $dtype, $t => $run, $other;
+            i8, i16, i32, i64, u8, u16, u32, u64, f32, f64)
+    };
+    (@match $dtype:expr, $t:ident => $run:expr, $other:expr; $($each:ty),*) => {
+        match $dtype {
+            $(held if *held == <$each as $crate::Element>::dtype() => {
+                type $t = $each;
+                $run
+            })*
+            _ => $other,
+        }
+    };
+}
+
 fn native<T: Element>() -> CoordDType {
     CoordDType::native(T::dtype())
 }
@@ -297,46 +317,33 @@ impl Data {
     /// as float64, as numpy promotes them. Refused for any other. Lazy
     /// samples are read for the caller alone, and these data stay lazy.
     pub(crate) fn floats(&self) -> Result<(Dense, Float)> {
-        macro_rules! widened {
-            ($($dtype:pat => $t:ty),* $(,)?) => {
-                match &self.dtype().dtype {
-                    DType::Float(FloatTy::F32) => Ok((self.apart()?.distinct::<f32>()?, Float::F32)),
-                    DType::Float(FloatTy::F64) => Ok((self.apart()?.distinct::<f64>()?, Float::F64)),
-                    DType::Bool => {
-                        let read = self.apart()?;
-                        let held = lanes::view::<u8>(read.loaded()?);
-                        // any byte but zero is true
-                        let out = held.map(|x| lanes::dense_of(x.mapv(|b| (b != 0) as u8 as f64)));
-                        Ok((out.ok_or_else(|| outside("Samples"))?, Float::F64))
-                    }
-                    $($dtype => {
-                        let out = self.apart()?.view::<$t>()?.mapv(|v| v as f64);
-                        Ok((lanes::dense_of(out), Float::F64))
-                    })*
-                    _ => {
-                        let held = self.dtype().name();
-                        let msg = format!("Data of {held} are not processed.");
-                        Err(CoreError::text(Kind::Type, msg).into())
-                    }
-                }
-            };
-        }
-        widened! {
-            DType::Int(IntTy::I8) => i8,
-            DType::Int(IntTy::I16) => i16,
-            DType::Int(IntTy::I32) => i32,
-            DType::Int(IntTy::I64) => i64,
-            DType::Int(IntTy::U8) => u8,
-            DType::Int(IntTy::U16) => u16,
-            DType::Int(IntTy::U32) => u32,
-            DType::Int(IntTy::U64) => u64,
+        match &self.dtype().dtype {
+            DType::Float(FloatTy::F32) => Ok((self.apart()?.distinct::<f32>()?, Float::F32)),
+            DType::Float(FloatTy::F64) => Ok((self.apart()?.distinct::<f64>()?, Float::F64)),
+            DType::Bool => {
+                let read = self.apart()?;
+                let held = lanes::view::<u8>(read.loaded()?);
+                // any byte but zero is true
+                let out = held.map(|x| lanes::dense_of(x.mapv(|b| (b != 0) as u8 as f64)));
+                Ok((out.ok_or_else(|| outside("Samples"))?, Float::F64))
+            }
+            held => by_number!(held, T => {
+                // the arm for f64, taken above, casts it to itself
+                #[allow(clippy::unnecessary_cast)]
+                let out = self.apart()?.view::<T>()?.mapv(|v| v as f64);
+                Ok((lanes::dense_of(out), Float::F64))
+            }, _ => {
+                let held = self.dtype().name();
+                let msg = format!("Data of {held} are not processed.");
+                Err(CoreError::text(Kind::Type, msg).into())
+            }),
         }
     }
 
     /// These data in memory, read into a cache of their own where they are
     /// lazy, so a patch, and the spool it is of, does not keep what one
     /// operation read.
-    fn apart(&self) -> Result<Data> {
+    pub(crate) fn apart(&self) -> Result<Data> {
         if self.is_loaded() {
             return Ok(self.clone());
         }

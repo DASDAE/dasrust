@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use dasrust::{Attrs, Data, Element, End, Error, Patch, Query, Range, Samples, Value};
 use dasrust_core::error::Error as CoreError;
-use dasrust_core::values::{DType, FloatTy, IntTy};
+use dasrust_core::values::DType;
 use numpy::{Complex32, Complex64, PyArray, PyArrayDyn, PyArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -339,21 +339,16 @@ fn data_out<'py>(py: Python<'py>, patch: &Patch) -> PyResult<Bound<'py, PyAny>> 
         let view = patch.view::<T>().map_err(|e| raised(py, e))?;
         Ok(PyArray::from_array(py, &view).into_any())
     }
-    match &patch.dtype().dtype {
-        DType::Float(FloatTy::F64) => copied::<f64>(py, patch),
-        DType::Float(FloatTy::F32) => copied::<f32>(py, patch),
-        DType::Int(IntTy::I64) => copied::<i64>(py, patch),
-        DType::Int(IntTy::I32) => copied::<i32>(py, patch),
-        DType::Int(IntTy::I16) => copied::<i16>(py, patch),
-        DType::Int(IntTy::I8) => copied::<i8>(py, patch),
-        DType::Int(IntTy::U64) => copied::<u64>(py, patch),
-        DType::Int(IntTy::U32) => copied::<u32>(py, patch),
-        DType::Int(IntTy::U16) => copied::<u16>(py, patch),
-        DType::Int(IntTy::U8) => copied::<u8>(py, patch),
-        DType::Opaque(held) if &*held.name == "complex64" => copied::<Complex32>(py, patch),
-        DType::Opaque(held) if &*held.name == "complex128" => copied::<Complex64>(py, patch),
-        other => Err(PyTypeError::new_err(format!("data of {other:?}"))),
-    }
+    let dtype = &patch.dtype().dtype;
+    dasrust::by_number!(
+        dtype,
+        T => copied::<T>(py, patch),
+        _ => match dtype {
+            DType::Opaque(held) if &*held.name == "complex64" => copied::<Complex32>(py, patch),
+            DType::Opaque(held) if &*held.name == "complex128" => copied::<Complex64>(py, patch),
+            _ => Err(PyTypeError::new_err(format!("data of {dtype:?}"))),
+        },
+    )
 }
 
 /// An attr value as Python holds it: times as numpy's, in nanoseconds.

@@ -1790,7 +1790,7 @@ class TestAsDascore:
         """One call on one patch."""
         name, (call, same) = call.split("(")[0], CALLS[call]
         if (name, patch) in EXACT:
-            pytest.skip("compared in test_steps_of_no_whole_nanosecond")
+            pytest.skip("compared in test_spectra_of_no_whole_nanosecond")
         rust, python = _both(call, PATCHES[patch])
         if (name, patch) in LEAVES and re.search(LEFT, str(rust.error)):
             return
@@ -1820,27 +1820,42 @@ class TestAsDascore:
             np.abs(got - expected) * np.abs(long) <= bound * (2 + np.abs(got))
         ).all()
 
-    @pytest.mark.parametrize("rate", [300, 1024, 204800])
-    def test_steps_of_no_whole_nanosecond(self, rate):
-        """The frequencies, the scales and the corners are those of the step
-        itself, as the same samples at numbers of seconds have them
-        (docs/deviations.md).
+    @staticmethod
+    def _sampled(rate):
+        """Samples at times a step of no whole nanosecond apart, and at the
+        same times as numbers of seconds, of which dascore cuts nothing.
         """
         start, shape = np.datetime64("2023-01-01", "ns"), (4096,)
         times = dasrust.get_coord(start=start, step=(1, rate), shape=shape)
         numbers = dasrust.get_coord(start=0.0, step=1 / rate, shape=shape, units="s")
         patch = _labelled(time=times)
-        for call in (
-            _called("pass_filter", time=(rate / 100, rate / 10)),
-            _called("notch_filter", time=rate / 10, q=2.0),
-            _called("differentiate", "time"),
-            _called("integrate", "time"),
-        ):
-            same = call(None, patch.update_coords(time=numbers))
-            _same_transform(call(RUST, patch)["data"], np.asarray(same.data))
+        return patch, patch.update_coords(time=numbers)
+
+    @pytest.mark.parametrize("rate", [300, 1024, 204800])
+    @pytest.mark.parametrize(
+        "name, given",
+        [
+            ("pass_filter", lambda rate: {"time": (rate / 100, rate / 10)}),
+            ("notch_filter", lambda rate: {"time": rate / 10, "q": 2.0}),
+            ("differentiate", lambda rate: {"dim": "time"}),
+            ("integrate", lambda rate: {"dim": "time"}),
+        ],
+    )
+    def test_rates_of_no_whole_nanosecond(self, name, given, rate):
+        """The corners, derivatives and integrals are those of the step
+        itself (docs/deviations.md).
+        """
+        patch, numbers = self._sampled(rate)
+        call = _called(name, **given(rate))
+        _same_transform(call(RUST, patch)["data"], np.asarray(call(None, numbers).data))
+
+    @pytest.mark.parametrize("rate", [300, 1024, 204800])
+    def test_spectra_of_no_whole_nanosecond(self, rate):
+        """The frequencies and the scale are those of the step itself."""
+        patch, numbers = self._sampled(rate)
         for real in (True, None):
             got = RUST.dft(patch, "time", real=real)
-            same = patch.update_coords(time=numbers).dft("time", real=real)
+            same = numbers.dft("time", real=real)
             _same_transform(got["data"], np.asarray(same.data))
             bins = np.arange(2049 if real else 4096) - (0 if real else 2048)
             held = got["coords"]["ft_time"]["values"]

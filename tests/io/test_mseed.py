@@ -25,7 +25,7 @@ from pymseed import DataEncoding
 import dasrust
 from boundary import both, run
 from dasrust import _engine
-from parity import alike, counted, directory, reads, scans
+from parity import alike, channel_reads, counted, directory, reads, scans
 
 START = 1_700_000_000_123_456_000
 SID = "FDSN:XX_STA_00_H_S_F"
@@ -426,6 +426,11 @@ def write(path, raw):
     return path
 
 
+def same(path):
+    """Every form of `alike`, channel windows among the reads."""
+    alike(path, more=channel_reads(path))
+
+
 class TestWritten:
     """MiniSEED files read natively, as dascore's reader reads them."""
 
@@ -434,7 +439,7 @@ class TestWritten:
         """Detection, scans, reads and rows equal dascore's, natively."""
         path = write(tmp_path / f"{case}.mseed", WRITTEN[case]())
         assert _engine.native_format(path) == tuple(dasrust.get_format(path))
-        alike(path)
+        same(path)
 
     @pytest.mark.parametrize("case", sorted(DECLINED))
     def test_declined(self, tmp_path, case):
@@ -485,7 +490,7 @@ class TestWritten:
 
     def test_registry_file(self):
         """The registry's file, three stations of gapless records."""
-        alike(fetch("etna_9n_3chan_10s.mseed"))
+        same(fetch("etna_9n_3chan_10s.mseed"))
 
     def test_directory(self, tmp_path):
         """A directory of them, files declined and of other formats among
@@ -544,7 +549,7 @@ class TestRandom:
     def test_parity(self, tmp_path, drawn):
         """Each seed's file through every scan and read form."""
         path = write(tmp_path / f"random_{drawn}.mseed", random_file(drawn))
-        alike(path)
+        same(path)
 
 
 def mutated(seed):
@@ -627,6 +632,46 @@ class TestFill:
 
         _, read = counted(lambda: both(selected))
         assert read
+
+
+# Spools of files a source's gaps and overlaps split, selected by channel
+# and chunked in time.
+SELECTED = ["gap", "gaps_apart", "overlap", "unmerged", "merged", "repeated"]
+SPOOLED = {
+    "channels": lambda dc, p: list(dc.spool(p).select(channel=(1, 2))),
+    "one_channel": lambda dc, p: list(dc.spool(p).select(channel=(0, 0))),
+    "selected_contents": lambda dc, p: (
+        dc.spool(p).select(channel=(1, 2)).get_contents()
+    ),
+    "chunked": lambda dc, p: list(dc.spool(p).chunk(time=2)),
+    "merged": lambda dc, p: list(dc.spool(p).chunk(time=None)),
+    "overlapping": lambda dc, p: list(
+        dc.spool(p).chunk(time=2.5, overlap=0.5, keep_partial=True)
+    ),
+    "chunked_contents": lambda dc, p: dc.spool(p).chunk(time=2).get_contents(),
+    "selected_chunked": lambda dc, p: list(
+        dc.spool(p).select(channel=(0, 1)).chunk(time=3)
+    ),
+}
+
+
+class TestSpoolSelection:
+    """Spools of MiniSEED files selected and chunked as dascore's, each
+    patch read natively.
+    """
+
+    @pytest.mark.parametrize("call", sorted(SPOOLED))
+    @pytest.mark.parametrize("case", SELECTED)
+    def test_spooled(self, tmp_path, case, call):
+        """Rows by channel, chunks of time, merges across them."""
+        path = write(tmp_path / f"{case}.mseed", WRITTEN[case]())
+        found = []
+        _, read = counted(
+            lambda: found.append(both(lambda dc: SPOOLED[call](dc, path)))
+        )
+        value = found[0].value
+        holds = isinstance(value, list) and any(p.data.size for p in value)
+        assert read or not holds
 
 
 class TestParsedOnce:

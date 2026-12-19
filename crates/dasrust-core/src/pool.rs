@@ -414,25 +414,65 @@ mod tests {
 
     /// Run `test`, the test `name`, alone in a run of this test binary of
     /// its own: a child forked while other tests' threads run can inherit
-    /// a lock one of them holds, and wait on it for ever.
+    /// a lock one of them holds, and wait on it for ever. The run is given
+    /// a minute, then killed with the children it forked.
     #[cfg(all(unix, threaded))]
     fn alone(name: &str, test: fn()) {
+        use std::io::Read;
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
         const ALONE: &str = "DASRUST_TEST_ALONE";
         if std::env::var_os(ALONE).is_some_and(|n| n == name) {
             return test();
         }
         let exe = std::env::current_exe().expect("the test binary");
-        let run = std::process::Command::new(exe)
+        let mut run = Command::new(exe)
             .args([
                 &format!("pool::tests::{name}"),
                 "--exact",
                 "--test-threads=1",
             ])
             .env(ALONE, name)
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // a group of its own, so a kill reaches the children it forked
+            .process_group(0)
+            .spawn()
             .expect("the test binary runs");
-        let out = String::from_utf8_lossy(&run.stdout);
-        assert!(run.status.success() && out.contains("1 passed"), "{out}");
+        let drain = |mut pipe: Box<dyn Read + Send>| {
+            std::thread::spawn(move || {
+                let mut bytes = vec![];
+                let _ = pipe.read_to_end(&mut bytes);
+                String::from_utf8_lossy(&bytes).into_owned()
+            })
+        };
+        let out = drain(Box::new(run.stdout.take().expect("piped")));
+        let err = drain(Box::new(run.stderr.take().expect("piped")));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = run.try_wait().expect("the run is waited on") {
+                break Some(status);
+            }
+            if Instant::now() > deadline {
+                let group = libc::pid_t::try_from(run.id()).expect("a pid");
+                // SAFETY: the run's own group, which only it and the
+                // children it forked are in.
+                unsafe { libc::kill(-group, libc::SIGKILL) };
+                run.wait().expect("the killed run is reaped");
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let (out, err) = (out.join().unwrap(), err.join().unwrap());
+        let passed = status.is_some_and(|s| s.success()) && out.contains("1 passed");
+        let how = if status.is_none() {
+            "ran past a minute"
+        } else {
+            "failed"
+        };
+        assert!(passed, "{name} {how}:\n{out}\n{err}");
     }
 
     /// A child forked to run `f`, which leaves with `_exit`.

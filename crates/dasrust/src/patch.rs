@@ -31,6 +31,9 @@ struct Inner {
     /// dascore's `_instance_id` tells a spool's members apart.
     #[cfg(feature = "spool")]
     instance: u64,
+    /// The key of the patch a read found, kept by every patch made of it,
+    /// as dascore keeps a patch's `ArraySource`.
+    source_key: Option<Arc<str>>,
 }
 
 /// The instances made so far in the process.
@@ -38,13 +41,14 @@ struct Inner {
 static INSTANCES: AtomicU64 = AtomicU64::new(0);
 
 impl Inner {
-    fn new(coords: CoordManager, attrs: Attrs, data: Data) -> Inner {
+    fn new(coords: CoordManager, attrs: Attrs, data: Data, source_key: Option<Arc<str>>) -> Inner {
         Inner {
             coords,
             attrs,
             data,
             #[cfg(feature = "spool")]
             instance: INSTANCES.fetch_add(1, Ordering::Relaxed),
+            source_key,
         }
     }
 }
@@ -53,12 +57,32 @@ impl Patch {
     /// The patch of this data, refused where its shape is not the
     /// coordinates'.
     pub fn new(data: Data, coords: CoordManager, attrs: Attrs) -> Result<Patch> {
+        Patch::checked(data, coords, attrs, None)
+    }
+
+    /// The patch of a read's samples, found as the patch of this key.
+    #[cfg(feature = "readers")]
+    pub(crate) fn read(
+        data: Data,
+        coords: CoordManager,
+        attrs: Attrs,
+        key: Arc<str>,
+    ) -> Result<Patch> {
+        Patch::checked(data, coords, attrs, Some(key))
+    }
+
+    fn checked(
+        data: Data,
+        coords: CoordManager,
+        attrs: Attrs,
+        source_key: Option<Arc<str>>,
+    ) -> Result<Patch> {
         let expected = coords.shape()?;
         if data.shape() != expected {
             let found = data.shape().to_vec();
             return Err(Error::Shape { expected, found });
         }
-        Ok(Patch(Arc::new(Inner::new(coords, attrs, data))))
+        Ok(Patch(Arc::new(Inner::new(coords, attrs, data, source_key))))
     }
 
     /// This patch with other data of its shape. Nothing says the data are
@@ -70,7 +94,14 @@ impl Patch {
             attrs.insert("data_id", "");
         }
         // nor that they are a window of the array a read stored
-        Patch::new(data.unstored(), self.0.coords.clone(), attrs)
+        let (coords, source) = (self.0.coords.clone(), self.0.source_key.clone());
+        Patch::checked(data.unstored(), coords, attrs, source)
+    }
+
+    /// Another patch made of this one, its source kept.
+    fn made(&self, coords: CoordManager, attrs: Attrs, data: Data) -> Patch {
+        let source = self.0.source_key.clone();
+        Patch(Arc::new(Inner::new(coords, attrs, data, source)))
     }
 
     pub fn dims(&self) -> &[String] {
@@ -128,6 +159,13 @@ impl Patch {
     #[cfg(feature = "spool")]
     pub(crate) fn instance(&self) -> u64 {
         self.0.instance
+    }
+
+    /// The key of the patch a read found these samples as, None for any
+    /// other patch's.
+    #[cfg(feature = "spool")]
+    pub(crate) fn source_key(&self) -> Option<&str> {
+        self.0.source_key.as_deref()
     }
 
     /// The patch these queries select (`Patch.select`): the coordinates
@@ -188,11 +226,7 @@ impl Patch {
         let data = self.0.data.transposed(&order)?;
         let operation = ids::transpose_operation(dims);
         let attrs = ids::restamped(&self.0.attrs, |base| ids::derived(base, &operation));
-        Ok(Patch(Arc::new(Inner::new(
-            Arc::unwrap_or_clone(after),
-            attrs,
-            data,
-        ))))
+        Ok(self.made(Arc::unwrap_or_clone(after), attrs, data))
     }
 
     /// This patch with these attributes set (`Patch.update_attrs`): raw, as
@@ -224,11 +258,7 @@ impl Patch {
             let operation = ids::update_operation(&params);
             attrs = ids::restamped(&attrs, |base| ids::derived(base, &operation));
         }
-        Ok(Patch(Arc::new(Inner::new(
-            self.0.coords.clone(),
-            attrs,
-            self.0.data.clone(),
-        ))))
+        Ok(self.made(self.0.coords.clone(), attrs, self.0.data.clone()))
     }
 
     /// Refuse names no coordinate has (`_check_coord_names`).
@@ -289,7 +319,7 @@ impl Patch {
             (None, Some(windows)) => ids::window(base, &windows, shape),
             (None, None) => ids::derived(base, &operation()),
         });
-        Ok(Patch(Arc::new(Inner::new(coords, attrs, data))))
+        Ok(self.made(coords, attrs, data))
     }
 }
 

@@ -149,7 +149,8 @@ fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
             })?;
         let recipe = recipe(stored, &patch)?;
         let data = Data::read_by(recipe, natives.clone())?;
-        out.push(Patch::new(data, patch.coords, attrs)?);
+        let key = Arc::from(patch.source.key());
+        out.push(Patch::read(data, patch.coords, attrs, key)?);
     }
     Ok(out)
 }

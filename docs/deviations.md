@@ -197,6 +197,12 @@ A Rust memory spool names its rows' sources `memorypatch://n`, `n` the patch's n
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_paths_count_the_process_patches`.
 
+### A spool leaves out a reserved attr name without a warning
+
+An attr named as a structural index column (`dtype`, `patch`, `source_path` and the rest of the index's reserved names) is left out of a Rust spool's rows, as dascore leaves it out, but with no warning, where dascore warns `Skipping reserved attr name ...` as the spool is built. The attr stays on the patch, and a query naming it is refused as an unknown name, as in dascore.
+
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_reserved_names_are_left_out_unwarned`.
+
 ### A spool's selectors are judged at select
 
 `Spool::select` refuses a selector dascore refuses, with its class and message, when it selects. dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.

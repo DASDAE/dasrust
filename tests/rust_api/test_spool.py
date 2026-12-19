@@ -13,9 +13,12 @@ quantity, a text range or a relative one.
 import copy
 import re
 import types
+import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
+from dascore.utils.downloader import fetch
 
 import dasrust
 from boundary import Outcome, run
@@ -102,6 +105,23 @@ def _assorted():
     ]
 
 
+# files the Rust API reads, of several formats and patches a file
+READ = (
+    "mseed_small",
+    "etna_9n_3chan_10s.mseed",
+    "h5_simple_1.h5",
+    "conoco_segy_1.sgy",
+    "iDAS005_tdms_example.626.tdms",
+)
+
+
+def _read_path(name):
+    """The path of a file READ names."""
+    if name == "mseed_small":
+        return str(Path(__file__).parents[1] / "data" / "mseed_small.mseed")
+    return str(fetch(name))
+
+
 class TestRelation:
     """The relation the Rust API builds equals the bindings' of the same patches."""
 
@@ -124,6 +144,20 @@ class TestRelation:
     def test_attrs_of_every_kind(self):
         """Numbers, flags, times, durations, text; nulls, NaN, NaT and lists out."""
         self._assert_same(_assorted())
+
+    @pytest.mark.parametrize("name", READ)
+    def test_reads(self, name):
+        """The patches each reads, the Rust API's beside dasrust's: each row
+        names the patch the read found by its key, as the bindings' rows do;
+        a miniSEED trace's is its own.
+        """
+        path = _read_path(name)
+        python, rust = RUST.relation(list(dasrust.read(path)), path)
+        assert list(rust) == list(python)
+        for column, values in python.items():
+            assert rust[column] == values, column
+        if name.endswith("mseed"):
+            assert all(key.startswith("v2:") for key in rust["source_patch_key"])
 
 
 def _python(patches, steps):
@@ -605,6 +639,21 @@ class TestDeviations:
         uuid = {"source_path": "memorypatch://" + "?" * 32}
         assert self._held(patches, uuid) == (3, 0)
         assert self._held(patches, {"source_path": "memorypatch://*"}) == (3, 3)
+
+    def test_reserved_names_are_left_out_unwarned(self):
+        """An attr named as a structural index column is left out of the
+        rows, as in dascore, which warns of it; the Rust spool leaves it out
+        with no warning.
+        """
+        patches = [dasrust.get_example_patch().update_attrs(dtype="x", patch=3)]
+        with pytest.warns(UserWarning, match="Skipping reserved attr name"):
+            python, rust = RUST.relation(patches)
+        assert rust == python
+        assert not any(name.startswith(("dtype__", "patch__")) for name in rust)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            refused = run(RUST.spool, patches, [({"patch": 3}, False)])
+        assert isinstance(refused.error, dasrust.exceptions.InvalidSpoolQueryError)
 
     def test_values_are_judged_at_select(self):
         """An attr's query is judged when the rows are first read in dascore;

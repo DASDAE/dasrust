@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::path::PathBuf;
 
 use arrow_array::{BooleanArray, Int64Array, StringArray};
 use dasrust::{Patch, Query, Range, Spool, Value};
@@ -114,19 +115,25 @@ fn given_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
 }
 
 /// The relation the bindings' memory spool of `patches` reads, and the
-/// one the Rust API builds of the same patches, its rows named as the
-/// bindings name them: each as a dict of columns.
+/// one the Rust API builds of the same patches, or of the patches it reads
+/// at `path` where given (`patches` then dasrust's read of it), its rows
+/// named as the bindings name them: each as a dict of columns.
 #[pyfunction]
+#[pyo3(signature = (patches, path=None))]
 fn relation<'py>(
     py: Python<'py>,
     patches: &Bound<'py, PyList>,
+    path: Option<PathBuf>,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
     let live = memory::registry(py, patches.as_any())?
         .ok_or_else(|| PyTypeError::new_err("a list of patches"))?;
     let python = memory::relation(py, &live)?.relation;
-    let given: Vec<Patch> = (live.given.iter())
-        .map(|path| patch_in(live.patches[path].bind(py)))
-        .collect::<PyResult<_>>()?;
+    let given: Vec<Patch> = match path {
+        Some(path) => dasrust::read(&path).map_err(|e| raised(py, e))?,
+        None => (live.given.iter())
+            .map(|path| patch_in(live.patches[path].bind(py)))
+            .collect::<PyResult<_>>()?,
+    };
     let paths: Vec<&str> = live.given.iter().map(|p| &**p).collect();
     let rust = dasrust::relation(&given, &paths).map_err(|e| raised(py, e))?;
     Ok((columns(py, &python)?, columns(py, &rust)?))

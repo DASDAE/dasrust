@@ -15,7 +15,8 @@ use crate::patch::Patch;
 
 /// The relation of these patches, a row each in this order, its paths
 /// these, one a patch: dascore's memory spool's, for the bindings' parity
-/// tests. Paths of another count are refused (`Kind::Value`).
+/// tests. Paths of another count are refused (`Kind::Value`). A read's
+/// patch states the key of the patch the read found.
 pub fn relation(patches: &[Patch], paths: &[&str]) -> Result<Relation> {
     if paths.len() != patches.len() {
         let message = format!("{} paths name {} patches.", paths.len(), patches.len());
@@ -26,7 +27,7 @@ pub fn relation(patches: &[Patch], paths: &[&str]) -> Result<Relation> {
     let members: Vec<Member<'_>> = (patches.iter().enumerate())
         .map(|(k, p)| Member {
             path: paths[k],
-            key: "",
+            key: p.source_key().unwrap_or_default(),
             coords: p.coords(),
             dtype: &dtypes[k],
             attrs: &attrs[k],

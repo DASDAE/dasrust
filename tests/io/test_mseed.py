@@ -192,6 +192,26 @@ WRITTEN = {
         trace(sid="FDSN:XX_G_00_H_S_Z"),
         trace(sid="FDSN:YY_H_00_H_S_F"),
     ),
+    # one source running on across a change of encoding (within a dtype or
+    # not), version or rate, which splits it
+    **{
+        f"contiguous_{name}": (
+            lambda a=a, b=b: (
+                station("A", count=300, **a)
+                + station("A", count=300, start=START + ms(3000), **b)
+            )
+        )
+        for name, a, b in [
+            ("steim1_steim2", {"encoding": "steim1"}, {"encoding": "steim2"}),
+            ("int16_int32", {"encoding": "int16"}, {"encoding": "int32"}),
+            ("int_float", {"encoding": "steim2"}, {"encoding": "float32"}),
+            ("v2_v3", {}, {"version": 3}),
+            ("rates", {}, {"rate": 200.0}),
+        ]
+    },
+    "contiguous": lambda: (
+        station("A", count=300) + station("A", count=300, start=START + ms(3000))
+    ),
     "gap": lambda: station("A") + station("A", start=START + ms(7000)),
     "gaps_apart": lambda: interleaved(
         station("A") + station("A", start=START + ms(7000)),

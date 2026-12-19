@@ -494,9 +494,9 @@ The frequencies of a two-sided spectrum, and the lags of `correlate`, are whole 
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_zero_frequency`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
-### What rode a padded dimension keeps its type
+### What rode a padded dimension is kept as it is
 
-`Patch::dft` keeps what rides a dimension as it is. dascore pads it with the data, which makes whole numbers and durations floats to hold NaN: of 97 samples, padded to 98, the int64 1152921504606846977 comes back from `idft` as 1.152921504606847e18, and a `timedelta64[ms]` of 1 ms as 1.0. A spectrum dascore made is inverted too, its riders as dascore left them.
+`Patch::dft` keeps what rides a dimension as it is. dascore pads it with the data, which makes whole numbers and durations floats to hold NaN: of 97 samples, padded to 98, the int64 1152921504606846977 comes back from `idft` as 1.152921504606847e18, and a `timedelta64[ms]` of 1 ms as 1.0. It also drops the edges of the dimension's cells there, `{dim}_start` and `{dim}_stop`, which the Rust API keeps as it does where nothing is padded. A spectrum dascore made is inverted too, its riders as dascore left them.
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_riders_keep_their_types`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 

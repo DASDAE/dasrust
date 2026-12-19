@@ -1,0 +1,209 @@
+//! What units come to as pint computes it: their dimensionality
+//! (`_get_dimensionality`), their root units and the factor to them
+//! (`_get_root_units`, the chain of each definition's scale multiplied in
+//! pint's order), the factor between two of them, and their base units in
+//! pint's default system (`_get_base_units`).
+
+use super::num::Num::{self, Int};
+use super::registry::{Ref, Unit};
+use super::table::{BASE, DIMS};
+use super::terms::Terms;
+
+/// The index of the dimensionless dimension, `[]`, which pint drops.
+fn dimensionless() -> u8 {
+    DIMS.iter()
+        .position(|d| d.name == "[]")
+        .unwrap_or(u8::MAX as usize) as u8
+}
+
+/// The base dimensions units come to; None where an exponent is a
+/// fraction, which pint's `_clean_exponent` would snap.
+pub fn dims(units: &Terms<Unit>) -> Option<Terms<u8>> {
+    let mut acc = Terms::default();
+    for &(unit, exp) in &units.0 {
+        unit_dims(unit, exp, &mut acc)?;
+    }
+    let none = dimensionless();
+    acc.0.retain(|&(d, e)| d != none && !e.is_zero());
+    let whole = acc
+        .0
+        .iter()
+        .all(|&(_, e)| matches!(e, Int(_)) || e.float().fract() == 0.0);
+    whole.then_some(acc)
+}
+
+fn unit_dims(unit: Unit, exp: Num, acc: &mut Terms<u8>) -> Option<()> {
+    for (r, e) in unit.reference() {
+        let exp2 = exp.mul(e)?;
+        match (r, r.unit()) {
+            (Ref::Dim(d), _) => dim_dims(d, exp2, acc)?,
+            (_, Some(u)) => unit_dims(u, exp2, acc)?,
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+fn dim_dims(dim: u8, exp: Num, acc: &mut Terms<u8>) -> Option<()> {
+    match DIMS[dim as usize].reference {
+        None => acc.bump(dim, exp),
+        Some(terms) => terms
+            .iter()
+            .try_for_each(|&(d, e)| dim_dims(d, exp.mul(e)?, acc)),
+    }
+}
+
+/// Root units and the factor to them.
+pub struct Root {
+    pub factor: Num,
+    pub units: Terms<Unit>,
+}
+
+/// A fraction's side: each scale with its summed exponent, keyed by
+/// Python's equality of numbers and keeping the first key.
+type Side = Vec<(Num, Num)>;
+
+fn add_to(side: &mut Side, scale: Num, exp: Num) -> Option<()> {
+    match side.iter_mut().find(|(k, _)| k.same(scale)) {
+        Some((_, e)) => *e = e.add(exp)?,
+        None => side.push((scale, Int(0).add(exp)?)),
+    }
+    Some(())
+}
+
+/// pint's `_get_root_units`.
+pub fn root(units: &Terms<Unit>) -> Option<Root> {
+    let mut acc: Terms<Unit> = Terms::default();
+    let (mut up, mut down): (Side, Side) = (vec![], vec![]);
+    for &(unit, exp) in &units.0 {
+        root_of(unit, exp, &mut acc, &mut up, &mut down)?;
+    }
+    cancel(&mut up, &mut down)?;
+    let mut factor = Int(1);
+    for &(k, e) in &up {
+        if !e.is_zero() {
+            factor = factor.mul(k.pow(e)?)?;
+        }
+    }
+    for &(k, e) in &down {
+        if !e.is_zero() {
+            factor = factor.mul(k.pow(e.neg()?)?)?;
+        }
+    }
+    acc.0.retain(|&(_, e)| !e.is_zero());
+    Some(Root { factor, units: acc })
+}
+
+fn root_of(
+    unit: Unit,
+    exp: Num,
+    acc: &mut Terms<Unit>,
+    up: &mut Side,
+    down: &mut Side,
+) -> Option<()> {
+    if unit.base() {
+        return acc.bump(unit, exp);
+    }
+    if exp.negative() {
+        add_to(down, unit.scale(), exp.neg()?)?;
+    } else {
+        add_to(up, unit.scale(), exp)?;
+    }
+    for (r, e) in unit.reference() {
+        root_of(r.unit()?, exp.mul(e)?, acc, up, down)?;
+    }
+    Some(())
+}
+
+/// pint's loop cancelling a scale on both sides of the fraction.
+fn cancel(up: &mut Side, down: &mut Side) -> Option<()> {
+    let shared =
+        |up: &Side, down: &Side| up.iter().any(|(k, _)| down.iter().any(|(d, _)| d.same(*k)));
+    while shared(up, down) {
+        for (k, n) in up.iter_mut() {
+            if let Some(j) = down.iter().position(|(d, _)| d.same(*k))
+                && ge(*n, down[j].1)?
+            {
+                *n = n.sub(down[j].1)?;
+                down.remove(j);
+            }
+        }
+        let mut j = 0;
+        while j < down.len() {
+            let (k, d) = down[j];
+            if let Some(i) = up.iter().position(|(u, _)| u.same(k))
+                && ge(d, up[i].1)?
+            {
+                down[j].1 = d.sub(up[i].1)?;
+                up.remove(i);
+            }
+            j += 1;
+        }
+    }
+    Some(())
+}
+
+/// Python's `a >= b` of two numbers.
+fn ge(a: Num, b: Num) -> Option<bool> {
+    Some(match (a, b) {
+        (Int(a), Int(b)) => a >= b,
+        _ => a.sub(b)?.float() >= 0.0,
+    })
+}
+
+/// The factor converting `src` to `dst` (`_get_conversion_factor`); None
+/// where their dimensions differ, and pint raises.
+pub fn factor(src: &Terms<Unit>, dst: &Terms<Unit>) -> Option<Num> {
+    if !dims(src)?.same(&dims(dst)?) {
+        return None;
+    }
+    Some(root(&src.div(dst)?)?.factor)
+}
+
+/// pint's base units of the default system (`_get_base_units`).
+pub fn base(units: &Terms<Unit>) -> Option<Terms<Unit>> {
+    let root = root(units)?;
+    let mut out = Terms::default();
+    for &(unit, exp) in &root.units.0 {
+        let to = match BASE.iter().find(|(r, _)| unit == Unit::Def(*r)) {
+            Some((_, dest)) => {
+                let terms = dest.iter().map(|&(r, e)| Some((r.unit()?, e)));
+                Terms(terms.collect::<Option<_>>()?).pow(exp)?
+            }
+            None => Terms(vec![(unit, exp)]),
+        };
+        out = out.mul(&to)?;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::lex::tokens;
+    use super::super::tree::evaluate;
+    use super::*;
+
+    fn units(text: &str) -> Terms<Unit> {
+        evaluate(&tokens(text).unwrap()).unwrap().units
+    }
+
+    #[test]
+    fn factors_are_pints_floats() {
+        let f = |a: &str, b: &str| factor(&units(a), &units(b)).map(Num::float);
+        assert_eq!(f("ft", "m"), Some(0.30479999999999996));
+        assert_eq!(f("km", "m"), Some(1000.0));
+        assert_eq!(f("m", "s"), None);
+        assert!(matches!(factor(&units("min"), &units("s")), Some(Int(60))));
+    }
+
+    #[test]
+    fn base_units_are_the_systems() {
+        let names = |t: Terms<Unit>| {
+            t.0.iter()
+                .map(|(u, _)| u.name().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(base(&units("g/Hz")).unwrap()), ["kilogram", "second"]);
+        assert!(base(&units("%")).unwrap().0.is_empty());
+    }
+}

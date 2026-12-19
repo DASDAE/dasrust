@@ -1,0 +1,119 @@
+//! Units as dascore reads them through pint, without Python: a unit
+//! string parsed as pint parses it, spelled as dascore spells it, compared
+//! as `units_match` compares, and converted by pint's own factors
+//! (`docs/design/units.md`).
+//!
+//! Each function answers only where the core reads the string the way
+//! pint does, and is None otherwise, for pint to answer: a string outside
+//! the core's subset (`lex`), a unit pint warns about or that is not plain
+//! multiplicative (offset temperatures, logarithmic units), a magnitude
+//! other than one, or anything that makes pint raise.
+
+mod lex;
+pub mod num;
+mod print;
+mod registry;
+mod root;
+#[rustfmt::skip]
+mod table;
+mod terms;
+mod tree;
+
+use num::Num::{self, Int};
+use registry::Unit;
+use terms::Terms;
+
+pub use table::PINT;
+
+/// Units pint reads a string as, where the magnitude is one: None where
+/// the core leaves the string to pint, `Some(None)` for no units.
+fn units_of(text: Option<&str>) -> Option<Option<(Num, Terms<Unit>)>> {
+    let Some(text) = text.filter(|t| !t.is_empty()) else {
+        return Some(None);
+    };
+    let q = tree::evaluate(&lex::tokens(text)?)?;
+    q.magnitude
+        .same(Int(1))
+        .then_some(Some((q.magnitude, q.units)))
+}
+
+/// dascore's `get_quantity_str(get_quantity(text))`: the unit string as
+/// dascore spells it, `Some(None)` for the empty string.
+pub fn spelled(text: &str) -> Option<Option<String>> {
+    match units_of(Some(text))? {
+        None => Some(None),
+        Some((_, units)) => print::spelled(&units).map(Some),
+    }
+}
+
+/// dascore's `units_match` of two unit strings, None or "" for no units.
+pub fn matched(a: Option<&str>, b: Option<&str>) -> Option<bool> {
+    // pint reads both before comparing, and raises on either
+    Some(match (units_of(a)?, units_of(b)?) {
+        (None, None) => true,
+        (Some((_, a)), Some((_, b))) => a.same(&b),
+        _ => false,
+    })
+}
+
+/// dascore's `conversion_factors(from, to)`: `(mult1, add, mult2)`
+/// converting values as `(x * mult1 + add) * mult2`, each the int or float
+/// pint gives; `Some(None)` where there is nothing to convert.
+pub fn factors(from: Option<&str>, to: Option<&str>) -> Option<Option<[Num; 3]>> {
+    let to = units_of(to)?;
+    let Some((from_mag, from)) = units_of(from)? else {
+        return Some(None);
+    };
+    // no target raises dascore's UnitError
+    let (to_mag, to) = to?;
+    if from.same(&to) {
+        return Some(None);
+    }
+    let factor = root::factor(&from, &to)?;
+    let mult = Int(1).mul(factor)?.mul(from_mag)?;
+    let add = from_mag.mul(Int(0))?.mul(factor)?;
+    Some(Some([mult, add, Int(1).div(to_mag)?]))
+}
+
+/// dascore's `get_factor_and_unit(text, simplify=True)[1]`: the unit's
+/// base units spelled, `Some(None)` for no units.
+pub fn simplest(text: Option<&str>) -> Option<Option<String>> {
+    let Some(text) = text.filter(|t| !t.is_empty()) else {
+        return Some(None);
+    };
+    let q = tree::evaluate(&lex::tokens(text)?)?;
+    let base = root::base(&q.units)?;
+    // dascore validates the unit by reading its spelling back
+    let shown = print::pint_str(&base)?;
+    if !shown.is_empty() {
+        tree::evaluate(&lex::tokens(&shown)?)?;
+    }
+    print::spelled(&base).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_four_answers() {
+        assert_eq!(spelled("meter/second"), Some(Some("m / s".into())));
+        assert_eq!(spelled(""), Some(None));
+        assert_eq!(spelled("10 m"), None);
+        assert_eq!(spelled("degC"), None);
+        assert_eq!(matched(Some("m"), Some("meter")), Some(true));
+        assert_eq!(matched(None, Some("")), Some(true));
+        assert_eq!(matched(Some("m"), None), Some(false));
+        assert_eq!(matched(Some("m"), Some("100 cm")), None);
+        let ft = factors(Some("ft"), Some("m")).unwrap().unwrap();
+        assert_eq!(ft[0].float(), 0.30479999999999996);
+        assert_eq!(
+            factors(Some("m"), Some("meter")).map(|f| f.is_none()),
+            Some(true)
+        );
+        assert_eq!(factors(None, Some("m")).map(|f| f.is_none()), Some(true));
+        assert!(factors(Some("m"), None).is_none());
+        assert_eq!(simplest(Some("km/ms")), Some(Some("m / s".into())));
+        assert_eq!(simplest(Some("g")), Some(Some("kg".into())));
+    }
+}

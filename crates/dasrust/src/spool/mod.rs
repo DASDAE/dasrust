@@ -276,8 +276,11 @@ impl Spool {
     /// `Spool.update` gives it: a directory spool's index updated, the files
     /// new or changed since it was last updated scanned and those gone
     /// dropped (an unchanged directory is walked and no file read), and a
-    /// spool of patches as it is. Where the index cannot be written, as in
-    /// a directory that cannot, the update's refusal is given. Only a root
+    /// spool of patches as it is. Its files are read under the decode it was
+    /// opened under, so an index another update has scanned again under
+    /// another since is refused (`Error::Decode`); open the directory again
+    /// to read it as it is now. Where the index cannot be written, as in a
+    /// directory that cannot, the update's refusal is given. Only a root
     /// spool updates: one made from another, by a selection, a merge or
     /// `update_attrs`, is refused as dascore refuses it
     /// (`Kind::InvalidSpool`); update the spool it was made from and make

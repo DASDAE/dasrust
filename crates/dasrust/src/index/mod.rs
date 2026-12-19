@@ -107,10 +107,10 @@ pub(crate) struct Indexed {
     /// The host of the update that built or updated it, if one ran, with
     /// what it scanned and skipped.
     host: Native,
-    /// How it was opened, which an update opens it as again: the directory
-    /// and the map's folder made absolute then, so a change of the working
-    /// directory since moves neither.
-    opened: (PathBuf, Option<PathBuf>, Option<Decode>),
+    /// Where it was opened, which an update opens again, under the decode
+    /// adopted then (`dir.decode`): the directory and the map's folder made
+    /// absolute, so a change of the working directory since moves neither.
+    opened: (PathBuf, Option<PathBuf>),
     /// The `max_shift` its files are read under; None where the index
     /// records a snap other than the formats' defaults, which no kernel
     /// reads under.
@@ -131,6 +131,8 @@ impl Indexed {
     /// Python gave is kept, not rescanned; a `decode` the index does not
     /// record is refused.
     pub fn open(root: &Path, map_dir: Option<&Path>, decode: Option<&Decode>) -> Result<Indexed> {
+        // a spool of no snap given, as dasrust's Python opens one
+        let decode = decode.map(|d| ("null".to_string(), d.max_shift));
         let mut indexed = Indexed::unread(root, map_dir, decode)?;
         // one that exists is read as it stands, nothing written to it
         if !indexed.dir.standing().exists() {
@@ -142,17 +144,19 @@ impl Indexed {
     /// The index opened again and brought up to date, as dascore's
     /// `spool(root).update()` brings it: files new or changed since it was
     /// last updated are scanned, and those gone are dropped; files
-    /// unchanged are not read.
+    /// unchanged are not read. They are read under the decode adopted when
+    /// this one was opened: an index that records another since, as another
+    /// update scanned it again, is refused (`Error::Decode`).
     pub fn update(&self) -> Result<Indexed> {
-        let (root, map_dir, decode) = &self.opened;
-        let mut indexed = Indexed::unread(root, map_dir.as_deref(), decode.as_ref())?;
+        let (root, map_dir) = &self.opened;
+        let decode = Some(self.dir.decode.clone());
+        let mut indexed = Indexed::unread(root, map_dir.as_deref(), decode)?;
         indexed.update_in_place()?;
         Ok(indexed)
     }
 
-    /// An update of the index as it was opened. Another update that
-    /// scanned it again under another decode since is refused
-    /// (`Error::Decode`): this one reads under the decode adopted then.
+    /// An update of the index as it was opened, refused (`Error::Decode`)
+    /// where another scans it again under another decode meanwhile.
     fn update_in_place(&mut self) -> Result<()> {
         let _syncing = locked(&self.dir.syncing);
         self.host.units = units(&self.dir)?;
@@ -174,18 +178,19 @@ impl Indexed {
         Ok(meta.snap.as_deref() != Some(snap.as_str()) || meta.max_shift != Some(*shift))
     }
 
-    /// The index of `root` opened, its decode adopted and where it stands
-    /// noted from one read of its metadata, no update run and nothing
-    /// written but the schema of a file that holds none.
-    fn unread(root: &Path, map_dir: Option<&Path>, decode: Option<&Decode>) -> Result<Indexed> {
+    /// The index of `root` opened, its decode (snap as JSON, max_shift)
+    /// adopted and where it stands noted from one read of its metadata, no
+    /// update run and nothing written but the schema of a file that holds
+    /// none.
+    fn unread(
+        root: &Path,
+        map_dir: Option<&Path>,
+        decode: Option<(String, f64)>,
+    ) -> Result<Indexed> {
         let root = absolute(root)?;
         let map_dir = map_dir.map(absolute).transpose()?;
         let map_dir = map_dir.as_deref();
-        let opened = (
-            root.clone(),
-            map_dir.map(Path::to_path_buf),
-            decode.cloned(),
-        );
+        let opened = (root.clone(), map_dir.map(Path::to_path_buf));
         if !root.is_dir() {
             let (kind, why) = match root.exists() {
                 true => (std::io::ErrorKind::NotADirectory, "is not a directory"),
@@ -194,11 +199,10 @@ impl Indexed {
             let why = format!("{} {why}", root.display());
             return Err(Error::Io(std::io::Error::new(kind, why)));
         }
-        // dasrust's Python's decode for a spool of no snap given
-        let given = decode.cloned().unwrap_or_default();
+        let (snap, max_shift) = decode.clone().unwrap_or_else(defaults);
         let fresh = Fresh {
-            snap: "null",
-            max_shift: given.max_shift,
+            snap: &snap,
+            max_shift,
         };
         let path = index_path(&root, map_dir)?;
         let mut dir = Directory::open(&root, &path, false, &fresh)?;
@@ -385,25 +389,33 @@ fn units(dir: &Directory) -> Result<HashMap<PathBuf, (i64, i64)>> {
         .collect())
 }
 
+/// dascore's default decode: no snap given, and its `max_shift`.
+fn defaults() -> (String, f64) {
+    ("null".into(), MAX_SHIFT.0)
+}
+
 /// The decode an index's files are read under, by its metadata `meta`:
 /// `given`, else the one it records where it holds what an update made,
 /// either host's, else dascore's defaults. A `given` it does not record,
 /// where it holds rows or an update of it finished, is refused: reading
 /// under it would clear the index and scan every file again.
-fn adopted(dir: &Directory, meta: &Metadata, given: Option<&Decode>) -> Result<(String, f64)> {
+fn adopted(
+    dir: &Directory,
+    meta: &Metadata,
+    given: Option<(String, f64)>,
+) -> Result<(String, f64)> {
     let held =
         meta.last_indexed_ns > 0 || meta.native_indexed_ns > 0 || dir.read(sync::holds_sources)?;
     let stored = (
         meta.snap.clone().unwrap_or_else(|| "null".into()),
         meta.max_shift.unwrap_or(MAX_SHIFT.0),
     );
-    let Some(given) = given else {
+    let Some(asked) = given else {
         return Ok(match held {
             true => stored,
-            false => ("null".into(), MAX_SHIFT.0),
+            false => defaults(),
         });
     };
-    let asked = ("null".to_string(), given.max_shift);
     if held && stored != asked {
         let shown = |(snap, shift): &(String, f64)| {
             format!(
@@ -617,6 +629,34 @@ mod tests {
         let sources = indexed.dir.read(sync::stored).unwrap();
         assert_eq!(sources.len(), 1);
         assert_eq!(indexed.dir.metadata().unwrap().max_shift, Some(0.3));
+    }
+
+    /// The decode an update keeps is the snap and the `max_shift` the index
+    /// recorded at the open, a snap no kernel reads under too.
+    #[test]
+    fn an_update_keeps_the_snap_adopted_at_the_open() {
+        let record = |indexed: &Indexed, snap: &str| {
+            let sql = "UPDATE meta_data SET snap = ?";
+            let set = indexed.dir.write(|c| Ok(c.execute(sql, [snap])?));
+            assert_eq!(set.unwrap(), 1);
+        };
+        let dir = folder("snap");
+        fs::copy(MSEED, dir.join("a.mseed")).unwrap();
+        drop(Indexed::open(&dir, None, None).unwrap());
+        for (held, then) in [("null", "[\"time\"]"), ("[\"time\"]", "null")] {
+            let indexed = Indexed::open(&dir, None, None).unwrap();
+            assert_eq!(indexed.dir.decode.0, held);
+            assert_eq!(indexed.update().unwrap().dir.decode.0, held);
+            record(&indexed, then);
+            let refused = indexed.update().map(|i| i.dir.decode.clone());
+            let Err(Error::Decode { why, .. }) = refused else {
+                panic!("an update of an index of another snap: {refused:?}");
+            };
+            assert!(
+                why.contains(&format!("scanned with snap={then} and")),
+                "{why}"
+            );
+        }
     }
 
     /// A spool opened by a relative path updates the directory it opened,

@@ -505,6 +505,30 @@ fn an_index_is_read_under_the_decode_it_records() {
     assert_eq!(Spool::open_with(&dir, &shifted).unwrap().scanned(), 0);
 }
 
+/// An update reads under the decode the open adopted, so an index made
+/// again under another since is refused, whether the open gave a decode or
+/// took the one recorded, and left as it is.
+#[test]
+fn an_update_keeps_the_decode_the_open_adopted() {
+    let dir = directory("adopted");
+    let shifted = Open::default().decode(Decode::default().max_shift(0.3));
+    let plain = Open::default().decode(Decode::default());
+    for (how, again) in [(&Open::default(), &shifted), (&shifted, &plain)] {
+        let _ = fs::remove_file(dir.join(INDEX));
+        let spool = Spool::open_with(&dir, how).unwrap();
+        let kept = spool.update().unwrap();
+        fs::remove_file(dir.join(INDEX)).unwrap();
+        Spool::open_with(&dir, again).unwrap();
+        for spool in [&spool, &kept] {
+            let Err(Error::Decode { index, .. }) = spool.update() else {
+                panic!("an update under a decode the open did not adopt");
+            };
+            assert_eq!(index, dir.join(INDEX));
+        }
+        assert_eq!(Spool::open_with(&dir, again).unwrap().scanned(), 0);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn an_unwritable_directory_is_indexed_in_the_map_given() {

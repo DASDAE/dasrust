@@ -312,7 +312,7 @@ Tests: `tests/rust_api/test_index.py::TestAsItStands`, and `TestPythonAfterRust`
 
 dascore's `spool(dir)` under a `max_shift` or snap other than the one its index was scanned with warns, clears the index and scans every file again. The Rust API's `Spool::open(dir)` reads under the decode the index records instead, and `update` too, so neither clears an index dasrust's Python built under another `max_shift` or a snap: a file an update adds is read under that `max_shift`, and under a snap no native kernel reads under it reads no file, leaving the new ones unread for dasrust's Python, and the spool skips the rows dascore's readers made. A decode given (`Open::decode`) that the index does not record is refused (`Error::Decode`), the index left as it is: an open writes nothing to an index that exists. An update is refused the same way, writing nothing, where another update scanned the index again under another decode since the spool was opened.
 
-Tests: `tests/rust_api/test_index.py::TestDecode`, `crates/dasrust/tests/index.rs::an_index_is_read_under_the_decode_it_records`, and `crates/dasrust/src/index/mod.rs`'s `an_open_of_an_index_that_exists_writes_nothing` and `an_update_after_another_changed_the_decode_is_refused`.
+Tests: `tests/rust_api/test_index.py::TestDecode`, `crates/dasrust/tests/index.rs`'s `an_index_is_read_under_the_decode_it_records` and `an_update_keeps_the_decode_the_open_adopted`, `crates/dasrust/src/index/mod.rs`'s `an_open_of_an_index_that_exists_writes_nothing`, `an_update_keeps_the_snap_adopted_at_the_open` and `an_update_after_another_changed_the_decode_is_refused`, and `crates/dasrust-core/src/index/update.rs`'s `an_update_overtaken_under_another_decode_writes_nothing`.
 
 ### A directory's warnings go unsaid
 

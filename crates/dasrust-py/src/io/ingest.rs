@@ -147,11 +147,11 @@ fn delegated<'py>(
             }
             Ok(()) => Ok(()),
         };
+        kept.met |= !summaries.is_empty();
         if let Some(steps) = steps.filter(|_| paths.len() < 20 && walked.is_ok()) {
             advance(steps, paths.len())?;
         }
         walked?;
-        kept.met |= !summaries.is_empty();
         let (mtimes, sizes) = (PyDict::new(py), PyDict::new(py));
         for (unit, path) in others.iter().map(|&k| &units[k]).zip(paths.iter()) {
             let key = text.call1((path,))?;

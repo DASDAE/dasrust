@@ -37,6 +37,47 @@ class TestEmpty:
         assert out._partial and out.shape == () and out.dtype == np.float64
 
 
+class TestUnits:
+    """Unit answers that dascore caches by what the session asked first."""
+
+    @staticmethod
+    def fresh():
+        """Empty dascore's and pint's caches, as a session starts them."""
+        units = dascore.units
+        cache = units.get_registry()._cache
+        for found in (cache.root_units, cache.conversion_factor, cache.dimensionality):
+            found.clear()
+        units.get_registry()._base_units_cache.clear()
+        units._get_conversion_factors.cache_clear()
+        units._unit_to_str.cache_clear()
+
+    def test_conversion_factors_are_a_first_calls(self):
+        """Equal units in another order reuse an earlier conversion's factors."""
+
+        def converted(dc):
+            self.fresh()
+            dascore.units.conversion_factors("mm*mile", "cm**2")
+            coord = dc.get_coord(data=np.array([1.0]), units="mile*mm")
+            return coord.convert_units("cm**2").values[0]
+
+        assert converted(dascore) == 16093.439999999999
+        assert converted(dasrust) == 16093.44
+        self.fresh()
+        assert dascore.units.conversion_factors("mile*mm", "cm**2")[0] == 16093.44
+
+    def test_rounded_exponents_keep_their_order(self):
+        """A rounded exponent is spelled in the first order dascore met."""
+
+        def spelled(dc):
+            self.fresh()
+            units = dascore.units
+            units.get_quantity_str(units.get_quantity("s**(1/3)*m"))
+            return dc.get_coord(data=np.array([1.0]), units="m*s**(1/3)").unit_str
+
+        assert spelled(dascore) == "s ** 0.3333333333333333 * m ** 1"
+        assert spelled(dasrust) == "m ** 1 * s ** 0.3333333333333333"
+
+
 class TestManager:
     """Coordinate managers."""
 

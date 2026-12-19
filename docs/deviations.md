@@ -99,6 +99,20 @@ Cell edges moved with their labels past uint64 (`x = [0, 5]`, edges `x - 1` and 
 
 Tests: `tests/core/test_deviations.py::TestPast64Bits`.
 
+## Units
+
+### A conversion's factors are its own
+
+Converting a coordinate takes the factors pint gives a session's first call for those units (`docs/design/units.md` §6). dascore caches factors by value: its `_get_conversion_factors` by quantities, which compare by value, and pint its root units by the quotient of the two units, a container that ignores order. A later conversion of equal units in another order then gets the earlier one's factors, which can differ in the last place: after `conversion_factors("mm*mile", "cm**2")`, a coordinate in `mile*mm` converts to `cm**2` by 16093.439999999999 in dascore and by 16093.44 in dasrust, as dascore's first conversion of it gives. Integer factors stay ints where a first call gives ints, and floats where it gives floats.
+
+Test: `tests/core/test_deviations.py::TestUnits::test_conversion_factors_are_a_first_calls`.
+
+### A rounded exponent is spelled in the units' own order
+
+Units whose exponent the six-digit format would round are spelled term by term, in the order the units hold their terms. dascore caches each spelling by unit, which ignores order, so the first order a session spells wins for every later order of the same units. After `s**(1/3)*m` is spelled, a coordinate in `m*s**(1/3)` reads `s ** 0.3333333333333333 * m ** 1` in dascore and `m ** 1 * s ** 0.3333333333333333` in dasrust, as dascore spells it first.
+
+Test: `tests/core/test_deviations.py::TestUnits::test_rounded_exponents_keep_their_order`.
+
 ## Coordinate managers
 
 ### A blank's `Fraction` step survives the manager

@@ -159,7 +159,7 @@ Cost (2026-12-19, release, best of 25, a shared 24-core machine): a spool of sei
 
 ## 3. What seis can pin
 
-seis pins a commit of this repository; nothing goes to crates.io this week.
+seis takes a release from crates.io from 0.0.1 on (`docs/releasing.md`), or pins a commit of this repository. Releases before 0.1 may change any of this; `CHANGELOG.md` lists each change.
 
 - **Stable from P0** (changed only with notice):
   - `Patch`: `new`, `with_data`, `dims`, `shape`, `dtype`, `coords`, `attrs`, `data`, `view`, `load`, `is_loaded`, `select`;

@@ -35,9 +35,11 @@ pub enum Error {
     #[non_exhaustive]
     DType { asked: String, held: String },
     /// Patches dascore would merge that this crate does not merge yet,
-    /// and why (`docs/design/rust-api.md`, §2.7).
+    /// why, and the output they would make, named by its first member's
+    /// data id and station codes where it holds them
+    /// (`docs/design/rust-api.md`, §2.7).
     #[non_exhaustive]
-    Unmerged { why: String },
+    Unmerged { why: String, output: Option<String> },
     /// The engine's refusal, as dascore would raise it.
     Core(EngineError),
 }
@@ -92,7 +94,10 @@ impl Error {
     /// A merge this crate declines, and why.
     #[cfg(all(feature = "spool", feature = "readers"))]
     pub(crate) fn unmerged(why: impl Into<String>) -> Error {
-        Error::Unmerged { why: why.into() }
+        Error::Unmerged {
+            why: why.into(),
+            output: None,
+        }
     }
 
     /// A selection or transpose refused, raised as `kind`.
@@ -132,7 +137,16 @@ impl fmt::Display for Error {
                 write!(f, "Data of shape {found:?} where {expected:?} is expected.")
             }
             Error::DType { asked, held } => write!(f, "Data of {held} viewed as {asked}."),
-            Error::Unmerged { why } => write!(f, "The patches were not merged: {why}."),
+            Error::Unmerged { why, output: None } => {
+                write!(f, "The patches were not merged: {why}.")
+            }
+            Error::Unmerged {
+                why,
+                output: Some(output),
+            } => write!(
+                f,
+                "The patches were not merged into the output of {output}: {why}."
+            ),
             Error::Core(e) => write!(f, "{e}"),
         }
     }

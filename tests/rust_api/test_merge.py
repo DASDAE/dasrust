@@ -446,6 +446,17 @@ class TestDeviations:
         patches = [_trace(0, 10), _trace(10, 10, dtype="f8")]
         _assert_declined(patches, "would be promoted")
 
+    def test_a_declined_output_is_named(self):
+        """The output declined is named by its first member's codes and
+        data id, so a caller can tell which station's it is.
+        """
+        patches = [
+            _seed("IU.S1.00.BHZ", 0, 10),
+            _seed("IU.S1.00.BHZ", 10, 10, dtype="f8"),
+        ]
+        named = f"output of IU.S1.00.BHZ, data id {patches[0].attrs.data_id!r}"
+        _assert_declined(patches, named.replace("'", '"'))
+
     def test_a_member_of_no_data_id_makes_none(self):
         """A member naming no data leaves the output naming none."""
         patches = [_trace(0, 10).update_attrs(data_id=""), _trace(10, 10)]

@@ -18,7 +18,7 @@ use dasrust_core::plan::output::Member;
 use dasrust_core::relation::defs::Bound;
 
 use super::{attrs, grid, labels};
-use crate::attrs::Attrs;
+use crate::attrs::{Attrs, Value};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
 use crate::error::{Error, Result};
@@ -26,18 +26,51 @@ use crate::patch::Patch;
 use crate::select::{End, Range};
 
 /// Output `output` of the plan, its members taken from `patches`, which
-/// the plan's rows are in order.
+/// the plan's rows are in order; a merge declined names the output.
 pub(crate) fn assembled(plan: &Planned, output: usize, patches: &[Patch]) -> Result<Patch> {
     let members = &plan.members[output];
-    let mut ordered = vec![];
-    for k in plan.order(output) {
-        ordered.push(trimmed(plan, &members[k], &patches[members[k].row])?);
-    }
-    let one = match <[Patch; 1]>::try_from(ordered) {
-        Ok([one]) => one,
-        Err(ordered) => merged(&plan.dim, ordered)?,
+    let order = plan.order(output);
+    let made = || {
+        let mut ordered = vec![];
+        for &k in &order {
+            ordered.push(trimmed(plan, &members[k], &patches[members[k].row])?);
+        }
+        let one = match <[Patch; 1]>::try_from(ordered) {
+            Ok([one]) => one,
+            Err(ordered) => merged(&plan.dim, ordered)?,
+        };
+        grid::placed(plan, output, one)
     };
-    grid::placed(plan, output, one)
+    made().map_err(|e| match e {
+        Error::Unmerged { why, output: None } => Error::Unmerged {
+            why,
+            output: named(&patches[members[order[0]].row]),
+        },
+        other => other,
+    })
+}
+
+/// An output named by its first member: its data id, and its station's
+/// codes where it holds one of each along its channels, as a MiniSEED
+/// trace does.
+fn named(first: &Patch) -> Option<String> {
+    let id = match first.attrs().get("data_id") {
+        Some(Value::Str(id)) if !id.is_empty() => Some(format!("data id {id:?}")),
+        _ => None,
+    };
+    let code = |name: &str| match first.coords().entry(name).map(|e| &e.coord) {
+        Some(Coord::Text(t)) if t.values().len() == 1 => Some(t.text(0)),
+        _ => None,
+    };
+    let codes = ["network", "station", "location", "seed_channel"].map(code);
+    let codes = codes
+        .iter()
+        .all(Option::is_some)
+        .then(|| codes.map(Option::unwrap_or_default).join("."));
+    match (id, codes) {
+        (Some(id), Some(codes)) => Some(format!("{codes}, {id}")),
+        (id, codes) => id.or(codes),
+    }
 }
 
 /// A member as the assembler loads it (`_load_trimmed_patch`): in the

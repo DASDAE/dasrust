@@ -163,7 +163,11 @@ fn mixed_dtypes_are_declined() {
         trace("A", 10, 10).with_data(data).unwrap(),
     ];
     let error = merge(&parts, "time").unwrap_err();
-    assert!(matches!(error, Error::Unmerged { .. }), "{error}");
+    let named = |o: &Option<String>| o.as_deref() == Some("data id \"A0\"");
+    assert!(
+        matches!(&error, Error::Unmerged { output, .. } if named(output)),
+        "{error}"
+    );
 }
 
 #[test]

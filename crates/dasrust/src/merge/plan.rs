@@ -74,7 +74,7 @@ pub(crate) fn planned(patches: &[Patch], dim: &str) -> Result<assemble::Planned>
     let mut host = Plain::default();
     let planned = chunk::plan(&rel, &rel, &args, &mut host, &mut false);
     if let Some(why) = host.declined {
-        return Err(Error::Unmerged { why });
+        return Err(Error::unmerged(why));
     }
     let plan = planned?.coalesced();
     Ok(assemble::Planned {

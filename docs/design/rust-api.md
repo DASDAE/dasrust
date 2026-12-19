@@ -7,7 +7,7 @@
 - **It is** the surface a Rust crate pins: five types (`Patch`, `Data`, `Attrs`, `Spool`, `Error`), constructors for the coordinates a caller states, selection by value and by sample, transposes and attrs updates, and memory spools. It has no pyo3; it builds on the core's data model and kernels and forwards the core's other features under their names (`docs/design/features.md`).
 - **Its logic is the core's.** Python-free orchestration that the core lacks (select across a manager, reads, building spools) is written in the core, and the facade calls it. Until A2 merges, select's orchestration and the ids it stamps live in the facade (`select.rs`, `ids.rs`), marked to move to the core's `manager::query`. The label and manager builders moved into the core proper (`StringCoord::of_labels`, `manager::build::of_coords`), and the readers' builders call them.
 - **It is not** a Python API, and it does not replace the bindings (section 4).
-- **Not yet:** directory spools (P2b), merge (P2c), masks, value arrays and relative selects, DASDAE reads, writers, units (strings until L4), processing.
+- **Not yet:** directory spools (P2b), masks, value arrays and relative selects, DASDAE reads, writers, units (strings until L4), processing.
 
 ## 2. The types
 
@@ -23,7 +23,7 @@
 | `Spool` | an `Arc` of the catalog's view of its patches' rows, the selections made, and what its rows stand for | dascore's memory spool (2.6): cheap to clone, `Send + Sync`; a selection gives a new spool |
 | `Indexer` | per axis, a span of samples or their positions | `select_indexers` and `iselect_indexers` give them so a caller can index its own array |
 | `Coordinate`, `LabelKind`, `Label`, `Labels` | one coordinate of a manager: its name, dimensions, shape, units, kind, first label, step and labels | plain Rust types for what a caller hands on: integers as `i64`, floats as `f64`, times and durations as ns, text as `String`; `Patch::coordinates` and `coordinate(name)` give them |
-| `Error` | `Io`, `Unsupported`, `Declined`, `Undecided`, `Select`, `Shape`, `DType`, `Core`; non-exhaustive, as are its struct variants | `Core` carries an `EngineError`, opaque, with its `kind` and its message as dascore's reads (3); `Unsupported` and `Declined` say why; `Select { kind, message }` is a refusal of select or transpose, `kind` naming dascore's exception (`Coord`, `Parameter`) or Python's `TypeError` (`Type`); `Error::kind` gives either's |
+| `Error` | `Io`, `Unsupported`, `Declined`, `Undecided`, `Select`, `Shape`, `DType`, `Unmerged`, `Core`; non-exhaustive, as are its struct variants | `Core` carries an `EngineError`, opaque, with its `kind` and its message as dascore's reads (3); `Unsupported` and `Declined` say why; `Select { kind, message }` is a refusal of select or transpose, `kind` naming dascore's exception (`Coord`, `Parameter`) or Python's `TypeError` (`Type`); `Error::kind` gives either's; `Unmerged { why, output }` is a merge declined (2.7), `output` naming the output it is in |
 
 ### 2.1 No copies
 
@@ -129,7 +129,7 @@ Cost (2026-12-19, release, best of 5): `Spool::new` of 1,000 one-channel traces 
 - **Grid.** The output's `dim` is then labelled by its slice of its stretch's grid (`on_stretch_grid`). A time counted in a unit coarser than nanoseconds keeps that unit where every label is whole in it. Labels on no grid are joined into one list. Where that moves a label, the grid joins the data id (`_regridded`): its dtype, its units as the quantity they read as, and its labels, hashed a block of 2¹⁸ at a time as each is made, times as nanoseconds.
 - **Attrs.** As `dascore.utils.attrs.combine_patch_attrs` combines them under `conflict="raise"`. The planner has already refused members whose stated attrs differ, data units among them; an attr it does not compare (named like a coordinate's column) is compared here, an empty value (null, NaN, NaT, "") equal only to another. A conflict is refused with dascore's `AttributeMergeError` and message. The first member's `history` is carried. One member keeps its ids. For several, the data id is derived from each member's and the merge's layout (`dim` and each member's offset in the output), and the origin ids are folded, as `result_ids` makes them. The attrs are laid out as `PatchAttrs`', and are complete where every member's are.
 
-The Rust API declines what this needs Python or L5 for, with `Error::Unmerged` saying why, rather than give a patch dascore would not. Each case below where dascore merges is in `docs/deviations.md` ("The Rust API") with a test:
+The Rust API declines what this needs Python or L5 for, with `Error::Unmerged` saying why and naming the output by its first member's station codes (a MiniSEED trace's `network`, `station`, `location` and `seed_channel`) and data id, rather than give a patch dascore would not. Each case below where dascore merges is in `docs/deviations.md` ("The Rust API") with a test:
 
 - units along `dim` that differ as text (L5), as metres beside feet, or `m` beside `meter`, which dascore holds as one unit;
 - members holding data of several dtypes, which dascore promotes.
@@ -165,6 +165,7 @@ seis pins a commit of this repository; nothing goes to crates.io this week.
 - **Messages.** `EngineError::message`, and `Display` of any `Error`, fill the engine's message without Python (the core's `Error::message`): strings, numbers as numpy prints them, dtypes and sets as Python reprs them. A set lists its items sorted, or as given, where Python iterates them in hash order, an array is its items unpadded, and a coordinate or a caller's input is a placeholder; the bindings fill the same message with Python, and the parity tests compare theirs.
 - **Re-exported from the core:** `Coord`, `CoordManager`, `CoordDType`, `DType`, `Region`. Their methods are the core's, which follows dascore's Python and may change; use them through this crate's functions, `Coordinate` for a coordinate's labels.
 - **Stable from P2a:** `Spool` (`new`, `len`, `is_empty`, `get`, `iter`, `select`, `iselect`, `load_all`, `Clone`) and `Query::Value`.
+- **Added by P2c, not yet stable:** `Spool::merge(dim)` and `Error::Unmerged { why, output }`, non-exhaustive. Whether a merge takes dascore's options (`tolerance`, `conflict`, `max_shift`, `group`), and how, is open.
 - **Not stable:** `Data::lazy` and `Recipe`, which readers use; `relation`, hidden, the relation a memory spool of Rust patches reads, for the parity tests; `READERS`, `Reader`, `Snapped`, `detection_order`, `base_attrs` and `MAX_SHIFT`, the tables reads follow, published for the parity tests.
 
 ## 4. Two implementations until the bindings move

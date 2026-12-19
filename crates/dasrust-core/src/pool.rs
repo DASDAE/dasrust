@@ -384,25 +384,55 @@ mod tests {
     #[test]
     #[cfg(all(unix, threaded))]
     fn no_split_where_no_thread_starts() {
-        // a child, alone, so no other test starts the pool meanwhile
-        let pid = forked(|| {
-            set_threads(Some(2));
-            threaded::REFUSE.set(true);
-            threads() < 2 || !splits(2 * PARALLEL)
+        alone("no_split_where_no_thread_starts", || {
+            // a child, so the pool it refuses is its own
+            let pid = forked(|| {
+                set_threads(Some(2));
+                threaded::REFUSE.set(true);
+                threads() < 2 || !splits(2 * PARALLEL)
+            });
+            assert!(exits_well(pid));
         });
-        assert!(exits_well(pid));
     }
 
     #[test]
     #[cfg(all(unix, threaded))]
     fn a_child_forked_before_the_size_is_fixed_is_a_worker() {
-        set_worker(false);
-        let pid = forked(|| {
-            SIZE.store(0, Ordering::Release);
-            CHOSEN.store(0, Ordering::Relaxed);
-            std::env::var_os("DASRUST_NUM_THREADS").is_some() || planned() == 1
-        });
-        assert!(exits_well(pid));
+        alone(
+            "a_child_forked_before_the_size_is_fixed_is_a_worker",
+            || {
+                set_worker(false);
+                let pid = forked(|| {
+                    SIZE.store(0, Ordering::Release);
+                    CHOSEN.store(0, Ordering::Relaxed);
+                    std::env::var_os("DASRUST_NUM_THREADS").is_some() || planned() == 1
+                });
+                assert!(exits_well(pid));
+            },
+        );
+    }
+
+    /// Run `test`, the test `name`, alone in a run of this test binary of
+    /// its own: a child forked while other tests' threads run can inherit
+    /// a lock one of them holds, and wait on it for ever.
+    #[cfg(all(unix, threaded))]
+    fn alone(name: &str, test: fn()) {
+        const ALONE: &str = "DASRUST_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some_and(|n| n == name) {
+            return test();
+        }
+        let exe = std::env::current_exe().expect("the test binary");
+        let run = std::process::Command::new(exe)
+            .args([
+                &format!("pool::tests::{name}"),
+                "--exact",
+                "--test-threads=1",
+            ])
+            .env(ALONE, name)
+            .output()
+            .expect("the test binary runs");
+        let out = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && out.contains("1 passed"), "{out}");
     }
 
     /// A child forked to run `f`, which leaves with `_exit`.
@@ -475,17 +505,24 @@ mod tests {
     #[test]
     #[cfg(all(unix, threaded))]
     fn a_child_forked_while_the_pool_is_taken_runs_its_work() {
-        threaded::pool();
-        assert!(forked_past(&threaded::POOL, two_threads));
-        let n = 2 * PARALLEL;
-        assert_eq!(map(n, |i| i).len(), n);
+        alone(
+            "a_child_forked_while_the_pool_is_taken_runs_its_work",
+            || {
+                threaded::pool();
+                assert!(forked_past(&threaded::POOL, two_threads));
+                let n = 2 * PARALLEL;
+                assert_eq!(map(n, |i| i).len(), n);
+            },
+        );
     }
 
     #[test]
     #[cfg(all(unix, threaded))]
     fn a_child_of_a_started_pool_starts_its_own() {
-        threaded::pool();
-        assert!(exits_well(forked(two_threads)));
+        alone("a_child_of_a_started_pool_starts_its_own", || {
+            threaded::pool();
+            assert!(exits_well(forked(two_threads)));
+        });
     }
 
     #[test]

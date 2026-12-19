@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use dasrust_core::assemble::Planned;
 use dasrust_core::coords::Coord;
+use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::query;
 use dasrust_core::coords::request::{Item, Items, concat_items};
 use dasrust_core::coords::string::StringCoord;
@@ -41,11 +42,10 @@ pub(crate) fn assembled(
             let m = &members[k];
             ordered.push(trimmed(plan, m, &member(m.row)?)?);
         }
-        let one = match <[Patch; 1]>::try_from(ordered) {
-            Ok([one]) => one,
-            Err(ordered) => merged(&plan.dim, ordered)?,
-        };
-        grid::placed(plan, output, one)
+        match <[Patch; 1]>::try_from(ordered) {
+            Ok([one]) => grid::placed(plan, output, one),
+            Err(ordered) => merged(plan, output, ordered),
+        }
     };
     made().map_err(|e| match e {
         Error::Unmerged { why, output: None } => Error::Unmerged {
@@ -105,10 +105,13 @@ fn end(bound: Bound, time: Option<bool>) -> End {
 }
 
 /// Members, in the order their coordinate runs, merged into one patch
-/// (`merge_patches`): of one dtype; their coordinates merged, their data
-/// joined in that order, their attrs combined. The planner has refused
-/// members whose attrs, data units among them, differ.
-fn merged(dim: &str, members: Vec<Patch>) -> Result<Patch> {
+/// (`merge_patches`) and put on output `output`'s grid: of one dtype; their
+/// coordinates merged, their data joined in that order, their attrs
+/// combined. Where they lie apart, `dim` is labelled by the grid's slice
+/// at once rather than by their coordinates joined. The planner has
+/// refused members whose attrs, data units among them, differ.
+fn merged(plan: &Planned, output: usize, members: Vec<Patch>) -> Result<Patch> {
+    let dim = plan.dim.as_str();
     let dtype = members[0].dtype();
     if let Some(other) = members.iter().find(|p| p.dtype() != dtype) {
         let why = format!(
@@ -128,10 +131,18 @@ fn merged(dim: &str, members: Vec<Patch>) -> Result<Patch> {
     }
     let parts: Vec<&Data> = order.iter().map(|&k| members[k].data()).collect();
     let data = Data::joined(&parts, axis)?;
-    let coords = merged_coords(dim, &members, &order)?;
+    let stretched = grid::stretched(plan, output, &members, &order)?;
+    let on_grid = stretched.as_ref().map(|(coord, _)| coord);
+    let coords = merged_coords(dim, &members, &order, on_grid)?;
     let held: Vec<&Attrs> = members.iter().map(Patch::attrs).collect();
     let attrs = attrs::combined(&held, dim, &offsets)?;
-    Patch::new(data, coords, attrs)
+    match stretched {
+        Some((coord, moved)) => {
+            let attrs = grid::stamped(&attrs, dim, &coord, moved)?;
+            Patch::new(data, coords, attrs)
+        }
+        None => grid::placed(plan, output, Patch::new(data, coords, attrs)?),
+    }
 }
 
 /// The order members' data join in (`_order`): by their first label along
@@ -160,21 +171,33 @@ fn data_order(members: &[Patch], dim: &str) -> Result<Vec<usize>> {
 /// under `conflict="raise"`), in the first member's order: those not every
 /// member holds on the same dimensions left out, each other one off `dim`
 /// equal across the members, `dim`'s joined (`concat_coords`), and those
-/// riding it joined as their labels in the data's `order`.
-fn merged_coords(dim: &str, members: &[Patch], order: &[usize]) -> Result<CoordManager> {
+/// riding it joined as their labels in the data's `order`. Where `dim` is
+/// labelled `on_grid`, its cell edges are left out, as a grid's update
+/// drops them (`_update_grid`).
+fn merged_coords(
+    dim: &str,
+    members: &[Patch],
+    order: &[usize],
+    on_grid: Option<&Arc<NumericCoord>>,
+) -> Result<CoordManager> {
     let first = members[0].coords();
+    let edges = on_grid.and(first.cell_edges(dim)).map_or(vec![], Vec::from);
     let held = |p: &Patch, e: &Entry| {
         p.coords()
             .entry(&e.name)
             .filter(|o| o.dims == e.dims)
             .cloned()
     };
-    let shared =
-        (first.entries.iter()).filter(|e| members[1..].iter().all(|p| held(p, e).is_some()));
+    let shared = (first.entries.iter())
+        .filter(|e| !edges.contains(&e.name))
+        .filter(|e| members[1..].iter().all(|p| held(p, e).is_some()));
     let mut inputs = vec![];
     for e in shared {
         let coord = match e.dims.iter().position(|d| d == dim) {
-            Some(_) if e.name == dim => joined(dim, members, order)?,
+            Some(_) if e.name == dim => match on_grid {
+                Some(grid) => Coord::Numeric(grid.clone()),
+                None => joined(dim, members, order)?,
+            },
             Some(axis) => ridden(e, axis, members, order)?,
             None => {
                 for p in &members[1..] {

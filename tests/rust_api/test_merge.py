@@ -292,6 +292,20 @@ class TestMerged:
         outs = _assert_merged(patches, time=(20.5, None))
         assert [x["attrs"]["tag"] for x in outs] == ["b", "a"]
 
+    def test_a_cut_between_unstated_runs_keeps_its_labels(self):
+        """A member cut where its runs leave fewer samples than its grid
+        numbers keeps the labels it holds.
+        """
+        runs = [
+            dasrust.get_coord(data=np.array(x)) for x in ([60, 63, 66], [75, 78, 81])
+        ]
+        time = dasrust.concat_coords(*runs)
+        patch = dasrust.Patch(
+            data=np.arange(6.0), coords={"time": time}, dims=("time",)
+        )
+        (out,) = _assert_merged([patch], time=(None, 62))
+        assert out["data"].shape == (1,)
+
     def test_a_patch_given_twice_is_one_member(self):
         """A spool holds a patch given twice once, as dascore's does."""
         patch = _trace(0, 10)

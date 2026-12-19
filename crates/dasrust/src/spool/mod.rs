@@ -9,16 +9,21 @@
 //! log applied in turn by `Patch::select`, as dascore applies its residual
 //! selections to a loaded patch.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dasrust_core::catalog::live::SCHEME;
 use dasrust_core::catalog::replay::SourceRuns;
+use dasrust_core::catalog::residual::trimmed_by;
 use dasrust_core::catalog::view::{Memory, Spec, View};
 use dasrust_core::coords::Coord;
 use dasrust_core::error::Kind;
-use dasrust_core::relation::Def;
+use dasrust_core::plan::derived::identity;
+use dasrust_core::relation::{Def, Relation};
 
+use crate::coords::MAX_INDEX_RUNS;
 use crate::error::{Error, Result};
 use crate::patch::Patch;
 use crate::select::{Query, Samples};
@@ -61,6 +66,29 @@ impl Source for Patches {
             .cloned()
             .ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))
     }
+}
+
+/// The members of another spool's rows, a row each in their order: the
+/// rows of a restatement.
+struct Restated {
+    spool: Spool,
+    rows: Vec<i64>,
+}
+
+impl Source for Restated {
+    fn patch(&self, row: i64) -> Result<Patch> {
+        let k = row.checked_sub(1).and_then(|k| usize::try_from(k).ok());
+        let found = k.and_then(|k| self.rows.get(k));
+        let row =
+            found.ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))?;
+        self.spool.member(*row)
+    }
+}
+
+/// A name for a restatement's rows that no other in the process has.
+fn token() -> String {
+    static RESTATED: AtomicU64 = AtomicU64::new(0);
+    format!("{:016x}", RESTATED.fetch_add(1, Ordering::Relaxed))
 }
 
 impl Spool {
@@ -130,7 +158,9 @@ impl Spool {
     /// or times; coordinates take a range, which trims each member to it.
     pub fn select(&self, queries: &[(&str, Query)]) -> Result<Spool> {
         let meta = self.0.view.base.meta()?;
-        Ok(self.narrowed(query::values(&meta, queries)?))
+        let spool = self.resolving(&query::bounded(&meta, queries, query::bounds))?;
+        let meta = spool.0.view.base.meta()?;
+        Ok(spool.narrowed(query::values(&meta, queries)?))
     }
 
     /// The spool of the samples these select of each member
@@ -138,7 +168,65 @@ impl Spool {
     /// `Patch::iselect` counts them; a coordinate's names only.
     pub fn iselect(&self, queries: &[(&str, Samples)]) -> Result<Spool> {
         let meta = self.0.view.base.meta()?;
-        Ok(self.narrowed(query::samples(&meta, queries)?))
+        let bounded = query::bounded(&meta, queries, |s| *s != Samples::Range(None, None));
+        let spool = self.resolving(&bounded)?;
+        let meta = spool.0.view.base.meta()?;
+        Ok(spool.narrowed(query::samples(&meta, queries)?))
+    }
+
+    /// This spool, or where a selection bounds a rider some row states of
+    /// unknown range, as a cut leaves one its replay cannot place on the
+    /// rider's labels, its rows restated, each such rider's labels read
+    /// from the members (`_resolving`, `load_coords`): a spool of the
+    /// members as they are, with no selection left to apply.
+    fn resolving(&self, bounded: &[&str]) -> Result<Spool> {
+        if self.0.steps.is_empty() || bounded.is_empty() {
+            return Ok(self.clone());
+        }
+        // which names ride is the base's to say, before any row is read
+        let riders = self.0.view.base.associated()?;
+        let bounded: Vec<&str> = (bounded.iter().copied())
+            .filter(|n| riders.iter().any(|r| &**r == *n))
+            .collect();
+        if bounded.is_empty() {
+            return Ok(self.clone());
+        }
+        let rows = self.realized()?;
+        let ids = rows.rows.patch_row.values();
+        let mut members: HashMap<usize, Patch> = HashMap::new();
+        let mut snapped: HashMap<(usize, Arc<str>), Def> = HashMap::new();
+        for name in &bounded {
+            let unknown = rows.unknown(name);
+            for i in (0..rows.len()).filter(|&i| unknown[i]) {
+                let member = match members.entry(i) {
+                    Entry::Occupied(made) => made.into_mut(),
+                    Entry::Vacant(new) => new.insert(self.member(ids[i])?),
+                };
+                let def = match member.coords().entry(name).map(|e| &e.coord) {
+                    Some(Coord::Numeric(c)) => Def::of_numeric(c, MAX_INDEX_RUNS)?,
+                    Some(Coord::Text(t)) => Def::of_text(t, &t.store.descr()),
+                    None => continue,
+                };
+                snapped.insert((i, Arc::from(*name)), def);
+            }
+        }
+        if snapped.is_empty() {
+            return Ok(self.clone());
+        }
+        let view = &self.0.view;
+        let trimmed = trimmed_by(&view.spec.log, &rows);
+        let cands = view.ordered()?;
+        let restated = identity(&rows, &cands, &trimmed, &token(), &snapped);
+        let source = Restated {
+            spool: self.clone(),
+            rows: ids.to_vec(),
+        };
+        Ok(Spool(Arc::new(Inner {
+            source: Arc::new(source),
+            view: View::new(Arc::new(Memory::of(restated)), Spec::default()),
+            steps: vec![],
+            rows: OnceLock::new(),
+        })))
     }
 
     fn narrowed(&self, narrowing: Narrowing) -> Spool {
@@ -163,9 +251,14 @@ impl Spool {
         if let Some(rows) = self.0.rows.get() {
             return Ok(rows);
         }
-        self.runs()?;
-        let rows = self.0.view.realized()?.rows.patch_row.values().to_vec();
+        let rows = self.realized()?.rows.patch_row.values().to_vec();
         Ok(self.0.rows.get_or_init(|| rows))
+    }
+
+    /// The rows the view presents, the runs its ranges clip to given first.
+    fn realized(&self) -> Result<Arc<Relation>> {
+        self.runs()?;
+        Ok(self.0.view.realized()?)
     }
 
     /// The member of a row: its patch, each selection applied in turn.

@@ -18,10 +18,12 @@ import pytest
 
 import dasrust
 from boundary import Outcome, run
+from core import rider_cases
 from core.spool_cases import (
     build_patch,
     s_select_attr,
     s_select_distance,
+    s_select_rider,
     s_select_samples,
     s_select_time,
     spool_case,
@@ -154,7 +156,8 @@ def _assert_spool(patches, *steps, message=True):
         return
     assert rust.error is None, f"Rust raises {rust.error!r}"
     (count, members), (length, held) = rust.value, python.value
-    assert count == len(members) == length == len(held)
+    # a member emptied is counted until the members are read, as in dascore
+    assert (count, len(members)) == (length, len(held))
     for got, patch in zip(members, held, strict=True):
         _assert_patch(Outcome(got), Outcome(patch))
 
@@ -193,31 +196,99 @@ def _numbers_on_times(patches, queries) -> bool:
     return False
 
 
+def _drawn(case):
+    """A seeded case's patches and 1-3 selections of every attr form, ranges
+    on time, distance and the rider of time, and samples; each draw the Rust
+    API cannot state, a pattern, a quantity or a text bound, left out.
+    """
+    draws = (s_select_attr, s_select_time, s_select_distance, s_select_samples)
+    draws = (*draws, s_select_rider)
+    rng = np.random.default_rng([case, 11])
+    spec = spool_case(case)
+    patches = _case_patches(case)
+    steps = []
+    for _ in range(int(rng.integers(1, 4))):
+        _, queries, options = draws[int(rng.integers(len(draws)))](rng, spec)
+        if not all(_expressible(v) for v in queries.values()):
+            continue
+        samples = options.get("samples", False)
+        if not samples and _numbers_on_times(patches, queries):
+            continue
+        steps.append((queries, samples))
+    return patches, steps
+
+
+# seeds of chains bounding a rider after a cut left its range unknown
+RANGE_CUTS = (106, 149, 193, 289, 297, 302, 317, 358, 386, 392, 416, 424, 456)
+RANGE_CUTS = (*RANGE_CUTS, 493, 516, 541, 555, 565, 572)
+RIDER_CUTS = (245, 316, 536, 621, 638, 675, 694, 733, 756)
+
+
+def _rider_chain(chain, seed):
+    """A seeded rider case's patches and its chain's selections, relative
+    ones left out.
+    """
+    specs, steps = chain(seed)
+    patches = [rider_cases.build_patch(dasrust, spec) for spec in specs]
+    kept = [(q, o.get("samples", False)) for q, o in steps if not o.get("relative")]
+    return patches, kept
+
+
+def _rider(x, y):
+    """One patch along `x`, `y` riding it."""
+    data = np.arange(len(x), dtype=np.float64)
+    coords = {"x": np.asarray(x), "y": ("x", np.asarray(y, dtype=np.float64))}
+    return dasrust.Patch(data=data, coords=coords, dims=("x",))
+
+
 class TestSelect:
     """Selections of a Rust spool, member by member as dasrust's."""
 
-    DRAWS = (s_select_attr, s_select_time, s_select_distance, s_select_samples)
-
-    @pytest.mark.parametrize("case", range(80))
+    @pytest.mark.parametrize("case", [*range(80), 92, 143, 342, 348, 387, 442])
     def test_spool_cases(self, case):
-        """The seeded cases' selections of every attr form, ranges on time
-        and distance, and samples, alone and chained; each draw the Rust API
-        cannot state, a pattern, a quantity or a text bound, left out.
+        """The seeded cases' selections, the later seeds each a rider
+        bounded after a cut.
         """
-        rng = np.random.default_rng([case, 11])
-        spec = spool_case(case)
-        patches = _case_patches(case)
-        steps = []
-        for _ in range(int(rng.integers(1, 4))):
-            _, queries, options = self.DRAWS[int(rng.integers(len(self.DRAWS)))](
-                rng, spec
-            )
-            if not all(_expressible(v) for v in queries.values()):
-                continue
-            samples = options.get("samples", False)
-            if not samples and _numbers_on_times(patches, queries):
-                continue
-            steps.append((queries, samples))
+        patches, steps = _drawn(case)
+        _assert_spool(patches, *steps)
+
+    @pytest.mark.parametrize(
+        "steps",
+        [
+            [{"x": (None, 14)}, {"y": (None, 100.0)}],
+            [{"x": (None, 14)}, {"y": (1.0, 6.0)}],
+            [{"x": (None, 14)}, ({"y": (0, 2)}, True), {"y": (0.5, 3.5)}],
+            [{"x": (None, 14)}, {"x": (13, None), "y": (1, 6)}],
+            [({"x": (1, 3)}, True), {"y": (2.0, 4.0)}],
+        ],
+    )
+    def test_riders_after_a_cut(self, steps):
+        """A range on a rider whose labels a cut left of unknown range,
+        which dascore reads before it selects: each member kept.
+        """
+        _assert_spool([_rider(np.arange(12, 16), [1, 3, 6, 10])], *steps)
+
+    def test_a_rider_of_a_dimension_cut_empty(self):
+        """A cut empties the dimension: once its rider is read, the spool
+        states no labels of it, and a range on it is refused as dascore
+        refuses it.
+        """
+        patches = [_rider(np.arange(4.0), [3, 0, 2, 1])]
+        _assert_spool(patches, ({"x": (0, 0)}, True), {"x": (0, 2), "y": (0, 2)})
+        _assert_spool(patches, {"x": (1, 2)}, {"y": (0, 1)})
+
+    @pytest.mark.parametrize(
+        ("chain", "case"),
+        [
+            *((rider_cases.range_chain, s) for s in [*range(60), *RANGE_CUTS]),
+            *((rider_cases.rider_chain, s) for s in [*range(200, 240), *RIDER_CUTS]),
+        ],
+    )
+    def test_rider_chains(self, chain, case):
+        """Ranges and samples on dimensions and their riders, integers,
+        floats, regular and not, chained.
+        """
+        patches, steps = _rider_chain(chain, case)
         _assert_spool(patches, *steps)
 
     @pytest.mark.parametrize("step", [0.25, 0.1])

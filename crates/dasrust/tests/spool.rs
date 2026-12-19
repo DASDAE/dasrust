@@ -7,6 +7,8 @@ use dasrust::{
     Attrs, Data, End, Kind, Labels, Patch, Query, Range, Ratio, Samples, Spool, Value, exact_time,
     labels, manager, range,
 };
+use dasrust_core::coords::build;
+use dasrust_core::values::column::Column;
 
 const T0: i64 = 1_700_000_000_000_000_000;
 const STEP: i64 = 10_000_000;
@@ -239,6 +241,58 @@ fn selectors_are_refused_at_select_as_dascore_refuses_them() {
     );
     let (kind, _) = refusal(spool.iselect(&[("time", Samples::At(3))]));
     assert_eq!(kind, Kind::InvalidSpoolQuery);
+}
+
+/// One patch along `x`, from 12 by 1, with `y` riding it unevenly.
+fn ridden() -> Patch {
+    let y = build::labelled(&Column::f64s(vec![1.0, 3.0, 6.0, 10.0]), None, 256).unwrap();
+    let coords = manager(
+        &["x"],
+        vec![
+            ("x", None, range(12i64, 1, 4, None).unwrap()),
+            ("y", Some("x"), y),
+        ],
+    )
+    .unwrap();
+    Patch::new(
+        Data::from_vec(vec![0f64; 4], vec![4]).unwrap(),
+        coords,
+        Attrs::new(),
+    )
+    .unwrap()
+}
+
+fn ys(patch: &Patch) -> Vec<f64> {
+    match patch.coordinate("y").unwrap().labels().unwrap() {
+        Some(Labels::Float(y)) => y,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_rider_cut_with_its_dimension_selects_by_its_labels() {
+    let spool = Spool::new([ridden()]).unwrap();
+    let to_14 = Range::new(End::Open, End::Int(14));
+    let cut = spool.select(&[("x", to_14.into())]).unwrap();
+    // the cut leaves the rider's range unknown: its labels are read before
+    // a range on it selects, so a range holding them keeps the member
+    let wide = Range::new(End::Open, End::Float(100.0));
+    let kept = cut.select(&[("y", wide.into())]).unwrap();
+    assert_eq!(ys(&kept.get(0).unwrap()), [1.0, 3.0, 6.0]);
+    let narrow = Range::new(End::Float(2.0), End::Float(6.0));
+    let member = cut.select(&[("y", narrow.into())]).unwrap().get(0).unwrap();
+    assert_eq!(ys(&member), [3.0, 6.0]);
+    let samples = spool
+        .iselect(&[("x", Samples::Range(Some(1), None))])
+        .unwrap();
+    let member = samples
+        .select(&[("y", narrow.into())])
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(ys(&member), [3.0, 6.0]);
+    // the spools selected from still apply their own selections
+    assert_eq!(ys(&cut.get(0).unwrap()), [1.0, 3.0, 6.0]);
 }
 
 #[test]

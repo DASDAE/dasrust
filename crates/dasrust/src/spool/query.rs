@@ -159,6 +159,30 @@ pub(super) fn samples(meta: &Meta, queries: &[(&str, Samples)]) -> Result<Narrow
     })
 }
 
+/// The names of these queries that are no attr's and bound their samples
+/// (`_resolving`): a rider some row states unknown is read before they
+/// select.
+pub(super) fn bounded<'q, T>(
+    meta: &Meta,
+    queries: &'q [(&'q str, T)],
+    bounds: impl Fn(&T) -> bool,
+) -> Vec<&'q str> {
+    let names = Names::of(meta);
+    (queries.iter())
+        .filter(|(name, query)| names.attrs.binary_search(name).is_err() && bounds(query))
+        .map(|(name, _)| *name)
+        .collect()
+}
+
+/// Whether a query bounds a coordinate's labels: not a no-op.
+pub(super) fn bounds(query: &Query) -> bool {
+    match query {
+        Query::Range(r) => !matches!((r.start, r.stop), (End::Open, End::Open)),
+        Query::Value(v) => *v != Value::Null,
+        _ => true,
+    }
+}
+
 /// Which of a spool's names a selector's is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Side {

@@ -347,6 +347,12 @@ Under dascore's lazy backend, a chunk's output that is a window of one member (a
 
 Test: `tests/lazy/test_deviations.py::TestLazyRechunk`.
 
+### dasrust's lazy array is described unread without its pending count
+
+A patch holding dasrust's lazy array unread, where dascore's patch holds dascore's lazy array (built from a recipe or a source, or set to `lazy`), prints `not read yet` where dascore's prints `not read yet; N operations pending`. dascore states the count only for an array whose namespace names its lazy backend (`dascore.utils._display.lazy_to_text`, through `backend_name`). dasrust's array names numpy's namespace, because its kernels are looked up under that name, and it holds no chain: windows, transposes and squeezes compose on its recipe. So where dascore's states one operation pending after a `select`, dasrust's has none to state. The rest of the text is dascore's, and neither reads anything.
+
+Tests: `tests/lazy/test_deviations.py::TestPendingCount`, `tests/lazy/test_patch.py::TestUnread::test_repr_reads_nothing`, `tests/test_default_backend.py::TestDisplay::test_built_lazily`.
+
 ### A merge whose index rows an update replaced refuses the read
 
 A chunk's output merged from one index's rows holds, for each member, only its row of that index, and its fill reads the rows its window touches. A row an update took away since (its file removed, or changed and indexed again under a new row) makes the fill raise `PatchError`, saying the index no longer holds it, where dascore's merge, holding each member's path, reads the file as it is then (and fails as its reader fails on a file that is gone). A file rewritten without an update reads its new samples in both, by its row. A file an update recorded as moved keeps its row, so the member reads it where it now is, where dascore's reads whatever is at the old path.

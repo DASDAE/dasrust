@@ -100,6 +100,34 @@ class TestRowsReadLazily:
             np.asarray(patch.data)
 
 
+class TestPendingCount:
+    """dasrust's lazy array is described unread without its pending count."""
+
+    def test_described(self, tmp_path):
+        """Unread, dasrust's states no count where dascore's states none
+        pending, nor after a window it composes, where dascore's states one;
+        the rest of the text is dascore's.
+        """
+        path = tmp_path / "a.h5"
+        dascore.write(dascore.get_example_patch(), path, "DASDAE")
+        stored = dascore.read(path)[0]
+
+        def shown(dc, take):
+            data = Recipe.from_source(stored._source)
+            patch = dc.Patch(data=data, coords=stored.coords, attrs=stored.attrs)
+            return str(take(patch))
+
+        before = dasrust._engine.lazy_reads()
+        for pending, take in (
+            ("; 0 operations pending", lambda p: p),
+            ("; 1 operation pending", lambda p: p.select(time=(0, 10), samples=True)),
+        ):
+            ours, theirs = shown(dasrust, take), shown(dascore, take)
+            assert "pending" not in ours and pending in theirs
+            assert ours == theirs.replace(pending, "")
+        assert dasrust._engine.lazy_reads() == before
+
+
 class TestLazyRechunk:
     """A lazy rechunk's piece of one member states its window as pending."""
 

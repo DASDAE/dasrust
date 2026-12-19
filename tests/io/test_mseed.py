@@ -545,15 +545,17 @@ class TestRates:
         path = write(tmp_path / "x.mseed", raw)
         patches = []
         assert counted(lambda: patches.extend(dasrust.read(path)))[0]
+        step, most = 1 / rate, 501 if version == 2 else 1
         if (rate, version) == (Fraction("6.666666"), 2):
-            rate = Fraction(20, 3)  # what its factor and multiplier make
-        assert {p.get_coord("time").step_exact for p in patches} == {1 / rate}
+            # its factor and multiplier make 20/3 Hz, which a record drifts by
+            step, most = Fraction(3, 20), 20_000
+        assert {p.get_coord("time").step_exact for p in patches} == {step}
         patches.sort(key=lambda p: p.coords.min("time"))
         data = np.concatenate([np.asarray(p.data)[0] for p in patches])
         np.testing.assert_array_equal(data, samples("steim2", count))
         labels = np.concatenate([p.coords.get_array("time") for p in patches])
         off = np.abs((labels - grid(rate, count)).astype("int64"))
-        assert off.max() <= (501 if version == 2 else 1)
+        assert off.max() <= most
         assert version == 2 or len(patches) == 1
         contents = dasrust.spool(path).get_contents()
         assert len(contents) == len(patches)
@@ -618,10 +620,18 @@ class TestRates:
         rate, count = 99.99923456789012, 200_000
         data = np.zeros(count, "int32")
         raw = records(data, rate=rate, version=3, reclen=4096)
-        (patch,) = dasrust.read(write(tmp_path / "x.mseed", raw))
+        path = write(tmp_path / "x.mseed", raw)
+        (patch,) = dasrust.read(path)
         labels = patch.coords.get_array("time")
         off = np.abs((labels - grid(str(rate), count)).astype("int64"))
         assert (len(labels), off.max() <= 1) == (count, True)
+        with pytest.raises(Exception, match="exceeds the datetime64"):
+            dascore.read(path)
+        # fewer, which dascore reads, and does not index
+        raw = records(data[:500], rate=rate, version=3)
+        path = write(tmp_path / "y.mseed", raw)
+        assert len(dasrust.spool(path).get_contents()) == 1
+        assert run(lambda: dascore.spool(path).get_contents()).error
 
 
 def random_file(seed):
@@ -669,7 +679,9 @@ class TestRandom:
 
 def mutated(seed):
     """Two sources' records with a few bytes changed, most in the fixed
-    headers; version 3 records resealed, so their CRCs hold.
+    headers; version 3 records resealed, so their CRCs hold, and the last
+    digits of their rates kept, as dasrust steps by those otherwise
+    (`TestRates`).
     """
     rng = np.random.default_rng(seed)
     version = 3 if seed % 2 else 2
@@ -681,7 +693,7 @@ def mutated(seed):
     for _ in range(rng.integers(1, 4)):
         record = parts[rng.integers(len(parts))]
         at = int(rng.integers(60 if rng.random() < 0.8 else len(record)))
-        if version == 3 and 28 <= at < 32:
+        if version == 3 and (16 <= at < 22 or 28 <= at < 32):
             continue
         record[at] ^= int(rng.integers(1, 256))
     if version == 3:

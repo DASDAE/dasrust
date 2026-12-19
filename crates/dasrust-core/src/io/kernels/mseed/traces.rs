@@ -255,8 +255,9 @@ mod tests {
     fn steps_leave_a_grid_its_room() {
         let measured = header("A_", 0, 1, 99.999_234_567_890_12);
         let exact = rate(&measured).unwrap().recip();
-        assert_eq!(step(&measured, 100).unwrap(), exact);
-        for count in [10_000u64, 1_000_000_000] {
+        let short = header("A_", 0, 1, 33.3333);
+        assert_eq!(step(&short, 1 << 40).unwrap(), Frac::new(10_000, 333_333));
+        for count in [1u64, 10_000, 1_000_000_000] {
             let held = step(&measured, count).unwrap();
             let ns = Frac::new(held.num * NS_PER_S, held.den);
             assert!(ns.den * i128::from(count) <= i64::MAX.into() && ns.num <= i64::MAX.into());

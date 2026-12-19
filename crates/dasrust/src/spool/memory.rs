@@ -10,12 +10,17 @@ use dasrust_core::values::num::NAT;
 
 use crate::attrs::Value;
 use crate::coords::MAX_INDEX_RUNS;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::patch::Patch;
 
 /// The relation of these patches, a row each in this order, its paths
-/// these: dascore's memory spool's, for the bindings' parity tests.
+/// these, one a patch: dascore's memory spool's, for the bindings' parity
+/// tests. Paths of another count are refused (`Kind::Value`).
 pub fn relation(patches: &[Patch], paths: &[&str]) -> Result<Relation> {
+    if paths.len() != patches.len() {
+        let message = format!("{} paths name {} patches.", paths.len(), patches.len());
+        return Err(Error::select(dasrust_core::error::Kind::Value, message));
+    }
     let dtypes: Vec<String> = patches.iter().map(|p| p.dtype().name()).collect();
     let attrs: Vec<Vec<(Arc<str>, Typed)>> = patches.iter().map(typed_attrs).collect();
     let members: Vec<Member<'_>> = (patches.iter().enumerate())
@@ -79,5 +84,24 @@ mod tests {
         );
         let span = typed("span", &Value::Duration(5)).unwrap();
         assert_eq!((span.kind, span.value), (Kind::Dur, pred::Value::Ticks(5)));
+    }
+
+    #[test]
+    fn paths_name_every_patch() {
+        let patch = Patch::new(
+            crate::Data::from_vec(vec![0f32; 2], vec![2]).unwrap(),
+            crate::manager(
+                &["x"],
+                vec![("x", None, crate::range(0i64, 1, 2, None).unwrap())],
+            )
+            .unwrap(),
+            crate::Attrs::new(),
+        )
+        .unwrap();
+        for paths in [&[][..], &["a", "b"][..]] {
+            let refused = relation(std::slice::from_ref(&patch), paths).err().unwrap();
+            assert_eq!(refused.kind(), Some(dasrust_core::error::Kind::Value));
+        }
+        assert_eq!(relation(&[patch], &["a"]).unwrap().len(), 1);
     }
 }

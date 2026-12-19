@@ -811,8 +811,9 @@ class TestAsItStands:
 
     def test_an_update_reads_what_the_rust_api_left(self, traces):
         """Files the Rust API added to dasrust's index, provisional, stay so
-        through a spool's reads, and its update reads them, and only them:
-        the index is the one dasrust's update after adding them makes.
+        through a spool's reads, and its update reads them, and only them,
+        as dasrust's update after adding them reads them: the index is the
+        one it makes.
         """
         _python(traces)
         rows = _rows(traces)
@@ -820,15 +821,15 @@ class TestAsItStands:
             shutil.copy2(fetch("silixa_h5_idas2_1.h5"), traces / f"silixa_{k}.h5")
         shutil.copy2(fetch(DASDAE), traces / "event.h5")
         _rust(traces, members=False, update=True)
-        added = {"silixa_0.h5", "silixa_1.h5", "event.h5"}
-        assert _provisional(traces) == added
+        added = ["silixa_0.h5", "silixa_1.h5", "event.h5"]
+        assert _provisional(traces) == set(added)
         stat = _stat(traces / INDEX)
         decoded, _ = counted(lambda: dasrust.spool(traces).get_contents())
         assert (decoded, _stat(traces / INDEX)) == (0, stat)
-        assert _provisional(traces) == added
+        assert _provisional(traces) == set(added)
         assert len(dasrust.spool(traces)) == len(TRACES) + 2
         decoded, _ = counted(lambda: dasrust.spool(traces).update(progress=None))
-        assert (decoded, _provisional(traces)) == (len(added), set())
+        assert _provisional(traces) == set()
         assert len(dasrust.spool(traces)) == len(TRACES) + 3
         assert {p: r for p, r in _rows(traces).items() if p in rows} == rows
         after = _snapshot(traces)
@@ -838,7 +839,10 @@ class TestAsItStands:
         _python(traces)
         for name in added:
             (traces.parent / name).rename(traces / name)
-        _python(traces)
+        # the same decodes, in the same walk: the Silixa files, and again
+        # one read ahead under a reader hint the DASDAE file changed, where
+        # readdir lists it between them
+        assert counted(lambda: _python(traces))[0] == decoded
         assert after == _snapshot(traces)
 
     def test_a_directory_the_rust_api_indexed_alone(self, tmp_path):

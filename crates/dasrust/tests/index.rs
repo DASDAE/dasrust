@@ -371,13 +371,23 @@ fn a_directory_merges_as_a_spool_of_its_members_does() {
     let spool = Spool::open(&dir).unwrap();
     let memory = Spool::new(spool.load_all().unwrap()).unwrap();
     let merged = spool.merge("time").unwrap();
-    // each station's run one output, and its overlapping pair another,
-    // in dasrust's Python's order
+    // each station's run one output, and its overlapping pair another, by
+    // their start; two that start together come in the order the walk met
+    // their first files, readdir's, as dascore's indexer walks, which
+    // differs between file systems
     let tags: Vec<_> = (merged.load_all().unwrap().iter())
         .map(|p| p.attrs().get("tag").cloned().unwrap())
         .collect();
+    let listed: Vec<_> = (fs::read_dir(&dir).unwrap())
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let met = |name: String| listed.iter().position(|n| *n == name).unwrap();
     let (a, b) = (Value::from("NT.AAA.10.HSF"), Value::from("NT.BBB.10.HSF"));
-    assert_eq!(tags, [b.clone(), a.clone(), b, a]);
+    let pair = |k: usize| match met(format!("AAA.{k}.sac")) < met(format!("BBB.{k}.sac")) {
+        true => [a.clone(), b.clone()],
+        false => [b.clone(), a.clone()],
+    };
+    assert_eq!(tags, [pair(0), pair(2)].concat());
     let shapes: Vec<_> = (merged.load_all().unwrap().iter())
         .map(|p| p.shape().to_vec())
         .collect();

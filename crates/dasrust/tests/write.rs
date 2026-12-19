@@ -714,6 +714,8 @@ fn what_is_written_reads_back_whatever_it_is() {
             // exact times are read in one piece, to the last label's
             // nanosecond; rounded ones within half a step
             let most = if round { step as u64 / 2 + 2 } else { 1 };
+            // a new file each time: one written over is flushed to the disk
+            let _ = std::fs::remove_file(&path);
             match patch.write_mseed(&path, &options) {
                 Ok(()) => {
                     written[0][usize::from(round)] += 1;
@@ -730,6 +732,7 @@ fn what_is_written_reads_back_whatever_it_is() {
                 .version(rng.one(&[6, 7]))
                 .round_samples(true)
                 .round_times(round);
+            let _ = std::fs::remove_file(&path);
             match patch.write_sac(&path, &options) {
                 Ok(()) => {
                     written[1][usize::from(round)] += 1;

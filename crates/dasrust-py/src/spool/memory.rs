@@ -74,7 +74,9 @@ impl Live {
 
 /// Tell the core whether dascore's index, the SQLite this Python links,
 /// gives -0.0 back from a REAL column as -0.0, so a relation states its
-/// float bounds as the index does.
+/// float bounds as the index does. dascore 1.0.0b1 writes -0.0 as it is;
+/// its fix of DASDAE/dascore#1834 writes 0.0, and once the pin includes it
+/// this probe goes and the core's default stands.
 pub fn note_negative_zero(py: Python<'_>) -> PyResult<()> {
     let index = python!(py, "sqlite3", "connect")?.call1((":memory:",))?;
     index.call_method1("execute", ("CREATE TABLE t (x REAL)",))?;

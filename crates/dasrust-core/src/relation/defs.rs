@@ -190,9 +190,11 @@ impl Defs {
 
 /// Whether the index's REAL columns give -0.0 back as -0.0. SQLite's do
 /// from 3.55.0; before, they store an integral REAL as an integer, and
-/// -0.0 comes back as 0.0. dascore's index is the SQLite its Python links,
-/// so the bindings say which; the Rust API states the sign kept.
-static NEGATIVE_ZERO_KEPT: AtomicBool = AtomicBool::new(true);
+/// -0.0 comes back as 0.0. dascore writes -0.0 as 0.0 once its fix of
+/// DASDAE/dascore#1834 is in, so every SQLite gives 0.0 back, and the Rust
+/// API states it so; the bindings say what the SQLite their Python links
+/// does, as dascore 1.0.0b1's index gives it.
+static NEGATIVE_ZERO_KEPT: AtomicBool = AtomicBool::new(false);
 
 /// Say whether the index's REAL columns give -0.0 back as -0.0, for the
 /// process.

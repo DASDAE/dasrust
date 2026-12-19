@@ -108,11 +108,12 @@ fn a_member_a_tenth_of_a_sample_late_moves_onto_the_grid_and_into_the_id() {
     assert_eq!(id(&late), Some("f6dbbdf74a6376eb5169a537b10d75d5".into()));
 }
 
-/// A descending distance whose first label is -0.0 merges from -0.0, as
-/// dascore's index gives the bound back from SQLite 3.55.0 on, and its grid
-/// starts there.
+/// A descending distance whose first label is -0.0 merges from 0.0, as
+/// dascore's index gives the bound back once it writes -0.0 as 0.0
+/// (DASDAE/dascore#1834), and as 1.0.0b1's does on SQLite before 3.55.0;
+/// its grid starts there (`docs/deviations.md`).
 #[test]
-fn a_distance_down_from_negative_zero_merges_from_it() {
+fn a_distance_down_from_negative_zero_merges_from_zero() {
     let down = |start: f64, n: usize| {
         let distance = range(-start, -1.0, n, None).unwrap();
         let coords = manager(&["distance"], vec![("distance", None, distance)]).unwrap();
@@ -129,7 +130,7 @@ fn a_distance_down_from_negative_zero_merges_from_it() {
         .start()
         .unwrap();
     assert!(
-        matches!(first, Some(Label::Float(x)) if x == 0.0 && x.is_sign_negative()),
+        matches!(first, Some(Label::Float(x)) if x == 0.0 && x.is_sign_positive()),
         "{first:?}"
     );
 }

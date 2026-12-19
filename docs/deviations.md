@@ -236,6 +236,12 @@ An attr named as a structural index column (`dtype`, `patch`, `source_path` and 
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_reserved_names_are_left_out_unwarned`.
 
+### A float bound of -0.0 is 0.0
+
+The Rust API states a float bound or grid term of -0.0 as 0.0, as dascore's index gives it back once dascore writes -0.0 as 0.0 (DASDAE/dascore#1834), and as dascore 1.0.0b1's does on SQLite before 3.55.0, which stores an integral REAL as an integer. On SQLite 3.55.0 or later, 1.0.0b1's index keeps the sign, so a descending float distance whose first label is -0.0 merges there from -0.0, under another id. dasrust's Python follows the SQLite its Python links until the pin includes the fix.
+
+Test: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges_from_zero`.
+
 ### A spool's selectors are judged at select
 
 `Spool::select` refuses a selector dascore refuses, with its class and message, when it selects. dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.

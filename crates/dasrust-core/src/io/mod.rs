@@ -14,3 +14,4 @@ mod pin;
 pub mod plain;
 pub mod readers;
 pub mod value;
+pub mod write;

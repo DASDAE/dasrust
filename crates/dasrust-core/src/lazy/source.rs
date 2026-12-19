@@ -131,6 +131,12 @@ pub struct Constant {
 /// so the engine reads them only through raw pointers, never as a slice,
 /// and a region never becomes a `Column`.
 ///
+/// A fill calls `start` and `size` while it fills, so they must not ask for
+/// data whose fill reads this region: not on the calling thread, and not
+/// by waiting on another thread that asks, which would wait on the fill
+/// itself. The Rust API refuses such a request on the same thread; a wait
+/// across threads never ends.
+///
 /// ```compile_fail
 /// struct Mine;
 /// impl dasrust_core::lazy::source::Region for Mine {

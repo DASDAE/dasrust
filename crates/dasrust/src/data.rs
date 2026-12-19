@@ -6,6 +6,7 @@
 //! seen through an Arrow buffer that keeps the holder alive. A lazy recipe
 //! is filled once, when first viewed or loaded.
 
+use std::cell::RefCell;
 use std::panic::AssertUnwindSafe;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -159,6 +160,33 @@ struct Cache {
     dense: OnceLock<Dense>,
     /// Held while the recipe fills, so clones viewing at once fill it once.
     filling: Mutex<()>,
+}
+
+thread_local! {
+    /// The caches this thread is filling.
+    static FILLING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A cache this thread fills, until dropped.
+struct Filling(usize);
+
+impl Filling {
+    /// The cache entered, or None where this thread already fills it.
+    fn enter(cache: &Cache) -> Option<Filling> {
+        let key = std::ptr::from_ref(cache) as usize;
+        FILLING.with_borrow_mut(|filling| {
+            (!filling.contains(&key)).then(|| {
+                filling.push(key);
+                Filling(key)
+            })
+        })
+    }
+}
+
+impl Drop for Filling {
+    fn drop(&mut self) {
+        FILLING.with_borrow_mut(|filling| filling.retain(|&key| key != self.0));
+    }
 }
 
 /// An Arrow buffer's bytes as a memory source reads them.
@@ -426,6 +454,12 @@ impl Data {
         if let Some(dense) = self.loaded.dense.get() {
             return Ok(dense);
         }
+        // a fill asking for its own data on this thread would wait on
+        // itself for ever (`Region`)
+        let Some(_entered) = Filling::enter(&self.loaded) else {
+            let msg = "A fill asked for the data it fills, as a region's start may not.";
+            return Err(CoreError::text(Kind::Value, msg).into());
+        };
         let _filling = locked(&self.loaded.filling);
         if let Some(dense) = self.loaded.dense.get() {
             return Ok(dense);
@@ -843,6 +877,61 @@ mod tests {
         fn as_any(&self) -> &dyn std::any::Any {
             self
         }
+    }
+
+    /// Bytes whose start loads the data made from them.
+    struct Loops {
+        bytes: Vec<u8>,
+        data: OnceLock<Data>,
+        inner: Mutex<Option<Result<()>>>,
+    }
+
+    // SAFETY: the Vec is never written once shared.
+    unsafe impl Region for Loops {
+        fn start(&self) -> *const u8 {
+            if let Some(data) = self.data.get() {
+                *self.inner.lock().unwrap() = Some(data.load());
+            }
+            self.bytes.as_ptr()
+        }
+
+        fn size(&self) -> usize {
+            self.bytes.len()
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn a_fill_asking_for_its_own_data_is_refused() {
+        let region = Arc::new(Loops {
+            bytes: [2i32; 4].iter().flat_map(|v| v.to_ne_bytes()).collect(),
+            data: OnceLock::new(),
+            inner: Mutex::new(None),
+        });
+        let memory = Memory::new(
+            region.clone(),
+            0,
+            vec![4],
+            vec![4],
+            native::<i32>(),
+            "".into(),
+        );
+        let data = Data::lazy(memory_recipe(memory.unwrap())).unwrap();
+        assert!(region.data.set(data.clone()).is_ok());
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(data.view::<i32>().map(|v| v.sum())));
+        let outer = finished.recv_timeout(Duration::from_secs(30));
+        assert_eq!(outer.expect("the fill finishes").unwrap(), 8);
+        let inner = region
+            .inner
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the fill read the region");
+        assert!(matches!(inner, Err(Error::Core(e)) if e.kind() == Kind::Value));
     }
 
     #[test]

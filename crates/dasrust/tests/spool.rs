@@ -1,0 +1,253 @@
+//! Memory spools with no Python: patches gathered, selected by their attrs,
+//! their coordinates and their samples, and their members made and loaded
+//! as a caller who only links the crate makes them.
+#![cfg(feature = "spool")]
+
+use dasrust::{
+    Attrs, Data, End, Kind, Labels, Patch, Query, Range, Ratio, Samples, Spool, Value, exact_time,
+    labels, manager, range,
+};
+
+const T0: i64 = 1_700_000_000_000_000_000;
+const STEP: i64 = 10_000_000;
+const SECOND: i64 = 1_000_000_000;
+
+/// A one-channel `(channel, time)` trace of 100 Hz samples counting from
+/// `first`, starting `start_s` seconds after T0, its codes as text
+/// coordinates along `channel` and as attrs.
+fn trace(network: &str, station: &str, start_s: i64, n: usize, first: f32) -> Patch {
+    let coords = manager(
+        &["channel", "time"],
+        vec![
+            ("channel", None, range(0i64, 1, 1, None).unwrap()),
+            (
+                "time",
+                None,
+                exact_time(T0 + start_s * SECOND, Ratio::from(STEP as i128), n).unwrap(),
+            ),
+            ("seed_channel", Some("channel"), labels(&["HHZ"]).unwrap()),
+        ],
+    )
+    .unwrap();
+    let samples: Vec<f32> = (0..n).map(|k| first + k as f32).collect();
+    let data = Data::from_vec(samples, vec![1, n]).unwrap();
+    let attrs: Attrs = [("network", network), ("station", station)]
+        .into_iter()
+        .collect();
+    Patch::new(data, coords, attrs).unwrap()
+}
+
+/// Six traces: two networks, three stations each, a minute apart.
+fn traces() -> Vec<Patch> {
+    let mut out = vec![];
+    for (k, (network, station)) in [
+        ("IU", "ANMO"),
+        ("IU", "COLA"),
+        ("UW", "SEP"),
+        ("UW", "ANTO"),
+        ("IU", "AN01"),
+        ("XX", "B01"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        out.push(trace(
+            network,
+            station,
+            60 * k as i64,
+            100,
+            1000.0 * k as f32,
+        ));
+    }
+    out
+}
+
+fn stations(spool: &Spool) -> Vec<String> {
+    let station = |p: Patch| match p.attrs().get("station") {
+        Some(Value::Str(s)) => s.to_string(),
+        other => panic!("{other:?}"),
+    };
+    spool.iter().map(|p| station(p.unwrap())).collect()
+}
+
+fn times(patch: &Patch) -> Vec<i64> {
+    match patch.coordinate("time").unwrap().labels().unwrap() {
+        Some(Labels::Time(t)) => t,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn refusal<T: std::fmt::Debug>(out: dasrust::Result<T>) -> (Kind, String) {
+    match out.unwrap_err() {
+        dasrust::Error::Select { kind, message, .. } => (kind, message),
+        dasrust::Error::Core(e) => (e.kind(), e.message()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn members_are_the_patches_in_order() {
+    let patches = traces();
+    let spool = Spool::new(patches.clone()).unwrap();
+    assert_eq!(spool.len().unwrap(), 6);
+    assert!(!spool.is_empty().unwrap());
+    assert_eq!(stations(&spool)[..2], ["ANMO", "COLA"]);
+    let first = spool.get(0).unwrap();
+    assert_eq!(first.view::<f32>().unwrap()[[0, 1]], 1.0);
+    let (kind, message) = refusal(spool.get(6));
+    assert_eq!(kind, Kind::Index);
+    assert_eq!(message, "index of [6] is out of bounds for spool.");
+}
+
+#[test]
+fn a_patch_given_again_is_the_member_it_is() {
+    let patch = traces().remove(0);
+    let other = patch.update_attrs([("tag", "x")]).unwrap();
+    let spool = Spool::new([patch.clone(), patch.clone(), other, patch]).unwrap();
+    assert_eq!(spool.len().unwrap(), 2);
+}
+
+#[test]
+fn attrs_select_by_label_glob_membership_and_value() {
+    let spool = Spool::new(traces()).unwrap();
+    let selected = |queries: &[(&str, Query)]| stations(&spool.select(queries).unwrap());
+    assert_eq!(
+        selected(&[("station", Query::Glob("AN*".into()))]),
+        ["ANMO", "ANTO", "AN01"]
+    );
+    assert_eq!(
+        selected(&[("network", Query::In(vec!["UW".into(), "XX".into()]))]),
+        ["SEP", "ANTO", "B01"]
+    );
+    let both = [
+        ("network", Query::Equal("IU".into())),
+        ("station", Query::Glob("AN*".into())),
+    ];
+    assert_eq!(selected(&both), ["ANMO", "AN01"]);
+    assert_eq!(
+        selected(&[("station", Query::Value(Value::from("SEP")))]),
+        ["SEP"]
+    );
+    // a value of a kind the attr holds none of matches nothing
+    assert!(selected(&[("station", Query::Value(Value::Int(3)))]).is_empty());
+    assert_eq!(selected(&[("station", Query::Value(Value::Null))]).len(), 6);
+}
+
+#[test]
+fn ranges_cut_drop_and_keep_members() {
+    let spool = Spool::new(traces()).unwrap();
+    // from half a second into the second trace to a second into the third
+    let cut = Range::times(T0 + 60 * SECOND + SECOND / 2, T0 + 121 * SECOND);
+    let selected = spool.select(&[("time", cut.into())]).unwrap();
+    assert_eq!(stations(&selected), ["COLA", "SEP"]);
+    let (cola, sep) = (selected.get(0).unwrap(), selected.get(1).unwrap());
+    assert_eq!(times(&cola)[0], T0 + 60 * SECOND + SECOND / 2);
+    assert_eq!(times(&cola).len(), 50);
+    assert_eq!(cola.view::<f32>().unwrap()[[0, 0]], 1050.0);
+    assert_eq!(times(&sep).len(), 100);
+    // a member the range holds whole is its patch
+    assert_eq!(times(&sep), times(&spool.get(2).unwrap()));
+    assert_eq!(
+        sep.attrs().get("data_id"),
+        spool.get(2).unwrap().attrs().get("data_id")
+    );
+    // past every trace, and open at both ends
+    let late = Range::new(End::Time(T0 + 1000 * SECOND), End::Open);
+    assert!(
+        spool
+            .select(&[("time", late.into())])
+            .unwrap()
+            .is_empty()
+            .unwrap()
+    );
+    let open = Range::new(End::Open, End::Open);
+    assert_eq!(
+        spool
+            .select(&[("time", open.into())])
+            .unwrap()
+            .len()
+            .unwrap(),
+        6
+    );
+}
+
+#[test]
+fn selections_chain() {
+    let spool = Spool::new(traces()).unwrap();
+    let iu = spool
+        .select(&[("network", Query::Equal("IU".into()))])
+        .unwrap();
+    let late = Range::new(End::Time(T0 + 30 * SECOND), End::Open);
+    let chained = iu.select(&[("time", late.into())]).unwrap();
+    assert_eq!(stations(&chained), ["COLA", "AN01"]);
+    let samples = chained
+        .iselect(&[("time", Samples::Range(Some(-10), None))])
+        .unwrap();
+    for member in samples.iter() {
+        assert_eq!(times(&member.unwrap()).len(), 10);
+    }
+    // the spools selected from are as they were
+    assert_eq!(iu.len().unwrap(), 3);
+    assert_eq!(spool.len().unwrap(), 6);
+    let none = chained
+        .select(&[("station", Query::Equal("SEP".into()))])
+        .unwrap();
+    assert!(none.is_empty().unwrap());
+    assert_eq!(none.iter().count(), 0);
+}
+
+#[test]
+fn members_load_in_order() {
+    let spool = Spool::new(traces()).unwrap();
+    let cut = Range::new(End::Open, End::Time(T0 + 125 * SECOND));
+    let loaded = spool
+        .select(&[("time", cut.into())])
+        .unwrap()
+        .load_all()
+        .unwrap();
+    assert_eq!(loaded.len(), 3);
+    assert!(loaded.iter().all(Patch::is_loaded));
+    let firsts: Vec<f32> = loaded
+        .iter()
+        .map(|p| p.view::<f32>().unwrap()[[0, 0]])
+        .collect();
+    assert_eq!(firsts, [0.0, 1000.0, 2000.0]);
+}
+
+#[test]
+fn selectors_are_refused_at_select_as_dascore_refuses_them() {
+    let spool = Spool::new(traces()).unwrap();
+    let (kind, message) = refusal(spool.select(&[("nope", Query::Equal("x".into()))]));
+    assert_eq!(kind, Kind::InvalidSpoolQuery);
+    assert!(message.starts_with("'nope' is neither an attribute nor a coordinate"));
+    // a coordinate takes a range only, as seis's codes on read traces are
+    let (kind, message) = refusal(spool.select(&[("seed_channel", Query::Glob("HH*".into()))]));
+    assert_eq!(kind, Kind::InvalidSpoolQuery);
+    assert!(message.ends_with("Got 'HH*'."), "{message}");
+    let open = Range::new(End::Open, End::Open);
+    let (kind, message) = refusal(spool.select(&[("station", open.into())]));
+    assert_eq!(kind, Kind::InvalidSpoolQuery);
+    assert_eq!(message, "Range (None, None) has no usable bounds.");
+    let numbers = Range::new(End::Int(0), End::Int(5));
+    let (kind, _) = refusal(spool.select(&[("time", numbers.into())]));
+    assert_eq!(kind, Kind::Type);
+    let (kind, message) = refusal(spool.iselect(&[("station", Samples::Range(Some(0), None))]));
+    assert_eq!(kind, Kind::InvalidSpoolQuery);
+    assert_eq!(
+        message,
+        "samples=True selections are coordinate-only; got attrs ['station']."
+    );
+    let (kind, _) = refusal(spool.iselect(&[("time", Samples::At(3))]));
+    assert_eq!(kind, Kind::InvalidSpoolQuery);
+}
+
+#[test]
+fn a_clone_shares_its_members() {
+    let spool = Spool::new(traces())
+        .unwrap()
+        .select(&[("network", Query::Equal("UW".into()))])
+        .unwrap();
+    let clone = spool.clone();
+    assert_eq!(stations(&clone), stations(&spool));
+    assert_eq!(format!("{spool:?}"), "Spool { .. }");
+}

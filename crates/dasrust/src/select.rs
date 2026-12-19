@@ -20,6 +20,7 @@ use dasrust_core::values::glob::Glob;
 use dasrust_core::values::text::py_repr;
 use dasrust_core::values::{DType, Num};
 
+use crate::attrs::Value;
 use crate::coords::MAX_INDEX_RUNS;
 use crate::error::{Error, Result};
 
@@ -82,6 +83,9 @@ pub enum Query {
     /// Text labels the glob matches, as SQLite's GLOB matches them
     /// (`docs/deviations.md`, "Globs read labels as SQLite's GLOB does").
     Glob(String),
+    /// A spool's attrs equal to this value, of any kind, or to one of a
+    /// list's; null selects every patch. A patch's coordinates refuse it.
+    Value(Value),
 }
 
 impl From<Range> for Query {
@@ -277,6 +281,7 @@ fn one_dimensional(name: &str, coord: &Coord) -> Result<()> {
 /// what the data takes along its dimension.
 fn by_value(name: &str, coord: &Coord, query: &Query) -> Result<(Coord, Picked)> {
     match (coord, query) {
+        (_, Query::Value(_)) => Err(Error::select(Kind::Parameter, VALUE)),
         (Coord::Numeric(c), Query::Range(range)) => in_range(c, *range),
         (Coord::Text(_), Query::Range(_)) => Err(Error::select(
             Kind::Coord,
@@ -297,6 +302,10 @@ fn by_value(name: &str, coord: &Coord, query: &Query) -> Result<(Coord, Picked)>
         }
     }
 }
+
+/// The refusal of a value of a spool's attrs as a coordinate's query.
+const VALUE: &str = "A value selects a spool's attrs; a patch's coordinates take a range or \
+    text labels.";
 
 /// dascore's refusal of a string as the range of a numeric coordinate.
 const ONE_LABEL: &str = "Range values must be a (start, stop) tuple or slice. For a single \
@@ -330,7 +339,7 @@ fn matching(t: &Arc<StringCoord>, query: &Query) -> Result<(Coord, Picked)> {
             t.isin(&probes)
         }
         Query::Glob(glob) => t.glob(&Glob::parse(glob)),
-        Query::Range(_) => unreachable!("a range is refused on text"),
+        Query::Range(_) | Query::Value(_) => unreachable!("refused on text"),
     };
     let positions = picked_positions(&mask);
     let key = Item::Tuple(vec![Key::Positions(positions.clone())]);
@@ -669,6 +678,12 @@ mod tests {
         assert_eq!(refusal(Query::Glob("0*".into())), Kind::Parameter);
         assert_eq!(refusal(Query::In(vec!["0".into()])), Kind::Parameter);
         assert_eq!(refusal(Query::In(vec!["0".into(), "1".into()])), Kind::Type);
+        let value = || Query::Value(Value::from("A"));
+        assert_eq!(refusal(value()), Kind::Parameter);
+        assert_eq!(
+            refused(select_indexers(&cm, &[("station", value())])),
+            Kind::Parameter
+        );
     }
 
     #[test]

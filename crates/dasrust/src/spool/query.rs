@@ -1,0 +1,536 @@
+//! A spool selection's queries as the catalog's predicates and log: names
+//! resolved as dascore resolves bare names, attrs first; values typed as
+//! the index types the attrs they meet; refusals dascore's.
+
+use std::sync::Arc;
+
+use dasrust_core::catalog::pred::{
+    self, AttrPred, AttrTest, CoordPred, CoordRange, CoordTest, Pred, Span, Typed,
+};
+use dasrust_core::catalog::replay::{Sel, Selection};
+use dasrust_core::catalog::view::{CoordMeta, Meta};
+use dasrust_core::error::{Arg, Kind};
+use dasrust_core::relation::defs::Bound;
+use dasrust_core::relation::{Family, Kind as Of};
+use dasrust_core::values::glob::Glob;
+use dasrust_core::values::num::{NAT, Num};
+use dasrust_core::values::text::{py_float, py_list, py_repr};
+use dasrust_core::values::{CoordDType, DType};
+
+use crate::attrs::Value;
+use crate::error::{Error, Result};
+use crate::patch::Patch;
+use crate::select::{End, Query, Range, Samples};
+
+/// What one selection adds to a spool: predicates, and the selection its
+/// log keeps with the step its members are made by.
+pub(super) struct Narrowing {
+    pub preds: Vec<Pred>,
+    pub logged: Option<(Selection, Step)>,
+}
+
+/// One selection of a spool's coordinates, as its members apply it.
+#[derive(Clone, Debug)]
+pub(super) enum Step {
+    Values(Vec<(Arc<str>, Range)>),
+    Samples(Vec<(Arc<str>, Samples)>),
+}
+
+impl Step {
+    /// The patch this selection makes of a member, by the coordinates it
+    /// names that the patch holds (`apply_exact_residuals`).
+    pub fn apply(&self, patch: &Patch) -> Result<Patch> {
+        let held = |name: &str| patch.coords().entry(name).is_some();
+        match self {
+            Step::Values(ranges) => {
+                let usable: Vec<(&str, Query)> = (ranges.iter())
+                    .filter(|(name, _)| held(name))
+                    .map(|(name, range)| (&**name, Query::Range(*range)))
+                    .collect();
+                match usable.is_empty() {
+                    true => Ok(patch.clone()),
+                    false => patch.select(&usable),
+                }
+            }
+            Step::Samples(samples) => {
+                let usable: Vec<(&str, Samples)> = (samples.iter())
+                    .filter(|(name, _)| held(name))
+                    .map(|(name, s)| (&**name, *s))
+                    .collect();
+                match usable.is_empty() {
+                    true => Ok(patch.clone()),
+                    false => patch.iselect(&usable),
+                }
+            }
+        }
+    }
+}
+
+/// The selection of these queries (`Spool.select`).
+pub(super) fn values(meta: &Meta, queries: &[(&str, Query)]) -> Result<Narrowing> {
+    let names = Names::of(meta);
+    let resolved = names.resolved(queries)?;
+    // coordinate selectors are shaped before any value is judged
+    let mut ranges: Vec<(&str, Range)> = vec![];
+    for (name, query, side) in &resolved {
+        if *side == Side::Coord
+            && let Some(range) = shaped(name, query)?
+        {
+            ranges.push((name, range));
+        }
+    }
+    let mut preds = vec![];
+    for (name, query, side) in &resolved {
+        if *side == Side::Attr
+            && let Some(test) = names.attr_test(name, query)?
+        {
+            let name = Arc::from(*name);
+            preds.push(Pred::Attr(AttrPred { name, test }));
+        }
+    }
+    if ranges.is_empty() {
+        return Ok(Narrowing {
+            preds,
+            logged: None,
+        });
+    }
+    let (mut sel, mut step) = (vec![], vec![]);
+    for (name, range) in ranges {
+        let candidacy = names.coord_range(name, &range)?;
+        let name: Arc<str> = Arc::from(name);
+        sel.push((name.clone(), Sel::Range(ordered(&candidacy))));
+        preds.push(Pred::Coord(CoordPred {
+            name: name.clone(),
+            test: CoordTest::Overlap(candidacy),
+        }));
+        step.push((name, range));
+    }
+    let selection = Selection {
+        bare: vec![true; sel.len()],
+        coords: sel,
+        samples: false,
+        relative: false,
+    };
+    Ok(Narrowing {
+        preds,
+        logged: Some((selection, Step::Values(step))),
+    })
+}
+
+/// The selection of these samples (`Spool.select(samples=True)`).
+pub(super) fn samples(meta: &Meta, queries: &[(&str, Samples)]) -> Result<Narrowing> {
+    let names = Names::of(meta);
+    let resolved = names.resolved(queries)?;
+    let mut kept: Vec<(Arc<str>, Samples)> = vec![];
+    for (name, samples, side) in &resolved {
+        match (side, samples) {
+            (Side::Attr, _) | (_, Samples::Range(None, None)) => {}
+            (Side::Coord, Samples::Range(..)) => kept.push((Arc::from(*name), **samples)),
+            (Side::Coord, Samples::At(i)) => return Err(not_a_range(name, &i.to_string())),
+        }
+    }
+    let mut attrs: Vec<String> = (resolved.iter())
+        .filter(|(_, _, side)| *side == Side::Attr)
+        .map(|(name, ..)| py_repr(name))
+        .collect();
+    if !attrs.is_empty() {
+        attrs.sort();
+        let message = format!(
+            "samples=True selections are coordinate-only; got attrs [{}].",
+            attrs.join(", ")
+        );
+        return Err(refused(message));
+    }
+    let sel = (kept.iter())
+        .map(|(name, samples)| match samples {
+            Samples::Range(start, stop) => (name.clone(), Sel::Samples(*start, *stop)),
+            Samples::At(_) => unreachable!("an index is refused"),
+        })
+        .collect::<Vec<_>>();
+    let selection = Selection {
+        bare: vec![true; sel.len()],
+        coords: sel,
+        samples: true,
+        relative: false,
+    };
+    Ok(Narrowing {
+        preds: vec![],
+        logged: Some((selection, Step::Samples(kept))),
+    })
+}
+
+/// Which of a spool's names a selector's is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Attr,
+    Coord,
+}
+
+/// The names a spool's selectors resolve against, each sorted: its attrs
+/// and the path of its sources, and its coordinates of dtypes an envelope
+/// states.
+struct Names<'a> {
+    meta: &'a Meta,
+    attrs: Vec<&'a str>,
+    coords: Vec<&'a str>,
+}
+
+impl<'a> Names<'a> {
+    fn of(meta: &'a Meta) -> Names<'a> {
+        let mut attrs: Vec<&str> = meta.attrs.iter().map(|a| &*a.name).collect();
+        attrs.push("source_path");
+        let mut coords: Vec<&str> = (meta.coords.iter())
+            .filter(|c| c.dtype.as_deref().is_some_and(stateable))
+            .map(|c| &*c.name)
+            .collect();
+        for names in [&mut attrs, &mut coords] {
+            names.sort_unstable();
+            names.dedup();
+        }
+        Names {
+            meta,
+            attrs,
+            coords,
+        }
+    }
+
+    /// Each query's name resolved, a name given again taking its last
+    /// query in its first place, as a dict of keyword arguments holds it.
+    fn resolved<'q, T>(&self, queries: &'q [(&'q str, T)]) -> Result<Vec<(&'q str, &'q T, Side)>> {
+        let mut out: Vec<(&str, &T, Side)> = vec![];
+        for (name, query) in queries {
+            match out.iter_mut().find(|(n, ..)| n == name) {
+                Some(seen) => seen.1 = query,
+                None => out.push((name, query, self.side(name)?)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// An attr's name before a coordinate's, as dascore resolves a bare
+    /// name; one of neither refused.
+    fn side(&self, name: &str) -> Result<Side> {
+        if self.attrs.binary_search(&name).is_ok() {
+            return Ok(Side::Attr);
+        }
+        if self.coords.binary_search(&name).is_ok() {
+            return Ok(Side::Coord);
+        }
+        let mut message = format!(
+            "{} is neither an attribute nor a coordinate of this spool. Attributes: {}; \
+             coordinates: {}.",
+            py_repr(name),
+            py_list(&self.attrs),
+            py_list(&self.coords)
+        );
+        // dascore's hint for the attrs its 0.1 releases held
+        if matches!(name, "network" | "station" | "instrument_id") {
+            message += &format!(
+                " {} moved into acquisition_key (network.fiber_array.location.acquisition); \
+                 select on that, e.g. acquisition_key='NET.*'.",
+                py_repr(name)
+            );
+        }
+        Err(refused(message))
+    }
+
+    /// The kinds an attr's values are held as; text alone for the path.
+    fn attr_kinds(&self, name: &str) -> Vec<Of> {
+        if name == "source_path" {
+            return vec![Of::Str];
+        }
+        let mut kinds = vec![];
+        let held = self.meta.attrs.iter().filter(|a| &*a.name == name);
+        for kind in held.filter_map(|a| Of::parse(&a.kind)) {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        kinds
+    }
+
+    /// One attr query as a test of the attr's values (`build_attr_clause`):
+    /// a value of a kind the attr holds none of matches nothing; None for
+    /// a null, which selects every patch.
+    fn attr_test(&self, name: &str, query: &Query) -> Result<Option<AttrTest>> {
+        let kinds = self.attr_kinds(name);
+        let text = |s: &str| Value::Str(Arc::from(s));
+        Ok(Some(match query {
+            Query::Value(Value::Null) => return Ok(None),
+            Query::Glob(pattern) if pattern.contains(['*', '?', '[']) => {
+                match kinds.contains(&Of::Str) {
+                    true => AttrTest::Glob(Arc::from(pattern.as_str()), Glob::parse(pattern)),
+                    false => AttrTest::Nothing,
+                }
+            }
+            Query::Equal(label) | Query::Glob(label) => equal(&text(label), &kinds)?,
+            Query::In(labels) => one_of(labels.iter().map(|l| text(l)), &kinds)?,
+            Query::Value(Value::List(items)) => one_of(items.iter().cloned(), &kinds)?,
+            Query::Value(value) => equal(value, &kinds)?,
+            Query::Range(range) => {
+                let ends = Ends::of(range)?;
+                match kinds.contains(&ends.kind) {
+                    true => ends.checked(range)?.test(),
+                    false => AttrTest::Nothing,
+                }
+            }
+        }))
+    }
+
+    /// A coordinate range's bounds as its rows' envelopes compare them.
+    /// A number does not select times here, as `Patch::select` refuses it.
+    fn coord_range(&self, name: &str, range: &Range) -> Result<CoordRange> {
+        let held: Vec<&CoordMeta> = (self.meta.coords.iter())
+            .filter(|c| &*c.name == name)
+            .collect();
+        let ends = Ends::of(range)?;
+        let timed = held.iter().find(|c| &*c.kind == "time");
+        if let (Of::Num, Some(timed)) = (ends.kind, timed) {
+            return Err(numbers_on_times(range, timed));
+        }
+        // the kinds a bound compares in: an envelope's
+        let mut kinds: Vec<Of> = held.iter().filter_map(|c| Of::parse(&c.kind)).collect();
+        if kinds.contains(&Of::Time) {
+            kinds.push(Of::Num);
+        }
+        let ends = match kinds.contains(&ends.kind) {
+            true => ends.checked(range)?,
+            false => ends,
+        };
+        let family = match ends.kind {
+            Of::Time => Family::Time,
+            Of::Dur => Family::Dur,
+            _ => Family::Num,
+        };
+        let bound = |v: Option<pred::Value>| match v? {
+            pred::Value::Num(x) => Some(Bound::Num(x)),
+            pred::Value::Ticks(t) => Some(Bound::Ticks(t)),
+            _ => unreachable!("a range's ends are numbers or times"),
+        };
+        Ok(CoordRange {
+            family,
+            native: Span {
+                lo: bound(ends.lo),
+                hi: bound(ends.hi),
+            },
+            by_unit: None,
+            times: None,
+        })
+    }
+}
+
+/// A coordinate selector as the range it selects, None where it selects
+/// every sample; any other shape refused, as dascore refuses it.
+fn shaped(name: &str, query: &Query) -> Result<Option<Range>> {
+    match query {
+        Query::Range(r) if matches!((r.start, r.stop), (End::Open, End::Open)) => Ok(None),
+        Query::Range(r) => Ok(Some(*r)),
+        Query::Value(Value::Null) => Ok(None),
+        Query::Equal(label) | Query::Glob(label) => Err(not_a_range(name, &py_repr(label))),
+        Query::In(labels) => Err(not_a_range(name, &py_list(labels))),
+        Query::Value(value) => Err(not_a_range(name, &shown(value))),
+    }
+}
+
+/// A duration range's ends in order for the replay: dascore keeps the
+/// members its overlap keeps for reversed ends, and `Patch.select` then
+/// takes the samples between them.
+fn ordered(range: &CoordRange) -> CoordRange {
+    let Span { lo, hi } = &range.native;
+    match (range.family, lo, hi) {
+        (Family::Dur, Some(Bound::Ticks(a)), Some(Bound::Ticks(b))) if a > b => CoordRange {
+            native: Span {
+                lo: hi.clone(),
+                hi: lo.clone(),
+            },
+            ..range.clone()
+        },
+        _ => range.clone(),
+    }
+}
+
+/// A range's one kind, and its ends typed (None open).
+struct Ends {
+    kind: Of,
+    lo: Option<pred::Value>,
+    hi: Option<pred::Value>,
+}
+
+impl Ends {
+    /// The ends of a range, refused where it has none, where they are of
+    /// two kinds, or where one is no value.
+    fn of(range: &Range) -> Result<Ends> {
+        let mut sides: Vec<(bool, Typed)> = vec![];
+        for (is_lo, end) in [(true, range.start), (false, range.stop)] {
+            let Some(typed) = end_typed(end)? else {
+                continue;
+            };
+            if let Some((_, first)) = sides.first()
+                && first.kind != typed.kind
+            {
+                let (a, b) = (first.kind.name(), typed.kind.name());
+                let shown = shown_range(range);
+                let message = format!("Range bounds {shown} have mixed kinds ({a}, {b}).");
+                return Err(refused(message));
+            }
+            sides.push((is_lo, typed));
+        }
+        let Some(kind) = sides.first().map(|(_, t)| t.kind) else {
+            let message = format!("Range {} has no usable bounds.", shown_range(range));
+            return Err(refused(message));
+        };
+        let (mut lo, mut hi) = (None, None);
+        for (is_lo, typed) in sides {
+            *(if is_lo { &mut lo } else { &mut hi }) = Some(typed.value);
+        }
+        Ok(Ends { kind, lo, hi })
+    }
+
+    /// The ends, refused where they are in reverse order.
+    fn checked(self, range: &Range) -> Result<Ends> {
+        let reversed = match (&self.lo, &self.hi) {
+            (Some(pred::Value::Num(a)), Some(pred::Value::Num(b))) => a > b,
+            (Some(pred::Value::Ticks(a)), Some(pred::Value::Ticks(b))) => a > b,
+            _ => false,
+        };
+        if reversed {
+            let message = format!("Range {} has lo > hi after coercion.", shown_range(range));
+            return Err(refused(message));
+        }
+        Ok(self)
+    }
+
+    fn test(self) -> AttrTest {
+        AttrTest::Range {
+            kind: self.kind,
+            lo: self.lo,
+            hi: self.hi,
+        }
+    }
+}
+
+/// A range end as the index types a value, None where it is open.
+fn end_typed(end: End) -> Result<Option<Typed>> {
+    let value = match end {
+        End::Open => return Ok(None),
+        End::Int(i) => Value::Int(i),
+        End::Float(x) => Value::Float(x),
+        End::Time(ns) => Value::Time(ns),
+        End::Duration(ns) => Value::Duration(ns),
+    };
+    typed(&value, &[]).map(Some)
+}
+
+/// A query value as the index types it (`coerce_scalar`): empty text is
+/// text only where the attr holds text; a value it cannot type refused.
+fn typed(value: &Value, kinds: &[Of]) -> Result<Typed> {
+    let (kind, typed) = match value {
+        Value::Str(s) if !s.is_empty() || kinds.contains(&Of::Str) => {
+            (Of::Str, pred::Value::Str(s.clone()))
+        }
+        Value::Bool(b) => (Of::Bool, pred::Value::Bool(*b)),
+        Value::Int(i) => (Of::Num, pred::Value::Num(*i as f64)),
+        Value::Float(x) if !x.is_nan() => (Of::Num, pred::Value::Num(*x)),
+        Value::Time(ns) if *ns != NAT => (Of::Time, pred::Value::Ticks(*ns)),
+        Value::Duration(ns) if *ns != NAT => (Of::Dur, pred::Value::Ticks(*ns)),
+        other => {
+            let message = format!("Cannot use {} as a spool query value.", shown(other));
+            return Err(refused(message));
+        }
+    };
+    Ok(Typed { kind, value: typed })
+}
+
+/// An attr equal to a value: nothing where it is of no kind the attr holds.
+fn equal(value: &Value, kinds: &[Of]) -> Result<AttrTest> {
+    let typed = typed(value, kinds)?;
+    Ok(match kinds.contains(&typed.kind) {
+        true => AttrTest::Eq(typed),
+        false => AttrTest::Nothing,
+    })
+}
+
+/// An attr equal to one of these values, those of kinds it holds.
+fn one_of(values: impl Iterator<Item = Value>, kinds: &[Of]) -> Result<AttrTest> {
+    let mut items = vec![];
+    for value in values {
+        let typed = typed(&value, kinds)?;
+        if kinds.contains(&typed.kind) {
+            items.push(typed);
+        }
+    }
+    Ok(match items.is_empty() {
+        true => AttrTest::Nothing,
+        false => AttrTest::In(items),
+    })
+}
+
+/// Whether a coordinate of this dtype has an envelope a query can meet:
+/// not booleans.
+fn stateable(dtype: &str) -> bool {
+    let d = dtype.trim_start_matches(['<', '>', '|', '=']);
+    !(d.is_empty() || d.starts_with("bool") || d == "?" || d == "b1")
+}
+
+fn refused(message: String) -> Error {
+    Error::select(Kind::InvalidSpoolQuery, message)
+}
+
+/// dascore's refusal of a coordinate selector that is no range.
+fn not_a_range(name: &str, got: &str) -> Error {
+    refused(format!(
+        "Coordinate {} accepts range selectors (a (start, stop) tuple or slice, None/... for \
+         open ends); scalar, membership, and boolean-mask values are not supported. Got {got}.",
+        py_repr(name)
+    ))
+}
+
+/// `Patch::select`'s refusal of a number as the end of a range of times.
+fn numbers_on_times(range: &Range, timed: &CoordMeta) -> Error {
+    let end = match range.start {
+        End::Open => range.stop,
+        start => start,
+    };
+    let descr = timed.dtype.as_deref().unwrap_or_default();
+    let held = match DType::parse(descr) {
+        Some((dtype, _)) => CoordDType::native(dtype).name(),
+        None => descr.to_string(),
+    };
+    let message = format!(
+        "A range end of {} does not select labels of {held}.",
+        shown_end(end)
+    );
+    Error::select(Kind::Type, message)
+}
+
+/// A value as Python shows the one a caller would pass.
+fn shown(value: &Value) -> String {
+    match value {
+        Value::Null => "None".into(),
+        Value::Bool(b) => if *b { "True" } else { "False" }.into(),
+        Value::Int(i) => i.to_string(),
+        Value::Float(x) => py_float(*x),
+        Value::Str(s) => py_repr(s),
+        Value::Time(ns) => Arg::Num(Num::ns(*ns, false)).text(true),
+        Value::Duration(ns) => Arg::Num(Num::ns(*ns, true)).text(true),
+        Value::List(items) => {
+            let items: Vec<String> = items.iter().map(shown).collect();
+            format!("[{}]", items.join(", "))
+        }
+    }
+}
+
+fn shown_end(end: End) -> String {
+    match end {
+        End::Open => "None".into(),
+        End::Int(i) => shown(&Value::Int(i)),
+        End::Float(x) => shown(&Value::Float(x)),
+        End::Time(ns) => shown(&Value::Time(ns)),
+        End::Duration(ns) => shown(&Value::Duration(ns)),
+    }
+}
+
+/// A range as Python shows the tuple a caller would pass.
+fn shown_range(range: &Range) -> String {
+    format!("({}, {})", shown_end(range.start), shown_end(range.stop))
+}

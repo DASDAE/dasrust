@@ -138,6 +138,7 @@ fn query_json(query: &Query) -> Json {
         }
         Query::Equal(label) | Query::Glob(label) => Json::str(label.as_str()),
         Query::In(labels) => Json::List(labels.iter().map(|l| Json::str(l.as_str())).collect()),
+        Query::Value(value) => value_json(value),
     }
 }
 

@@ -225,6 +225,26 @@ mod tests {
         assert!(Glob::parse(&pattern).matches(&("a".repeat(6_000) + "b")));
     }
 
+    /// Seeded draws (splitmix64), so a failure repeats.
+    #[cfg(feature = "index")]
+    struct Draw(u64);
+
+    #[cfg(feature = "index")]
+    impl Draw {
+        /// A number below `n`.
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) % n as u64) as usize
+        }
+
+        fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+            items[self.below(items.len())]
+        }
+    }
+
     /// SQLite's own matcher: 0 for a match.
     #[cfg(feature = "index")]
     fn strglob(pattern: &str, text: &str) -> bool {
@@ -261,19 +281,11 @@ mod tests {
             0xDFFF,
             0,
         ];
-        // splitmix64, seeded, so a failure repeats
-        let mut state = 0x2545_F491_4F6C_DD1D_u64;
-        let mut draw = |n: usize| {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            ((z ^ (z >> 31)) % n as u64) as usize
-        };
         use super::text;
+        let mut draw = Draw(0x2545_F491_4F6C_DD1D);
         let mut points = |most: usize| -> Vec<u32> {
-            let len = draw(most + 1);
-            (0..len).map(|_| POINTS[draw(POINTS.len())]).collect()
+            let len = draw.below(most + 1);
+            (0..len).map(|_| draw.pick(POINTS)).collect()
         };
         for _ in 0..200_000 {
             let (pattern, label) = (points(8), points(8));
@@ -285,5 +297,132 @@ mod tests {
                 "{pattern:?} against {label:?}"
             );
         }
+    }
+
+    #[test]
+    #[cfg(feature = "index")]
+    fn built_globs_match_as_sqlite_matches() {
+        const CHARS: &[char] = &[
+            'a', 'b', 'c', 'd', 'x', '-', '^', ']', '[', '*', '?', 'é', '日', '😀', '\u{FFFD}',
+        ];
+        const LITERALS: &[char] = &['a', 'b', 'c', 'x', '-', '^', ']', 'é', '日', '😀'];
+        const MEMBERS: &[char] = &['a', 'b', 'x', 'é', '日', '😀'];
+        const RANGES: &[(char, char)] = &[
+            ('a', 'c'),
+            ('b', 'x'),
+            ('à', 'ö'),
+            ('日', '月'),
+            ('😀', '😂'),
+        ];
+        let point = |c: char, by: i32| {
+            (c as u32)
+                .checked_add_signed(by)
+                .and_then(char::from_u32)
+                .expect("a char")
+        };
+        let mut draw = Draw(0x51A7_E5C0_DE00_0001);
+        let (mut cases, mut matched) = (0, 0);
+        for _ in 0..20_000 {
+            // a pattern of up to 16 steps, a text it matches, and where in
+            // that text each set's character is, with the set's ranges
+            let (mut pattern, mut witness, mut sets) = (String::new(), vec![], vec![]);
+            for _ in 0..=draw.below(16) {
+                match draw.below(10) {
+                    0..=3 => {
+                        let c = draw.pick(LITERALS);
+                        pattern.push(c);
+                        witness.push(c);
+                    }
+                    4 => {
+                        pattern.push('?');
+                        witness.push(draw.pick(CHARS));
+                    }
+                    5 | 6 => {
+                        pattern.push('*');
+                        for _ in 0..draw.below(3) {
+                            witness.push(draw.pick(CHARS));
+                        }
+                    }
+                    _ => {
+                        let outside = draw.below(3) == 0;
+                        let (mut members, mut ranges) = (vec![], vec![]);
+                        pattern.push('[');
+                        if outside {
+                            pattern.push('^');
+                        }
+                        if draw.below(8) == 0 {
+                            pattern.push(']');
+                            members.push((']', ']'));
+                        }
+                        for _ in 0..=draw.below(3) {
+                            if draw.below(2) == 0 {
+                                let c = draw.pick(MEMBERS);
+                                pattern.push(c);
+                                members.push((c, c));
+                            } else {
+                                let (lo, hi) = draw.pick(RANGES);
+                                pattern.extend([lo, '-', hi]);
+                                members.push((lo, hi));
+                                ranges.push((lo, hi));
+                            }
+                        }
+                        if draw.below(8) == 0 {
+                            pattern.push('-');
+                            members.push(('-', '-'));
+                        }
+                        pattern.push(']');
+                        let held = |c: char| members.iter().any(|&(lo, hi)| lo <= c && c <= hi);
+                        let c = if outside {
+                            let others: Vec<char> =
+                                CHARS.iter().copied().filter(|&c| !held(c)).collect();
+                            draw.pick(&others)
+                        } else {
+                            let (lo, hi) = draw.pick(&members);
+                            draw.pick(&[
+                                lo,
+                                hi,
+                                char::from_u32((lo as u32 + hi as u32) / 2).unwrap(),
+                            ])
+                        };
+                        sets.push((witness.len(), ranges));
+                        witness.push(c);
+                    }
+                }
+            }
+            // the witness, then one character deleted, inserted or changed,
+            // then a range's ends and the characters just past them
+            let mut texts = vec![witness.clone()];
+            if !witness.is_empty() {
+                let mut text = witness.clone();
+                text.remove(draw.below(text.len()));
+                texts.push(text);
+                let mut text = witness.clone();
+                text[draw.below(witness.len())] = draw.pick(CHARS);
+                texts.push(text);
+            }
+            let mut text = witness.clone();
+            text.insert(draw.below(witness.len() + 1), draw.pick(CHARS));
+            texts.push(text);
+            let ranged: Vec<_> = sets.iter().filter(|(_, r)| !r.is_empty()).collect();
+            if !ranged.is_empty() {
+                let (at, ranges) = ranged[draw.below(ranged.len())];
+                let (lo, hi) = draw.pick(ranges);
+                for c in [lo, hi, point(lo, -1), point(hi, 1)] {
+                    let mut text = witness.clone();
+                    text[*at] = c;
+                    texts.push(text);
+                }
+            }
+            let glob = Glob::parse(&pattern);
+            for (i, text) in texts.iter().enumerate() {
+                let text: String = text.iter().collect();
+                let sqlite = strglob(&pattern, &text);
+                assert_eq!(glob.matches(&text), sqlite, "{pattern:?} against {text:?}");
+                assert!(i > 0 || sqlite, "{text:?} was built to match {pattern:?}");
+                (cases, matched) = (cases + 1, matched + usize::from(sqlite));
+            }
+        }
+        // past the witnesses, a fair share of the mutations match too
+        assert!(matched * 10 >= cases * 3, "{matched} of {cases} matched");
     }
 }

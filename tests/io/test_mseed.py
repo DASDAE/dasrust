@@ -164,6 +164,7 @@ def corrected(raw, correction, applied):
     return b"".join(out)
 
 
+FRACTIONAL = {"rate": 1024.0, "encoding": "int32", "version": 3, "reclen": 8192}
 EMPTY = records(np.array([], "int32"), encoding="int32", version=3)
 
 # Files the kernel reads: each a way to write one.
@@ -241,8 +242,26 @@ WRITTEN = {
     "float_and_double": lambda: (
         station("A", encoding="float32") + station("B", encoding="float64")
     ),
-    # record ends at half nanoseconds, each start rounded by the writer
-    "fractional_rate": lambda: station("A", rate=1024.0, count=3000, reclen=256),
+    # records ending at fractions of a nanosecond, each start the writer's
+    # rounding, merged within a nanosecond of where the last ends; version
+    # 2 starts, to the microsecond, split them all
+    "fractional_rate": lambda: station(
+        "A", rate=1024.0, count=3000, reclen=256, version=3
+    ),
+    "fractional_rate_v2": lambda: station("A", rate=1024.0, count=3000, reclen=256),
+    # a record starting 1 or 2 ns off where the last ends (1009 samples at
+    # 1024 Hz, 985,351,562.5 ns): merged, then split
+    **{
+        f"off_by_{name}": (
+            lambda delta=delta: (
+                records(samples("int32", 1009), **FRACTIONAL)
+                + records(
+                    samples("int32", 3), start=START + 985_351_562 + delta, **FRACTIONAL
+                )
+            )
+        )
+        for name, delta in [("-2ns", -2), ("-1ns", -1), ("1ns", 1), ("2ns", 2)]
+    },
     "slow": lambda: station("A", rate=0.1, version=3) + station("B", rate=-10.0),
     "fast": lambda: station("A", rate=40_000.0),
     "uneven_rate": lambda: station("A", rate=33.3333, version=3),

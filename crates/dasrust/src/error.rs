@@ -4,8 +4,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use dasrust_core::error::{Arg, Error as CoreError, Kind};
-use dasrust_core::values::text::py_repr;
+use dasrust_core::error::{Error as CoreError, Kind};
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -73,7 +72,7 @@ impl fmt::Display for Error {
                 write!(f, "Data of shape {found:?} where {expected:?} is expected.")
             }
             Error::DType { asked, held } => write!(f, "Data of {held} viewed as {asked}."),
-            Error::Core(e) => write!(f, "{:?}: {}", e.kind, message(e)),
+            Error::Core(e) => write!(f, "{:?}: {}", e.kind, e.message()),
         }
     }
 }
@@ -88,46 +87,11 @@ impl std::error::Error for Error {
     }
 }
 
-/// An engine error's message: each field of its template filled with its
-/// argument in turn, as Rust shows it.
-fn message(error: &CoreError) -> String {
-    let mut args = error.args.iter();
-    let mut out = String::new();
-    let mut rest = error.template.as_str();
-    while let Some(at) = rest.find(['{', '}']) {
-        out.push_str(&rest[..at]);
-        let tail = &rest[at..];
-        if tail.starts_with("{{") || tail.starts_with("}}") {
-            out.push_str(&tail[..1]);
-            rest = &tail[2..];
-            continue;
-        }
-        let end = tail.find('}').map_or(tail.len(), |e| e + 1);
-        let repr = tail[..end].contains("!r");
-        if let Some(arg) = args.next() {
-            out.push_str(&arg_text(arg, repr));
-        }
-        rest = &tail[end..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn arg_text(arg: &Arg, repr: bool) -> String {
-    match arg {
-        Arg::Str(s) if repr => py_repr(s),
-        Arg::Str(s) => s.clone(),
-        Arg::Int(i) => i.to_string(),
-        Arg::Float(x) => x.to_string(),
-        Arg::DType(d) => d.to_string(),
-        other => format!("{other:?}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dasrust_core::error::Kind;
+    use crate::coords::{exact_time, labels, manager, range};
+    use crate::select::{End, Query, Range, select_indexers};
 
     #[test]
     fn an_engine_error_shows_its_message_filled() {
@@ -141,5 +105,45 @@ mod tests {
             shown,
             "Coord: No coordinate named depth in {the} manager; 'time' is."
         );
+    }
+
+    #[test]
+    fn a_managers_refusals_read_as_dascores() {
+        // dascore's messages for the same two coordinate managers
+        let channel = || ("channel", None, range(0i64, 1, 2, None).unwrap());
+        let station = ("station", Some("depth"), labels(&["A", "B"]).unwrap());
+        let out = manager(&["channel"], vec![channel(), station]).unwrap_err();
+        assert_eq!(
+            out.to_string(),
+            "Coord: Coordinate specified invalid dimension(s) {'depth'}. \
+             Valid dimensions are ('channel',)"
+        );
+        let out = manager(&["channel", "time"], vec![channel()]).unwrap_err();
+        assert!(
+            (out.to_string())
+                .ends_with("All dimensions must have coordinates, {'time'} are missing."),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn an_end_of_another_kind_is_shown_as_a_caller_passes_it() {
+        let coords = manager(
+            &["time"],
+            vec![("time", None, exact_time(0, 1.into(), 3).unwrap())],
+        )
+        .unwrap();
+        let ends = [
+            (End::Int(0), "0"),
+            (End::Float(1.0), "1.0"),
+            (End::Duration(5), "np.timedelta64(5,'ns')"),
+        ];
+        for (end, shown) in ends {
+            let asked = [("time", Query::Range(Range::new(end, End::Open)))];
+            let out = select_indexers(&coords, &asked).unwrap_err();
+            let message =
+                format!("A range end of {shown} does not select labels of datetime64[ns].");
+            assert_eq!(out.to_string(), format!("Type: {message}"));
+        }
     }
 }

@@ -9,6 +9,8 @@ use std::fmt;
 
 use crate::values::{DType, Erased, Num, NumError};
 
+mod text;
+
 /// The class an error is raised as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -210,9 +212,12 @@ impl Error {
         Error::text(Kind::Overflow, message)
     }
 
-    /// The message of an error with no arguments.
+    /// The message, filled without Python: each argument as `str.format`
+    /// shows it, numbers as numpy prints them, but a set in sorted or
+    /// given order, an array unpadded, and a coordinate or a caller's
+    /// input as a placeholder.
     pub fn message(&self) -> String {
-        self.template.replace("{{", "{").replace("}}", "}")
+        text::filled(&self.template, &self.args)
     }
 }
 

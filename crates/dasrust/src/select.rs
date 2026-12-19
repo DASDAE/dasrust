@@ -12,7 +12,7 @@ use dasrust_core::coords::index::{self, Slice, Span};
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::select::{self as coord_select, Bound, Chosen, Indexer as Picked};
 use dasrust_core::coords::string::StringCoord;
-use dasrust_core::error::Kind;
+use dasrust_core::error::{Arg, Kind};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::index::{Item, Key, index_coord};
 use dasrust_core::manager::select::{apply, check_relative, groups};
@@ -334,19 +334,32 @@ fn bound(coord: &NumericCoord, end: End) -> Result<Bound> {
         DType::Time(t) => Some(t.delta),
         _ => None,
     };
-    let value = match (end, time) {
-        (End::Open, _) => return Ok(Bound::Open),
-        (End::Time(ns), Some(false)) => Num::ns(ns, false),
-        (End::Duration(ns), Some(true)) => Num::ns(ns, true),
-        (End::Int(i), None) => Num::PyInt(i.into()),
-        (End::Float(x), None) => Num::PyFloat(x),
-        (end, _) => {
-            let held = coord.dtype.name();
-            let message = format!("A range end of {end:?} does not select labels of {held}.");
-            return Err(Error::select(Kind::Type, message));
-        }
+    let Some(value) = end_num(end) else {
+        return Ok(Bound::Open);
     };
+    let fits = matches!(
+        (end, time),
+        (End::Time(_), Some(false))
+            | (End::Duration(_), Some(true))
+            | (End::Int(_) | End::Float(_), None)
+    );
+    if !fits {
+        let (end, held) = (Arg::Num(value).text(true), coord.dtype.name());
+        let message = format!("A range end of {end} does not select labels of {held}.");
+        return Err(Error::select(Kind::Type, message));
+    }
     Ok(Bound::Value(value))
+}
+
+/// The number an end holds, as a Python caller would pass it.
+fn end_num(end: End) -> Option<Num> {
+    Some(match end {
+        End::Open => return None,
+        End::Time(ns) => Num::ns(ns, false),
+        End::Duration(ns) => Num::ns(ns, true),
+        End::Int(i) => Num::PyInt(i.into()),
+        End::Float(x) => Num::PyFloat(x),
+    })
 }
 
 /// Where a mask is true (`np.flatnonzero`).

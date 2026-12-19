@@ -4,6 +4,7 @@
 //! suite keeps equal to dascore's.
 
 mod patch;
+mod process;
 mod read;
 mod spool;
 
@@ -13,6 +14,7 @@ use pyo3::prelude::*;
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = PyModule::new(parent.py(), "_rust_api")?;
     patch::register(&m)?;
+    process::register(&m)?;
     read::register(&m)?;
     spool::register(&m)?;
     parent.add_submodule(&m)

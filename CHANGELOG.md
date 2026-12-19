@@ -11,7 +11,11 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ### Rust API
 
-- Added: `array`, `times` and `durations` make a coordinate of an array's labels, evenly spaced ones held as their grid; `same_coords` compares two coordinate managers as dascore's `==` does; `set_threads` sizes the engine's pool before it starts (#35).
+- `Patch::pass_filter`: dascore's Butterworth filter along a dimension, its limits plain numbers or numbers of units, its sections designed in Rust.
+- `Patch::notch_filter`: dascore's notch at a frequency along one or more dimensions.
+- `array`, `times` and `durations`: the coordinate of an array's labels, evenly spaced ones held as their grid (#35).
+- `same_coords`: whether two coordinate managers are equal, as dascore's `==` compares them (#35).
+- `set_threads`: the size of the engine's pool, set before it starts (#35).
 
 ## [0.0.1] - 2026-12-19
 

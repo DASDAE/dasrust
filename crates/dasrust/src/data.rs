@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use arrow_buffer::{ArrowNativeType, Buffer, MutableBuffer};
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::kernels::dense::Dense;
+use dasrust_core::kernels::lanes::{self, Sample};
+use dasrust_core::kernels::ops::Float;
 use dasrust_core::layout::{addressable, c_layout};
 use dasrust_core::lazy::block::Block;
 use dasrust_core::lazy::fill::{self, Host, NoReaders, Place};
@@ -242,6 +244,81 @@ impl Data {
         let recipe = dense_recipe(&dense, dtype)?;
         let shape = dense.shape().to_vec();
         Ok(Data::of(recipe, shape, Some(dense)))
+    }
+
+    /// Samples a kernel made, of `float`.
+    pub(crate) fn made(dense: Dense, float: Float) -> Result<Data> {
+        let dtype = match float {
+            Float::F32 => native::<f32>(),
+            _ => native::<f64>(),
+        };
+        Data::of_dense(dense, dtype)
+    }
+
+    /// The samples as the kernels take them: float32 and float64 where they
+    /// lie, unless they share bytes (a broadcast), and integers and bools
+    /// as float64, as numpy promotes them. Refused for any other. Lazy
+    /// samples are read for the caller alone, and these data stay lazy.
+    pub(crate) fn floats(&self) -> Result<(Dense, Float)> {
+        macro_rules! widened {
+            ($($dtype:pat => $t:ty),* $(,)?) => {
+                match &self.dtype().dtype {
+                    DType::Float(FloatTy::F32) => Ok((self.apart()?.distinct::<f32>()?, Float::F32)),
+                    DType::Float(FloatTy::F64) => Ok((self.apart()?.distinct::<f64>()?, Float::F64)),
+                    DType::Bool => {
+                        let read = self.apart()?;
+                        let held = lanes::view::<u8>(read.loaded()?);
+                        // any byte but zero is true
+                        let out = held.map(|x| lanes::dense_of(x.mapv(|b| (b != 0) as u8 as f64)));
+                        Ok((out.ok_or_else(|| outside("Samples"))?, Float::F64))
+                    }
+                    $($dtype => {
+                        let out = self.apart()?.view::<$t>()?.mapv(|v| v as f64);
+                        Ok((lanes::dense_of(out), Float::F64))
+                    })*
+                    _ => {
+                        let held = self.dtype().name();
+                        let msg = format!("Data of {held} are not processed.");
+                        Err(CoreError::text(Kind::Type, msg).into())
+                    }
+                }
+            };
+        }
+        widened! {
+            DType::Int(IntTy::I8) => i8,
+            DType::Int(IntTy::I16) => i16,
+            DType::Int(IntTy::I32) => i32,
+            DType::Int(IntTy::I64) => i64,
+            DType::Int(IntTy::U8) => u8,
+            DType::Int(IntTy::U16) => u16,
+            DType::Int(IntTy::U32) => u32,
+            DType::Int(IntTy::U64) => u64,
+        }
+    }
+
+    /// These data in memory, read into a cache of their own where they are
+    /// lazy, so a patch, and the spool it is of, does not keep what one
+    /// operation read.
+    fn apart(&self) -> Result<Data> {
+        if self.is_loaded() {
+            return Ok(self.clone());
+        }
+        let _entered = self.entered()?;
+        let read = Data {
+            loaded: Arc::default(),
+            ..self.clone()
+        };
+        read.load()?;
+        Ok(read)
+    }
+
+    /// The array in memory, a copy of it where its elements share bytes.
+    fn distinct<T: Element + Sample>(&self) -> Result<Dense> {
+        let dense = self.loaded()?;
+        Ok(match lanes::view::<T>(dense) {
+            Some(_) => dense.clone(),
+            None => lanes::dense_of(self.view::<T>()?.to_owned()),
+        })
     }
 
     /// Samples in memory the caller holds, read in place: the element at
@@ -497,16 +574,20 @@ impl Data {
         }
     }
 
+    /// The cache entered by this thread, to fill it: a fill asking for its
+    /// own data would wait on itself for ever (`Region`).
+    fn entered(&self) -> Result<Filling> {
+        Filling::enter(&self.loaded).ok_or_else(|| {
+            let msg = "A fill asked for the data it fills, as a region's start may not.";
+            CoreError::text(Kind::Value, msg).into()
+        })
+    }
+
     fn loaded(&self) -> Result<&Dense> {
         if let Some(dense) = self.loaded.dense.get() {
             return Ok(dense);
         }
-        // a fill asking for its own data on this thread would wait on
-        // itself for ever (`Region`)
-        let Some(_entered) = Filling::enter(&self.loaded) else {
-            let msg = "A fill asked for the data it fills, as a region's start may not.";
-            return Err(CoreError::text(Kind::Value, msg).into());
-        };
+        let _entered = self.entered()?;
         let _filling = locked(&self.loaded.filling);
         if let Some(dense) = self.loaded.dense.get() {
             return Ok(dense);
@@ -740,6 +821,16 @@ mod tests {
         assert_eq!(view.as_ptr(), at);
         assert_eq!(view[[1, 2]], 5.0);
         assert!(data.is_loaded());
+    }
+
+    #[test]
+    fn any_byte_but_zero_is_true() {
+        let bytes = Buffer::from_vec(vec![0u8, 1, 255]);
+        let dense = Dense::viewing(bytes, 0, vec![3], vec![1], 1).unwrap();
+        let data = Data::of_dense(dense, CoordDType::native(DType::Bool)).unwrap();
+        let (dense, _) = data.floats().unwrap();
+        let floats = lanes::view::<f64>(&dense).unwrap();
+        assert_eq!(listed(floats), [0.0, 1.0, 1.0]);
     }
 
     #[test]

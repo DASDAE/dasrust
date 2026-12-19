@@ -7,7 +7,7 @@
 - **It is** the surface a Rust crate pins: five types (`Patch`, `Data`, `Attrs`, `Spool`, `Error`), constructors for the coordinates a caller states, selection by value and by sample, transposes and attrs updates, and memory spools. It has no pyo3; it builds on the core's data model and kernels and forwards the core's other features under their names (`docs/design/features.md`).
 - **Its logic is the core's.** Python-free orchestration that the core lacks (select across a manager, reads, building spools) is written in the core, and the facade calls it. Until A2 merges, select's orchestration and the ids it stamps live in the facade (`select.rs`, `ids.rs`), marked to move to the core's `manager::query`. The label and manager builders moved into the core proper (`StringCoord::of_labels`, `manager::build::of_coords`), and the readers' builders call them.
 - **It is not** a Python API, and it does not replace the bindings (section 4).
-- **Not yet:** directory spools (P2b), masks, value arrays and relative selects, DASDAE reads, writers, units beyond reading a `*_units` query (patches' units are strings), processing.
+- **Not yet:** directory spools (P2b), masks, value arrays and relative selects, DASDAE reads, writers, units beyond reading a `*_units` query and a processing method's amounts (patches' units are strings), and the processing methods not listed in 2.8.
 
 ## 2. The types
 
@@ -157,6 +157,23 @@ The merge needs only the `spool` feature. It plans with dascore's config default
 
 Cost (2026-12-19, release, best of 25, a shared 24-core machine): a spool of seis's day, 24 hour-long 100 Hz float32 traces at each of 50 stations (1,200 members, each with the five NSLC text coordinates, over one shared array), merges into a spool of 50 outputs in 4 ms, `Spool::new` before it (1.5 ms) not counted: it plans over the rows the view already holds, and assembles nothing. Reading every output by `iter`, each assembled with its data unread, takes 2.3 ms more, and `load_all`, 1.7 GB, 111 ms. Where the odd hours start a tenth of a sample late, so the grid moves a label of every output, the merge takes as long, and reading the outputs costs what it does on the grid (3 runs each at a load of 8-10): `get` 52-60 µs, `iter` 2.6-3.1 ms, `load_all` 94-116 ms, where on the grid they took 56-83 µs, 2.9-3.7 ms and 99-246 ms. The regrid id, which hashes an output's 8.64 million labels, is worked out when its attrs are first read: 16-23 ms with its blocks on the pool, and 0.13 ms for that output read again.
 
+### 2.8 Processing
+
+`process/` holds dascore's processing methods, each a method of `Patch` under dascore's name. Each is a step over a kernel of the core, as dascore's processor is over its numpy kernel: it works out what the kernel takes of the coordinates, and what the result's coordinates are, refusing what dascore refuses with its class and message, and runs the kernel (`dasrust_core::kernels`). No arithmetic is written here.
+
+- **Arguments.** What dascore requires is an argument: the dimension, then what is asked of it. What dascore has a default for is a field of an options struct named after dascore's processor, `#[non_exhaustive]` and built from `Default` by builder methods, as `Merge` is. An `Amount` is a number or a number of units (`2.5`, `(200.0, "ft")`), units read by the units core; one it leaves to pint is `Error::NeedsDascore`.
+- **Data.** A method reads a lazy patch whole, and its result is in memory, where dascore's lazy backend plans some steps over the pieces of a read; a selection made first is all that is read. What it read is let go: the patch stays lazy, as dascore's does, so filtering a spool's members one by one holds one at a time. A patch several methods are called on is best loaded first. float32 data stay float32, and integers and bools are computed in float64. Where the bindings hand data a kernel declines to dascore's numpy kernel (NaN, mostly), the Rust API runs the kernel on them, as far as it gives numpy's answer there.
+- **Attrs.** The call's line is added to `history`, as dascore spells it with `patch_history="standard"`, and the data id is derived from the operation's, its params the arguments not at their defaults, as dascore's processors give it (`process/call.rs`). An open end is spelled None (2.3).
+
+| method | dascore's | kernel |
+|---|---|---|
+| `pass_filter(dim, band, &PassFilter)` | `pass_filter(dim=(low, high), corners=4, zerophase=True)` | `kernels::design` for the sections, `kernels::filter` to run them |
+| `notch_filter(&[(dim, at), ...], q)` | `notch_filter(q, dim=at, ...)` | `kernels::design` for the section, `kernels::iir` to run it |
+
+`Band` is the range of `pass_filter`: `(low, high).into()`, `Band::above(low)` or `Band::below(high)`.
+
+`tests/rust_api/test_process.py` runs each method through the test hooks beside dasrust's Python patch: along each axis, for each dtype, option, unit and refusal, message included, and compares the design with scipy's sections over orders and corners.
+
 ## 3. What seis can pin
 
 seis takes a release from crates.io from 0.0.1 on (`docs/releasing.md`), or pins a commit of this repository. Releases before 0.1 may change any of this; `CHANGELOG.md` lists each change.
@@ -179,6 +196,7 @@ seis takes a release from crates.io from 0.0.1 on (`docs/releasing.md`), or pins
 - **Re-exported from the core:** `Coord`, `CoordManager`, `CoordDType`, `DType`, `Region`. Their methods are the core's, which follows dascore's Python and may change; use them through this crate's functions, `Coordinate` for a coordinate's labels.
 - **Stable from P2a:** `Spool` (`new`, `len`, `is_empty`, `get`, `iter`, `select`, `iselect`, `load_all`, `Clone`) and `Query::Value`.
 - **Added by P2c, not yet stable:** `Spool::merge(dim)` and `merge_with(dim, &Merge)`; `Merge`, `#[non_exhaustive]`, built from `Default` by its builder methods, and `Tolerance`, `Conflict` and `Missing`, non-exhaustive; `Error::Unmerged { why, output }` and `Error::NeedsDascore { why }`, non-exhaustive.
+- **Added by processing, not yet stable:** `Patch::pass_filter`, `Patch::notch_filter`, `PassFilter`, `Band` and `Amount`.
 - **Added for seis's patches, not yet stable:** `array`, `times` and `durations`, the coordinate `get_coord(data=)` makes of an array's labels; `same_coords`, dascore's `==` of two managers; `set_threads`, so a program with a thread setting of its own can size the engine's pool by it before the pool starts.
 - **Not stable:** `Data::lazy` and `Recipe`, which readers use; `relation`, hidden, the relation a memory spool of Rust patches reads, for the parity tests; `KINDS` and `SAMPLING_TOLERANCE`, hidden, the config a merge plans with, for its guard test; `READERS`, `Reader`, `Snapped`, `detection_order`, `base_attrs` and `MAX_SHIFT`, the tables reads follow, published for the parity tests.
 

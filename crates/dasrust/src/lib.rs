@@ -16,6 +16,7 @@ mod ids;
 #[cfg(feature = "spool")]
 mod merge;
 mod patch;
+mod process;
 #[cfg(feature = "readers")]
 mod read;
 mod select;
@@ -38,6 +39,7 @@ pub use merge::{Conflict, Merge, Missing, Tolerance};
 #[doc(hidden)]
 pub use merge::{KINDS, SAMPLING_TOLERANCE};
 pub use patch::Patch;
+pub use process::{Amount, Band, PassFilter};
 #[cfg(feature = "readers")]
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};
 #[cfg(feature = "readers")]

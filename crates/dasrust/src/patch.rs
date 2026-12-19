@@ -132,7 +132,7 @@ impl Patch {
     }
 
     /// Another patch made of this one, its source kept.
-    fn made(&self, coords: CoordManager, attrs: Attrs, data: Data) -> Patch {
+    pub(crate) fn made(&self, coords: CoordManager, attrs: Attrs, data: Data) -> Patch {
         let source = self.0.source_key.clone();
         Patch(Arc::new(Inner::new(coords, attrs, data, source)))
     }

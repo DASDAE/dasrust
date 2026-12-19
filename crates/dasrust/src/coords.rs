@@ -28,7 +28,7 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// A number evenly spaced labels are counted in.
+/// A plain number, an int kept apart from a float as dascore keeps them.
 pub trait Number: Copy + sealed::Sealed {
     /// As dascore reads a Python number of this kind.
     fn num(self) -> Num;

@@ -126,20 +126,70 @@ pub(crate) fn merged(parents: &[&str], dim: &str, offsets: &[usize]) -> String {
 }
 
 /// The id of putting `dim`'s labels on a grid (`_regridded`): its dtype,
-/// its units, and the labels themselves, as `label_block`s.
+/// its units' quantity (`grid_quantity`), which the caller has read, and
+/// the labels themselves, as `label_block`s.
 #[cfg(feature = "spool")]
 pub(crate) fn regrid_operation(
     dim: &str,
-    (dtype, units): (&str, Option<&str>),
+    (dtype, units): (&str, Json),
     labels: Vec<Json>,
 ) -> String {
     let params = vec![
         ("dim".to_string(), Json::str(dim)),
         ("dtype".to_string(), Json::str(dtype)),
-        ("units".to_string(), units.map_or(Json::Null, quantity)),
+        ("units".to_string(), units),
         ("labels".to_string(), Json::List(labels)),
     ];
     operation("Regrid", params)
+}
+
+/// A grid's unit string as `encode` spells the quantity dascore's grid
+/// holds, which a stretch's grid reads again from dascore's spelling of
+/// the units (`get_quantity(get_quantity_str(...))`): "m/m", spelled
+/// "dimensionless", is `[1, ""]`; "10 s", spelled "10 second", is `[10,
+/// "s"]`, a number before units of magnitude one keeping its type, or a
+/// float where the units' is. None where the core cannot say: units it
+/// leaves to pint, such as "km/2", or a number before units whose spelling
+/// would not read back as them.
+#[cfg(feature = "spool")]
+pub(crate) fn grid_quantity(text: &str) -> Option<Json> {
+    let reads = &mut Reads::default();
+    if let Some(spelled) = units::spelled(text, reads) {
+        return Some(spelled.map_or(Json::Null, |s| quantity_json(&s)));
+    }
+    let (number, rest) = text.split_once(' ')?;
+    let number = literal(number)?;
+    let Some(Some(spelling)) = units::spelling(rest, reads) else {
+        return None;
+    };
+    let Some(Some((one, symbols))) = units::encoded(rest, reads).filter(|_| spelling.back) else {
+        return None;
+    };
+    let magnitude = match number.mul(one)? {
+        Num::Int(n) => Json::Int(n),
+        Num::Float(x) => float_json(x),
+    };
+    Some(tagged(
+        "$quantity",
+        Json::List(vec![magnitude, Json::str(&symbols)]),
+    ))
+}
+
+/// A number as Python reads its literal: digits an int, a decimal or an
+/// exponent a float.
+#[cfg(feature = "spool")]
+fn literal(text: &str) -> Option<Num> {
+    let plain = text.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        && text
+            .chars()
+            .all(|c| c.is_ascii_digit() || ".eE+-".contains(c));
+    if !plain {
+        return None;
+    }
+    match text.parse::<i128>() {
+        Ok(n) => Some(Num::Int(n)),
+        Err(_) => text.parse::<f64>().ok().map(Num::Float),
+    }
 }
 
 /// One block of a grid's labels, of dtype `descr` and `bytes`: an array
@@ -157,41 +207,6 @@ pub(crate) fn label_block(descr: &str, n: usize, bytes: &[u8]) -> Json {
     ];
     let pair = Json::List(vec![Json::str("$array"), Json::Dict(held)]);
     tagged("$dict", Json::List(vec![pair]))
-}
-
-/// A unit string as `encode` spells the quantity it reads as
-/// (`f"{units:~}"`): spelled as dascore spells it, abbreviated, "m" for
-/// "meter", where the core reads it; then the magnitude it starts with,
-/// else 1, and its symbols. The quantity is the string evaluated, so its
-/// magnitude is a float where it divides or takes a power no whole number
-/// gives, as Python's arithmetic makes one.
-#[cfg(feature = "spool")]
-fn quantity(units: &str) -> Json {
-    let spelled = units::spelled(units, &mut Default::default()).flatten();
-    let units = spelled.as_deref().unwrap_or(units);
-    let (stated, symbols) = match units.split_once(' ') {
-        Some((head, rest)) if head.parse::<f64>().is_ok() => (Some(head), rest),
-        _ if units.parse::<f64>().is_ok() => (Some(units), ""),
-        _ => (None, units),
-    };
-    let symbols = match symbols {
-        "dimensionless" => String::new(),
-        s if s.starts_with('/') => format!("1 {s}"),
-        s => s.to_string(),
-    };
-    let fraction = |power: &str| {
-        power
-            .split(' ')
-            .next()
-            .is_some_and(|p| p.parse::<u32>().is_err())
-    };
-    let divides = symbols.contains('/') || symbols.split(" ** ").skip(1).any(fraction);
-    let whole = stated.map_or(Some(1), |s| s.parse::<i128>().ok());
-    let magnitude = match whole {
-        Some(n) if !divides => Json::Int(n),
-        _ => float_json(stated.and_then(|s| s.parse().ok()).unwrap_or(1.0)),
-    };
-    tagged("$quantity", Json::List(vec![magnitude, Json::Str(symbols)]))
 }
 
 /// `fold_origin_ids`: the distinct origins in the order first met, one

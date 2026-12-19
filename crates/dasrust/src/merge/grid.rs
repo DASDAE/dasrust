@@ -18,9 +18,10 @@ use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::{CoordManager, reshape};
 use dasrust_core::plan::output::Stretch;
 use dasrust_core::pool;
+use dasrust_core::values::ids::Json;
 use dasrust_core::values::{Column, CoordDType, DType, Num, TimeTy};
 
-use crate::attrs::Attrs;
+use crate::attrs::{Attrs, Value};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
 use crate::error::{Error, Result};
@@ -176,7 +177,9 @@ pub(crate) type Regrid = Arc<OnceLock<String>>;
 /// attrs; where the grid moved a label, given with it and the output's
 /// `Regrid`, the grid joins their data id (`_regridded`) when the attrs are
 /// first read, as nothing that reads its samples needs it. A time grid
-/// nanoseconds cannot hold is refused at once, as dascore refuses it.
+/// nanoseconds cannot hold is refused at once, as dascore refuses it, and
+/// one in units whose quantity only pint can say (`km/2`) is declined
+/// where the id would hold it.
 pub(crate) fn on_grid(
     data: Data,
     coords: CoordManager,
@@ -188,10 +191,25 @@ pub(crate) fn on_grid(
         return Patch::new(data, coords, attrs);
     };
     held_in_ns(grid)?;
+    let units = match grid.units.as_deref() {
+        None => Json::Null,
+        Some(units) => match ids::grid_quantity(units) {
+            Some(quantity) => quantity,
+            None if !identified(&attrs) => Json::Null,
+            None => {
+                let why = format!(
+                    "its grid in {units:?} would join the data id as a quantity this crate \
+                     cannot read"
+                );
+                return Err(Error::unmerged(why));
+            }
+        },
+    };
     let (dim, grid, operation) = (dim.to_string(), grid.clone(), operation.clone());
     Patch::stamped(data, coords, move || {
         let operation = operation.get_or_init(|| {
-            regrid_operation(&dim, &grid).expect("a grid whose ends nanoseconds hold")
+            regrid_operation(&dim, &grid, units.clone())
+                .expect("a grid whose ends nanoseconds hold")
         });
         ids::restamped(&attrs, |base| ids::derived(base, operation))
     })
@@ -348,7 +366,7 @@ fn labels_in(coord: &Arc<NumericCoord>, start: usize, stop: usize) -> Result<Col
 /// The id of labelling `dim` with this grid (`_regridded`), its labels
 /// hashed a block at a time, times as nanoseconds whatever unit they count
 /// (`_normalize_array`).
-fn regrid_operation(dim: &str, grid: &Arc<NumericCoord>) -> Result<String> {
+fn regrid_operation(dim: &str, grid: &Arc<NumericCoord>, units: Json) -> Result<String> {
     let hashed = match grid.num_dtype() {
         DType::Time(ty) => DType::Time(TimeTy::ns(ty.delta)),
         other => other.clone(),
@@ -364,8 +382,16 @@ fn regrid_operation(dim: &str, grid: &Arc<NumericCoord>) -> Result<String> {
         Ok(ids::label_block(&descr, stop - start, &labels.to_bytes()))
     });
     let blocks = blocks.into_iter().collect::<Result<Vec<_>>>()?;
-    let shown = (grid.dtype.name(), grid.units.as_deref());
-    Ok(ids::regrid_operation(dim, (&shown.0, shown.1), blocks))
+    Ok(ids::regrid_operation(
+        dim,
+        (&grid.dtype.name(), units),
+        blocks,
+    ))
+}
+
+/// Whether attrs name their data, so an operation derives their id.
+fn identified(attrs: &Attrs) -> bool {
+    matches!(attrs.get("data_id"), Some(Value::Str(id)) if !id.is_empty())
 }
 
 /// `_times_as_nanoseconds`' refusal of times nanoseconds cannot hold.

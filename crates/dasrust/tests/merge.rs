@@ -276,18 +276,72 @@ fn riders_in_units_spelled_two_ways_join() {
 }
 
 /// A grid in units spelled out joins the id as dascore spells the
-/// quantity, `[1, "m"]` for "meter": dascore 1.0.0b1's id for these
-/// members, whose second moves onto the grid.
+/// quantity it reads again from dascore's spelling of them, `[1, "m"]` for
+/// "meter", `[1, ""]` for "m/m" (spelled "dimensionless") and `[2, "m"]`
+/// for "2 m": dascore 1.0.0b1's ids for these members, whose second moves
+/// onto the grid.
 #[test]
 fn a_grid_in_units_spelled_out_joins_the_id_abbreviated() {
+    let ids = [
+        ("meter", "b4b4f55c65f8e73f4f3fd7ec29108147"),
+        ("m/m", "0d79081fb7d3d7cfa834fee32f644aaa"),
+        ("dimensionless", "0d79081fb7d3d7cfa834fee32f644aaa"),
+        ("2 m", "a2968689e70896edb0ddaf4ceadd4696"),
+        ("0.5 m", "2bce23abc181a3f77ac7dc826dd326a2"),
+        ("m/s", "bd0f96e4634dd43954420003b6a187f4"),
+        ("Hz", "a210d94a7ae19378816c6ea4fdd6361c"),
+        ("1/s", "fa4b125cbd59e333002e028a6440a1ec"),
+        ("m**0.5", "db608e6570a9e4291e23bbe144d34ddc"),
+    ];
+    let mut wrong = vec![];
+    for (units, id) in ids {
+        let got = regridded_id(units);
+        if got.as_deref() != Some(id) {
+            wrong.push((units, got));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// A grid in units whose quantity only pint can say, a magnitude the
+/// units make (`km/2`, `[0.5, "km"]` in dascore), is declined where its id
+/// would hold it, and merges where its labels stay or the members name no
+/// data.
+#[test]
+fn a_grid_in_units_only_pint_reads_is_declined_where_its_id_needs_them() {
+    for units in ["km/2", "m*2"] {
+        let Err(Error::Unmerged { why, .. }) = regridded(units, true) else {
+            panic!("{units} declined");
+        };
+        assert!(why.contains("cannot read"), "{why}");
+        assert_eq!(shapes(&regridded(units, false).unwrap()), [[10]]);
+        let on_grid = [along(0, 5, units), along(5, 5, units)];
+        assert_eq!(shapes(&merge(&on_grid, "distance").unwrap()), [[10]]);
+    }
+}
+
+/// The data id of a merge of two distances in `units`, the second moved
+/// onto the first's grid.
+fn regridded_id(units: &str) -> Option<String> {
+    let [out] = <[Patch; 1]>::try_from(regridded(units, true).unwrap()).unwrap();
+    match out.attrs().get("data_id") {
+        Some(Value::Str(id)) => Some(id.to_string()),
+        _ => None,
+    }
+}
+
+/// Two distances in `units` merged, the second moved onto the first's
+/// grid, each naming its data where `named`.
+fn regridded(units: &str, named: bool) -> Result<Vec<Patch>> {
     let at = |start: f64, k: usize| {
-        let distance = range(start, 1.0, 5, Some("meter")).unwrap();
+        let distance = range(start, 1.0, 5, Some(units)).unwrap();
         let coords = manager(&["distance"], vec![("distance", None, distance)]).unwrap();
         let attrs: Attrs = [
             ("data_id", Value::from(format!("id{k}"))),
             ("origin_id", Value::from(format!("o{k}"))),
         ]
         .into_iter()
+        .filter(|_| named)
         .collect();
         Patch::new(
             Data::from_vec(vec![0f32; 5], vec![5]).unwrap(),
@@ -296,10 +350,7 @@ fn a_grid_in_units_spelled_out_joins_the_id_abbreviated() {
         )
         .unwrap()
     };
-    let [out] =
-        <[Patch; 1]>::try_from(merge(&[at(0.0, 0), at(5.1, 1)], "distance").unwrap()).unwrap();
-    let id = out.attrs().get("data_id");
-    assert_eq!(id, Some(&Value::from("b4b4f55c65f8e73f4f3fd7ec29108147")));
+    merge(&[at(0.0, 0), at(5.1, 1)], "distance")
 }
 
 #[test]

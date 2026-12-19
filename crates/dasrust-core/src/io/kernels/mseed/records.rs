@@ -1,0 +1,294 @@
+//! A MiniSEED file's records as dascore's reader reads their headers
+//! (`MS3Record.from_file(path, unpack_data=False)`, `_record_to_summary`),
+//! parsed by EarthScope's port of libmseed: each record with samples, its
+//! identity, timing and encoding and where it lies; and the samples of one.
+//! Whatever pymseed would refuse, or the port might read otherwise than the
+//! C library, declines the file.
+
+use std::io::Read;
+
+use libmseed::{Encoding, FormatVersion, MsReader, ParseFlags, Record, Samples};
+
+use crate::io::bytes;
+use crate::io::h5::{Decline, File, Result, declined};
+
+/// What a record's samples decode to (`_record_dtype`, by its encoding).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Int,
+    Float,
+    Double,
+    Text,
+}
+
+impl Kind {
+    /// The kind an encoding's samples are, None for one dascore maps to no
+    /// dtype (`_ENCODING_DTYPE_MAP`).
+    fn of(encoding: Encoding) -> Option<Kind> {
+        Some(match encoding {
+            Encoding::INT16 | Encoding::INT32 | Encoding::STEIM1 | Encoding::STEIM2 => Kind::Int,
+            Encoding::FLOAT32 => Kind::Float,
+            Encoding::FLOAT64 => Kind::Double,
+            Encoding::TEXT => Kind::Text,
+            _ => return None,
+        })
+    }
+
+    /// The `sample_type` code of its dtype.
+    pub fn code(self) -> &'static str {
+        match self {
+            Kind::Int => "i",
+            Kind::Float => "f",
+            Kind::Double => "d",
+            Kind::Text => "t",
+        }
+    }
+
+    /// `str` of its numpy dtype.
+    pub fn dtype(self) -> &'static str {
+        match self {
+            Kind::Int => "int32",
+            Kind::Float => "float32",
+            Kind::Double => "float64",
+            Kind::Text => "|S1",
+        }
+    }
+
+    /// `np.result_type` of two kinds; None where it is no kind (text with
+    /// numbers).
+    pub fn promoted(self, other: Kind) -> Option<Kind> {
+        match (self, other) {
+            (a, b) if a == b => Some(a),
+            (Kind::Text, _) | (_, Kind::Text) => None,
+            _ => Some(Kind::Double),
+        }
+    }
+
+    /// The bytes of one sample.
+    pub fn size(self) -> usize {
+        match self {
+            Kind::Int | Kind::Float => 4,
+            Kind::Double => 8,
+            Kind::Text => 1,
+        }
+    }
+}
+
+/// One record's header as `_record_to_summary` reads it.
+#[derive(Clone, Debug)]
+pub struct Header {
+    pub source_id: String,
+    /// `_source_id_to_nslc`: the codes of the source id.
+    pub network: String,
+    pub station: String,
+    pub location: String,
+    pub seed_channel: String,
+    /// The format version, 2 or 3.
+    pub version: u8,
+    pub start_ns: i64,
+    /// The rate in Hz, as `msr3_sampratehz` gives it.
+    pub rate: f64,
+    pub count: u64,
+    pub kind: Kind,
+    pub encoding: u8,
+    pub publication: u8,
+    /// The record's length in bytes, and where it starts.
+    pub length: usize,
+    pub offset: u64,
+}
+
+/// A file's bytes from a place on, read in turn.
+struct Stream<'a> {
+    file: &'a File,
+    at: u64,
+}
+
+impl Read for Stream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.file.stat.size.saturating_sub(self.at);
+        let len = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+        self.file.read_at(&mut buf[..len], self.at)?;
+        self.at += len as u64;
+        Ok(len)
+    }
+}
+
+fn refused(e: libmseed::Error) -> Decline {
+    Decline::new(e.to_string())
+}
+
+/// The headers of a file's records holding samples, in file order;
+/// declined where pymseed raises reading the file whole (bytes not a
+/// record, a record cut short, a bad CRC), or where a record is one the
+/// engine leaves to dascore.
+pub fn scan(file: &File) -> Result<Vec<Header>> {
+    let stream = Stream { file, at: 0 };
+    let mut reader = MsReader::new(stream, ParseFlags::VALIDATE_CRC);
+    let mut out = vec![];
+    while let Some(record) = reader.next_record().map_err(refused)? {
+        if let Some(header) = header(&record, reader.last_record_offset())? {
+            out.push(header);
+        }
+    }
+    // the port ends quietly at bytes too few for a record, which pymseed
+    // raises on
+    if reader.position() != file.stat.size {
+        return declined("bytes past the last record");
+    }
+    Ok(out)
+}
+
+/// A record's header, None where it holds no samples (which dascore
+/// leaves out); declined where dascore raises on it, or the port may read
+/// it otherwise than the C library: a source id not plain ASCII, a
+/// version 2 record without a blockette 1000 (its length then found by
+/// probing, its encoding unstated).
+fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
+    let version = match record.format_version {
+        Some(FormatVersion::V2) => 2,
+        Some(FormatVersion::V3) => 3,
+        None => return declined("a record of no format version"),
+    };
+    let raw = record
+        .raw()
+        .ok_or_else(|| Decline::new("a record not kept"))?;
+    let plain = |b: &[u8]| b.iter().all(|c| c.is_ascii() && *c != 0);
+    let codes_plain = match version {
+        2 => raw.get(8..20).is_some_and(|codes| codes.is_ascii()),
+        _ => plain(record.sid.as_bytes()),
+    };
+    if !codes_plain {
+        return declined("a source id not plain ASCII");
+    }
+    let Some(encoding) = record.encoding else {
+        return declined("a version 2 record without a blockette 1000");
+    };
+    if record.sample_count == 0 {
+        return Ok(None);
+    }
+    let Some(kind) = Kind::of(encoding) else {
+        return declined("samples of an encoding dascore maps to no dtype");
+    };
+    let rate = record.sample_rate_hz();
+    if !(rate.is_finite() && rate > 0.0) {
+        return declined("a rate dascore cannot step by");
+    }
+    let start_ns = record.start_time.as_nanos();
+    if start_ns == i64::MIN {
+        return declined("a start that is NaT");
+    }
+    let length = record
+        .reclen
+        .ok_or_else(|| Decline::new("a record of no length"))?;
+    let [network, station, location, seed_channel] = nslc(&record.sid).unwrap_or_else(|| {
+        let none = String::new;
+        [none(), record.sid.clone(), none(), none()]
+    });
+    Ok(Some(Header {
+        source_id: record.sid.clone(),
+        network,
+        station,
+        location,
+        seed_channel,
+        version,
+        start_ns,
+        rate,
+        count: record.sample_count,
+        kind,
+        encoding: encoding.0,
+        publication: record.pub_version,
+        length,
+        offset,
+    }))
+}
+
+/// The longest code `pymseed.sourceid2nslc` returns, its buffers' size
+/// less the terminator.
+const CODE: usize = 15;
+
+/// `pymseed.sourceid2nslc` of an ASCII source id, None where it raises:
+/// `FDSN:` and namespaces, five delimiters, each code cut to 15 bytes, an
+/// extended channel of three one-byte parts made a SEED channel.
+fn nslc(sid: &str) -> Option<[String; 4]> {
+    if !sid.starts_with("FDSN:") {
+        return None;
+    }
+    let id = &sid[sid.rfind(':')? + 1..];
+    if id.matches('_').count() != 5 {
+        return None;
+    }
+    let mut parts = id.splitn(4, '_');
+    let mut code = || parts.next().unwrap_or_default().to_string();
+    let (network, station, location, extended) = (code(), code(), code(), code());
+    let channel = match extended.as_bytes() {
+        [band, b'_', source, b'_', sub] => String::from_utf8_lossy(&[*band, *source, *sub]).into(),
+        _ => extended,
+    };
+    Some([network, station, location, channel].map(|c| c[..c.len().min(CODE)].to_string()))
+}
+
+/// The samples of a record a scan found, decoded; declined where pymseed
+/// would decode none or others than its header states.
+pub fn samples(file: &File, header: &Header) -> Result<Samples> {
+    let raw = bytes::read(file, header.offset, header.length)?;
+    let flags = ParseFlags::VALIDATE_CRC | ParseFlags::UNPACK_DATA;
+    let record = Record::parse(&raw, flags).map_err(refused)?;
+    let samples = record
+        .samples
+        .ok_or_else(|| Decline::new("a record of no samples"))?;
+    let kind = match &samples {
+        Samples::Int32(_) => Kind::Int,
+        Samples::Float32(_) => Kind::Float,
+        Samples::Float64(_) => Kind::Double,
+        Samples::Text(_) => Kind::Text,
+    };
+    if record.sample_count != header.count
+        || samples.len() as u64 != header.count
+        || kind != header.kind
+    {
+        return declined("a record decoded otherwise than scanned");
+    }
+    Ok(samples)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_ids_split_as_pymseed_splits_them() {
+        let codes = |sid| nslc(sid).map(|c| c.join("|"));
+        for (sid, want) in [
+            ("FDSN:XX_STA_00_H_S_F", Some("XX|STA|00|HSF")),
+            ("FDSN:XX_STA__H_S_F", Some("XX|STA||HSF")),
+            ("FDSN:A:B:XX_STA_00_H_S_F", Some("XX|STA|00|HSF")),
+            ("FDSN:XX_STA_00_HH_SS_FF", Some("XX|STA|00|HH_SS_FF")),
+            ("FDSN:XX_STA_00___", Some("XX|STA|00|__")),
+            ("FDSN:XX_STA_0_0_H_S", Some("XX|STA|0|0HS")),
+            ("FDSN:_____", Some("|||__")),
+            (
+                "FDSN:XX_ABCDEFGHIJKLMNOP_00_H_S_F",
+                Some("XX|ABCDEFGHIJKLMNO|00|HSF"),
+            ),
+            (
+                "FDSN:XX_STA_00_ABCDEFGHIJKLM_N_O",
+                Some("XX|STA|00|ABCDEFGHIJKLM_N"),
+            ),
+            ("FDSN:XX_STA_00_HSF", None),
+            ("fdsn:XX_STA_00_H_S_F", None),
+            ("XX.STA.00.HSF", None),
+            ("FDSN:", None),
+        ] {
+            assert_eq!(codes(sid).as_deref(), want, "{sid}");
+        }
+    }
+
+    #[test]
+    fn kinds_promote_as_numpy_does() {
+        assert_eq!(Kind::Int.promoted(Kind::Int), Some(Kind::Int));
+        assert_eq!(Kind::Int.promoted(Kind::Float), Some(Kind::Double));
+        assert_eq!(Kind::Float.promoted(Kind::Double), Some(Kind::Double));
+        assert_eq!(Kind::Text.promoted(Kind::Text), Some(Kind::Text));
+        assert_eq!(Kind::Text.promoted(Kind::Int), None);
+    }
+}

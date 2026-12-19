@@ -17,6 +17,7 @@
 "crates/dasrust-core/src/io/kernels/febus.rs" = ["dascore/io/core.py", "dascore/io/febus/a1utils.py", "dascore/io/febus/core.py", "dascore/io/febus/g1utils.py", "dascore/io/febus/t1utils.py", "dascore/io/utils.py", "dascore/utils/misc.py", "dascore/utils/time.py"]
 "crates/dasrust-core/src/io/kernels/gdr.rs" = ["dascore/io/core.py", "dascore/io/gdr/core.py", "dascore/io/gdr/utils_das.py", "dascore/io/utils.py", "dascore/utils/hdf5.py", "dascore/utils/misc.py"]
 "crates/dasrust-core/src/io/kernels/h5simple.rs" = ["dascore/core/attrs.py", "dascore/io/core.py", "dascore/io/h5simple/core.py", "dascore/io/h5simple/utils.py", "dascore/io/utils.py", "dascore/utils/time.py"]
+"crates/dasrust-core/src/io/kernels/mseed" = ["dascore/io/core.py", "dascore/io/mseed/core.py", "dascore/io/mseed/utils.py", "dascore/io/utils.py"]
 "crates/dasrust-core/src/io/kernels/neubrex.rs" = ["dascore/io/core.py", "dascore/io/neubrex/core.py", "dascore/io/neubrex/utils_das.py", "dascore/io/neubrex/utils_rfs.py", "dascore/io/utils.py", "dascore/utils/misc.py", "dascore/utils/time.py"]
 "crates/dasrust-core/src/io/kernels/nokia.rs" = ["dascore/io/core.py", "dascore/io/nokia/core.py", "dascore/io/nokia/utils.py", "dascore/io/utils.py", "dascore/utils/time.py"]
 "crates/dasrust-core/src/io/kernels/odh4.rs" = ["dascore/io/core.py", "dascore/io/odh4/core.py", "dascore/io/odh4/utils.py", "dascore/io/utils.py", "dascore/utils/misc.py", "dascore/utils/time.py"]

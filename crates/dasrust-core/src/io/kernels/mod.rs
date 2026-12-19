@@ -9,6 +9,7 @@ pub mod found;
 pub mod gdr;
 pub mod h5simple;
 pub mod header;
+pub mod mseed;
 pub mod neubrex;
 pub mod nokia;
 pub mod odh4;

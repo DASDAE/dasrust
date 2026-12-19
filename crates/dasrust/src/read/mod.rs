@@ -62,17 +62,19 @@ pub fn get_format(path: impl AsRef<Path>) -> Result<Option<(String, String)>> {
     Ok(found.map(|(name, version)| (name.to_string(), version)))
 }
 
-/// A file opened natively.
+/// A file opened natively, by its absolute path, so its patches load from
+/// it wherever the working directory is then.
 fn open(path: &Path) -> Result<File> {
     let refused = |why: Decline| Error::Declined {
         path: path.to_path_buf(),
         why: why.0,
     };
-    match File::open(path).map_err(refused)? {
+    let absolute = std::path::absolute(path)?;
+    match File::open(&absolute).map_err(refused)? {
         Some(file) => Ok(file),
         None => {
             // the file's own error, else an HDF5 file past a userblock
-            std::fs::File::open(path)?;
+            std::fs::File::open(&absolute)?;
             let why = "an HDF5 file after a userblock".into();
             Err(unsupported(path, why))
         }

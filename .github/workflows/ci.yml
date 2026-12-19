@@ -1,18 +1,22 @@
 # The stages of scripts/check.sh, one job each; the tests run in shards on
-# the engine wheel built once.
+# the engine wheel built once. Then the crates as crates.io would take them,
+# and the workspace on the declared minimum Rust.
 name: CI
 
 # Pull requests test the merge with main, so a merge needs no run of its own.
+# The release workflow calls this one before it publishes.
 on:
   pull_request:
     paths-ignore: [".agents/**", "README.md"]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
+# A release's call runs in a group of its own, apart from runs on its ref.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -109,3 +113,58 @@ jobs:
       - run: scripts/check.sh tests -n logical --shard "$SHARD"
         env:
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Each crate packaged and built from its package alone, the API
+      # against the packaged core, as crates.io would build them.
+      - run: cargo package -p dasrust-core -p dasrust --locked
+      - name: Check each package is within crates.io's 10 MB
+        run: |
+          for crate in target/package/*.crate; do
+            size=$(stat -c %s "$crate")
+            echo "$crate: $size bytes"
+            [ "$size" -le 10000000 ] || { echo "::error::$crate is over 10 MB"; exit 1; }
+          done
+
+  msrv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: msrv
+        run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv venv .venv
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --workspace --all-targets --locked
+        env:
+          PYO3_PYTHON: ${{ github.workspace }}/.venv/bin/python
+
+  # Off until dasrust is on crates.io: it compares the Rust API with the
+  # last release published there. Turn it on once 0.0.1 is out.
+  semver:
+    if: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
+        with:
+          package: dasrust

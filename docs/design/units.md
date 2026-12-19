@@ -84,3 +84,15 @@ dascore caches two of these answers in ways that depend on what the session aske
   - the gate, under the pins and under another pint or dascore, each in its own process.
 - Each test also requires a share of the cases to be answered, so a core that declined everything would fail.
 - `crates/dasrust-core/src/units/*` unit tests cover Python's number formats, pint's precedence and the factor chain.
+
+## 8. Speed
+
+These were measured on the shared box under the load of other agents' builds and tests: a one-minute load of 5 to 6, so without the bench's idle wait (`DASRUST_BENCH_ANYWAY=1`). `OMP_NUM_THREADS=1`; before is main at 0856024.
+
+| call, 1,000 times | before | after |
+|---|---|---|
+| `set_units` with unit strings the session has not seen (a file's worth of channel units, each distinct, such as `kHz/mV`) | 158 ms | 6.9 ms |
+| `set_units` with five strings dascore's caches already hold | 2.7 ms | 1.2 ms |
+| `simplify_units` of coordinates in such units | 415 ms | 25.5 ms |
+
+The ledger rows that build or read coordinates with units barely move, at the default threads and at one. These rows are `get_example_patch`, `CoordManager.update`, `Patch(data, coords={3 arrays}, dims)`, `select(time=...)` on the example patch, and the scan and read rows of DASDAE, PRODML, Febus, Terra15, OptoDAS, TDMS, SEG-Y and SAC. A reader parses each distinct string once a file, and dascore's caches already answered repeats quickly. In one paired run, dasrust's ratio to dascore stayed within 0.02 of before on every row but one. The exception is PRODML's read at one thread, 0.35x before and 0.38x after, where dascore's own time fell 12%. dasrust's absolute times stayed within 1.05x of before on every row but Febus's scan at the default threads, at 1.06x, where dascore's own time rose 4%. Rerunning the noisiest rows at a load of 10 moved them by up to 15% either way, so neither difference is a measured slowdown.

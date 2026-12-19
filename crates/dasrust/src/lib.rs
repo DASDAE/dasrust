@@ -65,12 +65,12 @@ pub use spool::memory::relation;
 pub use dasrust_core::coords::Coord;
 /// What dascore raises for a refusal: its exception's name less `Error`.
 pub use dasrust_core::error::Kind;
-/// The samples of an analytic signal or a spectrum.
-pub use dasrust_core::kernels::Complex;
 /// The version of the directory index this build reads and writes, which it
 /// shares with dasrust's Python of the same version.
 #[cfg(feature = "index")]
 pub use dasrust_core::index::schema::INDEX_VERSION;
+/// The samples of an analytic signal or a spectrum.
+pub use dasrust_core::kernels::Complex;
 pub use dasrust_core::lazy::recipe::Recipe;
 pub use dasrust_core::lazy::source::Region;
 pub use dasrust_core::manager::CoordManager;

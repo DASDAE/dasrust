@@ -7,12 +7,14 @@
 //! is filled once, when first viewed or loaded.
 
 use std::cell::RefCell;
+use std::fmt::Debug;
 use std::panic::AssertUnwindSafe;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use arrow_buffer::{ArrowNativeType, Buffer, MutableBuffer};
+use arrow_buffer::{Buffer, MutableBuffer};
 use dasrust_core::error::{Error as CoreError, Kind};
+use dasrust_core::kernels::Complex;
 use dasrust_core::kernels::dense::Dense;
 use dasrust_core::kernels::lanes::{self, Sample};
 use dasrust_core::kernels::ops::Float;
@@ -26,25 +28,36 @@ use dasrust_core::lazy::output;
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{Memory, Region, Source};
 use dasrust_core::pool::locked;
-use dasrust_core::values::{CoordDType, DType, FloatTy, IntTy, Prim};
-use ndarray::{ArrayViewD, Axis, IxDyn, ShapeBuilder};
+use dasrust_core::values::{CoordDType, DType, FloatTy, IntTy, Opaque, Prim};
+use ndarray::{ArrayD, ArrayViewD, Axis, IxDyn, ShapeBuilder};
 
 use crate::error::{Error, Result};
 use crate::ids;
 use crate::select::Indexer;
 
 mod sealed {
-    pub trait Sealed {}
+    use super::Dense;
+
+    pub trait Sealed: Sized {
+        /// The array of `shape` these C-ordered values make, not copied.
+        fn dense(values: Vec<Self>, shape: Vec<usize>) -> Dense;
+    }
 }
 
 /// A number type samples are viewed as, in native byte order.
-pub trait Element: ArrowNativeType + sealed::Sealed {
+pub trait Element:
+    Copy + Debug + Default + PartialEq + Send + Sync + sealed::Sealed + 'static
+{
     fn dtype() -> DType;
 }
 
 macro_rules! element {
     ($($t:ty => $dtype:expr),* $(,)?) => {$(
-        impl sealed::Sealed for $t {}
+        impl sealed::Sealed for $t {
+            fn dense(values: Vec<Self>, shape: Vec<usize>) -> Dense {
+                Dense::from_values(values, shape)
+            }
+        }
         impl Element for $t {
             fn dtype() -> DType {
                 $dtype
@@ -64,6 +77,36 @@ element! {
     u64 => DType::Int(IntTy::U64),
     f32 => DType::Float(FloatTy::F32),
     f64 => DType::Float(FloatTy::F64),
+}
+
+macro_rules! complex {
+    ($($part:ty => $name:literal),* $(,)?) => {$(
+        impl sealed::Sealed for Complex<$part> {
+            fn dense(values: Vec<Self>, shape: Vec<usize>) -> Dense {
+                let array = ArrayD::from_shape_vec(IxDyn(&shape), values);
+                lanes::complex_dense_of(array.expect("the shape's values"))
+            }
+        }
+        impl Element for Complex<$part> {
+            /// numpy's, which the engine stores and has no arithmetic of
+            /// labels for.
+            fn dtype() -> DType {
+                let itemsize = size_of::<Self>();
+                let order = if cfg!(target_endian = "big") { '>' } else { '<' };
+                DType::Opaque(Opaque {
+                    descr: format!("{order}c{itemsize}").into(),
+                    name: $name.into(),
+                    itemsize,
+                    kind: 'c',
+                })
+            }
+        }
+    )*};
+}
+
+complex! {
+    f32 => "complex64",
+    f64 => "complex128",
 }
 
 fn native<T: Element>() -> CoordDType {
@@ -155,7 +198,7 @@ impl Clone for Data {
     }
 }
 
-impl std::fmt::Debug for Data {
+impl Debug for Data {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Data")
             .field("shape", &self.shape)
@@ -236,7 +279,7 @@ impl Data {
             let found = vec![values.len()];
             return Err(Error::Shape { expected, found });
         }
-        Data::of_dense(Dense::from_values(values, shape), native::<T>())
+        Data::of_dense(T::dense(values, shape), native::<T>())
     }
 
     /// Samples in an array of their own, read where they lie.
@@ -250,7 +293,9 @@ impl Data {
     pub(crate) fn made(dense: Dense, float: Float) -> Result<Data> {
         let dtype = match float {
             Float::F32 => native::<f32>(),
-            _ => native::<f64>(),
+            Float::F64 => native::<f64>(),
+            Float::C64 => native::<Complex<f32>>(),
+            Float::C128 => native::<Complex<f64>>(),
         };
         Data::of_dense(dense, dtype)
     }
@@ -310,6 +355,28 @@ impl Data {
         };
         read.load()?;
         Ok(read)
+    }
+
+    /// `floats`, and complex samples as they are.
+    pub(crate) fn numbers(&self) -> Result<(Dense, Float)> {
+        fn held<T: Sample>(data: &Data) -> Result<Dense>
+        where
+            Complex<T>: Element,
+        {
+            Ok(match lanes::view::<Complex<T>>(data.loaded()?) {
+                Some(_) => data.loaded()?.clone(),
+                None => lanes::complex_dense_of(data.view::<Complex<T>>()?.to_owned()),
+            })
+        }
+        match self.dtype() {
+            dtype if *dtype == native::<Complex<f32>>() => {
+                Ok((held::<f32>(&self.apart()?)?, Float::C64))
+            }
+            dtype if *dtype == native::<Complex<f64>>() => {
+                Ok((held::<f64>(&self.apart()?)?, Float::C128))
+            }
+            _ => self.floats(),
+        }
     }
 
     /// The array in memory, a copy of it where its elements share bytes.

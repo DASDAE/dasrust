@@ -8,6 +8,9 @@ itself, in its own order of operations, so its sections differ from scipy's
 in the last bits, and a filtered sample by `_close`'s bounds.
 """
 
+import itertools
+import re
+
 import numpy as np
 import pytest
 from dascore.exceptions import CoordError
@@ -83,10 +86,13 @@ def _patch(shape=(3, 400), dtype="float64", seed=0, dims=("distance", "time")):
 
 
 def _refused_alike(rust, python):
-    """A refusal has dascore's class and message."""
+    """A refusal has dascore's class and message, but for the names of its
+    own functions.
+    """
     if python.error is not None:
         assert type(rust.error) is type(python.error)
-        assert str(rust.error) == str(python.error)
+        said = str(python.error).replace("_get_idft_dims_steps_axis", "idft")
+        assert str(rust.error) == said
 
 
 def _check(call, patch, bound=1e-12, single=2e-7):
@@ -1284,3 +1290,193 @@ class TestResample:
         times = np.array(patch.get_array("time"))
         times[200:] += np.timedelta64(1, "s")
         self._check(call, patch.update_coords(time=times))
+
+
+def _labelled(**labels):
+    """Four traces of noise along a dimension of these labels."""
+    ((dim, held),) = labels.items()
+    data = np.random.default_rng(0).uniform(-1000, 1000, (4, len(held)))
+    coords = {"distance": np.arange(4) * 2.0, dim: held}
+    return dasrust.Patch(data=data, coords=coords, dims=("distance", dim))
+
+
+def _third(n):
+    """Times a third of a hundredth of a second apart, no whole nanoseconds."""
+    start = np.datetime64("2023-01-01", "ns")
+    return dasrust.get_coord(start=start, step=(1, 300), shape=(n,))
+
+
+NOISE = _patch((7, 97)).update_attrs(data_type="velocity", data_units="m/s")
+# what every call of CALLS is compared on, a lone time dimension and lanes
+# of none and one sample among them
+PATCHES = {
+    **{dtype: _patch((7, 400), dtype) for dtype in (*FLOATS, *INTS)},
+    "attrs": NOISE,
+    "transposed": _transposed(NOISE),
+    "float32 transposed": _transposed(_patch((7, 97), "float32")),
+    "missing": _holed(NOISE),
+    "float32 missing": _holed(_patch((7, 97), "float32")),
+    "infinite": _with(NOISE, ((0, 5), np.inf), ((1, 7), -np.inf)),
+    "flat": _with(NOISE, (0, 0), (np.s_[1, 10:60], 0)),
+    "riders": _riding(NOISE),
+    "distance riders": _riding(NOISE, "distance"),
+    "uneven": _uneven(NOISE),
+    "falling": _labelled(time=_time(17, -10_000_000)),
+    "thirds": _labelled(time=_third(17)),
+    "whole": _labelled(time=np.arange(17) * 3 - 5),
+    "coarse": _labelled(time=np.arange(17).astype("datetime64[h]")),
+    "feet": NOISE.set_units(distance="ft", time="s"),
+    "scaled": NOISE.update_attrs(data_units="10 m/s"),
+    "celsius": NOISE.update_attrs(data_units="°C"),
+    "no units": NOISE.update_attrs(data_units=None),
+    "another dimension": _labelled(offset=np.arange(17.0)),
+    **{
+        str(shape): _patch(shape, dims=("shot", "distance", "time")[-len(shape) :])
+        for shape in (
+            *((40,), (1,), (1, 97), (3, 1), (3, 2), (3, 3)),
+            *((0, 97), (3, 0), (3, 4, 18), (2, 1, 97)),
+        )
+    },
+}
+PATCHES |= {
+    "complex": NOISE.hilbert("time"),
+    "complex64": PATCHES["float32"].hilbert("time"),
+    "spectrum": NOISE.dft("time", real=True),
+    "spectra": _riding(NOISE).dft(("time", "distance")),
+    "magnitudes": NOISE.dft("time", real=True).abs(),
+    "amplitudes": NOISE.dft("time", real=True, output="AS"),
+    "cut": NOISE.dft("time").select(ft_time=(1, 5), samples=True),
+    "windows": NOISE.stft(time=16, samples=True),
+    # a rider of time has no place to wait beside the spectrum
+    "taken": NOISE.update_coords(
+        x=("time", np.arange(97.0)), _time_associated_x=(None, np.arange(2.0))
+    ),
+}
+
+
+def _same_transform(got, expected):
+    """Within the bound docs/deviations.md gives of a transform, and not
+    finite where dascore's is not.
+    """
+    finite = np.isfinite(expected)
+    np.testing.assert_array_equal(np.isfinite(got), finite)
+    got, expected = np.where(finite, got, 0), np.where(finite, expected, 0)
+    epsilon = np.finfo(expected.dtype).eps * np.log2(max(expected.size, 2))
+    bound = 4 * epsilon * np.abs(expected).max(initial=0)
+    for part in (np.real, np.imag):
+        np.testing.assert_allclose(part(got), part(expected), rtol=0, atol=bound)
+
+
+def _same_ratio(got, expected):
+    """Within the bounds of the means over the window reductions."""
+    epsilon = np.finfo(expected.dtype).eps
+    np.testing.assert_allclose(got, expected, rtol=64 * epsilon, atol=64 * epsilon)
+
+
+def _of_magnitudes(call):
+    """A call on the magnitudes of a patch's samples, whose means are far
+    from zero, to divide by.
+    """
+
+    def made(rust, patch):
+        data = np.asarray(patch.data)
+        if data.dtype.kind == "c":
+            return call(rust, patch)
+        patch = patch.new(data=np.where(np.isfinite(data), np.abs(data), data))
+        return call(rust, patch.update_attrs(data_id="magnitudes"))
+
+    return made
+
+
+def _calls(name, same, *calls, over=False, **options):
+    """Calls of one method, by what they say, with every mix of options; of
+    the magnitudes of the samples where they are divided by (`over`).
+    """
+    for args in calls:
+        for mix in itertools.product(*options.values()):
+            kwargs = dict(zip(options, mix, strict=True))
+            if isinstance(args, dict):
+                kwargs, args = args | kwargs, ()
+            else:
+                args = args if isinstance(args, list) else [args]
+            shown = ", ".join(
+                [*map(repr, args), *(f"{k}={v}" for k, v in kwargs.items())]
+            )
+            call = _called(name, *args, **kwargs)
+            yield f"{name}({shown})", (_of_magnitudes(call) if over else call, same)
+
+
+BOTH = ("time", "distance")
+CALLS = dict(
+    (
+        *_calls("hilbert", _same_transform, *BOTH, "tim"),
+        *_calls("envelope", _same_transform, *BOTH, "tim"),
+        *_calls(
+            *("dft", _same_transform, *BOTH, BOTH, BOTH[::-1], None, "offset"),
+            real=(None, True, "time"),
+            pad=(True, False),
+        ),
+        *_calls("idft", _same_transform, [], "time", "ft_time", BOTH, "offset"),
+        *_calls(
+            *("stalta", _same_ratio),
+            *({"time": x} for x in ((0.05, 0.5), (0.013, 0.1), (0.5, 0.1), (0, 0.1))),
+            *({"time": (50 * q("ms"), 0.5 * q("s"))}, {"time": (0.1, 10.0)}),
+            *({"time": (1 * q("percent"), 10 * q("percent"))}, {"tim": (1, 2)}),
+            *({"distance": (2.0, 6)}, {"distance": (1 * q("ft"), 4 * q("m"))}),
+            over=True,
+        ),
+        *_calls(
+            *("stalta", _same_ratio),
+            *({"time": x} for x in ((2, 11), (1, 3), (0, 3), (1, 401), (2.0, 3.0))),
+            {"distance": (1, 4)},
+            over=True,
+            samples=(True,),
+        ),
+    )
+)
+
+
+# what the Rust API leaves to dascore, in its words (docs/deviations.md)
+LEFT = "|".join(
+    (
+        r"Data of complex\d+ are not processed",
+        "dascore is needed",
+        "The patch already has a dimension",
+    )
+)
+COMPLEX = [name for name, held in PATCHES.items() if held.dtype.kind == "c"]
+LEAVES = {
+    *itertools.product(["stalta"], COMPLEX),
+    *itertools.product(("stalta", "dft"), ["celsius"]),
+    *itertools.product(("dft", "idft"), ["windows"]),
+}
+
+
+class TestAsDascore:
+    """Every call gives on every patch what it gives in Python: its data,
+    coordinates, attrs, history and ids, or its refusal, word for word.
+    """
+
+    @pytest.mark.parametrize("patch", PATCHES)
+    @pytest.mark.parametrize("call", CALLS)
+    def test_alike(self, call, patch):
+        """One call on one patch."""
+        name, (call, same) = call.split("(")[0], CALLS[call]
+        rust, python = _both(call, PATCHES[patch])
+        if (name, patch) in LEAVES and re.search(LEFT, str(rust.error)):
+            return
+        _assert_same(rust, python, same)
+        # a spectrum cut short is refused for what it is, not for the shape
+        # of what it makes (docs/deviations.md)
+        if patch != "cut":
+            _refused_alike(rust, python)
+
+    @pytest.mark.parametrize("units", ["m", "ft", "1/m", "s", "ms", "10 m", None])
+    def test_units_of_spectra(self, units):
+        """One over the dimension's along the frequencies, and back."""
+        patch = NOISE.set_units(distance=units)
+        for held in (_called("dft", "distance"), _called("dft", None)):
+            rust, python = _both(held, patch)
+            _assert_same(rust, python, _same_transform)
+            rust, python = _both(_called("idft"), python.value)
+            _assert_same(rust, python, _same_transform)

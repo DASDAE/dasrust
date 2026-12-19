@@ -1,6 +1,8 @@
 //! Compute on dense arrays: the kernels dasrust's array backend runs in
 //! place of dascore's numpy kernels.
 
+pub use realfft::num_complex::Complex;
+
 pub mod agc;
 pub mod calculus;
 pub mod chain;

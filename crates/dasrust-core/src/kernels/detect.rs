@@ -51,6 +51,75 @@ impl Stalta {
         });
         (!near).then_some(ratio)
     }
+
+    /// `ratio` of what it leaves to numpy too, for a caller with none. The
+    /// mean of a window holding NaN, or infinities of both signs, is NaN,
+    /// and that of one holding infinities of one sign is that infinity, or
+    /// NaN where `alone` (pandas, which dascore rolls a lone trace with,
+    /// counts an infinity as NaN). A long-term mean of zero divides as
+    /// IEEE 754 does. None where a window holds no sample or more than a
+    /// lane has, or the samples of one sum past float64.
+    pub fn ratio_any<T: Sample>(
+        &self,
+        x: &ArrayViewD<'_, T>,
+        axis: usize,
+        alone: bool,
+    ) -> Option<ArrayD<f64>> {
+        let held = x.mapv(|v| if v.is_finite() { v.wide() } else { 0.0 });
+        let n = *x.shape().get(axis)?;
+        let mean = |size: usize| {
+            let mut means = windows::reduce(&held.view(), axis, &rolling(n, size, 1)?)?;
+            if !all_finite(x) {
+                lanes_into(x, &mut means, axis, |lane, out| {
+                    marked(lane, out, size, alone)
+                });
+            }
+            Some(means)
+        };
+        let (mut ratio, long) = (mean(self.short)?, mean(self.long)?);
+        Zip::from(&mut ratio).and(&long).for_each(|s, &l| {
+            *s = match self.scale {
+                Some(k) => (*s * k) / (l * k),
+                None => *s / l,
+            };
+        });
+        Some(ratio)
+    }
+}
+
+/// The means of windows of `size` ending at each sample, over those that
+/// hold a sample not finite.
+fn marked<T: Sample>(
+    lane: ArrayView1<'_, T>,
+    mut means: ArrayViewMut1<'_, f64>,
+    size: usize,
+    alone: bool,
+) {
+    // how many samples in the window are NaN, infinity and its opposite
+    let mut held = [0usize; 3];
+    let kind = |v: T| match v {
+        v if v.is_finite() => None,
+        v if v.is_nan() || alone => Some(0),
+        v => Some(if v > T::zero() { 1 } else { 2 }),
+    };
+    for at in 0..lane.len() {
+        if let Some(k) = kind(lane[at]) {
+            held[k] += 1;
+        }
+        if at >= size
+            && let Some(k) = kind(lane[at - size])
+        {
+            held[k] -= 1;
+        }
+        if at + 1 >= size {
+            match held {
+                [0, 0, 0] => {}
+                [0, _, 0] => means[at] = f64::INFINITY,
+                [0, 0, _] => means[at] = f64::NEG_INFINITY,
+                _ => means[at] = f64::NAN,
+            }
+        }
+    }
 }
 
 /// `kurtosis` along an axis: the recursive pseudo-kurtosis, its memory
@@ -211,5 +280,35 @@ fn recursion<T: Sample>(
             };
             outs[k][i] = kurt[k];
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::arr2;
+
+    #[test]
+    fn samples_not_finite_reach_their_windows() {
+        let (nan, inf) = (f64::NAN, f64::INFINITY);
+        let x = arr2(&[[1.0, 3.0, inf, 4.0, nan, 6.0, 2.0]]).into_dyn();
+        let op = Stalta {
+            short: 1,
+            long: 2,
+            scale: None,
+        };
+        let shown = |alone| {
+            format!(
+                "{:?}",
+                op.ratio_any(&x.view(), 1, alone).unwrap().as_slice()
+            )
+        };
+        let expected = [nan, 1.5, nan, 0.0, nan, nan, 0.5];
+        assert_eq!(shown(false), format!("{:?}", Some(&expected[..])));
+        // pandas reads an infinity as NaN
+        let expected = [nan, 1.5, nan, nan, nan, nan, 0.5];
+        assert_eq!(shown(true), format!("{:?}", Some(&expected[..])));
+        let none = Stalta { long: 8, ..op };
+        assert!(none.ratio_any(&x.view(), 1, false).is_none());
     }
 }

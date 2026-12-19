@@ -7,17 +7,23 @@
 
 mod along;
 mod amount;
+mod analytic;
 mod calculus;
 mod call;
 mod decimate;
 mod dims;
 mod filter;
+mod grown;
 mod interpolate;
 mod level;
 mod notch;
 mod rate;
 mod resample;
+mod spectrum;
+mod stalta;
 mod taper;
+mod units;
+mod window;
 
 pub use amount::{Amount, Band};
 pub use calculus::{Differentiate, Integrate};
@@ -26,6 +32,8 @@ pub use dims::Dims;
 pub use filter::PassFilter;
 pub use level::{Detrend, Norm, Normalize, Trend};
 pub use resample::Resample;
+pub use spectrum::Dft;
+pub use stalta::Stalta;
 pub use taper::{Edges, Taper};
 
 pub use dasrust_core::kernels::tapers::Window;

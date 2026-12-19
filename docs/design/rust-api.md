@@ -178,8 +178,14 @@ Cost (2026-12-19, release, best of 25, a shared 24-core machine): a spool of sei
 | `decimate(dim, factor, &Decimate)` | `decimate(filter_type="iir", dim=factor)` | `kernels::design` for the filter, `kernels::filter` or `kernels::correlate` to run it, `kernels::samples` |
 | `interpolate(dim, positions)` | `interpolate(kind="linear", dim=positions)` | `kernels::interpolate` |
 | `resample(dim, to, &Resample)` | `resample(samples=False, dim=to)` | `kernels::spectral`, then `kernels::interpolate` |
+| `hilbert(dim)`, `envelope(dim)` | the same | `kernels::spectral` |
+| `stalta(dim, (short, long), &Stalta)` | `stalta(samples=False, dim=(short, long))` | `kernels::detect`, on `kernels::windows` |
+| `dft(dims, &Dft)` | `dft(dim, real=None, pad=True)` | `kernels::spectral`, an axis at a time |
+| `idft(dims)` | `idft(dim=None)` | `kernels::spectral`, an axis at a time |
 
-`Band` is the range of `pass_filter`: `(low, high).into()`, `Band::above(low)` or `Band::below(high)`. `Edges` is how much of each end `taper` takes: an amount for both ends, `Edges::start`, `Edges::stop` or `Edges::each`; a plain number is a fraction of the dimension's span, and a number of units a length. The filter of `decimate` is an `Option<Antialias>`, None for none. The positions of `interpolate` are `Labels`, in the coordinate's own units (nanoseconds along times), and None puts the samples on an even grid. `dims` of `differentiate` and `integrate` is a `Dims`: a name, an array of names worked along in turn, or `Dims::All`.
+`Band` is the range of `pass_filter`: `(low, high).into()`, `Band::above(low)` or `Band::below(high)`. `Edges` is how much of each end `taper` takes: an amount for both ends, `Edges::start`, `Edges::stop` or `Edges::each`; a plain number is a fraction of the dimension's span, and a number of units a length. The filter of `decimate` is an `Option<Antialias>`, None for none. The positions of `interpolate` are `Labels`, in the coordinate's own units (nanoseconds along times), and None puts the samples on an even grid. `dims` of `differentiate`, `integrate`, `dft` and `idft` is a `Dims`: a name, an array of names worked along in turn, or `Dims::All`.
+
+`hilbert` and `dft` give complex samples, `Complex<f32>` from float32 data and `Complex<f64>` from any other; `dft` takes them too, and `idft` gives real ones back where a transform was one-sided. `dft` keeps the labels it takes away, and what rode them, as dascore does, as coordinates of no dimension under dascore's private names, so `idft` gives them back.
 
 A whole-array step runs as `Step::Along` does for the bindings. What `Step::run` leaves to numpy there (an array holding NaN or an infinity, or no sample, and lanes whose fit leaves float64) `kernels::missing` computes, as dascore's numpy kernels do.
 
@@ -207,7 +213,7 @@ seis takes a release from crates.io from 0.0.1 on (`docs/releasing.md`), or pins
 - **Re-exported from the core:** `Coord`, `CoordManager`, `CoordDType`, `DType`, `Region`. Their methods are the core's, which follows dascore's Python and may change; use them through this crate's functions, `Coordinate` for a coordinate's labels.
 - **Stable from P2a:** `Spool` (`new`, `len`, `is_empty`, `get`, `iter`, `select`, `iselect`, `load_all`, `Clone`) and `Query::Value`.
 - **Added by P2c, not yet stable:** `Spool::merge(dim)` and `merge_with(dim, &Merge)`; `Merge`, `#[non_exhaustive]`, built from `Default` by its builder methods, and `Tolerance`, `Conflict` and `Missing`, non-exhaustive; `Error::Unmerged { why, output }` and `Error::NeedsDascore { why }`, non-exhaustive.
-- **Added by processing, not yet stable:** `Patch::pass_filter`, `Patch::notch_filter`, `PassFilter`, `Band` and `Amount`; `detrend`, `demean`, `standardize`, `normalize`, `taper`, `differentiate` and `integrate`, with `Dims`, `Detrend`, `Trend`, `Normalize`, `Norm`, `Taper`, `Window`, `Edges`, `Differentiate` and `Integrate`; `decimate`, `interpolate` and `resample`, with `Decimate`, `Antialias` and `Resample`.
+- **Added by processing, not yet stable:** `Patch::pass_filter`, `Patch::notch_filter`, `PassFilter`, `Band` and `Amount`; `detrend`, `demean`, `standardize`, `normalize`, `taper`, `differentiate` and `integrate`, with `Dims`, `Detrend`, `Trend`, `Normalize`, `Norm`, `Taper`, `Window`, `Edges`, `Differentiate` and `Integrate`; `decimate`, `interpolate` and `resample`, with `Decimate`, `Antialias` and `Resample`; `hilbert`, `envelope`, `stalta`, `dft` and `idft`, with `Stalta`, `Dft` and `Complex`.
 - **Not stable:** `Data::lazy` and `Recipe`, which readers use; `relation`, hidden, the relation a memory spool of Rust patches reads, for the parity tests; `KINDS` and `SAMPLING_TOLERANCE`, hidden, the config a merge plans with, for its guard test; `READERS`, `Reader`, `Snapped`, `detection_order`, `base_attrs` and `MAX_SHIFT`, the tables reads follow, published for the parity tests.
 
 ## 4. Two implementations until the bindings move

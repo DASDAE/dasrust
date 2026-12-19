@@ -396,11 +396,23 @@ dascore names the coordinates `resample` drops in a warning. The Rust API issues
 
 Test: `tests/rust_api/test_process.py::TestResample::test_coordinates`.
 
+### A spectrum is transformed an axis at a time, and only as coefficients
+
+`Patch::dft` gives dascore's `output="FFT"`; its amplitude, power and density outputs, and `db`, are not offered. The Rust API runs the engine's transforms along one axis after another, for float32 data and for samples not finite too, where dascore runs scipy's over all the axes at once: each sample is within 4 epsilons of the data's float, times log2 of the number of samples, times the largest magnitude of the result. `hilbert` and `envelope` agree as closely. A trace holding NaN or an infinity is NaN throughout, where scipy may give infinities.
+
+Test: `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
+### `idft` says what is wrong with a spectrum it cannot invert
+
+A spectrum without some of its frequencies, or a one-sided one along falling labels, is refused by its own message (`Kind::CoordData`), where dascore transforms it and then refuses the result's shape. So is a patch that has both `time` and `ft_time`, as dascore's `stft` gives it, by `dft` and `idft` along either: dascore gives a patch with two dimensions of one name.
+
+Test: `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
 ### Processing leaves some data and units to dascore
 
-`Data` of complex numbers, times and text is refused (`Kind::Type`): dascore filters complex data. A limit in units the units core leaves to pint, those of an offset or a logarithm such as `°C` and `dB`, is refused as `Error::NeedsDascore`, and so are `differentiate` and `integrate` of data in them.
+`Data` of times and text is refused (`Kind::Type`), and so are complex samples but by `dft` and `idft`: dascore filters complex data too. A limit in units the units core leaves to pint, those of an offset or a logarithm such as `°C` and `dB`, is refused as `Error::NeedsDascore`, and so are the methods that change the units of data in them, such as `integrate` and `dft`.
 
-Tests: `crates/dasrust/src/process/filter.rs`, `what_is_not_filtered_is_refused`; `tests/rust_api/test_process.py::TestCalculus::test_units_left_to_pint`.
+Tests: `crates/dasrust/src/process/filter.rs`, `what_is_not_filtered_is_refused`; `tests/rust_api/test_process.py::TestCalculus::test_units_left_to_pint`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
 ## Errors and warnings
 

@@ -495,6 +495,12 @@ CONTEXT = (
     "import pint; c = pint.Context('c'); c.redefine('foot = 0.3 m');"
     "ureg.add_context(c); ureg.enable_contexts('c')"
 )
+# an alias of a unit pint made as it parsed, which holds that unit as is
+MADE_ALIAS = 'ureg.get_name("km"); ureg.define("@alias kilometer = nanometers")'
+NANOMETERS = (
+    'dc.get_coord(data=np.array([1.0]), units="nanometers")'
+    '.convert_units("m").values.tolist()'
+)
 ALIASED = 'dc.get_coord(data=np.array([1.0, 2.0]), units="kilometers")'
 
 
@@ -522,6 +528,8 @@ class TestRegistry:
             ('ureg.define("count = 2 * radian")', "", f"{COUNTED}.values.tolist()"),
             ('ureg.define("@alias meter = kilometers")', "", f"{ALIASED}.unit_str"),
             ("", 'ureg.preprocessors.append(lambda s: s.replace("k", ""))', REDUCED),
+            ("", MADE_ALIAS, NANOMETERS),
+            (MADE_ALIAS, "", NANOMETERS),
         ],
     )
     def test_a_change_is_followed(self, before, after, expr):

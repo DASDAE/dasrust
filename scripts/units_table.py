@@ -78,19 +78,40 @@ def check(ureg):
     assert "dimensionless" not in ureg._units and "" not in ureg._units
 
 
+def made_keys(ureg) -> set[str]:
+    """The keys of the prefixed units pint made as it parsed (`get_name`):
+    each under its own name, a prefix's name then a unit's, with that
+    prefix's converter, no aliases, and one of the unit as its reference.
+    An alias of one holds it under another key, so is not among them.
+    """
+    prefixes = {id(p.converter): p.name for p in ureg._prefixes.values() if p.name}
+    out = set()
+    for k, d in ureg._units.items():
+        prefix = prefixes.get(id(d.converter))
+        if (
+            prefix is not None
+            and k == d.name
+            and k.startswith(prefix)
+            and not d.aliases
+            and dict(d.reference.items()) == {k[len(prefix) :]: 1}
+        ):
+            out.add(k)
+    return out
+
+
 def fingerprint(ureg, replaced: set[str]) -> str:
     """The digest of what the core's answers rest on, as the engine takes
     it again of the registry a session holds: each key of the units and its
-    definition's repr, but the prefixed units pint makes as it parses and
-    the names it can make one over (`Table.replaced`); each prefix,
+    definition's repr, but the prefixed units pint makes as it parses
+    (`made_keys`) and the names it can make one over (`Table.replaced`); each prefix,
     dimension and suffix; the default system's base units; and the
     preprocessors, then the sort, by their qualified names.
     """
-    made = {id(p.converter) for p in ureg._prefixes.values()}
+    made = made_keys(ureg)
     parts = [
         f"{k}\0{d!r}\n"
         for k, d in sorted(ureg._units.items())
-        if id(d.converter) not in made and k not in replaced
+        if k not in made and k not in replaced
     ]
     for table in (ureg._prefixes, ureg._dimensions, ureg._suffixes):
         parts += [f"{k}\0{v!r}\n" for k, v in sorted(table.items())]
@@ -115,9 +136,8 @@ class Table:
 
     def __init__(self, ureg):
         self.ureg = ureg
-        convs = {id(p.converter) for p in ureg._prefixes.values()}
-        # a prefixed unit a parse made is held under its converter's prefix
-        made = {k for k, d in ureg._units.items() if id(d.converter) in convs}
+        # a prefixed unit a parse made is held under its prefix's converter
+        made = made_keys(ureg)
         self.keys = {k: d for k, d in ureg._units.items() if k not in made}
         self.defs = list({d.name: d for d in self.keys.values()}.values())
         self.index = {d.name: i for i, d in enumerate(self.defs)}

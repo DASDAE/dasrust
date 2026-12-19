@@ -19,7 +19,7 @@ use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
 use pyo3::types::{PyDict, PyList, PyString};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 /// dascore's registry as the core found it: None until it looks, then
 /// None within where it is not the table's and the core leaves it to pint.
@@ -37,8 +37,9 @@ struct Live {
     /// `_units`, `_prefixes`, `_dimensions` and `_suffixes`, and their sizes.
     tables: [Py<PyDict>; 4],
     sizes: [usize; 4],
-    /// Each prefix's converter, which the prefixed units pint makes share.
-    converters: FxHashSet<usize>,
+    /// Each prefix's converter, which the prefixed units pint makes share,
+    /// and the prefix's name.
+    converters: FxHashMap<usize, String>,
     /// Each entry the table has, its key as a Python string, and what it held.
     held: FxHashMap<Read, (Py<PyAny>, Py<PyAny>)>,
     /// The prefixed units found as pint makes them, to look at once each.
@@ -103,9 +104,12 @@ impl Live {
             table("_suffixes")?,
         ];
         let sizes = tables.each_ref().map(|t| t.bind(py).len());
-        let mut converters = FxHashSet::default();
+        let mut converters = FxHashMap::default();
         for prefix in tables[1].bind(py).values() {
-            converters.insert(prefix.getattr("converter")?.as_ptr() as usize);
+            let name: String = prefix.getattr("name")?.extract()?;
+            if !name.is_empty() {
+                converters.insert(prefix.getattr("converter")?.as_ptr() as usize, name);
+            }
         }
         let mut live = Live {
             ureg: ureg.clone().unbind(),
@@ -203,8 +207,8 @@ impl Live {
             if size < self.sizes[0] {
                 return Ok(false);
             }
-            for (_, unit) in units.iter().skip(self.sizes[0]) {
-                if !self.is_made(&unit)? {
+            for (key, unit) in units.iter().skip(self.sizes[0]) {
+                if !self.is_made(&key, &unit)? {
                     return Ok(false);
                 }
             }
@@ -213,10 +217,29 @@ impl Live {
         Ok(true)
     }
 
-    /// Whether pint made a unit as it parsed: its converter a prefix's.
-    fn is_made(&self, unit: &Bound<'_, PyAny>) -> PyResult<bool> {
-        let converter = unit.getattr(intern!(unit.py(), "converter"))?;
-        Ok(self.converters.contains(&(converter.as_ptr() as usize)))
+    /// Whether pint made an entry as it parsed (`get_name`): under its own
+    /// name, a prefix's name then a unit's, with that prefix's converter,
+    /// no aliases, and one of the unit as its reference. An alias pint
+    /// adds of such a unit holds it under another key, so is not one.
+    fn is_made(&self, key: &Bound<'_, PyAny>, unit: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let py = unit.py();
+        let converter = unit.getattr(intern!(py, "converter"))?;
+        let Some(prefix) = self.converters.get(&(converter.as_ptr() as usize)) else {
+            return Ok(false);
+        };
+        let Ok(key) = key.cast::<PyString>() else {
+            return Ok(false);
+        };
+        let Some(rest) = key.to_str()?.strip_prefix(prefix.as_str()) else {
+            return Ok(false);
+        };
+        let reference = unit.getattr(intern!(py, "reference"))?;
+        Ok(unit.getattr(intern!(py, "name"))?.eq(key)?
+            && unit.getattr(intern!(py, "aliases"))?.len()? == 0
+            && reference.len()? == 1
+            && reference
+                .get_item(rest)
+                .is_ok_and(|e| e.eq(1).unwrap_or(false)))
     }
 
     /// Whether an entry an answer read holds what it held at first; a
@@ -258,8 +281,9 @@ impl Live {
         let replaced = registry::replaced_names();
         let mut units = vec![];
         for (key, unit) in self.tables[0].bind(py).iter() {
+            let made = self.is_made(&key, &unit)?;
             let key: String = key.extract()?;
-            if !self.is_made(&unit)? && !replaced.contains(&key.as_str()) {
+            if !made && !replaced.contains(&key.as_str()) {
                 units.push(format!("{key}\0{}\n", unit.repr()?));
             }
         }

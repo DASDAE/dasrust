@@ -360,15 +360,12 @@ impl Base for Directory {
         }
     }
 
-    fn holds_runs(&self) -> Result<bool> {
-        self.with(|conn, _| {
-            let n: i64 = conn.conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM coord_defs WHERE run_count > 1)",
-                [],
-                |r| r.get(0),
-            )?;
-            Ok(n != 0)
-        })
+    fn holds_runs(&self, name: &str) -> Result<bool> {
+        self.with(|conn, meta| meta.runs(conn, name))
+    }
+
+    fn revision(&self) -> u64 {
+        Directory::revision(self)
     }
 }
 
@@ -595,7 +592,7 @@ mod tests {
     #[test]
     fn tables_dropped_under_an_open_index_are_refused() {
         let dir = directory(7, 1);
-        assert!(!dir.holds_runs().unwrap());
+        assert!(!dir.holds_runs("time").unwrap());
         dir.write(|c| {
             Ok(c.execute_batch(
                 "DROP TABLE patch_coords; DROP TABLE coord_runs; DROP TABLE coord_variants; \
@@ -605,7 +602,10 @@ mod tests {
         .unwrap();
         let message = |e: crate::error::Error| (e.kind, e.message());
         let gone = |table: &str| (Kind::InvalidIndex, format!("no such table: {table}"));
-        assert_eq!(message(dir.holds_runs().unwrap_err()), gone("coord_defs"));
+        assert_eq!(
+            message(dir.holds_runs("time").unwrap_err()),
+            gone("coord_defs")
+        );
         assert_eq!(message(dir.unread_sources().unwrap_err()), gone("sources"));
         assert_eq!(
             message(dir.coord_meta().unwrap_err()),

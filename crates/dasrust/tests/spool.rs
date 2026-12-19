@@ -225,6 +225,19 @@ fn members_load_in_order() {
 }
 
 #[test]
+fn more_members_than_threads_load_in_order() {
+    let count = 4 * std::thread::available_parallelism().map_or(1, usize::from);
+    let patches: Vec<Patch> = (0..count)
+        .map(|k| trace("IU", "ANMO", 60 * k as i64, 50, k as f32))
+        .collect();
+    let loaded = Spool::new(patches).unwrap().load_all().unwrap();
+    assert!(loaded.iter().all(Patch::is_loaded));
+    for (k, patch) in loaded.iter().enumerate() {
+        assert_eq!(patch.view::<f32>().unwrap()[[0, 49]], k as f32 + 49.0);
+    }
+}
+
+#[test]
 fn selectors_are_refused_at_select_as_dascore_refuses_them() {
     let spool = Spool::new(traces()).unwrap();
     let (kind, message) = refusal(spool.select(&[("nope", Query::Equal("x".into()))]));

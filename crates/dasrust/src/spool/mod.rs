@@ -21,6 +21,7 @@ use dasrust_core::catalog::view::{Memory, Meta, Spec, View, meta_of};
 use dasrust_core::coords::Coord;
 use dasrust_core::error::Kind;
 use dasrust_core::plan::derived::identity;
+use dasrust_core::pool;
 use dasrust_core::relation::{Def, Relation};
 
 use crate::coords::MAX_INDEX_RUNS;
@@ -147,10 +148,20 @@ impl Spool {
     }
 
     /// Every member, its data read, in order: on the engine's threads
-    /// where there are some, a member a task.
+    /// where there are some, a member a task. Members enough to keep every
+    /// thread busy each fill on their own thread alone, so the pool holds
+    /// a member's samples a thread rather than starting others' while one
+    /// waits on its parts.
     pub fn load_all(&self) -> Result<Vec<Patch>> {
         let rows = self.rows()?;
-        let loaded = dasrust_core::pool::each(rows.len(), |k| self.member(rows[k])?.load());
+        let alone = rows.len() >= pool::threads();
+        let loaded = pool::each(rows.len(), |k| {
+            let load = || self.member(rows[k])?.load();
+            match alone {
+                true => pool::alone(load),
+                false => load(),
+            }
+        });
         loaded.into_iter().collect()
     }
 

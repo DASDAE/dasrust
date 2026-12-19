@@ -1,6 +1,7 @@
 //! A patch over memory its caller owns, as seis holds a numpy array: read
 //! in place, by the patch and by its selections, never copied.
 
+use std::cell::UnsafeCell;
 use std::sync::Arc;
 
 use dasrust::{Attrs, Data, End, Patch, Range, Ratio, Region, exact_time, labels, manager, range};
@@ -103,4 +104,42 @@ fn the_memory_is_let_go_with_the_last_patch_made_from_it() {
     assert!(Arc::strong_count(&samples) > 1);
     drop(turned);
     assert_eq!(Arc::strong_count(&samples), 1);
+}
+
+/// Samples whose owner goes on writing them.
+struct Written(Vec<UnsafeCell<f32>>);
+
+// SAFETY: the tests write it on one thread, between reads.
+unsafe impl Sync for Written {}
+
+// SAFETY: the Vec is not resized, and lives as long as the value; it is
+// written between reads only.
+unsafe impl Region for Written {
+    fn start(&self) -> *const u8 {
+        self.0.as_ptr().cast()
+    }
+
+    fn size(&self) -> usize {
+        size_of_val(self.0.as_slice())
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+#[test]
+fn samples_written_between_reads_are_read_anew() {
+    let samples = Arc::new(Written(
+        (0..200).map(|v| UnsafeCell::new(v as f32)).collect(),
+    ));
+    let whole = patch(samples.clone());
+    let time = Range::times(T0 + 20 * STEP, T0 + 29 * STEP);
+    let part = whole.select(&[("time", time.into())]).unwrap();
+    let turned = part.transpose(&[]).unwrap();
+    // SAFETY: no view of the samples lives, and no other thread reads.
+    unsafe { *samples.0[125].get() = -1.0 };
+    assert_eq!(whole.view::<f32>().unwrap()[[1, 25]], -1.0);
+    assert_eq!(part.view::<f32>().unwrap()[[1, 5]], -1.0);
+    assert_eq!(turned.view::<f32>().unwrap()[[5, 1]], -1.0);
 }

@@ -6,8 +6,7 @@ use dasrust_core::coords::Coord;
 use dasrust_core::coords::build::{Range, Step, grid_coord, labelled, range_coord};
 use dasrust_core::coords::change::change_length;
 use dasrust_core::coords::numeric::NumericCoord;
-use dasrust_core::coords::query::{Next, next_index, promoted_dtype};
-use dasrust_core::coords::run::Run;
+use dasrust_core::coords::query::{Next, next_index, next_samples, promoted_dtype};
 use dasrust_core::coords::select::{Bound, compatible, seconds};
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::lags::Lags;
@@ -18,18 +17,18 @@ use dasrust_core::manager::build::Input;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::text::{py_list, py_repr};
-use dasrust_core::values::{Column, DType, FloatTy, Frac, Num};
+use dasrust_core::values::{Column, DType, FloatTy, Num};
 use ndarray::{ArrayD, IxDyn};
 
-use super::along::{converted, percent, whole};
+use super::along::{converted, percent};
 use super::amount::Amount;
 use super::built::{built, put};
 use super::call::{Arg, Call};
 use super::interpolate::{column, numbers};
-use super::rate::even;
-use super::spectrum::steps;
+use super::rate::{even, fractional};
+use super::spectrum::{steps, unheld};
 use super::units::{pints, with_units};
-use super::{PLACED, by_float, refused};
+use super::{PLACED, by_float, refused, roomy};
 use crate::attrs::{Attrs, Value};
 use crate::coords::{Labels, MAX_INDEX_RUNS};
 use crate::data::Data;
@@ -167,6 +166,7 @@ impl Patch {
         let out = by_float!(float, T => {
             let x = lanes::view::<T>(&dense).expect(PLACED);
             let shape = op.shape(x.shape());
+            roomy(&shape, 1)?;
             lanes::dense_of::<T>(match shape.contains(&0) {
                 true => ArrayD::default(IxDyn(&shape)),
                 false => op.correlated_any(&x).expect("sources among the traces"),
@@ -213,17 +213,48 @@ fn chosen(
     sources: &Sources,
     counted: bool,
 ) -> Result<(Vec<usize>, Coord)> {
-    let coord = numbers(coords.coord(dim)?, dim)?;
+    let coord = coords.coord(dim)?;
+    let (sorted, n) = (coord.sorted()?, coord.length()? as i64);
     // labels in no order are refused before the sources are read
-    next_index(coord, Next::Samples(vec![]), false, false)?;
-    // every source is one by its label, which dascore reads as a position
-    let counted = counted && !matches!(sources, Sources::All);
+    next_samples(sorted, n, vec![], false)?;
+    let (index, labels, units) = match stated(sources)?.filter(|_| counted) {
+        Some((given, units)) => {
+            // as numpy casts it, what is no integer out of any bounds
+            let cast = |at: f64| if at.is_nan() { i64::MIN } else { at as i64 };
+            let at = given.nums().map(|at| cast(at.as_f64())).collect();
+            (next_samples(sorted, n, at, false)?, given, units)
+        }
+        None => {
+            let coord = numbers(coord, dim)?;
+            let (index, labels) = labelled_so(coord, dim, sources)?;
+            (index, labels, coord.units.clone())
+        }
+    };
+    let labels = labelled(&labels, units, MAX_INDEX_RUNS)?;
+    Ok((index.into_iter().map(|at| at as usize).collect(), labels))
+}
+
+/// The numbers given for sources, with their units; None where every trace
+/// is one.
+fn stated(sources: &Sources) -> Result<Option<(Column, Option<Arc<str>>)>> {
+    Ok(match sources {
+        Sources::All => None,
+        Sources::One(amount) => {
+            let (number, units) = amount.parts();
+            let number = Num::from(number);
+            let given = Column::from_nums(&number.dtype(), [number]);
+            Some((given.expect("a number"), units.map(Into::into)))
+        }
+        Sources::Each(labels) => Some((column(labels)?, None)),
+    })
+}
+
+/// The positions of sources given by their labels, and those labels.
+fn labelled_so(coord: &NumericCoord, dim: &str, sources: &Sources) -> Result<(Vec<i64>, Column)> {
     let given = match sources {
         Sources::All => coord.labels()?.clone(),
         Sources::One(amount) => {
             let number = match percent(amount) {
-                // a position, whatever its units
-                _ if counted => amount.parts().0.into(),
                 Some(percent) => {
                     // in float64, as dascore has it of an array of sources
                     let span = (coord.max()? - coord.min()?)?;
@@ -237,48 +268,33 @@ fn chosen(
         }
         Sources::Each(labels) => column(labels)?,
     };
-    let (query, labels, units) = match counted {
-        true => {
-            let (first, last) = (i64::MIN as i128, i64::MAX as i128);
-            let at = given
-                .nums()
-                .map(|at| Ok(whole(at.as_f64())?.clamp(first, last) as i64));
-            let units = match sources {
-                Sources::One(amount) => amount.parts().1.map(Into::into),
-                _ => None,
-            };
-            (Next::Samples(at.collect::<Result<_>>()?), given, units)
-        }
-        false => {
-            let mut values = vec![];
-            for value in given.nums() {
-                let value = timed(coord, value)?;
-                values.push(compatible(coord, Bound::Value(value), false)?.unwrap_or(value));
-            }
-            let dtype = match values.is_empty() {
-                true => given.dtype(),
-                false => promoted_dtype(&values),
-            };
-            let labels = Column::from_nums(&dtype, values.iter().copied());
-            let labels = labels.expect("labels of one dtype");
-            (Next::Values(values), labels, coord.units.clone())
-        }
-    };
-    let index = match labels.is_empty() {
-        true => vec![],
-        false => next_index(coord, query, false, false)?,
-    };
-    let labels = labelled(&labels, units, MAX_INDEX_RUNS)?;
-    Ok((index.into_iter().map(|at| at as usize).collect(), labels))
+    if given.is_empty() {
+        return Ok((vec![], given));
+    }
+    let mut values = vec![];
+    for value in given.nums() {
+        let value = timed(coord, value)?;
+        values.push(compatible(coord, Bound::Value(value), false)?.unwrap_or(value));
+    }
+    let labels = Column::from_nums(&promoted_dtype(&values), values.iter().copied());
+    let index = next_index(coord, Next::Values(values), false, false)?;
+    Ok((index, labels.expect("labels of one dtype")))
 }
 
-/// A source along times given as a plain number: seconds, of an instant
-/// since 1970 (`get_compatible_values`).
+/// A source along times as a time of their kind, a plain number in seconds,
+/// of an instant since 1970 (`get_compatible_values`).
 fn timed(coord: &NumericCoord, value: Num) -> Result<Num> {
-    Ok(match coord.num_dtype() {
-        DType::Time(held) if !value.is_time() => {
-            let ns = seconds(value)?.ns_ticks().expect("a time in nanoseconds");
-            Num::ns(ns, held.delta)
+    let delta = |dtype: &DType| match dtype {
+        DType::Time(ty) => Some(ty.delta),
+        _ => None,
+    };
+    Ok(match delta(coord.num_dtype()) {
+        Some(held) if delta(&value.dtype()) != Some(held) => {
+            let time = match value.is_time() {
+                true => value,
+                false => seconds(value)?,
+            };
+            Num::ns(time.ns_ticks().expect("a time in nanoseconds"), held)
         }
         _ => value,
     })
@@ -297,9 +313,10 @@ fn lagged(
         .filter(|entry| !entry.dims.iter().any(|held| held == lag))
         .map(Input::of)
         .collect();
-    let source = format!("source_{dim}");
+    let (source, name) = (format!("source_{dim}"), format!("lag_{lag}"));
+    unheld(coords, &source)?;
+    unheld(coords, &name)?;
     put(&mut inputs, nested(&source, vec![source.clone()], sources));
-    let name = format!("lag_{lag}");
     let lags = lags(numbers(coords.coord(lag)?, lag)?, length)?;
     let lags = nested(&name, vec![name.clone()], Coord::Numeric(lags));
     put(&mut inputs, lags);
@@ -314,9 +331,7 @@ fn lagged(
 /// on the grid of that step.
 fn lags(coord: &NumericCoord, length: usize) -> Result<Arc<NumericCoord>> {
     let step = coord.step.expect("the step of an even dimension");
-    if let Some(Run::Exact(grid)) = coord.grid()
-        && coord.is_time()
-        && step.ns_ticks().map(|ns| Frac::int(ns.into())) != Some(grid.step_ticks())
+    if let Some(grid) = fractional(coord)
         && let Some(first) = grid.num.checked_mul(-((length / 2) as i128))
         && let Ok(origin) = i64::try_from(first.div_euclid(grid.den))
     {

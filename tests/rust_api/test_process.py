@@ -1794,7 +1794,7 @@ class TestAsDascore:
         rust, python = _both(call, PATCHES[patch])
         if (name, patch) in LEAVES and re.search(LEFT, str(rust.error)):
             return
-        if (name, patch) in GIVES and python.error is not None:
+        if (name, patch) in GIVES and python.error and not rust.error:
             return
         if name == "stft" and python.error is None:
             _taper_met(rust.value["coords"], python.value.coords.coord_map)
@@ -1865,6 +1865,14 @@ class TestAsDascore:
         _same_transform(got["data"], np.asarray(same.data))
         held = got["coords"]["ft_time"]["values"]
         np.testing.assert_allclose(held, np.arange(33) * (rate / 64), rtol=1e-14)
+        starts, stops = (
+            np.array(got["coords"][f"time_{end}"]["values"]).astype("int64")
+            for end in ("start", "stop")
+        )
+        first = np.array(got["coords"]["_tile_index_time"]["values"])
+        for edge, at in ((starts, first), (stops, first + 64)):
+            exact = [(2 * int(k) - 1) * 10**9 // (2 * rate) for k in at]
+            np.testing.assert_array_equal(edge, exact)
         got = RUST.correlate(patch, distance=1, samples=True)
         same = numbers.correlate(distance=1, samples=True)
         _same_transform(got["data"], np.asarray(same.data))
@@ -1926,3 +1934,91 @@ class TestAsDascore:
         for patch, why in ((twice, "twice"), (high, "other frequencies")):
             with pytest.raises(dasrust.exceptions.CoordDataError, match=why):
                 RUST.istft(patch)
+
+    @pytest.mark.parametrize("sources", [0, -1, [2, 0], 3])
+    def test_text_labels(self, sources):
+        """Traces of text labels are sources by their positions."""
+        labels = np.array(["ST1", "ST2", "ST3"])
+        patch = _patch((3, 40)).update_coords(distance=labels)
+        given = sources if np.ndim(sources) == 0 else np.array(sources)
+        call = _called("correlate", distance=given, samples=True)
+        rust, python = _both(call, patch)
+        _assert_same(rust, python, _same_transform)
+        assert (sources == 3) == (python.error is not None)
+
+    def test_correlated_twice(self):
+        """Two dimensions of sources of one name are refused."""
+        once = NOISE.correlate(distance=0, samples=True)
+        call = _called("correlate", distance=1, samples=True, lag_dim="lag_time")
+        rust, python = _both(call, once)
+        assert type(rust.error) is type(python.error)
+        assert "already has a dimension source_distance" in str(rust.error)
+
+    @pytest.mark.parametrize("kind", ["datetime64[ns]", "timedelta64[ns]"])
+    @pytest.mark.parametrize("given", ["datetime64[ns]", "timedelta64[ns]"])
+    def test_sources_of_the_other_kind_of_time(self, kind, given):
+        """A duration is an instant since 1970, and the other way round."""
+        patch = _patch((3, 40)).update_coords(distance=np.arange(3).astype(kind))
+        call = _called("correlate", distance=np.array([1], given))
+        rust, python = _both(call, patch)
+        assert python.error is None
+        _assert_same(rust, python, _same_transform)
+
+    def test_infinite_sources(self):
+        """No lag of a trace with a source that is not finite is."""
+        patch = _patch((2, 2)).new(data=np.array([[np.inf, 0.0], [1.0, 1.0]]))
+        rust, python = _both(_called("correlate", distance=0.0), patch)
+        assert np.isnan(python.value.data).all()
+        _assert_same(rust, python)
+
+    def test_magnitudes_of_odd_windows(self):
+        """Real spectra are inverted as complex ones, where dascore drops the
+        imaginary part of their phases (docs/deviations.md).
+        """
+        magnitudes = NOISE.stft(time=5, samples=True, nfft=9).abs()
+        got = RUST.istft(magnitudes)["data"]
+        held = magnitudes.new(data=magnitudes.data.astype("complex128"))
+        _same_transform(got, held.istft().data)
+
+    def test_windows_of_no_weight(self):
+        """The two samples of a Hann window are zeros, which dascore divides
+        by (docs/deviations.md).
+        """
+        windows = NOISE.stft(time=2, samples=True)
+        assert np.isnan(windows.istft().data).all()
+        with pytest.raises(dasrust.exceptions.ParameterError, match="no tile weights"):
+            RUST.istft(windows)
+
+    @pytest.mark.parametrize("dim", ["time", "distance"])
+    def test_nothing_to_invert(self, dim):
+        """Spectra of no windows, or of no traces."""
+        none = NOISE.stft(time=8, samples=True).select(**{dim: (0, 0)}, samples=True)
+        rust, python = _both(_called("istft"), none)
+        assert type(rust.error) is type(python.error) is ValueError
+
+    def test_transforms_shorter_than_windows(self):
+        """Attrs no `stft` gives are refused."""
+        windows = NOISE.stft(time=8, samples=True, overlap=None)
+        low = windows.select(ft_time=(0, 1), samples=True)
+        with pytest.raises(dasrust.exceptions.CoordDataError, match="shorter"):
+            RUST.istft(low.update_attrs(_stft_mfft_time=7))
+
+    def test_names_of_the_stack(self):
+        """Names dascore takes on the way to the spectra are refused."""
+        riding = np.arange(NOISE.shape[NOISE.dims.index("time")])
+        for name in ("time_offset", "time_stop", "_tile_index_time"):
+            patch = NOISE.update_coords(**{name: ("time", riding)})
+            rust, python = _both(_called("stft", time=8, samples=True), patch)
+            _refused_alike(rust, python)
+            assert name in str(rust.error)
+
+    @pytest.mark.skipif(
+        sys.platform != "linux", reason="other systems promise memory they lack"
+    )
+    def test_more_than_fits_in_memory(self):
+        """Refused before any of it is made."""
+        long, many = _patch((1, 1_000_000)), _patch((200_000, 2))
+        with pytest.raises(MemoryError, match="do not fit"):
+            RUST.stft(long, time=100_000, overlap=99_999, samples=True)
+        with pytest.raises(MemoryError, match="do not fit"):
+            RUST.correlate(many, distance=None)

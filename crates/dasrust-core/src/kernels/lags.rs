@@ -150,6 +150,9 @@ impl Lags {
             |(input, scratch), lane, out| {
                 input.fill(T::zero());
                 input[self.pad.0..self.pad.0 + n].copy_from_slice(lane);
+                if any && !lane.iter().all(|v| v.is_finite()) {
+                    return out.fill(Complex::new(T::nan(), T::nan()));
+                }
                 (forward.process_with_scratch(input, out, scratch)).expect("the lengths");
                 if self.normalize {
                     unit_energy(out, m, order, self.step, any);

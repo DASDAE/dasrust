@@ -10,7 +10,7 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 
-use ndarray::{ArrayD, ArrayViewD, Axis, IxDyn};
+use ndarray::{ArrayD, ArrayViewD, IxDyn};
 use realfft::num_complex::Complex;
 use realfft::{FftNum, RealFftPlanner};
 
@@ -54,6 +54,16 @@ pub fn starts(n: usize, size: usize, stride: usize) -> Option<Vec<i64>> {
     let tiles = Tiles::of(n, size, stride)?;
     let at = |j: usize| (j * tiles.stride) as i64 - tiles.margin as i64;
     Some((0..tiles.grid).map(at).collect())
+}
+
+/// Each bin's frequency from zero up, and in cycles a sample, of windows
+/// transformed at `nfft` samples `step` apart, in the operations dascore
+/// makes both by: the cycles differ from `bin / nfft` in their last bits.
+pub fn frequencies(nfft: usize, step: f64) -> (Vec<f64>, Vec<f64>) {
+    let apart = 1.0 / (nfft as f64 * step);
+    let labels: Vec<f64> = (0..=nfft / 2).map(|bin| bin as f64 * apart).collect();
+    let cycles = labels.iter().map(|f| f * step).collect();
+    (labels, cycles)
 }
 
 /// Each bin's factor, as dascore's `_centre_phase` makes it: the step
@@ -271,20 +281,22 @@ impl Istft {
     /// Whether it lays out data of `shape` as dascore does: where it runs,
     /// the bins and windows last.
     pub fn fits(&self, shape: &[usize]) -> bool {
-        self.axis + 2 == shape.len() && self.runs(shape)
+        let tiles = Tiles::of(self.n, self.size, self.stride);
+        self.axis + 2 == shape.len()
+            && shape[self.axis] == self.nfft / 2 + 1
+            && tiles.is_some_and(|t| t.grid == shape[self.axis + 1])
+            && self.runs(shape)
     }
 
-    /// Whether it runs on data of `shape`: the windows last, and as many
-    /// of them and of the bins as the plan's.
+    /// Whether it runs on data of `shape`: the windows last, and no more
+    /// bins than the plan's.
     fn runs(&self, shape: &[usize]) -> bool {
         let bins = self.nfft / 2 + 1;
-        let tiles = Tiles::of(self.n, self.size, self.stride);
         self.axis + 1 < shape.len()
-            && shape[self.axis] == bins
+            && shape[self.axis] <= bins
             && self.cycles.len() == bins
             && self.weights.len() == self.size
             && self.nfft >= self.size
-            && tiles.is_some_and(|t| t.grid == shape[shape.len() - 1])
     }
 
     /// Whether windows start at `starts`, every one in the order stft cut
@@ -310,30 +322,6 @@ impl Istft {
         starts.iter().map(place).collect()
     }
 
-    /// Every window stft cut, zeros for those not among the spectra `x`
-    /// at `places` and for the bins past the first ones `x` holds, so a
-    /// stack thinned or in another order blends as one as it was cut.
-    pub fn filled<T: Sample>(
-        &self,
-        x: &ArrayViewD<'_, Complex<T>>,
-        places: &[usize],
-    ) -> Option<ArrayD<Complex<T>>> {
-        let mut shape = x.shape().to_vec();
-        let held = std::mem::replace(shape.get_mut(self.axis)?, self.nfft / 2 + 1);
-        *shape.last_mut()? = Tiles::of(self.n, self.size, self.stride)?.grid;
-        if held > shape[self.axis] {
-            return None;
-        }
-        let mut out = ArrayD::zeros(shape);
-        let windows = Axis(x.ndim() - 1);
-        let mut held = out.slice_axis_mut(Axis(self.axis), (..held).into());
-        for (k, &place) in places.iter().enumerate() {
-            let mut to = held.index_axis_mut(windows, place);
-            to.assign(&x.index_axis(windows, k));
-        }
-        Some(out)
-    }
-
     /// The shape it makes of data of `shape`.
     pub fn shape(&self, shape: &[usize]) -> Vec<usize> {
         let mut out = shape[..shape.len() - 1].to_vec();
@@ -347,20 +335,36 @@ impl Istft {
         if !self.fits(x.shape()) {
             return None;
         }
-        self.made(x, false)
+        let places: Vec<usize> = (0..x.shape()[self.axis + 1]).collect();
+        self.made(x, &places, false)
     }
 
-    /// As `of`, the bins along any axis and whatever they hold.
-    pub fn of_any<T: Sample + FftNum>(&self, x: &ArrayViewD<'_, Complex<T>>) -> Option<Dense> {
-        self.made(x, true)
+    /// As `of`, the bins along any axis and whatever they hold. The windows
+    /// are those at `places`, each once, and the bins the first ones: the
+    /// windows and the bins left out count as zeros.
+    pub fn of_any<T: Sample + FftNum>(
+        &self,
+        x: &ArrayViewD<'_, Complex<T>>,
+        places: &[usize],
+    ) -> Option<Dense> {
+        self.made(x, places, true)
     }
 
-    fn made<T: Sample + FftNum>(&self, x: &ArrayViewD<'_, Complex<T>>, any: bool) -> Option<Dense> {
+    fn made<T: Sample + FftNum>(
+        &self,
+        x: &ArrayViewD<'_, Complex<T>>,
+        places: &[usize],
+        any: bool,
+    ) -> Option<Dense> {
         if x.is_empty() || !self.runs(x.shape()) {
             return None;
         }
         let tiles = Tiles::of(self.n, self.size, self.stride)?;
         let (n, size, bins) = (self.n, self.size, self.nfft / 2 + 1);
+        let held = x.shape()[self.axis];
+        if x.shape().last() != Some(&places.len()) || places.iter().any(|&at| at >= tiles.grid) {
+            return None;
+        }
         // each lane's windows in turn, their bins innermost: as stft lays
         // them out, so a copy only of spectra that lie otherwise
         let last = x.ndim() - 1;
@@ -382,13 +386,16 @@ impl Istft {
         }
         let weights: Vec<T> = self.weights.iter().map(|&w| T::narrow(w)).collect();
         let norm = T::narrow(1.0 / self.nfft as f64);
+        // a colour of windows that do not overlap at a time
         let colours = size.div_ceil(tiles.stride);
+        let mut turns: Vec<(usize, usize)> = places.iter().copied().enumerate().collect();
+        turns.sort_by_key(|&(_, place)| (place % colours, place));
         let zero = Complex::new(T::zero(), T::zero());
         let declined = AtomicBool::new(false);
         let init = || {
             let half = vec![zero; bins];
             let made = vec![T::zero(); self.nfft];
-            let tiled = vec![T::zero(); tiles.grid * size];
+            let tiled = vec![T::zero(); places.len() * size];
             (
                 half,
                 made,
@@ -404,7 +411,8 @@ impl Istft {
             if !any && !spectra.iter().all(finite) {
                 return declined.store(true, Relaxed);
             }
-            for (spectrum, tile) in spectra.chunks_exact(bins).zip(tiled.chunks_exact_mut(size)) {
+            for (spectrum, tile) in spectra.chunks_exact(held).zip(tiled.chunks_exact_mut(size)) {
+                half[held..].fill(zero);
                 for ((h, &c), &r) in half.iter_mut().zip(spectrum).zip(&inverse) {
                     *h = c * r;
                 }
@@ -425,13 +433,11 @@ impl Istft {
                 return declined.store(true, Relaxed);
             }
             summed.fill(T::zero());
-            for colour in 0..colours {
-                let class = tiled.chunks_exact(size).enumerate().skip(colour);
-                for (j, tile) in class.step_by(colours) {
-                    let at = &mut summed[j * tiles.stride..j * tiles.stride + size];
-                    for ((s, &v), &w) in at.iter_mut().zip(tile).zip(&weights) {
-                        *s = *s + v * w;
-                    }
+            for &(k, place) in &turns {
+                let at = &mut summed[place * tiles.stride..place * tiles.stride + size];
+                let tile = &tiled[k * size..(k + 1) * size];
+                for ((s, &v), &w) in at.iter_mut().zip(tile).zip(&weights) {
+                    *s = *s + v * w;
                 }
             }
             out.copy_from_slice(&summed[tiles.margin..tiles.margin + n]);
@@ -446,7 +452,7 @@ impl Istft {
             dense_of(out.permuted_axes(IxDyn(&order)))
         };
         let values = out.as_slice_mut().expect("a new array");
-        let each = tiles.grid * bins;
+        let each = places.len() * held;
         #[cfg(threaded)]
         if crate::pool::splits(values.len()) {
             use rayon::prelude::*;
@@ -471,7 +477,7 @@ type Buffers<T> = (Vec<Complex<T>>, Vec<T>, Vec<T>, Vec<T>, Vec<Complex<T>>);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::{Array2, ArrayD, Ix3};
+    use ndarray::{Array2, ArrayD, Axis};
 
     #[test]
     fn tiles_follow_dascores_plan() {
@@ -543,31 +549,28 @@ mod tests {
         assert_eq!(there, moved);
         let first = Istft { axis: 0, ..back };
         assert!(first.of(&there).is_none());
-        let made = first.of_any(&there).expect("the lanes");
+        let every: Vec<usize> = (0..there.shape()[2]).collect();
+        let made = first.of_any(&there, &every).expect("the lanes");
         let there = super::super::lanes::view::<f64>(&made).expect("real");
         assert_eq!(there, out.view().reversed_axes());
 
-        // windows left out and out of order are filled with zeros
+        // windows and bins left out, and windows out of order, count as zeros
         let places = first.places(&[4.0, -4.0]).expect("windows");
         assert_eq!(places, [2, 0]);
         let held = moved.select(Axis(2), &places);
         let held = held.slice_axis(Axis(0), (..3).into());
-        let whole = first.filled(&held, &places).expect("a stack");
-        assert_eq!(whole.shape(), moved.shape());
-        for ((bin, lane, at), v) in whole
-            .view()
-            .into_dimensionality::<Ix3>()
-            .unwrap()
-            .indexed_iter()
-        {
-            let kept = bin < 3 && places.contains(&at);
-            let want = if kept {
-                moved[[bin, lane, at]]
-            } else {
-                Complex::default()
-            };
-            assert_eq!(*v, want);
+        let mut whole = ArrayD::zeros(moved.shape());
+        for (k, &place) in places.iter().enumerate() {
+            let mut to = whole.index_axis_mut(Axis(2), place);
+            to.slice_axis_mut(Axis(0), (..3).into())
+                .assign(&held.index_axis(Axis(2), k));
         }
+        let [thinned, whole] = [(&held, &places), (&whole.view(), &every)]
+            .map(|(x, places)| first.of_any(x, places).expect("the lanes"));
+        let [thinned, whole] =
+            [&thinned, &whole].map(|made| super::super::lanes::view::<f64>(made).expect("real"));
+        assert_eq!(thinned, whole);
+        assert!(first.of_any(&held, &[2]).is_none() && first.of_any(&held, &[2, 99]).is_none());
         // not one window twice, one before the first, between two or after
         for starts in [[0.0, 0.0], [-8.0, 0.0], [0.0, 2.0], [0.0, 40.0]] {
             assert_eq!(first.places(&starts), None, "{starts:?}");

@@ -334,8 +334,9 @@ pub(super) fn transformed(
 }
 
 /// Refuse to make a dimension the patch has: what `stft` gives has the
-/// windows along the dimension, beside their frequencies.
-fn unheld(coords: &CoordManager, made: &str) -> Result<()> {
+/// windows along the dimension, beside their frequencies, and what
+/// `correlate` gives its sources beside the traces.
+pub(super) fn unheld(coords: &CoordManager, made: &str) -> Result<()> {
     match coords.dims.iter().any(|held| held == made) {
         true => Err(refused(
             Kind::CoordData,

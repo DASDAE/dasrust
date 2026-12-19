@@ -48,7 +48,7 @@ use std::sync::Arc;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::drop_coords;
-use dasrust_core::values::text::{py_repr, py_tuple};
+use dasrust_core::values::text::{py_ints, py_repr, py_tuple};
 
 use crate::attrs::Attrs;
 use crate::data::Data;
@@ -161,6 +161,13 @@ fn fits(numbers: Option<usize>, what: &str) -> Result<()> {
             format!("{what} do not fit in memory."),
         )),
     }
+}
+
+/// Refuse data of `shape`, each sample of so many numbers, where there is no
+/// memory for them.
+fn roomy(shape: &[usize], each: usize) -> Result<()> {
+    let numbers = (shape.iter()).try_fold(each, |n, &length| n.checked_mul(length));
+    fits(numbers, &format!("Data of shape {}", py_ints(shape)))
 }
 
 /// What dascore refuses, raised as `kind` with its message.

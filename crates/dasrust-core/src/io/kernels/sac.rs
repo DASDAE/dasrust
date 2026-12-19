@@ -2,6 +2,8 @@
 //! as a one-channel `("channel", "time")` patch, its identity as text
 //! coordinates along channel, and windows of its float32 samples.
 
+pub mod write;
+
 use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::{Kernel, manager, text_coord};
 use crate::coords::build::{self, Step};

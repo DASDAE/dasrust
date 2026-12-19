@@ -164,7 +164,7 @@ pub fn scan(file: &File) -> Result<Vec<Header>> {
 /// it otherwise than the C library: a source id not plain ASCII, a
 /// version 2 record without a blockette 1000 (its length then found by
 /// probing, its encoding unstated).
-fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
+pub fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
     let version = match record.format_version {
         Some(FormatVersion::V2) => 2,
         Some(FormatVersion::V3) => 3,
@@ -217,10 +217,7 @@ fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
     let length = record
         .reclen
         .ok_or_else(|| Decline::new("a record of no length"))?;
-    let [network, station, location, seed_channel] = nslc(&record.sid).unwrap_or_else(|| {
-        let none = String::new;
-        [none(), record.sid.clone(), none(), none()]
-    });
+    let [network, station, location, seed_channel] = codes(&record.sid);
     Ok(Some(Header {
         source_id: record.sid.clone(),
         network,
@@ -264,6 +261,15 @@ fn btime(raw: &[u8], order: ByteOrder) -> Result<(u16, i64)> {
     NsTime::from_ordinal(year.into(), day, hour, minute, second, fract)
         .map(|time| (year, time.as_nanos()))
         .map_err(|_| Decline::new("a start of no time"))
+}
+
+/// `_source_id_to_nslc`: a source id's network, station, location and
+/// channel codes, one that is no FDSN id its station.
+pub fn codes(sid: &str) -> [String; 4] {
+    nslc(sid).unwrap_or_else(|| {
+        let none = String::new;
+        [none(), sid.to_string(), none(), none()]
+    })
 }
 
 /// The longest code `pymseed.sourceid2nslc` returns, its buffers' size

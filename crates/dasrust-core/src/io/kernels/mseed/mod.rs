@@ -6,6 +6,7 @@
 
 mod records;
 mod traces;
+pub mod write;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
 use crate::values::{Column, CoordDType, DType, Num};
 use libmseed::Samples;
+pub use records::codes;
 use records::{Header, Kind};
 use traces::{Group, Segment};
 

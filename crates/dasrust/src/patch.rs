@@ -257,11 +257,55 @@ impl Patch {
 /// and how it was reached (`_UNSTAMPED`).
 const UNSTAMPED: [&str; 3] = ["origin_id", "data_id", "history"];
 
-/// Whether two attribute values are one, NaN being NaN (`values_equal`).
+/// Whether an attribute is the value it was, as dascore's `values_equal`
+/// compares them: an attribute not held is no value.
 fn equal(a: Option<&Value>, b: Option<&Value>) -> bool {
     match (a, b) {
-        (Some(Value::Float(x)), Some(Value::Float(y))) => x == y || (x.is_nan() && y.is_nan()),
-        _ => a == b,
+        (Some(a), Some(b)) => values_equal(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
+
+/// `values_equal`: lists item by item, numbers as Python compares them
+/// (`1 == 1.0`, `True == 1`), and any null (None, NaN, NaT) equal to any
+/// other.
+fn values_equal(a: &Value, b: &Value) -> bool {
+    use Value::{Bool, Duration, Float, Int, List, Str, Time};
+    match (a, b) {
+        _ if null(a) || null(b) => null(a) && null(b),
+        (List(a), List(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| values_equal(a, b))
+        }
+        (Str(a), Str(b)) => a == b,
+        (Time(a), Time(b)) | (Duration(a), Duration(b)) => a == b,
+        (Float(x), Float(y)) => x == y,
+        (Int(_) | Bool(_), Int(_) | Bool(_)) => integer(a) == integer(b),
+        (Float(x), Int(_) | Bool(_)) | (Int(_) | Bool(_), Float(x)) => {
+            let i = integer(if matches!(a, Float(_)) { b } else { a });
+            // exactly, as Python compares an int with a float
+            x.fract() == 0.0 && *x >= -(2f64.powi(63)) && *x < 2f64.powi(63) && *x as i64 == i
+        }
+        _ => false,
+    }
+}
+
+/// An int's or a bool's value, as Python counts `True` as 1.
+fn integer(value: &Value) -> i64 {
+    match value {
+        Value::Int(i) => *i,
+        Value::Bool(b) => i64::from(*b),
+        _ => unreachable!("an int or a bool"),
+    }
+}
+
+/// Whether a value is a null as pandas reads one: None, NaN, or NaT, the
+/// least time numpy holds.
+fn null(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Float(x) => x.is_nan(),
+        Value::Time(ns) | Value::Duration(ns) => *ns == i64::MIN,
+        _ => false,
     }
 }
 
@@ -549,6 +593,49 @@ mod tests {
             .unwrap();
         assert_eq!(data_id(&stated), Some(&Value::from("mine")));
         assert_eq!(values(&out), values(&patch));
+    }
+
+    #[test]
+    fn attrs_restated_as_dascore_compares_them_keep_their_id() {
+        let patch = identified()
+            .update_attrs([
+                ("count", Value::Int(1)),
+                ("flag", Value::Bool(true)),
+                (
+                    "gains",
+                    Value::List(vec![Value::Float(f64::NAN), Value::Int(2)]),
+                ),
+                ("missing", Value::Null),
+            ])
+            .unwrap();
+        let restated = [
+            ("count", Value::Float(1.0)),
+            ("flag", Value::Int(1)),
+            (
+                "gains",
+                Value::List(vec![Value::Float(f64::NAN), Value::Float(2.0)]),
+            ),
+            ("missing", Value::Float(f64::NAN)),
+        ];
+        for (name, value) in restated {
+            let out = patch.update_attrs([(name, value)]).unwrap();
+            assert_eq!(data_id(&out), data_id(&patch), "{name}");
+        }
+        let changed = [
+            ("count", Value::Float(1.5)),
+            ("count", Value::Str("1".into())),
+            ("gains", Value::List(vec![Value::Float(f64::NAN)])),
+            ("missing", Value::Int(0)),
+            ("other", Value::Null),
+        ];
+        for (name, value) in changed {
+            let out = patch.update_attrs([(name, value.clone())]).unwrap();
+            assert_ne!(data_id(&out), data_id(&patch), "{name} = {value:?}");
+        }
+        assert!(!values_equal(
+            &Value::Int(1 << 53 | 1),
+            &Value::Float((1u64 << 53) as f64)
+        ));
     }
 
     #[test]

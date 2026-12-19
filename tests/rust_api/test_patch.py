@@ -64,7 +64,8 @@ def _assert_same(rust, python):
     dumped = patch.attrs.model_dump()
     assert list(got["attrs"]) == list(dumped)
     for key, value in got["attrs"].items():
-        assert value == dumped[key], key
+        held = dumped[key]
+        assert value == held or (value != value and held != held), key
 
 
 def _selected(queries, samples=False):
@@ -387,6 +388,22 @@ class TestUpdateAttrs:
     def test_updates(self, attrs):
         """Each update gives the Python patch's attrs and ids."""
         _assert_same(*_both(_updated(attrs), _nslc_patch(1)))
+
+    @pytest.mark.parametrize(
+        ("first", "then"),
+        [
+            ({"custom": 1}, {"custom": 1.0}),
+            ({"custom": True}, {"custom": 1}),
+            ({"custom": 1}, {"custom": True}),
+            ({"custom": None}, {"custom": float("nan")}),
+            ({"custom": 1}, {"custom": 2}),
+            ({"custom": 1}, {"custom": "1"}),
+        ],
+    )
+    def test_restated(self, first, then):
+        """A value restated as dascore compares it keeps the patch's id."""
+        patch = _nslc_patch(1).update_attrs(**first)
+        _assert_same(*_both(_updated(then), patch))
 
 
 # Files the Rust API reads natively, in the formats whose read patches it

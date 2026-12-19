@@ -7,6 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
+use rusqlite::Connection;
+
 use crate::error::Category;
 use crate::error::{Error, Kind, Result};
 use crate::index::base::{Directory, Standing};
@@ -55,6 +57,52 @@ pub fn standing_of(meta: &Metadata, decode: &(String, f64), native_only: bool) -
     (standing, same)
 }
 
+/// A decode as messages state it.
+fn stated(snap: Option<&str>, shift: Option<f64>) -> String {
+    format!(
+        "snap={} and max_shift={}",
+        snap.unwrap_or("None"),
+        shift.map_or("None".to_string(), py_float),
+    )
+}
+
+/// The refusal of a native-only host's update of the index at `path`,
+/// which records `recorded` where it was opened to be read under `decode`.
+fn moved(path: &Path, recorded: &str, (snap, shift): &(String, f64)) -> Error {
+    let msg = format!(
+        "The index {} was scanned again with {recorded} since it was opened to be read \
+         with {}; open it again.",
+        path.display(),
+        stated(Some(snap), Some(*shift)),
+    );
+    Error::text(Kind::InvalidIndex, msg)
+}
+
+/// `f` in one write transaction of an update. A native-only host's is
+/// refused before it writes anything where another update has scanned the
+/// index again under another decode since this one began: the rows are that
+/// update's, and the host read its files, and planned what to drop, under
+/// the one the index was opened with.
+fn written<T: Send>(
+    dir: &Directory,
+    host: &mut dyn Host,
+    f: impl FnOnce(&Connection) -> Result<T> + Send,
+) -> Result<T> {
+    let native = host.native_only();
+    detached(host, || {
+        // asked before the write, which holds the connection that knows it
+        let path = dir.path();
+        dir.write(|c| {
+            let (snap, shift) = write::decode(c)?;
+            let same = (snap.as_ref(), shift) == (Some(&dir.decode.0), Some(dir.decode.1));
+            match native && !same {
+                true => Err(moved(&path, &stated(snap.as_deref(), shift), &dir.decode)),
+                false => f(c),
+            }
+        })
+    })
+}
+
 /// Start the index again where its files were scanned under another
 /// decode, and note where it stands. Checked before each update, since
 /// another spool of the directory may have changed it. A native-only host
@@ -63,40 +111,48 @@ pub fn standing_of(meta: &Metadata, decode: &(String, f64), native_only: bool) -
 pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
     let mut meta = detached(host, || dir.metadata())?;
     let (snap, shift) = &dir.decode;
-    let (_, same) = standing_of(&meta, &dir.decode, host.native_only());
-    let recorded = format!(
-        "snap={} and max_shift={}",
-        meta.snap.as_deref().unwrap_or("None"),
-        meta.max_shift.map_or("None".to_string(), py_float),
-    );
-    // rows an interrupted first update wrote are as stale; it leaves them
-    // under the mark 0, or -1 after a rebuild
-    let marked = meta.last_indexed_ns > 0 || meta.native_indexed_ns > 0;
-    if !same && marked && host.native_only() {
-        let msg = format!(
-            "The index {} was scanned again with {recorded} since it was opened to be read \
-             with snap={snap} and max_shift={}; open it again.",
-            dir.path().display(),
-            py_float(*shift)
-        );
-        return Err(Error::text(Kind::InvalidIndex, msg));
-    }
-    if !same && (marked || detached(host, || dir.read(sync::holds_sources))?) {
-        let msg = format!(
-            "The index of {} was scanned with {recorded}; rescanning its files with \
-             snap={snap} and max_shift={}.",
-            dir.root.display(),
-            py_float(*shift)
-        );
-        host.warn(Category::User, &msg)?;
-        detached(host, || dir.write(write::clear))?;
-        (meta.last_indexed_ns, meta.native_indexed_ns) = (-1, 0);
-    }
+    let native = host.native_only();
+    let (_, same) = standing_of(&meta, &dir.decode, native);
     if !same {
-        detached(host, || dir.write(|c| write::set_decode(c, snap, *shift)))?;
+        let recorded = stated(meta.snap.as_deref(), meta.max_shift);
+        // rows an interrupted first update wrote are as stale; it leaves
+        // them under the mark 0, or -1 after a rebuild
+        let marked = meta.last_indexed_ns > 0 || meta.native_indexed_ns > 0;
+        if marked && native {
+            let path = detached(host, || Ok(dir.path()))?;
+            return Err(moved(&path, &recorded, &dir.decode));
+        }
+        let stale = marked || detached(host, || dir.read(sync::holds_sources))?;
+        if stale {
+            let msg = format!(
+                "The index of {} was scanned with {recorded}; rescanning its files with {}.",
+                dir.root.display(),
+                stated(Some(snap), Some(*shift)),
+            );
+            host.warn(Category::User, &msg)?;
+        }
+        let started = detached(host, || {
+            dir.write(|c| {
+                // an update finished since, which a native-only host leaves
+                if native && write::is_done(c)? {
+                    return Ok(false);
+                }
+                if stale {
+                    write::clear(c)?;
+                }
+                write::set_decode(c, snap, *shift)?;
+                Ok(true)
+            })
+        })?;
+        if !started {
+            return check_decode(dir, host);
+        }
+        if stale {
+            (meta.last_indexed_ns, meta.native_indexed_ns) = (-1, 0);
+        }
         (meta.snap, meta.max_shift) = (Some(snap.clone()), Some(*shift));
     }
-    dir.set_standing(standing_of(&meta, &dir.decode, host.native_only()).0);
+    dir.set_standing(standing_of(&meta, &dir.decode, native).0);
     Ok(())
 }
 
@@ -189,9 +245,6 @@ fn write_records(
     host: &mut dyn Host,
     keep_order: bool,
 ) -> Result<()> {
-    // a native-only host's records are of the decode it opened the index
-    // under, which another update may have changed since
-    let native = host.native_only();
     loop {
         let stored = detached(host, || dir.read(write::stored_units))?;
         let attrs = records
@@ -199,23 +252,13 @@ fn write_records(
             .flat_map(|s| &s.patches)
             .flat_map(|p| &p.attrs);
         let plan = plan_units(attrs, &stored, host)?;
-        let wrote = detached(host, || {
-            dir.write(|c| {
-                if native && write::decode(c)? != (Some(dir.decode.0.clone()), Some(dir.decode.1)) {
-                    let msg = format!(
-                        "The index {} was scanned again under another decode while this \
-                         update read its files; open it again.",
-                        dir.path().display()
-                    );
-                    return Err(Error::text(Kind::InvalidIndex, msg));
-                }
-                let wrote = write::write(c, records, &plan)?;
-                // another update may have finished the first since this one began
-                if wrote == Wrote::Done && (keep_order || write::is_done(c)?) {
-                    order::renumber(c)?;
-                }
-                Ok(wrote)
-            })
+        let wrote = written(dir, host, |c| {
+            let wrote = write::write(c, records, &plan)?;
+            // another update may have finished the first since this one began
+            if wrote == Wrote::Done && (keep_order || write::is_done(c)?) {
+                order::renumber(c)?;
+            }
+            Ok(wrote)
         })?;
         if wrote == Wrote::Done {
             return Ok(());
@@ -325,7 +368,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
         return Ok(());
     }
     if rebuilt {
-        detached(host, || dir.write(write::unsettle_attrs))?;
+        written(dir, host, write::unsettle_attrs)?;
     }
     let mut moves = vec![];
     for (old, new) in &plan.moves {
@@ -338,14 +381,12 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     }
     if !moves.is_empty() || !plan.stale.is_empty() {
         let stale: Vec<&str> = plan.stale.iter().map(String::as_str).collect();
-        detached(host, || {
-            dir.write(|c| {
-                write::floor(c)?;
-                write::move_rows(c, &moves)?;
-                write::delete(c, &stale)?;
-                order::renumber(c)?;
-                Ok(())
-            })
+        written(dir, host, |c| {
+            write::floor(c)?;
+            write::move_rows(c, &moves)?;
+            write::delete(c, &stale)?;
+            order::renumber(c)?;
+            Ok(())
         })?;
     }
     if !plan.changed.is_empty() {
@@ -436,17 +477,15 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     }
     // a full host's reads leave no attr only provisional rows brought
     if !host.native_only() && detached(host, || dir.read(write::holds_provisional_attrs))? {
-        detached(host, || dir.write(write::prune_provisional_attrs))?;
+        written(dir, host, write::prune_provisional_attrs)?;
     }
     if !standing.initial_done && !scoped_over_native {
         // ordered with the mark, so a batch another update writes before it
         // is ordered by it, and one written after sees the index done
         let native = host.native_only();
-        detached(host, || {
-            dir.write(|c| {
-                order::renumber(c)?;
-                write::mark_done(c, now(), native)
-            })
+        written(dir, host, |c| {
+            order::renumber(c)?;
+            write::mark_done(c, now(), native)
         })?;
         dir.set_standing(Standing {
             initial_done: true,
@@ -977,7 +1016,7 @@ mod tests {
         }
         fn units_compatible(&mut self, to: &str, from: &str) -> Result<bool> {
             if !std::mem::replace(&mut self.raced, true) {
-                rusqlite::Connection::open(&self.index)?.execute_batch(
+                Connection::open(&self.index)?.execute_batch(
                     "ALTER TABLE attrs ADD COLUMN resolution__num REAL; \
                      INSERT INTO attr_meta VALUES ('resolution', 'num', 'resolution__num', 'm', 0)",
                 )?;
@@ -1565,16 +1604,72 @@ mod tests {
         assert!(shown(&base).is_empty());
     }
 
-    /// A native-only host whose scan lets a full update of the same index
-    /// finish first, through another base, as another process's would.
+    /// A step of an update another's finishes before.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Before {
+        /// Clearing rows an unfinished update left under another decode.
+        Clearing,
+        /// Deleting the sources the walk did not find.
+        Deleting,
+        /// Writing the records of its scan.
+        Writing,
+        /// Marking a first update done.
+        Marking,
+    }
+
+    /// A native-only host that lets a full update of the same index, under
+    /// a `max_shift` of its own, finish before a step of its update,
+    /// through another base, as another process's would.
     struct Overtaken {
         native: Reader,
+        root: PathBuf,
         index: PathBuf,
+        before: Before,
+        max_shift: f64,
+    }
+
+    impl Overtaken {
+        fn new(base: &Directory, before: Before, max_shift: f64) -> Overtaken {
+            Overtaken {
+                native: Reader {
+                    native: true,
+                    scanned: vec![],
+                },
+                root: base.root.clone(),
+                index: base.path(),
+                before,
+                max_shift,
+            }
+        }
+
+        fn reached(&self, step: Before) -> Result<()> {
+            if step != self.before {
+                return Ok(());
+            }
+            // a file its walk missed is there again
+            std::fs::write(self.root.join("done.x"), b"x").unwrap();
+            let fresh = Fresh {
+                snap: "null",
+                max_shift: self.max_shift,
+            };
+            let other = Directory::open(&self.root, &self.index, false, &fresh)?;
+            let mut full = Reader {
+                native: false,
+                scanned: vec![],
+            };
+            update(&other, &Update::default(), &mut full)
+        }
     }
 
     impl Host for Overtaken {
+        fn index_map_dir(&mut self) -> Result<Option<PathBuf>> {
+            self.reached(Before::Deleting).map(|_| None)
+        }
         fn native_only(&self) -> bool {
             true
+        }
+        fn wrote_all(&mut self) -> Result<()> {
+            self.reached(Before::Marking)
         }
         fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
             self.native.units(dirs)
@@ -1586,20 +1681,11 @@ mod tests {
             self.native.units_compatible(to, from)
         }
         fn scan(&mut self, root: &Path, units: &[Scan]) -> Result<Vec<Source>> {
-            let fresh = Fresh {
-                snap: "null",
-                max_shift: 0.0,
-            };
-            let other = Directory::open(root, &self.index, false, &fresh)?;
-            let mut full = Reader {
-                native: false,
-                scanned: vec![],
-            };
-            update(&other, &Update::default(), &mut full)?;
+            self.reached(Before::Writing)?;
             self.native.scan(root, units)
         }
         fn warn(&mut self, _: Category, _: &str) -> Result<()> {
-            Ok(())
+            self.reached(Before::Clearing)
         }
         fn report(&mut self, _: &Problem, _: &Path) -> Result<()> {
             Ok(())
@@ -1609,19 +1695,72 @@ mod tests {
         }
     }
 
+    /// An update run on a thread of its own, so one that hangs fails.
+    fn finished(base: Directory, mut host: Overtaken) -> (Directory, Result<()>) {
+        let (done, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let out = update(&base, &Update::default(), &mut host);
+            let _ = done.send((base, out));
+        });
+        (outcome.recv_timeout(std::time::Duration::from_secs(60)))
+            .expect("the update ends, as one waiting for itself does not")
+    }
+
+    /// A native-only host's update writes nothing over the rows of one that
+    /// scanned the index again under another decode since it began, whatever
+    /// it was about to write: each is refused, and leaves them as they are.
+    #[test]
+    fn an_update_overtaken_under_another_decode_writes_nothing() {
+        use Before::*;
+        for before in [Clearing, Deleting, Writing, Marking] {
+            let (dir, base) = indexed(0);
+            let file = dir.path().join("done.x");
+            std::fs::write(&file, b"x").unwrap();
+            match before {
+                // the rows an unfinished update left, under another decode
+                Clearing => {
+                    let left = "INSERT INTO sources (source_row, base_uri, source_path) \
+                                VALUES (1, '', 'a'); UPDATE meta_data SET max_shift = 0.1";
+                    base.write(|c| Ok(c.execute_batch(left)?)).unwrap();
+                }
+                Deleting => {
+                    let mut native = Reader {
+                        native: true,
+                        scanned: vec![],
+                    };
+                    update(&base, &Update::default(), &mut native).unwrap();
+                    std::fs::remove_file(&file).unwrap();
+                }
+                Writing | Marking => {}
+            }
+            let host = Overtaken::new(&base, before, 0.3);
+            let index = base.path();
+            let (base, out) = finished(base, host);
+            let Err(e) = out else {
+                panic!("an update overtaken before {before:?} went through");
+            };
+            assert_eq!(e.kind, Kind::InvalidIndex, "{before:?}");
+            let message = format!(
+                "The index {} was scanned again with snap=null and max_shift=0.3 since it \
+                 was opened to be read with snap=null and max_shift=0.0; open it again.",
+                index.display()
+            );
+            assert_eq!(e.message(), message, "{before:?}");
+            assert_eq!(paths(&base), ["done.x"], "{before:?}");
+            let meta = base.metadata().unwrap();
+            assert_eq!(meta.max_shift, Some(0.3), "{before:?}");
+            assert!(meta.last_indexed_ns > 0, "{before:?}");
+            assert_eq!(meta.native_indexed_ns, 0, "{before:?}");
+        }
+    }
+
     #[test]
     fn a_full_update_that_finished_first_keeps_its_rows() {
         let (dir, base) = indexed(0);
         for name in ["raw.x", "notes.x", "done.x"] {
             std::fs::write(dir.path().join(name), b"x").unwrap();
         }
-        let mut host = Overtaken {
-            native: Reader {
-                native: true,
-                scanned: vec![],
-            },
-            index: base.path(),
-        };
+        let mut host = Overtaken::new(&base, Before::Writing, 0.0);
         update(&base, &Update::default(), &mut host).unwrap();
         host.native.scanned.sort();
         assert_eq!(host.native.scanned, ["done.x", "notes.x", "raw.x"]);

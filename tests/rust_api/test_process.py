@@ -1390,6 +1390,92 @@ CUT = {
 }
 
 
+def _answers():
+    """For each method a call, a patch, the answer by the method's definition,
+    and the samples to compare: a fault dascore shares shows here alone. Two
+    traces of 40 s at 100 Hz hold waves of 2 and 5 Hz of amplitude 3, or the
+    sum of them and a ramp.
+    """
+    hertz, phases, slopes = np.array([[[2], [5]], [[0.3], [1.1]], [[0.5], [2]]])
+    seconds, answers = np.arange(4000) / 100, {}
+
+    def check(name, patch, expected, *args, part=slice(None), **kwargs):
+        answers[name] = (_called(name, *args, **kwargs), patch, expected, part)
+
+    def turns(at):
+        return 2 * np.pi * hertz * at + phases
+
+    waves = 3 * np.cos(turns(seconds))
+    data = waves + 7 - slopes * seconds
+    wave = _patch((2, 4000)).new(data=waves)
+    both = wave.new(data=data)
+
+    about, centred = data - data.mean(axis=1, keepdims=True), seconds - seconds.mean()
+    line = (about @ centred)[:, None] / (centred @ centred) * centred
+    check("detrend", both, about - line, "time")
+    check("demean", both, about, "time")
+    deviation = np.sqrt((about**2).mean(axis=1, keepdims=True))
+    check("standardize", both, about / deviation, "time")
+    size = np.sqrt((data**2).sum(axis=1, keepdims=True))
+    check("normalize", both, data / size, "time")
+    rise = np.sin(np.pi * np.arange(400) / 800) ** 2
+    weights = np.concatenate((rise, np.ones(3200), rise[::-1]))
+    check("taper", both, data * weights, time=0.1)
+
+    # run forward and back a filter squares its gain and undoes its phase; the
+    # bilinear transform takes a frequency as a tangent
+    turn, warped = 2 * np.pi * hertz / 100, np.tan(np.pi * hertz / 100)
+    settled = {"part": slice(1500, 2500)}
+    gain = 1 / (1 + (warped / np.tan(np.pi * 4 / 100)) ** 8)
+    check("pass_filter", wave, gain * waves, time=(None, 4.0), **settled)
+    off = np.tan(np.pi * 4 / 2 / 100) * np.sin(turn)
+    off = off / (np.cos(turn) - np.cos(2 * np.pi * 4 / 100))
+    check("notch_filter", wave, waves / (1 + off**2), time=4.0, q=2.0, **settled)
+    ripple = np.cos(8 * np.arccos(warped / np.tan(np.pi * 10 / 100)))
+    made = waves / (1 + (10**0.005 - 1) * ripple**2)
+    check("decimate", wave, made[:, ::4], time=4, part=slice(375, 625))
+
+    slope = -300 * np.sin(turns(seconds)) * np.sin(turn)
+    check("differentiate", wave, slope, "time", part=slice(1, -1))
+    area = np.sin(turns(seconds)) - np.sin(phases)
+    area = 0.015 / np.tan(turn / 2) * area
+    check("integrate", wave, area, "time", definite=False)
+    later = np.arange(1000) * 37 + 5
+    times = wave.get_array("time")[0] + later * np.timedelta64(1, "ms")
+    ramp = wave.new(data=data - waves)
+    check("interpolate", ramp, 7 - slopes * later / 1000, time=times)
+    fewer = 3 * np.cos(turns(np.arange(3200) / 80))
+    check("resample", wave, fewer, time=3200, samples=True)
+
+    check("hilbert", wave, 3 * np.exp(1j * turns(seconds)), "time")
+    check("envelope", wave, np.full(waves.shape, 3.0), "time")
+    short, long = (
+        np.lib.stride_tricks.sliding_window_view(data**2, size, axis=1).mean(axis=-1)
+        for size in (3, 9)
+    )
+    ratio = np.pad(short[:, 6:] / long, ((0, 0), (8, 0)))
+    squares, part = wave.new(data=data**2), slice(8, None)
+    check("stalta", squares, ratio, time=(3, 9), samples=True, part=part)
+    lags = [np.correlate(trace, data[0], "full") for trace in data]
+    lags = np.pad(lags, ((0, 0), (1, 0)))[..., None]
+    check("correlate", both, lags, distance=0, samples=True)
+
+    # each wave is one frequency of the 40 s, and of each second about its middle
+    spectrum, windows = np.zeros((2, 2001), complex), np.zeros((2, 51, 81), complex)
+    for trace, bin in enumerate(hertz[:, 0].astype(int)):
+        spectrum[trace, 40 * bin] = 60 * np.exp(1j * phases[trace, 0])
+        windows[trace, bin] = 1.5 * np.exp(1j * turns(np.arange(81) / 2)[trace])
+    check("dft", wave, spectrum, "time", real=True, pad=False)
+    check("idft", wave.dft("time", real=True, pad=False), waves)
+    second = {"time": 100, "samples": True, "taper_window": "boxcar"}
+    check("stft", wave, windows, part=slice(1, -1), **second)
+    check("istft", wave.stft(**second), waves)
+    return answers
+
+
+ANSWERS = _answers()
+
+
 class TestAsDascore:
     """Every call gives on every patch what it gives in Python: its data,
     coordinates, attrs, history and ids, or its refusal, word for word.
@@ -1416,6 +1502,16 @@ class TestAsDascore:
         _assert_same(rust, python, same)
         if patch not in REWORDED:
             _refused_alike(rust, python)
+
+    @pytest.mark.parametrize("name", sorted(EVERY))
+    def test_by_definition(self, name):
+        """Each method once against the answer its definition gives."""
+        call, patch, expected, part = ANSWERS[name]
+        got = call(RUST, patch)["data"]
+        assert got.shape == expected.shape
+        bound = 1e-12 * np.abs(expected).max()
+        close = np.testing.assert_allclose
+        close(got[..., part], expected[..., part], rtol=0, atol=bound)
 
     @pytest.mark.parametrize("dtype", FLOATS)
     def test_ratios_of_signed_samples(self, dtype):

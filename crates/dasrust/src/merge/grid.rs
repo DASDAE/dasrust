@@ -3,7 +3,7 @@
 //! slice, which labels the output's dimension in place of its members'.
 //! Where that moves a label, the grid joins the data id (`_regridded`).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dasrust_core::assemble::Planned;
 use dasrust_core::coords::Coord;
@@ -15,12 +15,14 @@ use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::request::{Item, Items, concat_items};
 use dasrust_core::coords::run::Run;
 use dasrust_core::error::{Error as CoreError, Kind};
-use dasrust_core::manager::reshape;
+use dasrust_core::manager::{CoordManager, reshape};
 use dasrust_core::plan::output::Stretch;
+use dasrust_core::pool;
 use dasrust_core::values::{Column, CoordDType, DType, Num, TimeTy};
 
 use crate::attrs::Attrs;
 use crate::coords::MAX_INDEX_RUNS;
+use crate::data::Data;
 use crate::error::{Error, Result};
 use crate::ids;
 use crate::patch::Patch;
@@ -34,7 +36,12 @@ const BLOCK: usize = 1 << 18;
 /// where its stretch keeps its one member's own labels, or where the slice
 /// is not its samples' length, as where planning numbered samples a
 /// member's cut envelope spans but its labels do not hold.
-pub(crate) fn placed(plan: &Planned, output: usize, patch: Patch) -> Result<Patch> {
+pub(crate) fn placed(
+    plan: &Planned,
+    output: usize,
+    patch: Patch,
+    regrid: &Regrid,
+) -> Result<Patch> {
     let dim = plan.dim.as_str();
     let Some(Coord::Numeric(current)) = patch.coords().entry(dim).map(|e| &e.coord) else {
         return Ok(patch);
@@ -59,8 +66,9 @@ pub(crate) fn placed(plan: &Planned, output: usize, patch: Patch) -> Result<Patc
     let edges = coords.cell_edges(dim).map_or(vec![], Vec::from);
     let (coords, _) = reshape::drop_coords(&coords, &edges)?;
     let coords = reshape::replaced(&coords, vec![(dim.into(), Coord::Numeric(coord.clone()))])?;
-    let attrs = stamped(patch.attrs(), dim, &coord, moved)?;
-    Patch::new(patch.data().clone(), Arc::unwrap_or_clone(coords), attrs)
+    let (data, attrs) = (patch.data().clone(), patch.attrs().clone());
+    let regrid = moved.then_some((&coord, regrid));
+    on_grid(data, Arc::unwrap_or_clone(coords), attrs, dim, regrid)
 }
 
 /// Output `output`'s slice of its stretch's grid, made from the stretch
@@ -160,19 +168,54 @@ fn apart(held: &[&Arc<NumericCoord>]) -> Result<bool> {
     Ok(true)
 }
 
-/// The attrs of an output whose `dim` is labelled by `coord`, the grid
-/// joining their data id where it `moved` a label (`_regridded`).
-pub(crate) fn stamped(
-    attrs: &Attrs,
+/// An output's regrid operation, worked out once whichever of its
+/// assemblies reads it first.
+pub(crate) type Regrid = Arc<OnceLock<String>>;
+
+/// The patch of an output whose `dim` is labelled by its grid, with these
+/// attrs; where the grid moved a label, given with it and the output's
+/// `Regrid`, the grid joins their data id (`_regridded`) when the attrs are
+/// first read, as nothing that reads its samples needs it. A time grid
+/// nanoseconds cannot hold is refused at once, as dascore refuses it.
+pub(crate) fn on_grid(
+    data: Data,
+    coords: CoordManager,
+    attrs: Attrs,
     dim: &str,
-    coord: &Arc<NumericCoord>,
-    moved: bool,
-) -> Result<Attrs> {
-    if !moved {
-        return Ok(attrs.clone());
+    regrid: Option<(&Arc<NumericCoord>, &Regrid)>,
+) -> Result<Patch> {
+    let Some((grid, operation)) = regrid else {
+        return Patch::new(data, coords, attrs);
+    };
+    held_in_ns(grid)?;
+    let (dim, grid, operation) = (dim.to_string(), grid.clone(), operation.clone());
+    Patch::stamped(data, coords, move || {
+        let operation = operation.get_or_init(|| {
+            regrid_operation(&dim, &grid).expect("a grid whose ends nanoseconds hold")
+        });
+        ids::restamped(&attrs, |base| ids::derived(base, operation))
+    })
+}
+
+/// Refuse a time grid whose labels nanoseconds cannot hold
+/// (`_times_as_nanoseconds`): one run, so its ends tell.
+fn held_in_ns(grid: &Arc<NumericCoord>) -> Result<()> {
+    let DType::Time(ty) = grid.num_dtype() else {
+        return Ok(());
+    };
+    let ns = DType::Time(TimeTy::ns(ty.delta));
+    let n = grid.len()?;
+    for at in [0, n.saturating_sub(1)].into_iter().filter(|_| n > 0) {
+        if labels_in(grid, at, at + 1)?
+            .try_cast(&ns)
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            return Err(past_ns());
+        }
     }
-    let operation = regrid_operation(dim, coord)?;
-    Ok(ids::restamped(attrs, |base| ids::derived(base, &operation)))
+    Ok(())
 }
 
 /// Output `output`'s slice of its stretch's grid in the members' `dtype`
@@ -312,13 +355,15 @@ fn regrid_operation(dim: &str, grid: &Arc<NumericCoord>) -> Result<String> {
     };
     let descr = hashed.descr(false);
     let n = grid.len()?;
-    let mut blocks = vec![];
-    for start in (0..n).step_by(BLOCK) {
-        let stop = (start + BLOCK).min(n);
+    let starts: Vec<usize> = (0..n).step_by(BLOCK).collect();
+    // each block is hashed apart, so the blocks are hashed on the pool
+    let blocks = pool::each(starts.len(), |b| {
+        let (start, stop) = (starts[b], (starts[b] + BLOCK).min(n));
         let labels = labels_in(grid, start, stop)?.try_cast(&hashed);
         let labels = labels.ok().flatten().ok_or_else(past_ns)?;
-        blocks.push(ids::label_block(&descr, stop - start, &labels.to_bytes()));
-    }
+        Ok(ids::label_block(&descr, stop - start, &labels.to_bytes()))
+    });
+    let blocks = blocks.into_iter().collect::<Result<Vec<_>>>()?;
     let shown = (grid.dtype.name(), grid.units.as_deref());
     Ok(ids::regrid_operation(dim, (&shown.0, shown.1), blocks))
 }

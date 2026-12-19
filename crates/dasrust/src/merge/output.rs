@@ -20,7 +20,8 @@ use dasrust_core::relation::defs::Bound;
 use dasrust_core::units::num::Num;
 use dasrust_core::units::{self, registry::Reads};
 
-use super::{attrs, grid, labels};
+use super::grid::{self, Regrid};
+use super::{attrs, labels};
 use crate::attrs::{Attrs, Value};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
@@ -32,7 +33,7 @@ use crate::select::{End, Range};
 /// the plan's; a merge declined names the output.
 pub(crate) fn assembled(
     plan: &Planned,
-    output: usize,
+    (output, regrid): (usize, &Regrid),
     member: impl Fn(usize) -> Result<Patch>,
 ) -> Result<Patch> {
     let members = &plan.members[output];
@@ -44,8 +45,8 @@ pub(crate) fn assembled(
             ordered.push(trimmed(plan, m, &member(m.row)?)?);
         }
         match <[Patch; 1]>::try_from(ordered) {
-            Ok([one]) => grid::placed(plan, output, one),
-            Err(ordered) => merged(plan, output, ordered),
+            Ok([one]) => grid::placed(plan, output, one, regrid),
+            Err(ordered) => merged(plan, (output, regrid), ordered),
         }
     };
     made().map_err(|e| match e {
@@ -137,7 +138,11 @@ fn end(bound: Bound, time: Option<bool>) -> End {
 /// combined. Where they lie apart, `dim` is labelled by the grid's slice
 /// at once rather than by their coordinates joined. The planner has
 /// refused members whose attrs, data units among them, differ.
-fn merged(plan: &Planned, output: usize, members: Vec<Patch>) -> Result<Patch> {
+fn merged(
+    plan: &Planned,
+    (output, regrid): (usize, &Regrid),
+    members: Vec<Patch>,
+) -> Result<Patch> {
     let dim = plan.dim.as_str();
     let dtype = members[0].dtype();
     if let Some(other) = members.iter().find(|p| p.dtype() != dtype) {
@@ -165,10 +170,10 @@ fn merged(plan: &Planned, output: usize, members: Vec<Patch>) -> Result<Patch> {
     let attrs = attrs::combined(&held, dim, &offsets)?;
     match stretched {
         Some((coord, moved)) => {
-            let attrs = grid::stamped(&attrs, dim, &coord, moved)?;
-            Patch::new(data, coords, attrs)
+            let regrid = moved.then_some((&coord, regrid));
+            grid::on_grid(data, coords, attrs, dim, regrid)
         }
-        None => grid::placed(plan, output, Patch::new(data, coords, attrs)?),
+        None => grid::placed(plan, output, Patch::new(data, coords, attrs)?, regrid),
     }
 }
 

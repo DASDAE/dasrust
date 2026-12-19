@@ -36,6 +36,9 @@ pub(crate) struct Merged {
     /// The selections a collapsed plan's members take after their first
     /// merge's parent's, as a later collapse replays them; none otherwise.
     outer: Residuals,
+    /// Each output's regrid operation, worked out once when an assembly's
+    /// attrs are first read.
+    regrids: Vec<grid::Regrid>,
 }
 
 impl Merged {
@@ -58,7 +61,7 @@ impl Source for Merged {
             .filter(|&k| k < self.plan.members.len())
             .ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))?;
         let member = |at: usize| (self.parent).member(self.plan.rows.rows.patch_row.value(at));
-        output::assembled(&self.plan, output, member)
+        output::assembled(&self.plan, (output, &self.regrids[output]), member)
     }
 
     fn merged(&self) -> Option<&Merged> {
@@ -73,12 +76,12 @@ pub(crate) fn merged(spool: &Spool, dim: &str) -> Result<(Merged, Relation)> {
     let planning = spool.planning(dim)?;
     let (parent, outer) = (planning.parent.clone(), planning.over.outer.clone());
     let (plan, rows) = plan::planned(planning, dim)?;
-    Ok((
-        Merged {
-            plan,
-            parent,
-            outer,
-        },
-        rows,
-    ))
+    let regrids = plan.members.iter().map(|_| Default::default()).collect();
+    let merged = Merged {
+        plan,
+        parent,
+        outer,
+        regrids,
+    };
+    Ok((merged, rows))
 }

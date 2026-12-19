@@ -620,6 +620,32 @@ class TestSeeded:
         patches, dim, selected = merge_case(case)
         _assert_alike(patches, dim, **selected)
 
+    @pytest.mark.parametrize("case", range(200))
+    def test_ids_read_late(self, case):
+        """An output's ids, worked out when its attrs are first read, are
+        the same read at once, after its samples are loaded on the pool, and
+        from each output read again.
+        """
+        patches, dim, selected = merge_case(case)
+        samples = selected.pop("samples", False)
+        steps = [(selected, samples)] if selected else []
+        made = {}
+        for members in ("get", "load_all", "each"):
+            outcome, error = _outcome(
+                lambda m=members: RUST.spool(
+                    patches, steps, members=m, after=[("merge", dim)]
+                )
+            )
+            if error is not None:
+                return
+            ids = []
+            for got in outcome[1]:
+                if isinstance(got, dict):
+                    held = got["coords"].values()
+                    ids.append((got["attrs"]["data_id"], [c["data_id"] for c in held]))
+            made[members] = ids
+        assert made["get"] == made["load_all"] == made["each"]
+
     @pytest.mark.parametrize("dim", ["time", "distance"])
     @pytest.mark.parametrize("case", range(40))
     def test_spool_cases(self, case, dim):

@@ -692,7 +692,7 @@ class TestSpoolToXarray:
 
     @pytest.mark.parametrize("chunked", [False, True])
     @pytest.mark.parametrize("stepped_first", [False, True])
-    def test_stepless_file_refused_unread(
+    def test_stepless_file_gives_no_warning(
         self, xarray, tmp_path, chunked, stepped_first
     ):
         """A file of labels off its grid is refused without its snap warning."""
@@ -720,24 +720,27 @@ class TestSpoolToXarray:
         assert isinstance(outcome.error, PatchConversionError)
         assert not outcome.warnings
 
-    def test_stepless_merge_refused_unmerged(self, xarray, tmp_path):
-        """Files joined in time, off the grid in distance, give no merge warning."""
+    def test_stepless_rider_converts(self, xarray):
+        """Labels of no step off a patch's dimensions, one elsewhere, convert."""
         patch = dascore.get_example_patch(shape=(12, 40))
-        time = patch.get_coord("time")
-        distance = patch.get_coord("distance").values.astype(float)
-        distance[3] += 0.4
-        for num in range(2):
-            later = time.values + num * len(time) * time.step
-            # separate updates give the patches differing histories
-            part = patch.update_coords(distance=distance)
-            part = part.update_coords(time=later) if num else part
-            part.io.write(tmp_path / f"{num}.h5", "DASDAE")
-        for lib in (dascore, dasrust):
-            lib.spool(tmp_path).update(progress=None)
+        uneven = np.arange(12.0) ** 2
+        later = patch.get_coord("time").values + np.timedelta64(9, "s")
+        rider = patch.update_coords(time=later).rename_coords(distance="channel")
+        rider = rider.update_coords(distance=("channel", uneven))
 
-        outcome = both(lambda dc: _leaves(dc.spool(tmp_path).io.to_xarray()))
-        assert isinstance(outcome.error, PatchConversionError)
-        assert not outcome.warnings
+        both(lambda dc: _leaves(dc.spool([patch, rider]).io.to_xarray()))
+
+    @pytest.mark.parametrize("how", ["chunk", "concatenate"])
+    def test_even_part_of_stepless_converts(self, xarray, how):
+        """A selection of even labels from uneven ones converts, joined again."""
+        patch = dascore.get_example_patch(shape=(12, 40))
+        uneven = np.arange(12.0)
+        uneven[8:] += [0.3, 0.9, 1.1, 2.4]
+        spool = dasrust.spool([patch.update_coords(distance=uneven)])
+        part = spool.select(distance=(0, 8), samples=True)
+        tree = getattr(part, how)(time=None).io.to_xarray()
+        (leaf,) = (x for x in tree.leaves if x.has_data)
+        assert leaf["data"].sizes["distance"] == 8
 
     def test_tolerance_joins_recorded_labels(self, xarray, tmp_path):
         """Files joined across a gap keep their labels, and convert."""

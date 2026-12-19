@@ -1,11 +1,11 @@
-//! What converting a spool to xarray refuses before it reads anything, as
-//! dascore's `spool_to_xarray` does: pending enrichment, whose attrs the
-//! tree would leave out, selections the arrays cannot be sized after, and
-//! labels the index states no step for.
+//! What converting a spool to xarray refuses, as dascore's
+//! `spool_to_xarray` does: before it reads anything, pending enrichment,
+//! whose attrs the tree would leave out, and selections the arrays cannot
+//! be sized after; then each output of labels without a step.
 
 use std::collections::HashSet;
 
-use dasrust_core::relation::defs::Def;
+use dasrust_core::relation::CoordCol;
 use dasrust_core::values::text::py_list;
 use pyo3::prelude::*;
 
@@ -49,9 +49,8 @@ pub fn refuse_pending(spool: &Bound<'_, PyAny>, dims: HashSet<String>) -> PyResu
 
 /// Row `i` of a chunk along a dimension as a patch, refused where it holds
 /// labels of no step on one of `dims`, the dimensions some row states no
-/// step for: none can size it. `low` and `high` are the row's ends. The
-/// index is asked first, as building the patch reads its file, with the
-/// warnings the read gives.
+/// step for: none can size it. `low` and `high` are the row's ends. A file
+/// the index settles is refused unread, without the warnings of its read.
 #[pyfunction]
 pub fn sized_output<'py>(
     chunked: &Bound<'py, PyAny>,
@@ -60,7 +59,7 @@ pub fn sized_output<'py>(
     low: &Bound<'py, PyAny>,
     high: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    if !states_no_step(chunked, i, &dims)? {
+    if !file_of_no_step(chunked, i, &dims)? {
         let patch = chunked.get_item(i)?;
         if !holds_no_step(&patch, &dims)? {
             return Ok(patch);
@@ -74,45 +73,41 @@ pub fn sized_output<'py>(
     Err(dascore(chunked.py(), "PatchConversionError", &msg))
 }
 
-/// Whether the index states that row `i` holds labels of no step on one of
-/// `dims`. Only members no selection is pending on are judged: a whole one
-/// alone in its row on the plan's dimension, and on another, which a plan
-/// leaves as it is, members of one definition.
-fn states_no_step(chunked: &Bound<'_, PyAny>, i: usize, dims: &HashSet<String>) -> PyResult<bool> {
+/// Whether row `i` is one whole file of a directory, no selection on it,
+/// with one run of labels of no step in the index on one of `dims`. Of any
+/// other row, joined or selected or of several spools, the index does not
+/// say what its patch holds.
+fn file_of_no_step(chunked: &Bound<'_, PyAny>, i: usize, dims: &HashSet<String>) -> PyResult<bool> {
     let s = state(chunked)?;
     let Source::Plan(planned) = &s.get().source else {
         return Ok(false);
     };
-    let windowed = planned.windows.as_ref().is_some_and(|w| !w.is_empty());
-    if windowed || !planned.outer.is_empty() || !planned.parent.get().residuals.is_empty() {
+    let parent = planned.parent.get();
+    if !matches!(parent.source, Source::Directory(_))
+        || !parent.residuals.is_empty()
+        || !planned.outer.is_empty()
+        || planned.windows.is_some()
+    {
         return Ok(false);
     }
     let outputs = s.get().engine(chunked.py(), |v| v.realized())?;
     let output = (outputs.rows.patch_row.value(i) - 1) as usize;
-    let (plan, rows) = (&planned.plan, &planned.plan.rows);
-    let members = &plan.members[output];
-    let whole = members.len() == 1 && !members[0].modified;
-    Ok(dims.iter().any(|name| {
-        let def = |row: usize| {
-            let held = rows.coords_named(name).find(|c| c.held(row))?;
-            Some(rows.defs.get(held.def.value(row)))
-        };
-        let Some(first) = members.first().and_then(|m| def(m.row)) else {
-            return false;
-        };
-        (whole || *name != plan.dim)
-            && one_run_of_no_step(first)
-            && members[1..]
-                .iter()
-                .all(|m| def(m.row).is_some_and(|d| d.key == first.key))
-    }))
-}
-
-/// Whether a definition is of one run of labels, neither a grid's nor one
-/// label repeated.
-fn one_run_of_no_step(def: &Def) -> bool {
-    let grid = def.step.is_some() || def.terms.is_some() || def.float.is_some();
-    !grid && def.min != def.max && def.run_count.unwrap_or(1) == 1
+    let (rows, members) = (&planned.plan.rows, &planned.plan.members[output]);
+    let [member] = &members[..] else {
+        return Ok(false);
+    };
+    // a name may ride another dimension in this file
+    let of_no_step = |c: &CoordCol| {
+        c.held(member.row) && c.dims.value(member.row) == &*c.name && {
+            let def = rows.defs.get(c.def.value(member.row));
+            let grid = def.step.is_some() || def.terms.is_some() || def.float.is_some();
+            !grid && def.min != def.max && def.run_count == Some(1)
+        }
+    };
+    Ok(!member.modified
+        && dims
+            .iter()
+            .any(|name| rows.coords_named(name).any(of_no_step)))
 }
 
 /// Whether a patch holds one run of labels of no step on one of `dims`.

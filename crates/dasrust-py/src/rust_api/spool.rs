@@ -11,6 +11,7 @@ use arrow_array::{BooleanArray, Int64Array, StringArray};
 use dasrust::{Patch, Query, Range, Spool, Value};
 use dasrust_core::relation::{AttrValues, Bounds, Relation};
 use pyo3::exceptions::PyTypeError;
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
 
@@ -23,9 +24,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// A Rust spool of `patches`, a patch given twice given once, put through
-/// `steps` in turn, each `(queries, samples)`: its length, and its members
-/// as the patch hooks give a patch, made by `iter`. A query reads as the
+/// A Rust spool of `patches`, an instance given twice given once, put
+/// through `steps` in turn, each `(queries, samples)`: its length, and its
+/// members as the patch hooks give a patch, made by `iter`. A query reads as the
 /// patch hooks read one; a list of other than text, a set, a number, a
 /// time, a bool or None as a `Query::Value`. A refusal is raised.
 #[pyfunction]
@@ -34,16 +35,7 @@ fn spool<'py>(
     patches: &Bound<'py, PyList>,
     steps: &Bound<'py, PyList>,
 ) -> PyResult<(usize, Vec<Bound<'py, PyDict>>)> {
-    let mut made: HashMap<usize, Patch> = HashMap::new();
-    let mut given = vec![];
-    for patch in patches.iter() {
-        let made = match made.entry(patch.as_ptr() as usize) {
-            Entry::Occupied(seen) => seen.into_mut(),
-            Entry::Vacant(new) => new.insert(patch_in(&patch)?),
-        };
-        given.push(made.clone());
-    }
-    let mut spool = Spool::new(given).map_err(|e| raised(py, e))?;
+    let mut spool = Spool::new(instances(patches)?).map_err(|e| raised(py, e))?;
     for step in steps.iter() {
         let (queries, samples): (Bound<'py, PyDict>, bool) = step.extract()?;
         let names: Vec<String> = queries.keys().extract()?;
@@ -66,6 +58,25 @@ fn spool<'py>(
         .map(|member| answer(py, &member.map_err(|e| raised(py, e))?))
         .collect::<PyResult<_>>()?;
     Ok((len, members))
+}
+
+/// Dasrust patches as Rust ones, each instance once: those dascore's
+/// `_instance_id` names alike are one, as a copy of a patch is.
+fn instances(patches: &Bound<'_, PyList>) -> PyResult<Vec<Patch>> {
+    let mut made: HashMap<String, Patch> = HashMap::new();
+    let mut given = vec![];
+    for patch in patches.iter() {
+        let id: String = patch
+            .getattr(intern!(patches.py(), "_instance_id"))?
+            .str()?
+            .extract()?;
+        let made = match made.entry(id) {
+            Entry::Occupied(seen) => seen.into_mut(),
+            Entry::Vacant(new) => new.insert(patch_in(&patch)?),
+        };
+        given.push(made.clone());
+    }
+    Ok(given)
 }
 
 /// A spool selector as a Rust query: a str a glob where it holds `*`, `?`

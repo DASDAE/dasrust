@@ -10,6 +10,7 @@ a range of numbers, times or durations, or samples; not a pattern, a
 quantity, a text range or a relative one.
 """
 
+import copy
 import re
 import types
 
@@ -383,11 +384,14 @@ class TestSelect:
         _assert_spool(_stations(GATHER), *steps)
 
     def test_a_patch_given_twice_is_one_member(self):
-        """A spool holds an instance once, as dascore's does; another of equal
-        content is another member.
+        """A spool holds an instance once, as dascore's does, and a copy of
+        one is the instance; another of equal content is another member.
         """
         patch = dasrust.get_example_patch()
         _assert_spool([patch, patch, patch.update_attrs(tag="x"), patch])
+        _assert_spool([patch, copy.copy(patch)])
+        _assert_spool([patch, copy.deepcopy(patch), patch.update_attrs()])
+        _assert_spool([dasrust.get_example_patch(), dasrust.get_example_patch()])
 
     @pytest.mark.parametrize(
         "queries",

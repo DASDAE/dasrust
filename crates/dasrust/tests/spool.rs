@@ -107,6 +107,12 @@ fn a_patch_given_again_is_the_member_it_is() {
     let other = patch.update_attrs([("tag", "x")]).unwrap();
     let spool = Spool::new([patch.clone(), patch.clone(), other, patch]).unwrap();
     assert_eq!(spool.len().unwrap(), 2);
+    // patches of equal content are two instances
+    let twins = [
+        trace("IU", "ANMO", 0, 10, 0.0),
+        trace("IU", "ANMO", 0, 10, 0.0),
+    ];
+    assert_eq!(Spool::new(twins).unwrap().len().unwrap(), 2);
 }
 
 #[test]

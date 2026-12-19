@@ -12,7 +12,6 @@ use std::f64::consts::PI;
 
 use realfft::num_complex::Complex;
 
-use super::lanes::Sample;
 use super::sum;
 use super::tapers::Window;
 use crate::err;
@@ -292,20 +291,19 @@ fn root(z: Complex<f64>) -> Complex<f64> {
 
 /// The states each section starts from to answer a step of one with its
 /// own steady value at once, every section fed the steady value of the one
-/// before; None where one has a pole at one, so no steady value. Float32
-/// sections' are computed in float32, as scipy computes them.
-pub fn steady<T: Sample>(sections: &[[T; 5]]) -> Option<Vec<[T; 2]>> {
-    let mut fed = T::one();
+/// before; None where one has a pole at one, so no steady value.
+pub fn steady(sections: &[[f64; 5]]) -> Option<Vec<[f64; 2]>> {
+    let mut fed = 1.0;
     let mut out = vec![];
     for &[b0, b1, b2, a1, a2] in sections {
-        let below = T::one() + a1 + a2;
-        if below == T::zero() {
+        let below = 1.0 + a1 + a2;
+        if below == 0.0 {
             return None;
         }
         let made = (b0 + b1 + b2) / below;
         let second = b2 - made * a2;
         out.push([fed * (second + (b1 - made * a1)), fed * second]);
-        fed = fed * made;
+        fed *= made;
     }
     Some(out)
 }
@@ -498,6 +496,6 @@ mod tests {
             x = y;
         }
         assert!((x - 1.0).abs() < 1e-12);
-        assert_eq!(steady(&[[1.0f64, 0.0, 0.0, -1.0, 0.0]]), None);
+        assert_eq!(steady(&[[1.0, 0.0, 0.0, -1.0, 0.0]]), None);
     }
 }

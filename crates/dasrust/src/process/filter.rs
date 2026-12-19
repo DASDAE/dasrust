@@ -196,7 +196,7 @@ pub(super) fn padded(length: usize, edge: usize) -> Result<()> {
 
 /// The samples run through sections along an axis, in float64, float32
 /// ones stored in float32 again.
-fn filtered(data: &Data, axis: usize, sections: &Sections) -> Result<Data> {
+pub(super) fn filtered(data: &Data, axis: usize, sections: &Sections) -> Result<Data> {
     let (dense, float) = data.floats()?;
     if sections.start.is_some() {
         padded(dense.shape()[axis], sections.edge)?;

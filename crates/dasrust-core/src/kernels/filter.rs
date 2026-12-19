@@ -66,20 +66,6 @@ impl Sections {
         })
     }
 
-    /// The sections in float32, run forward and back on float32 data as
-    /// `sosfiltfilt` runs float32 sections; None as with `new`.
-    pub fn single(coefficients: &[[f64; 5]]) -> Option<Sections> {
-        let narrow: Vec<[f32; 5]> = coefficients.iter().map(|c| c.map(|v| v as f32)).collect();
-        let start = steady(&narrow)?.iter().map(|z| z.map(f64::from)).collect();
-        let coefficients: Vec<[f64; 5]> = narrow.iter().map(|c| c.map(f64::from)).collect();
-        Some(Sections {
-            start: Some(start),
-            edge: extension(&coefficients),
-            coefficients,
-            single: true,
-        })
-    }
-
     /// Whether a lane of `n` samples is one these sections run on: forward
     /// and back, longer than its extension (scipy refuses others).
     pub fn fits(&self, n: usize) -> bool {

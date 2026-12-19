@@ -1042,11 +1042,14 @@ fn spool_getitem<'py>(
     let s = state(spool)?;
     s.get().check(py)?;
     if let Ok(slice) = item.cast::<PySlice>() {
-        let ids = s.get().engine(py, |v| v.ordered_ids())?;
-        let at = slice.indices(ids.len() as isize)?;
-        let picked: Vec<i64> = (0..at.slicelength)
-            .map(|k| ids[(at.start + k as isize * at.step) as usize])
-            .collect();
+        let positions = s.get().engine(py, |v| v.positions())?;
+        let at = |n: usize| {
+            let at = slice.indices(n as isize)?;
+            let at = (0..at.slicelength).map(|k| (at.start + k as isize * at.step) as usize);
+            Ok::<_, PyErr>(at.collect())
+        };
+        let backward = slice.indices(0)?.step < 0;
+        let picked = positions.window(at, at, backward)?;
         return spool_of(spool, s.get().derive(py, with_ids(s.get(), picked), None));
     }
     let series = python!(py, "pandas", "Series")?;

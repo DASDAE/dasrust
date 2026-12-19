@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import warnings
 from contextlib import closing
 from fractions import Fraction
@@ -26,6 +27,7 @@ from pydantic_core import ValidationError
 import dasrust
 from boundary import assert_same, both, run, take_ledger
 from core.spool_cases import _step, build_spool, spool_chain
+from core.test_spool_positions import _spool
 
 
 class TestEmpty:
@@ -562,6 +564,76 @@ class TestSpoolSelection:
         assert len(out) == 1
         with pytest.raises(dascore.exceptions.ParameterError, match="integers"):
             list(out)
+
+    @pytest.mark.parametrize("kind", ["numbers", "durations"])
+    @pytest.mark.parametrize("route", ["after samples", "in a hole"])
+    def test_positions_follow_the_selection(self, route, kind):
+        """
+        Positions are of the patches a range keeps, A and C, after a sample
+        range or in a hole between runs, where dascore's count the B it
+        dropped (DASDAE/dascore#1832).
+        """
+
+        def positions(dc):
+            stations = lambda s: [p.attrs.station for p in s]  # noqa: E731
+            fresh = lambda: _spool(dc, route, kind)  # noqa: E731
+            mask = run(lambda: stations(fresh()[np.array([True, True])]))
+            return (
+                len(fresh()),
+                stations(fresh()[1:2]),
+                stations(fresh()[[1]]),
+                [stations(w) for w in fresh().split(size=1)],
+                mask.value if mask.error is None else type(mask.error),
+            )
+
+        assert positions(dascore) == (2, [], [], [["A"], [], ["C"]], IndexError)
+        assert positions(dasrust) == (2, ["C"], ["C"], [["A"], ["C"]], ["A", "C"])
+
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    def test_a_range_in_units_drops_rows_without_units(self, where, tmp_path):
+        """
+        A range in units drops A, whose `x` has no units and whose numbers
+        fall outside it, before the spool is read, where dascore counts it
+        until then and positions follow that count: of A, B and C, dascore's
+        `s[0:1]` holds none, `split(size=1)` an empty spool, and a mask of
+        the two kept raises.
+        """
+
+        def fresh(dc):
+            made = [
+                dc.Patch(
+                    data=np.zeros(10), coords={"x": np.arange(10.0) + k}, dims=("x",)
+                ).update_attrs(station=station)
+                for station, k in zip("ABC", (0, 20, 25), strict=True)
+            ]
+            spool = dc.spool(made)
+            if where == "directory":
+                path = Path(tempfile.mkdtemp(prefix=dc.__name__, dir=tmp_path))
+                for patch in made:
+                    patch.io.write(path / f"{patch.attrs.station}.h5", "DASDAE")
+                spool = dc.spool(path).update(progress=None)
+            m = dc.get_quantity("m")
+            return spool.select(x=(20 * m, 29 * m))
+
+        def positions(dc):
+            stations = lambda s: [p.attrs.station for p in s]  # noqa: E731
+            masks = [np.ones(n, dtype=bool) for n in (2, 3)]
+            masked = [run(lambda m=m: stations(fresh(dc)[m])) for m in masks]
+            spool = fresh(dc)
+            return (
+                len(spool),
+                stations(fresh(dc)[0:1]),
+                stations(fresh(dc)[[1]]),
+                [stations(w) for w in fresh(dc).split(size=1)],
+                [x.value if x.error is None else type(x.error) for x in masked],
+                (len(list(spool)), len(spool)),
+            )
+
+        error = dascore.exceptions.ParameterError
+        theirs = (3, [], ["B"], [[], ["B"], ["C"]], [error, ["B", "C"]], (2, 2))
+        assert positions(dascore) == theirs
+        ours = (2, ["B"], ["C"], [["B"], ["C"]], [["B", "C"], error], (2, 2))
+        assert positions(dasrust) == ours
 
 
 @pytest.fixture

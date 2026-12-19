@@ -14,7 +14,8 @@ use arrow_array::Array;
 
 use crate::catalog::names::sanitize;
 use crate::catalog::order::{Order, Variants, sorted};
-use crate::catalog::pred::{Pred, mask, patterns};
+use crate::catalog::positions::Positions;
+use crate::catalog::pred::{CoordRange, Pred, mask, patterns};
 use crate::catalog::replay::{Choices, Sel, Selection, SourceRuns, continued, replay};
 use crate::error::Result;
 use crate::pool::locked;
@@ -63,8 +64,8 @@ pub trait Base: Send + Sync {
     fn variants(&self) -> Result<Variants>;
     /// The order rows present in when no sort is given.
     fn default_order(&self) -> Option<Order>;
-    /// Whether some definition holds several runs.
-    fn holds_runs(&self) -> Result<bool>;
+    /// Whether some row holds this coordinate in several runs.
+    fn holds_runs(&self, name: &str) -> Result<bool>;
     /// The candidates' ids in time order (absolute times by their start,
     /// then the rest; ties by the source's ordinal, then the row's id),
     /// read without their rows; None where the base cannot read them so.
@@ -92,6 +93,13 @@ pub trait Base: Send + Sync {
     /// rows of fewer's that the added ones keep, in the same order.
     fn filters(&self) -> bool {
         false
+    }
+    /// A count every change to the base's rows moves, so what a view found
+    /// of them is found again; a base whose rows never change keeps 0.
+    /// None where the base cannot tell now whether its rows changed, so
+    /// nothing found of them before is trusted.
+    fn revision(&self) -> Option<u64> {
+        Some(0)
     }
 }
 
@@ -150,11 +158,6 @@ pub struct Spec {
 }
 
 impl Spec {
-    /// Whether a selection keeps bounds relative to each row.
-    pub fn has_relative(&self) -> bool {
-        self.log.iter().any(|s| s.relative && !s.samples)
-    }
-
     /// Whether counting needs the log replayed: patch-relative bounds, an
     /// absolute range after a sample or relative one.
     fn count_needs_rows(&self) -> bool {
@@ -181,11 +184,16 @@ impl Spec {
             .any(|p| matches!(p, Pred::Attr(a) if matches!(a.test, AttrTest::Pattern(_))))
     }
 
-    /// Whether a value range may land in a hole between runs.
-    fn ranges(&self) -> bool {
-        self.log.iter().any(|s| {
-            !(s.samples || s.relative) && s.coords.iter().any(|(_, x)| matches!(x, Sel::Range(_)))
-        })
+    /// The value ranges of the log, each with the coordinate it bounds.
+    fn ranges(&self) -> impl Iterator<Item = (&Arc<str>, &CoordRange)> {
+        self.log
+            .iter()
+            .filter(|s| !(s.samples || s.relative))
+            .flat_map(|s| &s.coords)
+            .filter_map(|(name, sel)| match sel {
+                Sel::Range(range) => Some((name, range)),
+                _ => None,
+            })
     }
 }
 
@@ -200,8 +208,32 @@ pub struct View {
     kept: OnceLock<Option<Arc<Vec<i64>>>>,
     runs: OnceLock<SourceRuns>,
     chose: OnceLock<Option<Choices>>,
+    drops: Flag,
+    empties: Flag,
     /// The realized view it narrows, until its own rows are realized.
     parent: Mutex<Option<Parent>>,
+}
+
+/// What a view found of its selections against its base, kept while the
+/// base's revision stands: what its rows hold may change under a view.
+/// Where the base cannot tell its revision now, it is found again.
+#[derive(Default)]
+struct Flag(Mutex<Option<(u64, bool)>>);
+
+impl Flag {
+    fn get(&self, base: &dyn Base, find: impl FnOnce() -> Result<bool>) -> Result<bool> {
+        let Some(revision) = base.revision() else {
+            return find();
+        };
+        if let Some((at, found)) = *locked(&self.0)
+            && at == revision
+        {
+            return Ok(found);
+        }
+        let found = find()?;
+        *locked(&self.0) = Some((revision, found));
+        Ok(found)
+    }
 }
 
 /// What a narrowing view starts from (`View::narrowed`): how many of its
@@ -227,6 +259,8 @@ impl View {
             kept: OnceLock::new(),
             runs: OnceLock::new(),
             chose: OnceLock::new(),
+            drops: Flag::default(),
+            empties: Flag::default(),
             parent: Mutex::new(None),
         }
     }
@@ -241,11 +275,9 @@ impl View {
     /// none of, by name (`_clipped_to_runs`); a view of none gives none.
     pub fn unstored_runs(&self) -> Result<Vec<(Arc<str>, Vec<usize>)>> {
         let mut names: Vec<&Arc<str>> = vec![];
-        for s in self.spec.log.iter().filter(|s| !(s.samples || s.relative)) {
-            for (name, sel) in &s.coords {
-                if matches!(sel, Sel::Range(_)) && !names.contains(&name) {
-                    names.push(name);
-                }
+        for (name, _) in self.spec.ranges() {
+            if !names.contains(&name) {
+                names.push(name);
             }
         }
         if names.is_empty() {
@@ -516,6 +548,10 @@ impl View {
     /// dimension trim each other, which candidacy can't see. A range it
     /// cannot judge may empty one.
     fn ranges_may_empty(&self) -> Result<bool> {
+        self.empties.get(&*self.base, || self.find_empties())
+    }
+
+    fn find_empties(&self) -> Result<bool> {
         let mut ranges: Vec<(&str, Vec<&Sel>)> = vec![];
         for s in self.spec.log.iter().filter(|s| !(s.samples || s.relative)) {
             for (name, sel) in &s.coords {
@@ -538,12 +574,7 @@ impl View {
         for (name, sels) in &ranges {
             let mut kinds: Vec<Family> = vec![];
             for c in meta.coords.iter().filter(|c| &*c.name == *name) {
-                let family = match (&*c.kind, c.relative) {
-                    ("num", _) => Family::Num,
-                    ("str", _) => Family::Str,
-                    (_, Some(true)) => Family::Dur,
-                    _ => Family::Time,
-                };
+                let family = family_of(c);
                 if !kinds.contains(&family) {
                     kinds.push(family);
                 }
@@ -585,18 +616,90 @@ impl View {
         Ok(false)
     }
 
-    /// The row ids in presentation order: the candidates', unless a
-    /// relative selection or a range emptying rows can drop some.
+    /// Whether the replay may drop a row the candidates keep: a selection
+    /// counting cannot follow, a range on a coordinate some row holds in
+    /// several runs, which may land in a hole between two, a range that
+    /// may hold no sample, or one in units, whose candidates include the
+    /// rows holding its coordinate without units.
+    fn drops_rows(&self) -> Result<bool> {
+        self.drops.get(&*self.base, || {
+            Ok(self.spec.count_needs_rows()
+                || self.ranges_meet_runs()?
+                || self.ranges_may_empty()?
+                || self.ranges_meet_unitless()?)
+        })
+    }
+
+    /// Whether some row holds a coordinate a value range bounds in several
+    /// runs.
+    fn ranges_meet_runs(&self) -> Result<bool> {
+        for (name, _) in self.spec.ranges() {
+            if self.base.holds_runs(name)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether some row holds a coordinate a range in units bounds without
+    /// units, which candidacy leaves to the replay.
+    fn ranges_meet_unitless(&self) -> Result<bool> {
+        let mut ranges = self.spec.ranges().filter(|(_, r)| r.by_unit.is_some());
+        let Some(first) = ranges.next() else {
+            return Ok(false);
+        };
+        let meta = self.base.meta()?;
+        let unitless = |(name, range): (&Arc<str>, &CoordRange)| {
+            meta.coords.iter().any(|c| {
+                c.name == *name
+                    && c.units.as_deref().is_none_or(str::is_empty)
+                    && family_of(c) == range.family
+            })
+        };
+        Ok(unitless(first) || ranges.any(unitless))
+    }
+
+    /// Whether dascore's index takes positions from its replay too: a
+    /// relative bound, or a range that may hold no sample
+    /// (`_drops_sql_rows`).
+    fn replays_positions(&self) -> Result<bool> {
+        let relative = self.spec.log.iter().any(|s| s.relative && !s.samples);
+        Ok(relative || self.ranges_may_empty()?)
+    }
+
+    /// The row ids in presentation order: the realized rows' where they
+    /// are read already or the replay may drop some, else the matches'.
+    /// No matches give none, without a replay, unless dascore's positions
+    /// come from its replay.
     pub fn ordered_ids(&self) -> Result<Vec<i64>> {
         if let Some(kept) = self.kept_ids()? {
             return Ok(kept.to_vec());
         }
-        let rel = if self.spec.has_relative() || self.ranges_may_empty()? {
-            self.realized()?
-        } else {
-            self.matched()?
+        if let Some(rel) = self.realized.get() {
+            return Ok(rel.rows.patch_row.values().to_vec());
+        }
+        let replay =
+            self.drops_rows()? && (!self.matched()?.is_empty() || self.replays_positions()?);
+        let rel = match replay {
+            true => self.realized()?,
+            false => self.matched()?,
         };
         Ok(rel.rows.patch_row.values().to_vec())
+    }
+
+    /// The view's positions: its presented rows, and its matches where the
+    /// replay drops some that dascore's index counts.
+    pub fn positions(&self) -> Result<Positions> {
+        let kept = self.ordered_ids()?;
+        let mut counted = None;
+        if self.drops_rows()? {
+            let matched = self.matched()?;
+            let ids = matched.rows.patch_row.values();
+            if ids.len() != kept.len() && !self.replays_positions()? {
+                counted = Some(ids.to_vec());
+            }
+        }
+        Ok(Positions::new(kept, counted))
     }
 
     /// How many patches the view holds: its realized rows when it has
@@ -605,12 +708,7 @@ impl View {
         if let Some(rel) = self.realized.get() {
             return Ok(rel.len());
         }
-        // a range landing in a hole, or holding no sample, drops a row
-        // candidacy kept
-        if self.spec.count_needs_rows()
-            || (self.spec.ranges() && self.base.holds_runs()?)
-            || self.ranges_may_empty()?
-        {
+        if self.drops_rows()? {
             return Ok(self.realized()?.len());
         }
         if self.spec.has_patterns() {
@@ -633,6 +731,8 @@ pub struct Memory {
     pub relation: Relation,
     pub variants: Variants,
     pub meta: Meta,
+    /// The coordinates some row holds in several runs.
+    runs: Vec<Arc<str>>,
 }
 
 impl Memory {
@@ -641,9 +741,25 @@ impl Memory {
         Memory {
             variants: variants_of(&relation),
             meta: meta_of(&relation),
+            runs: runs_of(&relation),
             relation,
         }
     }
+}
+
+/// The coordinates some row of a relation holds in several runs.
+fn runs_of(rel: &Relation) -> Vec<Arc<str>> {
+    let mut out: Vec<Arc<str>> = vec![];
+    if !rel.defs.holds_runs() {
+        return out;
+    }
+    for col in &rel.coords {
+        let several = |i| rel.defs.get(col.def.value(i)).run_count.unwrap_or(0) > 1;
+        if (0..rel.len()).any(|i| col.held(i) && several(i)) && !out.contains(&col.name) {
+            out.push(col.name.clone());
+        }
+    }
+    out
 }
 
 impl Base for Memory {
@@ -674,8 +790,8 @@ impl Base for Memory {
         None
     }
 
-    fn holds_runs(&self) -> Result<bool> {
-        Ok(self.relation.defs.holds_runs())
+    fn holds_runs(&self, name: &str) -> Result<bool> {
+        Ok(self.runs.iter().any(|n| &**n == name))
     }
 
     fn filters(&self) -> bool {
@@ -734,8 +850,8 @@ impl Base for Deferred {
         None
     }
 
-    fn holds_runs(&self) -> Result<bool> {
-        self.built().holds_runs()
+    fn holds_runs(&self, name: &str) -> Result<bool> {
+        self.built().holds_runs(name)
     }
 
     fn filters(&self) -> bool {
@@ -819,6 +935,16 @@ pub fn meta_of(rel: &Relation) -> Meta {
     Meta { attrs, coords }
 }
 
+/// The family of a coordinate variant's values.
+fn family_of(c: &CoordMeta) -> Family {
+    match (&*c.kind, c.relative) {
+        ("num", _) => Family::Num,
+        ("str", _) => Family::Str,
+        (_, Some(true)) => Family::Dur,
+        _ => Family::Time,
+    }
+}
+
 /// A coordinate's widest step, in its family's numbers.
 enum Step {
     Num(f64),
@@ -863,6 +989,7 @@ mod tests {
     use crate::catalog::pred::{AttrPred, AttrTest, CoordPred, CoordRange, CoordTest, Span};
     use crate::catalog::replay::{Amount, Offset, Rel};
     use crate::relation::codec::tests::numeric;
+    use crate::relation::defs::RunRow;
     use arrow_array::StringArray;
 
     /// A memory base whose rows present by `x`, as an index's by time.
@@ -885,8 +1012,8 @@ mod tests {
             Some(Order::Coord("x".into(), true))
         }
 
-        fn holds_runs(&self) -> Result<bool> {
-            self.0.holds_runs()
+        fn holds_runs(&self, name: &str) -> Result<bool> {
+            self.0.holds_runs(name)
         }
     }
 
@@ -1053,6 +1180,321 @@ mod tests {
         };
         let narrow = View::new(Arc::new(Memory::of(rows([0, 1, 2]))), spec);
         assert_eq!(narrow.len().unwrap(), 0);
+    }
+
+    /// Rows of `x` from 0, 5 and -1, ten labels each.
+    fn three() -> Relation {
+        numeric(&[
+            (1, 0, &[("x", 0.0, 9.0, 1.0, 10)]),
+            (2, 0, &[("x", 5.0, 14.0, 1.0, 10)]),
+            (3, 0, &[("x", -1.0, 8.0, 1.0, 10)]),
+        ])
+    }
+
+    /// The relation with row `at`'s `name` held in two runs.
+    fn holed(rel: Relation, at: usize, name: &str, runs: [(f64, f64); 2]) -> Relation {
+        let col = rel.coords_named(name).next().unwrap();
+        let code = col.def.value(at) as usize;
+        let mut defs = (*rel.defs).clone();
+        defs.items[code].run_count = Some(2);
+        defs.items[code].runs = runs
+            .map(|(lo, hi)| RunRow {
+                count: 3,
+                min: Some(Bound::Num(lo)),
+                max: Some(Bound::Num(hi)),
+                step: Some(Bound::Num(1.0)),
+            })
+            .to_vec();
+        Relation {
+            defs: Arc::new(defs),
+            ..rel
+        }
+    }
+
+    #[test]
+    fn positions_are_of_the_rows_counted() {
+        let positions = |v: &View| v.positions().unwrap();
+        let counted = Some(vec![1, 2, 3]);
+        // five samples on, the second row starts past the range
+        let samples = select("x", Sel::Samples(Some(5), None), true, false);
+        let after = view(
+            three(),
+            vec![samples, select("x", range(0.0, 9.0), false, false)],
+        );
+        let kept = Positions::new(vec![1, 3], counted.clone());
+        assert_eq!((positions(&after), after.len().unwrap()), (kept.clone(), 2));
+        // a range in the hole between the second row's runs drops it
+        let rel = holed(three(), 1, "x", [(5.0, 7.0), (12.0, 14.0)]);
+        let hole = view(rel, vec![select("x", range(8.0, 11.0), false, false)]);
+        assert_eq!((positions(&hole), hole.len().unwrap()), (kept, 2));
+        // a range wider than a step, on rows of one run, keeps the candidates
+        let plain = view(three(), vec![select("x", range(0.5, 12.5), false, false)]);
+        let all = Positions::new(vec![1, 2, 3], None);
+        assert_eq!((positions(&plain), plain.len().unwrap()), (all, 3));
+        assert!(!plain.is_realized());
+    }
+
+    #[test]
+    fn positions_replayed_by_dascore_count_only_the_kept() {
+        // a range between two samples, which dascore's positions replay
+        let narrow = view(three(), vec![select("x", range(0.2, 0.8), false, false)]);
+        let none = Positions::new(vec![], None);
+        assert_eq!(narrow.positions().unwrap(), none);
+        // no matches replay nothing, unless dascore's positions do
+        let nothing = Pred::Attr(AttrPred {
+            name: "tag".into(),
+            test: AttrTest::Nothing,
+        });
+        let samples = select("x", Sel::Samples(Some(5), None), true, false);
+        let spec = Spec {
+            preds: vec![nothing],
+            log: vec![samples, select("x", range(0.0, 9.0), false, false)],
+            ..Spec::default()
+        };
+        let empty = View::new(Arc::new(Memory::of(three())), spec);
+        assert_eq!(empty.positions().unwrap(), none);
+        assert!(!empty.is_realized());
+    }
+
+    #[test]
+    fn runs_on_another_coordinate_leave_a_range_counted() {
+        let rel = numeric(&[
+            (1, 0, &[("x", 0.0, 9.0, 1.0, 10), ("y", 0.0, 9.0, 1.0, 10)]),
+            (2, 0, &[("x", 5.0, 14.0, 1.0, 10), ("y", 0.0, 9.0, 1.0, 10)]),
+        ]);
+        let rel = holed(rel, 1, "y", [(0.0, 2.0), (7.0, 9.0)]);
+        let on_x = view(
+            rel.clone(),
+            vec![select("x", range(0.5, 12.5), false, false)],
+        );
+        assert_eq!(on_x.positions().unwrap().kept(), [1, 2]);
+        assert_eq!(on_x.len().unwrap(), 2);
+        assert!(!on_x.is_realized());
+        let on_y = view(rel, vec![select("y", range(4.0, 5.0), false, false)]);
+        assert_eq!(on_y.len().unwrap(), 1);
+    }
+
+    /// A view of a directory's index kept across a write to it.
+    #[cfg(feature = "index")]
+    mod written {
+        use super::*;
+        use crate::index::base::Directory;
+        use crate::index::records::{Coord, Patch, Source};
+        use crate::relation::defs::Def;
+        use std::path::Path;
+        use std::sync::mpsc::{Sender, channel};
+
+        /// `x` from 0 to 12 by `step`, in each of the runs given.
+        fn labels(step: f64, runs: &[(f64, f64)]) -> Def {
+            let count = |&(lo, hi): &(f64, f64)| ((hi - lo) / step).round() as i64 + 1;
+            let num = |x: f64| Some(Bound::Num(x));
+            let stated = runs.iter().map(|r| RunRow {
+                count: count(r),
+                min: num(r.0),
+                max: num(r.1),
+                step: num(step),
+            });
+            Def {
+                key: format!("sum:x{step}{runs:?}").into(),
+                family: Family::Num,
+                dtype: Some("float64".into()),
+                len: Some(runs.iter().map(count).sum()),
+                units: None,
+                exact: true,
+                min: num(0.0),
+                max: num(12.0),
+                step: num(step),
+                terms: None,
+                float: None,
+                run_count: Some(runs.len() as i64),
+                direction: None,
+                runs: match runs.len() {
+                    1 => vec![],
+                    _ => stated.collect(),
+                },
+            }
+        }
+
+        /// Write the one patch of a directory's one source, its `x` as `def`
+        /// states it.
+        fn rewrite(dir: &Directory, def: Def) {
+            let patch = Patch {
+                key: String::new(),
+                dims: "x".into(),
+                dtype: "float64".into(),
+                data_size: def.len,
+                attrs: vec![],
+                coords: vec![Coord {
+                    name: "x".into(),
+                    dims: "x".into(),
+                    dtype: "float64".into(),
+                    def,
+                }],
+                attrs_complete: true,
+                attr_dtypes: None,
+                attr_defaults: None,
+                data_offsets: None,
+                data_chunk_rows: None,
+            };
+            let source = Source {
+                path: "a.h5".into(),
+                format: "DASDAE".into(),
+                version: "1".into(),
+                mtime_ns: Some(1),
+                size_bytes: Some(1),
+                path_attrs: None,
+                patches: vec![patch],
+                provisional: false,
+                native: false,
+            };
+            let plan = crate::index::ingest::UnitPlan::default();
+            dir.write(|conn| crate::index::write::write(conn, &[source], &plan).map(drop))
+                .unwrap();
+        }
+
+        /// A connection to the index at `path`.
+        fn opened(path: &Path) -> Directory {
+            let fresh = crate::index::conn::Fresh {
+                snap: "null",
+                max_shift: 0.5,
+            };
+            Directory::open(Path::new("."), path, false, &fresh).unwrap()
+        }
+
+        /// A directory of one patch, its `x` as `def` states it.
+        fn indexed(def: Def) -> Arc<Directory> {
+            let dir = opened(Path::new(":memory:"));
+            rewrite(&dir, def);
+            Arc::new(dir)
+        }
+
+        /// A view of the rows with `x` from `lo` to `hi`.
+        fn on(base: Arc<dyn Base>, lo: f64, hi: f64) -> View {
+            let spec = Spec {
+                log: vec![select("x", range(lo, hi), false, false)],
+                ..Spec::default()
+            };
+            View::new(base, spec)
+        }
+
+        /// A directory that says when a view has asked its revision, once
+        /// it is given where to.
+        struct Asking {
+            dir: Arc<Directory>,
+            asked: Mutex<Option<Sender<()>>>,
+        }
+
+        impl Base for Asking {
+            fn meta(&self) -> Result<Meta> {
+                self.dir.meta()
+            }
+            fn candidates(&self, preds: &[Pred], ids: Option<&[i64]>) -> Result<Relation> {
+                self.dir.candidates(preds, ids)
+            }
+            fn count(&self, preds: &[Pred], ids: Option<&[i64]>) -> Result<usize> {
+                self.dir.count(preds, ids)
+            }
+            fn variants(&self) -> Result<Variants> {
+                self.dir.variants()
+            }
+            fn default_order(&self) -> Option<Order> {
+                self.dir.default_order()
+            }
+            fn holds_runs(&self, name: &str) -> Result<bool> {
+                self.dir.holds_runs(name)
+            }
+            fn by_time(&self, preds: &[Pred]) -> Result<Option<Vec<i64>>> {
+                self.dir.by_time(preds)
+            }
+            fn by_time_at(&self, at: usize) -> Result<Option<Option<i64>>> {
+                self.dir.by_time_at(at)
+            }
+            fn widest_steps(&self, name: &str) -> Result<Vec<Widest>> {
+                self.dir.widest_steps(name)
+            }
+            fn associated(&self) -> Result<Vec<Arc<str>>> {
+                self.dir.associated()
+            }
+            fn revision(&self) -> Option<u64> {
+                let revision = Base::revision(&*self.dir);
+                if let Some(asked) = locked(&self.asked).take() {
+                    asked.send(()).unwrap();
+                }
+                revision
+            }
+        }
+
+        #[test]
+        fn a_view_kept_across_a_write_asks_again_whether_it_drops_rows() {
+            // held in two runs, a hole about the range
+            let dir = indexed(labels(1.0, &[(0.0, 12.0)]));
+            let hole = on(dir.clone(), 4.0, 6.0);
+            assert_eq!(hole.len().unwrap(), 1);
+            rewrite(&dir, labels(1.0, &[(0.0, 2.0), (10.0, 12.0)]));
+            assert_eq!(hole.len().unwrap(), 0);
+            assert!(hole.ordered_ids().unwrap().is_empty());
+            // a step grown past the range
+            let dir = indexed(labels(0.1, &[(0.0, 12.0)]));
+            let narrow = on(dir.clone(), 4.2, 4.8);
+            assert_eq!(narrow.len().unwrap(), 1);
+            rewrite(&dir, labels(1.0, &[(0.0, 12.0)]));
+            assert_eq!(narrow.len().unwrap(), 0);
+        }
+
+        #[test]
+        fn a_view_asked_while_its_directory_is_busy_finds_again_whether_it_drops_rows() {
+            let tmp = crate::tempdir::Dir::new("view");
+            let path = tmp.path().join("index.sqlite3");
+            let dir = Arc::new(opened(&path));
+            rewrite(&dir, labels(1.0, &[(0.0, 12.0)]));
+            let asking = Arc::new(Asking {
+                dir: dir.clone(),
+                asked: Mutex::default(),
+            });
+            let hole = on(asking.clone(), 4.0, 6.0);
+            assert_eq!(hole.len().unwrap(), 1);
+            // written through another connection, unseen until the next read
+            rewrite(&opened(&path), labels(1.0, &[(0.0, 2.0), (10.0, 12.0)]));
+            let (ask, asked) = channel();
+            *locked(&asking.asked) = Some(ask);
+            let (hold, held) = channel();
+            let reader = &dir;
+            std::thread::scope(|s| {
+                // a read holds the connection until the view has asked
+                s.spawn(move || {
+                    reader
+                        .read(|_| {
+                            hold.send(()).unwrap();
+                            asked.recv().unwrap();
+                            Ok(())
+                        })
+                        .unwrap()
+                });
+                held.recv().unwrap();
+                assert_eq!(hole.len().unwrap(), 0);
+            });
+        }
+    }
+
+    #[test]
+    fn a_range_in_units_replays_rows_without_units() {
+        let rel = numeric(&[
+            (1, 0, &[("x", 0.0, 9.0, 1.0, 10)]),
+            (2, 0, &[("x", 20.0, 29.0, 1.0, 10)]),
+        ]);
+        // 20 to 29 m, which a row without units reads as its numbers
+        let span = Span {
+            lo: Some(Bound::Num(20.0)),
+            hi: Some(Bound::Num(29.0)),
+        };
+        let metres = Sel::Range(CoordRange {
+            family: Family::Num,
+            native: span.clone(),
+            by_unit: Some(vec![("m".into(), span)]),
+            times: None,
+        });
+        let fresh = view(rel, vec![select("x", metres, false, false)]);
+        assert_eq!(fresh.len().unwrap(), 1);
     }
 
     #[test]

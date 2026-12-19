@@ -1,8 +1,10 @@
-//! The sampling rate along a dimension, as dascore reads it.
+//! How a dimension is sampled, as dascore reads it: its rate, its step or
+//! labels as numbers, and what is said of one sampled otherwise.
 
 use dasrust_core::coords::Coord;
-use dasrust_core::error::Kind;
+use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::CoordManager;
+use dasrust_core::values::text::{py_float, py_list};
 use dasrust_core::values::{FloatTy, Num};
 
 use super::refused;
@@ -52,14 +54,91 @@ pub(super) fn sampling_rate(coords: &CoordManager, dim: &str, caller: &str) -> R
     })
 }
 
-/// A step as a number: a duration in seconds, any other as it is.
-fn seconds(step: Num) -> Result<f64> {
-    if !step.is_time() {
-        return Ok(step.as_f64());
+/// A step as a message shows it.
+pub(super) fn step_shown(coord: &Coord) -> Result<String> {
+    let step = coord.numeric().and_then(|c| c.step);
+    Ok(match step {
+        Some(step) if step.is_time() => format!("{} s", py_float(seconds(step)?)),
+        Some(step) if step.is_int() => (step.int_value().unwrap_or(0)).to_string(),
+        Some(step) => py_float(step.as_f64()),
+        None => "None".into(),
+    })
+}
+
+/// What lies between the samples along a dimension, or their labels.
+pub(super) enum Spaced {
+    /// One step; whether numpy computes float32 data in float64 with it, as
+    /// it does with a duration's.
+    Step(f64, bool),
+    /// Labels of their own, times as seconds from the first.
+    Labels(Vec<f64>),
+}
+
+/// `Patch.get_coord`.
+fn coord<'a>(coords: &'a CoordManager, dim: &str) -> Result<&'a Coord> {
+    if coords.entry(dim).is_none() {
+        let mut held = coords.names();
+        held.sort();
+        let held = py_list(&held);
+        let message = format!("Coordinate '{dim}' not found in Patch coordinates: {held}");
+        return Err(refused(Kind::Coord, message));
     }
-    match step.ns_ticks() {
-        Some(ns) => Ok(ns as f64 / 1e9),
-        None => Err(refused(Kind::Overflow, "A step past i64 nanoseconds.")),
+    Ok(coords.coord(dim)?)
+}
+
+/// `_refuse_segments`: a dimension of several segments has gaps `caller`
+/// would compute across.
+pub(super) fn unsegmented(coords: &CoordManager, dim: &str, caller: &str) -> Result<()> {
+    let coord = coord(coords, dim)?;
+    match coord.numeric().is_some_and(|c| c.runs_count() > 1) {
+        true => Err(refused(Kind::Coord, uneven(dim, coord, caller)?)),
+        false => Ok(()),
+    }
+}
+
+/// `_get_dx_or_spacing_and_axes` of one dimension, refused where its labels
+/// are in no order.
+pub(super) fn spaced(coords: &CoordManager, dim: &str) -> Result<Spaced> {
+    let coord = coord(coords, dim)?;
+    if !(coord.sorted()? || coord.reverse_sorted()?) {
+        let message =
+            format!("Coordinate {dim} is not sorted as required by _get_dx_or_spacing_and_axes");
+        return Err(refused(Kind::Coord, message));
+    }
+    let held = (coord.numeric()).ok_or_else(|| {
+        let message = format!("Coordinate {dim} holds no numbers to calculate by.");
+        refused(Kind::Type, message)
+    })?;
+    if let Some(step) = held.step.filter(|_| held.evenly_sampled()) {
+        return Ok(Spaced::Step(seconds(step)?, step.is_time()));
+    }
+    let labels = held.labels()?;
+    let first = labels.get_or_zero();
+    let offsets = labels.nums().map(|label| match label.is_datetime() {
+        true => seconds((label - first).map_err(CoreError::from)?),
+        false => seconds(label),
+    });
+    Ok(Spaced::Labels(offsets.collect::<Result<_>>()?))
+}
+
+/// A step as a number: a duration in seconds, as numpy divides it by one,
+/// and any other as it is.
+fn seconds(step: Num) -> Result<f64> {
+    const SECOND: i128 = 1_000_000_000_000_000_000;
+    let Num::Time(ticks, ty) = step else {
+        return Ok(step.as_f64());
+    };
+    if step.is_null() {
+        return Ok(f64::NAN);
+    }
+    let units = i128::from(ticks) * i128::from(ty.mult);
+    match ty.unit.attos() {
+        Some(attos) if attos >= SECOND => Ok((units * (attos / SECOND)) as f64),
+        Some(attos) => Ok(units as f64 / (SECOND / attos) as f64),
+        None => {
+            let message = format!("A duration in {} is no seconds.", ty.unit_text());
+            Err(refused(Kind::Type, message))
+        }
     }
 }
 

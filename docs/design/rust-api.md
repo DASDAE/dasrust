@@ -161,7 +161,7 @@ Cost (2026-12-19, release, best of 25, a shared 24-core machine): a spool of sei
 
 `process/` holds dascore's processing methods, each a method of `Patch` under dascore's name. Each is a step over a kernel of the core, as dascore's processor is over its numpy kernel: it works out what the kernel takes of the coordinates, and what the result's coordinates are, refusing what dascore refuses with its class and message, and runs the kernel (`dasrust_core::kernels`). No arithmetic is written here.
 
-- **Arguments.** What dascore requires is an argument: the dimension, then what is asked of it. What dascore has a default for is a field of an options struct named after dascore's processor, `#[non_exhaustive]` and built from `Default` by builder methods, as `Merge` is. An `Amount` is a number or a number of units (`2.5`, `(200.0, "ft")`), units read by the units core; one it leaves to pint is `Error::NeedsDascore`.
+- **Arguments.** What dascore requires is an argument: the dimension (`demean`'s too, which dascore takes as time), then what is asked of it. What dascore has a default for is a field of an options struct named after dascore's processor, `#[non_exhaustive]` and built from `Default` by builder methods, as `Merge` is. An `Amount` is a number or a number of units (`2.5`, `(200.0, "ft")`), units read by the units core; one it leaves to pint is `Error::NeedsDascore`.
 - **Data.** A method reads a lazy patch whole, and its result is in memory, where dascore's lazy backend plans some steps over the pieces of a read; a selection made first is all that is read. What it read is let go: the patch stays lazy, as dascore's does, so filtering a spool's members one by one holds one at a time. A patch several methods are called on is best loaded first. float32 data stay float32, and integers and bools are computed in float64. Where the bindings hand data a kernel declines to dascore's numpy kernel (NaN, mostly), the Rust API runs the kernel on them, as far as it gives numpy's answer there.
 - **Attrs.** The call's line is added to `history`, as dascore spells it with `patch_history="standard"`, and the data id is derived from the operation's, its params the arguments not at their defaults, as dascore's processors give it (`process/call.rs`). An open end is spelled None (2.3).
 
@@ -169,8 +169,16 @@ Cost (2026-12-19, release, best of 25, a shared 24-core machine): a spool of sei
 |---|---|---|
 | `pass_filter(dim, band, &PassFilter)` | `pass_filter(dim=(low, high), corners=4, zerophase=True)` | `kernels::design` for the sections, `kernels::filter` to run them |
 | `notch_filter(&[(dim, at), ...], q)` | `notch_filter(q, dim=at, ...)` | `kernels::design` for the section, `kernels::iir` to run it |
+| `detrend(dim, &Detrend)` | `detrend(dim, type="linear")` | `Along::Detrend`, `Along::Demean` |
+| `demean(dim)`, `standardize(dim)` | the same | `Along::Demean`, `Along::Standardize` |
+| `normalize(dim, &Normalize)` | `normalize(dim, norm="l2", window=None, samples=False)` | `Along::Normalize`; over windows `kernels::agc`, on `kernels::correlate` |
+| `taper(dim, edges, &Taper)` | `taper(window_type="hann", dim=edges)` | `kernels::tapers` for the window, `Along::Taper` |
+| `differentiate(dims, &Differentiate)` | `differentiate(dim, order=2, step=1)` | `Along::Differentiate`, and `kernels::calculus` by labels |
+| `integrate(dims, &Integrate)` | `integrate(dim, definite=False)` | `kernels::calculus` |
 
-`Band` is the range of `pass_filter`: `(low, high).into()`, `Band::above(low)` or `Band::below(high)`.
+`Band` is the range of `pass_filter`: `(low, high).into()`, `Band::above(low)` or `Band::below(high)`. `Edges` is how much of each end `taper` takes: an amount for both ends, `Edges::start`, `Edges::stop` or `Edges::each`; a plain number is a fraction of the dimension's span, and a number of units a length. `dims` of `differentiate` and `integrate` is a `Dims`: a name, an array of names worked along in turn, or `Dims::All`.
+
+A whole-array step runs as `Step::Along` does for the bindings. What `Step::run` leaves to numpy there (an array holding NaN or an infinity, or no sample, and lanes whose fit leaves float64) `kernels::missing` computes, as dascore's numpy kernels do.
 
 `tests/rust_api/test_process.py` runs each method through the test hooks beside dasrust's Python patch: along each axis, for each dtype, option, unit and refusal, message included, and compares the design with scipy's sections over orders and corners.
 
@@ -231,7 +239,7 @@ seis takes a release from crates.io from 0.0.1 on (`docs/releasing.md`), or pins
 - **Stable from P2b:** `Spool::open`, `open_with`, `update` and `skipped`; `Kind::InvalidSpool`; `Open` (`decode`, `map_dir`) and `Decode` (`max_shift`), each non-exhaustive with `Default` and builder methods; `Skipped` (`path`, `why`; non-exhaustive); `Error::Decode` (`index`, `why`); `INDEX_VERSION`. `scanned` is hidden, for the parity tests.
 - **The index couples the pin to the user's dasrust.** A directory's index file is the one dasrust's Python keeps, so seis's commit and the user's Python dasrust share it: each reads and writes an index of its own `INDEX_VERSION`, adds in place to an older one it migrates from, and reads and writes a newer one whose `min_reader_version` is its own version or older. A newer one that says otherwise is refused, by dasrust's Python as by `Spool::open` (`Error::Core`, `Kind::InvalidIndex`), and an older one neither can add to is rebuilt by whichever opens it first, which the other then refuses. `Spool::open` has no index of its own to fall back to; the remedy is a pin as new as the user's dasrust. The rows the Rust API settles (§2.8) follow the dascore the pin was built against, so a user's Python dasrust on another dascore may index those files otherwise.
 - **Added by P2c, not yet stable:** `Spool::merge(dim)` and `merge_with(dim, &Merge)`; `Merge`, `#[non_exhaustive]`, built from `Default` by its builder methods, and `Tolerance`, `Conflict` and `Missing`, non-exhaustive; `Error::Unmerged { why, output }` and `Error::NeedsDascore { why }`, non-exhaustive.
-- **Added by processing, not yet stable:** `Patch::pass_filter`, `Patch::notch_filter`, `PassFilter`, `Band` and `Amount`.
+- **Added by processing, not yet stable:** `Patch::pass_filter`, `Patch::notch_filter`, `PassFilter`, `Band` and `Amount`; `detrend`, `demean`, `standardize`, `normalize`, `taper`, `differentiate` and `integrate`, with `Dims`, `Detrend`, `Trend`, `Normalize`, `Norm`, `Taper`, `Window`, `Edges`, `Differentiate` and `Integrate`.
 - **Not stable:** `Data::lazy` and `Recipe`, which readers use; `relation`, hidden, the relation a memory spool of Rust patches reads, for the parity tests; `KINDS` and `SAMPLING_TOLERANCE`, hidden, the config a merge plans with, for its guard test; `READERS`, `Reader`, `Snapped`, `detection_order`, `base_attrs` and `MAX_SHIFT`, the tables reads follow, published for the parity tests.
 
 ## 4. Two implementations until the bindings move

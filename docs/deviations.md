@@ -380,11 +380,35 @@ With several hundred corners, or fewer on a narrow band, the gain of the section
 
 Test: `tests/rust_api/test_process.py::TestPassFilter::test_past_what_is_designed`.
 
+### A linear detrend fits its line in closed form in the Rust API
+
+`Patch::detrend` takes the line the engine fits for the bindings (below, "A linear detrend fits its line in closed form"), for data holding NaN too, where dascore fits each lane's samples but NaN itself: within 16 epsilons of the dtype times the data's largest magnitude of dascore's. An array of no samples comes back as it is, where scipy's solver raises.
+
+Tests: `tests/rust_api/test_process.py::TestDetrend`.
+
+### A taper's windows are the engine's
+
+dascore tapers with scipy's windows. The Rust API computes them itself (`kernels::tapers`), each sample within 3e-15 of scipy's.
+
+Tests: `tests/rust_api/test_process.py::TestTaper::test_windows_are_scipys`; `tests/rust_api/test_process.py::TestTaper::test_window_types`.
+
+### A derivative is of the second order, by labels that are numbers
+
+`Patch::differentiate` gives dascore's `order=2`, numpy's gradient. Its other orders of accuracy, which the optional package findiff makes, are not offered. It and `integrate` refuse a dimension labelled by text (`Kind::Type`), which dascore reads as numbers where it can.
+
+Test: `tests/rust_api/test_process.py::TestCalculus::test_text_labels`.
+
+### A taper refuses labels in no order
+
+dascore raises an `AttributeError` there. `Patch::taper` refuses the dimension as `Kind::Coord`.
+
+Test: `tests/rust_api/test_process.py::TestTaper::test_shuffled_labels`.
+
 ### Processing leaves some data and units to dascore
 
-`Data` of complex numbers, times and text is refused (`Kind::Type`): dascore filters complex data. A limit in units the units core leaves to pint, such as `degC`, is refused as `Error::NeedsDascore`.
+`Data` of complex numbers, times and text is refused (`Kind::Type`): dascore filters complex data. A limit in units the units core leaves to pint, those of an offset or a logarithm such as `°C` and `dB`, is refused as `Error::NeedsDascore`, and so are `differentiate` and `integrate` of data in them.
 
-Test: `crates/dasrust/src/process/filter.rs`, `what_is_not_filtered_is_refused`.
+Tests: `crates/dasrust/src/process/filter.rs`, `what_is_not_filtered_is_refused`; `tests/rust_api/test_process.py::TestCalculus::test_units_left_to_pint`.
 
 ## Errors and warnings
 

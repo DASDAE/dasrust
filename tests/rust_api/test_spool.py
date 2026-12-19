@@ -145,6 +145,29 @@ class TestRelation:
         """Numbers, flags, times, durations, text; nulls, NaN, NaT and lists out."""
         self._assert_same(_assorted())
 
+    def test_attrs_named_as_frame_columns(self):
+        """An attr named as a coordinate's units or envelope column, which
+        dascore's frame takes for the coordinate's, is left out of the rows
+        a merge plans with, as the frame leaves it out; one named for no
+        coordinate a patch holds stays.
+        """
+        coords = {"channel": np.arange(2), "time": np.arange(3.0)}
+        attrs = {"channel_units": "m", "channel_step": 2, "gauge_min": 3}
+        patches = [
+            dasrust.Patch(
+                data=np.zeros((2, 3)),
+                coords=coords,
+                dims=("channel", "time"),
+                attrs={**attrs, "tag": tag, "channel_units": units},
+            )
+            for tag, units in [("a", "m"), ("b", "ft")]
+        ]
+        python, rust = RUST.relation(patches)
+        assert rust == python
+        names = {column.split()[1] for column in rust if column.startswith("attr ")}
+        assert {"gauge_min", "tag"} <= names
+        assert not names & {"channel_units", "channel_step"}
+
     @pytest.mark.parametrize("name", READ)
     def test_reads(self, name):
         """The patches each reads, the Rust API's beside dasrust's: each row
@@ -466,6 +489,16 @@ class TestSelect:
         """A chain emptying the spool, and selections of it after."""
         steps = [{"station": "S0"}, {"tag": "nope"}, {"time": (None, START)}]
         _assert_spool(_stations(GATHER), *steps)
+
+    def test_attrs_named_as_frame_columns(self):
+        """An attr the frame leaves out still selects, as dascore's index
+        holds it.
+        """
+        patches = [
+            dasrust.get_example_patch().update_attrs(distance_units=units, tag=tag)
+            for tag, units in [("a", "m"), ("b", "ft")]
+        ]
+        _assert_spool(patches, {"distance_units": "ft"})
 
     def test_a_patch_given_twice_is_one_member(self):
         """A spool holds an instance once, as dascore's does, and a copy of

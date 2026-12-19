@@ -5,16 +5,16 @@
 //! coordinate's envelopes and an attr hold their kind's dtype, or objects
 //! where they are held in several kinds.
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::collections::HashMap;
 
 use arrow_array::{Array, StringArray};
+use dasrust_core::catalog::frame::{attr_names, coordinate_names};
+pub use dasrust_core::catalog::frame::{collisions, may_leave_out};
 use dasrust_core::relation::{AttrValues, Bounds, CoordCol, Family, Kind, Relation};
 use dasrust_core::values::NAT;
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyDict, PyList, PyString};
 
-use super::select::stateable_dtype;
 use crate::convert::numpy;
 
 /// The pandas module.
@@ -435,96 +435,6 @@ fn cached<'py>(
 /// A column of text as pandas' `str` dtype.
 fn text_series<'py>(py: Python<'py>, values: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     python!(py, "pandas", "Series")?.call((values,), Some(&[("dtype", "str")].into_py_dict(py)?))
-}
-
-/// The columns every frame has, before its coordinates'.
-const BASE_COLUMNS: [&str; 13] = [
-    "source_path",
-    "source_format",
-    "source_version",
-    "source_patch_key",
-    "dims",
-    "dtype",
-    "data_size",
-    "time_min",
-    "time_max",
-    "time_step",
-    "distance_min",
-    "distance_max",
-    "distance_step",
-];
-
-/// The coordinate names the candidates hold, sorted, and whether the
-/// index states each one's envelope (a dtype it states).
-fn coordinate_names(cands: &Relation) -> Vec<(Arc<str>, bool)> {
-    let nc = cands.len();
-    let names: BTreeSet<Arc<str>> = cands
-        .coords
-        .iter()
-        .filter(|c| (0..nc).any(|i| c.held(i)))
-        .map(|c| c.name.clone())
-        .collect();
-    names
-        .into_iter()
-        .map(|name| {
-            let stateable = cands.coords_named(&name).any(|c| {
-                (0..nc)
-                    .any(|i| c.held(i) && c.dtype.is_valid(i) && stateable_dtype(c.dtype.value(i)))
-            });
-            (name, stateable)
-        })
-        .collect()
-}
-
-/// The attr names the rows hold, in order.
-fn attr_names(rel: &Relation) -> Vec<Arc<str>> {
-    let mut out: Vec<Arc<str>> = vec![];
-    for a in &rel.attrs {
-        if !out.contains(&a.name) {
-            out.push(a.name.clone());
-        }
-    }
-    out
-}
-
-/// The attrs the presented frame leaves out, each named as one of its
-/// columns or as a coordinate's units, in the rows' order
-/// (`_apply_attr_columns`).
-pub fn collisions(rel: &Relation, cands: &Relation) -> Vec<String> {
-    left_out(attr_names(rel), &coordinate_names(cands))
-}
-
-/// Whether the frame of some candidates of a base could leave an attr out:
-/// some attr of the base is named as a column of one of its coordinates.
-pub fn may_leave_out(meta: &dasrust_core::catalog::view::Meta) -> bool {
-    let names: Vec<(Arc<str>, bool)> = meta.coords.iter().map(|c| (c.name.clone(), true)).collect();
-    let attrs = meta.attrs.iter().map(|a| a.name.clone()).collect();
-    !left_out(attrs, &names).is_empty()
-}
-
-/// The attrs a frame of coordinates `names` (each with whether the index
-/// states its envelope) leaves out.
-fn left_out(attrs: Vec<Arc<str>>, names: &[(Arc<str>, bool)]) -> Vec<String> {
-    // only a coordinate the index states an envelope for has columns
-    let column = |attr: &str| {
-        BASE_COLUMNS.contains(&attr)
-            || names
-                .iter()
-                .filter(|(_, stateable)| *stateable)
-                .any(|(name, _)| {
-                    let envelope = !matches!(&**name, "time" | "distance");
-                    attr.strip_suffix("_units") == Some(&**name)
-                        || (envelope
-                            && ["_min", "_max", "_step"]
-                                .iter()
-                                .any(|end| attr.strip_suffix(end) == Some(&**name)))
-                })
-    };
-    attrs
-        .into_iter()
-        .filter(|a| column(a))
-        .map(|a| a.to_string())
-        .collect()
 }
 
 /// The presented frame of a relation, the candidates it was kept from

@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use dasrust_core::catalog::frame;
 use dasrust_core::catalog::pred::{
     self, AttrPred, AttrTest, CoordPred, CoordRange, CoordTest, Pred, Span, Typed,
 };
@@ -209,7 +210,7 @@ impl<'a> Names<'a> {
         let mut attrs: Vec<&str> = meta.attrs.iter().map(|a| &*a.name).collect();
         attrs.push("source_path");
         let mut coords: Vec<&str> = (meta.coords.iter())
-            .filter(|c| c.dtype.as_deref().is_some_and(stateable))
+            .filter(|c| c.dtype.as_deref().is_some_and(frame::stateable))
             .map(|c| &*c.name)
             .collect();
         for names in [&mut attrs, &mut coords] {
@@ -493,13 +494,6 @@ fn one_of(values: impl Iterator<Item = Value>, kinds: &[Of]) -> Result<AttrTest>
         true => AttrTest::Nothing,
         false => AttrTest::In(items),
     })
-}
-
-/// Whether a coordinate of this dtype has an envelope a query can meet:
-/// not booleans.
-fn stateable(dtype: &str) -> bool {
-    let d = dtype.trim_start_matches(['<', '>', '|', '=']);
-    !(d.is_empty() || d.starts_with("bool") || d == "?" || d == "b1")
 }
 
 fn refused(message: String) -> Error {

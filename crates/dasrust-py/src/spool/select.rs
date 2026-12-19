@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use dasrust_core::catalog::frame;
 use dasrust_core::catalog::pred::{
     AttrPred, AttrTest, CoordPred, CoordRange, CoordTest, Matches, Pred, Span, Typed, Value,
 };
@@ -46,7 +47,7 @@ impl Names {
         }
         let mut coords: Vec<String> = vec![];
         for c in &meta.coords {
-            let stateable = c.dtype.as_deref().is_some_and(stateable_dtype);
+            let stateable = c.dtype.as_deref().is_some_and(frame::stateable);
             if stateable && !coords.iter().any(|x| **x == *c.name) {
                 coords.push(c.name.to_string());
             }
@@ -87,12 +88,6 @@ impl Names {
             meta: self.meta.clone(),
         })
     }
-}
-
-/// Whether a coordinate dtype has an envelope a query can meet.
-pub(super) fn stateable_dtype(dtype: &str) -> bool {
-    let d = dtype.trim_start_matches(['<', '>', '|', '=']);
-    !(d.is_empty() || d.starts_with("bool") || d == "?" || d == "b1")
 }
 
 /// The texts an attr holds that a regex searches out.

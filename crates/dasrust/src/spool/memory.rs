@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use dasrust_core::catalog::frame;
 use dasrust_core::catalog::live::{self, Member};
 use dasrust_core::catalog::pred::{self, Typed};
 use dasrust_core::relation::{Kind, Relation};
@@ -14,10 +15,18 @@ use crate::error::{Error, Result};
 use crate::patch::Patch;
 
 /// The relation of these patches, a row each in this order, its paths
-/// these, one a patch: dascore's memory spool's, for the bindings' parity
-/// tests. Paths of another count are refused (`Kind::Value`). A read's
-/// patch states the key of the patch the read found.
+/// these, one a patch, as dascore's contents frame holds a memory spool's
+/// rows: an attr named as one of the frame's columns left out, as a merge
+/// plans with them. Paths of another count are refused (`Kind::Value`). A
+/// read's patch states the key of the patch the read found.
 pub fn relation(patches: &[Patch], paths: &[&str]) -> Result<Relation> {
+    let rel = rows(patches, paths)?;
+    Ok(frame::framed(&rel, &rel).unwrap_or(rel))
+}
+
+/// The rows of a memory spool's base: `relation`'s, every attr kept, as a
+/// selection reads them.
+pub(super) fn rows(patches: &[Patch], paths: &[&str]) -> Result<Relation> {
     if paths.len() != patches.len() {
         let message = format!("{} paths name {} patches.", paths.len(), patches.len());
         return Err(Error::select(dasrust_core::error::Kind::Value, message));

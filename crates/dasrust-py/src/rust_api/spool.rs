@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use arrow_array::{BooleanArray, Int64Array, StringArray};
 use dasrust::{Patch, Query, Range, Spool, Value};
+use dasrust_core::catalog::frame::framed;
 use dasrust_core::relation::{AttrValues, Bounds, Relation};
 use pyo3::exceptions::PyTypeError;
 use pyo3::intern;
@@ -114,10 +115,11 @@ fn given_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     value_in(value)?.ok_or_else(|| PyTypeError::new_err(format!("no Rust value of {value}")))
 }
 
-/// The relation the bindings' memory spool of `patches` reads, and the
-/// one the Rust API builds of the same patches, or of the patches it reads
-/// at `path` where given (`patches` then dasrust's read of it), its rows
-/// named as the bindings name them: each as a dict of columns.
+/// The relation the bindings' memory spool of `patches` reads, as its
+/// frame holds the rows, and the one the Rust API builds of the same
+/// patches, or of the patches it reads at `path` where given (`patches`
+/// then dasrust's read of it), its rows named as the bindings name them:
+/// each as a dict of columns.
 #[pyfunction]
 #[pyo3(signature = (patches, path=None))]
 fn relation<'py>(
@@ -127,7 +129,9 @@ fn relation<'py>(
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
     let live = memory::registry(py, patches.as_any())?
         .ok_or_else(|| PyTypeError::new_err("a list of patches"))?;
-    let python = memory::relation(py, &live)?.relation;
+    let built = memory::relation(py, &live)?.relation;
+    // the rows as a fresh spool's frame holds them (`framed_rows`)
+    let python = framed(&built, &built).unwrap_or(built);
     let given: Vec<Patch> = match path {
         Some(path) => dasrust::read(&path).map_err(|e| raised(py, e))?,
         None => (live.given.iter())

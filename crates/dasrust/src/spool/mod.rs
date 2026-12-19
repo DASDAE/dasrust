@@ -106,7 +106,7 @@ impl Spool {
             .map(|p| format!("{SCHEME}{}", p.instance()))
             .collect();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-        let base = Memory::of(memory::relation(&patches, &paths)?);
+        let base = Memory::of(memory::rows(&patches, &paths)?);
         Ok(Spool(Arc::new(Inner {
             source: Arc::new(Patches(patches)),
             view: View::new(Arc::new(base), Spec::default()),

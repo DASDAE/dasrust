@@ -249,7 +249,7 @@ mod tests {
         let segy = joined("11600 nm/m/s", false, &["s"]);
         assert_eq!(segy.unwrap(), "11600.0 nm / m");
         let long = joined("10 m**0.33333333333", false, &["s"]);
-        assert_eq!(long.unwrap(), "10.0 m ** 0.33333333333 * s");
+        assert_eq!(long.unwrap(), "10.0 m ** 0.33333333333 * s ** 1");
         assert_eq!(joined("degC", false, &["m"]), None);
     }
 

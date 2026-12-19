@@ -52,11 +52,12 @@ impl Num {
         }
     }
 
-    /// Python's `abs`.
-    pub fn abs(self) -> Num {
+    /// Python's `abs`, refused for the one int whose magnitude is past
+    /// `i128`.
+    pub fn abs(self) -> Option<Num> {
         match self {
-            Int(i) => Int(i.abs()),
-            Float(f) => Float(f.abs()),
+            Int(i) => i.checked_abs().map(Int),
+            Float(f) => Some(Float(f.abs())),
         }
     }
 
@@ -133,7 +134,7 @@ impl Num {
     /// The float an int becomes beside a float, where it holds exactly.
     fn mixed(self) -> Option<f64> {
         match self {
-            Int(i) => (i.abs() < EXACT).then_some(i as f64),
+            Int(i) => (-EXACT < i && i < EXACT).then_some(i as f64),
             Float(f) => Some(f),
         }
     }
@@ -307,5 +308,14 @@ mod tests {
         assert!(Int(i128::MAX).add(Int(1)).is_none());
         assert!(Int(1 << 60).mul(Float(1.0)).is_none());
         assert!(Int(2).same(Float(2.0)) && !Int(2).same(Float(2.5)));
+    }
+
+    #[test]
+    fn the_least_int_is_refused_not_overflowed() {
+        assert!(Int(i128::MIN).abs().is_none());
+        assert!(matches!(Int(-3).abs(), Some(Int(3))));
+        assert!(Int(i128::MIN).add(Float(1.0)).is_none());
+        assert!(Int(1).pow(Int(i128::MIN)).is_none());
+        assert!(matches!(Int(-(1 << 52)).mul(Float(1.0)), Some(Float(_))));
     }
 }

@@ -160,8 +160,19 @@ pub fn factor(src: &Terms<Unit>, dst: &Terms<Unit>) -> Option<Num> {
     Some(root(&src.div(dst)?)?.factor)
 }
 
-/// pint's base units of the default system (`_get_base_units`).
-pub fn base(units: &Terms<Unit>) -> Option<Terms<Unit>> {
+/// pint's `convert` of a value from one unit to another of its dimensions:
+/// the value itself between equal units, else times their factor.
+pub fn convert(value: Num, src: &Terms<Unit>, dst: &Terms<Unit>) -> Option<Num> {
+    if src.same(dst) {
+        return Some(value);
+    }
+    value.mul(factor(src, dst)?)
+}
+
+/// pint's base units of the default system (`_get_base_units`), and the
+/// factor to them: the root factor converted from the root units, which
+/// pint refuses where a scale overflows a float (`g**-1000`).
+pub fn base(units: &Terms<Unit>) -> Option<(Num, Terms<Unit>)> {
     let root = root(units)?;
     let mut out = Terms::default();
     for &(unit, exp) in &root.units.0 {
@@ -174,7 +185,7 @@ pub fn base(units: &Terms<Unit>) -> Option<Terms<Unit>> {
         };
         out = out.mul(&to)?;
     }
-    Some(out)
+    Some((convert(root.factor, &root.units, &out)?, out))
 }
 
 #[cfg(test)]
@@ -203,7 +214,20 @@ mod tests {
                 .map(|(u, _)| u.name().into_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(base(&units("g/Hz")).unwrap()), ["kilogram", "second"]);
-        assert!(base(&units("%")).unwrap().0.is_empty());
+        assert_eq!(
+            names(base(&units("g/Hz")).unwrap().1),
+            ["kilogram", "second"]
+        );
+        assert!(base(&units("%")).unwrap().1.0.is_empty());
+        assert!(matches!(base(&units("km")).unwrap().0, Num::Float(f) if f == 1000.0));
+    }
+
+    #[test]
+    fn base_units_past_a_float_are_refused() {
+        // pint's conversion to kilograms takes 1000.0 ** 1000
+        assert!(base(&units("g**-1000")).is_none());
+        assert!(base(&units("kg**-200")).is_none());
+        assert!(base(&units("s/kg**1000")).is_none());
+        assert!(base(&units("kg**-100")).is_some());
     }
 }

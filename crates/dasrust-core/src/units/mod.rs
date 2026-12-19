@@ -82,7 +82,9 @@ pub fn simplest(text: Option<&str>) -> Option<Option<String>> {
         return Some(None);
     };
     let q = tree::evaluate(&lex::tokens(text)?)?;
-    let base = root::base(&q.units)?;
+    let (_, base) = root::base(&q.units)?;
+    // to_base_units converts the magnitude as well, which can overflow too
+    root::convert(q.magnitude, &q.units, &base)?;
     // dascore validates the unit by reading its spelling back
     let shown = print::pint_str(&base)?;
     if !shown.is_empty() {
@@ -115,5 +117,21 @@ mod tests {
         assert!(factors(Some("m"), None).is_none());
         assert_eq!(simplest(Some("km/ms")), Some(Some("m / s".into())));
         assert_eq!(simplest(Some("g")), Some(Some("kg".into())));
+    }
+
+    #[test]
+    fn overflows_are_left_to_pint() {
+        for text in ["g**-1000", "kg**-200", "s/kg**1000"] {
+            assert_eq!(simplest(Some(text)), None, "{text}");
+        }
+        // an exponent of i128's least value, whose magnitude it cannot hold
+        for text in [
+            "m**((-2)**127)",
+            "m**(-85070591730234615865843651857942052864*2)",
+        ] {
+            assert_eq!(spelled(text), None, "{text}");
+            assert_eq!(simplest(Some(text)), None, "{text}");
+            assert!(factors(Some(text), Some("m")).is_none(), "{text}");
+        }
     }
 }

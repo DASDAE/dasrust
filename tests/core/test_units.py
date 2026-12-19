@@ -211,6 +211,16 @@ class TestNames:
         assert _engine.units_core("spelled", then) == (False, None)
         both(lambda dc: dc.get_coord(data=np.arange(3.0), units=then).unit_str)
 
+    @pytest.mark.parametrize(
+        "text", ["g**-1000", "kg**-200", "s/kg**1000", "m**((-2)**127)"]
+    )
+    def test_overflows_are_left_to_dascore(self, text):
+        """Units pint cannot take to base units, a scale past a float's range,
+        or an exponent past the core's ints, are left to dascore.
+        """
+        assert check("simplest", [(text,)]) == (0, [])
+        assert check("simplest", [("kg**-100",)]) == (1, [])
+
     @pytest.mark.parametrize("text", ["m (1e-9)", "m (3)", "strain (1e-9)"])
     def test_bracketed_factors_warn_as_dascore(self, text):
         """A bracketed number is left to dascore, which warns about it."""

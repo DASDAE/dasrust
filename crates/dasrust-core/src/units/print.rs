@@ -55,11 +55,14 @@ pub fn pint_str(units: &Terms<Unit>) -> Option<String> {
     up.sort_by(|a, b| a.2.cmp(&b.2));
     down.sort_by(|a, b| a.2.cmp(&b.2));
     let term = |(symbol, exp, _): &(_, Num, _), one: Num| match exp.same(one) {
-        true => format!("{symbol}"),
-        false => format!("{symbol} ** {}", exp.abs().general()),
+        true => Some(format!("{symbol}")),
+        false => Some(format!("{symbol} ** {}", exp.abs()?.general())),
     };
-    let up: Vec<String> = up.iter().map(|t| term(t, Int(1))).collect();
-    let down: Vec<String> = down.iter().map(|t| term(t, Int(-1))).collect();
+    let up: Vec<String> = up.iter().map(|t| term(t, Int(1))).collect::<Option<_>>()?;
+    let down: Vec<String> = down
+        .iter()
+        .map(|t| term(t, Int(-1)))
+        .collect::<Option<_>>()?;
     if up.is_empty() && down.is_empty() {
         return Some(String::new());
     }

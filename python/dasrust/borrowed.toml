@@ -362,6 +362,7 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_regridded" = "dascore"
 "_repr_node" = "dascore"
 "_resolved_inventory" = "dascore"
+"_rust_api" = "dasrust"
 "_same_labels" = "dascore"
 "_samples_per_block" = "dascore"
 "_scan_with_client" = "dascore"

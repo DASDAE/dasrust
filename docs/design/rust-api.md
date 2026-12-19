@@ -7,7 +7,7 @@
 - **It is** the surface a Rust crate pins: four types (`Patch`, `Data`, `Attrs`, `Error`), constructors for the coordinates a caller states, selection by value and by sample, transposes and attrs updates. It has no pyo3 and depends on the core with its default features; it forwards the core's features once A2 lands them.
 - **Its logic is the core's.** Python-free orchestration that the core lacks (select across a manager, reads, building spools) is written in the core, and the facade calls it. Until A2 merges, select's orchestration and the ids it stamps live in the facade (`select.rs`, `ids.rs`), marked to move to the core's `manager::query`. The label and manager builders moved into the core proper (`StringCoord::of_labels`, `manager::build::of_coords`), and the readers' builders call them.
 - **It is not** a Python API, and it does not replace the bindings (section 4).
-- **Not yet:** reads (P1b), spools (P2), masks, value arrays and relative selects, writers, units (strings until L4), processing.
+- **Not yet:** spools (P2), masks, value arrays and relative selects, DASDAE reads, writers, units (strings until L4), processing.
 
 ## 2. The types
 
@@ -16,12 +16,12 @@
 | `Patch` | an `Arc` of the coordinates (the core's `CoordManager`), `Attrs` and `Data`; immutable | cheap to clone, shared across threads (`Send + Sync`); every change gives a new patch, as in dascore |
 | `Data` | a `lazy::Recipe`, and once in memory a `Dense` (an Arrow buffer, offset, shape and byte strides) cached in a `OnceLock` | the core's own data model: one recipe reads stored arrays, constants and caller memory alike, and slices without reading; a `Dense` is viewed in place |
 | `Element` | `f32`, `f64`, `i8`–`i64`, `u8`–`u64` | the types `view::<T>()` gives an `ndarray::ArrayViewD` of, in native byte order |
-| `Attrs`, `Value` | names in order to `Null`, `Bool`, `Int`, `Float`, `Str`, `Time` (ns), `Duration` (ns) or `List`; marked complete or raw | complete attrs equal dascore's validated ones, defaults and ids included (miniSEED and SAC reads, P1b); raw ones hold only what was stated; any change makes them raw |
+| `Attrs`, `Value` | names in order to `Null`, `Bool`, `Int`, `Float`, `Str`, `Time` (ns), `Duration` (ns) or `List`; marked complete or raw | complete attrs equal dascore's validated ones, defaults and ids included (reads of formats whose attrs are `PatchAttrs`, section 2.4); raw ones hold only what was stated; any change makes them raw |
 | `Query` | `Range`, `Equal` (a label), `In` (labels) or `Glob` (a pattern) | dascore's `select(name=(start, stop))`, `name="label"`, `name=["a", "b"]` and `name="a*"` |
 | `Range`, `End` | a range of values: each end open, a time, a duration, an int or a float | both ends kept; a `Range` converts into a `Query` |
 | `Samples` | `Range(start, stop)` of sample positions, or `At(index)` | dascore's `select(name=(start, stop), samples=True)` and `select(name=index, samples=True)` |
 | `Indexer` | per axis, a span of samples or their positions | `select_indexers` and `iselect_indexers` give them so a caller can index its own array |
-| `Error` | `Io`, `Unsupported`, `Declined`, `Undecided`, `Select`, `Shape`, `DType`, `Core`; non-exhaustive | `Core` carries the engine's error, whose message is dascore's; `Select { kind, message }` is a refusal of select or transpose, `kind` naming dascore's exception (`Coord`, `Parameter`) or Python's `TypeError` (`Type`) |
+| `Error` | `Io`, `Unsupported`, `Declined`, `Undecided`, `Select`, `Shape`, `DType`, `Core`; non-exhaustive | `Core` carries the engine's error, whose message is dascore's; `Unsupported` and `Declined` say why; `Select { kind, message }` is a refusal of select or transpose, `kind` naming dascore's exception (`Coord`, `Parameter`) or Python's `TypeError` (`Type`) |
 
 ### 2.1 No copies
 
@@ -33,7 +33,7 @@
 - **Transpose:** `Patch::transpose` transposes the recipe (`Recipe::transpose`) and views the `Dense` with its shape and strides permuted; the bytes are not moved, and a lazy patch stays lazy.
 - **Lazy data** is filled once, on the first `view` or `load`, by the core's fill.
   - Numbers stored byte-swapped are filled in native order: the recipe's dtype is made native, and the fill swaps. `Data::dtype` of such data is native, where dascore's array keeps the file's byte order.
-  - In P0 the fill has no native readers, so a stored member is refused. P1b passes the kernels' `Natives`, shared per read.
+  - A read's patches share one `Natives`, the kernels' readers, which the fill reads stored members through. Data made otherwise has none, so a stored member there is refused.
 
 ### 2.2 Selection
 
@@ -65,6 +65,20 @@ Differences from dascore, which the parity tests leave out:
 - A range end of another kind than the coordinate's is refused (2.2), where dascore converts some (a time on integers).
 - A Python slice of samples, and `...` as an open end, give ids of their own in dascore; the Rust API spells them as a range and None.
 
+### 2.4 Reads
+
+`read(path)`, `scan(path)` and `get_format(path)` read a file as dascore 1.0.0b1 reads it, with no Python. The code is in the facade (`read/`), marked to move into the core's `io::native` after A2 merges.
+
+- **Detection.** `READERS` lists dascore's 61 readers in the order it tries them for a file of no extension, with each one's preferred extensions and default snap. A file's extension, as spelled and as Python's `Path.suffix` finds it, puts the readers preferring it first, the order otherwise kept (`detection_order`). Each reader's native detector answers in turn. A reader with no native detector is skipped, as there is nothing to hand it to: a file one of them would claim before any native reader answers is read as the next reader claims it, which renamed copies of every fixture check (section 2.5). A detector's `Ask` is `Error::Undecided`; a file no reader claims is `Unsupported`.
+- **Reading.** The format's kernel finds the file's patches under the format's default snap, `max_shift` 0.2 and `MAX_INDEX_RUNS`. A kernel's decline is `Error::Declined`; a format with no kernel, and DASDAE, whose decoder is not run yet, are `Unsupported`. Units are the file's strings, trimmed, until L4, and warnings a kernel issues are dropped.
+- **Ids** are stamped as dasrust's Python reads stamp them: from the canonical path, the file's size and mtime, each patch's named key and its position.
+- **Attrs.** The payload's fields over the shared ones, each named unit conversion run where the units already agree, then `PatchAttrs`' own fields in order (`base_attrs`, defaults where unstated), then the rest, then the ids. `dims` and the retired id names are taken off, as dascore's validation takes them. Attrs are complete where the payload's class is `PatchAttrs` and every value is one `PatchAttrs` keeps as stated (text, numbers, times, a one-element array unpacked); a units string `PatchAttrs` would parse, a conversion, an array, or another attrs class makes them raw.
+- **Data** is lazy, read on the first `view` or `load` through the shared `Natives`. `read` holds the file open for the patches' life; `scan` does not, and a scanned patch's load opens it again. Numbers stored byte-swapped come out native (`docs/deviations.md`). Text samples (`|S<n>`) load under numpy's dtype for them, which no `Element` views.
+
+### 2.5 Parity
+
+`tests/rust_api/test_read.py` reads, through test hooks (`_engine._rust_api`), every registry file dasrust reads natively, the MiniSEED and SAC files `tests/io` writes and its edited H5Simple files, and checks them against dasrust's Python reads: data bitwise in native order, coordinates by values, step and units, complete attrs equal `model_dump()` in order, raw ones on every field but those the format's class converts. It checks the detection table and order against `yield_fiberio` per extension, and `get_format` of copies renamed to no extension, upper case and an SDS name against `dascore.get_format`. `crates/dasrust/tests/read.rs` reads a MiniSEED file of the test data and a SAC file it writes, with no Python.
+
 ## 3. What seis can pin
 
 seis pins a commit of this repository; nothing goes to crates.io this week.
@@ -74,11 +88,12 @@ seis pins a commit of this repository; nothing goes to crates.io this week.
   - `Data`: `from_vec`, `in_place`, `shape`, `dtype`, `view`, `load`, `is_loaded`;
   - `Attrs`, `Value`, `Element`;
   - `exact_time`, `range`, `labels`, `manager`, `MAX_INDEX_RUNS`;
+  - `read`, `scan`, `get_format`;
   - `Range`, `End`, `Indexer`, `select_indexers`;
   - `Error`, to which variants may be added.
 - **Stable from P1a:** `Patch::iselect`, `transpose` and `update_attrs`; `Query`, `Samples` and `iselect_indexers`. `select` takes a `Query`, which a `Range` converts into, and `Error::Select` carries a `kind`; both changed P0's signatures.
 - **Re-exported from the core:** `Coord`, `CoordManager`, `CoordDType`, `DType`, `Region`. Their methods are the core's, which follows dascore's Python and may change; use them through this crate's functions.
-- **Not stable:** `Data::lazy` and `Recipe`, which readers use (P1b).
+- **Not stable:** `Data::lazy` and `Recipe`, which readers use; `READERS`, `Reader`, `Snapped`, `detection_order`, `base_attrs` and `MAX_SHIFT`, the tables reads follow, published for the parity tests.
 
 ## 4. Two implementations until the bindings move
 

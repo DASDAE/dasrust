@@ -12,9 +12,10 @@ use std::sync::{Arc, OnceLock};
 
 use arrow_buffer::{ArrowNativeType, Buffer, MutableBuffer};
 use dasrust_core::error::{Error as CoreError, Kind};
+use dasrust_core::io::kernels::Natives;
 use dasrust_core::kernels::dense::Dense;
 use dasrust_core::lazy::block::Block;
-use dasrust_core::lazy::fill::{self, Host, NoReaders, Place};
+use dasrust_core::lazy::fill::{self, Host, NoReaders, Place, Readers};
 use dasrust_core::lazy::jobs::Task;
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{Memory, Region, Source};
@@ -67,6 +68,9 @@ pub struct Data {
     shape: Vec<usize>,
     /// The array in memory: the caller's, or the recipe filled.
     loaded: OnceLock<Dense>,
+    /// The native readers of the files a read's recipe names, shared by
+    /// the patches of one read.
+    readers: Option<Arc<Natives>>,
 }
 
 impl Clone for Data {
@@ -75,6 +79,7 @@ impl Clone for Data {
             recipe: self.recipe.slice(&[]),
             shape: self.shape.clone(),
             loaded: self.loaded.clone(),
+            readers: self.readers.clone(),
         }
     }
 }
@@ -201,6 +206,16 @@ impl Data {
         Ok(Data::of(recipe, shape, None))
     }
 
+    /// Samples of files a read found, read when first viewed or loaded by
+    /// the native readers given.
+    pub(crate) fn read_by(recipe: Recipe, readers: Arc<Natives>) -> Result<Data> {
+        let data = Data::lazy(recipe)?;
+        Ok(Data {
+            readers: Some(readers),
+            ..data
+        })
+    }
+
     fn of(recipe: Recipe, shape: Vec<usize>, dense: Option<Dense>) -> Data {
         let loaded = OnceLock::new();
         if let Some(dense) = dense {
@@ -210,6 +225,7 @@ impl Data {
             recipe,
             shape,
             loaded,
+            readers: None,
         }
     }
 
@@ -255,7 +271,10 @@ impl Data {
         let windows: Vec<(i64, i64)> = spans.iter().map(|&(a, z)| (a as i64, z as i64)).collect();
         let shape = spans.iter().map(|(a, z)| z - a).collect();
         let dense = self.loaded.get().map(|d| dense_window(d, spans));
-        Data::of(self.recipe.slice(&windows), shape, dense)
+        Data {
+            readers: self.readers.clone(),
+            ..Data::of(self.recipe.slice(&windows), shape, dense)
+        }
     }
 
     /// The samples each indexer takes along its axis: viewed again, as
@@ -298,7 +317,11 @@ impl Data {
         if let Some(dense) = self.loaded.get() {
             return Ok(dense);
         }
-        let dense = fill::prepare(&self.recipe)?.dense(&mut Unread, &NoReaders)?;
+        let readers: &dyn Readers = match &self.readers {
+            Some(natives) => &**natives,
+            None => &NoReaders,
+        };
+        let dense = fill::prepare(&self.recipe)?.dense(&mut Unread, readers)?;
         Ok(self.loaded.get_or_init(|| dense))
     }
 }

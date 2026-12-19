@@ -42,6 +42,7 @@ TARGETS = {
     "h5simple": "h5simple",
     "dashdf5": "dashdf5",
     "sac": "sac",
+    "mseed": "mseed",
     "tdms": "tdms",
     "segy": "segy",
 }

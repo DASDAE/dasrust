@@ -82,6 +82,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "mseed"
+path = "fuzz_targets/mseed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "neubrex"
 path = "fuzz_targets/neubrex.rs"
 test = false

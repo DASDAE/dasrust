@@ -16,7 +16,7 @@ use dasrust_core::lazy::fill::Readers;
 use dasrust_core::lazy::source::{OnChange, Stored};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::values::CoordDType;
-use dasrust_core::values::DType;
+use dasrust_core::values::{DType, Opaque};
 
 /// The most bytes one read of a window takes.
 const READ_BYTES: u64 = 1 << 20;
@@ -192,9 +192,19 @@ fn read_patch(
     }
 }
 
-/// The stored dtypes `str(dtype)` names, in either byte order.
+/// The stored dtypes `str(dtype)` names, in either byte order; one-byte
+/// text as MiniSEED's text records hold it.
 fn dtypes(name: &str) -> Vec<CoordDType> {
     let mut out: Vec<CoordDType> = vec![];
+    if name == "|S1" {
+        let text = Opaque {
+            descr: "|S1".into(),
+            name: "|S1".into(),
+            itemsize: 1,
+            kind: 'S',
+        };
+        out.push(CoordDType::native(DType::Opaque(text)));
+    }
     for kind in [
         "b1", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "f4", "f8",
     ] {

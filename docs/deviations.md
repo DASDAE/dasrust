@@ -139,6 +139,34 @@ A function made with `patch_function` (dascore's, which dasrust forwards) that r
 
 Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_patch_function_hands_dasrusts_spool_back`.
 
+## The Rust API
+
+The `dasrust` crate (`docs/design/rust-api.md`) gives dascore's answers to a Rust caller; these are where it does not.
+
+### `update_attrs` takes values unvalidated
+
+`Patch::update_attrs` keeps each value as given, where dascore validates the attrs: `data_units="m/s"` stays that string, which dascore parses to `m / s`, and `tag=5` stays an int, which dascore refuses. The id it derives follows the values given, and it does not warn of names that are coordinates'. The Rust API has no units until L4, nor dascore's attrs model.
+
+Test: `tests/rust_api/test_patch.py::TestDeviations::test_update_attrs_takes_values_unvalidated`.
+
+### A range end of another kind is refused
+
+A range end whose kind is not the coordinate's (a time on numbers, a number on times) is refused as a `TypeError` (`Kind::Type`), where dascore converts some and selects. An `End` says its kind, so a caller states what it means.
+
+Test: `tests/rust_api/test_patch.py::TestDeviations::test_a_range_end_of_another_kind_is_refused`.
+
+### An open end is spelled None
+
+A selection that derives its id (positions, not a window) spells an open end None. A Python caller may pass `...` there, which dascore spells as an ellipsis and so gives another id; the Rust API has no `...`. A window's id does not spell the ends, so it is the same either way.
+
+Test: `tests/rust_api/test_patch.py::TestDeviations::test_an_open_end_is_spelled_none`.
+
+### A patch of no data id makes none
+
+A patch whose attrs hold no `data_id` gives patches with none from select, transpose and `update_attrs`, where dascore gives each a random one: a random id names nothing a caller can find again.
+
+Test: `crates/dasrust/src/patch.rs::tests::a_patch_of_no_data_id_makes_none`.
+
 ## Errors and warnings
 
 ### Incidental exceptions match by class of failure

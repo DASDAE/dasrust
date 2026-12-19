@@ -607,6 +607,18 @@ mod tests {
     }
 
     #[test]
+    fn a_patch_of_no_data_id_makes_none() {
+        // docs/deviations.md: dascore gives such a patch a random one
+        let patch = counted(Attrs::default());
+        let selected = patch.select(&[("time", seconds(1, 2))]).unwrap();
+        let turned = patch.transpose(&[]).unwrap();
+        let tagged = patch.update_attrs([("tag", Value::from("x"))]).unwrap();
+        for out in [&patch, &selected, &turned, &tagged] {
+            assert_eq!(data_id(out), None);
+        }
+    }
+
+    #[test]
     fn a_name_selected_twice_is_its_last_query() {
         let patch = identified();
         let twice = [("time", seconds(0, 2)), ("time", seconds(1, 3))];

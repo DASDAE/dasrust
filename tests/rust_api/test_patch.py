@@ -543,3 +543,43 @@ class TestRefusals:
     def test_transposes(self, dims):
         """A missing, unknown or doubled dimension."""
         self._refused(_transposed(dims), _nslc_patch(0))
+
+
+class TestDeviations:
+    """The Rust API's differences from dascore (`docs/deviations.md`, "The
+    Rust API").
+    """
+
+    def test_update_attrs_takes_values_unvalidated(self):
+        """Attrs are kept as given, where dascore validates them."""
+        patch = _nslc_patch(0)
+        rust, python = _both(_updated({"data_units": "m/s"}), patch)
+        assert rust.value["attrs"]["data_units"] == "m/s"
+        assert str(python.value.attrs.data_units) != "m/s"
+        rust, python = _both(_updated({"tag": 5}), patch)
+        assert rust.value["attrs"]["tag"] == 5
+        assert python.error is not None
+
+    @pytest.mark.parametrize(
+        "queries",
+        [{"channel": (np.datetime64(0, "ns"), None)}, {"time": (0, None)}],
+    )
+    def test_a_range_end_of_another_kind_is_refused(self, queries):
+        """A time on numbers, or a number on times, is a TypeError."""
+        rust, python = _both(_selected(queries), _nslc_patch(0))
+        assert isinstance(rust.error, TypeError)
+        assert python.error is None
+
+    def test_an_open_end_is_spelled_none(self):
+        """A derived id spells an open end None, which dascore gives `...`
+        an id other than.
+        """
+        patch = dasrust.Patch(
+            data=np.arange(12.0).reshape(3, 4),
+            coords={"distance": np.array([3.0, 1.0, 2.0]), "time": np.arange(4)},
+            dims=("distance", "time"),
+        )
+        rust, python = _both(_selected({"distance": (None, 2.5)}), patch)
+        _assert_same(rust, python)
+        ellipsis = patch.select(distance=(..., 2.5)).attrs.data_id
+        assert ellipsis != python.value.attrs.data_id

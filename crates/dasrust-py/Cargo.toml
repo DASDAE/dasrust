@@ -13,6 +13,7 @@ test = false
 doctest = false
 
 [dependencies]
+dasrust = { path = "../dasrust" }
 dasrust-core = { path = "../dasrust-core" }
 arrow-array = "60.1"
 arrow-buffer = "60.1"

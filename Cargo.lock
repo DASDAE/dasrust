@@ -298,6 +298,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-data",
  "arrow-schema",
+ "dasrust",
  "dasrust-core",
  "numpy",
  "pyo3",

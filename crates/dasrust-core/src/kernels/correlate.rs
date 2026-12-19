@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis, Zip};
 
 use super::edges::Mode;
-use super::lanes::{Sample, all_finite, laid};
+use super::lanes::{Sample, all_finite, laid, lanes_into};
 
 /// Weights two places apart by less than this are equal, as scipy reads a
 /// filter's symmetry.
@@ -130,23 +130,8 @@ impl Correlation {
         symmetry: Symmetry,
     ) -> bool {
         let n = out.len();
-        let w = &self.weights;
-        let (before, after) = (w.len() / 2, w.len() - w.len() / 2 - 1);
-        let mut line = Vec::with_capacity(n + before + after);
-        let edge = |at: isize, out: &ArrayViewMut1<'_, T>| match self.mode.source(at, n) {
-            Some(k) => x.as_ref().map_or_else(|| out[k], |x| x[k]).wide(),
-            None => self.cval,
-        };
-        line.extend((-(before as isize)..0).map(|at| edge(at, &out)));
-        let wide = |v: &T| v.wide();
-        match (&x, x.as_ref().and_then(|x| x.as_slice()), out.as_slice()) {
-            (Some(_), Some(values), _) | (None, _, Some(values)) => {
-                line.extend(values.iter().map(wide))
-            }
-            (Some(x), None, _) => line.extend(x.iter().map(wide)),
-            (None, _, None) => line.extend(out.iter().map(wide)),
-        }
-        line.extend((n as isize..(n + after) as isize).map(|at| edge(at, &out)));
+        let before = self.weights.len() / 2;
+        let line = self.line(x.unwrap_or_else(|| out.view()));
         if !line[before..before + n]
             .iter()
             .fold(true, |ok, v| ok & v.is_finite())
@@ -192,6 +177,40 @@ impl Correlation {
             );
         }
         true
+    }
+
+    /// A lane in float64, extended by the mode as far as the weights reach.
+    fn line<T: Sample>(&self, x: ArrayView1<'_, T>) -> Vec<f64> {
+        let (n, taps) = (x.len() as isize, self.weights.len() as isize);
+        let before = taps / 2;
+        let edge = |at: isize| {
+            let held = self.mode.source(at, x.len());
+            held.map_or(self.cval, |k| x[k].wide())
+        };
+        let mut line = Vec::with_capacity((n + taps) as usize);
+        line.extend((-before..0).map(edge));
+        match x.as_slice() {
+            Some(values) => line.extend(values.iter().map(|v| v.wide())),
+            None => line.extend(x.iter().map(|v| v.wide())),
+        }
+        line.extend((n..n + taps - before - 1).map(edge));
+        line
+    }
+
+    /// Every `factor`-th output from the first, whatever the samples hold
+    /// (`Patch.decimate`'s FIR filter).
+    pub fn thinned<T: Sample>(&self, x: &ArrayViewD<'_, T>, factor: usize) -> ArrayD<T> {
+        let mut shape = x.shape().to_vec();
+        shape[self.axis] = shape[self.axis].div_ceil(factor);
+        let mut out = ArrayD::zeros(shape);
+        let symmetry = self.symmetry();
+        lanes_into(x, &mut out, self.axis, |lane, mut out| {
+            let line = self.line(lane);
+            for (k, o) in out.iter_mut().enumerate() {
+                *o = T::narrow(self.one(&line[k * factor..], symmetry));
+            }
+        });
+        out
     }
 
     /// The output whose line starts at `line[0]` (its centre `before` on).
@@ -440,5 +459,42 @@ mod tests {
             run(vec![1.0, 1.0], Mode::Constant, x),
             [1.0, 3.0, 6.0, 12.0]
         );
+    }
+
+    #[test]
+    fn thinned_is_every_so_many_outputs() {
+        let x = ArrayD::from_shape_fn(IxDyn(&[3, 17]), |at| {
+            ((at[0] * 17 + at[1]) * 37 % 11) as f64
+        });
+        let pass = Correlation {
+            axis: 1,
+            weights: vec![0.25, 0.5, 0.25],
+            mode: Mode::Constant,
+            cval: 0.0,
+            ends: None,
+        };
+        let all = correlated(std::slice::from_ref(&pass), &x.view()).expect("finite");
+        for factor in [1, 2, 4, 16, 17, 40] {
+            let got = pass.thinned(&x.view(), factor);
+            let expected = all.slice_each_axis(|ax| {
+                ndarray::Slice::new(
+                    0,
+                    None,
+                    if ax.axis.index() == 1 {
+                        factor as isize
+                    } else {
+                        1
+                    },
+                )
+            });
+            assert_eq!(got, expected, "{factor}");
+        }
+        // a missing sample reaches the outputs whose weights read it, and no other
+        let mut x = x;
+        x[[0, 8]] = f64::NAN;
+        let got = pass.thinned(&x.view(), 3);
+        let missing: Vec<bool> = got.iter().map(|v| v.is_nan()).collect();
+        let at: Vec<usize> = (0..18).filter(|&k| missing[k]).collect();
+        assert_eq!(at, [3]);
     }
 }

@@ -8,31 +8,40 @@ mod along;
 mod amount;
 mod calculus;
 mod call;
+mod decimate;
 mod dims;
 mod filter;
+mod interpolate;
 mod level;
 mod notch;
 mod rate;
+mod resample;
 mod taper;
 
 pub use amount::{Amount, Band};
 pub use calculus::{Differentiate, Integrate};
+pub use decimate::{Antialias, Decimate};
 pub use dims::Dims;
 pub use filter::PassFilter;
 pub use level::{Detrend, Norm, Normalize, Trend};
+pub use resample::Resample;
 pub use taper::{Edges, Taper};
 
 pub use dasrust_core::kernels::tapers::Window;
 
+use std::sync::Arc;
+
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::CoordManager;
+use dasrust_core::manager::reshape::drop_coords;
+use dasrust_core::values::text::{py_repr, py_tuple};
 
 use crate::attrs::Attrs;
 use crate::data::Data;
-use crate::error::Error;
+use crate::error::{Error, Result};
 use crate::ids;
 use crate::patch::Patch;
-use call::Call;
+use call::{Arg, Call};
 
 impl Patch {
     /// The patch an operation made of this one (`PatchProcessor._record`):
@@ -42,6 +51,22 @@ impl Patch {
         let attrs = attrs.recorded(call.line());
         let attrs = ids::restamped(&attrs, |base| ids::derived(base, &call.operation()));
         self.made(coords, attrs, data)
+    }
+
+    /// The axis of the one dimension a call names, `given` for it
+    /// (`get_dim_axis_value`).
+    fn one_axis(&self, dim: &str, given: &Arg) -> Result<usize> {
+        let dims = self.dims();
+        dims.iter().position(|held| held == dim).ok_or_else(|| {
+            let message = format!(
+                "You must specify exactly one dimension name in args or kwargs. You passed the \
+                 following kwargs: {{{}: {}}} args: () to a patch with dimensions {}",
+                py_repr(dim),
+                given.repr(),
+                py_tuple(dims)
+            );
+            refused(Kind::Parameter, message)
+        })
     }
 }
 
@@ -64,6 +89,18 @@ use by_float;
 
 /// Why `Data::floats` always views as its float.
 const PLACED: &str = "floats the engine reads in place";
+
+/// The coordinates once a dimension is sampled anew, the bounds of its old
+/// cells left out (`_update_grid`).
+fn regridded(coords: CoordManager, dim: &str) -> Result<CoordManager> {
+    match coords.cell_edges(dim) {
+        None => Ok(coords),
+        Some(edges) => {
+            let kept = drop_coords(&Arc::new(coords), &edges)?.0;
+            Ok(Arc::unwrap_or_clone(kept))
+        }
+    }
+}
 
 /// What dascore refuses, raised as `kind` with its message.
 fn refused(kind: Kind, message: impl Into<String>) -> Error {

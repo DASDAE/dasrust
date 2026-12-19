@@ -39,28 +39,29 @@ impl Linear {
     /// The interpolation at `new` of samples at `knots`: `searchsorted`
     /// clipped to 1..n-1, both in float64 as numpy compares them, then
     /// `(new - x_lo) / (x_hi - x_lo)` and `(x_hi - new) / (x_hi - x_lo)`,
-    /// the gap an integer where the positions are. Positions strictly
-    /// decreasing are taken in reverse, as scipy sorts them. None where they
-    /// are fewer than two or neither strictly increasing nor decreasing
-    /// (scipy divides by a gap of zero), or a position is not finite.
+    /// the gap an integer where the positions are. Positions are sorted
+    /// first, as scipy sorts them. None where they are fewer than two or two
+    /// are one (scipy divides by a gap of zero), or a position is not
+    /// finite.
     pub fn new(axis: usize, knots: Knots<'_>, new: &[f64]) -> Option<Linear> {
-        let mut ints: Vec<i64> = match knots {
-            Knots::Int(x) => x.to_vec(),
+        let n = match knots {
+            Knots::Int(x) => x.len(),
+            Knots::Float(x) => x.len(),
+        };
+        // the data's own place of each sorted position
+        let mut held: Vec<usize> = (0..n).collect();
+        match knots {
+            Knots::Int(x) => held.sort_by_key(|&i| x[i]),
+            Knots::Float(x) => held.sort_by(|&i, &j| x[i].total_cmp(&x[j])),
+        }
+        let ints: Vec<i64> = match knots {
+            Knots::Int(x) => held.iter().map(|&i| x[i]).collect(),
             Knots::Float(_) => vec![],
         };
-        let mut floats: Vec<f64> = match knots {
-            Knots::Int(x) => x.iter().map(|&v| v as f64).collect(),
-            Knots::Float(x) => x.to_vec(),
+        let floats: Vec<f64> = match knots {
+            Knots::Int(_) => ints.iter().map(|&v| v as f64).collect(),
+            Knots::Float(x) => held.iter().map(|&i| x[i]).collect(),
         };
-        let n = floats.len();
-        let decreasing = match knots {
-            Knots::Int(x) => x.windows(2).all(|w| w[0] > w[1]),
-            Knots::Float(x) => x.windows(2).all(|w| w[0] > w[1]),
-        };
-        if decreasing {
-            ints.reverse();
-            floats.reverse();
-        }
         let increasing = match knots {
             Knots::Int(_) => ints.windows(2).all(|w| w[0] < w[1]),
             Knots::Float(_) => floats.windows(2).all(|w| w[0] < w[1]),
@@ -73,8 +74,6 @@ impl Linear {
             Knots::Int(_) => ints[lo + 1].checked_sub(ints[lo]).map(|g| g as f64),
             Knots::Float(_) => Some(floats[lo + 1] - floats[lo]),
         };
-        // the data's own place of a sorted position
-        let held = |k: usize| if decreasing { n - 1 - k } else { k };
         let mut out = Linear {
             axis,
             knots: n,
@@ -86,8 +85,8 @@ impl Linear {
         for &v in new {
             let at = floats.partition_point(|&x| x < v).clamp(1, n - 1);
             let gap = gap(at - 1)?;
-            out.hi.push(held(at));
-            out.lo.push(held(at - 1));
+            out.hi.push(held[at]);
+            out.lo.push(held[at - 1]);
             out.w_hi.push((v - floats[at - 1]) / gap);
             out.w_lo.push((floats[at] - v) / gap);
         }
@@ -112,13 +111,25 @@ impl Linear {
     /// out as scipy lays it out: the axis slowest in memory, the others in
     /// order. None where a result is not finite, which numpy may warn of.
     pub fn interpolated<T: Sample>(&self, x: &ArrayViewD<'_, T>) -> Option<ArrayD<f64>> {
-        let mut shape = x.shape().to_vec();
+        let mut out = self.room(x.shape());
+        self.into(x, out.view_mut()).then_some(out)
+    }
+
+    /// As `interpolated`, whatever the samples hold.
+    pub fn interpolated_any<T: Sample>(&self, x: &ArrayViewD<'_, T>) -> ArrayD<f64> {
+        let mut out = self.room(x.shape());
+        self.into(x, out.view_mut());
+        out
+    }
+
+    /// The array an interpolation of data of this shape fills.
+    fn room(&self, shape: &[usize]) -> ArrayD<f64> {
+        let mut shape = shape.to_vec();
         shape[self.axis] = self.len();
         let order: Vec<usize> = std::iter::once(self.axis)
             .chain((0..shape.len()).filter(|&a| a != self.axis))
             .collect();
-        let mut out = laid::<f64>(&shape, &order);
-        self.into(x, out.view_mut()).then_some(out)
+        laid::<f64>(&shape, &order)
     }
 
     /// The interpolation of `x` into `out`, of its shape with the new
@@ -189,6 +200,11 @@ mod tests {
         let out = back.interpolated(&x.view()).unwrap();
         let row: Vec<f64> = out.index_axis(Axis(0), 1).iter().copied().collect();
         assert_eq!(row, [12.5, 9.0]);
+        // in no order: 10, 12 and 11 at 0, 2 and 1
+        let mixed = Linear::new(1, Knots::Float(&[0.0, 2.0, 1.0, 3.0]), &[0.5, 1.5]).unwrap();
+        let out = mixed.interpolated(&x.view()).unwrap();
+        assert_eq!(out[[1, 0]], 0.5 * 12.0 + 0.5 * 10.0);
+        assert_eq!(out[[1, 1]], 0.5 * 11.0 + 0.5 * 12.0);
         assert!(Linear::new(0, Knots::Float(&[0.0, 0.0]), &[0.0]).is_none());
         assert!(Linear::new(0, Knots::Float(&[1.0]), &[0.0]).is_none());
     }

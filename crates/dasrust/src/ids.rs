@@ -191,16 +191,21 @@ fn literal(text: &str) -> Option<Num> {
 /// tag is a key, so spelled as a pair.
 #[cfg(feature = "spool")]
 pub(crate) fn label_block(descr: &str, n: usize, bytes: &[u8]) -> Json {
-    let held = vec![
+    let pair = Json::List(vec![Json::str("$array"), array_json(descr, n, bytes)]);
+    tagged("$dict", Json::List(vec![pair]))
+}
+
+/// An array of one axis as `encode` spells it under its tag: its dtype,
+/// its shape and the hash of its bytes.
+pub(crate) fn array_json(descr: &str, n: usize, bytes: &[u8]) -> Json {
+    Json::Dict(vec![
         ("dtype".to_string(), Json::str(descr)),
         ("shape".to_string(), Json::List(vec![Json::Int(n as i128)])),
         (
             "hash".to_string(),
             Json::str(hash_array(Json::str(descr), &[n], bytes)),
         ),
-    ];
-    let pair = Json::List(vec![Json::str("$array"), Json::Dict(held)]);
-    tagged("$dict", Json::List(vec![pair]))
+    ])
 }
 
 /// `fold_origin_ids`: the distinct origins in the order first met, one

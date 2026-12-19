@@ -12,7 +12,7 @@ use dasrust_core::units::{self, bounds, num::Num as Number, registry::Reads};
 use dasrust_core::values::Num;
 
 use super::amount::Amount;
-use super::refused;
+use super::{PLACED, refused};
 use crate::data::Data;
 use crate::error::{Error, Result};
 
@@ -20,7 +20,7 @@ use crate::error::{Error, Result};
 pub(super) fn along(data: &Data, axis: usize, op: &Along) -> Result<Data> {
     let (dense, float) = data.floats()?;
     let out = missing::along(op, axis, &dense, float);
-    Data::made(out.expect("floats the engine reads in place"), float)
+    Data::made(out.expect(PLACED), float)
 }
 
 /// An amount along a coordinate as the engine reads one counted from its
@@ -42,14 +42,7 @@ pub(super) fn bound(coord: &NumericCoord, dim: &str, amount: &Amount) -> Result<
     let seconds = number.float();
     Ok(match number {
         _ if seconds.is_nan() => Bound::Open,
-        _ if coord.is_time() => {
-            let ns = (seconds * 1e9).round_ties_even();
-            if ns.abs() >= 2f64.powi(63) {
-                let message = format!("{} seconds is past int64 nanoseconds.", number.repr());
-                return Err(refused(Kind::Overflow, message));
-            }
-            Bound::Value(Num::ns(ns as i64, true))
-        }
+        _ if coord.is_time() => Bound::Value(Num::ns(nanoseconds(number)?, true)),
         Number::Int(n) => Bound::Value(Num::PyInt(n)),
         Number::Float(x) => Bound::Value(Num::PyFloat(x)),
     })
@@ -65,6 +58,16 @@ pub(super) fn whole(x: f64) -> Result<i128> {
         }
         x => Ok(x as i128),
     }
+}
+
+/// A number of seconds as whole nanoseconds (`_seconds_to_ns`).
+pub(super) fn nanoseconds(seconds: Number) -> Result<i64> {
+    let ns = (seconds.float() * 1e9).round_ties_even();
+    if ns.abs() >= 2f64.powi(63) {
+        let message = format!("{} seconds is past int64 nanoseconds.", seconds.repr());
+        return Err(refused(Kind::Overflow, message));
+    }
+    Ok(ns as i64)
 }
 
 /// The samples an amount spans along a dimension, rounded away from zero

@@ -328,9 +328,9 @@ Tests: `tests/rust_api/test_process.py::TestDesign`; `tests/rust_api/test_proces
 
 ### Filters take integers as float64 throughout
 
-dascore hands integers to scipy, which extends each lane at its ends in their own dtype, where the extension wraps once the data use more than half of its range (#24). The Rust API converts integers to float64 first, so its result is that of the same samples as float64.
+dascore hands integers to scipy, which, in `pass_filter`, `notch_filter` and `decimate`'s recursive filter, extends each lane at its ends in their own dtype, where the extension wraps once the data use more than half of its range (#24). The Rust API converts integers to float64 first, so its result is that of the same samples as float64.
 
-Tests: `tests/rust_api/test_process.py::TestPassFilter::test_integers_are_filtered_as_float64`; `tests/rust_api/test_process.py::TestNotchFilter::test_integers_are_filtered_as_float64`.
+Tests: `tests/rust_api/test_process.py::TestPassFilter::test_integers_are_filtered_as_float64`; `tests/rust_api/test_process.py::TestNotchFilter::test_integers_are_filtered_as_float64`; `tests/rust_api/test_process.py::TestDecimate::test_integers`.
 
 ### `pass_filter` refuses an order float64 cannot hold
 
@@ -361,6 +361,40 @@ Test: `tests/rust_api/test_process.py::TestCalculus::test_text_labels`.
 dascore raises an `AttributeError` there. `Patch::taper` refuses the dimension as `Kind::Coord`.
 
 Test: `tests/rust_api/test_process.py::TestTaper::test_shuffled_labels`.
+
+### `decimate` designs its own filters, and sums its weights in float64
+
+`Patch::decimate` filters with a Chebyshev low pass or windowed weights of its own design, within 1e-13 and 1e-15 of scipy's, the recursive filter's gain within 1e-11 of itself. A float64 sample is within 1e-10 of dascore's, as a fraction of the data's largest, for any factor tested (to 1,000), and within 1e-12 at a factor of 4. scipy sums float32 samples by the weights in float32, and the Rust API in float64, stored in float32: the two are within 1e-6 of the data's largest.
+
+scipy pads the weights with zeros, so one sample of its result may read a sample by a weight of zero, and is NaN where that one is NaN or infinite. The Rust API sums only the weights there are, so such a sample is the sum of the others.
+
+Tests: `tests/rust_api/test_process.py::TestDecimate::test_scipys_designs`; `tests/rust_api/test_process.py::TestDecimate::test_factors`; `tests/rust_api/test_process.py::TestDecimate::test_dtypes`; `tests/rust_api/test_process.py::TestDecimate::test_a_missing_sample_reaches_its_weights`.
+
+### Interpolation is linear, between distinct labels
+
+`Patch::interpolate` gives dascore's `kind="linear"`, and `Patch::resample` its `interp_kind="linear"` and `window=None`; the others are not offered. Where two labels of the dimension are one, or there is only one, scipy divides by zero and gives NaN or infinities; the Rust API refuses them, and positions that are not finite, as `Kind::Parameter`.
+
+Test: `tests/rust_api/test_process.py::TestInterpolate::test_refusals`.
+
+### `resample` transforms float32 along any axis in float32
+
+The bindings leave float32 data along any axis but the last to scipy (below, "Transforms are rustfft's, within a bound of scipy's"). The Rust API has no scipy to leave them to, and runs the engine's transform: a float32 sample is within 2e-6 of dascore's, as a fraction of the data's largest (measured at most 9e-7), and a float64 one within 1e-12.
+
+A dimension of one sample has no period, and is refused as `Kind::Index` in other words than dascore's.
+
+Tests: `tests/rust_api/test_process.py::TestResample::test_periods`; `tests/rust_api/test_process.py::TestResample::test_one_sample`.
+
+### A period against the labels is one refusal
+
+A period of the other sign than a dimension's step asks `resample` for samples below none. dascore raises what numpy or scipy comes to first (an `IndexError`, or a `ValueError` about NaT or about the number of points); the Rust API always refuses it as `Kind::Value`.
+
+Test: `tests/rust_api/test_process.py::TestResample::test_coordinates`.
+
+### What rides a resampled dimension is dropped without a warning
+
+dascore names the coordinates `resample` drops in a warning. The Rust API issues no warnings.
+
+Test: `tests/rust_api/test_process.py::TestResample::test_coordinates`.
 
 ### Processing leaves some data and units to dascore
 

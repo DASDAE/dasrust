@@ -9,7 +9,7 @@ use dasrust_core::kernels::samples::Ramps;
 use dasrust_core::kernels::tapers::Window;
 use dasrust_core::units::num::Num as Number;
 use dasrust_core::values::Num;
-use dasrust_core::values::text::{py_repr, py_tuple};
+use dasrust_core::values::text::py_repr;
 
 use super::along::{along, bound};
 use super::amount::Amount;
@@ -137,17 +137,7 @@ impl Patch {
     /// ```
     pub fn taper(&self, dim: &str, edges: impl Into<Edges>, options: &Taper) -> Result<Patch> {
         let edges = edges.into();
-        let dims = self.dims();
-        let Some(axis) = dims.iter().position(|d| d == dim) else {
-            let message = format!(
-                "You must specify exactly one dimension name in args or kwargs. You passed the \
-                 following kwargs: {{{}: {}}} args: () to a patch with dimensions {}",
-                py_repr(dim),
-                edges.arg().repr(),
-                py_tuple(dims)
-            );
-            return Err(refused(Kind::Parameter, message));
-        };
+        let axis = self.one_axis(dim, &edges.arg())?;
         unsegmented(self.coords(), dim, "taper")?;
         let length = self.shape()[axis];
         let coord = self.coords().coord(dim)?.numeric().ok_or_else(|| {

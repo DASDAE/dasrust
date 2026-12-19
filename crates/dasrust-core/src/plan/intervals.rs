@@ -94,6 +94,12 @@ fn arange_length(value: f64, float: bool) -> Result<usize, Refusal> {
     Ok(length as usize)
 }
 
+/// `np.arange(start, stop, step)`, of times where `time`, given and made
+/// as numbers of nanoseconds.
+pub fn between(start: Num, stop: Num, step: Num, time: bool) -> Result<Vec<Num>, Error> {
+    arange(start, stop, step, time, stop).map_err(Refusal::error)
+}
+
 /// `np.arange(start, stop, step)`, numpy's arithmetic included, up to
 /// the first value past `reach`: int64 for whole bounds (a time range
 /// counting its length in whole ticks, an integer one by float division),

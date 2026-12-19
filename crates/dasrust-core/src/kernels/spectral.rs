@@ -379,6 +379,22 @@ impl Past {
     }
 }
 
+/// `Spectral::Resample` of data that hold no sample off its float's range
+/// or do: a lane holding NaN or an infinity comes out NaN, as scipy's FFT
+/// makes it.
+pub fn resampled_any<T: Sample + FftNum>(
+    x: &ArrayViewD<'_, T>,
+    axis: usize,
+    num: usize,
+    then: Option<&Linear>,
+) -> Dense {
+    let made = resampled(x, axis, num);
+    match then {
+        Some(linear) => narrowed::<T>(linear.interpolated_any(&made.view())),
+        None => dense_of(made),
+    }
+}
+
 /// scipy's `resample` of each lane along `axis` to `num` samples, laid out
 /// as scipy's (the axis innermost, the others in order): the real FFT, the
 /// first `min(num, n) // 2 + 1` bins, the unpaired bin at `m // 2` doubled

@@ -86,6 +86,16 @@ fn coord<'a>(coords: &'a CoordManager, dim: &str) -> Result<&'a Coord> {
     Ok(coords.coord(dim)?)
 }
 
+/// `Patch.get_coord(dim, require_evenly_sampled=True)`, which `caller`
+/// asks.
+pub(super) fn even(coords: &CoordManager, dim: &str, caller: &str) -> Result<()> {
+    let coord = coord(coords, dim)?;
+    match coord.numeric().is_some_and(|c| c.evenly_sampled()) {
+        true => Ok(()),
+        false => Err(refused(Kind::Coord, uneven(dim, coord, caller)?)),
+    }
+}
+
 /// `_refuse_segments`: a dimension of several segments has gaps `caller`
 /// would compute across.
 pub(super) fn unsegmented(coords: &CoordManager, dim: &str, caller: &str) -> Result<()> {

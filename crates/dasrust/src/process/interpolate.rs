@@ -1,0 +1,195 @@
+//! `Patch.interpolate`, and the coordinates and weights of an
+//! interpolation, which `resample` ends with too.
+
+use std::sync::Arc;
+
+use dasrust_core::coords::build::{Snap, from_data};
+use dasrust_core::coords::numeric::NumericCoord;
+use dasrust_core::coords::{Coord, change};
+use dasrust_core::error::{Error as CoreError, Kind};
+use dasrust_core::kernels::interpolate::{Knots, Linear};
+use dasrust_core::kernels::lanes;
+use dasrust_core::manager::reshape::nested;
+use dasrust_core::manager::update::{Update, update};
+use dasrust_core::manager::{CoordManager, Entry};
+use dasrust_core::values::text::py_repr;
+use dasrust_core::values::{Column, DType, Store, TimeTy};
+use ndarray::{ArrayD, IxDyn};
+
+use super::call::{Arg, Call};
+use super::{PLACED, by_float, refused};
+use crate::coords::{Labels, MAX_INDEX_RUNS};
+use crate::error::Result;
+use crate::patch::Patch;
+
+impl Patch {
+    /// The patch sampled at other positions along a dimension
+    /// (`Patch.interpolate`), each sample on the line between the two
+    /// beside it, and past either end on the line through the last two. No
+    /// positions put the samples on an even grid of as many, from the first
+    /// label to the last. A coordinate of numbers riding the dimension is
+    /// interpolated with the data; one of times or text is left out.
+    /// float32 samples stay float32, and integers and bools become float64.
+    /// As with dascore, the dimension loses its units. Only dascore's
+    /// `kind="linear"` is offered.
+    ///
+    /// ```
+    /// # use dasrust::{Attrs, Data, Ratio, exact_time, manager};
+    /// use dasrust::{Labels, Patch};
+    /// # let time = exact_time(0, Ratio::from_integer(10), 3)?;
+    /// # let coords = manager(&["time"], vec![("time", None, time)])?;
+    /// # let data = Data::from_vec(vec![0.0, 1.0, 4.0], vec![3])?;
+    /// # let patch = Patch::new(data, coords, Attrs::new())?;
+    ///
+    /// let between = Labels::Time(vec![5, 15]);
+    /// let out = patch.interpolate("time", Some(&between))?;
+    /// # assert_eq!(out.view::<f64>()?.as_slice(), Some(&[0.5, 2.5][..]));
+    /// let even = patch.interpolate("time", None)?;
+    /// # assert_eq!(even.shape(), [3]);
+    /// # Ok::<(), dasrust::Error>(())
+    /// ```
+    pub fn interpolate(&self, dim: &str, positions: Option<&Labels>) -> Result<Patch> {
+        let positions = positions.map(column).transpose()?;
+        let given = positions.clone().map_or(Arg::Null, Arg::Labels);
+        let axis = self.one_axis(dim, &given)?;
+        let positions = match positions {
+            Some(positions) => positions,
+            None => {
+                let even = change::snap(
+                    numbers(self.coords().coord(dim)?, dim)?,
+                    None,
+                    None,
+                    false,
+                    MAX_INDEX_RUNS,
+                )?;
+                even.labels()?.clone()
+            }
+        };
+        let (coords, linear) = placed(self.coords(), dim, axis, &positions)?;
+        let (dense, float) = self.data().floats()?;
+        let out = by_float!(float, T => {
+            let x = lanes::view::<T>(&dense).expect(PLACED);
+            lanes::narrowed::<T>(linear.interpolated_any(&x))
+        });
+        let data = crate::data::Data::made(out, float)?;
+        let call = Call::new("interpolate", "1.1").given(dim, given).option(
+            "kind",
+            "linear".into(),
+            "linear".into(),
+        );
+        Ok(self.processed(self.attrs(), coords, data, &call))
+    }
+}
+
+/// The coordinates with `dim` at these positions and what rides it
+/// interpolated onto them, and the interpolation of data of them.
+pub(super) fn placed(
+    coords: &CoordManager,
+    dim: &str,
+    axis: usize,
+    positions: &Column,
+) -> Result<(CoordManager, Linear)> {
+    let store = Arc::new(Store::from_column(positions, vec![positions.len()]));
+    let new = from_data(store, None, Snap::Released, None, None, MAX_INDEX_RUNS)?;
+    let at: Vec<f64> = match new.is_blank() {
+        true => vec![],
+        false => new.labels()?.nums().map(|label| label.as_f64()).collect(),
+    };
+    let held = numbers(coords.coord(dim)?, dim)?.labels()?;
+    let linear = |axis| {
+        let knots: Vec<i64>;
+        let floats;
+        let knots = match held.dtype() {
+            DType::Float(_) => {
+                floats = held.f64_values();
+                Knots::Float(&floats)
+            }
+            _ => {
+                // a time as its nanoseconds
+                let ints = held.nums().map(|label| {
+                    label
+                        .ns_ticks()
+                        .or(label.int_value().and_then(|n| n.try_into().ok()))
+                });
+                let ints: Option<Vec<i64>> = ints.collect();
+                knots = ints?;
+                Knots::Int(&knots)
+            }
+        };
+        Linear::new(axis, knots, &at)
+    };
+    let unplaced = || {
+        let message = format!(
+            "Interpolation along {} needs two or more labels, no two of them one, and finite \
+             positions.",
+            py_repr(dim)
+        );
+        refused(Kind::Parameter, message)
+    };
+    let mut change = Update {
+        adds: vec![nested(dim, vec![dim.into()], Coord::Numeric(new.clone()))],
+        grid: vec![dim.into()],
+        ..Update::default()
+    };
+    for entry in &coords.entries {
+        let Some(axis) = entry.dims.iter().position(|d| d == dim) else {
+            continue;
+        };
+        if entry.name == dim {
+            continue;
+        }
+        match rider(entry, || linear(axis).ok_or_else(unplaced))? {
+            Some(coord) => change
+                .adds
+                .push(nested(&entry.name, entry.dims.clone(), coord)),
+            None => change.drops.push(entry.name.clone()),
+        }
+    }
+    let out = update(&Arc::new(coords.clone()), change, MAX_INDEX_RUNS)?;
+    Ok((
+        Arc::unwrap_or_clone(out),
+        linear(axis).ok_or_else(unplaced)?,
+    ))
+}
+
+/// A coordinate riding the dimension interpolated with it; None for one of
+/// times, bools or text, between whose labels there is nothing
+/// (`_interpolate_associated`).
+fn rider(entry: &Entry, linear: impl Fn() -> Result<Linear>) -> Result<Option<Coord>> {
+    let Some(coord) = entry.coord.numeric() else {
+        return Ok(None);
+    };
+    if !matches!(coord.num_dtype(), DType::Int(_) | DType::Float(_)) {
+        return Ok(None);
+    }
+    let values = coord.labels()?.f64_values().into_owned();
+    let values = ArrayD::from_shape_vec(IxDyn(&coord.shape), values).expect("a label a place");
+    let out = linear()?.interpolated_any(&values.view());
+    let labels = Column::f64s(out.iter().copied().collect());
+    let store = Arc::new(Store::from_column(&labels, out.shape().to_vec()));
+    let units = coord.units.clone();
+    let out = from_data(store, None, Snap::Exact, units, None, MAX_INDEX_RUNS)?;
+    Ok(Some(Coord::Numeric(out)))
+}
+
+/// The numbers of a dimension's coordinate.
+pub(super) fn numbers<'a>(coord: &'a Coord, dim: &str) -> Result<&'a Arc<NumericCoord>> {
+    coord.numeric().ok_or_else(|| {
+        let message = format!("Coordinate {} holds no numbers to sample.", py_repr(dim));
+        refused(Kind::Type, message)
+    })
+}
+
+/// Labels as the engine holds them.
+fn column(labels: &Labels) -> Result<Column> {
+    Ok(match labels {
+        Labels::Int(values) => Column::i64s(values.clone()),
+        Labels::Float(values) => Column::f64s(values.clone()),
+        Labels::Time(ns) => Column::times(ns.clone(), TimeTy::ns(false)),
+        Labels::Duration(ns) => Column::times(ns.clone(), TimeTy::ns(true)),
+        Labels::Bool(_) | Labels::Text(_) => {
+            let message = "Positions along a dimension are numbers or times.";
+            return Err(CoreError::text(Kind::Type, message).into());
+        }
+    })
+}

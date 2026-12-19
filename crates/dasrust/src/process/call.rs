@@ -2,7 +2,9 @@
 //! (`_call_str`) and the operation's id (`PatchProcessor.operation_id`).
 
 use dasrust_core::units::{self, registry::Reads};
+use dasrust_core::values::Column;
 use dasrust_core::values::ids::Json;
+use dasrust_core::values::listed::listed;
 use dasrust_core::values::text::py_repr;
 
 use super::amount::Amount;
@@ -17,6 +19,8 @@ pub(super) enum Arg {
     Text(String),
     Amount(Amount),
     Tuple(Vec<Arg>),
+    /// An array of numbers or times of one axis.
+    Labels(Column),
 }
 
 impl From<Amount> for Arg {
@@ -51,6 +55,7 @@ impl Arg {
                 let items: Vec<String> = items.iter().map(Arg::shown).collect();
                 format!("({})", items.join(","))
             }
+            Arg::Labels(labels) => listed(labels),
         }
     }
 
@@ -84,6 +89,11 @@ impl Arg {
                 }
             },
             Arg::Tuple(items) => Json::List(items.iter().map(Arg::json).collect()),
+            Arg::Labels(labels) => {
+                let descr = labels.dtype().descr(false);
+                let held = ids::array_json(&descr, labels.len(), &labels.to_bytes());
+                ids::tagged("$array", held)
+            }
         }
     }
 }

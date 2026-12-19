@@ -9,6 +9,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `Patch::pass_filter`: dascore's Butterworth filter along a dimension, its limits plain numbers or numbers of units, its sections designed in Rust.
 - `Patch::notch_filter`: dascore's notch at a frequency along one or more dimensions.
 - `Patch::detrend`, `demean`, `standardize`, `normalize`, `taper`, `differentiate` and `integrate`: dascore's methods of those names, samples missing (NaN) included.
+- `Patch::decimate`, `interpolate` and `resample`: dascore's methods of those names, `interpolate` linear only, and `resample` with no window.
 
 ## [0.0.1] - 2026-12-19
 

@@ -1,10 +1,10 @@
-//! Filters designed as second-order sections, inspired by SciPy's `butter`
-//! and `iirnotch`, whose coefficients dascore filters with.
+//! Filters designed as second-order sections, inspired by SciPy's `butter`,
+//! `cheby1`, `iirnotch` and `firwin`, whose coefficients dascore filters with.
 //!
-//! A Butterworth filter's poles lie evenly on the left half of the unit circle. The
-//! bilinear transform, its corners warped by `tan` so they land where they
-//! were asked, makes one digital pole `(1 + s) / (1 - s)` of each analogue
-//! pole `s`. The sections pair the poles and zeros as SciPy's `zpk2sos`
+//! A Butterworth filter's poles lie evenly on the left half of the unit
+//! circle, a Chebyshev filter's on an ellipse in it. The bilinear transform,
+//! its corners warped by `tan` so they land where they were asked, makes one
+//! digital pole `(1 + s) / (1 - s)` of each analogue pole `s`. The sections pair the poles and zeros as SciPy's `zpk2sos`
 //! documents: the poles nearest the unit circle with the zeros nearest
 //! them, those sections last, and the gain in the first.
 
@@ -12,8 +12,11 @@ use std::f64::consts::PI;
 
 use realfft::num_complex::Complex;
 
+use super::lanes::Sample;
+use super::sum;
+use super::tapers::Window;
 use crate::err;
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// The frequencies a filter passes, as fractions of the Nyquist frequency.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,30 +63,71 @@ pub fn butterworth(order: usize, band: Band) -> Result<Vec<[f64; 5]>> {
         // no pole and no zero: the samples as they are
         return Ok(vec![[1.0, 0.0, 0.0, 0.0, 0.0]]);
     }
-    let past = || {
-        let msg = "A filter of {} corners on this band is past what float64 holds.";
-        err!(Value, msg, order)
-    };
     if order > MAX_ORDER {
-        return Err(past());
+        return Err(past(order));
     }
-    let mut roots = roots(order, band);
-    if !roots.paired() {
-        return Err(past());
+    // the poles on the unit circle
+    roots(order, band, |angle| {
+        Complex::new(-angle.cos(), -angle.sin())
+    })
+    .designed(order)
+}
+
+/// The sections of a Chebyshev (type I) low pass of this order whose gain
+/// ripples by `ripple` decibels below `corner`, as `butterworth` lays them
+/// out: its poles lie on an ellipse.
+pub fn chebyshev(order: usize, ripple: f64, corner: f64) -> Result<Vec<[f64; 5]>> {
+    let swing = (10f64.powf(0.1 * ripple) - 1.0).sqrt();
+    let flat = (1.0 / swing).asinh() / order as f64;
+    let (wide, high) = (flat.sinh(), flat.cosh());
+    let pole = |angle: f64| Complex::new(-wide * angle.cos(), -high * angle.sin());
+    let mut roots = roots(order, Band::Below(corner), pole);
+    // a pole off the unit circle counts for its size, and an even order
+    // starts at the foot of a ripple
+    for angle in angles(order) {
+        roots.gain *= match angle == 0.0 {
+            true => pole(angle).norm(),
+            false => pole(angle).norm_sqr(),
+        };
     }
-    let gain = roots.gain;
-    let mut sections = roots.sections();
-    for b in &mut sections[0][..3] {
-        *b *= gain;
+    if order.is_multiple_of(2) {
+        roots.gain /= swing.hypot(1.0);
     }
-    let held = gain.is_normal() && sections.iter().flatten().all(|c| c.is_finite());
-    held.then_some(sections).ok_or_else(past)
+    roots.designed(order)
+}
+
+/// The weights of a low pass that sums `2 half + 1` samples about each, its
+/// corner a fraction of the Nyquist frequency: the ideal filter's under a
+/// Hamming window, summing to one (`firwin`).
+pub fn windowed_sinc(half: usize, corner: f64) -> Vec<f64> {
+    let window = Window::Hamming.samples(2 * half + 1);
+    let ideal = |k: usize| {
+        let x = PI * corner * (k as f64 - half as f64);
+        corner * if x == 0.0 { 1.0 } else { x.sin() / x }
+    };
+    let weights: Vec<f64> = (window.iter().enumerate())
+        .map(|(k, w)| ideal(k) * w)
+        .collect();
+    let total = sum::pairwise(&weights);
+    weights.iter().map(|w| w / total).collect()
+}
+
+/// An order whose filter float64 does not hold.
+fn past(order: usize) -> Error {
+    let msg = "A filter of {} corners on this band is past what float64 holds.";
+    err!(Value, msg, order)
+}
+
+/// The angles from the negative real axis of an order's analogue poles: of
+/// the upper one of each conjugate pair, and zero for an odd order's real one.
+fn angles(order: usize) -> impl Iterator<Item = f64> {
+    let all = (1 - order as i64..=0).step_by(2);
+    all.map(move |k| PI * k as f64 / (2.0 * order as f64))
 }
 
 /// The digital poles and zeros of the order's filter, from its analogue
-/// poles on the unit circle: the upper one of each conjugate pair, and the
-/// real one of an odd order.
-fn roots(order: usize, band: Band) -> Roots {
+/// poles, `pole` of each angle.
+fn roots(order: usize, band: Band, pole: impl Fn(f64) -> Complex<f64>) -> Roots {
     let warped = |corner: f64| (PI * corner / 2.0).tan();
     let mut out = Roots {
         pairs: vec![],
@@ -91,9 +135,8 @@ fn roots(order: usize, band: Band) -> Roots {
         zeros: vec![],
         gain: 1.0,
     };
-    for k in (1 - order as i64..=0).step_by(2) {
-        let angle = PI * k as f64 / (2.0 * order as f64);
-        let (pole, pair) = (Complex::new(-angle.cos(), -angle.sin()), k != 0);
+    for angle in angles(order) {
+        let (pole, pair) = (pole(angle), angle != 0.0);
         // a pair's factor counts for both
         let mut scale = |factor: Complex<f64>| {
             out.gain *= if pair { factor.norm_sqr() } else { factor.re };
@@ -141,6 +184,20 @@ fn roots(order: usize, band: Band) -> Roots {
 }
 
 impl Roots {
+    /// The sections, refused where float64 does not hold the order's.
+    fn designed(mut self, order: usize) -> Result<Vec<[f64; 5]>> {
+        if !self.paired() {
+            return Err(past(order));
+        }
+        let gain = self.gain;
+        let mut sections = self.sections();
+        for b in &mut sections[0][..3] {
+            *b *= gain;
+        }
+        let held = gain.is_normal() && sections.iter().flatten().all(|c| c.is_finite());
+        held.then_some(sections).ok_or_else(|| past(order))
+    }
+
     /// Add the digital pole of an analogue one, a complex one for its
     /// conjugate as well.
     fn push(&mut self, s: Complex<f64>) {
@@ -232,19 +289,20 @@ fn root(z: Complex<f64>) -> Complex<f64> {
 
 /// The states each section starts from to answer a step of one with its
 /// own steady value at once, every section fed the steady value of the one
-/// before; None where one has a pole at one, so no steady value.
-pub fn steady(sections: &[[f64; 5]]) -> Option<Vec<[f64; 2]>> {
-    let mut fed = 1.0;
+/// before; None where one has a pole at one, so no steady value. Float32
+/// sections' are computed in float32, as scipy computes them.
+pub fn steady<T: Sample>(sections: &[[T; 5]]) -> Option<Vec<[T; 2]>> {
+    let mut fed = T::one();
     let mut out = vec![];
     for &[b0, b1, b2, a1, a2] in sections {
-        let below = 1.0 + a1 + a2;
-        if below == 0.0 {
+        let below = T::one() + a1 + a2;
+        if below == T::zero() {
             return None;
         }
         let made = (b0 + b1 + b2) / below;
         let second = b2 - made * a2;
         out.push([fed * (second + (b1 - made * a1)), fed * second]);
-        fed *= made;
+        fed = fed * made;
     }
     Some(out)
 }
@@ -285,6 +343,20 @@ mod tests {
             0.9435972784703671,
         ],
         [1.0, -2.0, 1.0, -1.975269634851873, 0.9762447923594398],
+    ];
+
+    // cheby1(8, 0.05, 0.2, output="sos")
+    const RIPPLED_8: [[f64; 5]; 4] = [
+        [
+            4.035929289347816e-06,
+            8.071858578695632e-06,
+            4.035929289347816e-06,
+            -1.56114551504306,
+            0.6208867204122571,
+        ],
+        [1.0, 2.0, 1.0, -1.5250458329054375, 0.6766201966243859],
+        [1.0, 2.0, 1.0, -1.4921757093741046, 0.7792186655259177],
+        [1.0, 2.0, 1.0, -1.5187459010488156, 0.9185404655031641],
     ];
 
     /// The gain of sections at a fraction of the Nyquist frequency.
@@ -330,6 +402,36 @@ mod tests {
         assert!(close(&wide, &WIDE_3), "{wide:?}");
         let high = butterworth(4, Band::Above(0.01)).unwrap();
         assert!(close(&high, &HIGH_4), "{high:?}");
+    }
+
+    #[test]
+    fn a_chebyshev_ripples_below_its_corner() {
+        let made = chebyshev(8, 0.05, 0.2).unwrap();
+        assert!(close(&made, &RIPPLED_8), "{made:?}");
+        let foot = 10f64.powf(-0.05 / 20.0);
+        for order in [1, 4, 5, 8] {
+            let made = chebyshev(order, 0.05, 0.3).unwrap();
+            let within = |at: f64| (foot - 1e-9..=1.0 + 1e-9).contains(&gain(&made, at));
+            assert!((0..=30).all(|k| within(f64::from(k) / 100.0)));
+            assert!((gain(&made, 0.3) - foot).abs() < 1e-9);
+            let start = if order % 2 == 0 { foot } else { 1.0 };
+            assert!((gain(&made, 0.0) - start).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_windowed_sinc_is_scipys() {
+        // firwin(7, 1 / 2)
+        let expected = [
+            -0.008721828105096877,
+            6.2084235941293e-18,
+            0.2518427865346721,
+            0.5137580831408495,
+        ];
+        let made = windowed_sinc(3, 0.5);
+        let same = |(a, b): (&f64, &f64)| (a - b).abs() < 1e-15;
+        assert!(made.iter().zip(&expected).all(same), "{made:?}");
+        assert!((0..3).all(|k| made[k] == made[6 - k]));
     }
 
     #[test]
@@ -393,6 +495,6 @@ mod tests {
             x = y;
         }
         assert!((x - 1.0).abs() < 1e-12);
-        assert_eq!(steady(&[[1.0, 0.0, 0.0, -1.0, 0.0]]), None);
+        assert_eq!(steady(&[[1.0f64, 0.0, 0.0, -1.0, 0.0]]), None);
     }
 }

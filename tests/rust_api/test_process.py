@@ -12,7 +12,15 @@ import numpy as np
 import pytest
 from dascore.exceptions import CoordError
 from dascore.units import get_quantity as q
-from scipy.signal import get_window, iirfilter, iirnotch, sos2tf, sosfilt_zi
+from scipy.signal import (
+    cheby1,
+    firwin,
+    get_window,
+    iirfilter,
+    iirnotch,
+    sos2tf,
+    sosfilt_zi,
+)
 
 import dasrust
 from dasrust import _engine
@@ -23,13 +31,14 @@ FLOATS = ("float64", "float32")
 INTS = ("int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64")
 
 
-def _close(bound):
+def _close(bound, single=2e-7):
     """Compare data to within `bound` of the largest input sample, 1000, and
-    float32 data to within 2e-7 of it more: one rounding of it to float32.
+    float32 data to within `single` of it more: by default one rounding of
+    it to float32.
     """
 
     def same(got, expected):
-        rounding = 2e-4 if expected.dtype == np.float32 else 0
+        rounding = 1000 * single if expected.dtype == np.float32 else 0
         np.testing.assert_allclose(
             got, expected, rtol=0, atol=1000 * bound + rounding, equal_nan=True
         )
@@ -80,12 +89,12 @@ def _refused_alike(rust, python):
         assert str(rust.error) == str(python.error)
 
 
-def _check(call, patch, bound=1e-12):
+def _check(call, patch, bound=1e-12, single=2e-7):
     """The Rust API gives what the Python patch gives, refusals by their
     class and message.
     """
     rust, python = _both(call, patch)
-    _assert_same(rust, python, _close(bound))
+    _assert_same(rust, python, _close(bound, single))
     _refused_alike(rust, python)
 
 
@@ -443,6 +452,27 @@ def _uneven(patch, dim="time"):
     if labels.dtype.kind == "M":
         later = later * np.timedelta64(1, "ms")
     return patch.update_coords(**{dim: labels + later})
+
+
+def _riding(patch, dim="time"):
+    """The patch with the bounds of a dimension's cells, and numbers, times,
+    flags and text riding it, one array of numbers over every dimension.
+    """
+    labels, units = np.array(patch.get_array(dim)), patch.get_coord(dim).units
+    n, step = len(labels), labels[1] - labels[0]
+    start, stop = (
+        dasrust.get_coord(data=x, units=units) for x in (labels, labels + step)
+    )
+    later = np.arange(n) * np.timedelta64(1, "s") + np.datetime64("2020-01-01", "ns")
+    return patch.update_coords(
+        **{f"{dim}_start": (dim, start), f"{dim}_stop": (dim, stop)},
+        latitude=(dim, np.linspace(40, 41, n) ** 2),
+        count=(dim, np.arange(n) ** 2),
+        shot_time=(dim, later),
+        good=(dim, np.arange(n) % 3 == 0),
+        name=(dim, np.array([f"s{i}" for i in range(n)])),
+        quality=(patch.dims, np.random.default_rng(5).uniform(size=patch.shape)),
+    )
 
 
 def _exact(call, patch):
@@ -872,3 +902,301 @@ class TestCalculus:
         _exact(_called("differentiate", "time", step=3), _uneven(patch))
         one = _patch((4, 1)).update_coords(time=np.array([0]))
         _exact(_called("differentiate", "time"), one)
+
+
+class TestDecimate:
+    """`decimate`, by either filter against aliasing and by none. scipy sums
+    float32 weights over float32 samples in float32, the Rust API in float64.
+    """
+
+    FILTERS = ("iir", "fir", None)
+
+    @pytest.mark.parametrize("factor", [2, 3, 10, 25])
+    def test_scipys_designs(self, factor):
+        """The sections of scipy's Chebyshev low pass, and its weights."""
+        expected = cheby1(8, 0.05, 0.8 / factor, output="sos")
+        sections = np.insert(np.array(RUST.chebyshev(8, 0.05, 0.8 / factor)), 3, 1, 1)
+        np.testing.assert_allclose(sections[0, :3], expected[0, :3], rtol=1e-11, atol=0)
+        np.testing.assert_allclose(sections[1:], expected[1:], rtol=0, atol=1e-13)
+        np.testing.assert_allclose(sections[0, 3:], expected[0, 3:], rtol=0, atol=1e-13)
+        weights = firwin(20 * factor + 1, 1 / factor, window="hamming")
+        got = RUST.windowed_sinc(10 * factor, 1 / factor)
+        np.testing.assert_allclose(got, weights, rtol=0, atol=1e-15)
+
+    @pytest.mark.parametrize("kind", FILTERS)
+    @pytest.mark.parametrize("dtype", FLOATS)
+    def test_dtypes(self, dtype, kind):
+        """Along either axis."""
+        patch = _patch((60, 400), dtype)
+        for held in (patch, _transposed(patch)):
+            for factor in ({"time": 4}, {"distance": 2}):
+                call = _called("decimate", filter_type=kind, **factor)
+                _check(call, held, single=1e-6)
+
+    @pytest.mark.parametrize("dtype", INTS)
+    def test_integers(self, dtype):
+        """Kept where nothing filters, and filtered as float64
+        (DASDAE/dasrust#24).
+        """
+        patch = _patch(dtype=dtype)
+        _exact(_called("decimate", filter_type=None, time=4), patch)
+        floats = patch.new(data=np.asarray(patch.data).astype("float64"))
+        for kind in ("iir", "fir"):
+            got = RUST.decimate(patch, filter_type=kind, time=4)["data"]
+            expected = np.asarray(floats.decimate(filter_type=kind, time=4).data)
+            np.testing.assert_allclose(got, expected, rtol=1e-12, atol=1e-9)
+
+    @pytest.mark.parametrize("kind", FILTERS)
+    @pytest.mark.parametrize("factor", [1, 2, 3, 7, 10, 399, 400, 1000])
+    def test_factors(self, factor, kind):
+        """Lengths the factor divides and does not, and past the length."""
+        _check(_called("decimate", filter_type=kind, time=factor), _patch(), 1e-10)
+
+    @pytest.mark.parametrize("kind", FILTERS)
+    @pytest.mark.parametrize(
+        "shape, dims",
+        [*SHAPES, ((3, 0), ("distance", "time")), ((3, 27), ("distance", "time"))],
+    )
+    def test_shapes(self, shape, dims, kind):
+        """Any axis, and lanes too short to extend, which are refused."""
+        _check(_called("decimate", filter_type=kind, time=2), _patch(shape, dims=dims))
+
+    @pytest.mark.parametrize("kind", ["iir", None])
+    @pytest.mark.parametrize("dtype", FLOATS)
+    def test_not_finite(self, dtype, kind):
+        """A NaN or infinity reaches what scipy makes of it."""
+        values = (((0, 100), np.nan), ((1, 3), np.inf), ((2, 399), -np.inf))
+        patch = _with(_patch((4, 400), dtype), *values)
+        _check(_called("decimate", filter_type=kind, time=4), patch)
+
+    @pytest.mark.parametrize("at", [0, 50, 101, 399])
+    def test_a_missing_sample_reaches_its_weights(self, at):
+        """One of the samples scipy makes NaN reads it by a weight of zero,
+        which pads its filter (docs/deviations.md).
+        """
+        patch = _with(_patch((1, 400)), ((0, at), np.nan))
+        got = RUST.decimate(patch, filter_type="fir", time=4)["data"][0]
+        expected = np.asarray(patch.decimate(filter_type="fir", time=4).data)[0]
+        read = np.abs(np.arange(0, 400, 4) - at) <= 40
+        np.testing.assert_array_equal(np.isnan(got), read)
+        assert np.isnan(expected)[read].all()
+        assert np.isnan(expected).sum() <= read.sum() + 1
+        held = ~np.isnan(expected)
+        np.testing.assert_allclose(got[held], expected[held], rtol=0, atol=1e-9)
+
+    @pytest.mark.parametrize("kind", FILTERS)
+    def test_coordinates(self, kind):
+        """What rides the dimension is taken with it, but the bounds of its
+        cells where the samples are filtered; labels of no grid, and gaps.
+        """
+        patch = _riding(_patch((3, 400)))
+        call = _called("decimate", filter_type=kind, time=5)
+        _check(call, patch)
+        _check(call, _uneven(patch))
+        times = np.array(patch.get_array("time"))
+        times[200:] += np.timedelta64(1, "s")
+        _check(call, patch.update_coords(time=times))
+
+    @pytest.mark.parametrize("kind", FILTERS)
+    @pytest.mark.parametrize("kwargs", [{"tim": 2}, {"time": 0}])
+    def test_refusals(self, kwargs, kind):
+        """Another dimension, and no factor."""
+        _check(_called("decimate", filter_type=kind, **kwargs), _patch())
+
+
+class TestInterpolate:
+    """`interpolate`, linear, bit for bit."""
+
+    TIME = np.datetime64("2023-01-01", "ns")
+
+    @pytest.mark.parametrize("dtype", (*FLOATS, *INTS))
+    def test_dtypes(self, dtype):
+        """Along either axis, between the samples and past both ends."""
+        patch = _patch((6, 50), dtype)
+        times = self.TIME + np.arange(-30, 530, 7) * np.timedelta64(1, "ms")
+        for held in (patch, _transposed(patch)):
+            _exact(_called("interpolate", time=times), held)
+            _exact(_called("interpolate", distance=np.array([-1, 0, 2.5, 12.0])), held)
+
+    @pytest.mark.parametrize("count", [0, 1, 2, 3, 10, 11, 300])
+    def test_the_history_shows_positions_as_numpy_prints_them(self, count):
+        """Times, floats far apart and near, and whole numbers."""
+        rng = np.random.default_rng(count)
+        steps = np.cumsum(rng.integers(1, 10**8, count))
+        _exact(_called("interpolate", time=self.TIME + steps), _patch())
+        for scale in (1, 1e-6, 1e9):
+            labels = np.sort(rng.uniform(-1, 1, count)) * scale
+            _exact(_called("interpolate", distance=labels), _patch((6, 5)))
+        _exact(_called("interpolate", distance=np.arange(count) - 2), _patch((6, 5)))
+
+    @pytest.mark.parametrize("dim", ["time", "distance"])
+    def test_an_even_grid(self, dim):
+        """No positions: as many, evenly spaced, from labels on no grid, in
+        no order, and falling.
+        """
+        patch = _uneven(_patch((6, 50)), dim)
+        call = _called("interpolate", **{dim: None})
+        _exact(call, patch)
+        _exact(call, _patch((6, 50)))
+        labels = np.array(patch.get_array(dim))
+        _exact(call, patch.update_coords(**{dim: labels[::-1]}))
+        mixed = np.random.default_rng(1).permutation(labels)
+        _exact(call, patch.update_coords(**{dim: mixed}))
+
+    @pytest.mark.parametrize("dtype", FLOATS)
+    def test_not_finite(self, dtype):
+        """A sample not finite reaches the positions beside it."""
+        patch = _with(_patch((4, 50), dtype), ((0, 5), np.nan), ((1, 7), np.inf))
+        times = self.TIME + np.arange(0, 480, 7) * np.timedelta64(1, "ms")
+        _exact(_called("interpolate", time=times), patch)
+
+    @pytest.mark.parametrize("positions", [None, np.array([1.0, 2.5, 7.0, 30.0])])
+    def test_coordinates(self, positions):
+        """Numbers riding the dimension are interpolated, all else is left
+        out, and an even dimension snapped within a thousandth.
+        """
+        patch = _riding(_patch((6, 40), dims=("distance", "shot")), "distance")
+        _exact(_called("interpolate", distance=positions), patch)
+        near = np.arange(5) + np.array([0, 1e-5, 0, -1e-5, 0])
+        _exact(_called("interpolate", distance=near), patch)
+
+    def test_shapes(self):
+        """No lanes, and one dimension."""
+        times = self.TIME + np.arange(5) * np.timedelta64(15, "ms")
+        _exact(_called("interpolate", time=times), _patch((0, 40)))
+        _exact(_called("interpolate", time=times), _patch((40,), dims=("time",)))
+
+    def test_refusals(self):
+        """Another dimension as dascore refuses it; labels twice or alone,
+        which scipy divides by zero for, and positions not finite
+        (docs/deviations.md).
+        """
+        rust, python = _both(_called("interpolate", tim=np.array([1.0])), _patch())
+        assert type(rust.error) is type(python.error)
+        repeated = _patch((3, 5)).update_coords(distance=np.array([0.0, 1.0, 1.0]))
+        half = np.array([0.5])
+        for patch, positions in (
+            (repeated, half),
+            (_patch((1, 5)), half),
+            (_patch((3, 5)), np.array([0.5, np.nan])),
+        ):
+            with pytest.raises(
+                dasrust.exceptions.ParameterError, match="two or more labels"
+            ):
+                RUST.interpolate(patch, distance=positions)
+
+
+class TestResample:
+    """`resample` by a period, a frequency and a number of samples, float32
+    samples transformed in float32 along any axis.
+    """
+
+    @staticmethod
+    def _check(call, patch):
+        _check(call, patch, single=2e-6)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"time": 0.02},
+            {"time": 0.005},
+            {"time": 0.013},
+            {"time": 0.0071},
+            {"time": 1},
+            {"time": 50 * q("Hz")},
+            {"time": 33.0 * q("Hz")},
+            {"time": 20 * q("ms")},
+            {"time": 150, "samples": True},
+            {"time": 400, "samples": True},
+            {"time": 801, "samples": True},
+            {"time": 10.5, "samples": True},
+            {"distance": 5.0},
+            {"distance": 1.3},
+            {"distance": 3},
+            {"distance": 10 * q("ft")},
+            {"distance": 0.1 * q("1/m")},
+            {"distance": 17, "samples": True},
+        ],
+    )
+    @pytest.mark.parametrize("dtype", FLOATS)
+    def test_periods(self, kwargs, dtype):
+        """Down and up, exact and interpolated, along either axis."""
+        patch = _patch((60, 400), dtype)
+        for held in (patch, _transposed(patch)):
+            self._check(_called("resample", **kwargs), held)
+
+    @pytest.mark.parametrize("dtype", INTS)
+    def test_integers(self, dtype):
+        """As float64."""
+        self._check(_called("resample", time=0.013), _patch(dtype=dtype))
+
+    @pytest.mark.parametrize("shape, dims", [s for s in SHAPES if 1 not in s[0]])
+    def test_shapes(self, shape, dims):
+        """Any axis, and no lanes."""
+        self._check(_called("resample", time=0.013), _patch(shape, dims=dims))
+
+    @pytest.mark.parametrize("period", [1e-9, 1e-200])
+    def test_more_samples_than_fit(self, period):
+        """Refused, not attempted."""
+        patch = _patch((4, 400)).update_coords(time=np.arange(400) * 1e9)
+        with pytest.raises(MemoryError, match="do not fit in memory"):
+            RUST.resample(patch, time=period)
+
+    def test_one_sample(self):
+        """It has no period."""
+        rust, python = _both(_called("resample", time=0.013), _patch((4, 1)))
+        assert type(rust.error) is type(python.error) is IndexError
+
+    @pytest.mark.parametrize("dtype", FLOATS)
+    def test_missing_samples(self, dtype):
+        """NaN reaches all of its lane."""
+        patch = _with(_patch(dtype=dtype), ((1, 7), np.nan))
+        self._check(_called("resample", time=0.013), patch)
+        self._check(_called("resample", time=0.02), patch)
+
+    def test_coordinates(self):
+        """What rides the dimension is left out; a step of no whole
+        nanosecond, a falling one, and one of whole numbers.
+        """
+        self._check(_called("resample", time=0.013), _riding(_patch()))
+        third = dasrust.get_coord(
+            start=np.datetime64("2023-01-01", "ns"), step=(1, 300), shape=(400,)
+        )
+        down = _time(400, -10_000_000)
+        for held, sign in ((third, 1), (down, -1)):
+            patch = _patch().update_coords(time=held)
+            for to in (0.013, 0.02, 1 / 450):
+                self._check(_called("resample", time=sign * to), patch)
+                # a period against the labels asks for samples below none
+                with pytest.raises(ValueError, match="invalid number of data points"):
+                    RUST.resample(patch, time=-sign * to)
+        patch = _patch((60, 5), dims=("shot", "distance"))
+        for to in (2, 3, 1.7, 0.4):
+            self._check(_called("resample", shot=to), patch)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"tim": 1},
+            {"time": 0},
+            {"time": -0.02},
+            {"time": 1e9},
+            {"time": 10 * q("m")},
+            {"shot": 2 * q("m")},
+            {"time": 0, "samples": True},
+            {"time": -3, "samples": True},
+        ],
+    )
+    def test_refusals(self, kwargs):
+        """Each refusal has dascore's class and message."""
+        patch = _patch((4, 30, 200), dims=("shot", "distance", "time"))
+        self._check(_called("resample", **kwargs), patch)
+
+    def test_uneven_labels(self):
+        """Labels on no grid, and on several, are refused naming the fix."""
+        patch = _patch()
+        call = _called("resample", time=0.02)
+        self._check(call, _uneven(patch))
+        times = np.array(patch.get_array("time"))
+        times[200:] += np.timedelta64(1, "s")
+        self._check(call, patch.update_coords(time=times))

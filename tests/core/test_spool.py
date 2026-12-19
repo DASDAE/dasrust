@@ -650,9 +650,9 @@ class _Scope:
         return self.path
 
 
-# A scan dascore's indexer and dasrust's host both call, recording its
-# progress option; the first call waits for a second to arrive.
-# the scan an update hands dascore, as dasrust reaches it
+# dasrust's borrowed scan steps, which an update hands the files no kernel
+# reads, recording the progress option of each call; the first call waits
+# for a second to arrive. Set before the engine first looks the name up.
 _RECORDING_SCAN = """
 import sys, threading, time, dascore, dasrust, dasrust._borrowed as borrowed
 real, calls, second = borrowed._iter_scan_steps, [], threading.Event()

@@ -3,6 +3,7 @@
 //! so the tests can compare it with dasrust's Python, which the boundary
 //! suite keeps equal to dascore's.
 
+mod index;
 mod patch;
 mod read;
 mod spool;
@@ -15,5 +16,6 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     patch::register(&m)?;
     read::register(&m)?;
     spool::register(&m)?;
+    index::register(&m)?;
     parent.add_submodule(&m)
 }

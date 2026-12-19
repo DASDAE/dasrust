@@ -284,6 +284,42 @@ Text on a spool's text coordinate keeps the members whose coordinate holds a lab
 
 Tests: `tests/rust_api/test_spool.py::TestDeviations::test_text_selects_a_spools_text_coordinates`, `tests/rust_api/test_spool.py::TestDeviations::test_rows_of_several_labels_are_trimmed`, `tests/rust_api/test_spool.py::TestDeviations::test_read_traces_select_by_their_codes`, and `crates/dasrust/tests/spool.rs::text_selects_text_coordinates_by_one_glob_rule`, `crates/dasrust/tests/spool.rs::rows_of_several_labels_are_trimmed_to_those_matching`.
 
+### A directory format is walked into until dasrust indexes it
+
+dascore reads a Zarr store or an XMLBinary folder as one source. No native kernel reads a directory, so the Rust API's build or update of an index walks into one it finds no row of as any folder: a file in it a kernel reads is a member, and the others are listed in `skipped()`. Once dasrust's update has indexed it as one source, the Rust API leaves that row as it stands and lists the store in `skipped()`: as needing dascore's reader, or, where it gave no patch, as one source that held none.
+
+Tests: `tests/rust_api/test_index.py::TestDeviations::test_a_directory_format_is_walked`, and `TestPythonRows::test_a_folder_dasrust_indexed_whole_and_unread_is_kept`.
+
+### Files only dascore reads are skipped
+
+A file dascore reads and no native kernel does (DASDAE, whose decoder is not run yet, a format with no kernel, a file a kernel declines or dascore alone decides) gives a directory spool no member; `skipped()` lists it, with why. A row dasrust's update made of one is not shown to the Rust API: the index records which sources a native kernel read (`sources.native`), so a file of a format a kernel reads that dasrust read with dascore's reader is skipped ("it was read by dascore's reader"). A row of an index made before that was recorded (a version 3 index added to) is shown where its format is one a kernel reads.
+
+Test: `tests/rust_api/test_index.py::TestDeviations::test_files_only_dascore_reads_are_skipped`, and `TestPythonRows::test_rows_of_formats_read_natively_are_members` and `::test_rows_dascore_read_are_skipped`.
+
+### Raw attrs select as read until dasrust updates them
+
+dascore's spool selects every file's attrs as its reader validated them. A Rust build or update of an index indexes the attrs of a format whose read gives them raw (each but MiniSEED, SAC and the `PatchAttrs` formats) as read, provisional, so a select on them, the Rust API's or dasrust's spool's before its update, can keep other rows than dasrust's update gives (on the registry, `gauge_length=(0, 20)` keeps fewer) until that update replaces those rows with validated ones; from then on both select alike.
+
+Tests: `tests/rust_api/test_index.py::TestDeviations::test_raw_attrs_select_as_read_until_updated`, and `TestAsItStands::test_a_read_sees_what_the_rust_api_shows`.
+
+### A spool shows what the Rust API left until its update
+
+dascore's `spool(dir)` reads an index that exists as it stands, and scans no file until `update()`; so does dasrust's, an index existing where either library's first update finished (`meta_data.last_indexed_ns`, or the Rust API's `native_indexed_ns`). An index the Rust API built or added to holds rows dascore's update would not make, which dasrust's spool shows as the Rust API's spool shows them until its `update()` reads those sources again: the rows of files whose reads gave raw attrs, or of a format not proven, with their attrs as read (columns dascore's contents would not hold, and selects keeping the rows the Rust API's keep), and no row of a file only dascore reads, such as a DASDAE file, which `get_unread_sources()` lists. The update reads those sources and only those, every file where the Rust API built the index, and the index is then the one dasrust alone makes, its columns in the same order. A read-only spool of an index file reads one the Rust API built.
+
+Tests: `tests/rust_api/test_index.py::TestAsItStands`, and `TestPythonAfterRust`.
+
+### An open reads under the decode its index records
+
+dascore's `spool(dir)` under a `max_shift` or snap other than the one its index was scanned with warns, clears the index and scans every file again. The Rust API's `Spool::open(dir)` reads under the decode the index records instead, and `update` too, so neither clears an index dasrust's Python built under another `max_shift` or a snap: a file an update adds is read under that `max_shift`, and under a snap no native kernel reads under it reads no file, leaving the new ones unread for dasrust's Python, and the spool skips the rows dascore's readers made. A decode given (`Open::decode`) that the index does not record is refused (`Error::Decode`), the index left as it is.
+
+Tests: `tests/rust_api/test_index.py::TestDecode`, and `crates/dasrust/tests/index.rs::an_index_is_read_under_the_decode_it_records`.
+
+### A directory's warnings go unsaid
+
+dascore warns of a folder its walk cannot list and of hive pairs it leaves out of the index. The Rust API has no warnings: the folders are listed in `skipped()`, with why, and the pairs are left out silently.
+
+Test: `tests/rust_api/test_index.py::TestSkipped::test_unreadable_folder`.
+
 ### A merge declines an output whose members it would convert
 
 dascore's planner places the rows of a dimension stated in units of one dimensionality in the units of the member lowest along it, keeping units of other dimensionalities in other outputs, and its assembly converts each member of an output to its output's units. The Rust API plans the same way, reading units with the core's table (`docs/design/units.md`), but converts no labels until L5: an output a member of which it would convert is refused as `Error::Unmerged` when that output is read, and the other outputs merge. Units spelled two ways that read as one quantity, as `m` beside `meter`, merge as dascore merges them. A unit string the core leaves to pint is declined when planning. Units whose magnitude the units themselves make (`km/2`, `m*2`), which the planner reads but the core leaves to pint otherwise, merge, but an output whose grid moves a label and whose members name their data is declined when read, since its id holds the units' quantity (`[0.5, "km"]` in dascore). A number before units (`2 m`) is read.
@@ -588,6 +624,18 @@ Tests: `tests/core/test_scan_progress.py::TestScanProgress::test_custom_bar`, `:
 Both rebuild an index of an older version in the same file, in one write transaction that checks the version again first, keeping the first patch row the old index never handed out, so a connection open on the file reads the rebuilt index. dasrust also checks the version inside each read and write transaction and refuses an index another version rebuilt since it opened it (`InvalidIndexError`: "The index ... was rebuilt as index version 3 by another version of dasrust while this one (index version 2) had it open; open the spool again."), so a row a view of the old index holds names no patch of the new one. dascore checks the version only when it opens the index, and goes on reading and writing the rebuilt one.
 
 Tests: `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
+
+### An index is added to in place, and a newer one read where it says so
+
+dascore builds an index of an older version again and refuses a newer one. dasrust's index records, beside its version, the oldest version that reads and writes it (`meta_data.min_reader_version`). An index of version 3, the last before the Rust API shared the file, is added to in place: the columns and the index version 4 adds, in one write transaction, its rows, row ids and first-update mark kept, so no file is read again; an older one is built again as dascore's is. A newer index whose `min_reader_version` is 4 or older is read and written as it is, its later columns left be, so dasrust and a newer release can share a directory; one asking a newer reader is refused (`InvalidIndexError`: "Spool index version 5 was written by a newer dasrust, which this version (index version 4) cannot read. Upgrade dasrust, or give this version its own index.").
+
+Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals`, and `crates/dasrust-core/src/index/conn.rs`'s `an_index_of_version_3_is_added_to_in_place` and `a_newer_index_this_version_reads_is_read_and_written_as_it_is`.
+
+### An update of an index it cannot write names the index
+
+dascore's update of an index it cannot write, the file or its folder read-only, raises SQLite's own `sqlite3.OperationalError`, "attempt to write a readonly database". dasrust's Python and the Rust API raise `InvalidIndexError` (`Kind::InvalidIndex`), as they raise each failure of SQLite's, and name the index before SQLite's reason: "Cannot write the index /data/.dasrust_index.sqlite3: attempt to write a readonly database". SQLite's other refusals of a write (a file it cannot open for writing, a full disk, an I/O error, permission denied) name the index the same way.
+
+Tests: `tests/core/test_deviations.py::TestIndexWrites::test_an_index_that_cannot_be_written_is_named`, `tests/rust_api/test_index.py::TestOpen::test_a_read_only_archive`, and `crates/dasrust/tests/index.rs::a_read_only_archive_opens_as_its_index_stands`.
 
 ### A file whose mtime passes 2262 is left out
 

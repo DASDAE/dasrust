@@ -39,6 +39,8 @@ rust() {
         echo "Rust $msrv is not installed; the minimum is not checked." >&2
         [ -z "${CI:-}" ] || return 1
     fi
+    # every crate, the Rust API with `index` as the bindings ask for it, so
+    # its directory spools are tested here
     cargo test
     # the core's data model alone, and its spools and kernels on the
     # calling thread

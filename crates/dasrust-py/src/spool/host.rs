@@ -428,6 +428,9 @@ pub fn record(r: &Bound<'_, PyAny>) -> PyResult<Record> {
         size_bytes: opt(r, "size_bytes")?,
         path_attrs,
         patches,
+        provisional: false,
+        // dascore's reader made it
+        native: false,
     })
 }
 

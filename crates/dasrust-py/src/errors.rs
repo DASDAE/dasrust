@@ -167,6 +167,7 @@ pub fn to_py_with<'py>(
         },
         Kind::Unit => dascore("UnitError"),
         Kind::InvalidSpoolQuery => dascore("InvalidSpoolQueryError"),
+        Kind::InvalidSpool => dascore("InvalidSpoolError"),
         Kind::InvalidIndex => dascore("InvalidIndexError"),
         Kind::InvalidIndexVersion => dascore("InvalidIndexVersionError"),
         Kind::Os => PyOSError::new_err(message),

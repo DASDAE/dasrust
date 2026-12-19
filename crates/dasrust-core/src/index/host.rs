@@ -36,6 +36,12 @@ pub trait Host {
     fn index_map_dir(&mut self) -> Result<Option<PathBuf>> {
         Ok(None)
     }
+    /// Whether the host reads with the native kernels alone, so a source
+    /// whose attrs it leaves raw, or that it reads no patch of, is stored as
+    /// provisional, for a full host's update to read again.
+    fn native_only(&self) -> bool {
+        false
+    }
     /// The directory-format check, for each directory.
     fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>>;
     /// Why an acquisition key is refused, if it is.

@@ -1,7 +1,8 @@
 //! An update's diff of a walk against the stored sources.
 //!
 //! A source is changed when its stats differ from the stored ones (or it
-//! gave no patches and the update retries those), stale when the walk no
+//! gave no patches and the update retries those, or a native-only scan left
+//! it provisional and the update's host reads fully), stale when the walk no
 //! longer finds it, and moved when a stale source and a new one share
 //! `(mtime_ns, size)`, each unique on its side, and the new path keeps
 //! every hive key of the old one. A scoped update compares only the stored
@@ -25,13 +26,15 @@ pub struct Stored {
     pub stats: Option<(i64, i64)>,
     /// Scanned without giving a patch.
     pub unread: bool,
+    /// Left by a native-only scan for a full one.
+    pub provisional: bool,
 }
 
 /// Every stored source, in table order.
 pub fn stored(conn: &Connection) -> Result<Vec<Stored>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT source_path, mtime_ns, size_bytes, COALESCE(source_format, '') = '' \
-         FROM sources WHERE base_uri = ''",
+        "SELECT source_path, mtime_ns, size_bytes, COALESCE(source_format, '') = '', \
+         provisional IS 1 FROM sources WHERE base_uri = ''",
     )?;
     let rows = stmt.query_map([], |row| {
         let mtime: Option<i64> = row.get(1)?;
@@ -40,6 +43,7 @@ pub fn stored(conn: &Connection) -> Result<Vec<Stored>> {
             path: row.get(0)?,
             stats: mtime.zip(size),
             unread: row.get(3)?,
+            provisional: row.get(4)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -48,6 +52,26 @@ pub fn stored(conn: &Connection) -> Result<Vec<Stored>> {
 /// Whether the index holds any source.
 pub fn holds_sources(conn: &Connection) -> Result<bool> {
     Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM sources)", [], |r| r.get(0))?)
+}
+
+/// The stored sources an update scans again though their stats are the
+/// walk's.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Rescan {
+    /// Those that gave no patch (`retry`).
+    pub unread: bool,
+    /// Those a native-only scan left provisional, which a full host reads.
+    pub provisional: bool,
+    /// Every one: a full host's first update over an index a native-only
+    /// host built, so its rows and attrs are made in the order a full
+    /// host's alone makes them.
+    pub all: bool,
+}
+
+impl Rescan {
+    fn wants(&self, s: &Stored) -> bool {
+        self.all || (self.unread && s.unread) || (self.provisional && s.provisional)
+    }
 }
 
 /// What one update does.
@@ -61,11 +85,12 @@ pub struct Plan {
     pub moves: Vec<(String, Entry)>,
 }
 
-/// Whether a stored path lies in a scope.
-fn inside(path: &str, scopes: &[String]) -> bool {
-    scopes.iter().any(|x| {
-        x == "." || path == x || (path.starts_with(x.as_str()) && path[x.len()..].starts_with('/'))
-    })
+/// Whether a stored path lies in a scope: is one, or under one.
+fn inside(path: &str, scopes: &HashSet<&str>) -> bool {
+    if scopes.contains(".") || scopes.contains(path) {
+        return true;
+    }
+    (path.char_indices().filter(|(_, c)| *c == '/')).any(|(at, _)| scopes.contains(&path[..at]))
 }
 
 /// Whether a path exists, following links; an answer refused reads as yes,
@@ -86,7 +111,7 @@ pub fn plan(
     listing: &Listing,
     stored: &[Stored],
     scopes: Option<&[String]>,
-    retry: bool,
+    rescan: Rescan,
     rules: &mut Rules,
     host: &mut dyn Host,
 ) -> Result<Plan> {
@@ -99,7 +124,8 @@ pub fn plan(
             .filter(|s| !walked.contains_key(s.path.as_str()))
             .collect(),
         Some(scopes) => {
-            let within: Vec<&Stored> = stored.iter().filter(|s| inside(&s.path, scopes)).collect();
+            let scopes: HashSet<&str> = scopes.iter().map(String::as_str).collect();
+            let within: Vec<&Stored> = stored.iter().filter(|s| inside(&s.path, &scopes)).collect();
             let within_paths: HashSet<&str> = within.iter().map(|s| s.path.as_str()).collect();
             let mut out: Vec<&Stored> = within
                 .into_iter()
@@ -123,7 +149,7 @@ pub fn plan(
     let changed: Vec<&Entry> = entries
         .iter()
         .filter(|e| match by_path.get(e.rel.as_str()) {
-            Some(s) => s.stats != Some((e.mtime, e.size)) || (retry && s.unread),
+            Some(s) => s.stats != Some((e.mtime, e.size)) || rescan.wants(s),
             None => true,
         })
         .collect();
@@ -162,8 +188,8 @@ pub fn plan(
         if had.iter().any(|(k, _)| !kept.contains(k)) {
             continue;
         }
-        // a retried source drops its old row and rescans at its new path
-        if retry && old.unread {
+        // a source scanned again drops its old row and rescans at its new path
+        if rescan.wants(old) {
             continue;
         }
         moves.push((old.path.clone(), (*new).clone()));
@@ -224,6 +250,7 @@ mod tests {
             path: path.into(),
             stats,
             unread: false,
+            provisional: false,
         };
         let stored = [stored("a.h5", None), stored(".", Some((1, 2)))];
         let entry = Entry {
@@ -241,7 +268,7 @@ mod tests {
             &listing,
             &stored,
             None,
-            false,
+            Rescan::default(),
             &mut rules,
             &mut Silent,
         );
@@ -256,6 +283,7 @@ mod tests {
             path: path.into(),
             stats: Some(stats),
             unread,
+            provisional: false,
         }
     }
 
@@ -268,7 +296,7 @@ mod tests {
     }
 
     /// The plan of a whole walk.
-    fn planned(stored: &[Stored], entries: Vec<Entry>, retry: bool) -> Plan {
+    fn planned(stored: &[Stored], entries: Vec<Entry>, rescan: Rescan) -> Plan {
         let listing = Listing {
             entries,
             problems: vec![],
@@ -279,7 +307,7 @@ mod tests {
             &listing,
             stored,
             None,
-            retry,
+            rescan,
             &mut Rules::default(),
             &mut Silent,
         )
@@ -307,11 +335,57 @@ mod tests {
                 entry("new.h5", 7, 8),
             ]
         };
-        let plan = planned(&stored, entries(), false);
+        let plan = planned(&stored, entries(), Rescan::default());
         assert_eq!(rels(&plan.changed), ["grown.h5", "touched.h5", "new.h5"]);
-        let plan = planned(&stored, entries(), true);
+        let retry = Rescan {
+            unread: true,
+            provisional: false,
+            all: false,
+        };
+        let plan = planned(&stored, entries(), retry);
         let want = ["grown.h5", "touched.h5", "unread.txt", "new.h5"];
         assert_eq!(rels(&plan.changed), want);
+    }
+
+    #[test]
+    fn a_full_host_rescans_what_a_native_only_scan_left() {
+        let mut left = held("raw.h5", (1, 2), false);
+        left.provisional = true;
+        let mut unread = held("notes.txt", (3, 4), true);
+        unread.provisional = true;
+        let stored = [held("same.h5", (1, 2), false), left, unread];
+        let entries = || {
+            vec![
+                entry("same.h5", 1, 2),
+                entry("raw.h5", 1, 2),
+                entry("notes.txt", 3, 4),
+            ]
+        };
+        assert!(
+            planned(&stored, entries(), Rescan::default())
+                .changed
+                .is_empty()
+        );
+        let full = Rescan {
+            unread: false,
+            provisional: true,
+            all: false,
+        };
+        let plan = planned(&stored, entries(), full);
+        assert_eq!(rels(&plan.changed), ["raw.h5", "notes.txt"]);
+        // one moved is scanned at its new path, not renamed
+        let moved = vec![
+            entry("same.h5", 1, 2),
+            entry("raw2.h5", 1, 2),
+            entry("notes.txt", 3, 4),
+        ];
+        let plan = planned(&stored, moved.clone(), full);
+        assert!(plan.moves.is_empty());
+        assert_eq!(rels(&plan.changed), ["raw2.h5", "notes.txt"]);
+        assert_eq!(plan.stale, ["raw.h5"]);
+        // a native-only host renames it, still provisional
+        let plan = planned(&stored, moved, Rescan::default());
+        assert_eq!(plan.moves.len(), 1);
     }
 
     #[test]
@@ -321,7 +395,7 @@ mod tests {
             held("gone.h5", (1, 2), false),
             held("kept.h5", (1, 2), false),
         ];
-        let plan = planned(&stored, vec![entry("kept.h5", 1, 2)], false);
+        let plan = planned(&stored, vec![entry("kept.h5", 1, 2)], Rescan::default());
         assert!(plan.moves.is_empty());
         assert_eq!(plan.stale, ["gone.h5"]);
         assert!(plan.changed.is_empty());

@@ -332,8 +332,12 @@ def _fresh(dc, tmp_path) -> Path:
 
 
 # Edits that leave an index file out of the shape dascore checks for, and
-# whether the index is opened read only.
-NEWER = "UPDATE meta_data SET index_version = 999"
+# whether the index is opened read only. dasrust's newer index says the
+# oldest version that reads it, and is refused where that is newer.
+NEWER = {
+    "dascore": "UPDATE meta_data SET index_version = 999",
+    "dasrust": "UPDATE meta_data SET index_version = 999, min_reader_version = 999",
+}
 INDEX_EDITS = {
     "no meta_data table": "DROP TABLE meta_data",
     "no meta_data row": "DELETE FROM meta_data",
@@ -343,7 +347,8 @@ INDEX_EDITS = {
     "a missing trigger": "DROP TRIGGER count_patch_added",
     "a missing column": "ALTER TABLE meta_data RENAME COLUMN max_shift TO other",
     "a missing attr column": (
-        "INSERT INTO attr_meta VALUES ('ghost', 'num', 'ghost__num', NULL)"
+        "INSERT INTO attr_meta (attr_name, value_kind, column_name, units) "
+        "VALUES ('ghost', 'num', 'ghost__num', NULL)"
     ),
 }
 
@@ -357,8 +362,10 @@ class TestIndexRefusals:
         """Each library refuses its own malformed or newer index."""
         work = shutil.copytree(folders[dc.__name__], _fresh(dc, tmp_path) / "w")
         index = work / f".{dc.__name__}_index.sqlite3"
+        sql = INDEX_EDITS[edit]
+        sql = sql[dc.__name__] if isinstance(sql, dict) else sql
         with closing(sqlite3.connect(index)) as con:
-            con.executescript(f"PRAGMA synchronous = OFF; {INDEX_EDITS[edit]}")
+            con.executescript(f"PRAGMA synchronous = OFF; {sql}")
         with pytest.raises(dascore.exceptions.InvalidIndexError):
             spool = (
                 dc.spool(index=index) if edit.endswith("read only") else dc.spool(work)

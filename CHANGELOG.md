@@ -4,6 +4,17 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ## [Unreleased]
 
+### Python package
+
+- A spool's first read leaves a directory index that exists as it stands, whichever of the Python package and the Rust API built or added to it: it scans and writes nothing, and only `update()` does. A directory with no index still gets one on the first read.
+- An update of an index that cannot be written names it: `InvalidIndexError`, "Cannot write the index …/.dasrust_index.sqlite3: attempt to write a readonly database".
+
+### Rust API
+
+- Directory spools, with the `index` feature (`features = ["index"]`, not a default): `Spool::open(dir)` and `open_with(dir, &Open)` open the index dasrust's Python keeps for the directory, in the same file, as it stands, and `Spool::update()` brings it up to date. They select, merge and load as memory spools do; `skipped()` lists the files that give no member, and why.
+- `Open`, `Decode`, `Skipped`, `Error::Decode`, `Kind::InvalidSpool` and `INDEX_VERSION`.
+- `iter` and `load_all` skip a member a selection left with no sample, as dascore's iteration does; `get` gives `Kind::MissingPatch` for it.
+
 ## [0.0.1] - 2026-12-19
 
 The first release.

@@ -2,7 +2,7 @@
 
 Patches and spools of DAS and seismic data in Rust, with no Python: files read natively, data lazy or read in place from the caller's memory, coordinates labelled as [dascore](https://github.com/DASDAE/dascore) labels them, and selections and merges with dascore's answers. It is the Rust API of [DASRust](https://github.com/DASDAE/dasrust), whose Python package stands in for dascore's spools, coordinates and lazy arrays.
 
-It reads miniSEED, SAC, SEG-Y, TDMS and several HDF5 DAS formats; selects patches and spools by value, by sample, by attrs and by text codes; and merges a spool's members along a dimension. Spools are held in memory: directory spools, backed by an index, are not here yet. Releases before 0.1 may change any part of the API; the [changelog](https://github.com/DASDAE/dasrust/blob/main/CHANGELOG.md) says what changed.
+It reads miniSEED, SAC, SEG-Y, TDMS and several HDF5 DAS formats; selects patches and spools by value, by sample, by attrs and by text codes; and merges a spool's members along a dimension. Spools are held in memory, or opened over a directory with the `index` feature: `Spool::open(dir)` reads the index dasrust's Python keeps in the same file, as it stands, and `update()` brings it up to date. Releases before 0.1 may change any part of the API; the [changelog](https://github.com/DASDAE/dasrust/blob/main/CHANGELOG.md) says what changed.
 
 ## Usage
 
@@ -45,7 +45,7 @@ Every feature but `index` is on by default:
 | feature | adds |
 |---|---|
 | `spool` | memory spools, their selections and merges |
-| `index` | the index of a directory's patches, which directory spools will read; nothing in this API uses it yet, and it builds SQLite from C |
+| `index` | directory spools (`Spool::open`, `update`), on the index of a directory's patches that dasrust's Python shares; it turns on `readers`, and builds SQLite from C |
 | `readers` | reading files: detection and the native kernels of the formats read as bytes |
 | `hdf5` | the HDF5 formats, read without the C library |
 | `parallel` | the engine's pool on threads |

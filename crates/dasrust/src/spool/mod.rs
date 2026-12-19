@@ -11,25 +11,30 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
 
+use dasrust_core::assemble::Trim;
 use dasrust_core::catalog::live::SCHEME;
 use dasrust_core::catalog::replay::SourceRuns;
 use dasrust_core::catalog::residual::trimmed_by;
 use dasrust_core::catalog::view::{Memory, Meta, Spec, View, meta_of};
 use dasrust_core::coords::Coord;
-use dasrust_core::error::Kind;
+use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::plan::derived::identity;
 use dasrust_core::pool;
 use dasrust_core::relation::{Bounds, CoordCol, Def, Family, Relation};
 
 use crate::coords::MAX_INDEX_RUNS;
 use crate::error::{Error, Result};
+#[cfg(feature = "index")]
+use crate::index::Skipped;
 use crate::merge::Merge;
 use crate::patch::Patch;
 use crate::select::{Patterns, Query, Samples};
 
+#[cfg(feature = "index")]
+mod directory;
 pub(crate) mod memory;
 mod planning;
 mod query;
@@ -38,10 +43,19 @@ pub(crate) use planning::Planning;
 
 use query::{Narrowing, Step};
 
+/// dascore's refusal of `update` on a spool made from another.
+const DERIVED: &str = "update() is only allowed on a root spool; this spool is the result of an \
+                       operation (select/slice/sort/chunk/combine). Update the root spool and \
+                       re-apply the operations, e.g. root = root.update(); view = \
+                       root.select(...).";
+
 /// Patches, selected by their attrs and coordinates as dascore's spool
 /// selects them. Cheap to clone; a selection gives a new spool and leaves
 /// this one as it was. Members are made when asked for, by `get`, `iter`
-/// or `load_all`, each from its patch with the selections applied.
+/// or `load_all`, each from its patch with the selections applied. A
+/// spool holds patches in memory (`Spool::new`) or, with the `index`
+/// feature, which is not a default, opens a directory's index
+/// (`Spool::open`).
 #[derive(Clone)]
 pub struct Spool(Arc<Inner>);
 
@@ -50,8 +64,6 @@ struct Inner {
     view: View,
     /// The selections members are made with, in the order made.
     steps: Vec<Step>,
-    /// The members' rows, in order, once asked for.
-    rows: OnceLock<Vec<i64>>,
 }
 
 /// Whether a patch holds no sample along a dimension of a text asked.
@@ -63,10 +75,54 @@ fn emptied(patch: &Patch, asked: &[(Arc<str>, Query)]) -> bool {
         .any(|axis| patch.shape()[axis] == 0)
 }
 
-/// What a spool's rows stand for: the patch of each.
+/// dascore's message for a member whose read its hints cut to nothing
+/// (`_select_patch_from_spool`), which a read of every member skips.
+const EMPTIED: &str = "No patch remained after applying load filters; the requested range may \
+                       have trimmed it to nothing.";
+
+/// Whether an error is a member's read cut to nothing by its hints, as a
+/// file of times of no step is where a selection falls in its gap: dascore's
+/// iteration skips that member (#583), and its planning counts it emptied.
+/// A file that no longer holds its patch is not one.
+pub(crate) fn read_empty(e: &Error) -> bool {
+    matches!(e, Error::Core(e) if e.kind() == Kind::MissingPatch && e.message() == EMPTIED)
+}
+
+/// What a spool's rows stand for: the patch of each, by the row as the
+/// spool's rows state it (`rows` at `i`), so a member is found as the spool
+/// was made though its base changed since.
 pub(crate) trait Source: Send + Sync {
     /// The patch of a row, untrimmed.
-    fn patch(&self, row: i64) -> Result<Patch>;
+    fn patch(&self, rows: &Relation, i: usize) -> Result<Patch>;
+
+    /// The member of a row: its patch, each of the spool's selections,
+    /// `view`'s log as `steps` apply it, applied in turn; `cut`, a collapsed
+    /// plan's trims of it, a read of a file takes as its hints.
+    fn member(
+        &self,
+        rows: &Relation,
+        i: usize,
+        (_view, steps): (&View, &[Step]),
+        _cut: Option<&[Trim]>,
+    ) -> Result<Patch> {
+        let mut patch = self.patch(rows, i)?;
+        for step in steps {
+            patch = step.apply(&patch)?;
+        }
+        Ok(patch)
+    }
+
+    /// The files it holds no patch of, and why: none of patches in memory.
+    #[cfg(feature = "index")]
+    fn skipped(&self) -> Result<Vec<Skipped>> {
+        Ok(vec![])
+    }
+
+    /// How many files the update that built or updated it scanned.
+    #[cfg(feature = "index")]
+    fn scanned(&self) -> usize {
+        0
+    }
 
     /// The merge whose outputs the rows are, where they are one's.
     fn merged(&self) -> Option<&crate::merge::Merged> {
@@ -79,35 +135,58 @@ pub(crate) trait Source: Send + Sync {
     fn restated(&self) -> bool {
         false
     }
+
+    /// Whether the rows are a root spool's, which `update` may bring up to
+    /// date: patches given, or a directory's; not a merge's or a
+    /// restatement's.
+    fn root(&self) -> bool {
+        false
+    }
+
+    /// A root spool over it brought up to date (`Spool::update`): a
+    /// directory's index updated; None where it is current as it stands.
+    #[cfg(feature = "index")]
+    fn updated(&self) -> Option<Result<Spool>> {
+        None
+    }
 }
 
 /// A memory spool's patches, its row `k` the patch at `k - 1`.
 struct Patches(Vec<Patch>);
 
 impl Source for Patches {
-    fn patch(&self, row: i64) -> Result<Patch> {
+    fn patch(&self, rows: &Relation, i: usize) -> Result<Patch> {
+        let row = rows.rows.patch_row.value(i);
         let k = row.checked_sub(1).and_then(|k| usize::try_from(k).ok());
         let found = k.and_then(|k| self.0.get(k));
         found
             .cloned()
             .ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))
     }
+
+    fn root(&self) -> bool {
+        true
+    }
 }
 
 /// The members of another spool's rows, a row each in their order: the
-/// rows of a restatement.
+/// rows of a restatement, its row `k` that spool's at `k - 1`.
 struct Restated {
     spool: Spool,
-    rows: Vec<i64>,
 }
 
 impl Source for Restated {
-    fn patch(&self, row: i64) -> Result<Patch> {
+    fn patch(&self, rows: &Relation, i: usize) -> Result<Patch> {
+        let row = rows.rows.patch_row.value(i);
+        let realized = self.spool.realized()?;
         let k = row.checked_sub(1).and_then(|k| usize::try_from(k).ok());
-        let found = k.and_then(|k| self.rows.get(k));
-        let row =
-            found.ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))?;
-        self.spool.member(*row)
+        match k.filter(|k| *k < realized.len()) {
+            Some(k) => self.spool.member(&realized, k),
+            None => Err(Error::select(
+                Kind::Index,
+                format!("No patch is row {row}."),
+            )),
+        }
     }
 
     fn restated(&self) -> bool {
@@ -185,21 +264,43 @@ impl Spool {
         Ok(Spool::based(Arc::new(Patches(patches)), rows))
     }
 
+    /// The spool with its contents brought up to date, as dascore's
+    /// `Spool.update` gives it: a directory spool's index updated, the files
+    /// new or changed since it was last updated scanned and those gone
+    /// dropped (an unchanged directory is walked and no file read), and a
+    /// spool of patches as it is. Where the index cannot be written, as in
+    /// a directory that cannot, the update's refusal is given. Only a root
+    /// spool updates: one made from another, by a selection, a merge or
+    /// `update_attrs`, is refused as dascore refuses it
+    /// (`Kind::InvalidSpool`); update the spool it was made from and make
+    /// it again.
+    pub fn update(&self) -> Result<Spool> {
+        let spec = &self.0.view.spec;
+        let composed = !spec.preds.is_empty()
+            || !spec.log.is_empty()
+            || spec.order.is_some()
+            || spec.ids.is_some();
+        if composed || !self.0.steps.is_empty() || !self.0.source.root() {
+            return Err(CoreError::text(Kind::InvalidSpool, DERIVED).into());
+        }
+        #[cfg(feature = "index")]
+        if let Some(updated) = self.0.source.updated() {
+            return updated;
+        }
+        Ok(self.clone())
+    }
+
     /// A spool of these rows, each standing for `source`'s patch of it.
     fn based(source: Arc<dyn Source>, rows: Relation) -> Spool {
         Spool(Arc::new(Inner {
             source,
             view: View::new(Arc::new(Memory::of(rows)), Spec::default()),
             steps: vec![],
-            rows: OnceLock::new(),
         }))
     }
 
     /// How many members the spool holds.
     pub fn len(&self) -> Result<usize> {
-        if let Some(rows) = self.0.rows.get() {
-            return Ok(rows.len());
-        }
         self.runs()?;
         Ok(self.0.view.len()?)
     }
@@ -208,41 +309,53 @@ impl Spool {
         Ok(self.len()? == 0)
     }
 
-    /// The member at `index`, its data still lazy where its patch's is.
+    /// The member at `index`, its data still lazy where its patch's is;
+    /// `Kind::MissingPatch` with dascore's message where a selection left
+    /// it no sample its row could not tell of (a file of times of no step
+    /// whose gap the selection falls in), as dascore's `spool[i]` raises.
     pub fn get(&self, index: usize) -> Result<Patch> {
-        let Some(row) = self.rows()?.get(index) else {
+        let rows = self.realized()?;
+        if index >= rows.len() {
             let message = format!("index of [{index}] is out of bounds for spool.");
             return Err(Error::select(Kind::Index, message));
-        };
-        self.member(*row)
+        }
+        self.member(&rows, index)
     }
 
-    /// The members in order, each made as it is reached.
+    /// The members in order, each made as it is reached. A member a
+    /// selection left no sample (`get`'s `Kind::MissingPatch`) is skipped,
+    /// as dascore's iteration skips it, with no warning: the members given
+    /// may be fewer than `len`.
     pub fn iter(&self) -> impl Iterator<Item = Result<Patch>> + '_ {
-        let (rows, failed) = match self.rows() {
-            Ok(rows) => (rows, None),
-            Err(e) => (&[][..], Some(e)),
+        let (rows, failed) = match self.realized() {
+            Ok(rows) => (Some(rows), None),
+            Err(e) => (None, Some(e)),
         };
-        let members = rows.iter().map(|row| self.member(*row));
+        let count = rows.as_ref().map_or(0, |r| r.len());
+        let members = (0..count)
+            .map(move |i| self.member(rows.as_ref().expect("realized"), i))
+            .filter(|made| !matches!(made, Err(e) if read_empty(e)));
         failed.map(Err).into_iter().chain(members)
     }
 
-    /// Every member, its data read, in order: on the engine's threads
-    /// where there are some, a member a task. Members enough to keep every
-    /// thread busy each fill on their own thread alone, so the pool holds
-    /// a member's samples a thread rather than starting others' while one
-    /// waits on its parts.
+    /// Every member, its data read, in order, skipping those `iter` skips:
+    /// on the engine's threads where there are some, a member a task.
+    /// Members enough to keep every thread busy each fill on their own
+    /// thread alone, so the pool holds a member's samples a thread rather
+    /// than starting others' while one waits on its parts.
     pub fn load_all(&self) -> Result<Vec<Patch>> {
-        let rows = self.rows()?;
+        let rows = self.realized()?;
         let alone = rows.len() >= pool::threads();
         let loaded = pool::each(rows.len(), |k| {
-            let load = || self.member(rows[k])?.load();
+            let load = || self.member(&rows, k)?.load();
             match alone {
                 true => pool::alone(load),
                 false => load(),
             }
         });
-        loaded.into_iter().collect()
+        (loaded.into_iter())
+            .filter(|made| !matches!(made, Err(e) if read_empty(e)))
+            .collect()
     }
 
     /// The spool of the members merged along `dim` under dascore's defaults:
@@ -317,7 +430,7 @@ impl Spool {
                     Stated::Unknown => {
                         let made = match &mut member {
                             Some(made) => made,
-                            None => member.insert(self.member(ids[i])?),
+                            None => member.insert(self.member(&rows, i)?),
                         };
                         match made.coords().entry(name).map(|e| &e.coord) {
                             Some(Coord::Text(t)) => Fit::of(&labels.mask(t)),
@@ -341,7 +454,6 @@ impl Spool {
                 source: self.0.source.clone(),
                 view: self.0.view.with(spec),
                 steps: self.0.steps.clone(),
-                rows: OnceLock::new(),
             })));
         }
         let queries: Vec<(&str, Query)> = (asked.iter())
@@ -351,7 +463,7 @@ impl Spool {
         for ((i, fit), member) in kept.into_iter().zip(members) {
             let member = match member {
                 Some(made) => made,
-                None => self.member(ids[i])?,
+                None => self.member(&rows, i)?,
             };
             let patch = member.select(&queries)?;
             // texts each matching some labels of one dimension, none alike,
@@ -406,7 +518,6 @@ impl Spool {
             return Ok(self.clone());
         }
         let rows = self.realized()?;
-        let ids = rows.rows.patch_row.values();
         let mut members: HashMap<usize, Patch> = HashMap::new();
         let mut snapped: HashMap<(usize, Arc<str>), Def> = HashMap::new();
         for name in &bounded {
@@ -414,7 +525,7 @@ impl Spool {
             for i in (0..rows.len()).filter(|&i| unknown[i]) {
                 let member = match members.entry(i) {
                     Entry::Occupied(made) => made.into_mut(),
-                    Entry::Vacant(new) => new.insert(self.member(ids[i])?),
+                    Entry::Vacant(new) => new.insert(self.member(&rows, i)?),
                 };
                 let def = match member.coords().entry(name).map(|e| &e.coord) {
                     Some(Coord::Numeric(c)) => Def::of_numeric(c, MAX_INDEX_RUNS)?,
@@ -433,7 +544,6 @@ impl Spool {
         let restated = identity(&rows, &cands, &trimmed, &token(), &snapped);
         let source = Restated {
             spool: self.clone(),
-            rows: ids.to_vec(),
         };
         Ok(Spool::based(Arc::new(source), restated))
     }
@@ -450,18 +560,7 @@ impl Spool {
             source: self.0.source.clone(),
             view: self.0.view.narrowed(spec),
             steps,
-            rows: OnceLock::new(),
         }))
-    }
-
-    /// The members' rows, in order: those the view presents, its log
-    /// replayed, as a read of dascore's frame reads them.
-    fn rows(&self) -> Result<&[i64]> {
-        if let Some(rows) = self.0.rows.get() {
-            return Ok(rows);
-        }
-        let rows = self.realized()?.rows.patch_row.values().to_vec();
-        Ok(self.0.rows.get_or_init(|| rows))
     }
 
     /// The rows the view presents, the runs its ranges clip to given first.
@@ -478,17 +577,21 @@ impl Spool {
             source: self.0.source.clone(),
             view: self.0.view.narrowed(self.0.view.spec.clone()),
             steps,
-            rows: OnceLock::new(),
         }))
     }
 
-    /// The member of a row: its patch, each selection applied in turn.
-    pub(crate) fn member(&self, row: i64) -> Result<Patch> {
-        let mut patch = self.0.source.patch(row)?;
-        for step in &self.0.steps {
-            patch = step.apply(&patch)?;
-        }
-        Ok(patch)
+    /// The member of a row, `rows`' at `i`: its patch, each selection
+    /// applied in turn, and what its row states over it.
+    pub(crate) fn member(&self, rows: &Relation, i: usize) -> Result<Patch> {
+        let inner = &self.0;
+        (inner.source).member(rows, i, (&inner.view, &inner.steps), None)
+    }
+
+    /// `member`, a collapsed plan's member cut to its trims as the plan
+    /// reads it.
+    pub(crate) fn member_cut(&self, rows: &Relation, i: usize, cut: &[Trim]) -> Result<Patch> {
+        let inner = &self.0;
+        (inner.source).member(rows, i, (&inner.view, &inner.steps), Some(cut))
     }
 
     /// Give the view, once, the runs a range clips rows to whose
@@ -503,11 +606,10 @@ impl Spool {
         let mut runs = SourceRuns::new();
         if !wanted.is_empty() {
             let matched = view.matched()?;
-            let rows = matched.rows.patch_row.values();
             for (name, at) in wanted {
                 let mut found = HashMap::new();
                 for i in at {
-                    let patch = self.0.source.patch(rows[i])?;
+                    let patch = self.0.source.patch(&matched, i)?;
                     if let Some(Coord::Numeric(c)) = patch.coords().entry(&name).map(|e| &e.coord) {
                         found.insert(i, Def::of_numeric(c, usize::MAX)?.runs);
                     }

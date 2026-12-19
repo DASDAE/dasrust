@@ -33,6 +33,9 @@ pub enum Kind {
     NoOutput,
     Unit,
     InvalidSpoolQuery,
+    /// A spool asked what only another kind does: `update` of one made
+    /// from another (`InvalidSpoolError`).
+    InvalidSpool,
     InvalidIndex,
     InvalidIndexVersion,
     /// Python's and numpy's.

@@ -248,13 +248,8 @@ def _same_attr(name, value, stated, form):
 
 
 def _same_units(rust, coord, complete):
-    """The units stated: dascore's spelling where complete, else the same
-    units however spelled (until units are read natively).
-    """
-    if complete or rust is None or coord.units is None:
-        assert rust == get_quantity_str(coord.units)
-    else:
-        assert get_quantity(rust) == coord.units
+    """The units stated, as dascore spells them."""
+    assert rust == get_quantity_str(coord.units)
 
 
 def _same_coords(rust, patch, complete):
@@ -551,6 +546,13 @@ class TestEdited:
         except ValidationError:
             return
         assert stated.get(name) != made["attrs"].get(name)
+
+    def test_coordinate_units_are_spelled_as_dascore_spells_them(self, tmp_path):
+        """A coordinate's units in another spelling read as dascore's."""
+        x = lambda h5: h5["x"].attrs.__setitem__("units", "meters")  # noqa: E731
+        path = edited(tmp_path, "PoroTomo_iDAS_1.h5", x)
+        assert API.read(path)[0]["coords"]["x"]["units"] == "m"
+        _same_read(path)
 
     def test_swapped_numbers_load_native(self, tmp_path):
         """Numbers stored big-endian load in native order, where dascore

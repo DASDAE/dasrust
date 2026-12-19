@@ -31,8 +31,9 @@ num-rational = { version = "0.4.2", default-features = false, features = ["std"]
 default = ["spool", "readers", "hdf5", "parallel"]
 # Memory spools: the catalog's views over a relation of patches.
 spool = ["dasrust-core/spool"]
-# The index of a directory's patches, which directory spools read.
-index = ["spool", "dasrust-core/index"]
+# The index of a directory's patches, which directory spools read, their
+# files scanned by the native kernels.
+index = ["spool", "readers", "dasrust-core/index"]
 # Reading files: detection and the native kernels of the formats read as
 # bytes.
 readers = ["dasrust-core/readers"]

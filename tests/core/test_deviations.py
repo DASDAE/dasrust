@@ -1271,6 +1271,40 @@ class TestPlanContents:
         both(lambda dc: list(holed(dc)))
 
 
+class TestIndexWrites:
+    """An update of an index that cannot be written."""
+
+    def test_an_index_that_cannot_be_written_is_named(self, tmp_path):
+        """SQLite's OperationalError in dascore, its message alone; dasrust's
+        InvalidIndexError names the index first.
+        """
+        refused = "attempt to write a readonly database"
+        for dc in (dascore, dasrust):
+            root = tmp_path / dc.__name__
+            patch = dascore.get_example_patch()
+            patch.io.write(root / "a.h5", "DASDAE")
+            dc.spool(root).update(progress=None)
+            (index,) = root.glob(".*_index.sqlite3")
+            patch.io.write(root / "b.h5", "DASDAE")
+            paths = [*root.iterdir(), root]
+            for path in paths:
+                path.chmod(0o555 if path.is_dir() else 0o444)
+            try:
+                if os.access(root, os.W_OK):
+                    pytest.skip("the filesystem lets a read-only directory be written")
+                if dc is dascore:
+                    with pytest.raises(sqlite3.OperationalError, match=f"^{refused}$"):
+                        dc.spool(root).update(progress=None)
+                    continue
+                named = re.escape(f"Cannot write the index {index}: {refused}")
+                invalid = dascore.exceptions.InvalidIndexError
+                with pytest.raises(invalid, match=f"^{named}$"):
+                    dc.spool(root).update(progress=None)
+            finally:
+                for path in paths:
+                    path.chmod(0o755 if path.is_dir() else 0o644)
+
+
 class TestIndexMtimes:
     """A file whose mtime passes 2262, the last nanosecond an int64 counts."""
 

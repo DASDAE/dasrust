@@ -37,6 +37,7 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo +1.89 check --workspace --all-targets   # the declared rust-version, where installed
 cargo test
+cargo check --manifest-path fuzz/Cargo.toml --bins --target-dir target --locked   # the fuzz targets
 # engine
 maturin develop --release --skip-install   # rebuilds dasrust/_engine in place
 # lint, then the python/dasrust line cap

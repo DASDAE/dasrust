@@ -29,7 +29,7 @@ rust() {
     fi
     cargo test
     # the fuzz targets, their own workspace, still compiling
-    cargo check --manifest-path fuzz/Cargo.toml --bins --target-dir target
+    cargo check --manifest-path fuzz/Cargo.toml --bins --target-dir target --locked
 }
 
 engine() {

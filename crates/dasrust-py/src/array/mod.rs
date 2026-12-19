@@ -60,8 +60,8 @@ pub struct Laid {
 impl Laid {
     fn of(dense: Dense) -> Laid {
         Laid {
-            shape: dense.shape.iter().map(|&n| n as isize).collect(),
-            strides: dense.strides.clone(),
+            shape: dense.shape().iter().map(|&n| n as isize).collect(),
+            strides: dense.strides().to_vec(),
             dense,
         }
     }
@@ -104,7 +104,7 @@ fn format_of(descr: &Bound<'_, PyArrayDescr>) -> Option<&'static CStr> {
 impl Array {
     fn new(dense: Dense, descr: Bound<'_, PyArrayDescr>) -> Array {
         let laid = PyOnceLock::new();
-        let dims = dense.shape.clone();
+        let dims = dense.shape().to_vec();
         let _ = laid.set(descr.py(), Laid::of(dense));
         Array {
             laid,
@@ -530,8 +530,8 @@ impl Array {
         unsafe {
             (*view).buf = laid.dense.ptr() as *mut c_void;
             (*view).obj = slf.clone().into_any().into_ptr();
-            (*view).len = (laid.dense.size() * laid.dense.itemsize) as isize;
-            (*view).itemsize = laid.dense.itemsize as isize;
+            (*view).len = (laid.dense.size() * laid.dense.itemsize()) as isize;
+            (*view).itemsize = laid.dense.itemsize() as isize;
             (*view).readonly = 1;
             (*view).ndim = ndim;
             (*view).format = match flags & PyBUF_FORMAT != 0 {

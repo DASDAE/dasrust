@@ -494,7 +494,7 @@ mod tests {
                 .expect("cut into jobs");
             let (done, want) = chain::run(&steps, whole.clone(), Float::F64);
             assert_eq!(done, steps.len());
-            assert_eq!(got.shape, want.shape);
+            assert_eq!(got.shape(), want.shape());
             assert_eq!(got.bytes(), want.bytes(), "{steps:?}");
         }
     }

@@ -333,27 +333,24 @@ impl Prepared {
 
 /// The array a host read whole, of the block's shape, as the output: the
 /// recipe's shape, less the trailing axes of one the recipe squeezes.
-fn held_whole(
-    mut dense: Dense,
-    block: &[i64],
-    shape: &[usize],
-    item: usize,
-) -> Result<Dense, Error> {
+fn held_whole(dense: Dense, block: &[i64], shape: &[usize], item: usize) -> Result<Dense, Error> {
     let read = dense
-        .shape
+        .shape()
         .iter()
         .map(|&k| k as i64)
         .eq(block.iter().copied());
-    if !read || dense.itemsize != item {
+    if !read || dense.itemsize() != item {
         let msg = format!(
             "A reader gave an array of shape {:?} for a window of {:?}.",
-            dense.shape, block
+            dense.shape(),
+            block
         );
         return Err(Error::text(Kind::Value, msg));
     }
-    dense.shape.truncate(shape.len());
-    dense.strides.truncate(shape.len());
-    Ok(dense)
+    dense.truncated(shape.len()).ok_or_else(|| {
+        let msg = "A reader gave an array whose squeezed axes hid elements outside its buffer.";
+        Error::text(Kind::Value, msg)
+    })
 }
 
 /// Stat each distinct stored file once; one that is not what a patch's own

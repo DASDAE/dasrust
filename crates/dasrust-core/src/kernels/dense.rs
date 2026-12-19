@@ -4,16 +4,28 @@
 use arrow_buffer::Buffer;
 
 /// The bytes of an array, the place of its first element in them, and how
-/// its elements lie from there.
+/// its elements lie from there. Its layout is private and checked by each
+/// constructor, so every element lies inside the buffer: `bytes` and the
+/// unsafe readers of `ptr` rely on it. No layout is stated around them:
+///
+/// ```compile_fail
+/// let dense = dasrust_core::kernels::dense::Dense {
+///     buffer: arrow_buffer::Buffer::from_vec(vec![0u8]),
+///     offset: 0,
+///     shape: vec![8],
+///     strides: vec![1],
+///     itemsize: 1,
+/// };
+/// ```
 #[derive(Clone, Debug)]
 pub struct Dense {
-    pub buffer: Buffer,
+    buffer: Buffer,
     /// Bytes from the buffer's start to the first element.
-    pub offset: usize,
-    pub shape: Vec<usize>,
+    offset: usize,
+    shape: Vec<usize>,
     /// Bytes from one element to the next along each axis.
-    pub strides: Vec<isize>,
-    pub itemsize: usize,
+    strides: Vec<isize>,
+    itemsize: usize,
 }
 
 impl Dense {
@@ -52,6 +64,43 @@ impl Dense {
             strides,
             itemsize,
         })
+    }
+
+    pub fn buffer(&self) -> &Buffer {
+        &self.buffer
+    }
+
+    /// Bytes from the buffer's start to the first element.
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    pub fn shape(&self) -> &[usize] {
+        &self.shape
+    }
+
+    /// Bytes from one element to the next along each axis.
+    pub fn strides(&self) -> &[isize] {
+        &self.strides
+    }
+
+    pub fn itemsize(&self) -> usize {
+        self.itemsize
+    }
+
+    /// The array with its axes past the first `ndim` dropped; refused
+    /// where that shows an element outside the buffer, as dropping an axis
+    /// of length 0 can.
+    pub fn truncated(self, ndim: usize) -> Option<Dense> {
+        let (mut shape, mut strides) = (self.shape, self.strides);
+        shape.truncate(ndim);
+        strides.truncate(ndim);
+        Dense::viewing(self.buffer, self.offset, shape, strides, self.itemsize)
+    }
+
+    /// The buffer, giving the array up.
+    pub fn into_buffer(self) -> Buffer {
+        self.buffer
     }
 
     pub fn ndim(&self) -> usize {
@@ -213,6 +262,15 @@ mod tests {
         assert!(Dense::viewing(buffer.clone(), 8, vec![2, 3], vec![24, 8], 8).is_none());
         // reversed, from the last element
         assert!(Dense::viewing(buffer, 40, vec![6], vec![-8], 8).is_some());
+    }
+
+    #[test]
+    fn dropping_an_empty_axis_shows_no_element_outside() {
+        let buffer = Buffer::from_vec(vec![0u8; 4]);
+        let empty = Dense::viewing(buffer, 0, vec![3, 0], vec![1000, 1], 1).unwrap();
+        assert!(empty.truncated(1).is_none());
+        let kept = Dense::from_values(vec![0u8; 3], vec![3, 1]);
+        assert_eq!(kept.truncated(1).unwrap().shape(), [3]);
     }
 
     #[test]

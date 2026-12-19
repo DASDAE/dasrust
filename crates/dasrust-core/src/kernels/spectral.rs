@@ -142,7 +142,7 @@ impl Spectral {
     /// where the engine declines it (samples not finite, a lane it does not
     /// fit, bytes not of the float).
     pub fn run(&self, input: &Dense, axis: usize, float: Float) -> Option<Dense> {
-        if axis >= input.ndim() || !self.accepts(axis, &input.shape, float) {
+        if axis >= input.ndim() || !self.accepts(axis, input.shape(), float) {
             return None;
         }
         match float {

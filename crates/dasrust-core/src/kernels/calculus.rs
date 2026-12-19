@@ -178,7 +178,7 @@ mod tests {
         cumulative(x.view(), out.view_mut(), spacing);
         assert_eq!(out.to_vec(), [0.0, 4.0, 12.0]);
         let whole = definite(&x.view().into_dyn(), 0, spacing).unwrap();
-        assert_eq!(whole.shape, [1]);
+        assert_eq!(whole.shape(), [1]);
         assert_eq!(whole.values::<f64>(), Some(&[12.0][..]));
     }
 

@@ -127,11 +127,11 @@ impl Data {
 
     /// Samples in an array of their own, read where they lie.
     fn of_dense(dense: Dense, dtype: CoordDType) -> Result<Data> {
-        let region = Arc::new(Held(dense.buffer.clone()));
-        let (shape, strides) = (dense.shape.clone(), dense.strides.clone());
+        let region = Arc::new(Held(dense.buffer().clone()));
+        let (shape, strides) = (dense.shape().to_vec(), dense.strides().to_vec());
         let memory = Memory::new(
             region,
-            dense.offset,
+            dense.offset(),
             shape.clone(),
             strides,
             dtype,
@@ -302,9 +302,9 @@ impl Data {
         let axes: Vec<i64> = order.iter().map(|&a| a as i64).collect();
         let shape = order.iter().map(|&a| self.shape[a]).collect();
         let dense = self.loaded.get().map(|d| {
-            let shape = order.iter().map(|&a| d.shape[a]).collect();
-            let strides = order.iter().map(|&a| d.strides[a]).collect();
-            Dense::viewing(d.buffer.clone(), d.offset, shape, strides, d.itemsize)
+            let shape = order.iter().map(|&a| d.shape()[a]).collect();
+            let strides = order.iter().map(|&a| d.strides()[a]).collect();
+            Dense::viewing(d.buffer().clone(), d.offset(), shape, strides, d.itemsize())
                 .expect("the same elements, in another order")
         });
         Ok(self.remade(self.recipe.transpose(&axes)?, shape, dense))
@@ -350,7 +350,7 @@ fn viewable<T: Element>(dense: &Dense) -> bool {
     let item = size_of::<T>() as isize;
     let whole = |(&n, &s): (&usize, &isize)| n < 2 || s % item == 0;
     let aligned = dense.ptr().cast::<T>().is_aligned();
-    dense.size() == 0 || (aligned && dense.shape.iter().zip(&dense.strides).all(whole))
+    dense.size() == 0 || (aligned && dense.shape().iter().zip(dense.strides()).all(whole))
 }
 
 /// An ndarray view of an array of `T`s.
@@ -361,21 +361,21 @@ fn viewable<T: Element>(dense: &Dense) -> bool {
 /// bytes while the view lives.
 unsafe fn view_of<T: Element>(dense: &Dense) -> ArrayViewD<'_, T> {
     if dense.size() == 0 {
-        return ArrayViewD::from_shape(IxDyn(&dense.shape), &[]).expect("an empty view");
+        return ArrayViewD::from_shape(IxDyn(dense.shape()), &[]).expect("an empty view");
     }
     let item = size_of::<T>();
     let mut first = dense.ptr();
     let (mut strides, mut flipped) = (vec![], vec![]);
     // ndarray takes positive strides from the lowest element: each axis
     // walking down is turned around after
-    for (axis, (&n, &s)) in dense.shape.iter().zip(&dense.strides).enumerate() {
+    for (axis, (&n, &s)) in dense.shape().iter().zip(dense.strides()).enumerate() {
         if n > 1 && s < 0 {
             first = first.wrapping_offset((n as isize - 1) * s);
             flipped.push(axis);
         }
         strides.push(if n > 1 { s.unsigned_abs() / item } else { 0 });
     }
-    let shape = IxDyn(&dense.shape).strides(IxDyn(&strides));
+    let shape = IxDyn(dense.shape()).strides(IxDyn(&strides));
     // SAFETY: every element lies in the buffer (`Dense::viewing`), which
     // lives as long as `dense`; the caller's contract covers the rest.
     let mut view = unsafe { ArrayViewD::from_shape_ptr(shape, first.cast::<T>()) };
@@ -388,14 +388,14 @@ unsafe fn view_of<T: Element>(dense: &Dense) -> ArrayViewD<'_, T> {
 /// The part of an array within `spans`, over the same buffer.
 fn dense_window(dense: &Dense, spans: &[(usize, usize)]) -> Dense {
     let shape: Vec<usize> = spans.iter().map(|(a, z)| z - a).collect();
-    let mut offset = dense.offset as isize;
+    let mut offset = dense.offset() as isize;
     if !shape.contains(&0) {
-        for (&(start, _), &stride) in spans.iter().zip(&dense.strides) {
+        for (&(start, _), &stride) in spans.iter().zip(dense.strides()) {
             offset += start as isize * stride;
         }
     }
-    let (buffer, strides) = (dense.buffer.clone(), dense.strides.clone());
-    Dense::viewing(buffer, offset as usize, shape, strides, dense.itemsize)
+    let (buffer, strides) = (dense.buffer().clone(), dense.strides().to_vec());
+    Dense::viewing(buffer, offset as usize, shape, strides, dense.itemsize())
         .expect("a window of the array lies inside it")
 }
 
@@ -413,21 +413,21 @@ fn hull_of(indexer: &Indexer) -> (usize, usize) {
 /// The elements at `picks` along each axis of an array, in C order, in a
 /// buffer of their own.
 fn gathered(dense: &Dense, picks: &[Vec<usize>]) -> Dense {
-    let item = dense.itemsize;
+    let item = dense.itemsize();
     let shape: Vec<usize> = picks.iter().map(Vec::len).collect();
     let count: usize = shape.iter().product();
     let mut out = MutableBuffer::new(count * item);
     if count > 0 {
-        let bytes = dense.buffer.as_slice();
+        let bytes = dense.buffer().as_slice();
         // each pick as bytes from the first element
-        let steps: Vec<Vec<isize>> = (picks.iter().zip(&dense.strides))
+        let steps: Vec<Vec<isize>> = (picks.iter().zip(dense.strides()))
             .map(|(p, &stride)| p.iter().map(|&i| i as isize * stride).collect())
             .collect();
         let (outer, inner) = steps.split_at(steps.len().saturating_sub(1));
         let mut at = vec![0usize; outer.len()];
         loop {
-            let row =
-                dense.offset as isize + (outer.iter().zip(&at)).map(|(s, &k)| s[k]).sum::<isize>();
+            let row = dense.offset() as isize
+                + (outer.iter().zip(&at)).map(|(s, &k)| s[k]).sum::<isize>();
             match inner.first() {
                 Some(inner) => {
                     for &step in inner {

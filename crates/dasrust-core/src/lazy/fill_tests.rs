@@ -644,14 +644,14 @@ fn a_member_filling_the_output_in_order_is_held_as_read() {
     let prepared = prepare(&one_member([0, 1])).unwrap();
     let dense = prepared.dense(&mut host, &super::fill::NoReaders).unwrap();
     assert_eq!((host.wholes, host.reads), (1, 0));
-    assert_eq!(dense.shape, vec![2, 3]);
-    assert_eq!(dense.buffer.as_ptr(), host.buffer.as_ptr(), "not copied");
+    assert_eq!(dense.shape(), vec![2, 3]);
+    assert_eq!(dense.buffer().as_ptr(), host.buffer.as_ptr(), "not copied");
     // the member in another axis order is read and placed
     let mut host = WholeHost::new(&[3, 2], &[3, 2]);
     let prepared = prepare(&one_member([1, 0])).unwrap();
     let dense = prepared.dense(&mut host, &super::fill::NoReaders).unwrap();
     assert_eq!((host.wholes, host.reads), (0, 1));
-    let values: &[i64] = dense.buffer.typed_data();
+    let values: &[i64] = dense.buffer().typed_data();
     assert_eq!(values, &[0, 2, 4, 1, 3, 5]);
 }
 
@@ -671,7 +671,10 @@ fn an_output_of_no_samples_and_no_members_fills() {
     let prepared = prepare(&Recipe::new(block)).unwrap();
     let mut host = WholeHost::new(&[0, 3], &[0, 3]);
     let dense = prepared.dense(&mut host, &super::fill::NoReaders).unwrap();
-    assert_eq!((dense.shape, host.wholes, host.reads), (vec![0, 3], 0, 0));
+    assert_eq!(
+        (dense.shape(), host.wholes, host.reads),
+        (&[0, 3][..], 0, 0)
+    );
 }
 
 #[test]

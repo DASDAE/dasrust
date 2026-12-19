@@ -851,7 +851,7 @@ fn along_last(step: &Step) -> bool {
     let Step::Gain(gains) = step else {
         return false;
     };
-    (gains.gains.iter()).any(|g| g.shape.last().is_some_and(|&n| n > 1))
+    (gains.gains.iter()).any(|g| g.shape().last().is_some_and(|&n| n > 1))
 }
 
 /// The engine's step for `sobel_filter`, a step of a chain only: scipy's

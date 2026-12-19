@@ -430,6 +430,12 @@ A member window on a duration coordinate with units selects as a quantity in sec
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_duration_window_with_units`. dascore issue: DASDAE/dascore#1640 (the first).
 
+### A merge under a hive folder names its data as a memory spool does
+
+dascore's directory spool reads a member a merge cuts with the cut as a read hint, then states its hive folder's pairs over it (`PlanResolver._load_member`, `FileResolver.resolve`); its memory spool of the same members, their pairs stated, cuts them after. A hive pair changes a patch's data id, so the two name an output of a cut member differently: of one station's days under `station=ANMO`, two overlapping, the overlap's output, its later member cut to start after the earlier. dasrust's directory spools, Python's and the Rust API's, name it as dascore's memory spool does; the data are dascore's.
+
+Test: `tests/rust_api/test_index.py::TestMergeAgainstDascore::test_a_stations_days`.
+
 ### A fill of a fill loads
 
 dascore's `Spool.fill_gaps` of a spool `fill_gaps` already made (`spool.fill_gaps(time=0.5).fill_gaps("time")`) plans the second fill over the first's outputs but loads them through the first fill's parent, which knows no `plan://` path, so every patch raises (`ValueError: Unsupported filesystem: 'plan'` in memory, `UnknownFiberFormatError` for a directory). dasrust's loads them through the first fill, so the second fill joins its outputs as it would join any patches. Following dascore would mean breaking a load that works.

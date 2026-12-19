@@ -718,6 +718,56 @@ class TestSettled:
         assert seen | {"SAC"} == SETTLED
 
 
+def _hive_days(root, folder):
+    """One station's MiniSEED days under `folder`, as `days` lays them."""
+    for k, start in enumerate(DAYS):
+        path = root / folder / f"XX.ANMO.00.HHZ.{k}.mseed"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        begin = START + int(start * SECOND)
+        sid = "FDSN:XX_ANMO_00_H_H_Z"
+        raw = MSEED.trace(count=1200, sid=sid, start=begin, rate=20.0, seed=k)
+        path.write_bytes(raw)
+    return root
+
+
+class TestMergeAgainstDascore:
+    """A directory's merge against dascore's of the same directory, each
+    library with its own index of it.
+    """
+
+    @pytest.mark.parametrize("folder", ["", "station=ANMO"])
+    def test_a_stations_days(self, tmp_path, folder):
+        """One station's days, two of them overlapping, in a flat folder
+        and under a hive folder: the outputs name the data dascore's memory
+        spool of the directory's members names, as dasrust's directory
+        spool does, their data dascore's. Under the hive folder dascore's
+        directory spool names the overlap's otherwise (docs/deviations.md).
+        """
+        root = _hive_days(tmp_path / "days", folder)
+        maps = dc.get_config().directory_index_map_dir
+        after = [("merge", "time")]
+        rust = RUST.open_spool(root, [], False, maps, after, "iter")["answers"]
+        ids = {
+            "rust": [p["attrs"]["data_id"] for p in rust],
+            "dasrust": [p.attrs.data_id for p in _python(root).chunk(time=None)],
+        }
+        directory = dc.spool(root).update(progress=None)
+        memory = dc.spool(list(directory))
+        ids["dascore memory"] = [p.attrs.data_id for p in memory.chunk(time=None)]
+        ids["dascore"] = [p.attrs.data_id for p in directory.chunk(time=None)]
+        assert ids["rust"] == ids["dasrust"] == ids["dascore memory"]
+        merged = list(directory.chunk(time=None))
+        assert len(rust) == len(merged)
+        for got, patch in zip(rust, merged, strict=True):
+            np.testing.assert_array_equal(got["data"], np.asarray(patch.data))
+        shapes = [p["data"].shape for p in rust]
+        # the overlap's output, its members cut by dascore's directory spool
+        # before their hive pairs are stated
+        overlap = [k for k, shape in enumerate(shapes) if shape == (1, 3500)]
+        differs = [k for k in range(len(rust)) if ids["dascore"][k] != ids["rust"][k]]
+        assert differs == (overlap if folder else [])
+
+
 class TestPythonAfterRust:
     """The update dasrust makes of a directory the Rust API indexed first."""
 

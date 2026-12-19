@@ -24,6 +24,7 @@ from dascore.exceptions import UnknownFiberFormatError
 from dascore.io.core import FiberIO
 from dascore.units import get_quantity, get_quantity_str
 from dascore.utils.downloader import fetch, fetcher
+from pint.errors import UndefinedUnitError
 from pydantic import ValidationError
 
 import dasrust
@@ -148,13 +149,7 @@ NOT_READ = {
 # The fields of raw attrs the format's attrs class converts: units parsed,
 # values converted to the units the class states, text made numbers.
 CONVERTED = {
-    "PRODML": {
-        "data_units",
-        "pulse_width",
-        "pulse_width_units",
-        "laser_wavelength",
-        "laser_wavelength_units",
-    },
+    "PRODML": {"data_units", "pulse_width", "laser_wavelength"},
     "PRODML_FLAT": {"data_units"},
     "febus": {"data_units"},
     "febus_bsl_h5": {"data_units"},
@@ -163,18 +158,23 @@ CONVERTED = {
     "NeubrexDAS": {"data_units"},
     "NeubrexRFS": {"data_units"},
     "ODH4": {"data_units"},
-    "GDR_DAS": {"gauge_length", "gauge_length_units"},
-    # and an array attr, which `PatchAttrs` drops
-    "H5Simple": {"data_units", "wiggles"},
-    # the class keeps only the names it takes
+    "GDR_DAS": {"gauge_length"},
+    "H5Simple": {"data_units"},
+    "Silixa_H5": {"gauge_length", "pulse_width"},
+}
+
+# And those it drops: units it converts into, an array attr, and those
+# Silixa's class does not take.
+DROPPED = {
+    "PRODML": {"pulse_width_units", "laser_wavelength_units"},
+    "GDR_DAS": {"gauge_length_units"},
+    "H5Simple": {"wiggles"},
     "Silixa_H5": {
         "cpu_timestamp",
         "fiber_length_multiplier",
         "fiber_length_per_metre",
-        "gauge_length",
         "gps_timestamp",
         "measured_length",
-        "pulse_width",
         "pulse_width_units",
         "sample_rate",
         "sampling_frequency",
@@ -185,6 +185,10 @@ CONVERTED = {
         "stop_distance",
     },
 }
+
+# Data units the Rust API keeps as their file spells them (until L4) that
+# pint reads only spelled otherwise: an Energistics power.
+SPELLED = {"rad2/Hz": "rad**2/Hz"}
 
 # Names a renamed copy of a file takes: no extension, the name upper-cased,
 # and an SDS archive's.
@@ -218,10 +222,27 @@ def _same_attrs(rust, patch, form, complete):
         assert _same_values(rust["attrs"], stated)
         if form != "TDMS":
             assert list(rust["attrs"]) == list(stated)
-    converted = CONVERTED.get(form, set()) if not complete else set()
     for name, value in rust["attrs"].items():
-        if name in converted:
-            continue
+        _same_attr(name, value, stated, None if complete else form)
+
+
+def _same_data_units(value, stated):
+    """Data units the quantity dascore parses, or prose it keeps elsewhere."""
+    try:
+        return get_quantity(value) == get_quantity(stated["data_units"])
+    except UndefinedUnitError:
+        return stated["data_units"] is None and value in stated.values()
+
+
+def _same_attr(name, value, stated, form):
+    """An attr as validated: of raw attrs of a form, dropped where its class
+    drops it, and data units the same quantity where it parses them.
+    """
+    if name in DROPPED.get(form, ()):
+        assert name not in stated, name
+    elif name == "data_units" and name in CONVERTED.get(form, ()):
+        assert _same_data_units(SPELLED.get(value, value), stated)
+    elif name not in CONVERTED.get(form, ()):
         assert name in stated, name
         assert _equal(value, stated[name]), (name, value, stated[name])
 
@@ -377,9 +398,13 @@ class TestRegistry:
         assert raised.value.args[0] == NOT_READ[name]
 
     def test_every_native_file_is_listed(self):
-        """Every registry file detected natively is read or refused above."""
+        """Every registry file detected natively, by the bindings and by the
+        Rust API, is read or refused above.
+        """
         detected = [n for n in fetcher.registry if _engine.native_format(fetch(n))]
         assert set(detected) == set(NATIVE) | set(NOT_READ)
+        found = {n: _rust_format(fetch(n)) for n in fetcher.registry}
+        assert {n for n, f in found.items() if isinstance(f, tuple)} == set(detected)
 
     @pytest.mark.parametrize("name", ["aragon_netcdf_1.h5", "xdas_netcdf.nc"])
     def test_undecided(self, name):
@@ -413,6 +438,17 @@ class TestScan:
                 assert coord["values"].tobytes() == stated["values"].tobytes()
             if rust["complete"]:
                 assert _same_values(scanned["attrs"], summary.attrs.model_dump())
+
+    @pytest.mark.parametrize("name", sorted(NATIVE))
+    def test_scanned_loads(self, name):
+        """A scanned patch loads the data a read gives, opening its file."""
+        path = fetch(name)
+        loaded = API.load_all([path], scanned=True)
+        for scanned, rust in zip(loaded, API.read(path), strict=True):
+            if rust["data"] is None:
+                assert scanned["data"] is None
+            else:
+                assert scanned["data"].tobytes() == rust["data"].tobytes()
 
 
 @pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="lists open files")

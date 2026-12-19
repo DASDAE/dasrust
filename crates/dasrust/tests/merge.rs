@@ -6,8 +6,8 @@
 #![cfg(all(feature = "spool", feature = "readers"))]
 
 use dasrust::{
-    Attrs, Data, Error, Kind, Label, Patch, Query, Range, Ratio, Result, Samples, Spool, Value,
-    coordinate, exact_time, labels, manager, range,
+    Attrs, Data, Error, Kind, Label, Labels, Patch, Query, Range, Ratio, Result, Samples, Spool,
+    Value, coordinate, exact_time, labels, manager, range,
 };
 
 const T0: i64 = 1_700_000_000_000_000_000;
@@ -192,4 +192,64 @@ fn members_a_selection_empties_are_left_out() {
     let merged = selected.merge("time").unwrap();
     assert_eq!(merged.len().unwrap(), 1);
     assert_eq!(merged.get(0).unwrap().shape(), [1, 49]);
+}
+
+/// `(channel, time)` channels `first..first + 2` coded `codes` along
+/// `channel`.
+fn coded(first: i64, codes: [&str; 2]) -> Patch {
+    let time = exact_time(T0, Ratio::from(STEP as i128), 10).unwrap();
+    let coords = manager(
+        &["channel", "time"],
+        vec![
+            ("channel", None, range(first, 1, 2, None).unwrap()),
+            ("time", None, time),
+            ("station", Some("channel"), labels(&codes).unwrap()),
+        ],
+    )
+    .unwrap();
+    Patch::new(
+        Data::from_vec(vec![0f32; 20], vec![2, 10]).unwrap(),
+        coords,
+        Attrs::new(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn coordinates_riding_the_dimension_join_beside_it() {
+    let out = merge(&[coded(2, ["C", "DDD"]), coded(0, ["A", "B"])], "channel").unwrap();
+    assert_eq!(shapes(&out), [[4, 10]]);
+    let station = coordinate(out[0].coords(), "station")
+        .unwrap()
+        .labels()
+        .unwrap();
+    let expected = ["A", "B", "C", "DDD"].map(String::from).to_vec();
+    assert_eq!(station, Some(Labels::Text(expected)));
+}
+
+#[test]
+fn coordinates_riding_the_dimension_in_two_units_are_refused() {
+    let ridden = |start: i64, units: &str| {
+        let time = exact_time(T0 + start * STEP, Ratio::from(STEP as i128), 10).unwrap();
+        let coords = manager(
+            &["time"],
+            vec![
+                ("time", None, time),
+                (
+                    "label",
+                    Some("time"),
+                    range(start, 1, 10, Some(units)).unwrap(),
+                ),
+            ],
+        )
+        .unwrap();
+        Patch::new(
+            Data::from_vec(vec![0f32; 10], vec![10]).unwrap(),
+            coords,
+            Attrs::new(),
+        )
+        .unwrap()
+    };
+    let error = merge(&[ridden(0, "m"), ridden(10, "ft")], "time").unwrap_err();
+    assert_eq!(error.kind(), Some(Kind::CoordMerge), "{error}");
 }

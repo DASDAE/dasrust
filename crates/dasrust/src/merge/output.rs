@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use dasrust_core::assemble::Planned;
 use dasrust_core::coords::Coord;
-use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::query;
 use dasrust_core::coords::request::{Item, concat_items};
 use dasrust_core::coords::string::StringCoord;
@@ -18,7 +17,7 @@ use dasrust_core::manager::{CoordManager, Entry};
 use dasrust_core::plan::output::Member;
 use dasrust_core::relation::defs::Bound;
 
-use super::{attrs, grid};
+use super::{attrs, grid, labels};
 use crate::attrs::Attrs;
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
@@ -108,7 +107,7 @@ fn merged(dim: &str, members: Vec<Patch>) -> Result<Patch> {
     }
     let parts: Vec<&Data> = order.iter().map(|&k| members[k].data()).collect();
     let data = Data::joined(&parts, axis)?;
-    let coords = merged_coords(dim, &members)?;
+    let coords = merged_coords(dim, &members, &order)?;
     let held: Vec<&Attrs> = members.iter().map(Patch::attrs).collect();
     let attrs = attrs::combined(&held, dim, &offsets)?;
     Patch::new(data, coords, attrs)
@@ -140,10 +139,10 @@ fn data_order(members: &[Patch], dim: &str) -> Result<Vec<usize>> {
 
 /// The members' coordinates merged along `dim` (`merge_coord_managers`
 /// under `conflict="raise"`), in the first member's order: those not every
-/// member holds on the same dimensions left out, each other one equal
-/// across the members, and the dimension's joined (`concat_coords`). A
-/// coordinate riding the dimension beside it is not joined here.
-fn merged_coords(dim: &str, members: &[Patch]) -> Result<CoordManager> {
+/// member holds on the same dimensions left out, each other one off `dim`
+/// equal across the members, `dim`'s joined (`concat_coords`), and those
+/// riding it joined as their labels in the data's `order`.
+fn merged_coords(dim: &str, members: &[Patch], order: &[usize]) -> Result<CoordManager> {
     let first = members[0].coords();
     let held = |p: &Patch, e: &Entry| {
         p.coords()
@@ -155,23 +154,19 @@ fn merged_coords(dim: &str, members: &[Patch]) -> Result<CoordManager> {
         (first.entries.iter()).filter(|e| members[1..].iter().all(|p| held(p, e).is_some()));
     let mut inputs = vec![];
     for e in shared {
-        if e.name == dim {
-            inputs.push(Input::of(&Entry {
-                coord: Coord::Numeric(joined(dim, members)?),
-                ..e.clone()
-            }));
-            continue;
-        }
-        if e.dims.iter().any(|d| d == dim) {
-            let why = format!("{:?} rides {dim:?}, and would be joined beside it", e.name);
-            return Err(Error::unmerged(why));
-        }
-        for p in &members[1..] {
-            if !held(p, e).is_some_and(|o| same(&o.coord, &e.coord)) {
-                return Err(unequal(&e.name, first.dims.contains(&e.name)));
+        let coord = match e.dims.iter().position(|d| d == dim) {
+            Some(_) if e.name == dim => joined(dim, members, order)?,
+            Some(axis) => ridden(e, axis, members, order)?,
+            None => {
+                for p in &members[1..] {
+                    if !held(p, e).is_some_and(|o| same(&o.coord, &e.coord)) {
+                        return Err(unequal(&e.name, first.dims.contains(&e.name)));
+                    }
+                }
+                e.coord.clone()
             }
-        }
-        inputs.push(Input::of(e));
+        };
+        inputs.push(Input::of(&Entry { coord, ..e.clone() }));
     }
     let dims = first.dims.clone();
     Ok(get_coord_manager(
@@ -184,19 +179,51 @@ fn merged_coords(dim: &str, members: &[Patch]) -> Result<CoordManager> {
 }
 
 /// The members' coordinates along `dim` joined in their order, each in
-/// turn (`concat_coords`); a join the engine cannot make is declined,
-/// which dascore makes of the labels themselves.
-fn joined(dim: &str, members: &[Patch]) -> Result<Arc<NumericCoord>> {
+/// turn (`concat_coords`); where it cannot join them, joined as their
+/// labels in the data's `order`, as dascore then joins them.
+fn joined(dim: &str, members: &[Patch], order: &[usize]) -> Result<Coord> {
     let items = (members.iter())
         .map(|p| Ok(Item::Coord(p.coords().coord(dim)?.clone())))
         .collect::<Result<Vec<Item>>>()?;
-    concat_items(items).map_err(|e| match e.kind {
-        Kind::Coord => {
-            let why = format!("its members' {dim:?} join as no coordinate, but as their labels");
-            Error::unmerged(why)
+    match concat_items(items) {
+        Ok(coord) => Ok(Coord::Numeric(coord)),
+        Err(e) if e.kind == Kind::Coord => {
+            let entry = members[0]
+                .coords()
+                .entry(dim)
+                .expect("members hold the dimension");
+            ridden(entry, 0, members, order)
         }
-        _ => e.into(),
-    })
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// A coordinate along `dim`'s `axis` of its dimensions joined as the
+/// members' labels in the data's `order`, which must all be in one unit.
+fn ridden(entry: &Entry, axis: usize, members: &[Patch], order: &[usize]) -> Result<Coord> {
+    let mut parts = vec![];
+    for &k in order {
+        parts.push(members[k].coords().coord(&entry.name)?);
+    }
+    let mut units: Vec<Option<&Arc<str>>> = vec![];
+    for c in &parts {
+        if !units.contains(&c.units()) {
+            units.push(c.units());
+        }
+    }
+    if let [one] = units[..] {
+        return labels::joined(&entry.name, axis, &parts, one.cloned());
+    }
+    let shown: Vec<String> = (units.iter())
+        .map(|u| u.map_or("None".to_string(), |u| format!("{u:?}")))
+        .collect();
+    let message = format!(
+        "Cannot merge coordinates {}, they don't all share the same units. Units found are: \
+         {{{}}}",
+        entry.name,
+        shown.join(", ")
+    );
+    Err(CoreError::text(Kind::CoordMerge, message).into())
 }
 
 /// Whether two coordinates are equal, as dascore's `==` compares them; a

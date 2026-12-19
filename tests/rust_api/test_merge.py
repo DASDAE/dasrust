@@ -52,6 +52,25 @@ def _seed(code, start, count, **attrs):
     return patch.update_coords(**coords)
 
 
+def _channels(first, count, samples=10):
+    """A `(channel, time)` patch of channels `first` on, over one time."""
+    time = dasrust.get_coord(
+        start=START, step=np.timedelta64(10, "ms"), shape=(samples,)
+    )
+    coords = {"channel": np.arange(first, first + count), "time": time}
+    data = np.arange(count * samples, dtype="f4").reshape(count, samples) + first
+    return dasrust.Patch(data=data, coords=coords, dims=("channel", "time"))
+
+
+def _labelled(start, units=None, **riders):
+    """`_trace(start, 10)` with a coordinate `label` riding time in
+    `units`, and any others given as `(dims, values)`.
+    """
+    label = ("time", np.arange(10.0) + start)
+    patch = _trace(start, 10).update_coords(label=label, **riders)
+    return patch.set_units(label=units) if units else patch
+
+
 def _along(start, count, units):
     """A `(distance,)` patch a metre apart from `start`, in `units`."""
     coords = {"distance": np.arange(start, start + count) * 1.0}
@@ -233,6 +252,89 @@ class TestMerged:
         _assert_merged([_irregular(0, 10), _irregular(200, 10), _irregular(400, 3)])
 
 
+@HISTORIES
+class TestRiders:
+    """Coordinates riding the merged dimension, joined beside it."""
+
+    @pytest.mark.parametrize("units", [None, "m"])
+    def test_a_coordinate_along_time(self, units):
+        """A coordinate along time joins in time order."""
+        _assert_merged([_labelled(10, units), _labelled(0, units)])
+
+    @pytest.mark.parametrize("dtypes", [("i8", "f8"), ("f4", "f8")])
+    def test_a_coordinate_of_two_dtypes(self, dtypes):
+        """Labels of two numeric dtypes join in the one they promote to."""
+        patches = [
+            _trace(start, 10).update_coords(label=("time", np.arange(10).astype(dtype)))
+            for start, dtype in zip((0, 10), dtypes, strict=True)
+        ]
+        _assert_merged(patches)
+
+    def test_a_coordinate_over_channel_and_time(self):
+        """A 2-D coordinate joins along time's axis."""
+
+        def ridden(start):
+            lat = (("channel", "time"), np.arange(10.0)[None] + start)
+            return _labelled(start, lat=lat)
+
+        _assert_merged([ridden(10), ridden(0)])
+
+    def test_text_along_channel(self):
+        """Text codes along `channel` join, as wide as the widest."""
+
+        def coded(first, codes):
+            return _channels(first, len(codes)).update_coords(
+                sta=("channel", np.array(codes))
+            )
+
+        patches = [coded(2, ["BB", "CCC"]), coded(0, ["A", "B"])]
+        (out,) = _assert_merged(patches, "channel")
+        assert out["coords"]["sta"]["values"].dtype == np.dtype("<U3")
+
+    def test_miniseed_codes_merged_along_channel(self):
+        """Channels with their codes along `channel`, as MiniSEED gives
+        them, merge along it.
+        """
+
+        def coded(first):
+            names = ("source_id", "network", "station", "location", "seed_channel")
+            codes = {
+                n: ("channel", np.array([f"{n}{first}", f"{n}{first + 1}"]))
+                for n in names
+            }
+            return _channels(first, 2).update_coords(**codes)
+
+        (out,) = _assert_merged([coded(2), coded(0)], "channel")
+        assert out["data"].shape == (4, 10)
+
+    @pytest.mark.parametrize("units", [("m", "ft"), ("m", None)])
+    def test_units_differing_are_refused(self, units):
+        """A coordinate riding time in two units is refused as dascore
+        refuses it; dascore's message lists the units by a set.
+        """
+        patches = [_labelled(0, units[0]), _labelled(10, units[1])]
+        with pytest.raises(CoordMergeError) as python:
+            _python(patches)
+        with pytest.raises(CoordMergeError) as rust:
+            _rust(patches)
+        shown = "they don't all share the same units. Units found are:"
+        assert shown in str(python.value)
+        assert str(rust.value).split(shown)[0] == str(python.value).split(shown)[0]
+
+    def test_time_labels_of_two_dtypes(self):
+        """Integer times beside float ones join as floats."""
+        patches = [
+            dasrust.Patch(
+                data=np.ones(3, "f4"),
+                coords={"time": np.arange(3, dtype=dtype) + start},
+                dims=("time",),
+            )
+            for start, dtype in ((0, "i8"), (3, "f8"))
+        ]
+        (out,) = _assert_merged(patches)
+        assert out["coords"]["time"]["values"].dtype == np.float64
+
+
 class TestNSLC:
     """One-channel traces as MiniSEED reads them, over several stations."""
 
@@ -343,16 +445,6 @@ class TestDeviations:
         """float32 beside float64 is declined, which dascore promotes."""
         patches = [_trace(0, 10), _trace(10, 10, dtype="f8")]
         _assert_declined(patches, "would be promoted")
-
-    @HISTORIES
-    def test_coordinates_riding_the_dimension_are_declined(self):
-        """A coordinate along time beside it is declined."""
-
-        def ridden(start):
-            label = ("time", np.arange(10.0) + start)
-            return _trace(start, 10).update_coords(label=label)
-
-        _assert_declined([ridden(0), ridden(10)], '"label" rides "time"')
 
     def test_a_member_of_no_data_id_makes_none(self):
         """A member naming no data leaves the output naming none."""

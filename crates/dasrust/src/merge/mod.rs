@@ -9,6 +9,7 @@
 
 mod attrs;
 mod grid;
+mod labels;
 mod output;
 mod plan;
 

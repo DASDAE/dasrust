@@ -127,8 +127,8 @@ impl Spool {
     /// under dascore's defaults): an output each stretch of members that
     /// touch or overlap along it, of one kind and with equal other
     /// coordinates, in the planner's order, lazy until viewed or loaded.
-    /// What needs units converted, dtypes promoted or riders joined is
-    /// declined as `Error::Unmerged` (`docs/design/rust-api.md`, §2.7).
+    /// What needs units converted or dtypes promoted is declined as
+    /// `Error::Unmerged` (`docs/design/rust-api.md`, §2.7).
     /// Members a selection left no samples along `dim` are left out, as
     /// dascore drops the rows a selection empties.
     #[cfg(feature = "readers")]

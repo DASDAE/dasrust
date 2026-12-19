@@ -215,11 +215,11 @@ Members holding data of several dtypes are refused as `Error::Unmerged`, where d
 
 Test: `tests/rust_api/test_merge.py::TestDeviations::test_members_of_several_dtypes_are_declined`.
 
-### A merge declines coordinates riding its dimension
+### A merge's refusal of a coordinate in several units lists them as met
 
-A coordinate other than the merge dimension's along it (a `label` along `time`) is refused as `Error::Unmerged`, where dascore joins its members' values beside the dimension's.
+Where members hold a coordinate riding the merge dimension in several units, the merge is refused with dascore's `CoordMergeError` and message, except that the message lists the units in the order the members hold them, spelled as their unit strings, where dascore's lists a set of their quantities, in an order that changes with `PYTHONHASHSEED`.
 
-Test: `tests/rust_api/test_merge.py::TestDeviations::test_coordinates_riding_the_dimension_are_declined`.
+Test: `tests/rust_api/test_merge.py::TestRiders::test_units_differing_are_refused`.
 
 ### A merge of a member of no data id makes none
 

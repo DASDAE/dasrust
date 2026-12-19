@@ -17,13 +17,15 @@ pub use plan::{KINDS, SAMPLING_TOLERANCE};
 
 use crate::error::Result;
 use crate::patch::Patch;
+use crate::spool::Spool;
 
-/// The patches merged along `dim`, an output a stretch of members that
-/// touch or overlap, in the planner's order; each output's data are lazy
-/// until viewed or loaded.
-pub(crate) fn merge(patches: &[Patch], dim: &str) -> Result<Vec<Patch>> {
-    let plan = plan::planned(patches, dim)?;
+/// The spool's members merged along `dim`, an output a stretch of members
+/// that touch or overlap, in the planner's order; each output's data are
+/// lazy until viewed or loaded.
+pub(crate) fn merge(spool: &Spool, dim: &str) -> Result<Vec<Patch>> {
+    let plan = plan::planned(spool.planning(dim)?, dim)?;
+    let member = |row: usize| spool.member(plan.rows.rows.patch_row.value(row));
     (0..plan.members.len())
-        .map(|output| output::assembled(&plan, output, patches))
+        .map(|output| output::assembled(&plan, output, member))
         .collect()
 }

@@ -26,15 +26,20 @@ use crate::error::{Error, Result};
 use crate::patch::Patch;
 use crate::select::{End, Range};
 
-/// Output `output` of the plan, its members taken from `patches`, which
-/// the plan's rows are in order; a merge declined names the output.
-pub(crate) fn assembled(plan: &Planned, output: usize, patches: &[Patch]) -> Result<Patch> {
+/// Output `output` of the plan, `member` making each member of a row of
+/// the plan's; a merge declined names the output.
+pub(crate) fn assembled(
+    plan: &Planned,
+    output: usize,
+    member: impl Fn(usize) -> Result<Patch>,
+) -> Result<Patch> {
     let members = &plan.members[output];
     let order = plan.order(output);
     let made = || {
         let mut ordered = vec![];
         for &k in &order {
-            ordered.push(trimmed(plan, &members[k], &patches[members[k].row])?);
+            let m = &members[k];
+            ordered.push(trimmed(plan, m, &member(m.row)?)?);
         }
         let one = match <[Patch; 1]>::try_from(ordered) {
             Ok([one]) => one,
@@ -45,7 +50,7 @@ pub(crate) fn assembled(plan: &Planned, output: usize, patches: &[Patch]) -> Res
     made().map_err(|e| match e {
         Error::Unmerged { why, output: None } => Error::Unmerged {
             why,
-            output: named(&patches[members[order[0]].row]),
+            output: member(members[order[0]].row).ok().as_ref().and_then(named),
         },
         other => other,
     })

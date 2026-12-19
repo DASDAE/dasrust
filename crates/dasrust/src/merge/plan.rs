@@ -1,5 +1,5 @@
-//! A merge's plan: the core's chunk planner in merge mode over the
-//! patches' relation, as `chunk(dim=None)` plans it under dascore's
+//! A merge's plan: the core's chunk planner in merge mode over a spool's
+//! rows, as `chunk(dim=None)` plans them under dascore's
 //! defaults: no tolerance, its `max_shift`, kind attrs and sampling
 //! tolerance, and conflicts raised. Nothing here converts units, so a plan
 //! that would respell the dimension's is declined.
@@ -7,23 +7,17 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use dasrust_core::assemble::{self, over};
-use dasrust_core::catalog::live::SCHEME;
-use dasrust_core::catalog::residual::Residuals;
-use dasrust_core::coords::Coord;
+use dasrust_core::assemble;
 use dasrust_core::error::{Error as CoreError, Kind, Result as CoreResult};
 use dasrust_core::plan::along::Units;
 use dasrust_core::plan::chunk::{self, Args, Host, Length, PartInfo};
 use dasrust_core::plan::output::{Conflict, Mode};
 use dasrust_core::plan::report::{LabelKind, Tolerances};
 use dasrust_core::plan::seams::Tolerance;
-use dasrust_core::relation::defs::{Def, RunRow};
-use dasrust_core::relation::{Relation, unread_runs};
 use dasrust_core::values::tolerance::MAX_SHIFT;
 
 use crate::error::{Error, Result};
-use crate::patch::Patch;
-use crate::spool::memory;
+use crate::spool::Planning;
 
 /// dascore's `patch_kind_attrs`: attrs patches of one kind share, which a
 /// merge never joins across.
@@ -39,19 +33,18 @@ pub const KINDS: [&str; 5] = [
 /// relatively, are never merged.
 pub const SAMPLING_TOLERANCE: f64 = 0.05;
 
-/// The plan merging `patches` along `dim`: its outputs, each one's members
-/// (rows of the relation, a row a patch in the order given) and its slice
-/// of its stretch's grid.
-pub(crate) fn planned(patches: &[Patch], dim: &str) -> Result<assemble::Planned> {
-    let paths: Vec<String> = (0..patches.len()).map(|k| format!("{SCHEME}{k}")).collect();
-    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-    let rel = Arc::new(memory::relation(patches, &paths)?);
-    let over = over::presented(
-        (rel.clone(), rel.clone()),
-        &Residuals::default(),
-        (dim, false),
-        (),
-    );
+/// The plan merging a spool's rows along `dim`, as the bindings plan
+/// `chunk(dim=None)` over theirs: its outputs, each one's members (rows of
+/// the planning's relation) and its slice of its stretch's grid. A
+/// selection by samples resolves against each whole patch, so its rows are
+/// not cut where planning joins them.
+pub(crate) fn planned(planning: Planning, dim: &str) -> Result<assemble::Planned> {
+    let Planning {
+        over,
+        residuals,
+        runs,
+    } = planning;
+    let stale: Vec<String> = over.trimmed(&residuals).into_iter().collect();
     let kinds: Vec<String> = KINDS.iter().map(|k| k.to_string()).collect();
     let args = Args {
         name: dim,
@@ -63,16 +56,16 @@ pub(crate) fn planned(patches: &[Patch], dim: &str) -> Result<assemble::Planned>
         sampling_tolerance: SAMPLING_TOLERANCE,
         raise_missing: true,
         starts: &over.starts,
-        runs: &runs(patches, &rel, dim)?,
+        runs: &runs,
         labels: &HashMap::new(),
-        cut: true,
+        cut: !residuals.local(),
         per_partition: false,
         data_size: false,
-        trimmed: &[],
+        trimmed: &stale,
         fill: false,
     };
     let mut host = Plain::default();
-    let planned = chunk::plan(&rel, &rel, &args, &mut host, &mut false);
+    let planned = chunk::plan(&over.rel, &over.cands, &args, &mut host, &mut false);
     if let Some(why) = host.declined {
         return Err(Error::unmerged(why));
     }
@@ -81,7 +74,7 @@ pub(crate) fn planned(patches: &[Patch], dim: &str) -> Result<assemble::Planned>
         mode: Mode::Chunk,
         count: None,
         conflict: Conflict::Raise,
-        rows: rel,
+        rows: over.rel,
         dim: dim.to_string(),
         raw: false,
         ranged: over.ranged,
@@ -90,18 +83,6 @@ pub(crate) fn planned(patches: &[Patch], dim: &str) -> Result<assemble::Planned>
         stretches: plan.outputs.iter().map(|o| o.stretch.clone()).collect(),
         members: plan.members_by_output(),
     })
-}
-
-/// The runs of the rows whose definitions the relation holds without
-/// them, more than it keeps, read from each row's patch.
-fn runs(patches: &[Patch], rel: &Relation, dim: &str) -> Result<HashMap<usize, Vec<RunRow>>> {
-    let mut out = HashMap::new();
-    for i in unread_runs(rel, dim, false) {
-        if let Some(Coord::Numeric(c)) = patches[i].coords().entry(dim).map(|e| &e.coord) {
-            out.insert(i, Def::of_numeric(c, usize::MAX)?.runs);
-        }
-    }
-    Ok(out)
 }
 
 /// The planner's host without Python: dascore's defaults, and no units

@@ -30,7 +30,10 @@ use crate::patch::Patch;
 use crate::select::{Query, Samples};
 
 pub(crate) mod memory;
+mod planning;
 mod query;
+
+pub(crate) use planning::Planning;
 
 use query::{Narrowing, Step};
 
@@ -170,18 +173,11 @@ impl Spool {
     /// touch or overlap along it, of one kind and with equal other
     /// coordinates, in the planner's order, lazy until viewed or loaded.
     /// What needs units converted or dtypes promoted is declined as
-    /// `Error::Unmerged` (`docs/design/rust-api.md`, §2.7).
-    /// Members a selection left no samples along `dim` are left out, as
-    /// dascore drops the rows a selection empties.
+    /// `Error::Unmerged` (`docs/design/rust-api.md`, §2.7). It plans over
+    /// the rows the view presents under its selections, as dascore's
+    /// spool plans over its frame, those a selection emptied left out.
     pub fn merge(&self, dim: &str) -> Result<Spool> {
-        let mut members = vec![];
-        for &row in self.rows()? {
-            let member = self.member(row)?;
-            if along(&member, dim) != Some(0) || along(&self.0.source.patch(row)?, dim) == Some(0) {
-                members.push(member);
-            }
-        }
-        Spool::new(crate::merge::merge(&members, dim)?)
+        Spool::new(crate::merge::merge(self, dim)?)
     }
 
     /// The spool of the members these queries select (`Spool.select`): a
@@ -307,7 +303,7 @@ impl Spool {
     }
 
     /// The member of a row: its patch, each selection applied in turn.
-    fn member(&self, row: i64) -> Result<Patch> {
+    pub(crate) fn member(&self, row: i64) -> Result<Patch> {
         let mut patch = self.0.source.patch(row)?;
         for step in &self.0.steps {
             patch = step.apply(&patch)?;
@@ -342,13 +338,6 @@ impl Spool {
         view.give_runs(runs);
         Ok(())
     }
-}
-
-/// How many samples a patch holds along `dim`, None where it has no such
-/// dimension.
-fn along(patch: &Patch, dim: &str) -> Option<usize> {
-    let axis = patch.dims().iter().position(|d| d == dim)?;
-    Some(patch.shape()[axis])
 }
 
 impl std::fmt::Debug for Spool {

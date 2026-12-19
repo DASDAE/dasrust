@@ -275,6 +275,23 @@ class TestMerged:
         _assert_refused(patches, refused)
         _assert_merged([_trace(0, 10, **{name: "a"}), _trace(10, 10, **{name: "a"})])
 
+    def test_outputs_after_a_selection_keep_dascores_order(self):
+        """Outputs in the order dascore plans the selected rows in."""
+
+        def tagged(labels, tag):
+            data = np.arange(len(labels), dtype="f4")
+            coords = {"time": np.array(labels, "f8")}
+            return dasrust.Patch(
+                data=data, coords=coords, dims=("time",), attrs={"tag": tag}
+            )
+
+        patches = [
+            tagged(range(20, 28), "a"),
+            tagged([20, 21, 22, 23, 26, 27, 28, 29], "b"),
+        ]
+        outs = _assert_merged(patches, time=(20.5, None))
+        assert [x["attrs"]["tag"] for x in outs] == ["b", "a"]
+
     def test_a_patch_given_twice_is_one_member(self):
         """A spool holds a patch given twice once, as dascore's does."""
         patch = _trace(0, 10)
@@ -474,6 +491,29 @@ class TestSeeded:
         """The spool cases' patches, mostly apart, along time and distance."""
         patches = [build_patch(dasrust, spec) for spec in spool_case(case)["patches"]]
         _assert_alike(patches, dim)
+
+    @pytest.mark.parametrize("window", ["samples", "upper", "lower"])
+    @pytest.mark.parametrize("dim", ["time", "distance"])
+    @pytest.mark.parametrize("case", range(40))
+    def test_spool_cases_selected(self, case, dim, window):
+        """Selected first: past each member's first sample, or by value
+        from a quarter of the labels up or to half of them.
+        """
+        patches = [build_patch(dasrust, spec) for spec in spool_case(case)["patches"]]
+        if window == "samples":
+            _assert_alike(patches, dim, samples=True, **{dim: (1, None)})
+            return
+        # bounds of the first family met, which the others may refuse
+        held = [p.get_coord(dim).values for p in patches if dim in p.coords.coord_map]
+        held = [x for x in held if held and x.dtype.kind == held[0].dtype.kind]
+        labels = np.sort(np.concatenate(held)) if held else np.array([])
+        if not len(labels) or labels.dtype.kind not in "iufMm":
+            return
+        bounds = {
+            "upper": (labels[len(labels) // 4], None),
+            "lower": (None, labels[len(labels) // 2]),
+        }
+        _assert_alike(patches, dim, **{dim: bounds[window]})
 
 
 class TestConfig:

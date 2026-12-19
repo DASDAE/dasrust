@@ -107,7 +107,9 @@ pub(crate) struct Indexed {
     /// The host of the update that built or updated it, if one ran, with
     /// what it scanned and skipped.
     host: Native,
-    /// How it was opened, which an update opens it as again.
+    /// How it was opened, which an update opens it as again: the directory
+    /// and the map's folder made absolute then, so a change of the working
+    /// directory since moves neither.
     opened: (PathBuf, Option<PathBuf>, Option<Decode>),
     /// The `max_shift` its files are read under; None where the index
     /// records a snap other than the formats' defaults, which no kernel
@@ -157,12 +159,14 @@ impl Indexed {
 
     /// The index of `root` opened, its decode adopted, no update run.
     fn unread(root: &Path, map_dir: Option<&Path>, decode: Option<&Decode>) -> Result<Indexed> {
+        let root = absolute(root)?;
+        let map_dir = map_dir.map(absolute).transpose()?;
+        let map_dir = map_dir.as_deref();
         let opened = (
-            root.to_path_buf(),
+            root.clone(),
             map_dir.map(Path::to_path_buf),
             decode.cloned(),
         );
-        let root = absolute(root)?;
         if !root.is_dir() {
             let (kind, why) = match root.exists() {
                 true => (std::io::ErrorKind::NotADirectory, "is not a directory"),
@@ -535,6 +539,25 @@ mod tests {
                 "it is DASDAE 1, which needs dascore's reader",
             ]
         );
+    }
+
+    /// A spool opened by a relative path updates the directory it opened,
+    /// wherever the working directory is then: it holds the path absolute.
+    #[test]
+    fn a_relative_root_is_held_absolute() {
+        let dir = folder("relative");
+        let here = std::env::current_dir().unwrap();
+        let up = here.components().count() - 1;
+        let relative: PathBuf = std::iter::repeat_n(Component::ParentDir, up)
+            .map(|c| c.as_os_str().to_owned())
+            .chain(dir.components().skip(1).map(|c| c.as_os_str().to_owned()))
+            .collect();
+        assert!(relative.is_relative());
+        let map = dir.join("map");
+        let map_relative = relative.join("map");
+        let indexed = Indexed::open(&relative, Some(&map_relative), None).unwrap();
+        assert_eq!(indexed.opened.0, dir.to_path_buf());
+        assert_eq!(indexed.opened.1.as_deref(), Some(map.as_path()));
     }
 
     /// The read of a member whose file is gone names the file.

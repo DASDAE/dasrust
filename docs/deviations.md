@@ -236,6 +236,12 @@ An attr named as a structural index column (`dtype`, `patch`, `source_path` and 
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_reserved_names_are_left_out_unwarned`.
 
+### A merge across a gap does not warn
+
+A merge by a `tolerance` in steps that joins a seam wider than 1.5 steps refits its stretch's grid across the gap, as dascore's does, but without a warning, where dascore warns `There is a gap in the patch along dimension ... lengthening their sampling step.` The outputs are dascore's.
+
+Test: `tests/rust_api/test_merge.py::TestOptions::test_tolerance_in_steps`.
+
 ### A float bound of -0.0 is 0.0
 
 The Rust API states a float bound or grid term of -0.0 as 0.0, as dascore's index gives it back once dascore writes -0.0 as 0.0 (DASDAE/dascore#1834), and as dascore 1.0.0b1's does on SQLite before 3.55.0, which stores an integral REAL as an integer. On SQLite 3.55.0 or later, 1.0.0b1's index keeps the sign, so a descending float distance whose first label is -0.0 merges there from -0.0, under another id. dasrust's Python follows the SQLite its Python links until the pin includes the fix.

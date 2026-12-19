@@ -26,6 +26,7 @@ use dasrust_core::relation::{Bounds, CoordCol, Def, Family, Relation};
 
 use crate::coords::MAX_INDEX_RUNS;
 use crate::error::{Error, Result};
+use crate::merge::Merge;
 use crate::patch::Patch;
 use crate::select::{Patterns, Query, Samples};
 
@@ -224,8 +225,14 @@ impl Spool {
         loaded.into_iter().collect()
     }
 
-    /// The spool of the members merged along `dim` (`Spool.chunk(dim=None)`
-    /// under dascore's defaults): an output each stretch of members that
+    /// The spool of the members merged along `dim` under dascore's defaults:
+    /// `merge_with(dim, &Merge::default())`.
+    pub fn merge(&self, dim: &str) -> Result<Spool> {
+        self.merge_with(dim, &Merge::default())
+    }
+
+    /// The spool of the members merged along `dim` by these options
+    /// (`Spool.chunk(dim=None, ...)`): an output each stretch of members that
     /// touch or overlap along it, of one kind and with equal other
     /// coordinates, in the planner's order. It plans over the rows the view
     /// presents under its selections, as dascore's spool plans over its
@@ -234,9 +241,11 @@ impl Spool {
     /// of the merged spool reaches it, and refused there where its members
     /// cannot merge, as dascore assembles one; its samples are read only
     /// when viewed or loaded. What needs units converted or dtypes promoted
-    /// is declined as `Error::Unmerged` (`docs/design/rust-api.md`, §2.7).
-    pub fn merge(&self, dim: &str) -> Result<Spool> {
-        let (merged, rows) = crate::merge::merged(self, dim)?;
+    /// is declined as `Error::Unmerged`, and an option set to what only
+    /// dascore merges by as `Error::NeedsDascore` (`docs/design/rust-api.md`,
+    /// §2.7).
+    pub fn merge_with(&self, dim: &str, options: &Merge) -> Result<Spool> {
+        let (merged, rows) = crate::merge::merged(self, dim, options)?;
         Ok(Spool::based(Arc::new(merged), rows))
     }
 

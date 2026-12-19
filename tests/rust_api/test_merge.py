@@ -173,6 +173,35 @@ def _assert_after(patches, steps, dim="time"):
     return rust
 
 
+def _assert_options(patches, dim="time", **options):
+    """Rust merges the patches along `dim` by `chunk`'s `options` as Python
+    does: each output, or the refusal its read gives, or the merge's own.
+    """
+
+    def python():
+        spool = dasrust.spool(patches).chunk(**{dim: None}, **options)
+        return spool, len(spool)
+
+    made, refused = _outcome(python)
+    after = [("merge", dim, options)]
+    rust, declined = _outcome(
+        lambda: RUST.spool(patches, [], members="each", after=after)
+    )
+    if refused is not None or declined is not None:
+        assert type(declined) is type(refused), (refused, declined)
+        assert str(declined) == str(refused)
+        return []
+    (spool, length), (count, outputs, _) = made, rust
+    assert count == length
+    for k, got in enumerate(outputs):
+        patch, error = _outcome(lambda k=k: spool[k])
+        if error is not None:
+            assert type(got) is type(error) and str(got) == str(error)
+            continue
+        _assert_same(got, patch)
+    return outputs
+
+
 def _assert_refused(patches, error, dim="time"):
     """Both refuse the merge with `error` and the same message."""
     with pytest.raises(error) as python:
@@ -675,6 +704,79 @@ class TestSeeded:
             "lower": (None, labels[len(labels) // 2]),
         }
         _assert_alike(patches, dim, **{dim: bounds[window]})
+
+
+class TestOptions:
+    """`chunk`'s merge options, those the Rust API merges by as Python
+    does, and those it leaves to dascore.
+    """
+
+    @pytest.mark.parametrize(
+        "group", [None, "shot", ["shot", "tag"], ["tag"], "tag", [], "nope"]
+    )
+    def test_group(self, group):
+        """Members part by the attrs named, the kind attrs only where none
+        are, and are refused where they disagree on one not named; a name no
+        member holds is refused.
+        """
+        patches = [
+            _trace(0, 10, shot="1"),
+            _trace(10, 10, shot="1"),
+            _trace(20, 10, shot="2"),
+            _trace(30, 10, shot="2", tag="b"),
+        ]
+        outputs = _assert_options(patches, group=group)
+        assert len(outputs) == (3 if group == ["shot", "tag"] else 0)
+
+    @pytest.mark.parametrize("missing", ["raise", "drop"])
+    def test_on_missing_dim(self, missing):
+        """A member lacking the dimension is refused, or left out."""
+        patches = [_along(0, 5, "m"), _along(5, 5, "m"), _trace(0, 10)]
+        _assert_options(patches, "distance", on_missing_dim=missing)
+
+    @pytest.mark.parametrize(
+        "max_shift", [0.0, 0.1, 0.2, 0.35, 0.49, 0.5, -0.1, np.nan]
+    )
+    @pytest.mark.parametrize("late", [0, 1500, 3000, 4500])
+    def test_max_shift(self, max_shift, late):
+        """A seam that far from one step joins, its grid moving a label of
+        the output; a `max_shift` past dascore's bounds is refused.
+        """
+        patches = [_trace(0, 10), _trace(10, 10, late=late), _trace(20, 10)]
+        _assert_options(patches, max_shift=max_shift)
+
+    @pytest.mark.filterwarnings("ignore:There is a gap in the patch")
+    @pytest.mark.parametrize("steps", [0.0, 1.0, 1.5, 2.5, 4.0, np.inf, -1.0, np.nan])
+    @pytest.mark.parametrize("gap", [0, 1, 2, 3])
+    def test_tolerance_in_steps(self, steps, gap):
+        """Seams up to that many steps wide join, the stretch's grid refit
+        across them; a tolerance dascore cannot read is refused.
+        """
+        patches = [_trace(0, 10), _trace(10 + gap, 10), _trace(20 + 2 * gap, 10)]
+        _assert_options(patches, tolerance=steps)
+
+    def test_options_together(self):
+        """Each option as given, the others' defaults kept."""
+        patches = [
+            _trace(0, 10, shot="1"),
+            _trace(12, 10, late=3000, shot="1"),
+            _trace(22, 10, shot="2"),
+        ]
+        _assert_options(patches, group="shot", tolerance=3.0, max_shift=0.4)
+
+    @pytest.mark.parametrize(
+        "options",
+        [{"conflict": "drop"}, {"conflict": "keep_first"}, {"tolerance": "20 ms"}],
+    )
+    def test_options_left_to_dascore(self, options):
+        """A conflict policy and a tolerance in units are merged only by
+        dascore, which the Rust API says.
+        """
+        patches = [_trace(0, 10), _trace(10, 10)]
+        after = [("merge", "time", options)]
+        with pytest.raises(ValueError, match="dascore is needed") as rust:
+            RUST.spool(patches, [], after=after)
+        assert next(iter(options)) in str(rust.value)
 
 
 class TestConfig:

@@ -6,8 +6,9 @@
 #![cfg(feature = "spool")]
 
 use dasrust::{
-    Attrs, Data, Error, Kind, Label, Labels, Patch, Query, Range, Ratio, Result, Samples, Spool,
-    Value, coordinate, exact_time, labels, manager, range,
+    Attrs, Conflict, Data, Error, Kind, Label, Labels, MAX_SHIFT, Merge, Missing, Patch, Query,
+    Range, Ratio, Result, Samples, Spool, Tolerance, Value, coordinate, exact_time, labels,
+    manager, range,
 };
 
 const T0: i64 = 1_700_000_000_000_000_000;
@@ -464,4 +465,85 @@ fn windows_of_a_file_merge_into_its_samples() {
     assert!(ordered.is_some());
     assert_eq!(id(&[(200, 299), (0, 99), (100, 199)]), ordered);
     assert_eq!(id(&[(100, 299), (0, 149)]), id(&[(0, 149), (150, 299)]));
+}
+
+/// The members merged along time by these options.
+fn merge_by(patches: &[Patch], options: &Merge) -> Result<Vec<Patch>> {
+    Spool::new(patches.to_vec())?
+        .merge_with("time", options)?
+        .iter()
+        .collect()
+}
+
+/// `merge` is `merge_with` dascore's defaults, which no option set changes.
+#[test]
+fn a_merge_is_one_by_the_default_options() {
+    let parts = [trace("A", 0, 10), trace("A", 10, 10), trace("B", 20, 10)];
+    let by_default = merge_by(&parts, &Merge::default()).unwrap();
+    assert_eq!(shapes(&by_default), shapes(&merge(&parts, "time").unwrap()));
+    let stated = Merge::default()
+        .group(["tag"])
+        .on_missing_dim(Missing::Raise)
+        .max_shift(MAX_SHIFT.0);
+    assert_eq!(
+        shapes(&merge_by(&parts, &stated).unwrap()),
+        [[1, 20], [1, 10]]
+    );
+}
+
+/// A seam a step and a third wide joins under a `max_shift` past a third,
+/// or a tolerance of two steps; a gap of a sample needs that tolerance.
+#[test]
+fn seams_join_by_max_shift_and_tolerance() {
+    let late = [trace("A", 0, 10), trace_at("A", 10, 10, STEP / 3)];
+    assert_eq!(shapes(&merge(&late, "time").unwrap()), [[1, 10], [1, 10]]);
+    let shifted = merge_by(&late, &Merge::default().max_shift(0.4)).unwrap();
+    assert_eq!(shapes(&shifted), [[1, 20]]);
+    let gapped = [trace("A", 0, 10), trace("A", 11, 10)];
+    let tolerated = merge_by(&gapped, &Merge::default().tolerance(Tolerance::Steps(2.0)));
+    assert_eq!(shapes(&tolerated.unwrap()), [[1, 20]]);
+}
+
+/// Options dascore refuses are refused with its message as it plans.
+#[test]
+fn options_dascore_refuses_are_refused_as_it_refuses_them() {
+    let parts = [trace("A", 0, 10)];
+    let refused = |options: Merge| match merge_by(&parts, &options) {
+        Err(e) => (e.kind(), e.to_string()),
+        Ok(_) => panic!("a refusal"),
+    };
+    let (kind, message) = refused(Merge::default().max_shift(0.5));
+    assert_eq!(kind, Some(Kind::Parameter));
+    assert!(
+        message.ends_with("0 <= max_shift < 0.5, got 0.5."),
+        "{message}"
+    );
+    let (_, message) = refused(Merge::default().tolerance(Tolerance::Steps(-1.0)));
+    assert!(message.ends_with("The tolerance for 'time' must not be negative, got -1.0."));
+    let (kind, message) = refused(Merge::default().group(["nope"]));
+    assert_eq!(kind, Some(Kind::InvalidSpoolQuery));
+    assert!(
+        message.ends_with("group attribute(s) ['nope'] do not exist on any patch in the spool.")
+    );
+}
+
+/// A conflict policy or a tolerance in units is refused as only dascore's,
+/// naming it, before anything is planned.
+#[test]
+fn options_only_dascore_merges_by_need_it() {
+    let parts = [trace("A", 0, 10), trace("A", 10, 10)];
+    let options = [
+        (Merge::default().conflict(Conflict::Drop), "conflict"),
+        (Merge::default().conflict(Conflict::KeepFirst), "conflict"),
+        (
+            Merge::default().tolerance(Tolerance::Quantity("20 ms".into())),
+            "tolerance",
+        ),
+    ];
+    for (options, named) in options {
+        let Err(Error::NeedsDascore { why, .. }) = merge_by(&parts, &options) else {
+            panic!("dascore needed for {options:?}");
+        };
+        assert!(why.contains(named), "{why}");
+    }
 }

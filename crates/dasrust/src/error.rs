@@ -40,6 +40,11 @@ pub enum Error {
     /// (`docs/design/rust-api.md`, §2.7).
     #[non_exhaustive]
     Unmerged { why: String, output: Option<String> },
+    /// What only dascore does, and why: a merge option set to what this
+    /// crate does not merge by (`docs/design/rust-api.md`, §2.7). A caller
+    /// with dascore installed may ask it instead.
+    #[non_exhaustive]
+    NeedsDascore { why: String },
     /// The engine's refusal, as dascore would raise it.
     Core(EngineError),
 }
@@ -147,6 +152,7 @@ impl fmt::Display for Error {
                 f,
                 "The patches were not merged into the output of {output}: {why}."
             ),
+            Error::NeedsDascore { why } => write!(f, "dascore is needed: {why}."),
             Error::Core(e) => write!(f, "{e}"),
         }
     }

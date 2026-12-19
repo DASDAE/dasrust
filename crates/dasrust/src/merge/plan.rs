@@ -1,7 +1,7 @@
 //! A merge's plan: the core's chunk planner in merge mode over a spool's
-//! rows, as `chunk(dim=None)` plans them under dascore's
-//! defaults: no tolerance, its `max_shift`, kind attrs and sampling
-//! tolerance, and conflicts raised. Units are read by the core's table,
+//! rows, as `chunk(dim=None)` plans them under the options given, and
+//! dascore's kind attrs and sampling tolerance. Units are read by the
+//! core's table,
 //! and a member whose labels would be converted is declined where its
 //! output is assembled.
 
@@ -18,8 +18,8 @@ use dasrust_core::plan::report::{LabelKind, Tolerances};
 use dasrust_core::plan::seams::Tolerance;
 use dasrust_core::relation::Relation;
 use dasrust_core::units::{self, registry::Reads};
-use dasrust_core::values::tolerance::MAX_SHIFT;
 
+use super::options::Resolved;
 use crate::error::{Error, Result};
 use crate::spool::{Planning, token};
 
@@ -43,7 +43,11 @@ pub const SAMPLING_TOLERANCE: f64 = 0.05;
 /// outputs' rows, as a spool of them presents them (`_output_records`). A
 /// selection by samples resolves against each whole patch, so its rows are
 /// not cut where planning joins them.
-pub(crate) fn planned(planning: Planning, dim: &str) -> Result<(assemble::Planned, Relation)> {
+pub(crate) fn planned(
+    planning: Planning,
+    dim: &str,
+    options: &Resolved,
+) -> Result<(assemble::Planned, Relation)> {
     let Planning {
         over,
         residuals,
@@ -57,10 +61,10 @@ pub(crate) fn planned(planning: Planning, dim: &str) -> Result<(assemble::Planne
         merge: true,
         keep_partial: false,
         conflict: Conflict::Raise,
-        group: None,
+        group: options.group.as_deref(),
         kind_names: &kinds,
         sampling_tolerance: SAMPLING_TOLERANCE,
-        raise_missing: true,
+        raise_missing: options.raise_missing,
         starts: &over.starts,
         runs: &runs,
         labels: &HashMap::new(),
@@ -70,7 +74,12 @@ pub(crate) fn planned(planning: Planning, dim: &str) -> Result<(assemble::Planne
         trimmed: &stale,
         fill: false,
     };
-    let mut host = Plain::default();
+    let mut host = Plain {
+        dim,
+        options,
+        tolerance: None,
+        declined: None,
+    };
     // a collapse's members are planned by position, as a frame of members
     // carries no row ids of its own
     let planned = match over.raw {
@@ -121,12 +130,15 @@ pub(crate) fn planned(planning: Planning, dim: &str) -> Result<(assemble::Planne
 /// dascore's planner does; a unit the core leaves to pint is declined, and
 /// planning stops there. Converting a member's labels is assembly's, which
 /// declines it (`output`).
-#[derive(Default)]
-struct Plain {
+struct Plain<'a> {
+    dim: &'a str,
+    options: &'a Resolved,
+    /// The tolerance, once the planner has read it.
+    tolerance: Option<Tolerance>,
     declined: Option<String>,
 }
 
-impl Plain {
+impl Plain<'_> {
     fn decline(&mut self, why: String) -> CoreError {
         let error = CoreError::text(Kind::NotImplemented, why.clone());
         self.declined.get_or_insert(why);
@@ -134,7 +146,7 @@ impl Plain {
     }
 }
 
-impl Units for Plain {
+impl Units for Plain<'_> {
     fn base(&mut self, unit: &str) -> CoreResult<String> {
         match units::simplest(Some(unit), &mut Reads::default()) {
             Some(base) => Ok(base.unwrap_or_default()),
@@ -158,17 +170,20 @@ impl Units for Plain {
     }
 }
 
-impl Tolerances for Plain {
+impl Tolerances for Plain<'_> {
     fn begin(&mut self) -> CoreResult<f64> {
-        Ok(MAX_SHIFT.0)
+        let (tolerance, max_shift) = self.options.checked(self.dim)?;
+        self.tolerance = tolerance;
+        Ok(max_shift)
     }
 
+    /// A tolerance in steps, whatever the labels and their units.
     fn resolve(&mut self, _: LabelKind, _: Option<Option<&str>>) -> CoreResult<Option<Tolerance>> {
-        Ok(None)
+        Ok(self.tolerance)
     }
 }
 
-impl Host for Plain {
+impl Host for Plain<'_> {
     /// Asked only of a policy other than "raise", which a merge here never
     /// is.
     fn converted_dtype(&mut self, _: &str, from: &str, to: &str) -> CoreResult<Option<Arc<str>>> {

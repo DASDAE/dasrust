@@ -11,9 +11,11 @@
 mod attrs;
 mod grid;
 mod labels;
+mod options;
 mod output;
 mod plan;
 
+pub use options::{Conflict, Merge, Missing, Tolerance};
 pub use plan::{KINDS, SAMPLING_TOLERANCE};
 
 use dasrust_core::assemble::Planned;
@@ -69,13 +71,15 @@ impl Source for Merged {
     }
 }
 
-/// The spool's members merged along `dim`: the outputs, an output a
-/// stretch of members that touch or overlap, and their rows, in the
-/// planner's order. Planning refuses what dascore's planning refuses.
-pub(crate) fn merged(spool: &Spool, dim: &str) -> Result<(Merged, Relation)> {
+/// The spool's members merged along `dim` by these options: the outputs,
+/// an output a stretch of members that touch or overlap, and their rows,
+/// in the planner's order. Planning refuses what dascore's planning
+/// refuses.
+pub(crate) fn merged(spool: &Spool, dim: &str, options: &Merge) -> Result<(Merged, Relation)> {
+    let options = options.resolved()?;
     let planning = spool.planning(dim)?;
     let (parent, outer) = (planning.parent.clone(), planning.over.outer.clone());
-    let (plan, rows) = plan::planned(planning, dim)?;
+    let (plan, rows) = plan::planned(planning, dim, &options)?;
     let regrids = plan.members.iter().map(|_| Default::default()).collect();
     let merged = Merged {
         plan,

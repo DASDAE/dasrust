@@ -9,7 +9,7 @@ use std::collections::hash_map::Entry;
 use std::path::PathBuf;
 
 use arrow_array::{BooleanArray, Int64Array, StringArray};
-use dasrust::{Patch, Query, Range, Spool, Value};
+use dasrust::{Conflict, Merge, Missing, Patch, Query, Range, Spool, Tolerance, Value};
 use dasrust_core::catalog::frame::framed;
 use dasrust_core::relation::{AttrValues, Bounds, Relation};
 use pyo3::exceptions::PyTypeError;
@@ -41,7 +41,8 @@ fn merge_defaults() -> (Vec<&'static str>, f64, f64) {
 /// A Rust spool of `patches`, an instance given twice given once, or of
 /// the patches the Rust API reads at `path`, put through `steps` in turn,
 /// each `(queries, samples)`, each spool's members read after it is made
-/// where `realize`, then through `after` in turn, each `("merge", dim)`,
+/// where `realize`, then through `after` in turn, each `("merge", dim)` or
+/// `("merge", dim, options)`, `chunk`'s keywords for a merge,
 /// `("select", queries)` or `("iselect", queries)`: its length, its members
 /// as the patch hooks give a patch, made by `members` (`"iter"`, `"get"` or
 /// `"load_all"`, or `"each"`, each by `get` or the error it raised), and
@@ -73,9 +74,15 @@ fn spool<'py>(
         }
     }
     for op in after.into_iter().flat_map(|a| a.iter()) {
-        let (kind, arg): (String, Bound<'py, PyAny>) = op.extract()?;
+        let op = op.cast_into::<PyTuple>()?;
+        let (kind, arg): (String, Bound<'py, PyAny>) =
+            (op.get_item(0)?.extract()?, op.get_item(1)?);
         spool = match kind.as_str() {
-            "merge" => Ok(spool.merge(arg.extract::<&str>()?)),
+            "merge" => {
+                let options = op.get_item(2).ok();
+                let options = options.map(|o| merge_in(o.cast()?)).transpose()?;
+                Ok(spool.merge_with(arg.extract::<&str>()?, &options.unwrap_or_default()))
+            }
             "select" => selected(&spool, arg.cast::<PyDict>()?, false),
             "iselect" => selected(&spool, arg.cast::<PyDict>()?, true),
             other => return Err(PyTypeError::new_err(format!("no step {other:?}"))),
@@ -125,6 +132,36 @@ fn selected(
             .collect::<PyResult<Vec<_>>>()?;
         spool.select(&asked)
     })
+}
+
+/// `chunk`'s merge options as Rust ones: a tolerance a number of steps or
+/// a quantity's text, `group` a name or several; None the default.
+fn merge_in(options: &Bound<'_, PyDict>) -> PyResult<Merge> {
+    let mut merge = Merge::default();
+    for (name, value) in options.iter().filter(|(_, v)| !v.is_none()) {
+        merge = match name.extract::<&str>()? {
+            "tolerance" => merge.tolerance(match value.extract::<String>() {
+                Ok(text) => Tolerance::Quantity(text),
+                Err(_) => Tolerance::Steps(value.extract()?),
+            }),
+            "conflict" => merge.conflict(match value.extract::<&str>()? {
+                "raise" => Conflict::Raise,
+                "drop" => Conflict::Drop,
+                _ => Conflict::KeepFirst,
+            }),
+            "group" => match value.extract::<String>() {
+                Ok(one) => merge.group([one]),
+                Err(_) => merge.group(value.extract::<Vec<String>>()?),
+            },
+            "on_missing_dim" => merge.on_missing_dim(match value.extract::<&str>()? {
+                "raise" => Missing::Raise,
+                _ => Missing::Drop,
+            }),
+            "max_shift" => merge.max_shift(value.extract()?),
+            other => return Err(PyTypeError::new_err(format!("no merge option {other:?}"))),
+        };
+    }
+    Ok(merge)
 }
 
 /// Dasrust patches as Rust ones, each instance once: those dascore's

@@ -28,7 +28,7 @@ On a published release:
 
 1. **version:** checks that the tag is `v` and the workspace's version, and that its commit is on `main`, and stops the release where either is not.
 2. **ci:** runs `ci.yml` in full, as on a pull request.
-3. **wheels:** one stable-ABI wheel (`cp313-abi3`, CPython 3.13 and later) on each platform's own runner: Linux x86_64 and aarch64 (manylinux 2.28), macOS arm64 and x86_64, Windows x86_64.
+3. **wheels:** one stable-ABI wheel (`cp313-abi3`, CPython 3.13 and later) on each platform's own runner: Linux x86_64 and aarch64 (manylinux 2.28), macOS arm64 and x86_64, Windows x86_64. They build on the Rust `release.yml` names, raised by hand, with the extension stripped.
 4. **sdist:** the sdist, and a wheel built from it and installed, running `scripts/smoke.py` as step 5 does, so the sdist holds everything a build reads and the wheel it gives reads as the others do.
 5. **smoke:** each wheel installed from its artifact on its platform, its dependencies from PyPI, running `scripts/smoke.py`: the version, a native read of `tests/data/mseed_small.mseed`, and a selection from it.
 6. **dist:** every wheel's and the sdist's metadata checked as PyPI reads it.

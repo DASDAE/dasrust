@@ -89,12 +89,15 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.UV_PYTHON }}
+      # A fixed Rust, raised by hand, so a release builds as its dry run did;
+      # the extension stripped of its symbol table.
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           maturin-version: v1.16.0
+          rust-toolchain: "1.100.1"
           target: ${{ matrix.target }}
           manylinux: "2_28"
-          args: --release --locked --out dist
+          args: --release --locked --strip --out dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.name }}

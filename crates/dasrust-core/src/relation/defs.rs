@@ -188,6 +188,7 @@ impl Defs {
 
 mod of_coords {
     use super::*;
+    use crate::coords::float_grid::{FloatTerms, Linspace};
     use crate::coords::numeric::NumericCoord;
     use crate::coords::string::StringCoord;
     use crate::coords::summary::summary;
@@ -202,9 +203,25 @@ mod of_coords {
             Num::Time(t, ty) => convert_ticks(t, ty, TimeTy::ns(ty.delta)).map(Bound::Ticks),
             v => {
                 let x = v.as_f64();
-                (!x.is_nan()).then_some(Bound::Num(x))
+                (!x.is_nan()).then_some(Bound::Num(real(x)))
             }
         }
+    }
+
+    /// A float as a SQLite REAL column gives it back: -0.0, which it
+    /// stores as the integer 0, as 0.0.
+    fn real(x: f64) -> f64 {
+        x + 0.0
+    }
+
+    /// A float grid's terms as the index stores them, in REAL columns.
+    fn stored_terms(terms: FloatTerms) -> FloatTerms {
+        let grid = Linspace {
+            origin: real(terms.grid.origin),
+            step: real(terms.grid.step),
+            ..terms.grid
+        };
+        FloatTerms { grid, ..terms }
     }
 
     impl Def {
@@ -261,7 +278,7 @@ mod of_coords {
                 max: bound(s.max),
                 step,
                 terms: terms.transpose()?,
-                float: s.float,
+                float: s.float.map(stored_terms),
                 run_count: Some(s.run_count as i64),
                 direction: s.direction,
                 runs,

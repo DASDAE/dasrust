@@ -6,8 +6,8 @@
 #![cfg(all(feature = "spool", feature = "readers"))]
 
 use dasrust::{
-    Attrs, Data, Error, Kind, Patch, Query, Range, Ratio, Result, Spool, Value, exact_time, labels,
-    manager, range,
+    Attrs, Data, Error, Kind, Label, Patch, Query, Range, Ratio, Result, Spool, Value, coordinate,
+    exact_time, labels, manager, range,
 };
 
 const T0: i64 = 1_700_000_000_000_000_000;
@@ -106,6 +106,31 @@ fn a_member_a_tenth_of_a_sample_late_moves_onto_the_grid_and_into_the_id() {
     assert_eq!(id(&on), Some("7fe520aa12d1cee73f65005753eaaacb".into()));
     let late = [trace("A", 0, 100), trace_at("A", 100, 100, 1_000_000)];
     assert_eq!(id(&late), Some("f6dbbdf74a6376eb5169a537b10d75d5".into()));
+}
+
+/// A descending distance whose first label is -0.0 merges from 0.0, as
+/// dascore's index stores the bound, and its grid starts there.
+#[test]
+fn a_distance_down_from_negative_zero_merges_from_zero() {
+    let down = |start: f64, n: usize| {
+        let distance = range(-start, -1.0, n, None).unwrap();
+        let coords = manager(&["distance"], vec![("distance", None, distance)]).unwrap();
+        Patch::new(
+            Data::from_vec(vec![0f32; n], vec![n]).unwrap(),
+            coords,
+            Attrs::new(),
+        )
+        .unwrap()
+    };
+    let out = merge(&[down(0.0, 11), down(11.0, 8)], "distance").unwrap();
+    let first = coordinate(out[0].coords(), "distance")
+        .unwrap()
+        .start()
+        .unwrap();
+    assert!(
+        matches!(first, Some(Label::Float(x)) if x == 0.0 && x.is_sign_positive()),
+        "{first:?}"
+    );
 }
 
 #[test]

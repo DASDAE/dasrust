@@ -59,6 +59,34 @@ class TestSnapped:
         )
 
 
+def _from_negative_zero(dc):
+    """Descending float distances, the first of them -0.0, in two patches."""
+    starts = ((0.0, 11), (11.0, 8))
+    coords = [{"distance": -(start + np.arange(n))} for start, n in starts]
+    return dc.spool(
+        [
+            dc.Patch(data=np.zeros(len(c["distance"])), coords=c, dims=("distance",))
+            for c in coords
+        ]
+    )
+
+
+class TestNegativeZero:
+    """A float bound of -0.0 is stored as 0.0, as the index's SQLite stores it,
+    so a grid fitted from it starts at 0.0.
+    """
+
+    def test_merged(self):
+        """The merged distance starts at 0.0, and its id follows."""
+        merged = both(lambda dc: list(_from_negative_zero(dc).chunk(distance=None)))
+        assert not np.signbit(merged.value[0].get_coord("distance").values[0])
+
+    def test_contents(self):
+        """The contents state the bound as 0.0."""
+        contents = both(lambda dc: _from_negative_zero(dc).get_contents())
+        assert not np.signbit(contents.value["distance_max"].iloc[0])
+
+
 class TestText:
     """Text distances are stated and joined as text."""
 

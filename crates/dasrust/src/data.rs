@@ -905,6 +905,20 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_shape_past_what_can_be_addressed_is_refused() {
+        // no element, but strides of the other axes past an isize
+        let dtype = native::<f64>();
+        for shape in [vec![0, i64::MAX], vec![0, 1 << 62, 4], vec![i64::MAX, 0, 2]] {
+            let block = Block::empty(shape.clone(), dtype.clone(), Arc::from([]), Arc::from([]));
+            let data = Data::lazy(Recipe::new(block)).unwrap();
+            assert!(matches!(data.load(), Err(Error::Core(_))), "{shape:?}");
+        }
+        let fits = Block::empty(vec![0, 1 << 40], dtype, Arc::from([]), Arc::from([]));
+        let data = Data::lazy(Recipe::new(fits)).unwrap();
+        assert_eq!(data.view::<f64>().unwrap().shape(), [0, 1 << 40]);
+    }
+
+    #[test]
     fn a_fill_asking_for_its_own_data_is_refused() {
         let region = Arc::new(Loops {
             bytes: [2i32; 4].iter().flat_map(|v| v.to_ne_bytes()).collect(),

@@ -6,6 +6,7 @@
 use super::block::{Block, NEW_AXIS};
 use super::source::Source;
 use crate::error::{Error, Result};
+use crate::kernels::dense::c_layout;
 use crate::values::text::py_ints;
 
 pub fn validate(block: &Block) -> Result<()> {
@@ -55,10 +56,14 @@ pub fn validate(block: &Block) -> Result<()> {
         return fail("The members are not in canonical placement order.".into());
     }
     check_cover(block)?;
-    // the output's bytes are counted in a machine word
-    let item = block.dtype.dtype.itemsize() as i64;
-    let bytes = shape.iter().try_fold(item, |a, &n| a.checked_mul(n));
-    if bytes.is_none_or(|b| b > isize::MAX as i64) {
+    // the output is laid out in C order, which ndarray and a machine word
+    // must address, empty or not: an empty axis keeps the others' strides
+    let item = block.dtype.dtype.itemsize();
+    let lengths: Option<Vec<usize>> = shape.iter().map(|&n| usize::try_from(n).ok()).collect();
+    if lengths
+        .and_then(|lengths| c_layout(&lengths, item))
+        .is_none()
+    {
         return refused();
     }
     Ok(())

@@ -869,6 +869,26 @@ class TestDeviations:
         rust = RUST.spool(patches, [*steps, (later, False)], True, members)
         _same_members(rust, list(dasrust.spool(trimmed).select(**later)))
 
+    @pytest.mark.parametrize("label", ["*", ["A", "B"]])
+    def test_riders_restated_by_text_still_resolve(self, label):
+        """Text matching every label a cut left keeps the rows it restated
+        to read them, whose other riders a later range still reads: as
+        dascore selects without the text.
+        """
+        patch = dasrust.Patch(
+            data=np.arange(3.0),
+            coords={
+                "x": np.arange(3),
+                "label": ("x", np.array(["A", "B", "C"])),
+                "y": ("x", np.array([0.0, 5.0, 1.0])),
+            },
+            dims=("x",),
+        )
+        cut, later = {"x": (0, 1)}, {"y": (0, 10)}
+        rust = RUST.spool([patch], _stepped([cut, {"label": label}, later]))
+        _same_members(rust, _python([patch], _stepped([cut, later])).value[1])
+        assert list(rust[1][0]["coords"]["y"]["values"]) == [0.0, 5.0]
+
     def test_read_traces_select_by_their_codes(self):
         """Read traces select by their text coordinates, members lazy until
         loaded (dascore#1833).

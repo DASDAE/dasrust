@@ -54,6 +54,13 @@ struct Inner {
 trait Source: Send + Sync {
     /// The patch of a row, untrimmed.
     fn patch(&self, row: i64) -> Result<Patch>;
+
+    /// Whether the rows restate others', whose riders a cut left of
+    /// unknown range though no selection is left to apply, as dascore's
+    /// plan rows are.
+    fn restated(&self) -> bool {
+        false
+    }
 }
 
 /// A memory spool's patches, its row `k` the patch at `k - 1`.
@@ -83,6 +90,10 @@ impl Source for Restated {
         let row =
             found.ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))?;
         self.spool.member(*row)
+    }
+
+    fn restated(&self) -> bool {
+        true
     }
 }
 
@@ -333,7 +344,8 @@ impl Spool {
     /// from the members (`_resolving`, `load_coords`): a spool of the
     /// members as they are, with no selection left to apply.
     fn resolving(&self, bounded: &[&str]) -> Result<Spool> {
-        if self.0.steps.is_empty() || bounded.is_empty() {
+        let cut = !self.0.steps.is_empty() || self.0.source.restated();
+        if !cut || bounded.is_empty() {
             return Ok(self.clone());
         }
         // which names ride is the base's to say, before any row is read

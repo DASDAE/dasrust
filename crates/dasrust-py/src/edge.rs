@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pyo3::exceptions::{PyException, PyOverflowError, PyValueError};
+use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
@@ -29,8 +29,9 @@ pub fn units_text(py: Python<'_>, text: &str) -> PyResult<Option<Arc<str>>> {
     match crate::units::spelled(py, text) {
         Some(Some((spelled, back, hashes))) => {
             if !hashes {
-                let quantity = python!(py, "dascore.units", "get_quantity")?.call1((text,))?;
-                hashed(&quantity)?;
+                let text = PyString::new(py, text);
+                let quantity = python!(py, "dascore.units", "get_quantity")?.call1((&text,))?;
+                hashed(&text, &quantity)?;
             }
             if !back {
                 crate::units::hold(py, &spelled, Held::Text(Arc::from(text)));
@@ -47,7 +48,7 @@ pub fn units_text(py: Python<'_>, text: &str) -> PyResult<Option<Arc<str>>> {
 fn pint_units(value: &Bound<'_, PyAny>) -> PyResult<Option<Arc<str>>> {
     let py = value.py();
     let quantity = python!(py, "dascore.units", "get_quantity")?.call1((value,))?;
-    hashed(&quantity)?;
+    hashed(value, &quantity)?;
     let spelled: Option<String> = python!(py, "dascore.units", "get_quantity_str")?
         .call1((&quantity,))?
         .extract()?;
@@ -58,12 +59,24 @@ fn pint_units(value: &Bound<'_, PyAny>) -> PyResult<Option<Arc<str>>> {
     Ok(Some(spelled))
 }
 
-/// dascore's model hashes the quantity of units given, converting it to
-/// base units (`_to_unit_quantity`): its error where a float overflows.
-/// Its other refusals are left to where the engine makes them.
-fn hashed(quantity: &Bound<'_, PyAny>) -> PyResult<()> {
+/// dascore's model hashes the quantity of a units value given, converting
+/// it to base units (`_to_unit_quantity`): its error where a float
+/// overflows, and its refusal where the quantity has no hash, as an array
+/// magnitude has none. Its other refusals are left to where the engine
+/// makes them.
+fn hashed(value: &Bound<'_, PyAny>, quantity: &Bound<'_, PyAny>) -> PyResult<()> {
+    let py = value.py();
     match quantity.hash() {
-        Err(e) if e.is_instance_of::<PyOverflowError>(quantity.py()) => Err(e),
+        Err(e) if e.is_instance_of::<PyOverflowError>(py) => Err(e),
+        Err(e) if e.is_instance_of::<PyTypeError>(py) => {
+            let msg = format!("Units must name a single unit, got {}.", value.repr()?);
+            let refused = PyValueError::new_err(msg);
+            Err(crate::errors::validation_error(
+                py,
+                refused,
+                "NumericCoord",
+            )?)
+        }
         _ => Ok(()),
     }
 }

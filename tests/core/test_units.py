@@ -25,6 +25,7 @@ import numpy as np
 import pint
 import pytest
 from dascore.utils.downloader import fetch, fetcher
+from pydantic_core import ValidationError
 
 import dasrust
 from boundary import both
@@ -642,6 +643,17 @@ class TestOverflow:
         powers = (-310, -200, -103, -102, -50, 50, 102, 103, 200, 310)
         for units in [f"{u}**{e}" for u in POOL for e in powers]:
             assert made(dasrust, units) == made(dascore, units), units
+
+    def test_a_quantity_with_no_hash(self):
+        """An array magnitude is refused as dascore's model refuses it."""
+
+        def refused(dc):
+            units = du.get_registry().Quantity(np.array([1.0, 2.0]), "m")
+            with pytest.raises(ValidationError) as error:
+                dc.get_coord(data=np.array([1.0]), units=units)
+            return [e["msg"] for e in error.value.errors()]
+
+        assert refused(dasrust) == refused(dascore)
 
     def test_made_after_a_base_unit_change(self):
         """Within the bound, the base units it rests on are followed."""

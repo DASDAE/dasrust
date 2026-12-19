@@ -1165,8 +1165,8 @@ pub(super) fn along<T: Sample>(
         }
         Along::Normalize(norm) => {
             let divisor = match norm {
-                Norm::L1 => sum::lane_of(x, order, |v| v.abs()),
-                Norm::L2 => sum::lane_of(x, order, |v| v.abs() * v.abs()).sqrt(),
+                Norm::L1 => sum::valid_of(x, order, |v| v.abs()),
+                Norm::L2 => sum::valid_of(x, order, |v| v.abs() * v.abs()).sqrt(),
                 Norm::Max => largest_magnitude(x),
                 Norm::Bit => {
                     out.zip_mut_with(&x, |o, &v| *o = divided(v, v.abs()));

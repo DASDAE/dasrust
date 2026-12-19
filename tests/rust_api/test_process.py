@@ -772,7 +772,11 @@ class TestTaper:
 class TestCalculus:
     """`differentiate` and `integrate`, bit for bit."""
 
-    UNITS = ("m/s", "m", "strain", "rad", "1/s", None, "counts", "s")
+    UNITS = (
+        *("m/s", "m", "strain", "rad", "1/s", None, "counts", "s"),
+        # a scale, as SEG-Y headers state one
+        *("11600 nm/m/s", "10 m", "1e-9/s", "2 m/m", "1.0 m", "10 m**0.33333333333"),
+    )
     KINDS = ("velocity", "strain_rate", "displacement", "acceleration", "", "phase")
 
     @pytest.mark.parametrize("dim", [("time",), (), ("distance", "time")])
@@ -837,9 +841,18 @@ class TestCalculus:
     def test_units(self, units, dim):
         """The data units over the dimension's, and times them."""
         patch = _patch((4, 30)).update_attrs(data_units=units)
-        patch = patch.set_units(time="s")
-        _exact(_called("differentiate", dim), patch)
-        _exact(_called("integrate", dim), patch)
+        for along in ("m", "100 m"):
+            held = patch.set_units(time="s", distance=along)
+            _exact(_called("differentiate", dim), held)
+            _exact(_called("integrate", dim), held)
+
+    @pytest.mark.parametrize("units", ["°C", "dB"])
+    def test_units_left_to_pint(self, units):
+        """Those of an offset and a logarithm (docs/deviations.md)."""
+        patch = _patch((4, 30)).update_attrs(data_units=units)
+        for name in ("differentiate", "integrate"):
+            with pytest.raises(ValueError, match="dascore is needed"):
+                getattr(RUST, name)(patch, "time")
 
     @pytest.mark.parametrize("kind", KINDS)
     @pytest.mark.parametrize("dim", ["time", "distance", None])

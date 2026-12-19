@@ -10,7 +10,7 @@ use ndarray::{Array1, ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1};
 use super::calculus::{self, Gaps};
 use super::dense::Dense;
 use super::lanes::{Sample, dense_of, like, map_lanes, view};
-use super::ops::{self, Along, Float, Norm, Step};
+use super::ops::{self, Along, Float, Step};
 use super::sum::{self, Order};
 
 /// `op` along an axis of an array of `float`, whatever it holds; None where
@@ -55,31 +55,18 @@ pub fn detrended<T: Sample>(x: &ArrayViewD<'_, T>, axis: usize, linear: bool) ->
     map_lanes(x, axis, |lane, out| fitted(lane, out, order, linear))
 }
 
+/// `op` on a lane: the engine's, whose sums leave out a NaN, but for a fit
+/// and an integral, which are others where samples are missing.
 fn one<T: Sample>(
     op: &Along,
     x: ArrayView1<'_, T>,
-    mut out: ArrayViewMut1<'_, T>,
+    out: ArrayViewMut1<'_, T>,
     order: Order,
     missing: bool,
 ) {
     match op {
         Along::Detrend if missing => fitted(x, out, order, true),
         Along::Detrend => scaled(x, out, order),
-        Along::Demean => {
-            let (m, _) = sum::valid_moments(x, order);
-            out.zip_mut_with(&x, |o, &v| *o = v - m);
-        }
-        Along::Standardize => {
-            let (m, s) = sum::valid_moments(x, order);
-            out.zip_mut_with(&x, |o, &v| *o = (v - m) / s);
-        }
-        Along::Normalize(norm @ (Norm::L1 | Norm::L2)) => {
-            let divisor = match norm {
-                Norm::L1 => sum::valid_of(x, order, |v| v.abs()),
-                _ => sum::valid_of(x, order, |v| v.abs() * v.abs()).sqrt(),
-            };
-            out.zip_mut_with(&x, |o, &v| *o = ops::divided(v, divisor));
-        }
         Along::Integrate(spacing) => {
             calculus::cumulative(x, out, Gaps::Even(spacing.dx), missing);
         }
@@ -139,6 +126,7 @@ fn scaled<T: Sample>(x: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, T>, order:
 
 #[cfg(test)]
 mod tests {
+    use super::super::ops::Norm;
     use super::*;
     use ndarray::arr2;
 

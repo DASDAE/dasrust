@@ -91,7 +91,8 @@ impl Patch {
             let (first, last) = (even.min()?, even.max()?);
             let positions = match coord.is_time() {
                 true => {
-                    let [first, last] = [first, last].map(|t| Num::i64(t.ns_ticks().unwrap_or(0)));
+                    let ticks = |t: Num| Num::i64(t.ns_ticks().unwrap_or(0));
+                    let [first, last, period] = [first, last, period].map(ticks);
                     let ns = intervals::between(first, last, period, true)?;
                     let ns = ns
                         .iter()

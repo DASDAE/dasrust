@@ -26,12 +26,12 @@
 ### 2.1 No copies
 
 - **Caller memory:** `Data::in_place::<T>(region, offset, shape, strides)` takes a `Region`, the core's trait for memory a holder keeps alive. seis implements it on its numpy holder, as the bindings do. The recipe reads the region as a memory source, and the `Dense` is the same bytes through an Arrow buffer that holds the region, so `view` gives the caller's pointer (tested by pointer identity, `tests/caller_memory.rs`).
-  - It is `unsafe`. Besides `Region`'s contract (the bytes stay allocated and in place), nothing may write them while a view lives: a view borrows them as a slice, which a fill never does.
+  - It is `unsafe`. Besides `Region`'s contract (the bytes stay allocated and in place), nothing may write them while a view lives or while a selection gathers from them (positions not in one run): both borrow them as a slice, which a fill never does. Between those calls the caller may write them, and later views see the change (`tests/caller_memory.rs`).
   - Memory not aligned for `T`, or with strides that are not whole elements, is filled into a buffer of its own when first viewed.
 - **A `Vec`:** `Data::from_vec` takes it into an Arrow buffer without copying.
 - **Selection:** `Patch::select` slices the recipe (`Recipe::slice`) and views the `Dense` again over the same buffer. A selection of caller memory still points into it, and a lazy patch stays lazy. Positions in one run (a text match of neighbouring channels) are a slice too. Positions apart are gathered into a buffer of their own, C-ordered, reading only the span they lie in.
 - **Transpose:** `Patch::transpose` transposes the recipe (`Recipe::transpose`) and views the `Dense` with its shape and strides permuted; the bytes are not moved, and a lazy patch stays lazy.
-- **Lazy data** is filled once, on the first `view` or `load`, by the core's fill.
+- **Lazy data** is filled once, on the first `view` or `load`, by the core's fill; threads viewing it at once wait for one fill.
   - Numbers stored byte-swapped are filled in native order: the recipe's dtype is made native, and the fill swaps. `Data::dtype` of such data is native, where dascore's array keeps the file's byte order.
   - A read's patches share one `Natives`, the kernels' readers, which the fill reads stored members through. Data made otherwise has none, so a stored member there is refused.
 
@@ -87,7 +87,7 @@ seis pins a commit of this repository; nothing goes to crates.io this week.
   - `Patch`: `new`, `with_data`, `dims`, `shape`, `dtype`, `coords`, `attrs`, `data`, `view`, `load`, `is_loaded`, `select`;
   - `Data`: `from_vec`, `in_place`, `shape`, `dtype`, `view`, `load`, `is_loaded`;
   - `Attrs`, `Value`, `Element`;
-  - `exact_time`, `range`, `labels`, `manager`, `MAX_INDEX_RUNS`;
+  - `exact_time`, `range`, `labels`, `manager`, `MAX_INDEX_RUNS`, and `Ratio` (num-rational's, re-exported), the step `exact_time` takes;
   - `read`, `scan`, `get_format`;
   - `Range`, `End`, `Indexer`, `select_indexers`;
   - `Error`, to which variants may be added.
@@ -114,16 +114,110 @@ The bindings (`dasrust-py`) orchestrate select, reads and spools over dascore's 
 
 ## 6. Cost
 
-seis's targets are 10 µs to create a patch and 40 µs to select from one. The table predates P1a, whose select also hashes a window id; it is to be measured again. `cargo run --release -p dasrust --example cost` measures an hour of 100 Hz float32 samples (360,000) over caller memory, selecting five minutes. The `(1, n)` patch has the coordinates the miniSEED reader gives a trace: `channel`, `time`, and the text coordinates `source_id`, `network`, `station`, `location` and `seed_channel` along `channel`. Each time is per call, the best and median of 41 batches of 500 calls (2026-12-19, 24-core machine shared with other builds):
+seis's targets are 10 µs to create a patch and 40 µs to select from one. `cargo run --release -p dasrust --example cost` measures an hour of 100 Hz float32 samples (360,000) over caller memory, selecting five minutes. The `(1, n)` patch has the coordinates the miniSEED reader gives a trace: `channel`, `time`, and the text coordinates `source_id`, `network`, `station`, `location` and `seed_channel` along `channel`. Each time is per call, the best and median of 41 batches of 500 calls (2026-12-19, after P1a, 24-core machine shared with other builds, load about 6):
 
 | case | best µs | median µs | target µs |
 |---|---:|---:|---:|
-| (a) create, 1-D, 1 coordinate | 1.36 | 1.40 | 10 |
-| (b) select 5 min, 1-D | 1.36 | 1.39 | 40 |
-| (c) create, (1, n), 7 coordinates | 3.07 | 3.19 | 10 |
-| (c1) the 7 coordinates | 1.11 | 1.13 | |
-| (c2) the coordinates and their manager | 2.58 | 2.65 | |
-| (c3) the data and the patch | 0.91 | 0.95 | |
-| (d) select 5 min, (1, n) | 1.98 | 2.06 | 40 |
+| (a) create, 1-D, 1 coordinate | 1.30 | 1.32 | 10 |
+| (b) select 5 min, 1-D | 1.24 | 1.35 | 40 |
+| (c) create, (1, n), 7 coordinates | 2.90 | 3.00 | 10 |
+| (c1) the 7 coordinates | 1.13 | 1.15 | |
+| (c2) the coordinates and their manager | 2.27 | 2.34 | |
+| (c3) the data and the patch | 0.86 | 0.89 | |
+| (d) select 5 min, (1, n) | 2.70 | 2.79 | 40 |
 
-Both pass with room: the 7-coordinate patch costs about a third of the create target and a twentieth of the select target. Of its create, the manager's checks take about half, and the coordinates (five text stores among them) a third.
+Both pass with room: the 7-coordinate patch costs about a third of the create target and a fifteenth of the select target. Of its create, the manager's checks take about half, and the coordinates (five text stores among them) a third. Selecting from the `(1, n)` patch costs about 0.7 µs more than at P0, and from the 1-D one no more; these patches have no attrs, so no id is stamped (2.3). Section 7.5 gives the cost from Python.
+
+## 7. Using the Rust API from a pyo3 extension
+
+The P3 probe built seis's extension with this crate in it: a frozen pyclass over `Patch` with `read`, `scan`, `get_format`, `select` by time and channel codes, `data` and a constructor over the caller's numpy array, in a scratch clone of seis that is not pushed. The code below is the probe's.
+
+### 7.1 The dependency
+
+```toml
+dasrust = { git = "https://github.com/DASDAE/dasrust", rev = "<a pushed commit>" }
+```
+
+A git dependency, not a path, so cargo builds what seis would. In seis's workspace (edition 2024, pyo3 0.30, numpy 0.30, thin LTO, one codegen unit):
+
+- **Versions unify.** Arrow resolves to seis's 60.2 (this crate asks for 60.1), and ndarray 0.17, rayon 1.12 and num-rational are shared; `cargo tree -d` lists the same duplicates with and without dasrust (hashbrown, num-bigint, syn, none of them dasrust's). `Cargo.lock` gains 23 packages; none are pyo3's or numpy's, since the core has none.
+- **Lints.** `cargo clippy -p seis-py --all-targets -- -D warnings` and `cargo fmt --check` pass; nothing at the boundary is flagged.
+- **Build.** A clean `maturin build --release` (`CARGO_BUILD_JOBS=8`, load 5–14) took 213 s before and 205 s after: the wall time does not move, because seis-ml's model runtime already sets the longest chain of crates, and the core (100 s in one codegen unit, after the bundled SQLite's 29 s C build) compiles beside it. The CPU time grows from 541 s to 652 s, the crates compiled from 155 to 182, the extension from 47.3 to 51.0 MB, and the wheel from 16.6 to 18.1 MB.
+
+### 7.2 Handing out the data
+
+`Patch::view::<T>()` gives the samples in place, read first where they are lazy. The probe makes a numpy array over that memory with `PyArray_NewFromDescr`, flags 0, so it is read-only, and sets as its base a small pyclass holding a clone of the patch (an `Arc`), which keeps the buffer alive (abridged; the numpy calls are `unsafe`):
+
+```rust
+let view = patch.view::<T>().map_err(error)?;
+let mut dims: Vec<isize> = view.shape().iter().map(|&n| n as isize).collect();
+let mut strides: Vec<isize> = view.strides().iter().map(|&s| s * item).collect();
+let owner = Bound::new(py, Held(patch.clone()))?;
+let array = PY_ARRAY_API.PyArray_NewFromDescr(
+    py, get_type_object(py, NpyTypes::PyArray_Type), numpy::dtype::<T>(py).into_dtype_ptr(),
+    dims.len() as c_int, dims.as_mut_ptr(), strides.as_mut_ptr(),
+    view.as_ptr() as *mut c_void, 0, std::ptr::null_mut(),
+);
+PY_ARRAY_API.PyArray_SetBaseObject(py, array.cast(), owner.into_ptr());
+```
+
+- numpy refuses `flags.writeable = True` on it, since its base exports no writable buffer; `owndata` is False and `base` is set, as seis's zero-copy tests ask.
+- The pyclass caches the array in a `PyOnceLock`, so `p.data is p.data`. Its base is the small owner, not the pyclass, so caching makes no cycle. A view outlives its patch, and a selection its parent.
+- A lazy patch loads with the GIL released (`py.detach(|| patch.load())`), then makes the array. Threads asking at once wait for one fill (2.1).
+
+### 7.3 The caller's memory
+
+The probe's `Region` holds a reference to the numpy array, and the span of bytes its elements lie in, which it measures from the array's data pointer, shape and strides:
+
+```rust
+struct Borrowed {
+    _array: Py<PyAny>,
+    start: usize,
+    size: usize,
+}
+```
+
+`Data::in_place::<T>(Arc::new(region), offset, shape, strides)` then reads the array where it lies; a 1-D array becomes `(1, n)`. The array is never copied, frozen or changed: its flags are untouched, writable stays writable, and `np.shares_memory(x, p.data)` holds for contiguous, strided and reversed arrays (an RSS check over a 100 MB array sees no copy).
+
+The contract the probe keeps for `in_place`:
+
+- Memory not aligned for `T`, or with strides that are not whole elements, is refused with `ValueError` rather than filled into a copy, so the patch always views the caller's bytes.
+- Rust reads the bytes only through a view made and dropped within one call with the GIL held, or a selection gathering channels that are not one run, which also holds the GIL. Python writes to the array also hold the GIL, so they never race a Rust read: the patch, its selections and their `data` see the new values.
+- Holding a reference keeps numpy from resizing the array. `ndarray.resize(refcheck=False)` can still free it, as it can under any numpy view.
+- A select of a lazy patch releases the GIL, since gathering may read the file; a select of a loaded patch keeps it, since its bytes may be the caller's.
+
+### 7.4 Threads
+
+`Patch` is `Send + Sync`, so the pyclass is `frozen` and needs no lock. Eight threads selecting and taking `data` from one patch get equal results, and eight first `data` calls on a fresh read patch return one array. `read`, `scan`, `get_format`, loads and lazy selects run with the GIL released. The core runs fills on its own rayon pool, not rayon's global one, so `py.detach` is right for them; with seis's own pool, the process has two pools until A4.
+
+### 7.5 What it costs from Python
+
+Per call, the best of 5 `timeit` repeats, two runs agreeing within about 10% (2026-12-19, 24-core machine shared with other agents, load 5–7, so rough). The probe, seis and ObsPy ran on Python 3.14; dasrust's and dascore's Python on 3.13 (ObsPy there ran within about 10% of its 3.14 times). Creates take a float32 array as a `(1, n)` patch with `channel`, `time` and four code coordinates, or a 1-D ObsPy trace with the same codes, times given as numpy `datetime64`; select keeps the middle half by time (`Trace.slice` for ObsPy, a view). The file is dascore's `etna_9n_3chan_10s.mseed` (three 1 kHz channels of 13,735 samples):
+
+| µs per call | probe | dasrust Python `Patch` | dascore `Patch` | ObsPy `Trace` | seis `Trace` |
+|---|---:|---:|---:|---:|---:|
+| create, n = 1e4 | 5.3 | 56 | 148 | 9.6 | 34 |
+| create, n = 1e6 | 5.3 | 54 | 145 | 10.9 | 16 |
+| select a time window, n = 1e4 | 4.5 | 162 | 246 | 46 | 24 |
+| select a time window, n = 1e6 | 4.6 | 168 | 252 | 47 | 25 |
+| `data` after the first | 0.03 | 0.06 | 0.05 | 0.03 | 0.03 |
+| read the file (all patches) | 37 | 936 | 1,873 | 599 | 622 |
+| read it and take each patch's data | 174 | 922 | 1,883 | 575 | 623 |
+| scan the file | 36 | 1,048 | 2,131 | 500 | 539 |
+
+ObsPy's scan is `read(headonly=True)`. The probe's read is lazy; taking the data decodes the records.
+
+- **pyo3's share is small.** With ns ints for the times, the probe creates in 3.1 µs and selects in 2.3 µs, against 2.9 and 2.7 µs in Rust for a patch with one more text coordinate: the crossing (argument parsing, the new pyclass) is under 0.5 µs. The rest is reading numpy `datetime64` arguments through two `astype` calls each, about 1.5 µs a value; an extension that reads the scalar's value and unit directly would save it.
+- **Text selects are cheap.** On a `(1000, 1000)` patch with 1,000 station codes, an equality select takes 9 µs and a glob `S01*` 22 µs (ObsPy's `Stream.select` on 1,000 traces: 219 µs). Ten stations apart are gathered into a copy in 63 µs, element by element.
+- **Coordinates are materialized** on each `coords` call: the labels of a 1e6-sample time coordinate are 8 MB, about 330 µs. Text comes back as numpy `<U` arrays, as dascore gives them, made from a list of `str`.
+
+### 7.6 What A2's features would turn off
+
+Native seis keeps every feature, the index included (Derrick, 2026-12-19), and the build numbers give it no reason to drop any: its wall time does not move. A lean or WebAssembly build of seis would turn off `index` (rusqlite and the bundled SQLite, the only C this crate brings, and its 29 s build before the core starts), `hdf5` (the HDF5 readers, `hdf5-reader` and its LRU cache) and, for WebAssembly, `parallel`, keeping `readers` for miniSEED and SAC.
+
+### 7.7 What the probe leaves open
+
+- **No stable labels accessor.** To hand out coordinates the probe reads core types this crate only re-exports: `CoordManager::entries`, `Coord::labels` (a `Column`, copied out by `to_bytes` and viewed under its dtype's name), `Coord::partial`, `StringCoord::text`, and `NumericCoord::num_dtype` to give a range end the coordinate's kind. A facade function giving a coordinate's labels as typed values, and its kind, would let a caller pin less of the core.
+- **A select can read.** A select of a lazy patch whose positions are not one run fills that part at once (2.1), so for spools a channel select of lazy members is I/O.
+- **`update_attrs` copies the cell.** A patch from `update_attrs` on a lazy patch fills on its own, so viewing both reads the file twice.
+- **Gathers copy element by element.** A row-wise copy where the last axis is contiguous would be faster, for the scale pass.

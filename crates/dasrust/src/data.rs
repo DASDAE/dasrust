@@ -8,7 +8,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::ptr::NonNull;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use arrow_buffer::{ArrowNativeType, Buffer, MutableBuffer};
 use dasrust_core::error::{Error as CoreError, Kind};
@@ -19,6 +19,7 @@ use dasrust_core::lazy::fill::{self, Host, NoReaders, Place, Readers};
 use dasrust_core::lazy::jobs::Task;
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{Memory, Region, Source};
+use dasrust_core::pool::locked;
 use dasrust_core::values::{CoordDType, DType, FloatTy, IntTy, Prim};
 use ndarray::{ArrayViewD, Axis, IxDyn, ShapeBuilder};
 
@@ -68,6 +69,8 @@ pub struct Data {
     shape: Vec<usize>,
     /// The array in memory: the caller's, or the recipe filled.
     loaded: OnceLock<Dense>,
+    /// Held while the recipe fills, so threads viewing at once fill it once.
+    filling: Mutex<()>,
     /// The native readers of the files a read's recipe names, shared by
     /// the patches of one read.
     readers: Option<Arc<Natives>>,
@@ -79,6 +82,7 @@ impl Clone for Data {
             recipe: self.recipe.slice(&[]),
             shape: self.shape.clone(),
             loaded: self.loaded.clone(),
+            filling: Mutex::new(()),
             readers: self.readers.clone(),
         }
     }
@@ -148,7 +152,11 @@ impl Data {
     /// # Safety
     ///
     /// Besides `Region`'s contract, nothing writes the bytes while a view of
-    /// them lives: `view` borrows them as a slice, which a fill never does.
+    /// them lives, or while a selection whose positions are not one run in
+    /// order gathers them: both borrow them as a slice, which a fill never
+    /// does. Between those calls the bytes may change, and later views see
+    /// the change, unless the samples were filled into a buffer of their
+    /// own to be viewed (memory not aligned for `T`).
     ///
     /// ```
     /// use std::sync::Arc;
@@ -225,6 +233,7 @@ impl Data {
             recipe,
             shape,
             loaded,
+            filling: Mutex::new(()),
             readers: None,
         }
     }
@@ -320,6 +329,10 @@ impl Data {
     }
 
     fn loaded(&self) -> Result<&Dense> {
+        if let Some(dense) = self.loaded.get() {
+            return Ok(dense);
+        }
+        let _filling = locked(&self.filling);
         if let Some(dense) = self.loaded.get() {
             return Ok(dense);
         }
@@ -486,6 +499,10 @@ impl Host for Unread {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
     use dasrust_core::lazy::source::Constant;
     use dasrust_core::values::Num;
 
@@ -656,6 +673,60 @@ mod tests {
         assert_eq!(view.shape(), [3, 2]);
         assert_eq!(listed(view.view()), [0, 3, 1, 4, 2, 5]);
         assert_eq!(view.as_ptr(), data.view::<i64>().unwrap().as_ptr());
+    }
+
+    /// Bytes whose every read waits a while, counting the reads.
+    struct Slow {
+        bytes: Vec<u8>,
+        reads: AtomicUsize,
+    }
+
+    // SAFETY: the Vec is never written once shared.
+    unsafe impl Region for Slow {
+        fn start(&self) -> *const u8 {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(5));
+            self.bytes.as_ptr()
+        }
+
+        fn size(&self) -> usize {
+            self.bytes.len()
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn threads_viewing_at_once_fill_once() {
+        let reads_of = |threads: usize| {
+            let region = Arc::new(Slow {
+                bytes: [1.5f32; 8].iter().flat_map(|v| v.to_ne_bytes()).collect(),
+                reads: 0.into(),
+            });
+            let memory = Memory::new(
+                region.clone(),
+                0,
+                vec![8],
+                vec![4],
+                native::<f32>(),
+                "".into(),
+            );
+            let data = Data::lazy(memory_recipe(memory.unwrap())).unwrap();
+            let before = region.reads.load(Ordering::Relaxed);
+            let barrier = Barrier::new(threads);
+            std::thread::scope(|scope| {
+                for _ in 0..threads {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        assert_eq!(data.view::<f32>().unwrap().sum(), 12.0);
+                    });
+                }
+            });
+            region.reads.load(Ordering::Relaxed) - before
+        };
+        assert_eq!(reads_of(8), reads_of(1));
     }
 
     #[test]

@@ -29,3 +29,5 @@ pub use dasrust_core::lazy::recipe::Recipe;
 pub use dasrust_core::lazy::source::Region;
 pub use dasrust_core::manager::CoordManager;
 pub use dasrust_core::values::{CoordDType, DType};
+/// The exact step, in nanoseconds, `exact_time` takes.
+pub use num_rational::Ratio;

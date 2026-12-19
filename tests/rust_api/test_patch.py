@@ -39,8 +39,10 @@ def _both(call, patch):
     return run(call, RUST, patch), run(call, None, patch)
 
 
-def _assert_same(rust, python):
-    """The Rust answer matches the Python patch, or its refusal's class."""
+def _assert_same(rust, python, same=np.testing.assert_array_equal):
+    """The Rust answer matches the Python patch, its data as `same` compares
+    them, or its refusal's class.
+    """
     if python.error is not None:
         assert rust.error is not None, (
             f"Rust selects where Python raises {python.error!r}"
@@ -52,7 +54,7 @@ def _assert_same(rust, python):
     assert got["dims"] == patch.dims
     data = np.asarray(patch.data)
     assert got["data"].dtype == data.dtype
-    np.testing.assert_array_equal(got["data"], data)
+    same(got["data"], data)
     assert list(got["coords"]) == list(patch.coords.coord_map)
     for name, coord in patch.coords.coord_map.items():
         held = got["coords"][name]

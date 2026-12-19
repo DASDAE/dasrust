@@ -13,7 +13,7 @@ use dasrust_core::kernels::despike::{Hampel, Medians};
 use dasrust_core::kernels::detect::{Kurtosis, Stalta};
 use dasrust_core::kernels::edges::Mode;
 use dasrust_core::kernels::energy::Energy;
-use dasrust_core::kernels::filter::Sections;
+use dasrust_core::kernels::filter::{Sections, extension};
 use dasrust_core::kernels::iir::Filtfilt;
 use dasrust_core::kernels::interpolate::{Knots, Linear};
 use dasrust_core::kernels::lags::Lags;
@@ -1562,21 +1562,19 @@ fn sections_from(sos: &Bound<'_, PyAny>, zerophase: bool) -> PyResult<Option<Sec
     if rows.is_empty() || rows.iter().any(|r| r.len() != 6 || r[3] != 1.0) {
         return Ok(None);
     }
-    let coefficients = rows.iter().map(|r| [r[0], r[1], r[2], r[4], r[5]]);
+    let coefficients: Vec<[f64; 5]> = (rows.iter())
+        .map(|r| [r[0], r[1], r[2], r[4], r[5]])
+        .collect();
     let (start, edge) = match zerophase {
         true => {
             let zi = python!(py, "scipy.signal", "sosfilt_zi")?.call1((sos,))?;
             let start: Vec<[f64; 2]> = zi.call_method0("tolist")?.extract()?;
-            // scipy's taps: two a section and one, less the second-order
-            // terms both sides lack
-            let lacking = |k: usize| rows.iter().filter(|r| r[k] == 0.0).count();
-            let taps = 2 * rows.len() + 1 - lacking(2).min(lacking(5));
-            (Some(start), 3 * taps)
+            (Some(start), extension(&coefficients))
         }
         false => (None, 0),
     };
     Ok(Some(Sections {
-        coefficients: coefficients.collect(),
+        coefficients,
         start,
         edge,
         single,

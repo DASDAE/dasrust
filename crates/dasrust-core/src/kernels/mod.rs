@@ -7,6 +7,7 @@ pub mod correlate;
 pub mod count;
 pub mod dense;
 pub mod describe;
+pub mod design;
 pub mod despike;
 pub mod detect;
 pub mod edges;

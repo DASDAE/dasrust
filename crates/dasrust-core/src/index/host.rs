@@ -46,7 +46,8 @@ pub trait Host {
     /// paths relative to `root`; a unit no reader read gives none.
     fn scan(&mut self, root: &Path, units: &[Scan]) -> Result<Vec<Source>>;
     /// Whether the `scan` that just failed had met a patch first: one of a
-    /// unit walked before the one it stopped at.
+    /// unit walked before the one it stopped at, or any once it had walked
+    /// every unit.
     fn met_a_patch(&mut self) -> bool {
         false
     }

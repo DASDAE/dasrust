@@ -49,8 +49,9 @@ pub struct Kept {
     /// The missing-dependency errors of the scans that found no patch,
     /// judged once the update's batches are all scanned.
     pub missing: Vec<PyErr>,
-    /// Whether the last scan, where it failed, had met a patch first, in
-    /// the order of its units.
+    /// Whether the last scan, where it failed, had met a patch first: one
+    /// of a unit walked before the one dascore's scan stopped at, or any of
+    /// the batch's once that scan had walked all its inputs.
     pub met: bool,
 }
 
@@ -107,7 +108,7 @@ pub(crate) fn advance(steps: &Bound<'_, PyIterator>, count: usize) -> PyResult<(
 /// missing-dependency error, raised where the scan found no patch, is kept
 /// for the update's end; where the scan fails, `kept.met` says whether it
 /// met a patch first: one it gave, or a native read's walked before the
-/// input it had reached.
+/// input it had reached; once it has walked them all, any of the batch's.
 fn delegated<'py>(
     py: Python<'py>,
     units: &[Scan],
@@ -117,6 +118,8 @@ fn delegated<'py>(
     kept: &mut Kept,
 ) -> PyResult<Vec<Record>> {
     let others: Vec<usize> = (0..units.len()).filter(|&k| native[k].is_none()).collect();
+    // a failure once the batch is scanned comes after all its patches
+    kept.met = native.iter().flatten().any(|r| !r.patches.is_empty());
     let text = python!(py, "builtins", "str")?;
     let mut scanned: HashMap<String, Record> = HashMap::new();
     if !others.is_empty() {
@@ -148,6 +151,7 @@ fn delegated<'py>(
             advance(steps, paths.len())?;
         }
         walked?;
+        kept.met |= !summaries.is_empty();
         let (mtimes, sizes) = (PyDict::new(py), PyDict::new(py));
         for (unit, path) in others.iter().map(|&k| &units[k]).zip(paths.iter()) {
             let key = text.call1((path,))?;

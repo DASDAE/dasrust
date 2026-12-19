@@ -218,6 +218,34 @@ class TestInterrupted:
 
         assert both(update).value == (kept, 1, kept + 1)
 
+    @pytest.mark.parametrize("native", [True, False])
+    def test_stopped_once_the_batch_is_scanned(self, tmp_path, native):
+        """A batch of files no reader reads, waiting, is kept where the next
+        batch's patch stops the update once that batch is scanned (its hive
+        key refused with a warning raised as an error).
+        """
+        source = tmp_path / "source"
+        (source / "a").mkdir(parents=True)
+        (source / "b" / "time_min=1").mkdir(parents=True)
+        for k in range(BATCH):
+            (source / "a" / f"{k:04}.txt").write_text("x")
+        _small(source / "b" / "time_min=1" / "good.h5", "DASDAE")
+
+        def update(dc):
+            # one folder for both, as the warnings name it
+            work = _work(source, tmp_path, dascore)
+            with dasrust.native_readers(native):
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("error", UserWarning)
+                        dc.spool(work).update(paths=["a", "b"], progress=None)
+                except UserWarning:
+                    written = _sources(dc, work)
+                spool = dc.spool(work).update(paths=["b"], progress=None)
+            return written, len(spool), _sources(dc, work)
+
+        assert both(update).value == (BATCH, 1, BATCH + 1)
+
     def test_resumed_under_another_snap(self, uneven, tmp_path):
         """Resumed under another snap, the batch kept is scanned again, so no
         file keeps the snap it was first read with (dascore#1825).

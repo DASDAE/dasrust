@@ -31,7 +31,7 @@ rayon = { version = "1.12.0", optional = true }
 realfft = "3.5.1"
 # The index is SQLite, bundled, so the engine never shares the process's
 # other SQLite library and its locks.
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }
 # A faster hasher for the replay's per-row maps.
 rustc-hash = "2.1"
 rustfft = "6.4.1"
@@ -45,7 +45,10 @@ serde_json = { version = "1", features = ["arbitrary_precision"] }
 # Every feature is on by default; `--no-default-features` leaves the data
 # model, and each feature adds its part. docs/design/features.md lists them.
 [features]
-default = ["parallel"]
+default = ["index", "parallel"]
+# The index of a directory's patches, in SQLite, and SQLite's GLOB, which
+# string coordinates and the catalog's attr selections match by.
+index = ["dep:rusqlite"]
 # The pool's threads, on rayon. Without it, or on wasm, which has no
 # threads, the pool is the calling thread, with the same results; a wasm
 # build leaves it off so as not to build rayon.

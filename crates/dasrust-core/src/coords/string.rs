@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::coords::identity::STRING_CLASS;
 use crate::error::{Error, Result};
+#[cfg(feature = "index")]
 use crate::values::glob::Glob;
 use crate::values::ids::{Json, h};
 use crate::values::{DType, Store};
@@ -149,6 +150,7 @@ impl StringCoord {
     }
 
     /// Which labels a glob matches, as SQLite's GLOB matches.
+    #[cfg(feature = "index")]
     pub fn glob(&self, glob: &Glob) -> Vec<bool> {
         let matched = |v: &[u8]| match std::str::from_utf8(v) {
             Ok(text) => glob.matches(text),
@@ -183,10 +185,17 @@ mod tests {
         assert_eq!((c.min(), c.max()), (Some(1), Some(0)));
         assert!(!c.sorted());
         assert_eq!(c.isin(&[encoded([lone])]), [true, false, false]);
-        assert_eq!(c.glob(&Glob::parse("b*")), [false, false, true]);
         assert_eq!(c.text(0), "\u{FFFD}");
         let ab = coord(&[&[a], &[u32::from('b')]]);
         assert_eq!((ab.min(), ab.max()), (Some(0), Some(1)));
+    }
+
+    #[test]
+    #[cfg(feature = "index")]
+    fn globs_read_a_lone_surrogate_as_text() {
+        let lone = 0xD800;
+        let c = coord(&[&[lone], &[u32::from('a')], &[u32::from('b'), lone]]);
+        assert_eq!(c.glob(&Glob::parse("b*")), [false, false, true]);
     }
 
     #[test]

@@ -9,6 +9,7 @@ use arrow_array::Array;
 use crate::relation::defs::Bound;
 use crate::relation::{AttrValues, CoordCol, Family, Kind, Relation};
 use crate::values::Erased;
+#[cfg(feature = "index")]
 use crate::values::glob::Glob;
 
 /// A query value, typed as the index types the attr it is compared with.
@@ -36,6 +37,7 @@ pub enum AttrTest {
     /// Equal to one of these, each within its kind.
     In(Vec<Typed>),
     /// A string matching SQLite's GLOB: the pattern, and it compiled.
+    #[cfg(feature = "index")]
     Glob(Arc<str>, Glob),
     /// Within inclusive bounds of one kind.
     Range {
@@ -213,6 +215,7 @@ fn test_one(values: &AttrValues, kind: Kind, i: usize, test: &AttrTest) -> bool 
         AttrTest::In(items) => items
             .iter()
             .any(|t| t.kind == kind && value_in(values, i, &t.value)),
+        #[cfg(feature = "index")]
         AttrTest::Glob(_, glob) => match values {
             AttrValues::Str(a) if a.is_valid(i) => glob.matches(a.value(i)),
             _ => false,

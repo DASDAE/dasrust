@@ -4,6 +4,7 @@ pub mod assemble;
 pub mod catalog;
 pub mod coords;
 pub mod error;
+#[cfg(feature = "index")]
 pub mod index;
 pub mod io;
 pub mod kernels;

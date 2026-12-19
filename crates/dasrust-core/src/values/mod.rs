@@ -5,6 +5,7 @@ pub mod calendar;
 pub mod column;
 pub mod dtype;
 pub mod exact;
+#[cfg(feature = "index")]
 pub mod glob;
 pub mod ids;
 pub mod num;

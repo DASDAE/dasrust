@@ -11,15 +11,17 @@ use crate::err;
 use crate::error::{Arg, Error, Kind, Result};
 use crate::values::{CoordDType, DType, Store};
 
-/// One coordinate of the inputs' runs, ordered by their envelopes. The
-/// inputs are numeric, not degenerate, and already carry the units asked for.
-pub fn concat(coords: &[Arc<NumericCoord>]) -> Result<Arc<NumericCoord>> {
+/// One coordinate of the inputs' runs, ordered by their envelopes, in the
+/// first one's units. The inputs are numeric, not degenerate, and already
+/// carry the units asked for; `same_units`, whether those are one as
+/// dascore compares them.
+pub fn concat(coords: &[Arc<NumericCoord>], same_units: bool) -> Result<Arc<NumericCoord>> {
     if coords.is_empty() {
         return Err(Error::coord(
             "concat_coords requires at least one non-empty coordinate.",
         ));
     }
-    check_concat(coords)?;
+    check_concat(coords, same_units)?;
     let multi = coords.iter().find(|c| c.len().unwrap_or(0) > 1);
     let ascending = match multi {
         Some(c) => c.sorted()?,
@@ -56,7 +58,7 @@ pub fn concat(coords: &[Arc<NumericCoord>]) -> Result<Arc<NumericCoord>> {
     Ok(Arc::new(out))
 }
 
-fn check_concat(coords: &[Arc<NumericCoord>]) -> Result<()> {
+fn check_concat(coords: &[Arc<NumericCoord>], same_units: bool) -> Result<()> {
     for c in coords {
         if c.ndim() != 1 || c.direction()? == 0 {
             return Err(Error::coord(
@@ -83,9 +85,7 @@ fn check_concat(coords: &[Arc<NumericCoord>]) -> Result<()> {
         let msg = "Concatenated coordinates must share compatible dtypes, got {}.";
         return Err(Error::new(Kind::Coord, msg, vec![Arg::CoordDTypes(dtypes)]));
     }
-    let units: std::collections::HashSet<Option<&str>> =
-        coords.iter().map(|c| c.units.as_deref()).collect();
-    if units.len() > 1 {
+    if !same_units {
         return Err(Error::coord(
             "All concatenated coordinates must have the same units.",
         ));

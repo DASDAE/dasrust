@@ -313,11 +313,21 @@ pub fn from_dascore<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny
         true => python!(py, "fractions", "Fraction")?.call1((step,))?,
         false => step,
     };
-    let out = crate::coord::coord_new(py, &runs, &sources, Some(&dtype), unit_str, Some(&step))?;
+    let units = coord.getattr("units")?;
+    let out = crate::coord::coord_new(
+        py,
+        &runs,
+        &sources,
+        Some(&dtype),
+        unit_str,
+        Some(&step),
+        Some(&units),
+    )?;
     Ok(Bound::new(py, out)?.into_any())
 }
 
-/// The dascore twin of a numeric coordinate: the same runs and sources.
+/// The dascore twin of a numeric coordinate: the same runs, sources and
+/// units, the quantity dascore holds for them.
 pub fn numeric_twin<'py>(slf: &Bound<'py, Coord>) -> PyResult<Bound<'py, PyAny>> {
     let py = slf.py();
     let coord = &slf.get().inner;
@@ -325,7 +335,7 @@ pub fn numeric_twin<'py>(slf: &Bound<'py, Coord>) -> PyResult<Bound<'py, PyAny>>
         ("runs", runs_out(py, coord)?.into_any()),
         ("sources", sources_out(py, coord)?.into_any()),
         ("dtype", slf.getattr("dtype")?),
-        ("units", crate::py::obj(py, slf.getattr("unit_str")?)?),
+        ("units", slf.getattr("units")?),
         ("step", slf.getattr("step")?),
     ];
     crate::py::call_kw(
@@ -359,7 +369,7 @@ pub fn shown_of<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
             PyTuple::new(py, [coord.getattr("values")?])?.into_any(),
         ),
         ("dtype", coord.getattr("dtype")?),
-        ("units", crate::py::obj(py, coord.getattr("unit_str")?)?),
+        ("units", coord.getattr("units")?),
     ];
     let class = python!(py, "dascore.extensions", "NumericCoord")?;
     crate::py::call_kw(class, (), &kwargs)

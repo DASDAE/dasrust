@@ -41,6 +41,15 @@ pub enum Item {
     Other(String),
 }
 
+/// The inputs of `concat_coords`, and whether the numeric ones it joins
+/// have one units: dascore compares the quantities it holds for them,
+/// which the edge reads.
+#[derive(Clone)]
+pub struct Items {
+    pub items: Vec<Item>,
+    pub same_units: bool,
+}
+
 /// An argument: absent (None), given as None (`Some(None)`), or given.
 pub type Given<T> = Option<Option<T>>;
 
@@ -62,7 +71,7 @@ pub struct Request {
     pub units: Given<Arc<str>>,
     pub shape: Given<Vec<usize>>,
     pub dtype: Given<CoordDType>,
-    pub segments: Given<Vec<Item>>,
+    pub segments: Given<Items>,
     pub runs: Given<Vec<Run>>,
     pub snap: Given<bool>,
     /// `max_index_runs`.
@@ -260,7 +269,7 @@ fn string_refusal(operation: &str) -> Error {
 
 /// `get_coord(segments=...)`: their concatenation, refused where a stated
 /// step contradicts a segment's.
-fn segmented(req: &Request, items: Vec<Item>) -> Result<Coord> {
+fn segmented(req: &Request, items: Items) -> Result<Coord> {
     let values = [("data", &req.data), ("values", &req.values)].map(|(n, x)| req.states(n, x));
     let bounds = [
         ("start", &req.start),
@@ -331,9 +340,9 @@ fn fraction_contradicts(out: Arc<NumericCoord>, f: Frac) -> Result<Coord> {
 /// `concat_coords` of what the edge made of its inputs, which already
 /// carry the units asked for: degenerate ones are skipped, and anything
 /// else not numeric is refused, in order.
-pub fn concat_items(items: Vec<Item>) -> Result<Arc<NumericCoord>> {
+pub fn concat_items(items: Items) -> Result<Arc<NumericCoord>> {
     let mut parts = vec![];
-    for item in items {
+    for item in items.items {
         match item {
             Item::Other(kind) => {
                 let template = "concat_coords requires coordinates, got {}.";
@@ -348,7 +357,7 @@ pub fn concat_items(items: Vec<Item>) -> Result<Arc<NumericCoord>> {
             Item::Coord(Coord::Numeric(c)) => parts.push(c),
         }
     }
-    concat::concat(&parts)
+    concat::concat(&parts, items.same_units)
 }
 
 /// `NumericCoord.new(**kwargs)`: the coordinate rebuilt from what it

@@ -325,7 +325,7 @@ fn holed(runs: usize) -> Patch {
             other => panic!("{other:?}"),
         })
         .collect();
-    let x = Coord::from(concat(&parts).unwrap());
+    let x = Coord::from(concat(&parts, true).unwrap());
     let n = runs * 10;
     let coords = manager(&["x"], vec![("x", None, x)]).unwrap();
     let data = Data::from_vec((0..n).map(|i| i as f64).collect(), vec![n]).unwrap();

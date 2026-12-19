@@ -22,5 +22,6 @@ pub mod pool;
 pub mod relation;
 #[cfg(all(test, any(feature = "index", feature = "readers")))]
 mod tempdir;
+pub mod units;
 pub mod values;
 pub mod version;

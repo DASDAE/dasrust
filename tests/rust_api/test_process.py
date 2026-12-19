@@ -1655,7 +1655,8 @@ def _transform_met(held, coords):
             apart = 1e-9 * abs(coord.step)
             np.testing.assert_allclose(got["values"], values, rtol=0, atol=apart)
         elif "_associated_" in name and len(got["values"]) < len(values):
-            np.testing.assert_array_equal(got["values"], values[: len(got["values"])])
+            numbers = got["values"].astype(values.dtype)
+            np.testing.assert_array_equal(numbers, values[: len(numbers)])
         elif name.startswith("_tile_analysis_"):
             np.testing.assert_allclose(got["values"], values, atol=1e-15)
         else:
@@ -1665,13 +1666,12 @@ def _transform_met(held, coords):
 
 def _taken_up(answer):
     """A patch of an answer of the Rust API, to call it on again."""
-    coords = {
-        name: (
-            held["dims"] or None,
-            dasrust.get_coord(data=held["values"], units=held["units"]),
-        )
-        for name, held in answer["coords"].items()
-    }
+    coords = {}
+    for name, held in answer["coords"].items():
+        # labels tell their step but where there is one
+        step = held["step"] if held["values"].size == 1 else None
+        made = dasrust.get_coord(data=held["values"], units=held["units"], step=step)
+        coords[name] = (held["dims"] or None, made)
     dims, attrs = answer["dims"], answer["attrs"]
     return dasrust.Patch(data=answer["data"], coords=coords, dims=dims, attrs=attrs)
 
@@ -2046,6 +2046,7 @@ class TestAsDascore:
         patch = NOISE.set_units(distance=units)
         for held in (_called("dft", "distance"), _called("dft", None)):
             rust, python = _both(held, patch)
+            _transform_met(rust.value["coords"], python.value.coords.coord_map)
             _assert_same(rust, python, _same_transform)
             rust, python = _both(_called("idft"), python.value)
             _assert_same(rust, python, _same_transform)

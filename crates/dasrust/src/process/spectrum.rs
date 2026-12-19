@@ -14,7 +14,7 @@ use dasrust_core::kernels::ops::Float;
 use dasrust_core::kernels::spectral::Spectral;
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::build::Input;
-use dasrust_core::manager::index::{Item, index_coord};
+use dasrust_core::manager::index::{Item, Key, index_coord};
 use dasrust_core::manager::reshape::{disassociate, drop_coords, nested};
 use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::text::{py_repr, py_tuple};
@@ -242,11 +242,13 @@ impl Patch {
             }
         }
         if let Some(real) = &real {
-            whole(held, real, &dims)?;
             dims.retain(|dim| dim != real);
             dims.push(real.clone());
         }
         let (coords, sizes) = restored(self, &dims, real.as_ref())?;
+        if let Some(real) = &real {
+            whole(held, real, &dims)?;
+        }
         let news: Vec<String> = dims.iter().map(|dim| inverse(dim)).collect();
         let steps = steps(&coords, &news)?;
         let mut step: f64 = steps.iter().map(|step| step.as_f64().abs()).product();
@@ -479,14 +481,19 @@ pub(super) fn whole(coords: &CoordManager, real: &str, dims: &[String]) -> Resul
     Err(refused(Kind::Parameter, message))
 }
 
-/// The first `kept` labels of a coordinate.
-fn cut(coord: &Coord, kept: usize) -> Result<Coord> {
+/// The first `kept` labels of a dimension, the same as before, or of what
+/// rides one, read again as dascore reads what a selection leaves of it.
+fn cut(coord: &Coord, kept: usize, rides: bool) -> Result<Coord> {
     if coord.length()? <= kept {
         return Ok(coord.clone());
     }
     let stop = Some(kept as i64);
-    let slice = Item::Plain(Slice { stop, ..Slice::ALL });
-    Ok(index_coord(coord, &slice, MAX_INDEX_RUNS)?)
+    let slice = Slice { stop, ..Slice::ALL };
+    let item = match rides {
+        true => Item::Tuple(vec![Key::Slice(slice)]),
+        false => Item::Plain(slice),
+    };
+    Ok(index_coord(coord, &item, MAX_INDEX_RUNS)?)
 }
 
 /// The coordinates a spectrum along `dims` came from, and the samples each
@@ -527,7 +534,7 @@ fn restored(
             None => length,
         };
         inputs.retain(|input| input.name != at);
-        let own = cut(coord, kept)?;
+        let own = cut(coord, kept, false)?;
         put(&mut inputs, nested(&new, vec![new.clone()], own));
         sizes.push(length);
         let prefix = parked(&new, "");
@@ -537,7 +544,7 @@ fn restored(
         for name in riders {
             let at = parked(&new, name);
             // of a spectrum dascore made, with blanks beside the padding
-            let coord = cut(held.coord(&at)?, kept)?;
+            let coord = cut(held.coord(&at)?, kept, true)?;
             inputs.retain(|input| input.name != at);
             put(&mut inputs, nested(name, vec![new.clone()], coord));
         }

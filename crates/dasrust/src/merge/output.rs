@@ -1,8 +1,9 @@
 //! One output of a merge, assembled from its members as dascore's
 //! assembler joins them: each member cut to its window, the members in
-//! the order their coordinate runs, put in the first one's dimension
-//! order, their data joined lazily along the dimension, their coordinates
-//! merged (`merge_coord_managers`) and their attrs combined.
+//! the order their coordinate runs, their data joined lazily along the
+//! dimension, their coordinates merged (`merge_coord_managers`) and their
+//! attrs combined. The planner puts members of other dimension orders,
+//! units or text dimensions in other outputs, or refuses them.
 
 use std::sync::Arc;
 
@@ -73,54 +74,36 @@ fn named(first: &Patch) -> Option<String> {
     }
 }
 
-/// A member as the assembler loads it (`_load_trimmed_patch`): in the
-/// units the plan states it in, cut to its window where planning cut its
-/// row.
+/// A member as the assembler loads it (`_load_trimmed_patch`): cut to its
+/// window where planning cut its row.
 fn trimmed(plan: &Planned, m: &Member, patch: &Patch) -> Result<Patch> {
     let dim = plan.dim.as_str();
     let coord = patch.coords().entry(dim).map(|e| &e.coord);
-    if let (Some(planned), Some(own)) = (&m.units, coord.and_then(Coord::units))
-        && planned != own
-    {
-        let why = format!("a member's {dim:?} in {own:?} would be converted to {planned:?}");
-        return Err(Error::unmerged(why));
-    }
     let labelled = coord.is_some_and(|c| c.shape().iter().product::<usize>() > 0);
     let Some((lo, hi)) = plan.window(m).filter(|_| labelled) else {
         return Ok(patch.clone());
     };
     let time = plan.time(m);
-    let range = Range::new(end(lo, time, dim)?, end(hi, time, dim)?);
+    let range = Range::new(end(lo, time), end(hi, time));
     patch.select(&[(dim, range.into())])
 }
 
 /// A window's end as a range end: a time or a duration for ticks, a float
 /// for a number.
-fn end(bound: Bound, time: Option<bool>, dim: &str) -> Result<End> {
-    Ok(match bound {
+fn end(bound: Bound, time: Option<bool>) -> End {
+    match bound {
         Bound::Num(x) => End::Float(x),
         Bound::Ticks(t) if time == Some(true) => End::Time(t),
         Bound::Ticks(t) => End::Duration(t),
-        Bound::Str(_) => {
-            let why = format!("its members are cut along {dim:?}, which holds text");
-            return Err(Error::unmerged(why));
-        }
-    })
+        Bound::Str(_) => unreachable!("the planner refuses chunking along text"),
+    }
 }
 
 /// Members, in the order their coordinate runs, merged into one patch
-/// (`merge_patches`): each in the first one's dimension order, of one
-/// dtype; their coordinates merged, their data joined in that order, their
-/// attrs combined. The planner has refused members whose attrs, data
-/// units among them, differ.
+/// (`merge_patches`): of one dtype; their coordinates merged, their data
+/// joined in that order, their attrs combined. The planner has refused
+/// members whose attrs, data units among them, differ.
 fn merged(dim: &str, members: Vec<Patch>) -> Result<Patch> {
-    let dims: Vec<&str> = members[0].dims().iter().map(String::as_str).collect();
-    let members = (members.iter())
-        .map(|p| match p.dims() == members[0].dims() {
-            true => Ok(p.clone()),
-            false => p.transpose(&dims),
-        })
-        .collect::<Result<Vec<Patch>>>()?;
     let dtype = members[0].dtype();
     if let Some(other) = members.iter().find(|p| p.dtype() != dtype) {
         let why = format!(
@@ -152,10 +135,8 @@ fn data_order(members: &[Patch], dim: &str) -> Result<Vec<usize>> {
     let mut minima = vec![];
     let mut down = false;
     for p in members {
-        let coord = p.coords().coord(dim)?;
-        let Coord::Numeric(c) = coord else {
-            let why = format!("its members' {dim:?} holds text");
-            return Err(Error::unmerged(why));
+        let Coord::Numeric(c) = p.coords().coord(dim)? else {
+            unreachable!("the planner refuses chunking along text")
         };
         down |= c.reverse_sorted()?;
         minima.push(c.min()?);

@@ -242,6 +242,18 @@ class TestMerged:
         patches = [_trace(0, 100), _trace(100, 50)]
         _assert_merged(patches, time=window, samples=True)
 
+    def test_transposed_members_are_other_outputs(self):
+        """A member of the other dimension order is another output."""
+        outs = _assert_merged(
+            [_trace(0, 10), _trace(10, 10).transpose("time", "channel")]
+        )
+        assert len(outs) == 2
+
+    def test_text_dimensions_are_refused(self):
+        """Text labels along the merged dimension are refused alike."""
+        patches = [_channels(0, 2).update_coords(channel=["a", "b"])]
+        _assert_refused(patches, TypeError, "channel")
+
     def test_a_patch_given_twice_is_one_member(self):
         """A spool holds a patch given twice once, as dascore's does."""
         patch = _trace(0, 10)

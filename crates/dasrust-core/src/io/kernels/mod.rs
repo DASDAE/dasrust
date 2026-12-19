@@ -241,11 +241,21 @@ pub fn kernel(format: &str, version: &str) -> Option<&'static dyn Kernel> {
 
 /// A file a fill reads, opened at most once each way while it is held: as
 /// bytes, for plain reads by the offsets its sources record, with its stat
-/// then; and parsed, for its kernel.
+/// then; and parsed, for its kernel, once it parses. And why its kernel's
+/// last read of it failed, until asked.
 #[derive(Default)]
 struct Opened {
     plain: OnceLock<Option<(std::fs::File, Stat, Option<Identity>)>>,
-    parsed: OnceLock<Result<Arc<File>>>,
+    parsed: OnceLock<Arc<File>>,
+    failed: Mutex<Option<Failure>>,
+}
+
+/// Why a kernel did not read a stored array: its file could not be opened,
+/// or the kernel declined it.
+#[derive(Debug)]
+pub enum Failure {
+    Io(std::io::Error),
+    Declined(String),
 }
 
 /// The most files a fill holds open; the one used longest ago is let go
@@ -268,15 +278,22 @@ impl Held {
             *used = now;
             return found.clone();
         }
-        if self.files.len() >= HELD_FILES {
+        let made = Arc::new(Opened::default());
+        self.put(path, made.clone());
+        made
+    }
+
+    /// Hold a file at a path, in place of any held there; the one used
+    /// longest ago is let go where as many as may be are held.
+    fn put(&mut self, path: &Path, opened: Arc<Opened>) {
+        self.clock += 1;
+        if !self.files.contains_key(path) && self.files.len() >= HELD_FILES {
             let oldest = self.files.iter().min_by_key(|(_, (_, used))| *used);
             if let Some(path) = oldest.map(|(p, _)| p.clone()) {
                 self.files.remove(&path);
             }
         }
-        let made = Arc::new(Opened::default());
-        self.files.insert(path.to_path_buf(), (made.clone(), now));
-        made
+        self.files.insert(path.to_path_buf(), (opened, self.clock));
     }
 }
 
@@ -297,10 +314,19 @@ impl Natives {
         }
     }
 
-    /// Hold an open file, so a read reuses it.
+    /// Hold an open file, so a read reuses it: in place of any held at its
+    /// path, which may be older.
     pub fn hold(&self, file: Arc<File>) {
-        let path = file.path.clone();
-        self.opened(&path).parsed.get_or_init(|| Ok(file));
+        let opened = Opened::default();
+        opened.parsed.get_or_init(|| file.clone());
+        locked(&self.held).put(&file.path, Arc::new(opened));
+    }
+
+    /// Why the last read of a stored array at a path failed, if it did and
+    /// the file is still held; asked once.
+    pub fn failure(&self, path: &Path) -> Option<Failure> {
+        let opened = locked(&self.held).files.get(path)?.0.clone();
+        locked(&opened.failed).take()
     }
 
     /// The fill's file at a path, opened or not.
@@ -308,12 +334,22 @@ impl Natives {
         locked(&self.held).get(path)
     }
 
-    fn file(&self, path: &Path) -> Result<Arc<File>> {
-        let parse = || {
-            let file = File::open(path)?.ok_or_else(|| Decline::new("dascore's to open"))?;
-            Ok(Arc::new(file))
+    /// The file parsed: opened again where it failed to open or parse
+    /// before, as that may pass (a descriptor limit, a file being written).
+    fn file(&self, path: &Path) -> std::result::Result<Arc<File>, Failure> {
+        let opened = self.opened(path);
+        if let Some(file) = opened.parsed.get() {
+            return Ok(file.clone());
+        }
+        let file = match File::open(path) {
+            Ok(Some(file)) => file,
+            Ok(None) => match std::fs::File::open(path) {
+                Err(error) => return Err(Failure::Io(error)),
+                Ok(_) => return Err(Failure::Declined("dascore's to open".into())),
+            },
+            Err(why) => return Err(Failure::Declined(why.0)),
         };
-        self.opened(path).parsed.get_or_init(parse).clone()
+        Ok(opened.parsed.get_or_init(|| Arc::new(file)).clone())
     }
 
     /// Read a window by the byte offsets its source records, or the engine
@@ -382,15 +418,22 @@ impl Readers for Natives {
             .map(|(a, z)| (*a as u64, *z as u64))
             .collect();
         let extent: Vec<u64> = extent.iter().map(|&n| n as u64).collect();
-        let parsed = |out: &mut [u8]| -> Result<()> {
-            let file = self.file(Path::new(&*stored.path))?;
+        let path = Path::new(&*stored.path);
+        let parsed = |out: &mut [u8]| -> std::result::Result<(), Failure> {
+            let file = self.file(path)?;
             // the file a patch's metadata were read from, or none
             if stored.stat.is_some_and(|s| s != file.stat) {
-                return Err(Decline::new("a file changed since it was read"));
+                return Err(Failure::Declined("a file changed since it was read".into()));
             }
-            kernel.read(&file, &stored.key, &windows, &stored.dtype, out)
+            let read = kernel.read(&file, &stored.key, &windows, &stored.dtype, out);
+            read.map_err(|why| Failure::Declined(why.0))
         };
-        let done = self.plain(stored, &windows, &extent, out) || parsed(out).is_ok();
+        let done = self.plain(stored, &windows, &extent, out) || {
+            let failed = parsed(out).err();
+            let read = failed.is_none();
+            *locked(&self.opened(path).failed) = failed;
+            read
+        };
         if done {
             READS.fetch_add(1, Ordering::Relaxed);
         }
@@ -466,6 +509,28 @@ mod tests {
         out.fill(0xbb);
         assert!(!readers.read(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out));
         assert_eq!(out, [0xbb; 4]);
+        // why, asked once
+        let path = Path::new(&*stored.path);
+        let why = "a file changed since it was read";
+        assert!(matches!(readers.failure(path), Some(Failure::Declined(w)) if w == why));
+        assert!(readers.failure(path).is_none());
+        // a file that is not there, whose error is kept
+        stored.path = format!("{}.missing", stored.path).into();
+        assert!(!readers.read(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out));
+        let missing = readers.failure(Path::new(&*stored.path));
+        assert!(
+            matches!(missing, Some(Failure::Io(e)) if e.kind() == std::io::ErrorKind::NotFound)
+        );
+    }
+
+    #[test]
+    fn a_file_held_replaces_one_held_at_its_path() {
+        let first = Arc::new(h5::layout_fixture());
+        let readers = Natives::default();
+        readers.hold(first.clone());
+        let second = Arc::new(File::open(&first.path).unwrap().unwrap());
+        readers.hold(second.clone());
+        assert!(Arc::ptr_eq(&second, &readers.file(&first.path).unwrap()));
     }
 
     #[test]

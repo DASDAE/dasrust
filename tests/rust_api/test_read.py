@@ -12,6 +12,8 @@ states but those stated below, which the format's attrs class converts.
 """
 
 import importlib.util
+import subprocess
+import sys
 from pathlib import Path
 
 import dascore as dc
@@ -281,6 +283,45 @@ PREFERRED = sorted(
 )
 
 
+# A script run in a process of its own, as it lowers the open-file limit
+# to that many past the descriptors open: it finds and loads every file in
+# a folder, opening as many more files as it may between, if asked to.
+UNDER_LIMIT = """
+import os, resource, sys
+from pathlib import Path
+from dasrust import _engine
+
+folder, room, fill = sys.argv[1], int(sys.argv[2]), sys.argv[3] == "fill"
+top = max(int(fd) for fd in os.listdir("/proc/self/fd"))
+_, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (top + room, hard))
+held = []
+
+
+def between():
+    while fill:
+        try:
+            held.append(open(os.devnull))
+        except OSError:
+            return
+
+
+try:
+    paths = sorted(Path(folder).iterdir())
+    print(len(_engine._rust_api.load_all(paths, fill, between)))
+except ValueError as error:
+    print(error.args[0])
+"""
+
+
+def _under_limit(folder, room, fill):
+    """What the script prints: the patches loaded, or the error's kind."""
+    script = [sys.executable, "-c", UNDER_LIMIT, str(folder), str(room)]
+    done = subprocess.run([*script, fill], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
 def _write_mseed(path, case):
     path.write_bytes(MSEED[case]())
     return path
@@ -371,6 +412,35 @@ class TestScan:
                 assert coord["values"].tobytes() == stated["values"].tobytes()
             if rust["complete"]:
                 assert _same_values(scanned["attrs"], summary.attrs.model_dump())
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="lists open files")
+class TestLoads:
+    """Loads hold a bounded number of files open, and say why one failed."""
+
+    def test_files_held_are_bounded(self, tmp_path):
+        """Patches of many more files than may be open all read and load."""
+        raw = MSEED[sorted(MSEED)[0]]()
+        for i in range(400):
+            (tmp_path / f"{i:03}.mseed").write_bytes(raw)
+        each = len(API.scan(tmp_path / "000.mseed"))
+        assert _under_limit(tmp_path, 200, "read") == str(400 * each)
+
+    def test_a_file_not_opened_is_io(self, tmp_path):
+        """A scanned patch whose file cannot be opened again: Io."""
+        _write_mseed(tmp_path / "one.mseed", sorted(MSEED)[0])
+        assert _under_limit(tmp_path, 50, "fill") == "Io"
+
+    def test_a_record_not_decoded_is_declined(self, tmp_path):
+        """A file whose samples do not decode, found as it reads: Declined."""
+        raw = bytearray(MSEED[sorted(MSEED)[0]]())
+        raw[100:104] = b"\x7f\x00\x00\x01"
+        path = tmp_path / "broken.mseed"
+        path.write_bytes(bytes(raw))
+        for load in (API.read, lambda p: API.load_all([p], scanned=True)):
+            with pytest.raises(ValueError, match="only decoded") as error:
+                load(path)
+            assert error.value.args[0] == "Declined"
 
 
 class TestWritten:

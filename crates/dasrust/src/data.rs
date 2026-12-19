@@ -15,7 +15,7 @@ use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::io::kernels::Natives;
 use dasrust_core::kernels::dense::Dense;
 use dasrust_core::lazy::block::Block;
-use dasrust_core::lazy::fill::{self, Host, NoReaders, Place, Readers};
+use dasrust_core::lazy::fill::{self, Host, NoReaders, Place};
 use dasrust_core::lazy::jobs::Task;
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{Memory, Region, Source};
@@ -317,11 +317,10 @@ impl Data {
         if let Some(dense) = self.loaded.get() {
             return Ok(dense);
         }
-        let readers: &dyn Readers = match &self.readers {
-            Some(natives) => &**natives,
-            None => &NoReaders,
+        let dense = match &self.readers {
+            Some(natives) => crate::read::fill(&self.recipe, natives)?,
+            None => fill::prepare(&self.recipe)?.dense(&mut Unread, &NoReaders)?,
         };
-        let dense = fill::prepare(&self.recipe)?.dense(&mut Unread, readers)?;
         Ok(self.loaded.get_or_init(|| dense))
     }
 }
@@ -468,7 +467,7 @@ fn native_order(recipe: Recipe) -> Result<Recipe> {
 }
 
 /// The host of a fill without an interpreter, which reads nothing itself.
-struct Unread;
+pub(crate) struct Unread;
 
 impl Host for Unread {
     fn read(&mut self, _: &Task<'_>, _: &mut Place<'_>) -> std::result::Result<(), CoreError> {

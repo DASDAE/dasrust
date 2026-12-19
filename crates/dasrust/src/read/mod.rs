@@ -6,6 +6,7 @@
 
 mod attrs;
 pub mod detect;
+mod load;
 mod ruled;
 
 use std::path::Path;
@@ -14,7 +15,7 @@ use std::sync::Arc;
 use dasrust_core::io::h5::{Decline, File};
 use dasrust_core::io::kernels::dasdae::DASDAE;
 use dasrust_core::io::kernels::found::{self, Constant, Ctx, NameSet, Named, Snap};
-use dasrust_core::io::kernels::{self, Kernel, Natives};
+use dasrust_core::io::kernels::{self, Kernel};
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{OnChange, Source, Stored};
 use dasrust_core::values::ids::read::{Ids, Origin, SnapNames, read_operation, stamp};
@@ -27,6 +28,7 @@ use crate::patch::Patch;
 use detect::{Snapped, detect, reader_of};
 
 pub use attrs::base as base_attrs;
+pub(crate) use load::fill;
 
 /// dascore's default `max_shift`, under which reads snap labels, and its
 /// text, as its warnings name it.
@@ -102,7 +104,7 @@ fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
         path: path.to_path_buf(),
         why: why.0,
     })?;
-    let natives = Arc::new(Natives::new(vec![(name.to_uppercase(), version.clone())]));
+    let natives = &*load::NATIVES;
     if hold {
         natives.hold(file.clone());
     }

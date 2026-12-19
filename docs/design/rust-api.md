@@ -50,7 +50,7 @@
 - A text match or an unsorted coordinate gives positions; `Patch::select` gathers them (2.1). The core's `Recipe` holds slices and transposes, not gathers, so a gather of lazy data reads the span its positions lie in when the select runs, and the patch it gives is in memory; the patch selected from stays lazy. For a spool's lazy members, a channel select apart is I/O.
 - Attrs are kept as they are, but the data id (2.3): dascore's attrs no longer hold coordinates.
 
-`Patch::transpose(&[dims])` takes dascore's `transpose(*dims)`: none reverses, `"..."` stands for the dimensions not named, and a missing or unknown dimension is refused with dascore's message (`Kind::Parameter`). `Patch::update_attrs` sets attrs by name, as given (`docs/deviations.md`).
+`Patch::transpose(&[dims])` takes dascore's `transpose(*dims)`: none reverses, `"..."` stands for the dimensions not named, and a missing or unknown dimension is refused with dascore's message (`Kind::Parameter`). `Patch::update_attrs` sets attrs by name, as given but the data's units, spelled as dascore spells them (`docs/deviations.md`).
 
 ### 2.3 Ids
 
@@ -65,7 +65,7 @@ dascore stamps a new `data_id` on the patch each of these makes, and keeps `orig
 
 Differences from dascore, each in `docs/deviations.md` ("The Rust API") with a test pinning it:
 
-- `update_attrs` takes values unvalidated (`data_units="m/s"` stays that string, `tag=5` an int), and its id follows the values given rather than the validated ones. It does not warn of names that are coordinates'.
+- `update_attrs` takes values unvalidated (`tag=5` stays an int), but for `data_units`, spelled through the units core where it reads them (`m/s` held as `m / s`). It does not warn of names that are coordinates'.
 - A range end of another kind than the coordinate's is refused (2.2), where dascore converts some (a time on integers).
 - `...` as an open end gives a derived id of its own in dascore; the Rust API has no `...`, and spells an open end None. A window's id does not spell its ends, and a Python slice of samples always gives a window, so neither differs there.
 - A patch of no data id makes none, where dascore makes a random one.

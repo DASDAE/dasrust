@@ -5,6 +5,7 @@
 //! where dascore gives a random one. Marked to move into the core with
 //! select (`manager::query`).
 
+use dasrust_core::units::{self, num::Num, registry::Reads};
 use dasrust_core::values::ids::read::derive;
 use dasrust_core::values::ids::{Json, h};
 
@@ -81,12 +82,32 @@ pub(crate) fn transpose_operation(dims: &[&str]) -> String {
     operation("transpose", params)
 }
 
-/// The id of `update_attrs(**params)`.
+/// The id of `update_attrs(**params)`, the data's units the quantity
+/// dascore reads of them.
 pub(crate) fn update_operation(params: &[(String, Value)]) -> String {
+    let json = |name: &str, value: &Value| match (name, value) {
+        ("data_units", Value::Str(text)) => quantity_json(text),
+        (_, value) => value_json(value),
+    };
     let params = (params.iter())
-        .map(|(name, v)| (name.clone(), value_json(v)))
+        .map(|(name, v)| (name.clone(), json(name, v)))
         .collect();
     operation("update_attrs", params)
+}
+
+/// A unit string as the quantity it reads as, empty text none, and as text
+/// where the units core leaves it to pint.
+fn quantity_json(text: &str) -> Json {
+    let (magnitude, units) = match units::encoded(text, &mut Reads::default()) {
+        Some(Some(read)) => read,
+        Some(None) => return Json::Null,
+        None => return Json::str(text),
+    };
+    let magnitude = match magnitude {
+        Num::Int(n) => Json::Int(n),
+        Num::Float(x) => float_json(x),
+    };
+    tagged("$quantity", Json::List(vec![magnitude, Json::str(&units)]))
 }
 
 /// `operation_id(name, params)`, the params a dict: a name given twice

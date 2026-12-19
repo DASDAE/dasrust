@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dasrust_core::coords::Coord;
 use dasrust_core::error::Kind;
 use dasrust_core::manager::{CoordManager, reshape};
+use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::CoordDType;
 use dasrust_core::values::text::py_list;
 use ndarray::ArrayViewD;
@@ -230,29 +231,29 @@ impl Patch {
     }
 
     /// This patch with these attributes set (`Patch.update_attrs`): raw, as
-    /// nothing here validates them, and where one changed, the data id
-    /// dascore derives for the change, unless the change states its own.
+    /// nothing here validates them but the data's units, spelled as dascore
+    /// spells them, and where one changed, the data id dascore derives for
+    /// the change, unless the change states its own.
     pub fn update_attrs<K: AsRef<str>, V: Into<Value>>(
         &self,
         changes: impl IntoIterator<Item = (K, V)>,
     ) -> Result<Patch> {
         let before = &self.0.attrs;
         let mut attrs = before.clone();
-        let mut named: Vec<String> = vec![];
+        // as given, as dascore's id holds the units it read before spelling
+        let mut params: Vec<(String, Value)> = vec![];
         for (name, value) in changes {
-            let name = name.as_ref();
-            attrs.insert(name, value);
-            if !UNSTAMPED.contains(&name) && !named.iter().any(|n| n == name) {
-                named.push(name.to_string());
+            let (name, value) = (name.as_ref(), value.into());
+            let held = match name {
+                "data_units" => spelled_units(value.clone()),
+                _ => value.clone(),
+            };
+            attrs.insert(name, held);
+            if !UNSTAMPED.contains(&name) {
+                params.push((name.to_string(), value));
             }
         }
-        let params: Vec<(String, Value)> = (named.into_iter())
-            .map(|name| {
-                let value = attrs.get(&name).cloned().expect("an attribute set");
-                (name, value)
-            })
-            .collect();
-        let changed = (params.iter()).any(|(name, value)| !equal(before.get(name), Some(value)));
+        let changed = (params.iter()).any(|(name, _)| !equal(before.get(name), attrs.get(name)));
         let given = attrs.get("data_id") != before.get("data_id");
         if changed && !given {
             let operation = ids::update_operation(&params);
@@ -393,6 +394,20 @@ fn loose_moved(before: &CoordManager, after: &CoordManager) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Units text as dascore's attrs hold it (`get_quantity_str`), through
+/// the units core: empty text none, and as given the text the core leaves
+/// to pint, or that pint cannot hash, which dascore refuses.
+fn spelled_units(value: Value) -> Value {
+    let Value::Str(text) = &value else {
+        return value;
+    };
+    match units::spelling(text, &mut Reads::default()) {
+        Some(Some(spelling)) if spelling.hashes => Value::Str(spelling.shown.into()),
+        Some(None) => Value::Null,
+        _ => value,
+    }
 }
 
 #[cfg(test)]
@@ -645,6 +660,23 @@ mod tests {
         );
         assert_eq!(refused(patch.transpose(&["time"])), Kind::Parameter);
         assert_eq!(refused(patch.transpose(&["time", "time"])), Kind::Parameter);
+    }
+
+    #[test]
+    fn the_datas_units_are_held_as_dascore_spells_them() {
+        let units = |given: &str| {
+            let out = identified().update_attrs([("data_units", given)]).unwrap();
+            out.attrs().get("data_units").cloned()
+        };
+        assert_eq!(units("m/s"), Some(Value::from("m / s")));
+        assert_eq!(units(""), Some(Value::Null));
+        assert_eq!(units("2 m"), Some(Value::from("2 m")));
+        let read = |given: &str| {
+            let out = identified().update_attrs([("data_units", given)]).unwrap();
+            data_id(&out).cloned()
+        };
+        assert_eq!(read("m/s"), read("meter / second"));
+        assert_ne!(read("m/m"), read("dimensionless"));
     }
 
     #[test]

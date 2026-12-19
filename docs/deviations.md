@@ -178,7 +178,7 @@ The `dasrust` crate (`docs/design/rust-api.md`) gives dascore's answers to a Rus
 
 ### `update_attrs` takes values unvalidated
 
-`Patch::update_attrs` keeps each value as given, where dascore validates the attrs: `data_units="m/s"` stays that string, which dascore parses to `m / s`, and `tag=5` stays an int, which dascore refuses. The id it derives follows the values given, and it does not warn of names that are coordinates'. The Rust API has no units until L4, nor dascore's attrs model.
+`Patch::update_attrs` keeps each value as given, where dascore validates the attrs: `tag=5` stays an int, which dascore refuses. It spells `data_units` through the units core, as dascore does (`m/s` is held as `m / s`, and its id encodes the quantity dascore reads), but keeps as given the units the core leaves to pint, such as `2 m`, and those pint cannot hash, such as `kg**-200`, which dascore refuses. Its id holds those as text. It does not warn of names that are coordinates'. The Rust API has no attrs model.
 
 Test: `tests/rust_api/test_patch.py::TestDeviations::test_update_attrs_takes_values_unvalidated`.
 

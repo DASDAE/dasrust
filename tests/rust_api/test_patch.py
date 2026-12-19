@@ -383,11 +383,21 @@ class TestUpdateAttrs:
             {"tag": "x", "data_id": "mine"},
             {"data_id": "mine"},
             {"origin_id": "there"},
+            {"data_units": "m/s"},
+            {"data_units": "meter / second", "tag": "x"},
+            {"data_units": "strain"},
+            {"data_units": "nmile"},
+            {"data_units": "m/m"},
+            {"data_units": "m**0.3333333333"},
+            {"data_units": ""},
+            {"extra_units": "meter/second"},
             {},
         ],
     )
     def test_updates(self, attrs):
-        """Each update gives the Python patch's attrs and ids."""
+        """Each update gives the Python patch's attrs and ids, the data's
+        units spelled as dascore spells them.
+        """
         _assert_same(*_both(_updated(attrs), _nslc_patch(1)))
 
     @pytest.mark.parametrize(
@@ -596,11 +606,17 @@ class TestDeviations:
         assert list(held) != list(exact.value.coords.get_array("channel"))
 
     def test_update_attrs_takes_values_unvalidated(self):
-        """Attrs are kept as given, where dascore validates them."""
+        """Attrs are kept as given, where dascore validates them, the data's
+        units but where the units core leaves them to pint.
+        """
         patch = _nslc_patch(0)
-        rust, python = _both(_updated({"data_units": "m/s"}), patch)
-        assert rust.value["attrs"]["data_units"] == "m/s"
-        assert str(python.value.attrs.data_units) != "m/s"
+        rust, python = _both(_updated({"data_units": "2 m"}), patch)
+        assert rust.value["attrs"]["data_units"] == "2 m"
+        assert python.value.attrs.data_units.magnitude == 2
+        assert rust.value["attrs"]["data_id"] != python.value.attrs.data_id
+        rust, python = _both(_updated({"data_units": "kg**-200"}), patch)
+        assert rust.value["attrs"]["data_units"] == "kg**-200"
+        assert python.error is not None
         rust, python = _both(_updated({"tag": 5}), patch)
         assert rust.value["attrs"]["tag"] == 5
         assert python.error is not None

@@ -81,7 +81,7 @@ fn a_selection_reads_the_callers_memory() {
     let time = Range::times(T0 + 20 * STEP, T0 + 29 * STEP);
     let channel = Range::new(End::Int(1), End::Int(1));
     let out = patch
-        .select(&[("time", time), ("channel", channel)])
+        .select(&[("time", time.into()), ("channel", channel.into())])
         .unwrap();
     assert_eq!(out.shape(), [1, 10]);
     let view = out.view::<f32>().unwrap();

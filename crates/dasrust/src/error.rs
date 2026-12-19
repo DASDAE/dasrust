@@ -4,7 +4,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use dasrust_core::error::{Arg, Error as CoreError};
+use dasrust_core::error::{Arg, Error as CoreError, Kind};
 use dasrust_core::values::text::py_repr;
 
 #[derive(Debug)]
@@ -18,8 +18,10 @@ pub enum Error {
     Declined { path: PathBuf, why: String },
     /// A file whose format a detector cannot tell without asking dascore.
     Undecided { path: PathBuf, why: String },
-    /// A selection a patch cannot make.
-    Select(String),
+    /// A selection or transpose a patch refuses: what dascore raises (its
+    /// exception's name less `Error`, or Python's `TypeError` for a value
+    /// of a kind this crate does not read as dascore converts it), and why.
+    Select { kind: Kind, message: String },
     /// Data whose shape is not the one expected of it.
     Shape {
         expected: Vec<usize>,
@@ -32,6 +34,16 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+impl Error {
+    /// A selection or transpose refused, raised as `kind`.
+    pub(crate) fn select(kind: Kind, message: impl Into<String>) -> Error {
+        Error::Select {
+            kind,
+            message: message.into(),
+        }
+    }
+}
 
 impl From<CoreError> for Error {
     fn from(error: CoreError) -> Error {
@@ -54,7 +66,7 @@ impl fmt::Display for Error {
             Error::Undecided { path, why } => {
                 write!(f, "The format of {} is undecided: {why}.", path.display())
             }
-            Error::Select(why) => f.write_str(why),
+            Error::Select { kind, message } => write!(f, "{kind:?}: {message}"),
             Error::Shape { expected, found } => {
                 write!(f, "Data of shape {found:?} where {expected:?} is expected.")
             }

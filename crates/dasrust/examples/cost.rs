@@ -11,7 +11,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use dasrust::{
-    Attrs, Coord, CoordManager, Data, Patch, Range, Region, exact_time, labels, manager, range,
+    Attrs, Coord, CoordManager, Data, Patch, Query, Range, Region, exact_time, labels, manager,
+    range,
 };
 use num_rational::Ratio;
 
@@ -95,9 +96,9 @@ fn trace(samples: &Arc<Samples>) -> Patch {
 }
 
 /// Five minutes from ten minutes in.
-fn five_minutes() -> [(&'static str, Range); 1] {
+fn five_minutes() -> [(&'static str, Query); 1] {
     let start = T0 + 10 * MINUTE;
-    [("time", Range::times(start, start + 5 * MINUTE))]
+    [("time", Range::times(start, start + 5 * MINUTE).into())]
 }
 
 fn main() {

@@ -3,14 +3,18 @@
 
 use std::sync::Arc;
 
-use dasrust_core::manager::CoordManager;
+use dasrust_core::coords::Coord;
+use dasrust_core::error::Kind;
+use dasrust_core::manager::{CoordManager, reshape};
 use dasrust_core::values::CoordDType;
+use dasrust_core::values::text::py_list;
 use ndarray::ArrayViewD;
 
 use crate::attrs::Attrs;
 use crate::data::{Data, Element};
 use crate::error::{Error, Result};
-use crate::select::{Indexer, Range, select_indexers};
+use crate::ids;
+use crate::select::{Indexer, Query, Samples, iselect_indexers, select_indexers};
 
 #[derive(Clone, Debug)]
 pub struct Patch(Arc<Inner>);
@@ -82,21 +86,72 @@ impl Patch {
         self.0.data.is_loaded()
     }
 
-    /// The patch within these ranges of values (`Patch.select`): the
-    /// coordinates selected, and the data sliced, lazily where it is lazy
-    /// and viewed again, not copied, where it is in memory.
-    pub fn select(&self, queries: &[(&str, Range)]) -> Result<Patch> {
+    /// The patch these queries select (`Patch.select`): the coordinates
+    /// selected, and the data sliced, lazily where it is lazy and viewed
+    /// again where it is in memory. Positions that are not one run in
+    /// order (unsorted labels, text matched on a dimension) read the part
+    /// of the data they lie in and gather them into an array of their own.
+    /// A name no coordinate has is refused, as dascore refuses it.
+    pub fn select(&self, queries: &[(&str, Query)]) -> Result<Patch> {
+        self.known(queries.iter().map(|(name, _)| *name))?;
         let (coords, indexers) = select_indexers(&self.0.coords, queries)?;
-        let mut spans = Vec::with_capacity(indexers.len());
-        for indexer in indexers {
-            let Indexer::Span(span) = indexer else {
-                let msg = "This selection keeps samples that are not contiguous, which patches do not take yet; select_indexers gives their positions.";
-                return Err(Error::Select(msg.into()));
-            };
-            spans.push((span.start, span.end));
+        self.narrowed(coords, indexers, || ids::select_operation(queries))
+    }
+
+    /// The patch these samples select (`Patch.select(samples=True)`),
+    /// viewed as `select` views it.
+    pub fn iselect(&self, queries: &[(&str, Samples)]) -> Result<Patch> {
+        self.known(queries.iter().map(|(name, _)| *name))?;
+        let (coords, indexers) = iselect_indexers(&self.0.coords, queries)?;
+        self.narrowed(coords, indexers, || ids::iselect_operation(queries))
+    }
+
+    /// Refuse names no coordinate has (`_check_coord_names`).
+    fn known<'a>(&self, names: impl Iterator<Item = &'a str>) -> Result<()> {
+        let mut unknown: Vec<&str> = names.filter(|n| self.0.coords.entry(n).is_none()).collect();
+        if unknown.is_empty() {
+            return Ok(());
         }
-        let data = self.0.data.sliced(&spans);
-        let attrs = self.0.attrs.clone();
+        unknown.sort();
+        unknown.dedup();
+        let mut held = self.0.coords.names();
+        held.sort();
+        let message = format!(
+            "Coordinate(s) {} not found in patch coordinates: {}",
+            py_list(&unknown),
+            py_list(&held)
+        );
+        Err(Error::select(Kind::Parameter, message))
+    }
+
+    /// The patch of a selection's coordinates and the samples its indexers
+    /// keep, stamped as dascore stamps one: this patch where the
+    /// coordinates equal its own (`coords == meta.coords`), a window's id
+    /// where each axis keeps a span and no coordinate outside the
+    /// dimensions moved, and an id derived from the operation otherwise.
+    fn narrowed(
+        &self,
+        coords: CoordManager,
+        indexers: Vec<Indexer>,
+        operation: impl FnOnce() -> String,
+    ) -> Result<Patch> {
+        if reshape::equals(&self.0.coords, &coords)? {
+            return Ok(self.clone());
+        }
+        let shape = self.shape();
+        let loose = loose_moved(&self.0.coords, &coords)?;
+        let data = self.0.data.taken(&indexers)?;
+        let windows: Option<Vec<(usize, usize)>> = (indexers.iter())
+            .map(|ix| match ix {
+                Indexer::Span(span) => Some((span.start, span.end)),
+                Indexer::Positions(_) => None,
+            })
+            .collect::<Option<_>>()
+            .filter(|_| !loose);
+        let attrs = ids::restamped(&self.0.attrs, |base| match windows {
+            Some(windows) => ids::window(base, &windows, shape),
+            None => ids::derived(base, &operation()),
+        });
         Ok(Patch(Arc::new(Inner {
             coords,
             attrs,
@@ -105,17 +160,35 @@ impl Patch {
     }
 }
 
+/// Whether a coordinate riding no dimension changed, which no window of
+/// the data says (`_only_the_window_moved`).
+fn loose_moved(before: &CoordManager, after: &CoordManager) -> Result<bool> {
+    let data_id = |c: &Coord| match c {
+        Coord::Numeric(n) => n.data_id(),
+        Coord::Text(t) => Ok(t.data_id()),
+    };
+    for entry in after.entries.iter().filter(|e| e.dims.is_empty()) {
+        let held = before.coord(&entry.name)?;
+        if !held.same(&entry.coord) && data_id(held)? != data_id(&entry.coord)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coords::{exact_time, manager, range};
-    use crate::select::End;
+    use crate::attrs::Value;
+    use crate::coords::{exact_time, labels, manager, range};
+    use crate::select::{End, Range};
     use dasrust_core::lazy::recipe::Recipe;
     use dasrust_core::lazy::source::{Constant, Source};
     use dasrust_core::values::Num;
     use num_rational::Ratio;
 
-    /// Coordinates of 3 channels and 4 samples 1 s apart from the epoch.
+    /// Coordinates of 3 channels and 4 samples 1 s apart from the epoch,
+    /// with a station riding the channels.
     fn coords() -> CoordManager {
         manager(
             &["channel", "time"],
@@ -126,13 +199,49 @@ mod tests {
                     None,
                     exact_time(0, Ratio::from(1_000_000_000), 4).unwrap(),
                 ),
+                (
+                    "station",
+                    Some("channel"),
+                    labels(&["A", "B", "A"]).unwrap(),
+                ),
             ],
         )
         .unwrap()
     }
 
-    fn seconds(start: i64, stop: i64) -> Range {
-        Range::times(start * 1_000_000_000, stop * 1_000_000_000)
+    /// The patch of samples 0 to 11 over `coords`, with these attrs.
+    fn counted(attrs: Attrs) -> Patch {
+        let values: Vec<f32> = (0..12).map(|v| v as f32).collect();
+        let data = Data::from_vec(values, vec![3, 4]).unwrap();
+        Patch::new(data, coords(), attrs).unwrap()
+    }
+
+    fn identified() -> Patch {
+        counted(
+            [("data_id", "base"), ("origin_id", "here")]
+                .into_iter()
+                .collect(),
+        )
+    }
+
+    fn seconds(start: i64, stop: i64) -> Query {
+        Range::times(start * 1_000_000_000, stop * 1_000_000_000).into()
+    }
+
+    fn values(patch: &Patch) -> Vec<f32> {
+        patch.view::<f32>().unwrap().iter().copied().collect()
+    }
+
+    fn data_id(patch: &Patch) -> Option<&Value> {
+        patch.attrs().get("data_id")
+    }
+
+    fn refused(out: Result<Patch>) -> Kind {
+        match out {
+            Err(Error::Select { kind, .. }) => kind,
+            Err(Error::Core(e)) => e.kind,
+            other => panic!("a refusal, not {other:?}"),
+        }
     }
 
     #[test]
@@ -153,21 +262,18 @@ mod tests {
 
     #[test]
     fn a_selection_views_the_patchs_memory() {
-        let values: Vec<f32> = (0..12).map(|v| v as f32).collect();
-        let data = Data::from_vec(values, vec![3, 4]).unwrap();
-        let patch = Patch::new(data, coords(), Attrs::new()).unwrap();
-        let channel = Range::new(End::Int(1), End::Open);
+        let patch = counted(Attrs::new());
+        let channel = Range::new(End::Int(1), End::Open).into();
         let out = patch
             .select(&[("time", seconds(1, 2)), ("channel", channel)])
             .unwrap();
         assert_eq!(out.shape(), [2, 2]);
-        let view = out.view::<f32>().unwrap();
-        assert_eq!(
-            view.iter().copied().collect::<Vec<_>>(),
-            [5.0, 6.0, 9.0, 10.0]
-        );
+        assert_eq!(values(&out), [5.0, 6.0, 9.0, 10.0]);
         let whole = patch.view::<f32>().unwrap();
-        assert_eq!(view.as_ptr(), &whole[[1, 1]] as *const f32);
+        assert_eq!(
+            out.view::<f32>().unwrap().as_ptr(),
+            &whole[[1, 1]] as *const f32
+        );
         assert_eq!(out.coords().shape().unwrap(), [2, 2]);
     }
 
@@ -184,6 +290,101 @@ mod tests {
         let loaded = out.load().unwrap();
         assert!(loaded.is_loaded() && out.is_loaded());
         assert_eq!(out.view::<f64>().unwrap().sum(), 9.0);
+        let taken = patch
+            .select(&[("station", Query::Equal("A".into()))])
+            .unwrap();
+        assert!(!patch.is_loaded());
+        assert_eq!(taken.view::<f64>().unwrap().sum(), 12.0);
+    }
+
+    #[test]
+    fn positions_apart_are_gathered() {
+        let patch = counted(Attrs::new());
+        let out = patch
+            .select(&[("station", Query::Equal("A".into()))])
+            .unwrap();
+        assert_eq!(out.shape(), [2, 4]);
+        assert_eq!(values(&out), [0.0, 1.0, 2.0, 3.0, 8.0, 9.0, 10.0, 11.0]);
+        let both = out.select(&[("time", seconds(1, 2))]).unwrap();
+        assert_eq!(values(&both), [1.0, 2.0, 9.0, 10.0]);
+    }
+
+    #[test]
+    fn positions_in_one_run_are_viewed_in_place() {
+        let patch = counted(Attrs::new());
+        let out = patch
+            .select(&[("station", Query::Equal("B".into()))])
+            .unwrap();
+        let whole = patch.view::<f32>().unwrap();
+        assert_eq!(
+            out.view::<f32>().unwrap().as_ptr(),
+            &whole[[1, 0]] as *const f32
+        );
+        assert_eq!(values(&out), [4.0, 5.0, 6.0, 7.0]);
+    }
+
+    #[test]
+    fn samples_select_by_position() {
+        let patch = counted(Attrs::new());
+        let out = patch
+            .iselect(&[
+                ("time", Samples::Range(Some(-2), None)),
+                ("channel", Samples::At(0)),
+            ])
+            .unwrap();
+        assert_eq!(values(&out), [2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_name_no_coordinate_has_is_refused() {
+        let patch = counted(Attrs::new());
+        let out = patch.select(&[("depth", seconds(0, 1))]);
+        let Err(Error::Select { kind, message }) = out else {
+            panic!("a refusal");
+        };
+        assert_eq!(kind, Kind::Parameter);
+        assert_eq!(
+            message,
+            "Coordinate(s) ['depth'] not found in patch coordinates: ['channel', 'station', 'time']"
+        );
+        assert_eq!(
+            refused(patch.iselect(&[("x", Samples::At(0))])),
+            Kind::Parameter
+        );
+    }
+
+    #[test]
+    fn a_selection_keeping_everything_is_the_patch() {
+        let patch = identified();
+        let out = patch.select(&[("time", seconds(-5, 50))]).unwrap();
+        assert!(Arc::ptr_eq(&out.0, &patch.0));
+        let all = patch.select(&[("station", Query::In(vec!["A".into(), "B".into()]))]);
+        assert!(Arc::ptr_eq(&all.unwrap().0, &patch.0));
+    }
+
+    #[test]
+    fn a_window_is_named_from_its_array() {
+        let patch = identified();
+        let out = patch.select(&[("time", seconds(1, 2))]).unwrap();
+        let expected = ids::window("base", &[(0, 3), (1, 3)], &[3, 4]);
+        assert_eq!(data_id(&out), Some(&Value::from(expected)));
+        assert_eq!(out.attrs().get("origin_id"), Some(&Value::from("here")));
+        // a window of memory is counted from the patch it was taken of
+        let again = out.iselect(&[("channel", Samples::At(0))]).unwrap();
+        let Some(Value::Str(window)) = data_id(&out) else {
+            panic!("a data id");
+        };
+        let expected = ids::window(window, &[(0, 1), (0, 2)], &[3, 2]);
+        assert_eq!(data_id(&again), Some(&Value::from(expected)));
+    }
+
+    #[test]
+    fn positions_derive_an_id_from_the_query() {
+        let patch = identified();
+        let queries = [("station", Query::Equal("A".into()))];
+        let out = patch.select(&queries).unwrap();
+        let expected = ids::derived("base", &ids::select_operation(&queries));
+        assert_eq!(data_id(&out), Some(&Value::from(expected)));
     }
 
     #[test]

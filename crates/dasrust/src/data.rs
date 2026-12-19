@@ -10,7 +10,7 @@ use std::panic::AssertUnwindSafe;
 use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 
-use arrow_buffer::{ArrowNativeType, Buffer};
+use arrow_buffer::{ArrowNativeType, Buffer, MutableBuffer};
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::kernels::dense::Dense;
 use dasrust_core::lazy::block::Block;
@@ -22,6 +22,7 @@ use dasrust_core::values::{CoordDType, DType, FloatTy, IntTy, Prim};
 use ndarray::{ArrayViewD, Axis, IxDyn, ShapeBuilder};
 
 use crate::error::{Error, Result};
+use crate::select::Indexer;
 
 mod sealed {
     pub trait Sealed {}
@@ -116,10 +117,21 @@ impl Data {
             let found = vec![values.len()];
             return Err(Error::Shape { expected, found });
         }
-        let dense = Dense::from_values(values, shape.clone());
+        Data::of_dense(Dense::from_values(values, shape), native::<T>())
+    }
+
+    /// Samples in an array of their own, read where they lie.
+    fn of_dense(dense: Dense, dtype: CoordDType) -> Result<Data> {
         let region = Arc::new(Held(dense.buffer.clone()));
-        let strides = dense.strides.clone();
-        let memory = Memory::new(region, 0, shape.clone(), strides, native::<T>(), "".into())?;
+        let (shape, strides) = (dense.shape.clone(), dense.strides.clone());
+        let memory = Memory::new(
+            region,
+            dense.offset,
+            shape.clone(),
+            strides,
+            dtype,
+            "".into(),
+        )?;
         Ok(Data::of(memory_recipe(memory), shape, Some(dense)))
     }
 
@@ -246,6 +258,28 @@ impl Data {
         Data::of(self.recipe.slice(&windows), shape, dense)
     }
 
+    /// The samples each indexer takes along its axis: viewed again, as
+    /// `sliced` views them, where each takes one run in order; else the
+    /// part of the samples the positions lie in read, and the positions
+    /// gathered from it into an array of their own.
+    pub(crate) fn taken(&self, indexers: &[Indexer]) -> Result<Data> {
+        let runs: Option<Vec<(usize, usize)>> = (indexers.iter())
+            .map(|ix| ix.run().map(|r| (r.start, r.end)))
+            .collect();
+        if let Some(spans) = runs {
+            return Ok(self.sliced(&spans));
+        }
+        let hull: Vec<(usize, usize)> = indexers.iter().map(hull_of).collect();
+        let part = self.sliced(&hull);
+        let picks: Vec<Vec<usize>> = (indexers.iter().zip(&hull))
+            .map(|(ix, &(low, _))| match ix {
+                Indexer::Span(span) => (span.start - low..span.end - low).collect(),
+                Indexer::Positions(p) => p.iter().map(|i| i - low).collect(),
+            })
+            .collect();
+        Data::of_dense(gathered(part.loaded()?, &picks), self.dtype().clone())
+    }
+
     fn loaded(&self) -> Result<&Dense> {
         if let Some(dense) = self.loaded.get() {
             return Ok(dense);
@@ -320,6 +354,55 @@ fn dense_window(dense: &Dense, spans: &[(usize, usize)]) -> Dense {
     let (buffer, strides) = (dense.buffer.clone(), dense.strides.clone());
     Dense::viewing(buffer, offset as usize, shape, strides, dense.itemsize)
         .expect("a window of the array lies inside it")
+}
+
+/// The samples an indexer's positions lie within, as a `start..stop`.
+fn hull_of(indexer: &Indexer) -> (usize, usize) {
+    match indexer {
+        Indexer::Span(span) => (span.start, span.end),
+        Indexer::Positions(p) => match (p.iter().min(), p.iter().max()) {
+            (Some(&low), Some(&high)) => (low, high + 1),
+            _ => (0, 0),
+        },
+    }
+}
+
+/// The elements at `picks` along each axis of an array, in C order, in a
+/// buffer of their own.
+fn gathered(dense: &Dense, picks: &[Vec<usize>]) -> Dense {
+    let item = dense.itemsize;
+    let shape: Vec<usize> = picks.iter().map(Vec::len).collect();
+    let count: usize = shape.iter().product();
+    let mut out = MutableBuffer::new(count * item);
+    if count > 0 {
+        let bytes = dense.buffer.as_slice();
+        // each pick as bytes from the first element
+        let steps: Vec<Vec<isize>> = (picks.iter().zip(&dense.strides))
+            .map(|(p, &stride)| p.iter().map(|&i| i as isize * stride).collect())
+            .collect();
+        let (outer, inner) = steps.split_at(steps.len().saturating_sub(1));
+        let mut at = vec![0usize; outer.len()];
+        loop {
+            let row =
+                dense.offset as isize + (outer.iter().zip(&at)).map(|(s, &k)| s[k]).sum::<isize>();
+            match inner.first() {
+                Some(inner) => {
+                    for &step in inner {
+                        let first = (row + step) as usize;
+                        out.extend_from_slice(&bytes[first..first + item]);
+                    }
+                }
+                None => out.extend_from_slice(&bytes[row as usize..row as usize + item]),
+            }
+            // the next row, the last outer axis turning fastest
+            let Some(axis) = (0..at.len()).rev().find(|&a| at[a] + 1 < shape[a]) else {
+                break;
+            };
+            at[axis] += 1;
+            at[axis + 1..].fill(0);
+        }
+    }
+    Dense::contiguous(out.into(), shape, item)
 }
 
 /// The recipe of an array in memory: one member reading all of it.
@@ -482,6 +565,44 @@ mod tests {
         let data = Data::lazy(memory_recipe(memory.unwrap())).unwrap();
         assert_eq!(data.dtype(), &native::<f32>());
         assert_eq!(listed(data.view::<f32>().unwrap()), [1.5, -2.0]);
+    }
+
+    #[test]
+    fn positions_are_gathered_on_every_axis() {
+        let data = Data::from_vec((0..24).collect::<Vec<i32>>(), vec![2, 3, 4]).unwrap();
+        let picks = [
+            Indexer::Positions(vec![1, 0]),
+            Indexer::Span(1..3),
+            Indexer::Positions(vec![3, 0, 3]),
+        ];
+        let out = data.taken(&picks).unwrap();
+        assert_eq!(out.shape(), [2, 2, 3]);
+        let mut expected = vec![];
+        for a in [1, 0] {
+            for b in [1, 2] {
+                expected.extend([3, 0, 3].map(|c| a * 12 + b * 4 + c));
+            }
+        }
+        assert_eq!(listed(out.view::<i32>().unwrap()), expected);
+    }
+
+    #[test]
+    fn memory_walked_backwards_is_gathered() {
+        let values: Vec<u8> = (0u16..4).flat_map(|v| v.to_ne_bytes()).collect();
+        // SAFETY: nothing writes the bytes.
+        let data = unsafe { Data::in_place::<u16>(Arc::new(Bytes(values)), 6, vec![4], vec![-2]) };
+        let out = data
+            .unwrap()
+            .taken(&[Indexer::Positions(vec![3, 0])])
+            .unwrap();
+        assert_eq!(listed(out.view::<u16>().unwrap()), [0, 3]);
+    }
+
+    #[test]
+    fn a_take_of_nothing_is_empty() {
+        let data = Data::from_vec(vec![1.0f64; 6], vec![2, 3]).unwrap();
+        let out = data.taken(&[Indexer::Positions(vec![]), Indexer::Positions(vec![2, 0])]);
+        assert_eq!(out.unwrap().shape(), [0, 2]);
     }
 
     #[test]

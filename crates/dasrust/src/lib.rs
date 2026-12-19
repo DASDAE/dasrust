@@ -10,6 +10,7 @@ mod attrs;
 mod coords;
 mod data;
 mod error;
+mod ids;
 mod patch;
 mod select;
 
@@ -18,7 +19,7 @@ pub use coords::{MAX_INDEX_RUNS, Number, exact_time, labels, manager, range};
 pub use data::{Data, Element};
 pub use error::{Error, Result};
 pub use patch::Patch;
-pub use select::{End, Indexer, Range, select_indexers};
+pub use select::{End, Indexer, Query, Range, Samples, iselect_indexers, select_indexers};
 
 pub use dasrust_core::coords::Coord;
 pub use dasrust_core::lazy::recipe::Recipe;

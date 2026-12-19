@@ -104,6 +104,15 @@ impl Attrs {
     pub fn is_complete(&self) -> bool {
         self.complete
     }
+
+    /// These attributes with another data id, as complete as they were: an
+    /// operation's stamp, which dascore's validated attrs take too.
+    pub(crate) fn stamped(&self, data_id: String) -> Attrs {
+        let mut out = self.clone();
+        out.insert("data_id", data_id);
+        out.complete = self.complete;
+        out
+    }
 }
 
 impl<K: AsRef<str>, V: Into<Value>> FromIterator<(K, V)> for Attrs {

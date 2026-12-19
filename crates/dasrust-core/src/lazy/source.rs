@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use crate::error::{Error, Result};
+use crate::kernels::dense::{addressable, reach};
 use crate::values::{CoordDType, Num};
 
 /// A file's modification time and size, as `os.stat` gives them.
@@ -199,20 +200,17 @@ impl Memory {
         dtype: CoordDType,
         origin_id: Arc<str>,
     ) -> Result<Memory> {
-        let item = dtype.dtype.itemsize() as i128;
-        let fits = shape.len() == strides.len() && {
-            let (mut low, mut high) = (offset as i128, offset as i128 + item);
-            for (&n, &s) in shape.iter().zip(&strides) {
-                let reach = (n as i128 - 1) * s as i128;
-                if n == 0 {
-                    (low, high) = (0, 0);
-                    break;
-                }
-                low += reach.min(0);
-                high += reach.max(0);
-            }
-            low >= 0 && high <= region.size() as i128
-        };
+        let item = dtype.dtype.itemsize();
+        if shape.len() != strides.len() || !addressable(&shape, item) {
+            return Err(Error::parameter(
+                "An array in memory has more elements than can be addressed.",
+            ));
+        }
+        let fits = shape.contains(&0)
+            || reach(item, &shape, &strides).is_some_and(|(low, high)| {
+                let at = offset as i128;
+                at + low as i128 >= 0 && at + high as i128 <= region.size() as i128
+            });
         if !fits {
             return Err(Error::parameter(
                 "An array in memory falls outside the buffer it is read from.",

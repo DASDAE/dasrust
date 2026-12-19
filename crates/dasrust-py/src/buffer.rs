@@ -52,9 +52,12 @@ pub fn view<'py>(
     strides: &[isize],
 ) -> PyResult<Bound<'py, PyAny>> {
     let bytes = buffer.bytes();
-    let (low, high) = reach(descr.itemsize(), shape, strides);
-    let inside = offset as isize + low >= 0 && offset as isize + high <= bytes.len() as isize;
-    if !inside && high != low {
+    let reached = reach(descr.itemsize(), shape, strides);
+    let inside = reached.is_some_and(|(low, high)| {
+        low == high
+            || (offset as isize + low >= 0 && offset as isize + high <= bytes.len() as isize)
+    });
+    if !inside {
         return Err(PyValueError::new_err(
             "an engine view reaches past its buffer",
         ));

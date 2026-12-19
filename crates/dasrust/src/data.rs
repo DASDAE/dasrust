@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use arrow_buffer::{ArrowNativeType, Buffer, MutableBuffer};
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::io::kernels::Natives;
-use dasrust_core::kernels::dense::Dense;
+use dasrust_core::kernels::dense::{Dense, addressable};
 use dasrust_core::lazy::block::Block;
 use dasrust_core::lazy::fill::{self, Host, NoReaders, Place, Readers};
 use dasrust_core::lazy::jobs::Task;
@@ -119,7 +119,13 @@ unsafe impl Region for Held {
 
 impl Data {
     /// Samples in a `Vec` of C-ordered values, taken without copying.
+    /// Refused where the shape does not hold them, or has more elements
+    /// than can be addressed (its non-zero lengths and the item size
+    /// multiply past `isize::MAX`), as numpy refuses it.
     pub fn from_vec<T: Element>(values: Vec<T>, shape: Vec<usize>) -> Result<Data> {
+        if !addressable(&shape, size_of::<T>()) {
+            return Err(Error::Core(too_many(&shape)));
+        }
         let count = shape.iter().try_fold(1usize, |n, &x| n.checked_mul(x));
         if count != Some(values.len()) {
             let expected = vec![count.unwrap_or(usize::MAX)];
@@ -271,16 +277,20 @@ impl Data {
         // SAFETY: the array holds the data's dtype, which is `T`'s; it is
         // viewable (`in_place`, and a fill's buffer is aligned and C-ordered),
         // and `in_place`'s caller keeps writers away while the view lives.
-        Ok(unsafe { view_of(dense) })
+        unsafe { view_of(dense) }
     }
 
     /// The samples within `spans`, one `start..stop` per axis: the recipe
     /// sliced, and the array in memory viewed again, not copied.
-    pub(crate) fn sliced(&self, spans: &[(usize, usize)]) -> Data {
+    pub(crate) fn sliced(&self, spans: &[(usize, usize)]) -> Result<Data> {
         let windows: Vec<(i64, i64)> = spans.iter().map(|&(a, z)| (a as i64, z as i64)).collect();
         let shape = spans.iter().map(|(a, z)| z - a).collect();
-        let dense = self.loaded.get().map(|d| dense_window(d, spans));
-        self.remade(self.recipe.slice(&windows), shape, dense)
+        let dense = self
+            .loaded
+            .get()
+            .map(|d| dense_window(d, spans))
+            .transpose()?;
+        Ok(self.remade(self.recipe.slice(&windows), shape, dense))
     }
 
     /// The samples each indexer takes along its axis: viewed again, as
@@ -292,10 +302,10 @@ impl Data {
             .map(|ix| ix.run().map(|r| (r.start, r.end)))
             .collect();
         if let Some(spans) = runs {
-            return Ok(self.sliced(&spans));
+            return self.sliced(&spans);
         }
         let hull: Vec<(usize, usize)> = indexers.iter().map(hull_of).collect();
-        let part = self.sliced(&hull);
+        let part = self.sliced(&hull)?;
         let picks: Vec<Vec<usize>> = (indexers.iter().zip(&hull))
             .map(|(ix, &(low, _))| match ix {
                 Indexer::Span(span) => (span.start - low..span.end - low).collect(),
@@ -314,9 +324,9 @@ impl Data {
             let shape = order.iter().map(|&a| d.shape()[a]).collect();
             let strides = order.iter().map(|&a| d.strides()[a]).collect();
             Dense::viewing(d.buffer().clone(), d.offset(), shape, strides, d.itemsize())
-                .expect("the same elements, in another order")
+                .ok_or_else(|| outside("A transpose"))
         });
-        Ok(self.remade(self.recipe.transpose(&axes)?, shape, dense))
+        Ok(self.remade(self.recipe.transpose(&axes)?, shape, dense.transpose()?))
     }
 
     /// The samples of another recipe over these (a slice, a transpose),
@@ -366,15 +376,20 @@ fn viewable<T: Element>(dense: &Dense) -> bool {
     dense.size() == 0 || (aligned && dense.shape().iter().zip(dense.strides()).all(whole))
 }
 
-/// An ndarray view of an array of `T`s.
+/// An ndarray view of an array of `T`s, refused where ndarray refuses
+/// its shape.
 ///
 /// # Safety
 ///
 /// The array holds `T`s, is `viewable` as them, and nothing writes its
 /// bytes while the view lives.
-unsafe fn view_of<T: Element>(dense: &Dense) -> ArrayViewD<'_, T> {
+unsafe fn view_of<T: Element>(dense: &Dense) -> Result<ArrayViewD<'_, T>> {
+    if !addressable(dense.shape(), size_of::<T>()) {
+        return Err(Error::Core(too_many(dense.shape())));
+    }
     if dense.size() == 0 {
-        return ArrayViewD::from_shape(IxDyn(dense.shape()), &[]).expect("an empty view");
+        let view = ArrayViewD::from_shape(IxDyn(dense.shape()), &[]);
+        return view.map_err(|_| Error::Core(too_many(dense.shape())));
     }
     let item = size_of::<T>();
     let mut first = dense.ptr();
@@ -389,17 +404,32 @@ unsafe fn view_of<T: Element>(dense: &Dense) -> ArrayViewD<'_, T> {
         strides.push(if n > 1 { s.unsigned_abs() / item } else { 0 });
     }
     let shape = IxDyn(dense.shape()).strides(IxDyn(&strides));
-    // SAFETY: every element lies in the buffer (`Dense::viewing`), which
-    // lives as long as `dense`; the caller's contract covers the rest.
+    // SAFETY: every element lies in the buffer, and the elements span
+    // less than `isize::MAX` bytes and number fewer (`Dense`'s checked
+    // layout); the buffer lives as long as `dense`; the caller's contract
+    // covers the rest.
     let mut view = unsafe { ArrayViewD::from_shape_ptr(shape, first.cast::<T>()) };
     for axis in flipped {
         view.invert_axis(Axis(axis));
     }
-    view
+    Ok(view)
+}
+
+/// The refusal of an array with more elements than can be addressed.
+fn too_many(shape: &[usize]) -> CoreError {
+    let msg = format!("An array of shape {shape:?} has more elements than can be addressed.");
+    CoreError::text(Kind::Value, msg)
+}
+
+/// The refusal of an array made over a buffer it does not lie in, which
+/// the arrays this crate makes never are.
+fn outside(what: &str) -> Error {
+    let msg = format!("{what} of an array in memory falls outside its buffer.");
+    Error::Core(CoreError::text(Kind::Value, msg))
 }
 
 /// The part of an array within `spans`, over the same buffer.
-fn dense_window(dense: &Dense, spans: &[(usize, usize)]) -> Dense {
+fn dense_window(dense: &Dense, spans: &[(usize, usize)]) -> Result<Dense> {
     let shape: Vec<usize> = spans.iter().map(|(a, z)| z - a).collect();
     let mut offset = dense.offset() as isize;
     if !shape.contains(&0) {
@@ -409,7 +439,7 @@ fn dense_window(dense: &Dense, spans: &[(usize, usize)]) -> Dense {
     }
     let (buffer, strides) = (dense.buffer().clone(), dense.strides().to_vec());
     Dense::viewing(buffer, offset as usize, shape, strides, dense.itemsize())
-        .expect("a window of the array lies inside it")
+        .ok_or_else(|| outside("A window"))
 }
 
 /// The samples an indexer's positions lie within, as a `start..stop`.
@@ -542,7 +572,7 @@ mod tests {
     fn a_window_views_the_same_memory() {
         let values: Vec<i32> = (0..12).collect();
         let data = Data::from_vec(values, vec![3, 4]).unwrap();
-        let window = data.sliced(&[(1, 3), (2, 4)]);
+        let window = data.sliced(&[(1, 3), (2, 4)]).unwrap();
         let view = window.view::<i32>().unwrap();
         assert_eq!(view.shape(), [2, 2]);
         assert_eq!(listed(view.view()), [6, 7, 10, 11]);
@@ -553,7 +583,7 @@ mod tests {
     #[test]
     fn an_empty_window_views_nothing() {
         let data = Data::from_vec(vec![1u8, 2, 3], vec![3]).unwrap();
-        let window = data.sliced(&[(3, 3)]);
+        let window = data.sliced(&[(3, 3)]).unwrap();
         assert_eq!(window.view::<u8>().unwrap().len(), 0);
     }
 
@@ -602,6 +632,28 @@ mod tests {
         // SAFETY: nothing writes the bytes.
         let out = unsafe { Data::in_place::<f32>(region, 4, vec![2], vec![4]) };
         assert!(matches!(out, Err(Error::Core(_))));
+    }
+
+    #[test]
+    fn memory_past_what_can_be_addressed_is_refused() {
+        let s = isize::MAX - 3;
+        let layouts = [
+            (vec![usize::MAX, usize::MAX], vec![s, s]),
+            (vec![usize::MAX], vec![0]),
+            (vec![1 << 32, 1 << 31], vec![0, 0]),
+        ];
+        for (shape, strides) in layouts {
+            let region = Arc::new(Bytes(vec![0; 32]));
+            // SAFETY: nothing writes the bytes.
+            let out = unsafe { Data::in_place::<u8>(region, 0, shape.clone(), strides) };
+            assert!(matches!(out, Err(Error::Core(_))), "{shape:?}");
+        }
+        let empty = Data::from_vec(Vec::<f32>::new(), vec![0, usize::MAX]);
+        assert!(matches!(empty, Err(Error::Core(_))));
+        let wide = Data::from_vec(Vec::<u8>::new(), vec![0, isize::MAX as usize, 2]);
+        assert!(matches!(wide, Err(Error::Core(_))));
+        let fits = Data::from_vec(Vec::<u8>::new(), vec![0, isize::MAX as usize]);
+        assert_eq!(fits.unwrap().view::<u8>().unwrap().len(), 0);
     }
 
     #[test]
@@ -742,7 +794,11 @@ mod tests {
         assert!(data.is_loaded());
         assert_eq!(data.view::<f64>().unwrap().as_ptr(), first);
         assert_eq!(
-            data.sliced(&[(1, 2), (0, 2)]).view::<f64>().unwrap().sum(),
+            data.sliced(&[(1, 2), (0, 2)])
+                .unwrap()
+                .view::<f64>()
+                .unwrap()
+                .sum(),
             5.0
         );
     }

@@ -49,7 +49,8 @@ unsafe impl Region for Holder {
 fn memory_source(array: &Bound<'_, PyAny>) -> PyResult<Memory> {
     let dtype = sample_dtype(&array.getattr("dtype")?)?;
     let (ptr, shape, strides, _) = layout(array)?;
-    let (low, high) = reach(dtype.dtype.itemsize(), &shape, &strides);
+    let (low, high) =
+        reach(dtype.dtype.itemsize(), &shape, &strides).expect("numpy's elements span an isize");
     let holder = Holder {
         array: array.clone().unbind(),
         start: (ptr as isize + low) as *const u8,

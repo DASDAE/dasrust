@@ -175,7 +175,8 @@ impl Array {
             return Array::of_numpy(&copied);
         }
         let itemsize = descr.itemsize();
-        let (low, high) = reach(itemsize, &shape, &strides);
+        let (low, high) =
+            reach(itemsize, &shape, &strides).expect("numpy's elements span an isize");
         let first = (ptr as isize + low) as *mut u8;
         let (buffer, offset) = match NonNull::new(first).filter(|_| high > low) {
             None => (Buffer::from(arrow_buffer::MutableBuffer::new(0)), 0),

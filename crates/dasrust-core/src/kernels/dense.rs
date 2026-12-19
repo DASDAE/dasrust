@@ -31,10 +31,14 @@ pub struct Dense {
 impl Dense {
     /// The array of `shape` whose C-ordered elements fill `buffer`.
     pub fn contiguous(buffer: Buffer, shape: Vec<usize>, itemsize: usize) -> Dense {
+        assert!(
+            addressable(&shape, itemsize),
+            "an array of addressable size"
+        );
         let strides = c_strides(&shape, itemsize);
         assert_eq!(
             buffer.len(),
-            shape.iter().product::<usize>() * itemsize,
+            count(&shape) * itemsize,
             "a buffer of the array's bytes"
         );
         Dense {
@@ -47,7 +51,8 @@ impl Dense {
     }
 
     /// The array viewing `buffer` from `offset`, refused where an element
-    /// would lie outside it.
+    /// would lie outside it, or where it has more elements than can be
+    /// addressed (`addressable`).
     pub fn viewing(
         buffer: Buffer,
         offset: usize,
@@ -55,9 +60,15 @@ impl Dense {
         strides: Vec<isize>,
         itemsize: usize,
     ) -> Option<Dense> {
-        let (low, high) = reach(itemsize, &shape, &strides);
-        let inside = offset as isize + low >= 0 && offset as isize + high <= buffer.len() as isize;
-        (inside || low == high).then_some(Dense {
+        if shape.len() != strides.len() || !addressable(&shape, itemsize) {
+            return None;
+        }
+        let (low, high) = reach(itemsize, &shape, &strides)?;
+        let inside = low == high
+            || (isize::try_from(offset).ok())
+                .and_then(|at| Some((at.checked_add(low)?, at.checked_add(high)?)))
+                .is_some_and(|(first, end)| first >= 0 && end as usize <= buffer.len());
+        inside.then_some(Dense {
             buffer,
             offset,
             shape,
@@ -108,7 +119,7 @@ impl Dense {
     }
 
     pub fn size(&self) -> usize {
-        self.shape.iter().product()
+        count(&self.shape)
     }
 
     /// The first element's address.
@@ -226,18 +237,35 @@ fn contiguous_strides(axes: impl Iterator<Item = (usize, isize)>, itemsize: usiz
 }
 
 /// The byte range an array's elements span from its first: the lowest
-/// start and the highest end.
-pub fn reach(item: usize, shape: &[usize], strides: &[isize]) -> (isize, isize) {
+/// start and the highest end; None where it does not fit an `isize`.
+pub fn reach(item: usize, shape: &[usize], strides: &[isize]) -> Option<(isize, isize)> {
     if shape.contains(&0) {
-        return (0, 0);
+        return Some((0, 0));
     }
-    let (mut low, mut high) = (0isize, item as isize);
+    let (mut low, mut high) = (0isize, isize::try_from(item).ok()?);
     for (&n, &s) in shape.iter().zip(strides) {
-        let span = (n as isize - 1) * s;
-        low += span.min(0);
-        high += span.max(0);
+        let span = isize::try_from(n - 1).ok()?.checked_mul(s)?;
+        low = low.checked_add(span.min(0))?;
+        high = high.checked_add(span.max(0))?;
     }
-    (low, high)
+    Some((low, high))
+}
+
+/// Whether an array of `shape` and `itemsize` can be addressed: its
+/// non-zero lengths and its item size multiply to no more than
+/// `isize::MAX`, as numpy and ndarray ask of an array, empty or not.
+pub fn addressable(shape: &[usize], itemsize: usize) -> bool {
+    (shape.iter().filter(|&&n| n > 0))
+        .try_fold(itemsize.max(1), |bytes, &n| bytes.checked_mul(n))
+        .is_some_and(|bytes| bytes <= isize::MAX as usize)
+}
+
+/// The number of elements of an array of `shape`.
+fn count(shape: &[usize]) -> usize {
+    match shape.contains(&0) {
+        true => 0,
+        false => shape.iter().product(),
+    }
 }
 
 #[cfg(test)]
@@ -262,6 +290,24 @@ mod tests {
         assert!(Dense::viewing(buffer.clone(), 8, vec![2, 3], vec![24, 8], 8).is_none());
         // reversed, from the last element
         assert!(Dense::viewing(buffer, 40, vec![6], vec![-8], 8).is_some());
+    }
+
+    #[test]
+    fn a_layout_past_what_can_be_addressed_is_refused() {
+        let buffer = Buffer::from_vec(vec![0u8; 32]);
+        let s = isize::MAX - 3;
+        let wide = Dense::viewing(buffer.clone(), 0, vec![usize::MAX; 2], vec![s, s], 4);
+        assert!(wide.is_none());
+        assert_eq!(reach(4, &[usize::MAX, usize::MAX], &[s, s]), None);
+        let broadcast = Dense::viewing(buffer.clone(), 0, vec![usize::MAX], vec![0], 4);
+        assert!(broadcast.is_none());
+        let big = Dense::viewing(buffer.clone(), 0, vec![1 << 32, 1 << 31], vec![0, 0], 1);
+        assert!(big.is_none());
+        let empty = Dense::viewing(buffer.clone(), 0, vec![0, usize::MAX], vec![0, 0], 4);
+        assert!(empty.is_none());
+        assert!(Dense::viewing(buffer, usize::MAX, vec![1], vec![4], 4).is_none());
+        assert!(addressable(&[0, isize::MAX as usize], 1));
+        assert!(!addressable(&[0, isize::MAX as usize, 2], 1));
     }
 
     #[test]

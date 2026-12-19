@@ -1258,19 +1258,27 @@ class TestSchema:
         assert _rust(traces, members=False)["scanned"] == 0
 
     def test_a_newer_index_is_read_where_it_says_so(self, traces):
-        """An index a later version made, adding a column and saying version
-        4 reads it, is read and written as it is; one asking a newer reader
-        is refused.
+        """An index a later version made, adding a column to every table and
+        saying version 4 reads it, is read and written as it is, by each
+        library's update a file that brings an attr; one asking a newer
+        reader is refused.
         """
         _python(traces)
         with contextlib.closing(sqlite3.connect(traces / INDEX)) as conn:
-            conn.execute("ALTER TABLE sources ADD COLUMN later TEXT")
+            named = "SELECT name FROM sqlite_master WHERE type = 'table'"
+            tables = [name for (name,) in conn.execute(named)]
+            for name in tables:
+                conn.execute(f"ALTER TABLE {name} ADD COLUMN later TEXT")
             conn.execute("UPDATE meta_data SET index_version = 5")
             conn.commit()
-        _trace(traces / "XX.NEW.00.HHZ.0.mseed", "NEW", "HHZ", 1)
+        assert {"attr_meta", "coord_variants", "patch_row_floor"} < set(tables)
+        _trace(traces / "site=a/XX.NEW.00.HHZ.0.mseed", "NEW", "HHZ", 1)
         opened = _rust(traces, members=False, update=True)
         assert (opened["scanned"], opened["len"]) == (1, len(TRACES) + 1)
-        assert len(dasrust.spool(traces)) == len(TRACES) + 1
+        _trace(traces / "shot=b/XX.NEW.00.HHZ.1.mseed", "NEW", "HHZ", 3)
+        assert len(_python(traces)) == len(TRACES) + 2
+        assert _rust(traces, {"shot": "b"}, members=False)["len"] == 1
+        assert len(dasrust.spool(traces).select(site="a")) == 1
         assert _meta(traces, "index_version") == (5,)
         with contextlib.closing(sqlite3.connect(traces / INDEX)) as conn:
             conn.execute("UPDATE meta_data SET min_reader_version = 5")

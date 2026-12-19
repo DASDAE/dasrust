@@ -277,6 +277,11 @@ const INDEXES: &[(&str, &str, &str, Option<&str>)] = &[
     ),
 ];
 
+/// The columns a variant's count fills: its key, its identity columns
+/// (`variant_columns`) and the count.
+const VARIANT: &str =
+    "(variant_key, coord_name, dtype, value_kind, units, is_relative, patch_count)";
+
 /// A variant's identity columns, given the link table's alias.
 fn variant_columns(alias: &str) -> String {
     format!("{alias}.coord_name, {alias}.dtype, cd.value_kind, cd.units, cd.is_relative")
@@ -330,7 +335,7 @@ pub fn triggers() -> Vec<(&'static str, String)> {
             "count_variant_added",
             format!(
                 "AFTER INSERT ON patch_coords BEGIN \
-                 INSERT INTO coord_variants SELECT json_array({new}), {new}, 1 \
+                 INSERT INTO coord_variants {VARIANT} SELECT json_array({new}), {new}, 1 \
                  FROM coord_defs cd WHERE cd.coord_row = NEW.coord_row \
                  ON CONFLICT (variant_key) \
                  DO UPDATE SET patch_count = patch_count + 1; END"
@@ -354,7 +359,7 @@ pub fn triggers() -> Vec<(&'static str, String)> {
 pub fn count_variants_added() -> String {
     let pc = variant_columns("pc");
     format!(
-        "INSERT INTO coord_variants SELECT json_array({pc}), {pc}, count(*) \
+        "INSERT INTO coord_variants {VARIANT} SELECT json_array({pc}), {pc}, count(*) \
          FROM patch_coords pc JOIN coord_defs cd ON cd.coord_row = pc.coord_row \
          WHERE pc.patch_row >= ? AND pc.patch_row < ? GROUP BY 1 \
          ON CONFLICT (variant_key) \

@@ -114,7 +114,7 @@ pub fn floor(conn: &Connection) -> Result<i64> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS patch_row_floor (key INTEGER PRIMARY KEY \
          CHECK (key = 0), next_row INTEGER NOT NULL) STRICT;\
-         INSERT OR IGNORE INTO patch_row_floor \
+         INSERT OR IGNORE INTO patch_row_floor (key, next_row) \
          SELECT 0, coalesce(max(patch_row), 0) + 1 FROM patches;\
          UPDATE patch_row_floor SET next_row = max(next_row, \
          (SELECT coalesce(max(patch_row), 0) + 1 FROM patches));",
@@ -191,6 +191,7 @@ fn attr_columns(
     plan: &UnitPlan,
 ) -> Result<HashMap<Key, String>> {
     let (meta, mut taken) = attr_meta(conn)?;
+    let made = insert_sql("attr_meta", &columns_of("attr_meta"));
     let mut out = HashMap::new();
     for key in keys {
         let canonical = plan.canonical.get(key).cloned().flatten();
@@ -214,9 +215,13 @@ fn attr_columns(
                         "DELETE FROM attr_meta WHERE attr_name = ? AND value_kind = ?",
                     )?;
                     unmade.execute(rusqlite::params![key.0, key.1.name()])?;
-                    let mut made =
-                        conn.prepare_cached("INSERT INTO attr_meta VALUES (?, ?, ?, ?, 0)")?;
-                    made.execute(rusqlite::params![key.0, key.1.name(), column.name, units])?;
+                    conn.prepare_cached(&made)?.execute(rusqlite::params![
+                        key.0,
+                        key.1.name(),
+                        column.name,
+                        units,
+                        provisional
+                    ])?;
                 }
                 out.insert(key.clone(), column.name.clone());
             }
@@ -230,10 +235,13 @@ fn attr_columns(
                 }
                 taken.insert(column.clone());
                 conn.execute_batch(&schema::add_column("attrs", &column, store_of(key.1)))?;
-                conn.execute(
-                    "INSERT INTO attr_meta VALUES (?, ?, ?, ?, ?)",
-                    rusqlite::params![key.0, key.1.name(), column, canonical, provisional],
-                )?;
+                conn.prepare_cached(&made)?.execute(rusqlite::params![
+                    key.0,
+                    key.1.name(),
+                    column,
+                    canonical,
+                    provisional
+                ])?;
                 out.insert(key.clone(), column);
             }
         }
@@ -770,7 +778,7 @@ pub fn unsettle_attrs(conn: &Connection) -> Result<()> {
 mod tests {
     use super::*;
     use crate::index::records::{Attr, Patch};
-    use crate::relation::defs::Def;
+    use crate::relation::defs::{Def, RunRow};
 
     fn index() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -949,6 +957,63 @@ mod tests {
         refused(write(&conn, &[source("m")], &holds("m")));
         let trigger = rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER;
         assert!(conn.db_config(trigger).unwrap());
+    }
+
+    /// A later version's column in any table, which an index it made may
+    /// hold where it says this version writes it, is left NULL by every
+    /// write that adds rows: a raw source's, its settling, a move that
+    /// brings an attr, and another writer's, which the triggers count.
+    #[test]
+    fn a_column_of_a_later_version_is_left_null() {
+        let tables = (schema::TABLES.iter().map(|t| t.name)).chain(["patch_row_floor"]);
+        for table in tables {
+            let conn = index();
+            if table == "patch_row_floor" {
+                floor(&conn).unwrap();
+                conn.execute_batch("DELETE FROM patch_row_floor").unwrap();
+            }
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN later TEXT"))
+                .unwrap();
+            let wrote = |what: &str, out: Result<()>| {
+                out.unwrap_or_else(|e| panic!("{what}, with a later {table}: {}", e.message()))
+            };
+            let mut raw = with_coord(source("m"));
+            raw.provisional = true;
+            raw.patches[0].coords[0].def.runs = vec![RunRow {
+                count: 4,
+                min: Some(Bound::Num(0.0)),
+                max: Some(Bound::Num(3.0)),
+                step: Some(Bound::Num(1.0)),
+            }];
+            wrote("a raw source", write(&conn, &[raw], &holds("m")).map(drop));
+            assert_eq!(provisional_attrs(&conn), ["resolution"]);
+            let held = UnitPlan {
+                stored: stored_units(&conn).unwrap(),
+                ..holds("m")
+            };
+            let settled = with_coord(source("m"));
+            wrote("its settling", write(&conn, &[settled], &held).map(drop));
+            assert!(provisional_attrs(&conn).is_empty());
+            let moved = Move {
+                old: "a.h5".into(),
+                new: "kind=raw/a.h5".into(),
+                attrs: vec![("kind".into(), "raw".into())],
+            };
+            wrote("a move", move_rows(&conn, &[moved]));
+            let linked = "INSERT INTO patches (patch_row, source_row, source_patch_key, dims) \
+                          VALUES (90, 1, 'other', 'distance'); \
+                          INSERT INTO patch_coords (patch_row, coord_name, coord_dims, coord_row, \
+                          dtype) VALUES (90, 'distance', 'distance', 1, 'float32')";
+            let linked = conn
+                .execute_batch(linked)
+                .map_err(crate::error::Error::from);
+            wrote("another's patch", linked);
+            assert_eq!(count(&conn, "attr_meta"), 2);
+            assert_eq!(count(&conn, "coord_variants"), 2);
+            let given = format!("{table} WHERE later IS NOT NULL");
+            assert!(count(&conn, table) > 0, "no row of {table}");
+            assert_eq!(count(&conn, &given), 0);
+        }
     }
 
     fn provisional_attrs(conn: &Connection) -> Vec<String> {

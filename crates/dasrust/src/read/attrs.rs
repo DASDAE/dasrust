@@ -14,23 +14,7 @@ use dasrust_core::io::value::Value as H5Value;
 use dasrust_core::values::Num;
 use dasrust_core::values::ids::read::Ids;
 
-use crate::attrs::{Attrs, Value};
-
-/// `PatchAttrs`' own fields, in order, with their defaults. Checked against
-/// the class by the tests.
-pub fn base() -> [(&'static str, Value); 8] {
-    let empty = || Value::from("");
-    [
-        ("data_type", empty()),
-        ("data_category", empty()),
-        ("data_units", Value::Null),
-        ("acquisition_key", empty()),
-        ("tag", empty()),
-        ("history", Value::List(vec![])),
-        ("origin_id", empty()),
-        ("data_id", empty()),
-    ]
-}
+use crate::attrs::{Attrs, Value, base_attrs as base};
 
 /// `PatchAttrs`' `max_length` of a tag.
 const TAG_CHARS: usize = 100;

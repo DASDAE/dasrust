@@ -11,6 +11,8 @@ mod coords;
 mod data;
 mod error;
 mod ids;
+#[cfg(feature = "spool")]
+mod merge;
 mod patch;
 #[cfg(feature = "readers")]
 mod read;
@@ -18,18 +20,26 @@ mod select;
 #[cfg(feature = "spool")]
 mod spool;
 
-pub use attrs::{Attrs, Value};
+pub use attrs::{Attrs, Value, base_attrs};
 pub use coords::{
     Coordinate, Label, LabelKind, Labels, MAX_INDEX_RUNS, Number, coordinate, coordinates,
     exact_time, labels, manager, range,
 };
 pub use data::{Data, Element};
 pub use error::{EngineError, Error, Result};
+#[cfg(feature = "spool")]
+pub use merge::{Conflict, Merge, Missing, Tolerance};
+/// The config defaults a merge plans with, dascore's `patch_kind_attrs`
+/// and `sampling_group_tolerance`: for the bindings' guard test, not part
+/// of the stable surface.
+#[cfg(feature = "spool")]
+#[doc(hidden)]
+pub use merge::{KINDS, SAMPLING_TOLERANCE};
 pub use patch::Patch;
 #[cfg(feature = "readers")]
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};
 #[cfg(feature = "readers")]
-pub use read::{MAX_SHIFT, base_attrs, get_format, read, scan};
+pub use read::{get_format, read, scan};
 pub use select::{End, Indexer, Query, Range, Samples, iselect_indexers, select_indexers};
 #[cfg(feature = "spool")]
 pub use spool::Spool;
@@ -45,6 +55,8 @@ pub use dasrust_core::error::Kind;
 pub use dasrust_core::lazy::recipe::Recipe;
 pub use dasrust_core::lazy::source::Region;
 pub use dasrust_core::manager::CoordManager;
+/// dascore's default `max_shift`, and its text.
+pub use dasrust_core::values::tolerance::MAX_SHIFT;
 pub use dasrust_core::values::{CoordDType, DType, Num};
 /// The exact step, in nanoseconds, `exact_time` takes.
 pub use num_rational::Ratio;

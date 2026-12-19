@@ -138,6 +138,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     rust_api::register(m)?;
     register(m.py())?;
     pool::note_worker(m.py())?;
+    spool::memory::note_negative_zero(m.py())?;
     io::eligible::check_pin(m.py())?;
     units::check(m.py())?;
     Ok(())

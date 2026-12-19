@@ -6,6 +6,8 @@
 //! select (`manager::query`).
 
 use dasrust_core::units::{self, num::Num, registry::Reads};
+#[cfg(feature = "spool")]
+use dasrust_core::values::ids::hash_array;
 use dasrust_core::values::ids::read::derive;
 use dasrust_core::values::ids::{Json, h};
 
@@ -108,6 +110,123 @@ fn quantity_json(text: &str) -> Json {
         Num::Float(x) => float_json(x),
     };
     tagged("$quantity", Json::List(vec![magnitude, Json::str(&units)]))
+}
+
+/// The data id of a merge of the arrays `parents` names along `dim`, each
+/// from its offset in the result (`derive` of `merge_operation(
+/// merge_layout(dim, offsets))`).
+#[cfg(feature = "spool")]
+pub(crate) fn merged(parents: &[&str], dim: &str, offsets: &[usize]) -> String {
+    let offsets = offsets.iter().map(|&n| Json::Int(n as i128)).collect();
+    let params = vec![
+        ("dim".to_string(), Json::str(dim)),
+        ("offsets".to_string(), Json::List(offsets)),
+    ];
+    derive(parents, &operation("Merge", params))
+}
+
+/// The id of putting `dim`'s labels on a grid (`_regridded`): its dtype,
+/// its units' quantity (`grid_quantity`), which the caller has read, and
+/// the labels themselves, as `label_block`s.
+#[cfg(feature = "spool")]
+pub(crate) fn regrid_operation(
+    dim: &str,
+    (dtype, units): (&str, Json),
+    labels: Vec<Json>,
+) -> String {
+    let params = vec![
+        ("dim".to_string(), Json::str(dim)),
+        ("dtype".to_string(), Json::str(dtype)),
+        ("units".to_string(), units),
+        ("labels".to_string(), Json::List(labels)),
+    ];
+    operation("Regrid", params)
+}
+
+/// A grid's unit string as `encode` spells the quantity dascore's grid
+/// holds, which a stretch's grid reads again from dascore's spelling of
+/// the units (`get_quantity(get_quantity_str(...))`): "m/m", spelled
+/// "dimensionless", is `[1, ""]`; "10 s", spelled "10 second", is `[10,
+/// "s"]`, a number before units of magnitude one keeping its type, or a
+/// float where the units' is. None where the core cannot say: units it
+/// leaves to pint, such as "km/2", or a number before units whose spelling
+/// would not read back as them.
+#[cfg(feature = "spool")]
+pub(crate) fn grid_quantity(text: &str) -> Option<Json> {
+    let reads = &mut Reads::default();
+    if let Some(spelled) = units::spelled(text, reads) {
+        return Some(spelled.map_or(Json::Null, |s| quantity_json(&s)));
+    }
+    let (number, rest) = text.split_once(' ')?;
+    let number = literal(number)?;
+    let Some(Some(spelling)) = units::spelling(rest, reads) else {
+        return None;
+    };
+    let Some(Some((one, symbols))) = units::encoded(rest, reads).filter(|_| spelling.back) else {
+        return None;
+    };
+    let magnitude = match number.mul(one)? {
+        Num::Int(n) => Json::Int(n),
+        Num::Float(x) => float_json(x),
+    };
+    Some(tagged(
+        "$quantity",
+        Json::List(vec![magnitude, Json::str(&symbols)]),
+    ))
+}
+
+/// A number as Python reads its literal: digits an int, a decimal or an
+/// exponent a float.
+#[cfg(feature = "spool")]
+fn literal(text: &str) -> Option<Num> {
+    let plain = text.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        && text
+            .chars()
+            .all(|c| c.is_ascii_digit() || ".eE+-".contains(c));
+    if !plain {
+        return None;
+    }
+    match text.parse::<i128>() {
+        Ok(n) => Some(Num::Int(n)),
+        Err(_) => text.parse::<f64>().ok().map(Num::Float),
+    }
+}
+
+/// One block of a grid's labels, of dtype `descr` and `bytes`: an array
+/// `encode` spells by its hash, encoded again among the params, where its
+/// tag is a key, so spelled as a pair.
+#[cfg(feature = "spool")]
+pub(crate) fn label_block(descr: &str, n: usize, bytes: &[u8]) -> Json {
+    let held = vec![
+        ("dtype".to_string(), Json::str(descr)),
+        ("shape".to_string(), Json::List(vec![Json::Int(n as i128)])),
+        (
+            "hash".to_string(),
+            Json::str(hash_array(Json::str(descr), &[n], bytes)),
+        ),
+    ];
+    let pair = Json::List(vec![Json::str("$array"), Json::Dict(held)]);
+    tagged("$dict", Json::List(vec![pair]))
+}
+
+/// `fold_origin_ids`: the distinct origins in the order first met, one
+/// kept as it is, several hashed together, none empty.
+#[cfg(feature = "spool")]
+pub(crate) fn folded(origins: &[&str]) -> String {
+    let mut seen: Vec<&str> = vec![];
+    for &o in origins {
+        if !o.is_empty() && !seen.contains(&o) {
+            seen.push(o);
+        }
+    }
+    match seen[..] {
+        [] => String::new(),
+        [one] => one.to_string(),
+        _ => h(
+            "origin-fold",
+            Json::List(seen.into_iter().map(Json::str).collect()),
+        ),
+    }
 }
 
 /// `operation_id(name, params)`, the params a dict: a name given twice

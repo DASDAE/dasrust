@@ -3,10 +3,7 @@
 //! `read_operation_id` it is made of.
 
 use super::{Json, h};
-
-/// The `max_shift` a read's id assumes when it names none (dascore's
-/// config default).
-const DEFAULT_MAX_SHIFT: f64 = 0.2;
+use crate::values::tolerance::MAX_SHIFT;
 
 /// What a `snap` option names, as `_snap_names` reads it: every dimension,
 /// or these names, sorted and each once.
@@ -65,7 +62,7 @@ pub fn read_operation(snap: &SnapNames, default: &SnapNames, max_shift: f64) -> 
     if snap != default {
         options.push(("snap".to_string(), snap.json()));
     }
-    if snap.any() && max_shift != DEFAULT_MAX_SHIFT {
+    if snap.any() && max_shift != MAX_SHIFT.0 {
         options.push(("max_shift".to_string(), Json::Float(max_shift)));
     }
     (!options.is_empty()).then(|| operation_id("Read", options))
@@ -171,9 +168,9 @@ mod tests {
         let all = SnapNames::All;
         let none = SnapNames::of([]);
         let time = SnapNames::of(["time".to_string(), "time".to_string()]);
-        assert_eq!(read_operation(&all, &all, DEFAULT_MAX_SHIFT), None);
+        assert_eq!(read_operation(&all, &all, MAX_SHIFT.0), None);
         assert_eq!(
-            read_operation(&none, &all, DEFAULT_MAX_SHIFT).as_deref(),
+            read_operation(&none, &all, MAX_SHIFT.0).as_deref(),
             Some("bfad7b19e179f157cc1fd196d76b2616")
         );
         assert_eq!(
@@ -183,7 +180,7 @@ mod tests {
         assert_eq!(read_operation(&none, &none, 0.3), None);
         // snap=True where the format's default snaps nothing
         assert_eq!(
-            read_operation(&all, &none, DEFAULT_MAX_SHIFT).as_deref(),
+            read_operation(&all, &none, MAX_SHIFT.0).as_deref(),
             Some("ea362aac0ae0a77e091716431b100207")
         );
         assert_eq!(

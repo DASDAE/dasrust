@@ -5,6 +5,7 @@
 
 use std::cmp::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as Atomic};
 
 use rustc_hash::FxHashMap;
 
@@ -187,8 +188,23 @@ impl Defs {
     }
 }
 
+/// Whether the index's REAL columns give -0.0 back as -0.0. SQLite's do
+/// from 3.55.0; before, they store an integral REAL as an integer, and
+/// -0.0 comes back as 0.0. dascore writes -0.0 as 0.0 once its fix of
+/// DASDAE/dascore#1834 is in, so every SQLite gives 0.0 back, and the Rust
+/// API states it so; the bindings say what the SQLite their Python links
+/// does, as dascore 1.0.0b1's index gives it.
+static NEGATIVE_ZERO_KEPT: AtomicBool = AtomicBool::new(false);
+
+/// Say whether the index's REAL columns give -0.0 back as -0.0, for the
+/// process.
+pub fn keep_negative_zero(kept: bool) {
+    NEGATIVE_ZERO_KEPT.store(kept, Atomic::Relaxed);
+}
+
 mod of_coords {
     use super::*;
+    use crate::coords::float_grid::{FloatTerms, Linspace};
     use crate::coords::numeric::NumericCoord;
     use crate::coords::string::StringCoord;
     use crate::coords::summary::summary;
@@ -203,9 +219,28 @@ mod of_coords {
             Num::Time(t, ty) => convert_ticks(t, ty, TimeTy::ns(ty.delta)).map(Bound::Ticks),
             v => {
                 let x = v.as_f64();
-                (!x.is_nan()).then_some(Bound::Num(x))
+                (!x.is_nan()).then_some(Bound::Num(real(x)))
             }
         }
+    }
+
+    /// A float as the index's REAL columns give it back: -0.0 as 0.0
+    /// where they store it as the integer 0.
+    fn real(x: f64) -> f64 {
+        match NEGATIVE_ZERO_KEPT.load(Atomic::Relaxed) {
+            true => x,
+            false => x + 0.0,
+        }
+    }
+
+    /// A float grid's terms as the index stores them, in REAL columns.
+    fn stored_terms(terms: FloatTerms) -> FloatTerms {
+        let grid = Linspace {
+            origin: real(terms.grid.origin),
+            step: real(terms.grid.step),
+            ..terms.grid
+        };
+        FloatTerms { grid, ..terms }
     }
 
     impl Def {
@@ -262,7 +297,7 @@ mod of_coords {
                 max: bound(s.max),
                 step,
                 terms: terms.transpose()?,
-                float: s.float,
+                float: s.float.map(stored_terms),
                 run_count: Some(s.run_count as i64),
                 direction: s.direction,
                 runs,

@@ -1,9 +1,9 @@
 //! A patch: data, the coordinates labelling it and its attributes, shared
 //! and immutable; every change gives a new patch.
 
-use std::sync::Arc;
 #[cfg(feature = "spool")]
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use dasrust_core::coords::Coord;
 use dasrust_core::error::Kind;
@@ -26,7 +26,9 @@ pub struct Patch(Arc<Inner>);
 #[derive(Debug)]
 struct Inner {
     coords: CoordManager,
-    attrs: Attrs,
+    /// The attrs, made by `stamp` on first read where it is given.
+    attrs: OnceLock<Attrs>,
+    stamp: Option<Stamp>,
     data: Data,
     /// The patch's own, which its clones share and no other patch has: as
     /// dascore's `_instance_id` tells a spool's members apart.
@@ -41,11 +43,32 @@ struct Inner {
 #[cfg(feature = "spool")]
 static INSTANCES: AtomicU64 = AtomicU64::new(0);
 
+/// What makes a patch's attrs when they are first read: a merged
+/// output's, whose data id hashes every label of the grid it moved onto,
+/// which nothing that reads its samples asks for.
+struct Stamp(Box<dyn Fn() -> Attrs + Send + Sync>);
+
+impl std::fmt::Debug for Stamp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Stamp")
+    }
+}
+
 impl Inner {
     fn new(coords: CoordManager, attrs: Attrs, data: Data, source_key: Option<Arc<str>>) -> Inner {
+        Inner::of(coords, (OnceLock::from(attrs), None), data, source_key)
+    }
+
+    fn of(
+        coords: CoordManager,
+        (attrs, stamp): (OnceLock<Attrs>, Option<Stamp>),
+        data: Data,
+        source_key: Option<Arc<str>>,
+    ) -> Inner {
         Inner {
             coords,
             attrs,
+            stamp,
             data,
             #[cfg(feature = "spool")]
             instance: INSTANCES.fetch_add(1, Ordering::Relaxed),
@@ -78,19 +101,28 @@ impl Patch {
         attrs: Attrs,
         source_key: Option<Arc<str>>,
     ) -> Result<Patch> {
-        let expected = coords.shape()?;
-        if data.shape() != expected {
-            let found = data.shape().to_vec();
-            return Err(Error::Shape { expected, found });
-        }
+        shaped(&data, &coords)?;
         Ok(Patch(Arc::new(Inner::new(coords, attrs, data, source_key))))
+    }
+
+    /// The patch of this data, its attrs made by `stamp` when first read,
+    /// once, its clones sharing them.
+    #[cfg(feature = "spool")]
+    pub(crate) fn stamped(
+        data: Data,
+        coords: CoordManager,
+        stamp: impl Fn() -> Attrs + Send + Sync + 'static,
+    ) -> Result<Patch> {
+        shaped(&data, &coords)?;
+        let attrs = (OnceLock::new(), Some(Stamp(Box::new(stamp))));
+        Ok(Patch(Arc::new(Inner::of(coords, attrs, data, None))))
     }
 
     /// This patch with other data of its shape. Nothing says the data are
     /// the ones the attrs' data id names, so it is left out and the attrs
     /// raw, where dascore gives a random one.
     pub fn with_data(&self, data: Data) -> Result<Patch> {
-        let mut attrs = self.0.attrs.clone();
+        let mut attrs = self.attrs().clone();
         if attrs.get("data_id").is_some() {
             attrs.insert("data_id", "");
         }
@@ -132,7 +164,8 @@ impl Patch {
     }
 
     pub fn attrs(&self) -> &Attrs {
-        &self.0.attrs
+        let stamp = || (self.0.stamp.as_ref().expect("attrs unmade have a stamp").0)();
+        self.0.attrs.get_or_init(stamp)
     }
 
     pub fn data(&self) -> &Data {
@@ -226,7 +259,7 @@ impl Patch {
             .collect();
         let data = self.0.data.transposed(&order)?;
         let operation = ids::transpose_operation(dims);
-        let attrs = ids::restamped(&self.0.attrs, |base| ids::derived(base, &operation));
+        let attrs = ids::restamped(self.attrs(), |base| ids::derived(base, &operation));
         Ok(self.made(Arc::unwrap_or_clone(after), attrs, data))
     }
 
@@ -238,7 +271,7 @@ impl Patch {
         &self,
         changes: impl IntoIterator<Item = (K, V)>,
     ) -> Result<Patch> {
-        let before = &self.0.attrs;
+        let before = self.attrs();
         let mut attrs = before.clone();
         // as given, as dascore's id holds the units it read before spelling;
         // a name given twice its last value, as a keyword is given once
@@ -318,18 +351,28 @@ impl Patch {
         // is counted from that array, so slicing twice and once agree
         let before = windows.as_ref().and(self.0.data.stored_id());
         let stored = match before {
-            Some(id) if self.0.attrs.get("data_id") == Some(&Value::from(id.as_str())) => {
+            Some(id) if self.attrs().get("data_id") == Some(&Value::from(id.as_str())) => {
                 data.stored_id()
             }
             _ => None,
         };
-        let attrs = ids::restamped(&self.0.attrs, |base| match (stored, windows) {
+        let attrs = ids::restamped(self.attrs(), |base| match (stored, windows) {
             (Some(after), _) => after,
             (None, Some(windows)) => ids::window(base, &windows, shape),
             (None, None) => ids::derived(base, &operation()),
         });
         Ok(self.made(coords, attrs, data))
     }
+}
+
+/// Refuse data whose shape is not the coordinates'.
+fn shaped(data: &Data, coords: &CoordManager) -> Result<()> {
+    let expected = coords.shape()?;
+    if data.shape() != expected {
+        let found = data.shape().to_vec();
+        return Err(Error::Shape { expected, found });
+    }
+    Ok(())
 }
 
 /// What an attrs change never counts as a change of: which data a patch is,
@@ -348,7 +391,7 @@ fn equal(a: Option<&Value>, b: Option<&Value>) -> bool {
 /// `values_equal`: lists item by item, numbers as Python compares them
 /// (`1 == 1.0`, `True == 1`), and any null (None, NaN, NaT) equal to any
 /// other.
-fn values_equal(a: &Value, b: &Value) -> bool {
+pub(crate) fn values_equal(a: &Value, b: &Value) -> bool {
     use Value::{Bool, Duration, Float, Int, List, Str, Time};
     match (a, b) {
         _ if null(a) || null(b) => null(a) && null(b),
@@ -379,7 +422,7 @@ fn integer(value: &Value) -> i64 {
 
 /// Whether a value is a null as pandas reads one: None, NaN, or NaT, the
 /// least time numpy holds.
-fn null(value: &Value) -> bool {
+pub(crate) fn null(value: &Value) -> bool {
     match value {
         Value::Null => true,
         Value::Float(x) => x.is_nan(),

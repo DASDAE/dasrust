@@ -34,6 +34,17 @@ pub enum Error {
     /// Data viewed as a type other than the one it is held in.
     #[non_exhaustive]
     DType { asked: String, held: String },
+    /// Patches dascore would merge that this crate does not merge yet,
+    /// why, and the output they would make, named by its first member's
+    /// data id and station codes where it holds them
+    /// (`docs/design/rust-api.md`, §2.7).
+    #[non_exhaustive]
+    Unmerged { why: String, output: Option<String> },
+    /// What only dascore does, and why: a merge option set to what this
+    /// crate does not merge by (`docs/design/rust-api.md`, §2.7). A caller
+    /// with dascore installed may ask it instead.
+    #[non_exhaustive]
+    NeedsDascore { why: String },
     /// The engine's refusal, as dascore would raise it.
     Core(EngineError),
 }
@@ -85,6 +96,15 @@ impl Error {
         }
     }
 
+    /// A merge this crate declines, and why.
+    #[cfg(feature = "spool")]
+    pub(crate) fn unmerged(why: impl Into<String>) -> Error {
+        Error::Unmerged {
+            why: why.into(),
+            output: None,
+        }
+    }
+
     /// A selection or transpose refused, raised as `kind`.
     pub(crate) fn select(kind: Kind, message: impl Into<String>) -> Error {
         Error::Select {
@@ -122,6 +142,17 @@ impl fmt::Display for Error {
                 write!(f, "Data of shape {found:?} where {expected:?} is expected.")
             }
             Error::DType { asked, held } => write!(f, "Data of {held} viewed as {asked}."),
+            Error::Unmerged { why, output: None } => {
+                write!(f, "The patches were not merged: {why}.")
+            }
+            Error::Unmerged {
+                why,
+                output: Some(output),
+            } => write!(
+                f,
+                "The patches were not merged into the output of {output}: {why}."
+            ),
+            Error::NeedsDascore { why } => write!(f, "dascore is needed: {why}."),
             Error::Core(e) => write!(f, "{e}"),
         }
     }

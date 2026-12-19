@@ -236,6 +236,24 @@ An attr named as a structural index column (`dtype`, `patch`, `source_path` and 
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_reserved_names_are_left_out_unwarned`.
 
+### A merge across a gap does not warn
+
+A merge by a `tolerance` in steps that joins a seam wider than 1.5 steps refits its stretch's grid across the gap, as dascore's does, but without a warning, where dascore warns `There is a gap in the patch along dimension ... lengthening their sampling step.` The outputs are dascore's.
+
+Test: `tests/rust_api/test_merge.py::TestOptions::test_tolerance_in_steps`.
+
+### A merge's riders in units only pint reads compare as text
+
+A coordinate riding the merged dimension joins where its members' units are one quantity, as dascore compares them with pint's `==`: the Rust API compares them by the units core's conversion factor, so `Hz` beside `1/s` joins, and `m` beside `km` is refused, as in dascore. Units the core leaves to pint compare as their text, so `km` beside `1000 m`, `2 m` beside `2 meter` and `degC` beside `celsius`, which dascore joins, are refused with dascore's `CoordMergeError` and message.
+
+Test: `crates/dasrust/tests/merge.rs::riders_in_units_spelled_two_ways_join`.
+
+### A float bound of -0.0 is 0.0
+
+The Rust API states a float bound or grid term of -0.0 as 0.0, as dascore's index gives it back once dascore writes -0.0 as 0.0 (DASDAE/dascore#1834), and as dascore 1.0.0b1's does on SQLite before 3.55.0, which stores an integral REAL as an integer. On SQLite 3.55.0 or later, 1.0.0b1's index keeps the sign, so a descending float distance whose first label is -0.0 merges there from -0.0, under another id. dasrust's Python follows the SQLite its Python links until the pin includes the fix.
+
+Test: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges_from_zero`.
+
 ### A spool's selectors are judged at select
 
 `Spool::select` refuses a selector dascore refuses, with its class and message, when it selects. dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
@@ -265,6 +283,42 @@ Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob
 Text on a spool's text coordinate keeps the members whose coordinate holds a label it matches, by the rule above, each member trimmed to those labels as `Patch::select` trims it, so a spool of miniSEED traces selects by `station="AB*"` as `Stream.select` does (DASDAE/dascore#1833). dascore refuses text on a spool's coordinate (`InvalidSpoolQueryError`, ranges only) and reads a list there as a range: two items select nothing of text, or raise `String coordinates do not support range selection.` once rows are read, and any other count raises `ParameterError`. Text on a coordinate no row holds as text is refused in both.
 
 Tests: `tests/rust_api/test_spool.py::TestDeviations::test_text_selects_a_spools_text_coordinates`, `tests/rust_api/test_spool.py::TestDeviations::test_rows_of_several_labels_are_trimmed`, `tests/rust_api/test_spool.py::TestDeviations::test_read_traces_select_by_their_codes`, and `crates/dasrust/tests/spool.rs::text_selects_text_coordinates_by_one_glob_rule`, `crates/dasrust/tests/spool.rs::rows_of_several_labels_are_trimmed_to_those_matching`.
+
+### A merge declines an output whose members it would convert
+
+dascore's planner places the rows of a dimension stated in units of one dimensionality in the units of the member lowest along it, keeping units of other dimensionalities in other outputs, and its assembly converts each member of an output to its output's units. The Rust API plans the same way, reading units with the core's table (`docs/design/units.md`), but converts no labels until L5: an output a member of which it would convert is refused as `Error::Unmerged` when that output is read, and the other outputs merge. Units spelled two ways that read as one quantity, as `m` beside `meter`, merge as dascore merges them. A unit string the core leaves to pint is declined when planning. Units whose magnitude the units themselves make (`km/2`, `m*2`), which the planner reads but the core leaves to pint otherwise, merge, but an output whose grid moves a label and whose members name their data is declined when read, since its id holds the units' quantity (`[0.5, "km"]` in dascore). A number before units (`2 m`) is read.
+
+Tests: `tests/rust_api/test_merge.py::TestDeviations::test_units_needing_conversion_are_declined`, `tests/rust_api/test_merge.py::TestDeviations::test_units_the_core_leaves_to_pint_are_declined`, `tests/rust_api/test_merge.py::TestMerged::test_units_no_member_converts`, `crates/dasrust/tests/merge.rs::only_an_output_whose_members_would_be_converted_is_declined`, `crates/dasrust/tests/merge.rs::a_grid_in_units_only_pint_reads_is_declined_where_its_id_needs_them`.
+
+### A merge declines members of several dtypes
+
+Members holding data of several dtypes are refused as `Error::Unmerged`, where dascore promotes them to a common one (float32 beside float64 gives float64). The Rust API reads and joins data lazily in the members' own dtype.
+
+Test: `tests/rust_api/test_merge.py::TestDeviations::test_members_of_several_dtypes_are_declined`.
+
+### A merge's refusal of a coordinate in several units lists them as met
+
+Where members hold a coordinate riding the merge dimension in several units, the merge is refused with dascore's `CoordMergeError` and message, except that the message lists the units in the order the members hold them, spelled as their unit strings, where dascore's lists a set of their quantities, in an order that changes with `PYTHONHASHSEED`.
+
+Test: `tests/rust_api/test_merge.py::TestRiders::test_units_differing_are_refused`.
+
+### A merge keeps its first member's coordinate order
+
+A merged patch holds its coordinates in its first member's order, where dascore's follow a Python set of their names, whose order changes with `PYTHONHASHSEED`.
+
+Test: `tests/rust_api/test_merge.py::TestDeviations::test_coordinates_keep_the_first_members_order`.
+
+### A merge of a member of no data id makes none
+
+Where a member's attrs hold no `data_id`, the merged patch holds none, where dascore gives it a random one, as for select (above).
+
+Test: `tests/rust_api/test_merge.py::TestDeviations::test_a_member_of_no_data_id_makes_none`.
+
+### A merge of differing histories does not warn
+
+Members whose histories differ merge with the first's history, as in dascore, which also warns that they differ. The Rust API issues no warnings.
+
+Test: `tests/rust_api/test_merge.py::TestDeviations::test_differing_histories_merge_without_a_warning`.
 
 ## Errors and warnings
 

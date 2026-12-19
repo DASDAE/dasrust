@@ -11,11 +11,12 @@ use super::Planned;
 use super::collapse::members;
 use crate::catalog::replay::Selection;
 use crate::catalog::residual::Residuals;
-use crate::error::Result;
+use crate::catalog::view::View;
+use crate::error::{Error, Result};
 use crate::plan::along::Origin;
-use crate::plan::derived;
 use crate::plan::output::Conflict;
 use crate::plan::output::Mode;
+use crate::plan::{derived, emptied};
 use crate::relation::Relation;
 use crate::relation::defs::RunRow;
 
@@ -191,6 +192,46 @@ pub fn presented<P>(
         outer: Residuals::default(),
         raw: false,
     }
+}
+
+/// Whether a plan along `name` places a trimmed row by its untrimmed
+/// envelope (`_source_envelopes`): a selection a reader may be told of, or
+/// a relative one, names it, and `view` tells its reads their envelopes.
+pub fn enveloped(view: &View, residuals: &Residuals, name: &str) -> Result<bool> {
+    let relative = |s: &Selection| s.relative && s.coords.iter().any(|(n, _)| &**n == name);
+    let named = residuals.hintable_names().contains(&name) || residuals.log().iter().any(relative);
+    Ok(named && view.tells_envelopes()?)
+}
+
+/// The rows without those `view`'s selections emptied, which hold nothing
+/// to plan (`_drop_emptied`): those `emptied::kept` drops, and each row a
+/// selection trimmed on a coordinate stating no step that `empty(row,
+/// name)` finds holding no labels as it loads, `row` one of `over.rel`'s.
+pub fn unemptied<P, E: From<Error>>(
+    over: Over<P>,
+    view: &View,
+    residuals: &Residuals,
+    mut empty: impl FnMut(usize, &str) -> std::result::Result<bool, E>,
+) -> std::result::Result<Over<P>, E> {
+    let mut selected: Vec<&str> = vec![];
+    for name in residuals.names() {
+        if !selected.contains(&name) {
+            selected.push(name);
+        }
+    }
+    let mut known = vec![];
+    for &name in &selected {
+        if enveloped(view, residuals, name)? {
+            known.push(name);
+        }
+    }
+    let mut keep = emptied::kept(&over.rel, &known);
+    for (i, name) in emptied::stepless(&over.rel, &selected) {
+        if keep[i] && empty(i, name)? {
+            keep[i] = false;
+        }
+    }
+    Ok(over.keeping(&keep))
 }
 
 /// A view of a plan's outputs, as a re-chunk along the plan's own

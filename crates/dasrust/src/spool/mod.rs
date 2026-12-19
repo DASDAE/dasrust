@@ -26,11 +26,15 @@ use dasrust_core::relation::{Bounds, CoordCol, Def, Family, Relation};
 
 use crate::coords::MAX_INDEX_RUNS;
 use crate::error::{Error, Result};
+use crate::merge::Merge;
 use crate::patch::Patch;
 use crate::select::{Patterns, Query, Samples};
 
 pub(crate) mod memory;
+mod planning;
 mod query;
+
+pub(crate) use planning::Planning;
 
 use query::{Narrowing, Step};
 
@@ -60,9 +64,14 @@ fn emptied(patch: &Patch, asked: &[(Arc<str>, Query)]) -> bool {
 }
 
 /// What a spool's rows stand for: the patch of each.
-trait Source: Send + Sync {
+pub(crate) trait Source: Send + Sync {
     /// The patch of a row, untrimmed.
     fn patch(&self, row: i64) -> Result<Patch>;
+
+    /// The merge whose outputs the rows are, where they are one's.
+    fn merged(&self) -> Option<&crate::merge::Merged> {
+        None
+    }
 
     /// Whether the rows restate others', whose riders a cut left of
     /// unknown range though no selection is left to apply, as dascore's
@@ -151,8 +160,9 @@ fn stated<'r>(cols: &[&'r CoordCol], i: usize) -> Stated<'r> {
     }
 }
 
-/// A name for a restatement's rows that no other in the process has.
-fn token() -> String {
+/// A name for a restatement's or a plan's rows that no other in the
+/// process has.
+pub(crate) fn token() -> String {
     static RESTATED: AtomicU64 = AtomicU64::new(0);
     format!("{:016x}", RESTATED.fetch_add(1, Ordering::Relaxed))
 }
@@ -171,13 +181,18 @@ impl Spool {
             .map(|p| format!("{SCHEME}{}", p.instance()))
             .collect();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-        let base = Memory::of(memory::rows(&patches, &paths)?);
-        Ok(Spool(Arc::new(Inner {
-            source: Arc::new(Patches(patches)),
-            view: View::new(Arc::new(base), Spec::default()),
+        let rows = memory::rows(&patches, &paths)?;
+        Ok(Spool::based(Arc::new(Patches(patches)), rows))
+    }
+
+    /// A spool of these rows, each standing for `source`'s patch of it.
+    fn based(source: Arc<dyn Source>, rows: Relation) -> Spool {
+        Spool(Arc::new(Inner {
+            source,
+            view: View::new(Arc::new(Memory::of(rows)), Spec::default()),
             steps: vec![],
             rows: OnceLock::new(),
-        })))
+        }))
     }
 
     /// How many members the spool holds.
@@ -228,6 +243,30 @@ impl Spool {
             }
         });
         loaded.into_iter().collect()
+    }
+
+    /// The spool of the members merged along `dim` under dascore's defaults:
+    /// `merge_with(dim, &Merge::default())`.
+    pub fn merge(&self, dim: &str) -> Result<Spool> {
+        self.merge_with(dim, &Merge::default())
+    }
+
+    /// The spool of the members merged along `dim` by these options
+    /// (`Spool.chunk(dim=None, ...)`): an output each stretch of members that
+    /// touch or overlap along it, of one kind and with equal other
+    /// coordinates, in the planner's order. It plans over the rows the view
+    /// presents under its selections, as dascore's spool plans over its
+    /// frame, those a selection emptied left out, and refuses here what
+    /// dascore refuses when planning. Each output is assembled when a read
+    /// of the merged spool reaches it, and refused there where its members
+    /// cannot merge, as dascore assembles one; its samples are read only
+    /// when viewed or loaded. What needs units converted or dtypes promoted
+    /// is declined as `Error::Unmerged`, and an option set to what only
+    /// dascore merges by as `Error::NeedsDascore` (`docs/design/rust-api.md`,
+    /// §2.7).
+    pub fn merge_with(&self, dim: &str, options: &Merge) -> Result<Spool> {
+        let (merged, rows) = crate::merge::merged(self, dim, options)?;
+        Ok(Spool::based(Arc::new(merged), rows))
     }
 
     /// The spool of the members these queries select (`Spool.select`): a
@@ -323,13 +362,8 @@ impl Spool {
             patches.push(patch);
             paths.push(rows.rows.source_path.value(i));
         }
-        let base = Memory::of(memory::rows(&patches, &paths)?);
-        Ok(Spool(Arc::new(Inner {
-            source: Arc::new(Patches(patches)),
-            view: View::new(Arc::new(base), Spec::default()),
-            steps: vec![],
-            rows: OnceLock::new(),
-        })))
+        let rows = memory::rows(&patches, &paths)?;
+        Ok(Spool::based(Arc::new(Patches(patches)), rows))
     }
 
     /// The coordinate variants the rows a selection kept hold, where one
@@ -401,12 +435,7 @@ impl Spool {
             spool: self.clone(),
             rows: ids.to_vec(),
         };
-        Ok(Spool(Arc::new(Inner {
-            source: Arc::new(source),
-            view: View::new(Arc::new(Memory::of(restated)), Spec::default()),
-            steps: vec![],
-            rows: OnceLock::new(),
-        })))
+        Ok(Spool::based(Arc::new(source), restated))
     }
 
     fn narrowed(&self, narrowing: Narrowing) -> Spool {
@@ -441,8 +470,20 @@ impl Spool {
         Ok(self.0.view.realized()?)
     }
 
+    /// This spool's rows, their members taking `then`'s selections after
+    /// this spool's own, as a collapsed merge's members take the view's.
+    pub(crate) fn taking(&self, then: &Spool) -> Spool {
+        let steps = [&self.0.steps[..], &then.0.steps[..]].concat();
+        Spool(Arc::new(Inner {
+            source: self.0.source.clone(),
+            view: self.0.view.narrowed(self.0.view.spec.clone()),
+            steps,
+            rows: OnceLock::new(),
+        }))
+    }
+
     /// The member of a row: its patch, each selection applied in turn.
-    fn member(&self, row: i64) -> Result<Patch> {
+    pub(crate) fn member(&self, row: i64) -> Result<Patch> {
         let mut patch = self.0.source.patch(row)?;
         for step in &self.0.steps {
             patch = step.apply(&patch)?;

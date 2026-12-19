@@ -1,0 +1,634 @@
+//! A spool merged along a dimension with no Python, as
+//! `spool.chunk(time=None)` merges one: contiguous members joined
+//! whatever their order, a gap starting another output, an overlap kept
+//! once, one output per kind, a selection's members merged as selected;
+//! and the merges this crate declines, refused with why.
+#![cfg(feature = "spool")]
+
+use dasrust::{
+    Attrs, Conflict, Data, Error, Kind, Label, Labels, MAX_SHIFT, Merge, Missing, Patch, Query,
+    Range, Ratio, Result, Samples, Spool, Tolerance, Value, coordinate, exact_time, labels,
+    manager, range,
+};
+
+const T0: i64 = 1_700_000_000_000_000_000;
+const STEP: i64 = 10_000_000;
+
+/// A one-channel `(channel, time)` trace at `station` of `n` samples from
+/// sample `start` of a 100 Hz grid, valued by their sample numbers.
+fn trace(station: &str, start: i64, n: usize) -> Patch {
+    trace_at(station, start, n, 0)
+}
+
+/// `trace`, its samples `late` nanoseconds after their grid's.
+fn trace_at(station: &str, start: i64, n: usize, late: i64) -> Patch {
+    let time = exact_time(T0 + start * STEP + late, Ratio::from(STEP as i128), n).unwrap();
+    let coords = manager(
+        &["channel", "time"],
+        vec![
+            ("channel", None, range(0i64, 1, 1, None).unwrap()),
+            ("time", None, time),
+            ("station", Some("channel"), labels(&[station]).unwrap()),
+        ],
+    )
+    .unwrap();
+    let values: Vec<f32> = (start..start + n as i64).map(|k| k as f32).collect();
+    let data = Data::from_vec(values, vec![1, n]).unwrap();
+    let attrs: Attrs = [
+        ("tag", Value::from(station)),
+        ("data_id", format!("{station}{start}").into()),
+    ]
+    .into_iter()
+    .collect();
+    Patch::new(data, coords, attrs).unwrap()
+}
+
+/// A `(distance,)` patch of `n` samples from `start`, a metre apart, in
+/// `units`.
+fn along(start: i64, n: usize, units: &str) -> Patch {
+    let coords = manager(
+        &["distance"],
+        vec![("distance", None, range(start, 1, n, Some(units)).unwrap())],
+    )
+    .unwrap();
+    let data = Data::from_vec(vec![0f32; n], vec![n]).unwrap();
+    Patch::new(data, coords, Attrs::new()).unwrap()
+}
+
+/// The members of a spool of these patches merged along `dim`.
+fn merge(patches: &[Patch], dim: &str) -> Result<Vec<Patch>> {
+    Spool::new(patches.to_vec())?.merge(dim)?.iter().collect()
+}
+
+fn samples(patch: &Patch) -> Vec<f32> {
+    patch.view::<f32>().unwrap().iter().copied().collect()
+}
+
+fn shapes(patches: &[Patch]) -> Vec<Vec<usize>> {
+    patches.iter().map(|p| p.shape().to_vec()).collect()
+}
+
+#[test]
+fn contiguous_members_join_in_time_order_unread() {
+    let parts = [trace("A", 100, 50), trace("A", 0, 100), trace("A", 150, 10)];
+    let out = merge(&parts, "time").unwrap();
+    assert_eq!(shapes(&out), [[1, 160]]);
+    assert!(!out[0].is_loaded());
+    let expected: Vec<f32> = (0..160).map(|k| k as f32).collect();
+    assert_eq!(samples(&out[0]), expected);
+}
+
+#[test]
+fn a_gap_starts_another_output() {
+    let parts = [trace("A", 0, 100), trace("A", 105, 10)];
+    let out = merge(&parts, "time").unwrap();
+    assert_eq!(shapes(&out), [[1, 100], [1, 10]]);
+}
+
+#[test]
+fn an_overlap_is_kept_once() {
+    let parts = [trace("A", 0, 100), trace("A", 90, 20)];
+    let out = merge(&parts, "time").unwrap();
+    let expected: Vec<f32> = (0..110).map(|k| k as f32).collect();
+    assert_eq!(samples(&out[0]), expected);
+}
+
+/// The data ids dascore 1.0.0b1 gives these merges, of patches it holds
+/// with `trace`'s data ids.
+#[test]
+fn a_member_a_tenth_of_a_sample_late_moves_onto_the_grid_and_into_the_id() {
+    let id = |parts: &[Patch]| {
+        merge(parts, "time").unwrap()[0]
+            .attrs()
+            .get("data_id")
+            .cloned()
+    };
+    let on = [trace("A", 0, 100), trace("A", 100, 100)];
+    assert_eq!(id(&on), Some("7fe520aa12d1cee73f65005753eaaacb".into()));
+    let late = [trace("A", 0, 100), trace_at("A", 100, 100, 1_000_000)];
+    assert_eq!(id(&late), Some("f6dbbdf74a6376eb5169a537b10d75d5".into()));
+}
+
+/// A descending distance whose first label is -0.0 merges from 0.0, as
+/// dascore's index gives the bound back once it writes -0.0 as 0.0
+/// (DASDAE/dascore#1834), and as 1.0.0b1's does on SQLite before 3.55.0;
+/// its grid starts there (`docs/deviations.md`).
+#[test]
+fn a_distance_down_from_negative_zero_merges_from_zero() {
+    let down = |start: f64, n: usize| {
+        let distance = range(-start, -1.0, n, None).unwrap();
+        let coords = manager(&["distance"], vec![("distance", None, distance)]).unwrap();
+        Patch::new(
+            Data::from_vec(vec![0f32; n], vec![n]).unwrap(),
+            coords,
+            Attrs::new(),
+        )
+        .unwrap()
+    };
+    let out = merge(&[down(0.0, 11), down(11.0, 8)], "distance").unwrap();
+    let first = coordinate(out[0].coords(), "distance")
+        .unwrap()
+        .start()
+        .unwrap();
+    assert!(
+        matches!(first, Some(Label::Float(x)) if x == 0.0 && x.is_sign_positive()),
+        "{first:?}"
+    );
+}
+
+#[test]
+fn each_kind_merges_apart() {
+    let parts = [
+        trace("A", 0, 10),
+        trace("B", 0, 10),
+        trace("A", 10, 10),
+        trace("B", 10, 5),
+    ];
+    let out = merge(&parts, "time").unwrap();
+    assert_eq!(shapes(&out), [[1, 20], [1, 15]]);
+    let stations: Vec<_> = out.iter().map(|p| p.attrs().get("tag").cloned()).collect();
+    assert_eq!(stations, [Some("A".into()), Some("B".into())]);
+}
+
+#[test]
+fn attrs_in_conflict_are_refused_as_dascore_refuses_them() {
+    let a = trace("A", 0, 10).update_attrs([("gain", 1.0)]).unwrap();
+    let b = trace("A", 10, 10).update_attrs([("gain", 2.0)]).unwrap();
+    let error = merge(&[a, b], "time").unwrap_err();
+    assert_eq!(error.kind(), Some(Kind::CoordMerge), "{error}");
+}
+
+#[test]
+fn mixed_dtypes_are_declined() {
+    let data = Data::from_vec((10..20).map(f64::from).collect(), vec![1, 10]).unwrap();
+    let parts = [
+        trace("A", 0, 10),
+        trace("A", 10, 10).with_data(data).unwrap(),
+    ];
+    let error = merge(&parts, "time").unwrap_err();
+    let named = |o: &Option<String>| o.as_deref() == Some("data id \"A0\"");
+    assert!(
+        matches!(&error, Error::Unmerged { output, .. } if named(output)),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_output_that_cannot_merge_is_refused_only_where_read() {
+    let data = Data::from_vec((10..20).map(f64::from).collect(), vec![1, 10]).unwrap();
+    let parts = [
+        trace("A", 0, 10),
+        trace("A", 10, 10).with_data(data).unwrap(),
+        trace("B", 0, 10),
+        trace("B", 10, 10),
+    ];
+    let merged = Spool::new(parts).unwrap().merge("time").unwrap();
+    assert_eq!(merged.len().unwrap(), 2);
+    let read: Vec<Result<Patch>> = merged.iter().collect();
+    assert!(
+        matches!(&read[0], Err(Error::Unmerged { .. })),
+        "{:?}",
+        read[0]
+    );
+    assert_eq!(read[1].as_ref().unwrap().shape(), [1, 20]);
+    assert!(merged.get(0).is_err());
+    assert_eq!(merged.get(1).unwrap().shape(), [1, 20]);
+}
+
+#[test]
+fn a_merged_spool_selects_and_merges_again() {
+    let parts = [trace("A", 10, 10), trace("A", 0, 10), trace("B", 0, 10)];
+    let merged = Spool::new(parts).unwrap().merge("time").unwrap();
+    let id = |p: &Patch| p.attrs().get("data_id").cloned();
+    let outs: Vec<Patch> = merged.iter().collect::<Result<_>>().unwrap();
+    let again: Vec<Patch> = (merged.merge("time").unwrap().iter())
+        .collect::<Result<_>>()
+        .unwrap();
+    assert_eq!(
+        again.iter().map(id).collect::<Vec<_>>(),
+        outs.iter().map(id).collect::<Vec<_>>()
+    );
+    let b = merged.select(&[("tag", Query::Equal("B".into()))]).unwrap();
+    assert_eq!(b.len().unwrap(), 1);
+    let time = Range::times(T0 + 5 * STEP, T0 + 14 * STEP);
+    let cut = merged.select(&[("time", Query::Range(time))]).unwrap();
+    assert_eq!(shapes(&cut.load_all().unwrap()), [[1, 10], [1, 5]]);
+}
+
+/// A merged spool selected and merged again plans over the first merge's
+/// members, as dascore does (`collapse_working_df`): the member holding an
+/// attr that would refuse the first output is left out, and the second
+/// merge reads.
+#[test]
+fn a_merge_again_plans_over_the_first_merges_members() {
+    let held = |start: i64, units: &str| {
+        let mut attrs = trace("A", start, 3).attrs().clone();
+        attrs.insert("channel_units", Value::from(units));
+        let p = trace("A", start, 3);
+        Patch::new(p.data().clone(), p.coords().clone(), attrs).unwrap()
+    };
+    let merged = Spool::new([held(0, "a"), held(3, "b")])
+        .unwrap()
+        .merge("time")
+        .unwrap();
+    assert!(merged.get(0).is_err());
+    let time = Range::times(T0, T0 + 2 * STEP);
+    let cut = merged.select(&[("time", Query::Range(time))]).unwrap();
+    let [out] = <[Patch; 1]>::try_from(cut.merge("time").unwrap().load_all().unwrap()).unwrap();
+    assert_eq!(out.shape(), [1, 3]);
+}
+
+/// A coordinate riding time in units spelled two ways joins, as dascore
+/// compares the quantities, by their scale too: `Hz` beside `1/s`, but not
+/// `m` beside `km`; one stating no units stays apart from one stating
+/// them.
+#[test]
+fn riders_in_units_spelled_two_ways_join() {
+    let ridden = |start: i64, units: Option<&str>| {
+        let p = trace("A", start, 10);
+        let time = exact_time(T0 + start * STEP, Ratio::from(STEP as i128), 10).unwrap();
+        let coords = manager(
+            &["channel", "time"],
+            vec![
+                ("channel", None, range(0i64, 1, 1, None).unwrap()),
+                ("time", None, time),
+                (
+                    "label",
+                    Some("time"),
+                    range(start as f64, 1.0, 10, units).unwrap(),
+                ),
+            ],
+        )
+        .unwrap();
+        Patch::new(p.data().clone(), coords, p.attrs().clone()).unwrap()
+    };
+    let [out] = <[Patch; 1]>::try_from(
+        merge(&[ridden(0, Some("m")), ridden(10, Some("meter"))], "time").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out.shape(), [1, 20]);
+    let label = coordinate(out.coords(), "label").unwrap();
+    assert_eq!(label.units(), Some("m"));
+    let apart = merge(&[ridden(0, Some("m")), ridden(10, None)], "time");
+    assert!(
+        matches!(&apart, Err(e) if e.kind() == Some(Kind::CoordMerge)),
+        "{apart:?}"
+    );
+    // as dascore 1.0.0b1 joins them, or refuses them; those the core leaves
+    // to pint (a magnitude, an offset) compare as text (`docs/deviations.md`)
+    let pairs = [
+        ("Hz", "1/s", true),
+        ("1/s", "Hz", true),
+        ("kHz", "1/ms", true),
+        ("m/m", "dimensionless", true),
+        ("radian", "dimensionless", true),
+        ("m/s", "meter/second", true),
+        ("ft", "foot", true),
+        ("m", "km", false),
+        ("m", "ft", false),
+        ("mHz", "Hz", false),
+        ("m", "s", false),
+        ("percent", "dimensionless", false),
+        ("km", "1000 m", false),
+        ("2 m", "2 meter", false),
+        ("degC", "celsius", false),
+        ("2 m", "2 m", true),
+    ];
+    let mut wrong = vec![];
+    for (a, b, joins) in pairs {
+        let out = merge(&[ridden(0, Some(a)), ridden(10, Some(b))], "time");
+        let joined = match &out {
+            Ok(out) => shapes(out) == [[1, 20]],
+            Err(e) if e.kind() == Some(Kind::CoordMerge) => false,
+            Err(e) => panic!("{a} beside {b}: {e}"),
+        };
+        if joined != joins {
+            wrong.push((a, b));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// A grid in units spelled out joins the id as dascore spells the
+/// quantity it reads again from dascore's spelling of them, `[1, "m"]` for
+/// "meter", `[1, ""]` for "m/m" (spelled "dimensionless") and `[2, "m"]`
+/// for "2 m": dascore 1.0.0b1's ids for these members, whose second moves
+/// onto the grid.
+#[test]
+fn a_grid_in_units_spelled_out_joins_the_id_abbreviated() {
+    let ids = [
+        ("meter", "b4b4f55c65f8e73f4f3fd7ec29108147"),
+        ("m/m", "0d79081fb7d3d7cfa834fee32f644aaa"),
+        ("dimensionless", "0d79081fb7d3d7cfa834fee32f644aaa"),
+        ("2 m", "a2968689e70896edb0ddaf4ceadd4696"),
+        ("0.5 m", "2bce23abc181a3f77ac7dc826dd326a2"),
+        ("m/s", "bd0f96e4634dd43954420003b6a187f4"),
+        ("Hz", "a210d94a7ae19378816c6ea4fdd6361c"),
+        ("1/s", "fa4b125cbd59e333002e028a6440a1ec"),
+        ("m**0.5", "db608e6570a9e4291e23bbe144d34ddc"),
+    ];
+    let mut wrong = vec![];
+    for (units, id) in ids {
+        let got = regridded_id(units);
+        if got.as_deref() != Some(id) {
+            wrong.push((units, got));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// A grid in units whose quantity only pint can say, a magnitude the
+/// units make (`km/2`, `[0.5, "km"]` in dascore), is declined where its id
+/// would hold it, and merges where its labels stay or the members name no
+/// data.
+#[test]
+fn a_grid_in_units_only_pint_reads_is_declined_where_its_id_needs_them() {
+    for units in ["km/2", "m*2"] {
+        let Err(Error::Unmerged { why, .. }) = regridded(units, true) else {
+            panic!("{units} declined");
+        };
+        assert!(why.contains("cannot read"), "{why}");
+        assert_eq!(shapes(&regridded(units, false).unwrap()), [[10]]);
+        let on_grid = [along(0, 5, units), along(5, 5, units)];
+        assert_eq!(shapes(&merge(&on_grid, "distance").unwrap()), [[10]]);
+    }
+}
+
+/// The data id of a merge of two distances in `units`, the second moved
+/// onto the first's grid.
+fn regridded_id(units: &str) -> Option<String> {
+    let [out] = <[Patch; 1]>::try_from(regridded(units, true).unwrap()).unwrap();
+    match out.attrs().get("data_id") {
+        Some(Value::Str(id)) => Some(id.to_string()),
+        _ => None,
+    }
+}
+
+/// Two distances in `units` merged, the second moved onto the first's
+/// grid, each naming its data where `named`.
+fn regridded(units: &str, named: bool) -> Result<Vec<Patch>> {
+    let at = |start: f64, k: usize| {
+        let distance = range(start, 1.0, 5, Some(units)).unwrap();
+        let coords = manager(&["distance"], vec![("distance", None, distance)]).unwrap();
+        let attrs: Attrs = [
+            ("data_id", Value::from(format!("id{k}"))),
+            ("origin_id", Value::from(format!("o{k}"))),
+        ]
+        .into_iter()
+        .filter(|_| named)
+        .collect();
+        Patch::new(
+            Data::from_vec(vec![0f32; 5], vec![5]).unwrap(),
+            coords,
+            attrs,
+        )
+        .unwrap()
+    };
+    merge(&[at(0.0, 0), at(5.1, 1)], "distance")
+}
+
+#[test]
+fn units_spelled_two_ways_merge_as_one() {
+    let out = merge(&[along(5, 5, "meter"), along(0, 5, "m")], "distance").unwrap();
+    assert_eq!(shapes(&out), [[10]]);
+}
+
+#[test]
+fn only_an_output_whose_members_would_be_converted_is_declined() {
+    let merged = Spool::new([along(0, 5, "m"), along(5, 5, "ft")]).unwrap();
+    let read: Vec<Result<Patch>> = merged.merge("distance").unwrap().iter().collect();
+    let converted =
+        |r: &Result<Patch>| matches!(r, Err(Error::Unmerged { why, .. }) if why.contains("\"ft\""));
+    assert_eq!(read.iter().filter(|r| converted(r)).count(), 1, "{read:?}");
+    assert_eq!(
+        read.iter()
+            .filter_map(|r| r.as_ref().ok())
+            .map(|p| p.shape().to_vec())
+            .collect::<Vec<_>>(),
+        [[5]]
+    );
+}
+
+#[test]
+fn a_selections_members_merge_as_selected() {
+    let spool = Spool::new([trace("A", 0, 100), trace("A", 100, 100)]).unwrap();
+    let time = Range::times(T0 + 50 * STEP, T0 + 149 * STEP);
+    let selected = spool.select(&[("time", Query::Range(time))]).unwrap();
+    let merged = selected.merge("time").unwrap();
+    assert_eq!(merged.len().unwrap(), 1);
+    let expected: Vec<f32> = (50..150).map(|k| k as f32).collect();
+    assert_eq!(samples(&merged.get(0).unwrap()), expected);
+}
+
+#[test]
+fn members_a_selection_empties_are_left_out() {
+    let spool = Spool::new([trace("A", 0, 100), trace("A", 100, 50)]).unwrap();
+    let selected = spool
+        .iselect(&[("time", Samples::Range(Some(50), Some(99)))])
+        .unwrap();
+    let merged = selected.merge("time").unwrap();
+    assert_eq!(merged.len().unwrap(), 1);
+    assert_eq!(merged.get(0).unwrap().shape(), [1, 49]);
+}
+
+/// `(channel, time)` channels `first..first + 2` coded `codes` along
+/// `channel`.
+fn coded(first: i64, codes: [&str; 2]) -> Patch {
+    coded_at(first, 0, codes)
+}
+
+/// `coded`, its ten samples from sample `start` of the grid.
+fn coded_at(first: i64, start: i64, codes: [&str; 2]) -> Patch {
+    let time = exact_time(T0 + start * STEP, Ratio::from(STEP as i128), 10).unwrap();
+    let coords = manager(
+        &["channel", "time"],
+        vec![
+            ("channel", None, range(first, 1, 2, None).unwrap()),
+            ("time", None, time),
+            ("station", Some("channel"), labels(&codes).unwrap()),
+        ],
+    )
+    .unwrap();
+    Patch::new(
+        Data::from_vec(vec![0f32; 20], vec![2, 10]).unwrap(),
+        coords,
+        Attrs::new(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn members_a_text_selection_trims_merge_as_trimmed() {
+    let parts = [coded_at(0, 10, ["A", "B"]), coded_at(0, 0, ["A", "B"])];
+    let spool = Spool::new(parts).unwrap();
+    let a = spool
+        .select(&[("station", Query::Equal("A".into()))])
+        .unwrap();
+    let out: Vec<Patch> = a
+        .merge("time")
+        .unwrap()
+        .iter()
+        .collect::<Result<_>>()
+        .unwrap();
+    assert_eq!(shapes(&out), [[1, 20]]);
+}
+
+#[test]
+fn coordinates_riding_the_dimension_join_beside_it() {
+    let out = merge(&[coded(2, ["C", "DDD"]), coded(0, ["A", "B"])], "channel").unwrap();
+    assert_eq!(shapes(&out), [[4, 10]]);
+    let station = coordinate(out[0].coords(), "station")
+        .unwrap()
+        .labels()
+        .unwrap();
+    let expected = ["A", "B", "C", "DDD"].map(String::from).to_vec();
+    assert_eq!(station, Some(Labels::Text(expected)));
+}
+
+#[test]
+fn coordinates_riding_the_dimension_in_two_units_are_refused() {
+    let ridden = |start: i64, units: &str| {
+        let time = exact_time(T0 + start * STEP, Ratio::from(STEP as i128), 10).unwrap();
+        let coords = manager(
+            &["time"],
+            vec![
+                ("time", None, time),
+                (
+                    "label",
+                    Some("time"),
+                    range(start, 1, 10, Some(units)).unwrap(),
+                ),
+            ],
+        )
+        .unwrap();
+        Patch::new(
+            Data::from_vec(vec![0f32; 10], vec![10]).unwrap(),
+            coords,
+            Attrs::new(),
+        )
+        .unwrap()
+    };
+    let error = merge(&[ridden(0, "m"), ridden(10, "ft")], "time").unwrap_err();
+    assert_eq!(error.kind(), Some(Kind::CoordMerge), "{error}");
+}
+
+/// Windows of a MiniSEED file read and merged unread: the file's samples
+/// again, under ids made as dascore 1.0.0b1 makes them. A read's ids follow
+/// the file's path and modification time, so the merged ones are checked
+/// against each other: one id whatever order the windows come in, and an
+/// overlap's that of the window its trim leaves.
+#[cfg(feature = "readers")]
+#[test]
+fn windows_of_a_file_merge_into_its_samples() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/data/mseed_small.mseed"
+    );
+    let [whole] = <[Patch; 1]>::try_from(dasrust::read(path).unwrap()).unwrap();
+    let t0 = 1_704_164_645_500_000_000;
+    let merged = |bounds: &[(i64, i64)]| {
+        let windows: Vec<Patch> = (bounds.iter())
+            .map(|&(a, b)| {
+                let range = Range::times(t0 + a * STEP, t0 + b * STEP);
+                whole.select(&[("time", Query::Range(range))]).unwrap()
+            })
+            .collect();
+        let [out] = <[Patch; 1]>::try_from(merge(&windows, "time").unwrap()).unwrap();
+        out
+    };
+    let id = |bounds: &[(i64, i64)]| merged(bounds).attrs().get("data_id").cloned();
+    let expected = whole.load().unwrap();
+    for bounds in [
+        [(200, 299), (0, 99), (100, 199)].as_slice(),
+        &[(100, 299), (0, 149)],
+    ] {
+        let out = merged(bounds);
+        assert!(!out.is_loaded());
+        assert_eq!(out.view::<i32>().unwrap(), expected.view::<i32>().unwrap());
+    }
+    let ordered = id(&[(0, 99), (100, 199), (200, 299)]);
+    assert!(ordered.is_some());
+    assert_eq!(id(&[(200, 299), (0, 99), (100, 199)]), ordered);
+    assert_eq!(id(&[(100, 299), (0, 149)]), id(&[(0, 149), (150, 299)]));
+}
+
+/// The members merged along time by these options.
+fn merge_by(patches: &[Patch], options: &Merge) -> Result<Vec<Patch>> {
+    Spool::new(patches.to_vec())?
+        .merge_with("time", options)?
+        .iter()
+        .collect()
+}
+
+/// `merge` is `merge_with` dascore's defaults, which no option set changes.
+#[test]
+fn a_merge_is_one_by_the_default_options() {
+    let parts = [trace("A", 0, 10), trace("A", 10, 10), trace("B", 20, 10)];
+    let by_default = merge_by(&parts, &Merge::default()).unwrap();
+    assert_eq!(shapes(&by_default), shapes(&merge(&parts, "time").unwrap()));
+    let stated = Merge::default()
+        .group(["tag"])
+        .on_missing_dim(Missing::Raise)
+        .max_shift(MAX_SHIFT.0);
+    assert_eq!(
+        shapes(&merge_by(&parts, &stated).unwrap()),
+        [[1, 20], [1, 10]]
+    );
+}
+
+/// A seam a step and a third wide joins under a `max_shift` past a third,
+/// or a tolerance of two steps; a gap of a sample needs that tolerance.
+#[test]
+fn seams_join_by_max_shift_and_tolerance() {
+    let late = [trace("A", 0, 10), trace_at("A", 10, 10, STEP / 3)];
+    assert_eq!(shapes(&merge(&late, "time").unwrap()), [[1, 10], [1, 10]]);
+    let shifted = merge_by(&late, &Merge::default().max_shift(0.4)).unwrap();
+    assert_eq!(shapes(&shifted), [[1, 20]]);
+    let gapped = [trace("A", 0, 10), trace("A", 11, 10)];
+    let tolerated = merge_by(&gapped, &Merge::default().tolerance(Tolerance::Steps(2.0)));
+    assert_eq!(shapes(&tolerated.unwrap()), [[1, 20]]);
+}
+
+/// Options dascore refuses are refused with its message as it plans.
+#[test]
+fn options_dascore_refuses_are_refused_as_it_refuses_them() {
+    let parts = [trace("A", 0, 10)];
+    let refused = |options: Merge| match merge_by(&parts, &options) {
+        Err(e) => (e.kind(), e.to_string()),
+        Ok(_) => panic!("a refusal"),
+    };
+    let (kind, message) = refused(Merge::default().max_shift(0.5));
+    assert_eq!(kind, Some(Kind::Parameter));
+    assert!(
+        message.ends_with("0 <= max_shift < 0.5, got 0.5."),
+        "{message}"
+    );
+    let (_, message) = refused(Merge::default().tolerance(Tolerance::Steps(-1.0)));
+    assert!(message.ends_with("The tolerance for 'time' must not be negative, got -1.0."));
+    let (kind, message) = refused(Merge::default().group(["nope"]));
+    assert_eq!(kind, Some(Kind::InvalidSpoolQuery));
+    assert!(
+        message.ends_with("group attribute(s) ['nope'] do not exist on any patch in the spool.")
+    );
+}
+
+/// A conflict policy or a tolerance in units is refused as only dascore's,
+/// naming it, before anything is planned.
+#[test]
+fn options_only_dascore_merges_by_need_it() {
+    let parts = [trace("A", 0, 10), trace("A", 10, 10)];
+    let options = [
+        (Merge::default().conflict(Conflict::Drop), "conflict"),
+        (Merge::default().conflict(Conflict::KeepFirst), "conflict"),
+        (
+            Merge::default().tolerance(Tolerance::Quantity("20 ms".into())),
+            "tolerance",
+        ),
+    ];
+    for (options, named) in options {
+        let Err(Error::NeedsDascore { why, .. }) = merge_by(&parts, &options) else {
+            panic!("dascore needed for {options:?}");
+        };
+        assert!(why.contains(named), "{why}");
+    }
+}

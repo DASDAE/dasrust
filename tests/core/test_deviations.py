@@ -4,9 +4,11 @@ import gc
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import warnings
+from contextlib import closing
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -230,9 +232,15 @@ class TestUpdateWarnings:
         assert any("4 segments" in w for w in later)
 
 
+def _count(index):
+    """The sources an index file holds."""
+    with closing(sqlite3.connect(index)) as con:
+        return con.execute("SELECT count(*) FROM sources").fetchone()[0]
+
+
 class TestMissingDependencyCounts:
     """An update counts the files a reader's missing dependency skipped a
-    batch of 500 at a time.
+    batch of 500 at a time, and warns of them as it scans each.
     """
 
     def test_counted_per_batch(self, tmp_path, monkeypatch):
@@ -293,6 +301,45 @@ class TestMissingDependencyCounts:
         assert counted[dascore] == [600]
         # as the walk orders the patch's file among the pickles
         assert sorted(counted[dasrust]) in ([100, 500], [101, 499])
+
+    def test_raised_as_an_error(self, tmp_path, monkeypatch):
+        """A patch, then 600 files needing it, read through dascore with its
+        warning raised as an error: dascore raises at the update's end,
+        keeping the 500 of the batch before the last, dasrust at the first
+        batch, keeping none; the next update, of the patch's folder, walks
+        the whole directory in dascore's alone.
+        """
+
+        def unavailable(self, *args, **kwargs):
+            raise dascore.exceptions.MissingOptionalDependencyError(
+                "fixture", name="hf1_missing"
+            )
+
+        monkeypatch.setattr(PickleIO, "scan", unavailable)
+        source = tmp_path / "source"
+        (source / "a").mkdir(parents=True)
+        (source / "b").mkdir()
+        small = dascore.get_example_patch().select(
+            time=(None, 3), distance=(None, 2), samples=True
+        )
+        small.io.write(source / "a" / "patch.h5", "DASDAE")
+        small.io.write(source / "b" / "000.pkl", "PICKLE")
+        for k in range(1, 600):
+            shutil.copy(source / "b" / "000.pkl", source / "b" / f"{k:03}.pkl")
+        kept = {}
+        for dc in (dascore, dasrust):
+            work = Path(shutil.copytree(source, tmp_path / dc.__name__))
+            config = dascore.config_context(allow_pickle_format=True)
+            with dasrust.native_readers(False), config:
+                with warnings.catch_warnings(), pytest.raises(UserWarning):
+                    warnings.simplefilter("error", UserWarning)
+                    dc.spool(work).update(paths=["a", "b"], progress=None)
+                index = work / f".{dc.__name__}_index.sqlite3"
+                rows = [_count(index)]
+                spool = run(lambda: dc.spool(work).update(paths=["a"], progress=None))
+                said = [w for _, w in spool.warnings if "ignoring paths" in w]
+                kept[dc] = (*rows, len(spool.value), _count(index), len(said))
+        assert kept == {dascore: (500, 1, 601, 1), dasrust: (0, 1, 1, 0)}
 
 
 class TestSpoolSelection:

@@ -1457,6 +1457,14 @@ class TestAsDascore:
         times = rust.value["coords"]["lag_time"]["values"]
         np.testing.assert_array_equal(times[::-1], lags.get_array("lag_time"))
 
+    def test_a_source_past_an_index(self):
+        """Refused as numpy's cast of it to an index is, whatever that
+        gives.
+        """
+        rust, python = _both(_called("correlate", distance=1e300, samples=True), NOISE)
+        assert type(rust.error) is type(python.error)
+        assert "out of bounds" in str(rust.error)
+
     def test_windows_not_as_cut(self):
         """A window held twice and frequencies without the first are refused."""
         windows = NOISE.stft(time=8, samples=True)

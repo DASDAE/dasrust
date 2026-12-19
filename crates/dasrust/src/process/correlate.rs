@@ -101,7 +101,7 @@ impl Patch {
     /// is left out.
     ///
     /// ```
-    /// # use dasrust::{Attrs, Data, Patch, Ratio, exact_time, get_coord, manager};
+    /// # use dasrust::{Attrs, Data, Patch, Ratio, exact_time, manager};
     /// use dasrust::Correlate;
     /// # let time = exact_time(0, Ratio::from_integer(500_000_000), 4)?;
     /// # let shot = exact_time(0, Ratio::from_integer(1), 2)?;

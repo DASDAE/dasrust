@@ -53,10 +53,15 @@ impl Patch {
     /// any other; one with units is that, or a frequency or wavenumber. The
     /// labels must be evenly spaced, and times keep the fractions of a
     /// nanosecond of their step and of the period, so that none drifts off
-    /// its sample. What rides the dimension is left out,
-    /// and as with dascore the dimension loses its units. float32 samples
-    /// stay float32, and integers and bools become float64. dascore's
-    /// `window` and other kinds of `interp_kind` are not offered.
+    /// its sample. What rides the dimension is left out, and as with dascore
+    /// the dimension loses its units. float32 samples stay float32, and
+    /// integers and bools become float64. dascore's `window` and other kinds
+    /// of `interp_kind` are not offered.
+    ///
+    /// The interpolation is linear, and takes up to 5% off a sinusoid of a
+    /// tenth of the new rate, 19% off one of a fifth. Dimensions that hold a
+    /// whole number of periods (an hour without its last sample, to 50 Hz)
+    /// have none of it, and `decimate` is the choice for a whole factor.
     ///
     /// ```
     /// # use dasrust::{Attrs, Data, Ratio, exact_time, manager};

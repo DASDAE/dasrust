@@ -159,6 +159,12 @@ A file a kernel reads gives the warnings dascore's reader would, held while it i
 
 Tests: `tests/io/test_segy.py::TestWarnings` (`test_where`, `test_snap_where`, `test_repeats`), `tests/core/test_thread_and_warning_fixes.py::test_a_module_filter_on_a_held_warning`.
 
+### A read of a file failing in two patches names the first patch's error
+
+dascore's read of a file decodes the patches it is asked for in one pass, in file order, and raises at the first record it cannot decode. dasrust's kernel reads them one patch at a time, and where a patch fails asks dascore's reader for that patch alone, which raises at that patch's record. Where two patches each hold a record that cannot be decoded, the read raises the same class and message in both, of a record of a different source: a MiniSEED file of two sources' records in turn, the second source's first record in the file undecodable and a later one of the first source, raises at the second source's record in dascore (`FDSN:XX_S1_00_H_S_F: Impossible Steim2 dnib=00 for nibble=10`) and at the first source's in dasrust (`XX_S0`). A file failing in one patch, and a spool's patch read alone, raise alike. Handing dascore every patch the read asked for, on a kernel's error, would raise where it does, for every kernel.
+
+Test: `tests/io/test_mseed.py::TestErrors::test_named_record`.
+
 ### A call dascore fails inside numpy or Python is answered or refused dasrust's way
 
 Some calls fail in dascore inside a Python or numpy operation on a value dascore does not check, with an error of another class than dasrust's; the comparator's incidental tier, which matches by class, does not cover them. dasrust answers them or refuses them with its own refusal:

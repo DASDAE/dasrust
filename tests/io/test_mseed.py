@@ -12,6 +12,7 @@ native where the kernel reads the file, dascore's results where it declines.
 """
 
 import io
+import re
 import struct
 
 import dascore
@@ -23,7 +24,7 @@ from dascore.utils.downloader import fetch
 from pymseed import DataEncoding
 
 import dasrust
-from boundary import both
+from boundary import both, run
 from dasrust import _engine
 from parity import alike, channel_reads, counted, directory, reads, scans
 
@@ -586,6 +587,51 @@ class TestMutated:
         path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
         both(lambda dc: dc.scan(path))
         both(lambda dc: [np.asarray(p.data) for p in dc.read(path)])
+
+
+def unpackable(record):
+    """A Steim-2 record of version 2 whose first frame's fourth word holds a
+    code Steim-2 lacks (nibble 10, dnib 00).
+    """
+    record = bytearray(record)
+    (at,) = struct.unpack(">H", record[44:46])
+    (nibbles,) = struct.unpack(">I", record[at : at + 4])
+    struct.pack_into(">I", record, at, nibbles & ~(3 << 24) | 2 << 24)
+    (word,) = struct.unpack(">I", record[at + 12 : at + 16])
+    struct.pack_into(">I", record, at + 12, word & 0x3FFFFFFF)
+    return bytes(record)
+
+
+class TestErrors:
+    """Where the kernel errs, dascore's reader reads what it failed to."""
+
+    def test_named_record(self, tmp_path):
+        """Two patches, each with a record that cannot unpack, the second
+        patch's first in the file: dascore's read meets that one first,
+        dasrust's reads the first patch first and asks dascore for that
+        patch alone, which names its record. A spool's patch, read alone,
+        names its own in both.
+        """
+        made = split(
+            interleaved(
+                station("S0", count=1500, seed=1),
+                station("S1", count=1500, seed=2, start=START + ms(1)),
+            )
+        )
+        made[1], made[4] = unpackable(made[1]), unpackable(made[4])
+        path = write(tmp_path / "unpackable.mseed", b"".join(made))
+        named = {}
+        for dc in (dascore, dasrust):
+            calls = [
+                lambda: [np.asarray(p.data) for p in dc.read(path)],
+                lambda: np.asarray(dc.spool(path)[0].data),
+                lambda: np.asarray(dc.spool(path)[1].data),
+            ]
+            raised = [run(call).error for call in calls]
+            assert {type(e) for e in raised} == {pymseed.MiniSEEDError}
+            assert all(e.args == raised[0].args for e in raised)
+            named[dc] = [re.search(r"XX_(S\d)_", str(e))[1] for e in raised]
+        assert named == {dascore: ["S1", "S0", "S1"], dasrust: ["S0", "S0", "S1"]}
 
 
 def windows_file(path):

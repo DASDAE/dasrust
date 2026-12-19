@@ -64,18 +64,21 @@ impl Patch {
         let q: Amount = q.into();
         let quality = q.parts().0.float();
         let each = given.iter().map(|(dim, at)| self.notch(dim, at, quality));
-        let filters: Vec<Filtfilt> = each.collect::<Result<_>>()?;
-        for (dim, _) in &given {
-            padded(self.shape()[self.coords().axis(dim)?], EDGE)?;
-        }
+        // dascore designs every notch before it runs one
+        let sections = each.collect::<Result<Vec<_>>>()?.into_iter();
+        let filters = sections.map(|(axis, section)| {
+            padded(self.shape()[axis], EDGE)?;
+            Filtfilt::of_section(axis, section).ok_or_else(unstable)
+        });
+        let filters = filters.collect::<Result<Vec<_>>>()?;
         let data = notched(self.data(), &filters)?;
         let call = Call::new("notch_filter", "1.1").given("q", q);
         let call = (given.into_iter()).fold(call, |call, (dim, at)| call.given(dim, at));
         self.processed(self.attrs(), self.coords().clone(), data, &call)
     }
 
-    /// The filter of a notch along a dimension.
-    fn notch(&self, dim: &str, at: &Amount, q: f64) -> Result<Filtfilt> {
+    /// The axis of a dimension, and the section of a notch along it.
+    fn notch(&self, dim: &str, at: &Amount, q: f64) -> Result<(usize, [f64; 5])> {
         let hertz = match (at.parts(), self.coords().coord(dim)?.units()) {
             ((number, None), _) => number.float(),
             (_, None) => {
@@ -102,8 +105,7 @@ impl Patch {
             return Err(refused(Kind::FilterValue, message));
         }
         let section = design::notch(2.0 * hertz / rate.hertz, q)?;
-        let axis = self.coords().axis(dim)?;
-        Filtfilt::of_section(axis, section).ok_or_else(unstable)
+        Ok((self.coords().axis(dim)?, section))
     }
 }
 

@@ -15,7 +15,7 @@ use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::update::{Update, drop_associated, update};
 use dasrust_core::units::{bounds, registry::Reads};
 use dasrust_core::values::tolerance::NS_PER_S;
-use dasrust_core::values::{Column, DType, Frac, Num, Store};
+use dasrust_core::values::{Column, DType, Frac, Num, Store, TimeTy};
 
 use super::along::whole;
 use super::amount::Amount;
@@ -159,6 +159,12 @@ fn along_times(coord: &NumericCoord, length: usize, asked: Asked, lanes: usize) 
     };
     let delta = matches!(coord.num_dtype(), DType::Time(ty) if ty.delta);
     let labels = |grid: ExactGrid| {
+        if grid.count < 2 {
+            // no step, as of any label alone
+            let ns = (0..grid.count.into()).map(|k| grid.tick(k) as i64);
+            let labels = Column::times(ns.collect(), TimeTy::ns(delta));
+            return of_labels(labels, Snap::Exact);
+        }
         let range = Range {
             start: Some(Num::ns(grid.origin as i64, delta)),
             shape: Some(vec![grid.count as usize]),
@@ -247,19 +253,19 @@ fn along_numbers(
     let at = period.filter(|_| !met).map(|period| {
         let ends = [0, num - 1].map(|k| Num::f64(label(k)));
         let made = intervals::between(ends[0], ends[1], period)?;
-        of_floats(made.iter().map(|x| x.as_f64()).collect(), Snap::Released)
+        let made = made.iter().map(|x| x.as_f64()).collect();
+        of_labels(Column::f64s(made), Snap::Released)
     });
     Ok(Sampled {
         num,
-        even: of_floats((0..num).map(label).collect(), Snap::Exact)?,
+        even: of_labels(Column::f64s((0..num).map(label).collect()), Snap::Exact)?,
         at: at.transpose()?,
     })
 }
 
 /// The coordinate of these labels.
-fn of_floats(labels: Vec<f64>, snap: Snap) -> Result<Arc<NumericCoord>> {
-    let shape = vec![labels.len()];
-    let store = Arc::new(Store::from_column(&Column::f64s(labels), shape));
+fn of_labels(labels: Column, snap: Snap) -> Result<Arc<NumericCoord>> {
+    let store = Arc::new(Store::from_column(&labels, vec![labels.len()]));
     Ok(from_data(store, None, snap, None, None, MAX_INDEX_RUNS)?)
 }
 

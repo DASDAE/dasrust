@@ -17,7 +17,7 @@ use dasrust_core::io::kernels::found::{self, Constant, Ctx, NameSet, Named, Snap
 use dasrust_core::io::kernels::{self, Kernel, Natives};
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{OnChange, Source, Stored};
-use dasrust_core::values::ids::read::{Origin, stamp};
+use dasrust_core::values::ids::read::{Ids, Origin, SnapNames, read_operation, stamp};
 use dasrust_core::values::{CoordDType, DType, Opaque};
 
 use crate::coords::MAX_INDEX_RUNS;
@@ -119,9 +119,13 @@ fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
             size_bytes: Some(file.stat.size as i64),
             mtime_ns: Some(file.stat.mtime_ns),
         };
-        // read under the format's default snap and `max_shift`: no decode
-        let ids = stamp(&origin, "", "", None);
-        let attrs = attrs::attrs(&found.shared, &found.then, &patch.attrs, &ids);
+        let (attrs, ids) = attrs::attrs(&found.shared, &found.then, &patch.attrs, |stated| {
+            stamped(&origin, stated)
+        })
+        .map_err(|why| Error::Declined {
+            path: path.to_path_buf(),
+            why,
+        })?;
         let stored =
             stored(&file, reader, &patch, (index, count), &ids.data_id).ok_or_else(|| {
                 Error::Declined {
@@ -134,6 +138,20 @@ fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
         out.push(Patch::new(data, patch.coords, attrs)?);
     }
     Ok(out)
+}
+
+/// A patch's ids, as `_stamp_source_ids` stamps them: an origin id its file
+/// stores, and the data id beside it, win; the decode derives the data id
+/// of labels its attrs say were snapped, the read itself none, as it runs
+/// under the format's default snap and `max_shift`. A data id dascore
+/// mints is the attrs' to leave out.
+fn stamped(origin: &Origin<'_>, stated: &attrs::Stated) -> Ids {
+    let decode = stated
+        .snapped
+        .as_deref()
+        .and_then(|text| read_operation(&SnapNames::listed(text), &SnapNames::of([]), MAX_SHIFT.0));
+    let given = stated.given.as_deref().unwrap_or_default();
+    stamp(origin, &stated.stored, given, decode.as_deref())
 }
 
 /// What a kernel finds in a file under a snap, with dascore's default

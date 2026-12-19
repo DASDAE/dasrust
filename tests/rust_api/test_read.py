@@ -25,7 +25,7 @@ from dascore.utils.downloader import fetch, fetcher
 import dasrust
 from dasrust import _engine
 from dasrust._borrowed import _default_snap
-from h5edits import edited, replace
+from h5edits import edited, replace, set_attr
 from parity import counted
 
 API = _engine._rust_api
@@ -53,6 +53,27 @@ RAW_EDITS = {
     "units_parse",
     "units_prose",
 }
+
+# Root attrs of an H5Simple file a read stamps its ids from: an origin id
+# the file stores and a data id beside it, and the dims it was snapped on.
+STAMPED = {
+    "stored_ids": {"_stored_origin_id": "saved-origin", "data_id": "saved-data"},
+    "stored_origin": {"_stored_origin_id": "saved-origin"},
+    "stored_empty": {"_stored_origin_id": "", "data_id": "saved-data"},
+    "stated_data_id": {"data_id": "saved-data"},
+    "snapped": {"_snapped_dims": "time"},
+    "snapped_two": {"_snapped_dims": "distance,time"},
+    "snapped_none": {"_snapped_dims": ""},
+    "stored_and_snapped": {
+        "_stored_origin_id": "saved-origin",
+        "_snapped_dims": "time",
+    },
+    "stored_beside_origin": {"_stored_origin_id": "saved-origin", "origin_id": "o"},
+    "stored_beside_old_id": {"_stored_origin_id": "saved-origin", "processing_id": "p"},
+}
+# Of those, the ones whose data id dascore mints at random: a stored origin
+# id beside neither id, which the Rust API leaves out, its attrs raw.
+MINTED = {"stored_origin", "stored_and_snapped"}
 
 # The registry files dasrust reads natively, by whether the Rust API's attrs
 # of them are complete.
@@ -371,6 +392,24 @@ class TestEdited:
         name, edits, _ = H5SIMPLE[case]
         path = edited(tmp_path, name, *edits)
         _same_read(path, case not in RAW_EDITS)
+
+    @pytest.mark.parametrize("case", sorted(STAMPED))
+    def test_stamped(self, tmp_path, case):
+        """Ids stamped from what the file states, the names stamped from
+        dropped, complete.
+        """
+        edits = [set_attr("/", n, v) for n, v in STAMPED[case].items()]
+        path = edited(tmp_path, "h5_simple_2.h5", *edits)
+        made = API.read(path)[0]
+        assert not {"_stored_origin_id", "_snapped_dims"} & set(made["attrs"])
+        if case not in MINTED:
+            _same_read(path)
+            return
+        minted = [dasrust.read(path)[0].attrs.model_dump() for _ in range(2)]
+        assert minted[0]["data_id"] != minted[1]["data_id"]
+        assert (made["complete"], made["attrs"]["data_id"]) == (False, "")
+        rest = lambda attrs: {k: v for k, v in attrs.items() if k != "data_id"}  # noqa: E731
+        assert _same_values(rest(made["attrs"]), rest(minted[0]))
 
     def test_swapped_numbers_load_native(self, tmp_path):
         """Numbers stored big-endian load in native order, where dascore

@@ -171,19 +171,23 @@ class TestInterrupted:
 
     @pytest.mark.parametrize("native", [True, False])
     @pytest.mark.parametrize("stop", ["error", "interrupt"])
-    @pytest.mark.parametrize(("patch", "kept"), [("b", BATCH), ("c", 0)])
+    @pytest.mark.parametrize(
+        ("files", "patch", "kept"),
+        [(BATCH, "b", BATCH), (BATCH, "c", 0), (BATCH + 1, "b", BATCH)],
+    )
     def test_batches_waiting_kept_once_a_patch_is_met(
-        self, tmp_path, monkeypatch, native, stop, patch, kept
+        self, tmp_path, monkeypatch, native, stop, files, patch, kept
     ):
         """A batch of files no reader reads, waiting, is kept where the scan
         meets a patch before it stops in the next batch, at a file walked
-        after the patch or before it; the next update, of the patch's
+        after the patch or before it, the patch's batch holding a file no
+        reader reads before it or not; the next update, of the patch's
         folder, walks the whole directory where some were kept.
         """
         source = tmp_path / "source"
         for name in "abc":
             (source / name).mkdir(parents=True)
-        for k in range(BATCH):
+        for k in range(files):
             (source / "a" / f"{k:04}.txt").write_text("x")
         _small(source / patch / "good.h5", "DASDAE")
         other = "c" if patch == "b" else "b"
@@ -216,7 +220,7 @@ class TestInterrupted:
                 spool = dc.spool(work).update(paths=[patch], progress=None)
             return written, len(spool), _sources(dc, work)
 
-        assert both(update).value == (kept, 1, kept + 1)
+        assert both(update).value == (kept, 1, files + 1 if kept else 1)
 
     @pytest.mark.parametrize("native", [True, False])
     def test_stopped_once_the_batch_is_scanned(self, tmp_path, native):

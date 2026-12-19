@@ -2,8 +2,8 @@
 //! calls them and answered as `patch` answers.
 
 use dasrust::{
-    Amount, Band, Detrend, Differentiate, Dims, Edges, Integrate, Norm, Normalize, PassFilter,
-    Patch, Taper, Trend, Window,
+    Amount, Antialias, Band, Decimate, Detrend, Differentiate, Dims, Edges, Integrate, Labels,
+    Norm, Normalize, PassFilter, Patch, Resample, Taper, Trend, Window,
 };
 use dasrust_core::kernels::design;
 use dasrust_core::kernels::filter::Sections;
@@ -26,6 +26,11 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(window, m)?)?;
     m.add_function(wrap_pyfunction!(differentiate, m)?)?;
     m.add_function(wrap_pyfunction!(integrate, m)?)?;
+    m.add_function(wrap_pyfunction!(decimate, m)?)?;
+    m.add_function(wrap_pyfunction!(interpolate, m)?)?;
+    m.add_function(wrap_pyfunction!(resample, m)?)?;
+    m.add_function(wrap_pyfunction!(chebyshev, m)?)?;
+    m.add_function(wrap_pyfunction!(windowed_sinc, m)?)?;
     m.add_function(wrap_pyfunction!(butterworth, m)?)
 }
 
@@ -256,6 +261,85 @@ fn dims_in(dim: &Bound<'_, PyAny>) -> PyResult<Dims> {
 fn named(name: &str) -> PyResult<Window> {
     let found = Window::NAMED.iter().find(|(n, _)| *n == name);
     found.map(|(_, w)| *w).ok_or_else(|| unstated("a window"))
+}
+
+/// The sections `decimate` filters with before it takes samples.
+#[pyfunction]
+fn chebyshev(py: Python<'_>, order: usize, ripple: f64, corner: f64) -> PyResult<Coefficients> {
+    design::chebyshev(order, ripple, corner).map_err(|e| to_py(py, e, None))
+}
+
+/// The weights `decimate` filters with before it takes samples.
+#[pyfunction]
+fn windowed_sinc(half: usize, corner: f64) -> Vec<f64> {
+    design::windowed_sinc(half, corner)
+}
+
+/// `patch.decimate(filter_type=filter_type, **factor)`, the filter left at
+/// the Rust API's default where none is given, and "none" for none.
+#[pyfunction]
+#[pyo3(signature = (patch, filter_type="iir", **factor))]
+fn decimate<'py>(
+    patch: &Bound<'py, PyAny>,
+    filter_type: Option<&str>,
+    factor: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (dim, factor) = along(factor)?;
+    let factor: usize = factor.extract()?;
+    let options = match filter_type {
+        Some("iir") => Decimate::default(),
+        Some("fir") => Decimate::default().filter(Antialias::Fir),
+        None => Decimate::default().filter(None),
+        Some(_) => return Err(unstated("a filter")),
+    };
+    run(patch, |patch| patch.decimate(&dim, factor, &options))
+}
+
+/// `patch.interpolate(**positions)`.
+#[pyfunction]
+#[pyo3(signature = (patch, **positions))]
+fn interpolate<'py>(
+    patch: &Bound<'py, PyAny>,
+    positions: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (dim, positions) = along(positions)?;
+    let positions = match positions.is_none() {
+        true => None,
+        false => Some(labels_in(&positions)?),
+    };
+    run(patch, |patch| patch.interpolate(&dim, positions.as_ref()))
+}
+
+/// `patch.resample(samples=samples, **to)`.
+#[pyfunction]
+#[pyo3(signature = (patch, samples=None, **to))]
+fn resample<'py>(
+    patch: &Bound<'py, PyAny>,
+    samples: Option<bool>,
+    to: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (dim, to) = along(to)?;
+    let to = amount_in(&to)?.ok_or_else(|| unstated("a period"))?;
+    let options = samples.map_or(Resample::default(), |s| Resample::default().samples(s));
+    run(patch, |patch| patch.resample(&dim, to, &options))
+}
+
+/// An array of one axis: whole numbers, floats, or nanoseconds.
+fn labels_in(array: &Bound<'_, PyAny>) -> PyResult<Labels> {
+    let kind: String = array.getattr("dtype")?.getattr("kind")?.extract()?;
+    let ints = || {
+        array
+            .call_method1("astype", ("int64",))?
+            .call_method0("tolist")?
+            .extract()
+    };
+    Ok(match kind.as_str() {
+        "i" => Labels::Int(ints()?),
+        "f" => Labels::Float(array.call_method0("tolist")?.extract()?),
+        "M" => Labels::Time(ints()?),
+        "m" => Labels::Duration(ints()?),
+        _ => return Err(unstated("positions")),
+    })
 }
 
 /// What the tests ask that no Rust caller can.

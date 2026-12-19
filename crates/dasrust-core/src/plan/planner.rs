@@ -12,8 +12,8 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use super::grids::{Grid, GridRows, fit_grids};
-use super::intervals::{Refusal, get_intervals};
 use crate::coords::float_grid::FloatGrid;
+use crate::coords::intervals::{Refusal, get_intervals};
 use crate::coords::lattice::{
     Label, Lattice, exact_grid, grid_scale, nearest_label, outward, sharp,
 };

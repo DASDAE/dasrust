@@ -1,0 +1,331 @@
+//! `Patch.resample`.
+
+use std::sync::Arc;
+
+use dasrust_core::coords::build::{Range, Snap, from_data, grid_coord};
+use dasrust_core::coords::exact_grid::{ExactGrid, to_tick};
+use dasrust_core::coords::numeric::NumericCoord;
+use dasrust_core::coords::run::Run;
+use dasrust_core::coords::stored::simplest_fraction;
+use dasrust_core::coords::{Coord, intervals, query::is_close, select::seconds};
+use dasrust_core::error::Kind;
+use dasrust_core::kernels::{lanes, spectral};
+use dasrust_core::manager::CoordManager;
+use dasrust_core::manager::reshape::nested;
+use dasrust_core::manager::update::{Update, drop_associated, update};
+use dasrust_core::units::{bounds, registry::Reads};
+use dasrust_core::values::tolerance::NS_PER_S;
+use dasrust_core::values::{Column, DType, Frac, Num, Store};
+
+use super::along::whole;
+use super::amount::Amount;
+use super::call::{Arg, Call};
+use super::interpolate::{numbers, placed};
+use super::rate::even;
+use super::{PLACED, by_float, fits, refused};
+use crate::coords::MAX_INDEX_RUNS;
+use crate::data::Data;
+use crate::error::{Error, Result};
+use crate::patch::Patch;
+
+/// The options of `Patch::resample`, dascore's defaults by `Default`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Resample {
+    /// Whether the amount is the number of samples to make, and no period.
+    pub samples: bool,
+}
+
+impl Resample {
+    pub fn samples(mut self, samples: bool) -> Resample {
+        self.samples = samples;
+        self
+    }
+}
+
+impl Patch {
+    /// The patch at another sampling period along a dimension, from the
+    /// first label (`Patch.resample`): its spectrum cut or extended to the
+    /// nearest whole number of samples, which are then interpolated where
+    /// the period asked lies between two such numbers. A plain number is a
+    /// period in seconds along times, and in the coordinate's units along
+    /// any other; one with units is that, or a frequency or wavenumber. The
+    /// labels must be evenly spaced, and times keep the fractions of a
+    /// nanosecond of their step and of the period, so that none drifts off
+    /// its sample. What rides the dimension is left out,
+    /// and as with dascore the dimension loses its units. float32 samples
+    /// stay float32, and integers and bools become float64. dascore's
+    /// `window` and other kinds of `interp_kind` are not offered.
+    ///
+    /// ```
+    /// # use dasrust::{Attrs, Data, Ratio, exact_time, manager};
+    /// use dasrust::{Patch, Resample};
+    /// # let time = exact_time(0, Ratio::from_integer(10_000_000), 500)?;
+    /// # let coords = manager(&["time"], vec![("time", None, time)])?;
+    /// # let patch = Patch::new(Data::from_vec(vec![1.0; 500], vec![500])?, coords, Attrs::new())?;
+    ///
+    /// let slower = patch.resample("time", 0.02, &Resample::default())?;
+    /// let same = patch.resample("time", (50.0, "Hz"), &Resample::default())?;
+    /// let longer = patch.resample("time", 800, &Resample::default().samples(true))?;
+    /// # assert_eq!((slower.shape()[0], same.shape()[0], longer.shape()[0]), (250, 250, 800));
+    /// # Ok::<(), dasrust::Error>(())
+    /// ```
+    pub fn resample(&self, dim: &str, to: impl Into<Amount>, options: &Resample) -> Result<Patch> {
+        let to = to.into();
+        let axis = self.one_axis(dim, &to.clone().into())?;
+        even(self.coords(), dim, "resample")?;
+        let coord = numbers(self.coords().coord(dim)?, dim)?;
+        let length = self.shape()[axis];
+        if length < 2 {
+            let message = format!("index {length} is out of bounds for axis 0 with size {length}");
+            return Err(refused(Kind::Index, message));
+        }
+        let asked = match options.samples {
+            true => Asked::Samples(count(&to)?),
+            false => Asked::Period(period(coord, dim, &to)?),
+        };
+        let lanes = self.data().shape().iter().product::<usize>() / length;
+        let sampled = match coord.is_time() {
+            true => along_times(coord, length, asked, lanes)?,
+            false => along_numbers(coord, length, asked, lanes)?,
+        };
+        let Sampled { num, even, at } = sampled;
+        let mut coords = replaced(self.coords(), dim, even)?;
+        let mut then = None;
+        if let Some(at) = at {
+            let (new, linear) = placed(&coords, dim, axis, at)?;
+            (coords, then) = (new, Some(linear));
+        }
+        let (dense, float) = self.data().floats()?;
+        let out = by_float!(float, T => {
+            let x = lanes::view::<T>(&dense).expect(PLACED);
+            spectral::resampled_any(&x, axis, num, then.as_ref())
+        });
+        let data = Data::made(out, float)?;
+        let call = Call::new("resample", "1.1")
+            .given(dim, to.into())
+            .option("interp_kind", "linear".into(), "linear".into())
+            .option("samples", Arg::Bool(options.samples), Arg::Bool(false));
+        self.processed(self.attrs(), coords, data, &call)
+    }
+}
+
+/// What a dimension is sampled to: so many samples over its span, or one
+/// every so many seconds, or units of its coordinate.
+enum Asked {
+    Samples(Num),
+    Period(Num),
+}
+
+/// A dimension sampled anew: the samples its spectrum makes, their labels,
+/// and the labels those are then interpolated at, where they are others.
+struct Sampled {
+    num: usize,
+    even: Arc<NumericCoord>,
+    at: Option<Arc<NumericCoord>>,
+}
+
+/// Times sampled anew, their step and the period exact. dascore cuts both
+/// to whole nanoseconds, and its labels drift off the samples.
+fn along_times(coord: &NumericCoord, length: usize, asked: Asked, lanes: usize) -> Result<Sampled> {
+    let grid = nanoseconds(coord)?;
+    let step = grid.step_ticks();
+    let (made, period) = match asked {
+        Asked::Samples(number) => (number.as_f64(), None),
+        Asked::Period(number) => {
+            let period = exact_period(number)?;
+            let steps = period.map_or(f64::NAN, |period| {
+                let exact = step.checked_div(period).map(Frac::to_f64);
+                exact.unwrap_or(step.to_f64() / period.to_f64())
+            });
+            (length as f64 * steps, period)
+        }
+    };
+    let (num, met) = nearest(made, lanes)?;
+    let far = || refused(Kind::Overflow, "The new step is past the steps held.");
+    let step = step.checked_mul(Frac::new(length as i128, num as i128));
+    let even = restepped(&grid, step.ok_or_else(far)?, num)?;
+    let at = match period.filter(|_| !met) {
+        None => None,
+        Some(period) => {
+            // from the first label to before the last
+            let last = num as i128 - 1;
+            let exact = even.step_ticks().checked_mul(Frac::int(last));
+            let exact = exact.and_then(|span| span.checked_div(period)?.ceil().try_into().ok());
+            let count = exact.unwrap_or((last as f64 * made / num as f64).ceil() as usize);
+            Some(restepped(&grid, period, count)?)
+        }
+    };
+    let delta = matches!(coord.num_dtype(), DType::Time(ty) if ty.delta);
+    let labels = |grid: ExactGrid| {
+        let range = Range {
+            start: Some(Num::ns(grid.origin as i64, delta)),
+            shape: Some(vec![grid.count as usize]),
+            terms: Some((grid.num, grid.den, grid.phase)),
+            ..Range::default()
+        };
+        grid_coord(range, None, None).map(Arc::new)
+    };
+    Ok(Sampled {
+        num,
+        even: labels(even)?,
+        at: at.map(labels).transpose()?,
+    })
+}
+
+/// The grid of evenly spaced times, in nanoseconds whatever their unit.
+fn nanoseconds(coord: &NumericCoord) -> Result<ExactGrid> {
+    if let Some(Run::Exact(grid)) = coord.grid() {
+        return Ok(*grid);
+    }
+    // whole steps of a coarser unit
+    let labels = coord.labels()?;
+    let (first, second) = (to_tick(labels.get(0))?, to_tick(labels.get(1))?);
+    Ok(ExactGrid::new(
+        first,
+        second - first,
+        1,
+        labels.len() as i64,
+        0,
+        0,
+    )?)
+}
+
+/// `count` labels of a grid's first, `step` nanoseconds apart.
+fn restepped(grid: &ExactGrid, step: Frac, count: usize) -> Result<ExactGrid> {
+    // a grid counts its labels in fractions of 1/den in an int64
+    let most = (1 << 62) / count.max(1) as i128;
+    let step = step.limit_denominator(most).unwrap_or(step);
+    let phase = grid.phase * step.den / grid.den;
+    Ok(ExactGrid::new(
+        grid.origin,
+        step.num,
+        step.den,
+        count as i64,
+        0,
+        phase,
+    )?)
+}
+
+/// A period in seconds as the fraction of nanoseconds it stands for, and
+/// refused as dascore refuses it; None where it is not finite.
+fn exact_period(period: Num) -> Result<Option<Frac>> {
+    let rounded = seconds(period)?;
+    if rounded.is_null() {
+        return Ok(None);
+    }
+    let whole = Frac::int(to_tick(rounded)?);
+    let exact = simplest_fraction(period.as_f64());
+    let exact = exact.and_then(|seconds| seconds.checked_mul(Frac::int(NS_PER_S)));
+    // a time counts no less than a nanosecond
+    Ok(Some(
+        exact.filter(|ns| ns.abs() >= Frac::int(1)).unwrap_or(whole),
+    ))
+}
+
+/// Numbers sampled anew, reckoned as dascore reckons them.
+fn along_numbers(
+    coord: &NumericCoord,
+    length: usize,
+    asked: Asked,
+    lanes: usize,
+) -> Result<Sampled> {
+    let step = coord.step.expect("evenly spaced labels have a step");
+    let (made, period) = match asked {
+        Asked::Samples(number) => (number, None),
+        Asked::Period(period) => {
+            let made = Num::PyInt(length as i128) * (step / period)?;
+            (made?, Some(period))
+        }
+    };
+    let (num, met) = nearest(made.as_f64(), lanes)?;
+    let labels = coord.labels()?;
+    let (first, second) = (labels.get(0), labels.get(1));
+    let step = ((second - first)? * Num::PyFloat(length as f64 / num as f64))?;
+    let label = |k: usize| first.as_f64() + step.as_f64() * k as f64;
+    let at = period.filter(|_| !met).map(|period| {
+        let ends = [0, num - 1].map(|k| Num::f64(label(k)));
+        let made = intervals::between(ends[0], ends[1], period)?;
+        of_floats(made.iter().map(|x| x.as_f64()).collect(), Snap::Released)
+    });
+    Ok(Sampled {
+        num,
+        even: of_floats((0..num).map(label).collect(), Snap::Exact)?,
+        at: at.transpose()?,
+    })
+}
+
+/// The coordinate of these labels.
+fn of_floats(labels: Vec<f64>, snap: Snap) -> Result<Arc<NumericCoord>> {
+    let shape = vec![labels.len()];
+    let store = Arc::new(Store::from_column(&Column::f64s(labels), shape));
+    Ok(from_data(store, None, snap, None, None, MAX_INDEX_RUNS)?)
+}
+
+/// The samples asked for.
+fn count(to: &Amount) -> Result<Num> {
+    match to.parts() {
+        (number, None) => Ok(number.into()),
+        _ => {
+            let message = format!("A number of samples has no units; got {}.", to.shown());
+            Err(refused(Kind::Parameter, message))
+        }
+    }
+}
+
+/// The period asked for, in seconds along times.
+fn period(coord: &NumericCoord, dim: &str, to: &Amount) -> Result<Num> {
+    let number = match to.parts() {
+        (number, None) => number,
+        (number, Some(text)) => {
+            let given = Some((number, text));
+            // a period is one over a frequency in one over its units
+            let inverse = coord.units.as_ref().map(|units| format!("1/({units})"));
+            let read =
+                bounds::inverted([given, None], inverse.as_deref(), "", &mut Reads::default());
+            let read = read.ok_or_else(|| Error::NeedsDascore {
+                why: format!("the units of a period along {dim} are pint's to read"),
+            })?;
+            let [low, high] = read?;
+            low.or(high).expect("a bound is given")
+        }
+    };
+    Ok(number.into())
+}
+
+/// The whole number of samples nearest to what a period makes, refused as
+/// dascore refuses it and where `lanes` of them do not fit in memory; and
+/// whether the two are one. dascore takes them for one within a hundred
+/// thousandth of the number, which is whole samples of a long record.
+fn nearest(made: f64, lanes: usize) -> Result<(usize, bool)> {
+    let num = made.round_ties_even();
+    whole(num)?;
+    if num == 0.0 {
+        return Err(refused(Kind::ZeroDivision, "division by zero"));
+    }
+    if num < 0.0 {
+        let bins = (num / 2.0).floor() + 1.0;
+        let message = format!("invalid number of data points ({bins}) specified");
+        return Err(refused(Kind::Value, message));
+    }
+    let met = is_close(Num::f64(made), Num::f64(num)) && (made - num).abs() < 1e-3;
+    let num = num as usize;
+    // the samples of the transform and of the interpolation, whose labels
+    // and weights are fewer than twelve numbers each
+    let numbers = lanes.saturating_mul(2).saturating_add(12);
+    let what = format!("{num} samples along a dimension");
+    fits(num.checked_mul(numbers), &what)?;
+    Ok((num, met))
+}
+
+/// The coordinates with `dim` replaced, and what rides it left out.
+fn replaced(coords: &CoordManager, dim: &str, with: Arc<NumericCoord>) -> Result<CoordManager> {
+    let kept = drop_associated(&Arc::new(coords.clone()), dim, None)?;
+    let change = Update {
+        adds: vec![nested(dim, vec![dim.into()], Coord::Numeric(with))],
+        grid: vec![dim.into()],
+        ..Update::default()
+    };
+    let out = update(&kept, change, MAX_INDEX_RUNS)?;
+    Ok(Arc::unwrap_or_clone(out))
+}

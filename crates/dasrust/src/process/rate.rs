@@ -2,7 +2,7 @@
 //! labels as numbers, and what is said of one sampled otherwise.
 
 use dasrust_core::coords::Coord;
-use dasrust_core::error::{Error as CoreError, Kind};
+use dasrust_core::error::Kind;
 use dasrust_core::manager::CoordManager;
 use dasrust_core::values::text::{py_float, py_list};
 use dasrust_core::values::{FloatTy, Num};
@@ -86,6 +86,16 @@ fn coord<'a>(coords: &'a CoordManager, dim: &str) -> Result<&'a Coord> {
     Ok(coords.coord(dim)?)
 }
 
+/// `Patch.get_coord(dim, require_evenly_sampled=True)`, which `caller`
+/// asks.
+pub(super) fn even(coords: &CoordManager, dim: &str, caller: &str) -> Result<()> {
+    let coord = coord(coords, dim)?;
+    match coord.numeric().is_some_and(|c| c.evenly_sampled()) {
+        true => Ok(()),
+        false => Err(refused(Kind::Coord, uneven(dim, coord, caller)?)),
+    }
+}
+
 /// `_refuse_segments`: a dimension of several segments has gaps `caller`
 /// would compute across.
 pub(super) fn unsegmented(coords: &CoordManager, dim: &str, caller: &str) -> Result<()> {
@@ -115,7 +125,7 @@ pub(super) fn spaced(coords: &CoordManager, dim: &str) -> Result<Spaced> {
     let labels = held.labels()?;
     let first = labels.get_or_zero();
     let offsets = labels.nums().map(|label| match label.is_datetime() {
-        true => seconds((label - first).map_err(CoreError::from)?),
+        true => seconds((label - first)?),
         false => seconds(label),
     });
     Ok(Spaced::Labels(offsets.collect::<Result<_>>()?))

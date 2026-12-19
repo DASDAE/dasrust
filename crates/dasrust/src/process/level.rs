@@ -9,7 +9,7 @@ use dasrust_core::values::text::{py_repr, py_tuple};
 use super::along::{along, samples, whole};
 use super::amount::Amount;
 use super::call::{Arg, Call};
-use super::{PLACED, by_float, refused};
+use super::{PLACED, by_float, fits, refused};
 use crate::data::Data;
 use crate::error::Result;
 use crate::patch::Patch;
@@ -134,7 +134,7 @@ impl Patch {
             "linear".into(),
         );
         let data = trended(self.data(), axis, &op)?;
-        Ok(self.processed(self.attrs(), self.coords().clone(), data, &call))
+        self.processed(self.attrs(), self.coords().clone(), data, &call)
     }
 
     /// The patch with the mean of each trace along a dimension taken out
@@ -143,7 +143,7 @@ impl Patch {
         let axis = self.coords().axis(dim)?;
         let data = along(self.data(), axis, &Along::Demean)?;
         let call = Call::new("demean", "1.0").option("dim", dim.into(), "time".into());
-        Ok(self.processed(self.attrs(), self.coords().clone(), data, &call))
+        self.processed(self.attrs(), self.coords().clone(), data, &call)
     }
 
     /// The patch with each trace along a dimension less its mean, over its
@@ -154,7 +154,7 @@ impl Patch {
         let data = along(self.data(), axis, &Along::Standardize)?;
         let call = Call::new("standardize", "1.0").given("dim", dim.into());
         let attrs = self.attrs().restated("data_type", "".into());
-        Ok(self.processed(&attrs, self.coords().clone(), data, &call))
+        self.processed(&attrs, self.coords().clone(), data, &call)
     }
 
     /// The patch with each trace along a dimension over its norm, or each
@@ -181,7 +181,7 @@ impl Patch {
             .option("window", window, Arg::Null)
             .option("samples", Arg::Bool(options.samples), Arg::Bool(false));
         let attrs = self.attrs().restated("data_type", "".into());
-        Ok(self.processed(&attrs, self.coords().clone(), data, &call))
+        self.processed(&attrs, self.coords().clone(), data, &call)
     }
 
     /// The window of a normalization, an odd number of samples so it is
@@ -235,11 +235,8 @@ impl Patch {
             return Err(refused(Kind::Parameter, message));
         }
         // scipy makes a weight for each sample of a window
-        let fits = usize::try_from(count).map(|n| Vec::<f64>::new().try_reserve_exact(n));
-        if !matches!(fits, Ok(Ok(()))) {
-            let message = format!("A window of {count} samples does not fit in memory.");
-            return Err(refused(Kind::Memory, message));
-        }
+        let what = format!("The weights of a window of {count} samples");
+        fits(count.try_into().ok(), &what)?;
         match (count % 2 == 1, counted) {
             (true, _) => Ok(count as usize),
             (false, true) => {

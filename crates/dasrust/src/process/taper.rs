@@ -3,13 +3,12 @@
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::query::coord_range;
 use dasrust_core::coords::select::{Bound, Indexer, select_range};
-use dasrust_core::error::{Error as CoreError, Kind};
+use dasrust_core::error::Kind;
 use dasrust_core::kernels::ops::Along;
 use dasrust_core::kernels::samples::Ramps;
 use dasrust_core::kernels::tapers::Window;
-use dasrust_core::units::num::Num as Number;
 use dasrust_core::values::Num;
-use dasrust_core::values::text::{py_repr, py_tuple};
+use dasrust_core::values::text::py_repr;
 
 use super::along::{along, bound};
 use super::amount::Amount;
@@ -137,17 +136,7 @@ impl Patch {
     /// ```
     pub fn taper(&self, dim: &str, edges: impl Into<Edges>, options: &Taper) -> Result<Patch> {
         let edges = edges.into();
-        let dims = self.dims();
-        let Some(axis) = dims.iter().position(|d| d == dim) else {
-            let message = format!(
-                "You must specify exactly one dimension name in args or kwargs. You passed the \
-                 following kwargs: {{{}: {}}} args: () to a patch with dimensions {}",
-                py_repr(dim),
-                edges.arg().repr(),
-                py_tuple(dims)
-            );
-            return Err(refused(Kind::Parameter, message));
-        };
+        let axis = self.one_axis(dim, &edges.arg())?;
         unsegmented(self.coords(), dim, "taper")?;
         let length = self.shape()[axis];
         let coord = self.coords().coord(dim)?.numeric().ok_or_else(|| {
@@ -181,7 +170,7 @@ impl Patch {
             options.window.name().into(),
             Window::default().name().into(),
         );
-        Ok(self.processed(self.attrs(), self.coords().clone(), data, &call))
+        self.processed(self.attrs(), self.coords().clone(), data, &call)
     }
 }
 
@@ -198,11 +187,7 @@ fn sample_at(
     let reach = match amount.parts() {
         (number, None) => {
             let span = coord_range(coord, false)?;
-            let part = match number {
-                Number::Int(n) => Num::PyInt(n),
-                Number::Float(x) => Num::PyFloat(x),
-            };
-            Bound::Value(back((part * span).map_err(CoreError::from)?))
+            Bound::Value(back((Num::from(number) * span)?))
         }
         _ => match bound(coord, dim, amount)? {
             Bound::Value(value) => Bound::Value(back(value)),

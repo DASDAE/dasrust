@@ -179,6 +179,7 @@ seis takes a release from crates.io from 0.0.1 on (`docs/releasing.md`), or pins
 - **Re-exported from the core:** `Coord`, `CoordManager`, `CoordDType`, `DType`, `Region`. Their methods are the core's, which follows dascore's Python and may change; use them through this crate's functions, `Coordinate` for a coordinate's labels.
 - **Stable from P2a:** `Spool` (`new`, `len`, `is_empty`, `get`, `iter`, `select`, `iselect`, `load_all`, `Clone`) and `Query::Value`.
 - **Added by P2c, not yet stable:** `Spool::merge(dim)` and `merge_with(dim, &Merge)`; `Merge`, `#[non_exhaustive]`, built from `Default` by its builder methods, and `Tolerance`, `Conflict` and `Missing`, non-exhaustive; `Error::Unmerged { why, output }` and `Error::NeedsDascore { why }`, non-exhaustive.
+- **Added for seis's patches, not yet stable:** `array`, `times` and `durations`, the coordinate `get_coord(data=)` makes of an array's labels; `same_coords`, dascore's `==` of two managers; `set_threads`, so a program with a thread setting of its own can size the engine's pool by it before the pool starts.
 - **Not stable:** `Data::lazy` and `Recipe`, which readers use; `relation`, hidden, the relation a memory spool of Rust patches reads, for the parity tests; `KINDS` and `SAMPLING_TOLERANCE`, hidden, the config a merge plans with, for its guard test; `READERS`, `Reader`, `Snapped`, `detection_order`, `base_attrs` and `MAX_SHIFT`, the tables reads follow, published for the parity tests.
 
 ## 4. Two implementations until the bindings move

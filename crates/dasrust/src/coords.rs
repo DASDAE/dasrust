@@ -1,20 +1,24 @@
 //! Coordinates as a caller states them, and the manager holding a patch's:
-//! an exact time grid, evenly spaced numbers, text labels.
+//! an exact time grid, evenly spaced numbers, the labels of an array, text
+//! labels.
 
 use std::sync::Arc;
 
+use arrow_buffer::ToByteSlice;
 use dasrust_core::coords::Coord;
 use dasrust_core::coords::build::{self, Step};
+use dasrust_core::coords::request::{self, Held, Request};
 use dasrust_core::coords::string::StringCoord;
 use dasrust_core::err;
 use dasrust_core::manager::build::of_coords;
-use dasrust_core::manager::{CoordManager, Entry};
+use dasrust_core::manager::{CoordManager, Entry, reshape};
 use dasrust_core::values::num::NAT;
 use dasrust_core::values::tolerance::NS_PER_S;
-use dasrust_core::values::{DType, Frac, Num};
+use dasrust_core::values::{DType, Frac, Num, Store};
 use num_rational::Ratio;
 
-use crate::error::Result;
+use crate::data::Element;
+use crate::error::{Error, Result};
 
 /// The most runs a coordinate keeps as runs: dascore's default
 /// `max_index_runs`.
@@ -68,6 +72,59 @@ pub fn range<N: Number>(start: N, step: N, count: usize, units: Option<&str>) ->
     )?)
 }
 
+/// The numbers of an array of `shape`, in C order, in `units` where given
+/// (`get_coord(data=)`): labels evenly spaced, of one dimension, are found
+/// and held as their grid, an array of any other as it is.
+///
+/// ```
+/// use dasrust::{array, coordinate, manager};
+///
+/// let channel = array(vec![4i32, 6, 8], &[3], None)?;
+/// let held = manager(&["channel"], vec![("channel", None, channel)])?;
+/// assert!(coordinate(&held, "channel")?.step()?.is_some());
+/// # Ok::<(), dasrust::Error>(())
+/// ```
+pub fn array<T: Element>(values: Vec<T>, shape: &[usize], units: Option<&str>) -> Result<Coord> {
+    stored(T::dtype(), &values, shape, units)
+}
+
+/// Times as `array` takes numbers, in nanoseconds since the epoch, NaT as
+/// `i64::MIN`.
+pub fn times(ns: Vec<i64>, shape: &[usize]) -> Result<Coord> {
+    stored(DType::ns(false), &ns, shape, None)
+}
+
+/// Durations as `times` takes times, in nanoseconds.
+pub fn durations(ns: Vec<i64>, shape: &[usize]) -> Result<Coord> {
+    stored(DType::ns(true), &ns, shape, None)
+}
+
+/// The coordinate `get_coord` makes of these values, read as `dtype`.
+fn stored<T: Element>(
+    dtype: DType,
+    values: &[T],
+    shape: &[usize],
+    units: Option<&str>,
+) -> Result<Coord> {
+    if shape.iter().try_fold(1usize, |n, &k| n.checked_mul(k)) != Some(values.len()) {
+        return Err(Error::Shape {
+            expected: shape.to_vec(),
+            found: vec![values.len()],
+        });
+    }
+    let bytes = values.to_byte_slice().to_vec();
+    let store = Arc::new(Store::new(dtype, false, shape.to_vec(), bytes));
+    Ok(request::get_coord(&Request {
+        data: Some(Some(request::Data {
+            held: Held::Labels(store),
+            units: None,
+        })),
+        units: Some(units.map(Arc::from)),
+        limit: MAX_INDEX_RUNS,
+        ..Request::default()
+    })?)
+}
+
 /// Text labels, as numpy holds a tuple of them.
 pub fn labels<S: AsRef<str>>(labels: &[S]) -> Result<Coord> {
     Ok(Coord::Text(Arc::new(StringCoord::of_labels(labels)?)))
@@ -78,6 +135,13 @@ pub fn labels<S: AsRef<str>>(labels: &[S]) -> Result<Coord> {
 /// as dascore checks a manager.
 pub fn manager(dims: &[&str], coords: Vec<(&str, Option<&str>, Coord)>) -> Result<CoordManager> {
     Ok(of_coords(coords, dims, MAX_INDEX_RUNS)?)
+}
+
+/// Whether two managers are equal, as dascore's `==` compares them: the
+/// same dimensions, in any order, and coordinates of the same names, each
+/// with the labels of the other's to rounding.
+pub fn same_coords(a: &CoordManager, b: &CoordManager) -> Result<bool> {
+    Ok(reshape::equals(a, b)?)
 }
 
 /// One coordinate of a manager as a caller reads it: its name, the
@@ -284,7 +348,7 @@ fn each<T>(
         .collect()
 }
 
-fn unplain(dtype: &DType) -> crate::Error {
+fn unplain(dtype: &DType) -> Error {
     err!(Type, "Labels of {} have no plain type.", dtype.clone()).into()
 }
 
@@ -312,6 +376,36 @@ mod tests {
         assert!(matches!(ints.labels().unwrap().dtype(), DType::Int(_)));
         assert!(matches!(floats.labels().unwrap().dtype(), DType::Float(_)));
         assert_eq!(floats.units().map(|u| &**u), Some("m"));
+    }
+
+    #[test]
+    fn an_arrays_even_labels_are_found() {
+        let step = |coord: &Coord| coord.numeric().unwrap().step;
+        let even = array(vec![4i32, 6, 8], &[3], Some("m")).unwrap();
+        assert!(even.numeric().unwrap().evenly_sampled());
+        assert_eq!(even.units().map(|u| &**u), Some("m"));
+        assert_eq!(even.labels().unwrap().dtype(), i32::dtype());
+        let uneven = array(vec![0f32, 1.0, 5.0], &[3], None).unwrap();
+        assert!(step(&uneven).is_none());
+        let two = array(vec![0f64; 6], &[2, 3], None).unwrap();
+        assert_eq!(two.shape(), [2, 3]);
+        // a third of a second, each time floored to its nanosecond
+        let thirds = times(vec![0, 333_333_333, 666_666_666, 1_000_000_000], &[4]).unwrap();
+        let exact = exact_time(0, Ratio::new(1_000_000_000, 3), 4).unwrap();
+        let alone = |c: &Coord| manager(&["time"], vec![("time", None, c.clone())]).unwrap();
+        assert!(same_coords(&alone(&thirds), &alone(&exact)).unwrap());
+        let late = times(vec![1, 333_333_334], &[2]).unwrap();
+        assert!(!same_coords(&alone(&thirds), &alone(&late)).unwrap());
+        let lag = durations(vec![-5, 0, 5], &[3]).unwrap();
+        assert!(step(&lag).unwrap().is_timedelta());
+    }
+
+    #[test]
+    fn an_array_of_another_shape_is_refused() {
+        for shape in [&[2usize, 2][..], &[usize::MAX, 2]] {
+            let out = array(vec![0i64; 3], shape, None);
+            assert!(matches!(out, Err(Error::Shape { .. })), "{out:?}");
+        }
     }
 
     #[test]

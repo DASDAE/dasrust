@@ -9,6 +9,10 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: `Spool.io.to_xarray` refuses a directory's file of labels off the grid from the index, without reading it and giving its `SnapWarning` first, as dascore does (#20).
 - Fixed: a process whose `scan` or `scan_to_df` raised while its progress bar was showing no longer hangs at exit (#19).
 
+### Rust API
+
+- Added: `array`, `times` and `durations` make a coordinate of an array's labels, evenly spaced ones held as their grid; `same_coords` compares two coordinate managers as dascore's `==` does; `set_threads` sizes the engine's pool before it starts (#35).
+
 ## [0.0.1] - 2026-12-19
 
 The first release.

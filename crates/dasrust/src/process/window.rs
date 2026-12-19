@@ -31,7 +31,10 @@ pub(super) fn window(
             let message = "When samples==True values must be integers.";
             return Err(refused(Kind::Parameter, message));
         }
-        true => whole(number.float())?,
+        true => match number {
+            Num::Int(count) => count,
+            number => whole(number.float())?,
+        },
         false => {
             let numeric = coord.numeric().ok_or_else(|| {
                 let message = format!("Coordinate {} holds text, not numbers.", py_repr(dim));

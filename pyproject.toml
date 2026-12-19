@@ -8,7 +8,22 @@ dynamic = ["version"]
 description = "Rust implementations of dascore's spool, catalog, coordinates and lazy arrays"
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.13"
+keywords = ["DAS", "distributed acoustic sensing", "seismology", "geophysics", "dascore"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Physics",
+]
 dependencies = [
     "dascore==1.0.0b1",
     # compares the installed dascore with the pin as PEP 440 versions
@@ -25,6 +40,12 @@ test = [
     "pytest-xdist",
 ]
 dev = ["maturin>=1.9.4,<2", "ruff"]
+
+[project.urls]
+Homepage = "https://github.com/DASDAE/dasrust"
+Repository = "https://github.com/DASDAE/dasrust"
+Changelog = "https://github.com/DASDAE/dasrust/blob/main/CHANGELOG.md"
+Issues = "https://github.com/DASDAE/dasrust/issues"
 
 [project.entry-points."dascore.kernels"]
 # dascore imports the backend the first time a patch or spool names it.

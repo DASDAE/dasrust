@@ -151,6 +151,18 @@ fn regridded(coords: CoordManager, dim: &str) -> Result<CoordManager> {
     }
 }
 
+/// Refuse `what`, of so many numbers, where there is no memory for them.
+fn fits(numbers: Option<usize>, what: &str) -> Result<()> {
+    let room = numbers.map(|n| Vec::<f64>::new().try_reserve_exact(n));
+    match room {
+        Some(Ok(())) => Ok(()),
+        _ => Err(refused(
+            Kind::Memory,
+            format!("{what} do not fit in memory."),
+        )),
+    }
+}
+
 /// What dascore refuses, raised as `kind` with its message.
 fn refused(kind: Kind, message: impl Into<String>) -> Error {
     CoreError::text(kind, message).into()

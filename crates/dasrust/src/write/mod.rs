@@ -22,7 +22,7 @@ use crate::data::Data;
 use crate::error::{Error, Result};
 use crate::patch::Patch;
 #[cfg(feature = "spool")]
-use crate::spool::Spool;
+use crate::spool::{Spool, read_empty};
 use file::Pending;
 pub use options::{Mseed, Sac};
 use samples::Sample;
@@ -60,7 +60,7 @@ impl Patch {
     /// text coordinates along `channel` a read makes, `source_id`,
     /// `network`, `station`, `location` and `seed_channel`, or by the
     /// attrs of those names. `read` gives back the same samples, times and
-    /// codes, with the differences `docs/design/rust-api.md` lists (§2.9):
+    /// codes, with the differences `docs/design/rust-api.md` lists (§2.10):
     /// a patch for each network, location and channel code, its stations
     /// the rows; integers as int32; and no other coordinate or attr, which
     /// miniSEED does not hold.
@@ -95,7 +95,7 @@ impl Patch {
     /// The codes are those `write_mseed` takes, up to eight characters
     /// each, and none need be stated. `read` gives back the same samples,
     /// times and codes, with the differences `docs/design/rust-api.md`
-    /// lists (§2.9): the samples as float32, and no other coordinate or
+    /// lists (§2.10): the samples as float32, and no other coordinate or
     /// attr.
     ///
     /// Refused (`Error::Unwritable`), saying what would hold them: several
@@ -152,7 +152,9 @@ impl Spool {
     ///
     /// Members of one source that touch in time are read back as one
     /// stretch, and those that overlap in pieces, every sample there.
-    /// Each member's samples are read when it is written, and let go.
+    /// Each member's samples are read when it is written, and let go. One
+    /// whose selection left it no sample is passed over, as `iter` does,
+    /// but one a directory's file no longer holds is an error.
     pub fn write_mseed(&self, path: impl AsRef<Path>, options: &Mseed) -> Result<()> {
         Pending::write(path.as_ref(), |out| mseed_spool(self, options, out))?.commit()
     }
@@ -230,9 +232,14 @@ fn not_numbers<T>(data: &Data) -> std::result::Result<T, Unwritten> {
 fn mseed_spool(spool: &Spool, options: &Mseed, out: &mut dyn Write) -> Result<()> {
     let mut format = Format::mseed(options)?;
     let mut file = Stretches::default();
-    for (member, patch) in spool.iter().enumerate() {
+    for member in 0..spool.len()? {
+        // not `iter`, which passes over a member whose file has changed
+        let patch = match spool.get(member) {
+            Err(e) if read_empty(&e) => continue,
+            patch => patch?,
+        };
         format.member = Some(member);
-        mseed_member(&patch?, options, &format, (&mut file, out))?;
+        mseed_member(&patch, options, &format, (&mut file, out))?;
     }
     if format.member.take().is_none() {
         return refused("the spool has no members").map_err(|e| format.unwritten(e));

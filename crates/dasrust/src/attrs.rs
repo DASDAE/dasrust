@@ -115,6 +115,19 @@ impl Attrs {
         out
     }
 
+    /// These attributes with an operation's value of a field of dascore's
+    /// attrs, as complete as they were; raw attributes without the field
+    /// gain none.
+    pub(crate) fn restated(&self, name: &str, value: Value) -> Attrs {
+        if self.get(name).is_none_or(|held| *held == value) {
+            return self.clone();
+        }
+        let mut out = self.clone();
+        out.insert(name, value);
+        out.complete = self.complete;
+        out
+    }
+
     /// These attributes with a line added to their history, as complete as
     /// they were, as `stamped`.
     pub(crate) fn recorded(&self, line: String) -> Attrs {

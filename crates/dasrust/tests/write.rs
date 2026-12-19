@@ -609,6 +609,42 @@ fn a_spool_is_written_to_one_file() {
     assert_eq!(read(&path).unwrap().len(), 4);
 }
 
+#[cfg(feature = "index")]
+#[test]
+fn a_member_its_file_no_longer_holds_is_not_passed_over() {
+    use dasrust::{Kind, Range, Spool};
+    let dir = Dir::new();
+    for (name, codes) in [("a.mseed", A), ("b.mseed", B)] {
+        let patch = trace(walk(50), codes, START, hz(100));
+        patch
+            .write_mseed(dir.file(name), &Mseed::default())
+            .unwrap();
+    }
+    let out = Dir::new();
+    let path = out.file("out.mseed");
+    let spool = Spool::open(&dir.0).unwrap();
+    spool.write_mseed(&path, &Mseed::default()).unwrap();
+    assert_eq!(text(&lone(&path), "station"), ["STA", "STB"]);
+    // a selection of some members writes those
+    let picked = Range::times(START, START + SECOND / 10).into();
+    let picked = spool.select(&[("time", picked)]).unwrap();
+    picked.write_mseed(&path, &Mseed::default()).unwrap();
+    assert_eq!(lone(&path).shape(), [2, 11]);
+    // two patches now, under other keys than the one indexed
+    let other = ["ZZ", "STB", "00", "HHN"];
+    let apart = traces(vec![1i32, 2, 3, 4], &[B, other], START, hz(50));
+    apart
+        .write_mseed(dir.file("b.mseed"), &Mseed::default())
+        .unwrap();
+    let error = spool.write_mseed(&path, &Mseed::default()).unwrap_err();
+    let missing = error.kind() == Some(Kind::MissingPatch);
+    assert!(
+        missing || matches!(error, Error::Declined { .. }),
+        "{error}"
+    );
+    assert_eq!(lone(&path).shape(), [2, 11]);
+}
+
 #[test]
 fn sac_gives_back_samples_times_and_codes() {
     let samples: Vec<f32> = walk(3_000).iter().map(|&x| x as f32 * 0.1).collect();

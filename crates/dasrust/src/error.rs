@@ -34,6 +34,10 @@ pub enum Error {
     /// Data viewed as a type other than the one it is held in.
     #[non_exhaustive]
     DType { asked: String, held: String },
+    /// A directory's index opened under a decode other than the one its
+    /// rows were made under: the index, and why.
+    #[non_exhaustive]
+    Decode { index: PathBuf, why: String },
     /// Patches dascore would merge that this crate does not merge yet,
     /// why, and the output they would make, named by its first member's
     /// data id and station codes where it holds them
@@ -47,7 +51,7 @@ pub enum Error {
     NeedsDascore { why: String },
     /// A patch a file's format does not hold, or options it does not have:
     /// the format and its version, and what does not fit, with what would
-    /// hold it (`docs/design/rust-api.md`, §2.9).
+    /// hold it (`docs/design/rust-api.md`, §2.10).
     #[non_exhaustive]
     Unwritable { format: String, why: String },
     /// The engine's refusal, as dascore would raise it.
@@ -152,6 +156,7 @@ impl fmt::Display for Error {
                 write!(f, "Data of shape {found:?} where {expected:?} is expected.")
             }
             Error::DType { asked, held } => write!(f, "Data of {held} viewed as {asked}."),
+            Error::Decode { why, .. } => write!(f, "{why}"),
             Error::Unmerged { why, output: None } => {
                 write!(f, "The patches were not merged: {why}.")
             }

@@ -51,12 +51,12 @@ pub fn view<T: Plain>(dense: &Dense) -> Option<ArrayViewD<'_, T>> {
     {
         return None;
     }
-    if dense.strides().iter().any(|s| s % item != 0) || !dense.is_distinct() {
-        return None;
-    }
     if dense.size() == 0 {
         // no element to place, so no pointer: ndarray's own empty view
         return ArrayViewD::from_shape(IxDyn(dense.shape()), &[]).ok();
+    }
+    if dense.strides().iter().any(|s| s % item != 0) || !dense.is_distinct() {
+        return None;
     }
     // from the lowest address, every stride positive, then the reversed
     // axes turned back

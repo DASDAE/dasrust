@@ -1,6 +1,7 @@
 //! Compute on dense arrays: the kernels dasrust's array backend runs in
 //! place of dascore's numpy kernels.
 
+pub mod agc;
 pub mod calculus;
 pub mod chain;
 pub mod correlate;
@@ -17,6 +18,7 @@ pub mod iir;
 pub mod interpolate;
 pub mod lags;
 pub mod lanes;
+pub mod missing;
 pub mod ops;
 pub mod pointwise;
 pub mod rank;
@@ -27,6 +29,7 @@ pub mod spectral;
 pub mod stack;
 pub mod stft;
 pub mod sum;
+pub mod tapers;
 pub mod whiten;
 pub mod window_rows;
 pub mod windows;

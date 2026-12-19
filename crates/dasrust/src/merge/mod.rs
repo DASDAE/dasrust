@@ -21,6 +21,7 @@ pub use plan::{KINDS, SAMPLING_TOLERANCE};
 use dasrust_core::assemble::Planned;
 use dasrust_core::catalog::residual::Residuals;
 use dasrust_core::error::Kind;
+use dasrust_core::plan::output::Member;
 use dasrust_core::relation::Relation;
 
 use crate::error::{Error, Result};
@@ -58,11 +59,17 @@ impl Merged {
 }
 
 impl Source for Merged {
-    fn patch(&self, row: i64) -> Result<Patch> {
+    fn patch(&self, rows: &Relation, i: usize) -> Result<Patch> {
+        let row = rows.rows.patch_row.value(i);
         let output = (row.checked_sub(1).and_then(|k| usize::try_from(k).ok()))
             .filter(|&k| k < self.plan.members.len())
             .ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))?;
-        let member = |at: usize| (self.parent).member(self.plan.rows.rows.patch_row.value(at));
+        // a collapsed plan's member is read cut to its trims
+        // (`PlanResolver._load_member`)
+        let member = |m: &Member| match self.plan.raw {
+            true => (self.parent).member_cut(&self.plan.rows, m.row, &self.plan.trims(m)),
+            false => (self.parent).member(&self.plan.rows, m.row),
+        };
         output::assembled(&self.plan, (output, &self.regrids[output]), member)
     }
 

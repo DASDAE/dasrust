@@ -148,7 +148,7 @@ fn defaults() -> (f64, &'static str, usize) {
 }
 
 /// A patch's dims, shape, dtype, coordinates, attrs and their completeness.
-fn patch_out<'py>(py: Python<'py>, patch: &Patch) -> PyResult<Bound<'py, PyDict>> {
+pub(super) fn patch_out<'py>(py: Python<'py>, patch: &Patch) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("dims", PyTuple::new(py, patch.dims())?)?;
     out.set_item("shape", PyTuple::new(py, patch.shape())?)?;
@@ -213,7 +213,7 @@ fn value_out<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>>
 }
 
 /// The data, loaded, as a numpy array of its numbers; None for any other.
-fn data_out<'py>(py: Python<'py>, data: &Data) -> PyResult<Bound<'py, PyAny>> {
+pub(super) fn data_out<'py>(py: Python<'py>, data: &Data) -> PyResult<Bound<'py, PyAny>> {
     py.detach(|| data.load()).map_err(raised)?;
     let int = |bits, signed| DType::Int(IntTy { bits, signed });
     let dtype = &data.dtype().dtype;

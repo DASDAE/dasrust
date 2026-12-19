@@ -36,7 +36,7 @@ fn stored_location(dir: &Path, root: &[u8], index: Option<&[u8]>) -> Result<Opti
             "CREATE TABLE IF NOT EXISTS locations (root BLOB PRIMARY KEY, path BLOB NOT NULL)",
         )?;
         conn.execute(
-            "INSERT OR REPLACE INTO locations VALUES (?, ?)",
+            "INSERT OR REPLACE INTO locations (root, path) VALUES (?, ?)",
             (root, index),
         )?;
     }

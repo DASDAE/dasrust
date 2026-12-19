@@ -586,6 +586,25 @@ class TestKept:
             ours, theirs = apart(make, use=use)
             assert ours == theirs
 
+    @pytest.mark.parametrize(
+        "make",
+        [
+            f"({coord_of('m**200')}, {coord_of('m**200', '[3.0, 4.0]')})",
+            f"(lambda c: (c[:1], c[1:]))({coord_of('m**200')})",
+        ],
+    )
+    def test_a_concatenation_hashes_after_a_change(self, make):
+        """Units one by spelling or by allocation are hashed for dascore's
+        set where the registry has changed since: overflowing in cgs.
+        """
+        change = 'ureg.default_system = "cgs"'
+        for use in [
+            "dc.core.coords.concat_coords(*made).unit_str",
+            "dc.get_coord(segments=made).unit_str",
+        ]:
+            ours, theirs = apart(make, change, use)
+            assert ours == theirs
+
 
 class TestOverflow:
     """Units whose base units overflow a float raise dascore's error as a

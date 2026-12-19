@@ -119,6 +119,13 @@ pub fn agrees(py: Python<'_>, text: &str) -> bool {
     answer(py, |reads| core::quantity(text, reads)).is_some()
 }
 
+/// Whether pint hashes the quantity of a unit string without a float
+/// overflowing, as the core finds it following dascore's registry
+/// (`core::Spelling`); false where the core leaves the string.
+pub fn hashes(py: Python<'_>, text: &str) -> bool {
+    answer(py, |reads| core::spelling(text, reads)).is_some_and(|s| s.is_some_and(|s| s.hashes))
+}
+
 /// dascore's `units_match`; None where the core leaves it.
 pub fn matched(py: Python<'_>, a: Option<&str>, b: Option<&str>) -> Option<bool> {
     answer(py, |reads| core::matched(a, b, reads))

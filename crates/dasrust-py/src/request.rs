@@ -120,19 +120,21 @@ pub fn items_in(values: &Bound<'_, PyAny>, unit: &Bound<'_, PyAny>) -> PyResult<
 }
 
 /// Whether coordinates' units are one as dascore's `concat_coords` asks:
-/// the quantities it holds for them in one set. One allocation, or one
-/// spelling that none holds otherwise, is one quantity.
+/// the quantities it holds for them in one set, each hashed. One spelling
+/// that none holds otherwise is one quantity, where the core, following
+/// dascore's registry, finds pint hashes it; else the set is made.
 pub fn same_units(py: Python<'_>, units: &[Option<&Arc<str>>]) -> PyResult<bool> {
     let spelled = |u: &Arc<str>| matches!(crate::units::reading(py, Some(u)), Reading::Spelled(_));
     let one = |a: &Option<&Arc<str>>, b: &Option<&Arc<str>>| match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || (a == b && spelled(a) && spelled(b)),
+        (Some(a), Some(b)) => (Arc::ptr_eq(a, b) || a == b) && spelled(b),
         _ => false,
     };
     let Some(first) = units.first() else {
         return Ok(true);
     };
-    if units.iter().all(|u| one(first, u)) {
+    let hashes = |first: &Option<&Arc<str>>| first.is_none_or(|t| crate::units::hashes(py, t));
+    if units.iter().all(|u| one(first, u)) && hashes(first) {
         return Ok(true);
     }
     let quantities = PySet::empty(py)?;

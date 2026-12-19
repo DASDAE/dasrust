@@ -23,11 +23,10 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `Patch::detrend`, `demean`, `standardize`, `normalize`, `taper`, `differentiate` and `integrate`: dascore's methods of those names, samples missing (NaN) included.
 - `Patch::decimate`, `interpolate` and `resample`: dascore's methods of those names, `interpolate` linear only, and `resample` with no window.
 - `Patch::hilbert`, `envelope`, `stalta`, `dft` and `idft`: dascore's methods of those names, `dft` with dascore's `output="FFT"` only.
-- `Data` and `Patch` hold complex samples, viewed as `Complex<f32>` or `Complex<f64>`, which the crate re-exports.
-- `Patch::stft` and `istft`: dascore's methods of those names, for real data along one dimension.
-- `Patch::correlate`: dascore's method of that name, with sources among the patch's own traces.
 - `Data` and `Patch` hold complex samples, viewed as `Complex<f32>` or `Complex<f64>`, which the crate re-exports. `Element` covers them, so it no longer implies `ArrowNativeType`: name that bound beside it where it is needed.
 - Fixed: `Error::Declined` reads as a sentence where a native reader declines a file over one of the engine's refusals (#31). The engine's message is filled, as for a miniSEED 3 file whose time grid passes the `datetime64[ns]` range; it showed the message's template and arguments. An AP Sensing file whose positions lie further apart than their integer type holds is declined for `positions whose span wraps`; it showed the refusal's Rust debug form.
+- `Patch::stft` and `istft`: dascore's methods of those names, for real data along one dimension.
+- `Patch::correlate`: dascore's method of that name, with sources among the patch's own traces.
 
 ## [0.0.1] - 2026-12-19
 

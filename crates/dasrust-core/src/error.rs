@@ -192,7 +192,8 @@ impl Error {
 
     /// The exception a caller's callback raised, carried to the bindings.
     pub fn host(given: Given) -> Error {
-        Error::new(Kind::Value, "", vec![Arg::Given(given)])
+        let message = "A caller's callback raised an exception";
+        Error::new(Kind::Value, message, vec![Arg::Given(given)])
     }
 
     pub fn coord(message: impl Into<String>) -> Error {
@@ -353,5 +354,11 @@ mod tests {
     fn a_callers_exception_debugs_without_its_value() {
         let given = Given(std::sync::Arc::new(5u8));
         assert_eq!(format!("{given:?}"), "Given(..)");
+    }
+
+    #[test]
+    fn a_callers_exception_has_a_message_without_python() {
+        let error = Error::host(Given(std::sync::Arc::new(5u8)));
+        assert_eq!(error.message(), "A caller's callback raised an exception");
     }
 }

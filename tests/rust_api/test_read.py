@@ -48,6 +48,8 @@ def _module(name):
 MSEED = _module("test_mseed").WRITTEN
 SAC_FILES = _module("test_sac")
 SAC = SAC_FILES.WRITTEN
+# Positions in int16 whose span int16 cannot hold.
+AP_WRAP = _module("test_ap_sensing").EDITS["positions_wrap"][0]
 # H5Simple files of edited attrs and arrays that dasrust reads natively,
 # and those of them whose attrs are raw: units to parse, an array attr.
 H5SIMPLE = {k: v for k, v in _module("test_h5simple").EDITS.items() if v[2]}
@@ -564,6 +566,21 @@ class TestEdited:
         made = API.read(path)[0]
         assert (patch.dtype, made["dtype"]) == (np.dtype(">f4"), "float32")
         assert made["data"].tobytes() == _native(patch.data).tobytes()
+
+
+class TestDeclined:
+    """A file its kernel declines says why, in a sentence."""
+
+    @pytest.mark.parametrize("wraps", [False, True])
+    def test_positions_whose_span_wraps(self, tmp_path, wraps):
+        """AP Sensing positions in int16 whose span int16 cannot hold: the
+        same reason whether the engine refuses the span or wraps it.
+        """
+        path = edited(tmp_path, "ap_sensing_1.hdf5", *AP_WRAP)
+        with dasrust.integer_wrapping(wraps), pytest.raises(ValueError) as error:
+            API.read(path)
+        why = "positions whose span wraps"
+        assert error.value.args == ("Declined", f"{path} was not read: {why}.")
 
 
 def _renamed(path, tmp_path, name):

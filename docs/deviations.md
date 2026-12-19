@@ -482,6 +482,32 @@ Test: `tests/rust_api/test_process.py::TestResample::test_coordinates`.
 
 Test: `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
+### A spectrum along falling labels has the sign of the integral
+
+`Patch::dft` scales by the size of the step, and `Patch::idft` with it. dascore scales by the step with its sign, so the spectrum of samples listed from the last to the first is the negative of that of the same samples at the same places listed the other way: a zero frequency of -51.65 for one of +51.65. A round trip is right in both. A spectrum dascore made along an odd number of falling dimensions comes back from `Patch::idft` negated.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_a_spectrum_is_the_sum`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
+### The zero frequency is labelled zero
+
+The frequencies of a two-sided spectrum are whole numbers of spacings from zero in the Rust API. dascore counts them up from the lowest, which leaves a rounding error at zero: 1.1e-13 Hz for 999 samples at 1024 Hz, and no label equal to zero in 727 of the 3000 padded spectra of 300 to 3299 samples at 300 Hz. The labels are within 3e-10 of a spacing of dascore's, and their ids are others.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_zero_frequency`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
+### What rode a padded dimension keeps its type
+
+`Patch::dft` keeps what rides a dimension as it is. dascore pads it with the data, which makes whole numbers and durations floats to hold NaN: of 97 samples, padded to 98, the int64 1152921504606846977 comes back from `idft` as 1.152921504606847e18, and a `timedelta64[ms]` of 1 ms as 1.0. A spectrum dascore made is inverted too, its riders as dascore left them.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_riders_keep_their_types`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
+### A one-sided spectrum is inverted last, and told by its first frequency
+
+`Patch::idft` refuses a one-sided dimension while another is transformed and not named in the call (`Kind::Parameter`): the samples along the first are complex then, and the negative frequencies that would give them are gone. dascore inverts what is there. Of the spectrum over both dimensions of the example patch, one-sided along time, `idft("time")` and then `idft("distance")` is off by up to 0.87 of samples up to 1.0 in dascore; distance first, or both at once, is right in both. The one-sided transform of the magnitudes of a spectrum is refused with it, though its samples were real: nothing in a patch tells the two apart.
+
+A spectrum is taken as one-sided where its first frequency is zero and it has more than one. dascore asks whether the least is zero, which is so of the two-sided spectrum of two samples along falling labels, whose `[1, 5]` comes back as `[1, -5]`, and of any of one sample, whose imaginary part is dropped (up to 0.88 of samples up to 1.29, for one channel of an analytic signal). It is not so of a one-sided spectrum along longer falling labels, whose inverse dascore refuses. A spectrum of one sample comes back complex.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_one_sided_spectra_are_inverted_last`; `tests/rust_api/test_process.py::TestAsDascore::test_two_sided_from_zero`; `tests/rust_api/test_process.py::TestAsDascore::test_a_spectrum_is_the_sum`.
+
 ### Steps and rates keep the fractions of a nanosecond
 
 The Rust API's methods reckon with the exact step of a dimension of times, 976562.5 ns at 1024 Hz. dascore takes the step its coordinate shows, rounded to whole nanoseconds: a relative error of 5e-7 at 1024 Hz and 4e-5 at 204.8 kHz. `dft`'s frequencies are off by as much in dascore, the highest of an hour at 1024 Hz by one of its bins, and so are its scale, the derivatives and integrals of `differentiate` and `integrate`, and the corners of `pass_filter` and `notch_filter`. A filtered sample of noise differs by at most 3e-7 of the largest at 300 Hz, 1.4e-6 at 1024 Hz and 1e-4 at 204.8 kHz. Steps of whole nanoseconds give dascore's answers.
@@ -490,7 +516,7 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_rates_of_no_whole_na
 
 ### `idft` says what is wrong with a spectrum it cannot invert
 
-A spectrum whose number of frequencies is not that of its samples' transform is refused by its own message (`Kind::CoordData`), and so is a one-sided one along falling labels: dascore transforms it and then refuses the result's shape or, where the labels left begin at zero, takes the frequencies missing at the end as zeros. A transform that would name a dimension as another is named is refused too, such as `dft` along `time`, and `idft` along `ft_time`, of the patch with both that dascore's `stft` gives: dascore gives a patch with two dimensions of one name. So is a dimension named twice (`Kind::Parameter`), where dascore refuses the result's coordinates.
+A spectrum whose number of frequencies is not that of its samples' transform is refused by its own message (`Kind::CoordData`): dascore transforms it and then refuses the result's shape or, where the labels left begin at zero, takes the frequencies missing at the end as zeros. A transform that would name a dimension as another is named is refused too, such as `dft` along `time`, and `idft` along `ft_time`, of the patch with both that dascore's `stft` gives: dascore gives a patch with two dimensions of one name. So is a dimension named twice (`Kind::Parameter`), where dascore refuses the result's coordinates.
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestAsDascore::test_a_dimension_named_twice`.
 

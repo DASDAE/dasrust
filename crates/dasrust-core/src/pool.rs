@@ -3,10 +3,13 @@
 //! Its size is `DASRUST_NUM_THREADS` where that is set, else the size set
 //! through `set_threads` before first use, else one thread inside a worker
 //! process and every core elsewhere. Kernels split work only past
-//! `PARALLEL` items, and run on the calling thread where there are no
-//! threads (wasm, or a build without the `parallel` feature). The size and
-//! the pool belong to the process that made them: a forked child, which
-//! has none of its parent's threads, is a worker and starts its own.
+//! `PARALLEL` items. The size and the pool belong to the process that made
+//! them: a forked child, which has none of its parent's threads, is a
+//! worker and starts its own.
+//!
+//! Where there are no threads (wasm, or a build without the `parallel`
+//! feature) the pool is the calling thread: one thread, whatever size was
+//! asked, and no work is split.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -18,6 +21,7 @@ pub fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The fewest items a kernel splits across threads.
+#[cfg(any(threaded, test))]
 const PARALLEL: usize = 1 << 16;
 
 thread_local! {
@@ -43,12 +47,15 @@ pub fn alone<R>(f: impl FnOnce() -> R) -> R {
 /// Whether a kernel splits `n` items across the pool: past `PARALLEL`,
 /// outside a job kept to its thread, and where the pool has threads to
 /// split them across, started (rayon's own pool would take them otherwise).
+#[cfg(threaded)]
 pub fn splits(n: usize) -> bool {
-    #[cfg(threaded)]
-    let pooled = || threaded::parallel().is_some();
-    #[cfg(not(threaded))]
-    let pooled = || threads() > 1;
-    n >= PARALLEL && !ALONE.get() && pooled()
+    n >= PARALLEL && !ALONE.get() && threaded::parallel().is_some()
+}
+
+/// Never, where there are no threads.
+#[cfg(not(threaded))]
+pub fn splits(_n: usize) -> bool {
+    false
 }
 
 static CHOSEN: AtomicUsize = AtomicUsize::new(0);
@@ -101,6 +108,7 @@ fn started() -> Option<usize> {
 }
 
 /// How many threads the pool runs, starting it if it has not started.
+#[cfg(threaded)]
 pub fn threads() -> usize {
     if let Some(n) = started() {
         return n;
@@ -114,10 +122,24 @@ pub fn threads() -> usize {
 }
 
 /// How many threads the pool runs, or would start with now, fixing neither.
+#[cfg(threaded)]
 pub fn planned() -> usize {
     started().unwrap_or_else(wanted)
 }
 
+/// One, where there are no threads.
+#[cfg(not(threaded))]
+pub fn threads() -> usize {
+    1
+}
+
+/// One, where there are no threads.
+#[cfg(not(threaded))]
+pub fn planned() -> usize {
+    1
+}
+
+#[cfg(threaded)]
 fn wanted() -> usize {
     let chosen = CHOSEN.load(Ordering::Relaxed);
     size_for((chosen > 0).then_some(chosen))
@@ -467,6 +489,24 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(threaded))]
+    fn without_threads_the_pool_is_the_calling_thread() {
+        assert!(set_threads(Some(4)));
+        assert_eq!((threads(), planned()), (1, 1));
+        assert!(!splits(4 * PARALLEL));
+        let calling = std::thread::current().id();
+        let here = |_| std::thread::current().id() == calling;
+        let n = 2 * PARALLEL;
+        assert!(map(n, here).into_iter().all(|x| x));
+        assert!(each(3, here).into_iter().all(|x| x));
+        assert!(all(n, here));
+        assert!(install(|| here(0)));
+        assert!(alongside(2, |i| assert!(here(i)), || here(0)));
+        set_threads(None);
+    }
+
+    #[test]
+    #[cfg(threaded)]
     fn the_size_is_fixed_once_started() {
         let started = threads();
         assert!(started >= 1);

@@ -213,9 +213,25 @@ fn a_merged_spool_selects_and_merges_again() {
 }
 
 #[test]
-fn units_differing_as_text_are_declined() {
-    let error = merge(&[along(0, 5, "m"), along(5, 5, "meter")], "distance").unwrap_err();
-    assert!(matches!(error, Error::Unmerged { .. }), "{error}");
+fn units_spelled_two_ways_merge_as_one() {
+    let out = merge(&[along(5, 5, "meter"), along(0, 5, "m")], "distance").unwrap();
+    assert_eq!(shapes(&out), [[10]]);
+}
+
+#[test]
+fn only_an_output_whose_members_would_be_converted_is_declined() {
+    let merged = Spool::new([along(0, 5, "m"), along(5, 5, "ft")]).unwrap();
+    let read: Vec<Result<Patch>> = merged.merge("distance").unwrap().iter().collect();
+    let converted =
+        |r: &Result<Patch>| matches!(r, Err(Error::Unmerged { why, .. }) if why.contains("\"ft\""));
+    assert_eq!(read.iter().filter(|r| converted(r)).count(), 1, "{read:?}");
+    assert_eq!(
+        read.iter()
+            .filter_map(|r| r.as_ref().ok())
+            .map(|p| p.shape().to_vec())
+            .collect::<Vec<_>>(),
+        [[5]]
+    );
 }
 
 #[test]

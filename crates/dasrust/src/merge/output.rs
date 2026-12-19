@@ -18,6 +18,8 @@ use dasrust_core::manager::build::{Input, get_coord_manager};
 use dasrust_core::manager::{CoordManager, Entry};
 use dasrust_core::plan::output::Member;
 use dasrust_core::relation::defs::Bound;
+use dasrust_core::units::num::Num;
+use dasrust_core::units::{self, registry::Reads};
 
 use super::{attrs, grid, labels};
 use crate::attrs::{Attrs, Value};
@@ -80,10 +82,21 @@ fn named(first: &Patch) -> Option<String> {
 }
 
 /// A member as the assembler loads it (`_load_trimmed_patch`): cut to its
-/// window where planning cut its row.
+/// window where planning cut its row; declined where its labels would be
+/// converted to the units its output is planned in (`_convert_coord`).
 fn trimmed(plan: &Planned, m: &Member, patch: &Patch) -> Result<Patch> {
     let dim = plan.dim.as_str();
     let coord = patch.coords().entry(dim).map(|e| &e.coord);
+    let planned = m.units.as_deref().filter(|u| !u.is_empty());
+    if let (Some(to), Some(own)) = (planned, coord.and_then(Coord::units))
+        && !one_quantity(own, to)
+    {
+        let why = format!(
+            "its members state {dim:?} in several units, {own:?} and {to:?}, which would be \
+             converted to one"
+        );
+        return Err(Error::unmerged(why));
+    }
     let labelled = coord.is_some_and(|c| c.shape().iter().product::<usize>() > 0);
     let Some((lo, hi)) = plan.window(m).filter(|_| labelled) else {
         return Ok(patch.clone());
@@ -91,6 +104,21 @@ fn trimmed(plan: &Planned, m: &Member, patch: &Patch) -> Result<Patch> {
     let time = plan.time(m);
     let range = Range::new(end(lo, time), end(hi, time));
     patch.select(&[(dim, range.into())])
+}
+
+/// Whether two unit strings read as one quantity, as dascore's `==`
+/// compares the quantities it holds: the same text, or the same magnitude
+/// and units as the core's table reads them.
+fn one_quantity(a: &str, b: &str) -> bool {
+    let read = |text: &str| units::quantity(text, &mut Reads::default()).flatten();
+    if a == b {
+        return true;
+    }
+    let (Some((m, units)), Some((n, others))) = (read(a), read(b)) else {
+        return false;
+    };
+    let held = |(name, power): &(_, Num)| others.iter().any(|(o, p)| o == name && p.same(*power));
+    m.same(n) && units.len() == others.len() && units.iter().all(held)
 }
 
 /// A window's end as a range end: a time or a duration for ticks, a float

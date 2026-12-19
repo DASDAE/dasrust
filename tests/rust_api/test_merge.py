@@ -225,6 +225,17 @@ class TestMerged:
         patches = [_floats(0.0, 10, 0.1), _floats(1.0, 7, 0.1)]
         _assert_merged([p.set_units(time=units) for p in patches])
 
+    @HISTORIES
+    @pytest.mark.parametrize(
+        "units", [("m", "meter"), ("meter", "m"), ("m", "s"), ("m", None), (None, "m")]
+    )
+    def test_units_no_member_converts(self, units):
+        """Units read as one quantity merge; units of other dimensionality,
+        or none, are other outputs.
+        """
+        made = [_along(at, 5, u) for at, u in zip((0, 5), units)]
+        _assert_merged(made, "distance")
+
     def test_distance_in_metres_the_grid_moves(self):
         """Metres a tenth of a sample off join the grid, units and all."""
         (out,) = _assert_merged([_along(0, 5, "m"), _along(5.1, 5, "m")], "distance")
@@ -550,10 +561,21 @@ class TestDeviations:
     """
 
     @HISTORIES
-    def test_units_needing_conversion_are_declined(self):
-        """Metres beside feet are declined, which dascore converts."""
-        patches = [_along(0, 5, "m"), _along(5, 5, "ft")]
+    @pytest.mark.parametrize("units", [("m", "ft"), ("ft", "m"), ("km", "m")])
+    def test_units_needing_conversion_are_declined(self, units):
+        """A member in other units than its output's is declined, which
+        dascore converts.
+        """
+        patches = [_along(0, 5, units[0]), _along(5, 5, units[1])]
         _assert_declined(patches, "several units", "distance")
+
+    @HISTORIES
+    def test_units_the_core_leaves_to_pint_are_declined(self):
+        """Offset units, which the core's table leaves to pint, are
+        declined when planning.
+        """
+        patches = [_along(0, 5, "degC"), _along(5, 5, "K")]
+        _assert_declined(patches, "which this crate cannot read", "distance")
 
     def test_members_of_several_dtypes_are_declined(self):
         """float32 beside float64 is declined, which dascore promotes."""

@@ -258,11 +258,11 @@ Text on a spool's text coordinate keeps the members whose coordinate holds a lab
 
 Tests: `tests/rust_api/test_spool.py::TestDeviations::test_text_selects_a_spools_text_coordinates`, `tests/rust_api/test_spool.py::TestDeviations::test_rows_of_several_labels_are_trimmed`, `tests/rust_api/test_spool.py::TestDeviations::test_read_traces_select_by_their_codes`, and `crates/dasrust/tests/spool.rs::text_selects_text_coordinates_by_one_glob_rule`, `crates/dasrust/tests/spool.rs::rows_of_several_labels_are_trimmed_to_those_matching`.
 
-### A merge declines units it would convert
+### A merge declines an output whose members it would convert
 
-`Spool::merge` converts no units until L5, and holds them as text. Where members state their merge dimension in units that differ as text, as metres beside feet, or `m` beside `meter`, it is refused as `Error::Unmerged`, where dascore converts the others to the first's units and merges.
+dascore's planner places the rows of a dimension stated in units of one dimensionality in the units of the member lowest along it, keeping units of other dimensionalities in other outputs, and its assembly converts each member of an output to its output's units. The Rust API plans the same way, reading units with the core's table (`docs/design/units.md`), but converts no labels until L5: an output a member of which it would convert is refused as `Error::Unmerged` when that output is read, and the other outputs merge. Units spelled two ways that read as one quantity, as `m` beside `meter`, merge as dascore merges them. A unit string the core leaves to pint is declined when planning.
 
-Tests: `tests/rust_api/test_merge.py::TestDeviations::test_units_needing_conversion_are_declined`, `crates/dasrust/tests/merge.rs::units_differing_as_text_are_declined`.
+Tests: `tests/rust_api/test_merge.py::TestDeviations::test_units_needing_conversion_are_declined`, `tests/rust_api/test_merge.py::TestDeviations::test_units_the_core_leaves_to_pint_are_declined`, `tests/rust_api/test_merge.py::TestMerged::test_units_no_member_converts`, `crates/dasrust/tests/merge.rs::only_an_output_whose_members_would_be_converted_is_declined`.
 
 ### A merge declines members of several dtypes
 

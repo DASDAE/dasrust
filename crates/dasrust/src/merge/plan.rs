@@ -1,8 +1,9 @@
 //! A merge's plan: the core's chunk planner in merge mode over a spool's
 //! rows, as `chunk(dim=None)` plans them under dascore's
 //! defaults: no tolerance, its `max_shift`, kind attrs and sampling
-//! tolerance, and conflicts raised. Nothing here converts units, so a plan
-//! that would respell the dimension's is declined.
+//! tolerance, and conflicts raised. Units are read by the core's table,
+//! and a member whose labels would be converted is declined where its
+//! output is assembled.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use dasrust_core::plan::output::{Conflict, Mode};
 use dasrust_core::plan::report::{LabelKind, Tolerances};
 use dasrust_core::plan::seams::Tolerance;
 use dasrust_core::relation::Relation;
+use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::tolerance::MAX_SHIFT;
 
 use crate::error::{Error, Result};
@@ -101,9 +103,12 @@ pub(crate) fn planned(planning: Planning, dim: &str) -> Result<(assemble::Planne
     Ok((planned, rows))
 }
 
-/// The planner's host without Python: dascore's defaults, and no units
-/// converted; the first conversion asked for is declined, and planning
-/// stops there.
+/// The planner's host without Python: dascore's defaults, and units read
+/// by the core's table (`units`), so the planner groups a dimension's
+/// units by what they reduce to and places their rows in one of them, as
+/// dascore's planner does; a unit the core leaves to pint is declined, and
+/// planning stops there. Converting a member's labels is assembly's, which
+/// declines it (`output`).
 #[derive(Default)]
 struct Plain {
     declined: Option<String>,
@@ -119,15 +124,25 @@ impl Plain {
 
 impl Units for Plain {
     fn base(&mut self, unit: &str) -> CoreResult<String> {
-        let why = format!(
-            "the members state the dimension in several units, {unit:?} among them, which \
-             would be converted to one"
-        );
-        Err(self.decline(why))
+        match units::simplest(Some(unit), &mut Reads::default()) {
+            Some(base) => Ok(base.unwrap_or_default()),
+            None => Err(self.decline(format!(
+                "the members state the dimension in {unit:?}, which this crate cannot read"
+            ))),
+        }
     }
 
-    fn convert(&mut self, _: &[f64], from: &str, to: &str) -> CoreResult<Vec<f64>> {
-        Err(self.decline(format!("labels in {from:?} would be converted to {to:?}")))
+    fn convert(&mut self, values: &[f64], from: &str, to: &str) -> CoreResult<Vec<f64>> {
+        match units::factors(Some(from), Some(to), &mut Reads::default()) {
+            Some(None) => Ok(values.to_vec()),
+            Some(Some([mult, add, then])) => {
+                let (mult, add, then) = (mult.float(), add.float(), then.float());
+                Ok(values.iter().map(|x| (x * mult + add) * then).collect())
+            }
+            None => Err(self.decline(format!(
+                "labels in {from:?} would be converted to {to:?}, which this crate cannot read"
+            ))),
+        }
     }
 }
 

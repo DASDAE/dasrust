@@ -19,7 +19,7 @@ use super::ops::finite;
 /// The samples through each filter in turn, in float64 between them and
 /// stored in their own float at the end. None where there is no filter, or
 /// where a lane is not finite, unless `any` may be: such a sample is one to
-/// the recurrence as it is to scipy's.
+/// the recurrence as it is to scipy's, and the result is C-ordered.
 pub fn in_turn<T: Sample>(filters: &[Filtfilt], x: &ArrayViewD<'_, T>, any: bool) -> Option<Dense> {
     let (first, rest) = filters.split_first()?;
     let mut held = first.made(x, any)?;
@@ -84,7 +84,10 @@ impl Filtfilt {
     fn made<T: Sample>(&self, x: &ArrayViewD<'_, T>, any: bool) -> Option<ArrayD<f64>> {
         let order: Vec<usize> = (0..x.ndim()).collect();
         let mut out: ArrayD<f64> = laid(x.shape(), &order);
-        out.invert_axis(Axis(self.axis));
+        // scipy's layout, which only the bindings have a use for
+        if !any {
+            out.invert_axis(Axis(self.axis));
+        }
         let (b, a) = (self.normalized(&self.b), self.normalized(&self.a));
         let axis = Axis(self.axis);
         let ins: Vec<ArrayView1<'_, T>> = x.lanes(axis).into_iter().collect();
@@ -204,6 +207,7 @@ mod tests {
         let out = filter
             .made(&x.view(), true)
             .expect("lanes past its extension");
+        assert!(out.as_slice().is_some());
         let lane = |i| out.index_axis(Axis(0), i);
         assert!(lane(0).iter().all(|v| v.is_nan()));
         assert!(lane(1).iter().all(|v| (v - 1.0).abs() < 1e-12));

@@ -16,6 +16,7 @@ pub struct Meta {
     riders: Option<bool>,
     widest: std::collections::HashMap<Arc<str>, Arc<Vec<Widest>>>,
     associated: Option<Arc<Vec<Arc<str>>>>,
+    runs: std::collections::HashMap<Arc<str>, bool>,
 }
 
 fn text(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Arc<str>>> {
@@ -109,6 +110,23 @@ impl Meta {
         let rows = stmt.query_map([name], |r| Ok((text(r, 0)?, r.get(1)?, r.get(2)?)))?;
         let out = Arc::new(rows.collect::<rusqlite::Result<Vec<Widest>>>()?);
         self.widest.insert(Arc::from(name), out.clone());
+        Ok(out)
+    }
+
+    /// Whether some patch holds a coordinate in several runs, read once per
+    /// state: positions ask on every selection of a range.
+    pub fn runs(&mut self, conn: &Conn, name: &str) -> Result<bool> {
+        self.refresh(conn)?;
+        if let Some(out) = self.runs.get(name) {
+            return Ok(*out);
+        }
+        // the definitions of several runs, seldom any, are read first
+        let mut stmt = conn.conn.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM coord_defs WHERE run_count > 1 \
+             AND coord_row IN (SELECT coord_row FROM patch_coords WHERE coord_name = ?))",
+        )?;
+        let out = stmt.query_row([name], |r| r.get::<_, bool>(0))?;
+        self.runs.insert(Arc::from(name), out);
         Ok(out)
     }
 

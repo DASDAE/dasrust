@@ -102,18 +102,24 @@ impl Patch {
     ) -> Result<Patch> {
         let band = band.into();
         let ends = [&band.low, &band.high].map(Option::as_ref);
-        if ends.iter().flatten().all(|end| end.is_nan()) {
+        let unlimited = || {
             let shown = |end: &Option<Amount>| end.as_ref().map_or("None".into(), Amount::repr);
             let (low, high) = (shown(&band.low), shown(&band.high));
             let message = format!(
                 "pass filter requires at least one filter limit, you passed ({low}, {high})"
             );
-            return Err(refused(Kind::FilterValue, message));
+            refused(Kind::FilterValue, message)
+        };
+        if ends.iter().flatten().all(|end| end.is_nan()) {
+            return Err(unlimited());
         }
         let axis = self.coords().axis(dim)?;
         // a limit of NaN is none, once its units are read
         let limits = self.limits(dim, ends)?;
         let limits = limits.map(|limit| limit.filter(|x| !x.float().is_nan()));
+        if limits.iter().all(Option::is_none) {
+            return Err(unlimited());
+        }
         let rate = sampling_rate(self.coords(), dim, "pass_filter")?;
         let sections = designed(rate, limits, options)?;
         let data = filtered(self.data(), axis, &sections)?;
@@ -240,16 +246,38 @@ mod tests {
     }
 
     #[test]
-    fn a_lazy_patch_is_read_and_keeps_its_samples() {
+    fn a_lazy_patch_is_read_and_stays_lazy() {
         let lazy = patch(constant(DType::named("float32").unwrap()), Attrs::new());
         let out = lazy
             .pass_filter("time", Band::below(10), &PassFilter::default())
             .unwrap();
-        assert!(lazy.is_loaded() && out.is_loaded());
+        assert!(out.is_loaded() && !lazy.is_loaded());
         // a low pass keeps a constant
         let samples = out.view::<f32>().unwrap();
         assert!(samples.iter().all(|v| (v - 2.0).abs() < 1e-6));
         assert!(lazy.view::<f32>().unwrap().iter().all(|v| *v == 2.0));
+    }
+
+    #[cfg(feature = "spool")]
+    #[test]
+    fn filtering_a_spool_leaves_its_members_lazy() {
+        let members =
+            (0..3).map(|_| patch(constant(DType::named("float32").unwrap()), Attrs::new()));
+        let spool = crate::Spool::new(members.collect::<Vec<_>>()).unwrap();
+        for member in spool.iter() {
+            let options = PassFilter::default();
+            let out = member
+                .unwrap()
+                .pass_filter("time", Band::below(10), &options);
+            assert!(out.unwrap().is_loaded());
+        }
+        assert!(spool.iter().all(|member| !member.unwrap().is_loaded()));
+        // but samples already read are read no second time
+        let member = spool.get(0).unwrap().load().unwrap();
+        let out = member.notch_filter(&[("time", 10.0)], 30.0).unwrap();
+        // laid out in order, as numpy is handed them
+        assert!(out.view::<f32>().unwrap().as_slice().is_some());
+        assert!(spool.get(0).unwrap().is_loaded());
     }
 
     #[test]

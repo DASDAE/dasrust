@@ -72,8 +72,10 @@ pub use dasrust_core::index::schema::INDEX_VERSION;
 pub use dasrust_core::lazy::recipe::Recipe;
 pub use dasrust_core::lazy::source::Region;
 pub use dasrust_core::manager::CoordManager;
-/// The number of threads the engine's pool starts with, asked for before
-/// its first use; `DASRUST_NUM_THREADS` overrides it.
+/// The number of threads the engine's pool starts with, None the default,
+/// asked for before its first use: true where the pool has not started, or
+/// has as many. `DASRUST_NUM_THREADS` overrides it, and a build without
+/// `parallel` has the caller's thread alone whatever is asked.
 pub use dasrust_core::pool::set_threads;
 /// dascore's default `max_shift`, and its text.
 pub use dasrust_core::values::tolerance::MAX_SHIFT;

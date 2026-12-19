@@ -447,17 +447,22 @@ fn loose_moved(before: &CoordManager, after: &CoordManager) -> Result<bool> {
     Ok(false)
 }
 
-/// Units text as dascore's attrs hold it (`get_quantity_str`), through
-/// the units core: empty text none, and as given the text the core leaves
-/// to pint, or that pint cannot hash, which dascore refuses.
+/// Units text as dascore's attrs hold it (`spelled`), empty text none.
 fn spelled_units(value: Value) -> Value {
-    let Value::Str(text) = &value else {
-        return value;
-    };
-    match units::spelling(text, &mut Reads::default()) {
-        Some(Some(spelling)) if spelling.hashes => Value::Str(spelling.shown.into()),
-        Some(None) => Value::Null,
+    match &value {
+        Value::Str(text) => spelled(text).map_or(Value::Null, Value::Str),
         _ => value,
+    }
+}
+
+/// Units text as dascore holds it (`get_quantity_str`), through the units
+/// core: empty text none, and as given the text the core leaves to pint, or
+/// that pint cannot hash, which dascore refuses.
+pub(crate) fn spelled(text: &str) -> Option<Arc<str>> {
+    match units::spelling(text, &mut Reads::default()) {
+        Some(Some(spelling)) if spelling.hashes => Some(spelling.shown.into()),
+        Some(None) => None,
+        _ => Some(text.into()),
     }
 }
 

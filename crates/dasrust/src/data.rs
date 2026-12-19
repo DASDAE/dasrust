@@ -227,15 +227,7 @@ impl Data {
     /// cannot be addressed (more than `isize::MAX` elements, or strides or
     /// a span past `isize::MAX` bytes), as numpy refuses it.
     pub fn from_vec<T: Element>(values: Vec<T>, shape: Vec<usize>) -> Result<Data> {
-        if c_layout(&shape, size_of::<T>()).is_none() {
-            return Err(too_many(&shape).into());
-        }
-        let count = shape.iter().try_fold(1usize, |n, &x| n.checked_mul(x));
-        if count != Some(values.len()) {
-            let expected = vec![count.unwrap_or(usize::MAX)];
-            let found = vec![values.len()];
-            return Err(Error::Shape { expected, found });
-        }
+        holds(&values, &shape)?;
         Data::of_dense(Dense::from_values(values, shape), native::<T>())
     }
 
@@ -661,6 +653,21 @@ unsafe fn view_of<T: Element>(dense: &Dense) -> Result<ArrayViewD<'_, T>> {
         view.invert_axis(Axis(axis));
     }
     Ok(view)
+}
+
+/// Refuse `values` that an array of `shape` in C order does not hold, or a
+/// shape whose layout cannot be addressed.
+pub(crate) fn holds<T>(values: &[T], shape: &[usize]) -> Result<()> {
+    if c_layout(shape, size_of::<T>()).is_none() {
+        return Err(too_many(shape).into());
+    }
+    let count = shape.iter().try_fold(1usize, |n, &x| n.checked_mul(x));
+    if count != Some(values.len()) {
+        let expected = vec![count.unwrap_or(usize::MAX)];
+        let found = vec![values.len()];
+        return Err(Error::Shape { expected, found });
+    }
+    Ok(())
 }
 
 /// The refusal of an array with more elements than can be addressed.

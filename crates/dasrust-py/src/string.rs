@@ -17,7 +17,7 @@ use pyo3::types::{IntoPyDict, PyBool, PyBytes, PyDict, PyList, PySlice, PyString
 use crate::convert::{dtype_out, flat_out, numpy, store_array, store_copy, store_dtype};
 use crate::coord::{
     Coord, base_method, degenerate_out, get_coord_with, index_coord, not_equal, reduce_in,
-    simplest, summary_out, unhashable,
+    summary_out, unhashable,
 };
 use crate::edge;
 use crate::errors::{engine, to_py};
@@ -568,7 +568,8 @@ impl StringCoord {
 
     /// Simplify the units, of which there are none.
     fn simplify_units(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
-        StringCoord::convert_units(slf, &simplest(slf.py(), &none(slf.py()))?)
+        let py = slf.py();
+        StringCoord::convert_units(slf, &edge::simplest(py, Some(None), || Ok(none(py)))?)
     }
 
     /// String coordinates have no grid to snap to.

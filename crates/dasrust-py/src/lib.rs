@@ -25,6 +25,7 @@ mod spool;
 mod string;
 mod twin;
 mod typed;
+mod units;
 pub(crate) mod viewed;
 
 // Python values as the engine reads them, and the dascore view.
@@ -123,6 +124,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(io::read::read, m)?)?;
     m.add_function(wrap_pyfunction!(io::native_counts, m)?)?;
     m.add_function(wrap_pyfunction!(io::kernel_parses, m)?)?;
+    m.add_function(wrap_pyfunction!(units::units_core, m)?)?;
     m.add_function(wrap_pyfunction!(io::scan::scan, m)?)?;
     m.add_function(wrap_pyfunction!(io::scan::scan_to_df, m)?)?;
     m.add_function(wrap_pyfunction!(io::format::native_format, m)?)?;
@@ -137,6 +139,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register(m.py())?;
     pool::note_worker(m.py())?;
     io::eligible::check_pin(m.py())?;
+    units::check(m.py())?;
     Ok(())
 }
 

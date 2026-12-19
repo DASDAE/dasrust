@@ -60,6 +60,11 @@ pub fn check_pin(py: Python<'_>) -> PyResult<()> {
     PyErr::warn(py, &category, &std::ffi::CString::new(msg)?, 1)
 }
 
+/// Whether the installed dascore is the pin, as found at import.
+pub fn pinned() -> bool {
+    PINNED.get().copied().unwrap_or(false)
+}
+
 /// The engine's step for one reader of detection's order.
 pub fn step(io: &Bound<'_, PyAny>) -> PyResult<Step> {
     Ok(match role(&io.get_type())? {
@@ -77,7 +82,7 @@ pub fn step(io: &Bound<'_, PyAny>) -> PyResult<Step> {
 /// at its name when first met; None for any other class, and for every
 /// class off the pin.
 fn role(cls: &Bound<'_, PyType>) -> PyResult<Option<Role>> {
-    if !PINNED.get().copied().unwrap_or(false) {
+    if !pinned() {
         return Ok(None);
     }
     if let Some(met) = locked(&ROLES).iter().find(|m| m.class.is(cls)) {

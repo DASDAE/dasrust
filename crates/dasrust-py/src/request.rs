@@ -1,19 +1,23 @@
 //! A `get_coord`, `new`, `update` or `update_limits` call read into the
 //! engine's request.
 
+use dasrust_core::coords::Coord as Engine;
+use std::sync::Arc;
+
 use dasrust_core::coords::float_grid::{FloatTerms, Linspace};
-use dasrust_core::coords::request::{Data, Held, Item, Request, Summary};
+use dasrust_core::coords::request::{Data, Held, Item, Items, Request, Summary};
 use dasrust_core::error::{Error, Kind, escape};
 use dasrust_core::values::{Column, Num, Store};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyMapping, PyTuple};
+use pyo3::types::{PyDict, PyMapping, PySet, PyTuple};
 
 use crate::convert::{dtype_in, num_in, opt_num, shape_in, step_in, store_array, store_copy};
 use crate::coord::{Coord, get_coord_with};
 use crate::edge;
 use crate::public::{engine_of, public};
 use crate::py::{is_int, max_index_runs, none};
+use crate::units::Reading;
 
 /// One length as a shape, as `int(x)` reads it.
 fn length(value: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
@@ -99,8 +103,49 @@ fn opt<'py, T>(
 }
 
 /// The inputs of `concat_coords`: engine coordinates, numeric ones in the
-/// units given, or the repr of a type that is none.
-pub fn items_in(values: &Bound<'_, PyAny>, unit: &Bound<'_, PyAny>) -> PyResult<Vec<Item>> {
+/// units given, or the repr of a type that is none; and whether the
+/// numeric ones it joins have one units, their quantities as dascore
+/// compares them, in a set.
+pub fn items_in(values: &Bound<'_, PyAny>, unit: &Bound<'_, PyAny>) -> PyResult<Items> {
+    let items = each_item(values, unit)?;
+    let units: Vec<Option<&Arc<str>>> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Coord(Engine::Numeric(c)) if !c.degenerate() => Some(c.units.as_ref()),
+            _ => None,
+        })
+        .collect();
+    let same_units = same_units(values.py(), &units)?;
+    Ok(Items { items, same_units })
+}
+
+/// Whether coordinates' units are one as dascore's `concat_coords` asks:
+/// the quantities it holds for them in one set, each hashed. One spelling
+/// that none holds otherwise is one quantity, where the core, following
+/// dascore's registry, finds pint hashes it; else the set is made.
+pub fn same_units(py: Python<'_>, units: &[Option<&Arc<str>>]) -> PyResult<bool> {
+    let spelled = |u: &Arc<str>| matches!(crate::units::reading(py, Some(u)), Reading::Spelled(_));
+    let one = |a: &Option<&Arc<str>>, b: &Option<&Arc<str>>| match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => (Arc::ptr_eq(a, b) || a == b) && spelled(b),
+        _ => false,
+    };
+    let Some(first) = units.first() else {
+        return Ok(true);
+    };
+    let hashes = |first: &Option<&Arc<str>>| first.is_none_or(|t| crate::units::hashes(py, t));
+    if units.iter().all(|u| one(first, u)) && hashes(first) {
+        return Ok(true);
+    }
+    let quantities = PySet::empty(py)?;
+    for u in units {
+        quantities.add(crate::units::reading(py, *u).quantity(py)?)?;
+    }
+    Ok(quantities.len() <= 1)
+}
+
+/// Each input of `concat_coords`, as `items_in` reads it.
+fn each_item(values: &Bound<'_, PyAny>, unit: &Bound<'_, PyAny>) -> PyResult<Vec<Item>> {
     let segment = |item: Bound<'_, PyAny>| -> PyResult<Item> {
         let item = match item.cast::<PyMapping>() {
             Ok(mapping) => {
@@ -234,7 +279,7 @@ pub fn request_in(
                     .is_truthy()?
             {
                 // Missing objects state a blank, whose default nulls are floats.
-                *store = std::sync::Arc::new(Store::from_column(
+                *store = Arc::new(Store::from_column(
                     &Column::f64s(vec![f64::NAN; store.size()]),
                     store.shape.clone(),
                 ));

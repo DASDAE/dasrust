@@ -5,6 +5,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use dasrust_core::error::{Error as CoreError, Kind};
+use dasrust_core::values::NumError;
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -117,6 +118,12 @@ impl Error {
 impl From<CoreError> for Error {
     fn from(error: CoreError) -> Error {
         Error::Core(EngineError(error))
+    }
+}
+
+impl From<NumError> for Error {
+    fn from(error: NumError) -> Error {
+        CoreError::from(error).into()
     }
 }
 

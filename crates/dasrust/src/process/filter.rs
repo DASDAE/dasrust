@@ -118,7 +118,7 @@ impl Patch {
         let sections = designed(rate, limits, options)?;
         let data = filtered(self.data(), axis, &sections)?;
         let call = options.call(dim, &band);
-        Ok(self.processed(self.attrs(), self.coords().clone(), data, &call))
+        self.processed(self.attrs(), self.coords().clone(), data, &call)
     }
 
     /// A filter's limits along a dimension in one over its units

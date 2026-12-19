@@ -2,7 +2,7 @@
 //! labels as numbers, and what is said of one sampled otherwise.
 
 use dasrust_core::coords::Coord;
-use dasrust_core::error::{Error as CoreError, Kind};
+use dasrust_core::error::Kind;
 use dasrust_core::manager::CoordManager;
 use dasrust_core::values::text::{py_float, py_list};
 use dasrust_core::values::{FloatTy, Num};
@@ -125,7 +125,7 @@ pub(super) fn spaced(coords: &CoordManager, dim: &str) -> Result<Spaced> {
     let labels = held.labels()?;
     let first = labels.get_or_zero();
     let offsets = labels.nums().map(|label| match label.is_datetime() {
-        true => seconds((label - first).map_err(CoreError::from)?),
+        true => seconds((label - first)?),
         false => seconds(label),
     });
     Ok(Spaced::Labels(offsets.collect::<Result<_>>()?))

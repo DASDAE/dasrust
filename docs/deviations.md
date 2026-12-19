@@ -364,7 +364,7 @@ Test: `tests/rust_api/test_process.py::TestTaper::test_shuffled_labels`.
 
 ### `decimate` designs its own filters, and sums its weights in float64
 
-`Patch::decimate` filters with a Chebyshev low pass or windowed weights of its own design, within 1e-13 and 1e-15 of scipy's, the recursive filter's gain within 1e-11 of itself. A float64 sample is within 1e-10 of dascore's, as a fraction of the data's largest, for any factor tested (to 1,000), and within 1e-12 at a factor of 4. scipy sums float32 samples by the weights in float32, and the Rust API in float64, stored in float32: the two are within 1e-6 of the data's largest.
+`Patch::decimate` filters with a Chebyshev low pass or windowed weights of its own design, within 1e-13 and 1e-15 of scipy's, the recursive filter's gain within 1e-11 of itself. A float64 sample is within 1e-10 of dascore's, as a fraction of the data's largest, for any factor tested (to 1,000), and within 1e-12 at a factor of 4. scipy sums float32 samples by the weights in float32, and the Rust API in float64, stored in float32: the two are within 1e-6 of the data's largest by the recursive filter, and by the weights within 5 epsilons of float32 times the root of their number (20 times the factor, and one).
 
 scipy pads the weights with zeros, so one sample of its result may read a sample by a weight of zero, and is NaN where that one is NaN or infinite. The Rust API sums only the weights there are, so such a sample is the sum of the others.
 
@@ -372,17 +372,17 @@ Tests: `tests/rust_api/test_process.py::TestDecimate::test_scipys_designs`; `tes
 
 ### Interpolation is linear, between distinct labels
 
-`Patch::interpolate` gives dascore's `kind="linear"`, and `Patch::resample` its `interp_kind="linear"` and `window=None`; the others are not offered. Where two labels of the dimension are one, or there is only one, scipy divides by zero and gives NaN or infinities; the Rust API refuses them, and positions that are not finite, as `Kind::Parameter`.
+`Patch::interpolate` gives dascore's `kind="linear"`, and `Patch::resample` its `interp_kind="linear"` and `window=None`; the others are not offered. Where two labels of the dimension are one, or there is only one, scipy divides by zero and gives NaN or infinities; the Rust API refuses them, and positions that are not finite, as `Kind::Parameter`. It reckons with the labels and what rides them in float64, where numpy reckons in float32 with float32 labels: a float32 sample may differ there in its last bit, and a float32 coordinate riding such a dimension becomes float64.
 
-Test: `tests/rust_api/test_process.py::TestInterpolate::test_refusals`.
+Tests: `tests/rust_api/test_process.py::TestInterpolate::test_refusals`; `tests/rust_api/test_process.py::TestInterpolate::test_single_labels`.
 
 ### `resample` transforms float32 along any axis in float32
 
-The bindings leave float32 data along any axis but the last to scipy (below, "Transforms are rustfft's, within a bound of scipy's"). The Rust API has no scipy to leave them to, and runs the engine's transform: a float32 sample is within 2e-6 of dascore's, as a fraction of the data's largest (measured at most 9e-7), and a float64 one within 1e-12.
+The bindings leave float32 data along any axis but the last to scipy (below, "Transforms are rustfft's, within a bound of scipy's"). The Rust API has no scipy to leave them to, and runs the engine's transform: a float32 sample is within 2e-6 of dascore's, as a fraction of the data's largest (measured at most 9e-7), and a float64 one within 1e-12. A lane holding NaN or an infinity comes out NaN throughout, where scipy makes some samples of an infinity infinite.
 
 A dimension of one sample has no period, and is refused as `Kind::Index` in other words than dascore's.
 
-Tests: `tests/rust_api/test_process.py::TestResample::test_periods`; `tests/rust_api/test_process.py::TestResample::test_one_sample`.
+Tests: `tests/rust_api/test_process.py::TestResample::test_periods`; `tests/rust_api/test_process.py::TestResample::test_not_finite`; `tests/rust_api/test_process.py::TestResample::test_one_sample`.
 
 ### A period against the labels is one refusal
 

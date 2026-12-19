@@ -3,17 +3,17 @@
 use std::sync::Arc;
 
 use dasrust_core::coords::build::{Snap, from_data};
-use dasrust_core::coords::{Coord, numeric::NumericCoord};
-use dasrust_core::error::{Error as CoreError, Kind};
+use dasrust_core::coords::{Coord, numeric::NumericCoord, query::is_close, select::seconds};
+use dasrust_core::error::Kind;
 use dasrust_core::kernels::{lanes, spectral};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::update::{Update, drop_associated, update};
 use dasrust_core::plan::intervals;
-use dasrust_core::units::{bounds, num::Num as Number, registry::Reads};
-use dasrust_core::values::{Column, DType, FloatTy, Num, Store, TimeTy};
+use dasrust_core::units::{bounds, registry::Reads};
+use dasrust_core::values::{Column, DType, Num, Store, TimeTy};
 
-use super::along::{nanoseconds, whole};
+use super::along::whole;
 use super::amount::Amount;
 use super::call::{Arg, Call};
 use super::interpolate::{numbers, placed};
@@ -73,8 +73,10 @@ impl Patch {
         let (period, made) = match options.samples {
             true => (None, count(&to)?),
             false => {
-                let (period, ratio) = period(coord, dim, &to)?;
-                (Some(period), length as f64 * ratio)
+                let period = period(coord, dim, &to)?;
+                let step = coord.step.expect("evenly spaced labels have a step");
+                let made = Num::PyInt(length as i128) * (step / period)?;
+                (Some(period), made?)
             }
         };
         let num = rounded(made)?;
@@ -84,7 +86,7 @@ impl Patch {
         let mut coords = replaced(self.coords(), dim, even.clone())?;
         let mut then = None;
         if let Some(period) = period
-            && (made - num as f64).abs() > 1e-8 + 1e-5 * num as f64
+            && !is_close(made, Num::PyInt(num as i128))
         {
             let (first, last) = (even.min()?, even.max()?);
             let positions = match coord.is_time() {
@@ -115,14 +117,14 @@ impl Patch {
             .given(dim, to.into())
             .option("interp_kind", "linear".into(), "linear".into())
             .option("samples", Arg::Bool(options.samples), Arg::Bool(false));
-        Ok(self.processed(self.attrs(), coords, data, &call))
+        self.processed(self.attrs(), coords, data, &call)
     }
 }
 
 /// The samples asked for.
-fn count(to: &Amount) -> Result<f64> {
+fn count(to: &Amount) -> Result<Num> {
     match to.parts() {
-        (number, None) => Ok(number.float()),
+        (number, None) => Ok(number.into()),
         _ => {
             let message = format!("A number of samples has no units; got {}.", to.shown());
             Err(refused(Kind::Parameter, message))
@@ -130,9 +132,8 @@ fn count(to: &Amount) -> Result<f64> {
     }
 }
 
-/// The period asked for, in nanoseconds along times, and the coordinate's
-/// step over it.
-fn period(coord: &NumericCoord, dim: &str, to: &Amount) -> Result<(Num, f64)> {
+/// The period asked for, a duration along times.
+fn period(coord: &NumericCoord, dim: &str, to: &Amount) -> Result<Num> {
     let number = match to.parts() {
         (number, None) => number,
         (number, Some(text)) => {
@@ -148,24 +149,15 @@ fn period(coord: &NumericCoord, dim: &str, to: &Amount) -> Result<(Num, f64)> {
             low.or(high).expect("a bound is given")
         }
     };
-    let step = coord.step.expect("evenly spaced labels have a step");
-    if coord.is_time() {
-        let ns = nanoseconds(number)?;
-        return Ok((
-            Num::i64(ns),
-            step.ns_ticks().unwrap_or(0) as f64 / ns as f64,
-        ));
-    }
-    let number = match number {
-        Number::Int(n) => Num::PyInt(n),
-        Number::Float(x) => Num::PyFloat(x),
-    };
-    Ok((number, step.as_f64() / number.as_f64()))
+    Ok(match coord.is_time() {
+        true => seconds(number.into())?,
+        false => number.into(),
+    })
 }
 
 /// A number of samples, rounded, refused as dascore refuses it.
-fn rounded(made: f64) -> Result<usize> {
-    let num = made.round_ties_even();
+fn rounded(made: Num) -> Result<usize> {
+    let num = made.as_f64().round_ties_even();
     whole(num)?;
     if num == 0.0 {
         return Err(refused(Kind::ZeroDivision, "division by zero"));
@@ -199,24 +191,11 @@ fn spread(coord: &NumericCoord, length: usize, num: usize) -> Result<Arc<Numeric
     }
     let labels = coord.labels()?;
     let (first, second) = (labels.get(0), labels.get(1));
-    let ratio = length as f64 / num as f64;
-    let step = (second - first).map_err(CoreError::from)?;
-    let labels = match coord.num_dtype() {
-        DType::Time(_) => {
-            let [first, step] = [first, step].map(|t| t.ns_ticks().unwrap_or(0));
-            let step = (step as f64 * ratio) as i64;
-            let ns = (0..num as i64).map(|k| first.wrapping_add(step.wrapping_mul(k)));
-            Column::times(ns.collect(), time_of(coord))
-        }
-        dtype => {
-            let step = match dtype {
-                DType::Float(FloatTy::F32) => f64::from(step.as_f64() as f32 * ratio as f32),
-                _ => step.as_f64() * ratio,
-            };
-            let first = first.as_f64();
-            Column::f64s((0..num).map(|k| first + step * k as f64).collect())
-        }
-    };
+    let step = ((second - first)? * Num::PyFloat(length as f64 / num as f64))?;
+    let label = |k: usize| Ok((first + (step * Num::i64(k as i64))?)?);
+    let labels = (0..num).map(label).collect::<Result<Vec<Num>>>()?;
+    let labels = Column::from_nums(&labels[0].dtype(), labels.iter().copied());
+    let labels = labels.expect("labels of one dtype");
     let store = Arc::new(Store::from_column(&labels, vec![num]));
     Ok(from_data(
         store,

@@ -997,11 +997,26 @@ class TestDecimate:
         times[200:] += np.timedelta64(1, "s")
         _check(call, patch.update_coords(time=times))
 
+    @pytest.mark.parametrize("factor", [2, 20, 200])
+    def test_weights_over_single_samples(self, factor):
+        """Samples of one sign, over which scipy's rounding grows with the
+        weights it sums (docs/deviations.md).
+        """
+        patch = _patch((2, 4001), "float32")
+        patch = patch.new(data=np.ones(patch.shape, "float32"))
+        bound = 5 * np.finfo("float32").eps * (20 * factor + 1) ** 0.5
+        _check(_called("decimate", filter_type="fir", time=factor), patch, single=bound)
+
     @pytest.mark.parametrize("kind", FILTERS)
     @pytest.mark.parametrize("kwargs", [{"tim": 2}, {"time": 0}])
     def test_refusals(self, kwargs, kind):
         """Another dimension, and no factor."""
         _check(_called("decimate", filter_type=kind, **kwargs), _patch())
+
+    def test_a_factor_past_an_index(self):
+        """Refused, and not read as a negative one."""
+        with pytest.raises(OverflowError, match="too large"):
+            RUST.decimate(_patch(), filter_type=None, time=2**63)
 
 
 class TestInterpolate:
@@ -1024,6 +1039,9 @@ class TestInterpolate:
         rng = np.random.default_rng(count)
         steps = np.cumsum(rng.integers(1, 10**8, count))
         _exact(_called("interpolate", time=self.TIME + steps), _patch())
+        spans = _patch((6, 5)).update_coords(distance=np.arange(6).astype("m8[s]"))
+        between = steps.astype("m8[ns]")
+        _exact(_called("interpolate", distance=between), spans)
         for scale in (1, 1e-6, 1e9):
             labels = np.sort(rng.uniform(-1, 1, count)) * scale
             _exact(_called("interpolate", distance=labels), _patch((6, 5)))
@@ -1071,19 +1089,33 @@ class TestInterpolate:
         which scipy divides by zero for, and positions not finite
         (docs/deviations.md).
         """
-        rust, python = _both(_called("interpolate", tim=np.array([1.0])), _patch())
-        assert type(rust.error) is type(python.error)
+        rust, python = _both(_called("interpolate", tim=np.array([1.5])), _patch())
+        assert isinstance(python.error, dasrust.exceptions.ParameterError)
+        _refused_alike(rust, python)
         repeated = _patch((3, 5)).update_coords(distance=np.array([0.0, 1.0, 1.0]))
         half = np.array([0.5])
         for patch, positions in (
             (repeated, half),
             (_patch((1, 5)), half),
             (_patch((3, 5)), np.array([0.5, np.nan])),
+            (_patch((3, 5)), np.array([np.nan, np.nan])),
         ):
             with pytest.raises(
                 dasrust.exceptions.ParameterError, match="two or more labels"
             ):
                 RUST.interpolate(patch, distance=positions)
+
+    def test_single_labels(self):
+        """float32 labels are reckoned with in float64 (docs/deviations.md)."""
+        labels = np.array([0, 1, 7, 9, 12], "float32")
+        patch = _patch((3, 5), "float32").update_coords(
+            time=labels, rider=("time", labels / 3)
+        )
+        call = _called("interpolate", time=np.array([0.3, 2.7, 8.0]))
+        got, expected = call(RUST, patch), call(None, patch)
+        data = np.asarray(expected.data)
+        assert got["data"].dtype == data.dtype == np.float32
+        np.testing.assert_allclose(got["data"], data, rtol=0, atol=2e-4)
 
 
 class TestResample:
@@ -1116,6 +1148,7 @@ class TestResample:
             {"distance": 10 * q("ft")},
             {"distance": 0.1 * q("1/m")},
             {"distance": 17, "samples": True},
+            {"distance": 96.0},
         ],
     )
     @pytest.mark.parametrize("dtype", FLOATS)
@@ -1148,11 +1181,43 @@ class TestResample:
         assert type(rust.error) is type(python.error) is IndexError
 
     @pytest.mark.parametrize("dtype", FLOATS)
-    def test_missing_samples(self, dtype):
-        """NaN reaches all of its lane."""
-        patch = _with(_patch(dtype=dtype), ((1, 7), np.nan))
-        self._check(_called("resample", time=0.013), patch)
-        self._check(_called("resample", time=0.02), patch)
+    def test_not_finite(self, dtype):
+        """A sample not finite leaves none of its lane finite, as with
+        dascore, and makes it NaN (docs/deviations.md).
+        """
+        patch = _with(_patch((4, 400), dtype), ((1, 7), np.nan))
+        for period in (0.013, 0.02):
+            self._check(_called("resample", time=period), patch)
+            infinite = _with(patch, ((2, 7), np.inf))
+            got = RUST.resample(infinite, time=period)["data"]
+            expected = np.asarray(infinite.resample(time=period).data)
+            assert not np.isfinite(expected[2]).any()
+            assert np.isnan(got[1:3]).all()
+            assert np.isfinite(got[[0, 3]]).all()
+
+    @pytest.mark.parametrize("unit", ["s", "ms", "us"])
+    def test_coarse_times(self, unit):
+        """A period and a number of samples along times in their own unit,
+        which the labels keep, and an interpolation onto them.
+        """
+        labels = (np.arange(40) * 100).astype(f"datetime64[{unit}]")
+        patch = _patch((3, 40)).update_coords(time=labels)
+        seconds = np.timedelta64(100, unit) / np.timedelta64(1, "s")
+        for count in (3, 13, 77):
+            self._check(_called("resample", time=count, samples=True), patch)
+        for ratio in (0.3, 1.7, 2):
+            self._check(_called("resample", time=seconds * ratio), patch)
+        _exact(_called("interpolate", time=None), patch)
+        times = labels[:5] + np.timedelta64(37, unit)
+        _exact(_called("interpolate", time=times.astype("datetime64[ns]")), patch)
+
+    def test_single_labels(self):
+        """float32 labels, whose period numpy counts in float32."""
+        labels = np.arange(5, dtype="float32") * np.float32(0.1)
+        patch = _patch((3, 5)).update_coords(time=labels)
+        for to in (0.2, 0.13, 0.04):
+            self._check(_called("resample", time=to), patch)
+        self._check(_called("resample", time=3, samples=True), patch)
 
     def test_coordinates(self):
         """What rides the dimension is left out; a step of no whole
@@ -1181,6 +1246,10 @@ class TestResample:
             {"time": 0},
             {"time": -0.02},
             {"time": 1e9},
+            {"time": 1e10},
+            {"time": np.inf},
+            {"time": np.nan},
+            {"shot": 0},
             {"time": 10 * q("m")},
             {"shot": 2 * q("m")},
             {"time": 0, "samples": True},

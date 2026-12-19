@@ -67,7 +67,9 @@ impl Linear {
             Knots::Float(_) => floats.windows(2).all(|w| w[0] < w[1]),
         };
         let finite = floats.iter().chain(new).all(|v| v.is_finite());
-        if n < 2 || !increasing || !finite {
+        // between no two knots there is no place, but none is asked for
+        // where nothing is
+        if n == 0 || (n == 1 && !new.is_empty()) || !increasing || !finite {
             return None;
         }
         let gap = |lo: usize| match knots {
@@ -207,5 +209,8 @@ mod tests {
         assert_eq!(out[[1, 1]], 0.5 * 11.0 + 0.5 * 12.0);
         assert!(Linear::new(0, Knots::Float(&[0.0, 0.0]), &[0.0]).is_none());
         assert!(Linear::new(0, Knots::Float(&[1.0]), &[0.0]).is_none());
+        let none = Linear::new(0, Knots::Float(&[1.0]), &[]).unwrap();
+        assert_eq!((none.knots(), none.len()), (1, 0));
+        assert!(Linear::new(0, Knots::Float(&[]), &[]).is_none());
     }
 }

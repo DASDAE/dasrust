@@ -13,7 +13,7 @@ use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::update::{Update, update};
 use dasrust_core::manager::{CoordManager, Entry};
 use dasrust_core::values::text::py_repr;
-use dasrust_core::values::{Column, DType, Store, TimeTy};
+use dasrust_core::values::{Column, DType, Num, Store, TimeTy};
 use ndarray::{ArrayD, IxDyn};
 
 use super::call::{Arg, Call};
@@ -77,7 +77,7 @@ impl Patch {
             "linear".into(),
             "linear".into(),
         );
-        Ok(self.processed(self.attrs(), coords, data, &call))
+        self.processed(self.attrs(), coords, data, &call)
     }
 }
 
@@ -91,9 +91,13 @@ pub(super) fn placed(
 ) -> Result<(CoordManager, Linear)> {
     let store = Arc::new(Store::from_column(positions, vec![positions.len()]));
     let new = from_data(store, None, Snap::Released, None, None, MAX_INDEX_RUNS)?;
+    // a time as its nanoseconds
+    let place = |label: Num| label.ns_ticks().filter(|_| label.is_time());
     let at: Vec<f64> = match new.is_blank() {
-        true => vec![],
-        false => new.labels()?.nums().map(|label| label.as_f64()).collect(),
+        true => vec![f64::NAN; positions.len()],
+        false => (new.labels()?.nums())
+            .map(|label| place(label).map_or(label.as_f64(), |ns| ns as f64))
+            .collect(),
     };
     let held = numbers(coords.coord(dim)?, dim)?.labels()?;
     let linear = |axis| {
@@ -105,11 +109,8 @@ pub(super) fn placed(
                 Knots::Float(&floats)
             }
             _ => {
-                // a time as its nanoseconds
                 let ints = held.nums().map(|label| {
-                    label
-                        .ns_ticks()
-                        .or(label.int_value().and_then(|n| n.try_into().ok()))
+                    place(label).or(label.int_value().and_then(|n| n.try_into().ok()))
                 });
                 let ints: Option<Vec<i64>> = ints.collect();
                 knots = ints?;

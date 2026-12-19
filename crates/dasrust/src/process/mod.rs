@@ -40,17 +40,24 @@ use crate::attrs::Attrs;
 use crate::data::Data;
 use crate::error::{Error, Result};
 use crate::ids;
-use crate::patch::Patch;
+use crate::patch::{Patch, shaped};
 use call::{Arg, Call};
 
 impl Patch {
     /// The patch an operation made of this one (`PatchProcessor._record`):
     /// the attrs the operation leaves, the call's line added to their
     /// history, and the data id it derives.
-    fn processed(&self, attrs: &Attrs, coords: CoordManager, data: Data, call: &Call) -> Patch {
+    fn processed(
+        &self,
+        attrs: &Attrs,
+        coords: CoordManager,
+        data: Data,
+        call: &Call,
+    ) -> Result<Patch> {
+        shaped(&data, &coords)?;
         let attrs = attrs.recorded(call.line());
         let attrs = ids::restamped(&attrs, |base| ids::derived(base, &call.operation()));
-        self.made(coords, attrs, data)
+        Ok(self.made(coords, attrs, data))
     }
 
     /// The axis of the one dimension a call names, `given` for it

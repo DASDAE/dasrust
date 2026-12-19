@@ -379,9 +379,8 @@ impl Past {
     }
 }
 
-/// `Spectral::Resample` of data that hold no sample off its float's range
-/// or do: a lane holding NaN or an infinity comes out NaN, as scipy's FFT
-/// makes it.
+/// `Spectral::Resample` whatever the samples hold: a lane holding NaN or an
+/// infinity comes out NaN throughout.
 pub fn resampled_any<T: Sample + FftNum>(
     x: &ArrayViewD<'_, T>,
     axis: usize,
@@ -427,6 +426,9 @@ fn resampled<T: Sample + FftNum>(x: &ArrayViewD<'_, T>, axis: usize, num: usize)
             full,
             scratch,
         } = b;
+        if !lane.iter().all(|v| v.is_finite()) {
+            return out.fill(T::nan());
+        }
         input[..n].copy_from_slice(lane);
         (forward.process_with_scratch(&mut input[..n], half, scratch)).expect("the lengths");
         full.fill(Complex::zero());

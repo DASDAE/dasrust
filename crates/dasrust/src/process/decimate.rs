@@ -90,13 +90,17 @@ impl Patch {
     /// # Ok::<(), dasrust::Error>(())
     /// ```
     pub fn decimate(&self, dim: &str, factor: usize, options: &Decimate) -> Result<Patch> {
-        let given = Arg::Int(factor as i64);
+        let step = i64::try_from(factor).map_err(|_| {
+            let message = "Python int too large to convert to C ssize_t";
+            refused(Kind::Overflow, message)
+        })?;
+        let given = Arg::Int(step);
         let axis = self.one_axis(dim, &given)?;
         if factor == 0 {
             return Err(refused(Kind::Value, "slice step cannot be zero"));
         }
         let held = Arc::new(self.coords().clone());
-        let coords = reshape::decimate(&held, &[(dim.into(), factor as i64)], MAX_INDEX_RUNS)?;
+        let coords = reshape::decimate(&held, &[(dim.into(), step)], MAX_INDEX_RUNS)?;
         let mut coords = CoordManager::clone(&coords);
         let data = match options.filter {
             None => {
@@ -117,7 +121,7 @@ impl Patch {
             .given(dim, given)
             .option("filter_type", filter(options), filter(&Decimate::default()))
             .option("copy", Arg::Bool(true), Arg::Bool(true));
-        Ok(self.processed(self.attrs(), coords, data, &call))
+        self.processed(self.attrs(), coords, data, &call)
     }
 }
 

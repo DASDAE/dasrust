@@ -77,6 +77,9 @@ pub fn butterworth(order: usize, band: Band) -> Result<Vec<[f64; 5]>> {
 /// ripples by `ripple` decibels below `corner`, as `butterworth` lays them
 /// out: its poles lie on an ellipse.
 pub fn chebyshev(order: usize, ripple: f64, corner: f64) -> Result<Vec<[f64; 5]>> {
+    if order == 0 || order > MAX_ORDER {
+        return Err(past(order));
+    }
     let swing = (10f64.powf(0.1 * ripple) - 1.0).sqrt();
     let flat = (1.0 / swing).asinh() / order as f64;
     let (wide, high) = (flat.sinh(), flat.cosh());
@@ -102,7 +105,7 @@ pub fn chebyshev(order: usize, ripple: f64, corner: f64) -> Result<Vec<[f64; 5]>
 pub fn windowed_sinc(half: usize, corner: f64) -> Vec<f64> {
     let window = Window::Hamming.samples(2 * half + 1);
     let ideal = |k: usize| {
-        let x = PI * corner * (k as f64 - half as f64);
+        let x = PI * (corner * (k as f64 - half as f64));
         corner * if x == 0.0 { 1.0 } else { x.sin() / x }
     };
     let weights: Vec<f64> = (window.iter().enumerate())

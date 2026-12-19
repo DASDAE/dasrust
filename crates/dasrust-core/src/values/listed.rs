@@ -52,12 +52,13 @@ pub fn listed(values: &Column) -> String {
 /// The labels, each as wide as the widest.
 fn words(shown: &[Num]) -> Vec<String> {
     let plain = |num: &Num| match *num {
-        n if n.is_null() && n.is_time() => "NaT".into(),
+        n if n.is_null() && n.is_time() => "'NaT'".into(),
         Num::Time(..) if num.is_datetime() => {
             let text = pd_time(num.ns_ticks().unwrap_or(0), false).replace(' ', "T");
             let (head, decimals) = text.split_once('.').unwrap_or((&text, ""));
             format!("'{head}.{decimals:0<9}'")
         }
+        Num::Time(ticks, _) => ticks.to_string(),
         n => n.int_value().unwrap_or(0).to_string(),
     };
     let floats = |num: &Num| !num.is_time() && !num.is_int();
@@ -115,7 +116,7 @@ fn decimals(values: &[f64]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::values::TimeTy;
+    use crate::values::{NAT, TimeTy};
 
     fn floats(values: &[f64]) -> String {
         listed(&Column::f64s(values.to_vec()))
@@ -142,5 +143,7 @@ mod tests {
             '2017-09-18T00:00:00.008000000']";
         assert_eq!(listed(&times), expected);
         assert_eq!(listed(&Column::i64s(vec![1, -20])), "[  1 -20]");
+        let spans = Column::times(vec![1, -20, NAT], TimeTy::ns(true));
+        assert_eq!(listed(&spans), "[    1   -20 'NaT']");
     }
 }

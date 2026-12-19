@@ -134,7 +134,7 @@ impl Patch {
             "linear".into(),
         );
         let data = trended(self.data(), axis, &op)?;
-        Ok(self.processed(self.attrs(), self.coords().clone(), data, &call))
+        self.processed(self.attrs(), self.coords().clone(), data, &call)
     }
 
     /// The patch with the mean of each trace along a dimension taken out
@@ -143,7 +143,7 @@ impl Patch {
         let axis = self.coords().axis(dim)?;
         let data = along(self.data(), axis, &Along::Demean)?;
         let call = Call::new("demean", "1.0").option("dim", dim.into(), "time".into());
-        Ok(self.processed(self.attrs(), self.coords().clone(), data, &call))
+        self.processed(self.attrs(), self.coords().clone(), data, &call)
     }
 
     /// The patch with each trace along a dimension less its mean, over its
@@ -154,7 +154,7 @@ impl Patch {
         let data = along(self.data(), axis, &Along::Standardize)?;
         let call = Call::new("standardize", "1.0").given("dim", dim.into());
         let attrs = self.attrs().restated("data_type", "".into());
-        Ok(self.processed(&attrs, self.coords().clone(), data, &call))
+        self.processed(&attrs, self.coords().clone(), data, &call)
     }
 
     /// The patch with each trace along a dimension over its norm, or each
@@ -181,7 +181,7 @@ impl Patch {
             .option("window", window, Arg::Null)
             .option("samples", Arg::Bool(options.samples), Arg::Bool(false));
         let attrs = self.attrs().restated("data_type", "".into());
-        Ok(self.processed(&attrs, self.coords().clone(), data, &call))
+        self.processed(&attrs, self.coords().clone(), data, &call)
     }
 
     /// The window of a normalization, an odd number of samples so it is

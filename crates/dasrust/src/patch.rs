@@ -366,7 +366,7 @@ impl Patch {
 }
 
 /// Refuse data whose shape is not the coordinates'.
-fn shaped(data: &Data, coords: &CoordManager) -> Result<()> {
+pub(crate) fn shaped(data: &Data, coords: &CoordManager) -> Result<()> {
     let expected = coords.shape()?;
     if data.shape() != expected {
         let found = data.shape().to_vec();

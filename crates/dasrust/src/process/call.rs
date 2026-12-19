@@ -68,6 +68,7 @@ impl Arg {
                 let items: Vec<String> = items.iter().map(Arg::repr).collect();
                 format!("({})", items.join(", "))
             }
+            Arg::Labels(labels) => format!("array({})", listed(labels)),
             _ => self.shown(),
         }
     }

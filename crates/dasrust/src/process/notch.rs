@@ -66,7 +66,7 @@ impl Patch {
         let data = notched(self.data(), &filters)?;
         let call = Call::new("notch_filter", "1.1").given("q", q.into());
         let call = (given.into_iter()).fold(call, |call, (dim, at)| call.given(dim, at.into()));
-        Ok(self.processed(self.attrs(), self.coords().clone(), data, &call))
+        self.processed(self.attrs(), self.coords().clone(), data, &call)
     }
 
     /// Refused unless every name is a dimension's, and there is one

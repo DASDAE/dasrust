@@ -4,11 +4,11 @@
 
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::query;
-use dasrust_core::coords::select::Bound;
+use dasrust_core::coords::select::{Bound, seconds};
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::missing;
 use dasrust_core::kernels::ops::Along;
-use dasrust_core::units::{self, bounds, num::Num as Number, registry::Reads};
+use dasrust_core::units::{self, bounds, registry::Reads};
 use dasrust_core::values::Num;
 
 use super::amount::Amount;
@@ -39,12 +39,10 @@ pub(super) fn bound(coord: &NumericCoord, dim: &str, amount: &Amount) -> Result<
                 why: format!("the units of an amount along {dim} are pint's to read"),
             })??,
     };
-    let seconds = number.float();
-    Ok(match number {
-        _ if seconds.is_nan() => Bound::Open,
-        _ if coord.is_time() => Bound::Value(Num::ns(nanoseconds(number)?, true)),
-        Number::Int(n) => Bound::Value(Num::PyInt(n)),
-        Number::Float(x) => Bound::Value(Num::PyFloat(x)),
+    Ok(match Num::from(number) {
+        number if number.is_null() => Bound::Open,
+        number if coord.is_time() => Bound::Value(seconds(number)?),
+        number => Bound::Value(number),
     })
 }
 
@@ -58,16 +56,6 @@ pub(super) fn whole(x: f64) -> Result<i128> {
         }
         x => Ok(x as i128),
     }
-}
-
-/// A number of seconds as whole nanoseconds (`_seconds_to_ns`).
-pub(super) fn nanoseconds(seconds: Number) -> Result<i64> {
-    let ns = (seconds.float() * 1e9).round_ties_even();
-    if ns.abs() >= 2f64.powi(63) {
-        let message = format!("{} seconds is past int64 nanoseconds.", seconds.repr());
-        return Err(refused(Kind::Overflow, message));
-    }
-    Ok(ns as i64)
 }
 
 /// The samples an amount spans along a dimension, rounded away from zero

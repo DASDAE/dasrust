@@ -131,7 +131,7 @@ impl Patch {
             .given("dim", dims.arg())
             .option("order", Arg::Int(2), Arg::Int(2))
             .option("step", Arg::Int(options.step as i64), Arg::Int(1));
-        Ok(self.processed(&attrs, self.coords().clone(), data, &call))
+        self.processed(&attrs, self.coords().clone(), data, &call)
     }
 
     /// The integral along a dimension, or along several in turn, by the
@@ -153,7 +153,7 @@ impl Patch {
         let call = Call::new("integrate", "1.4")
             .given("dim", dims.arg())
             .option("definite", Arg::Bool(options.definite), Arg::Bool(false));
-        Ok(self.processed(&attrs, coords, data, &call))
+        self.processed(&attrs, coords, data, &call)
     }
 
     /// The dimensions a call names.

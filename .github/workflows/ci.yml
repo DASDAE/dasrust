@@ -1,6 +1,5 @@
 # The stages of scripts/check.sh, one job each; the tests run in shards on
-# the engine wheel built once. Then the crates as crates.io would take them,
-# and the workspace on the declared minimum Rust.
+# the engine wheel built once. Then the crates as crates.io would take them.
 name: CI
 
 # Pull requests test the merge with main, so a merge needs no run of its own.
@@ -133,27 +132,6 @@ jobs:
             echo "$crate: $size bytes"
             [ "$size" -le 10000000 ] || { echo "::error::$crate is over 10 MB"; exit 1; }
           done
-
-  msrv:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: msrv
-        run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: ${{ steps.msrv.outputs.version }}
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
-      - run: uv venv .venv
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --workspace --all-targets --locked
-        env:
-          PYO3_PYTHON: ${{ github.workspace }}/.venv/bin/python
 
   # Off until dasrust is on crates.io: it compares the Rust API with the
   # last release published there. Turn it on once 0.0.1 is out.

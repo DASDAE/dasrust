@@ -128,7 +128,8 @@ impl Coord {
         }
         let kwargs = PyDict::new(py);
         kwargs.set_item("data", labels)?;
-        kwargs.set_item("units", slf.get().inner.units.as_deref())?;
+        let reading = crate::units::reading(py, slf.get().inner.units.as_ref());
+        kwargs.set_item("units", reading.value(py)?)?;
         if !slf.get().inner.evenly_sampled() {
             kwargs.set_item("snap", false)?;
         }
@@ -574,12 +575,14 @@ impl Coord {
         Coord::values(slf)
     }
 
-    /// The units, as a quantity, or None.
+    /// The units, as a quantity, or None: the quantity dascore reads the
+    /// units argument as, which the unit string may read otherwise.
     #[doc = doc_url!("units")]
     #[getter]
     fn units(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let out = self.units.get_or_try_init(py, || {
-            edge::quantity(py, self.inner.units.as_deref()).map(Bound::unbind)
+            let reading = crate::units::reading(py, self.inner.units.as_ref());
+            reading.quantity(py).map(Bound::unbind)
         })?;
         Ok(out.clone_ref(py))
     }
@@ -1023,7 +1026,8 @@ impl Coord {
         let py = slf.py();
         let this = slf.get();
         let quantity = || this.units(py).map(|q| q.into_bound(py));
-        if edge::own_units_match(this.inner.units.as_deref(), quantity, units)? {
+        let own = crate::units::reading(py, this.inner.units.as_ref());
+        if edge::own_units_match(own.text(), quantity, units)? {
             return Ok(slf.clone().into_any().unbind());
         }
         let units = edge::units(units)?;
@@ -1039,12 +1043,13 @@ impl Coord {
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
         let this = slf.get();
-        let own = this.inner.units.as_deref();
+        let reading = crate::units::reading(py, this.inner.units.as_ref());
+        let own = reading.text();
         let quantity = || this.units(py).map(|q| q.into_bound(py));
         if edge::own_units_match(own, quantity, units)? || time_like(&this.dtype(py)?)? {
             return Ok(slf.clone().into_any().unbind());
         }
-        if own.is_none() {
+        if this.inner.units.is_none() {
             return Coord::set_units(slf, units);
         }
         // each run converted in its own form, with dascore's factors (found
@@ -1105,10 +1110,8 @@ impl Coord {
     fn simplify_units(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
         let (py, this) = (slf.py(), slf.get());
         let quantity = || this.units(py).map(|q| q.into_bound(py));
-        Coord::convert_units(
-            slf,
-            &edge::simplest(py, this.inner.units.as_deref(), quantity)?,
-        )
+        let own = crate::units::reading(py, this.inner.units.as_ref());
+        Coord::convert_units(slf, &edge::simplest(py, own.text(), quantity)?)
     }
 
     /// The coordinate's range as one scalar.
@@ -1511,12 +1514,17 @@ impl Coord {
         let py = slf.py();
         let rebuild = py.import("dasrust._engine")?.getattr("coord_new")?;
         let this = slf.get();
+        let held = match crate::units::reading(py, this.inner.units.as_ref()) {
+            reading @ crate::units::Reading::Held(_) => reading.value(py)?,
+            crate::units::Reading::Spelled(_) => none(py),
+        };
         let state = [
             Coord::runs(slf)?.into_any(),
             this.sources(py)?.into_any(),
             this.dtype(py)?,
             obj(py, this.unit_str())?,
             this.step(py)?,
+            held,
         ];
         Ok((rebuild, PyTuple::new(py, state)?))
     }
@@ -1799,9 +1807,10 @@ pub fn concat_coords(
 }
 
 /// A coordinate of these runs exactly, with this metadata (as a pickle
-/// gives it back).
+/// gives it back); `held`, what the unit string was spelled from, where it
+/// may read otherwise (`edge::hold_given`).
 #[pyfunction]
-#[pyo3(signature = (runs, sources, dtype=None, units=None, step=None))]
+#[pyo3(signature = (runs, sources, dtype=None, units=None, step=None, held=None))]
 pub fn coord_new(
     py: Python<'_>,
     runs: &Bound<'_, PyAny>,
@@ -1809,9 +1818,14 @@ pub fn coord_new(
     dtype: Option<&Bound<'_, PyAny>>,
     units: Option<String>,
     step: Option<&Bound<'_, PyAny>>,
+    held: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Coord> {
     let dtype = dtype.filter(|d| !d.is_none());
-    built(py, runs, sources, dtype, units.map(Arc::from), step)
+    let units = units.map(Arc::<str>::from);
+    if let (Some(units), Some(held)) = (&units, held) {
+        edge::hold_given(units, held)?;
+    }
+    built(py, runs, sources, dtype, units, step)
 }
 
 /// The coordinate of these runs, refused as dascore's model validator

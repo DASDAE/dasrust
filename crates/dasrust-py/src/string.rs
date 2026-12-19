@@ -569,7 +569,7 @@ impl StringCoord {
     /// Simplify the units, of which there are none.
     fn simplify_units(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        StringCoord::convert_units(slf, &edge::simplest(py, None, || Ok(none(py)))?)
+        StringCoord::convert_units(slf, &edge::simplest(py, Some(None), || Ok(none(py)))?)
     }
 
     /// String coordinates have no grid to snap to.

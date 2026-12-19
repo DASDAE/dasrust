@@ -43,10 +43,31 @@ fn units_of(text: Option<&str>, reads: &mut Reads) -> Option<Option<(Num, Terms<
 /// dascore's `get_quantity_str(get_quantity(text))`: the unit string as
 /// dascore spells it, `Some(None)` for the empty string.
 pub fn spelled(text: &str, reads: &mut Reads) -> Option<Option<String>> {
-    match units_of(Some(text), reads)? {
-        None => Some(None),
-        Some((_, units)) => print::spelled(&units).map(Some),
+    Some(spelling(text, reads)?.map(|(shown, _)| shown))
+}
+
+/// `spelled`, and whether the spelling reads back as the quantity `text`
+/// reads as: the same magnitude, int or float, and the same units with the
+/// same exponents in the same order. `nmile` (nanomile) is spelled `nmi`,
+/// which reads as nautical mile, and `m/m` (magnitude 1.0) is spelled
+/// `dimensionless` (magnitude 1). A spelling of the same tokens, such as
+/// `kHz / mV` of `kHz/mV`, reads back so without a second reading.
+pub fn spelling(text: &str, reads: &mut Reads) -> Option<Option<(String, bool)>> {
+    if text.is_empty() {
+        return Some(None);
     }
+    let tokens = lex::tokens(text)?;
+    let q = tree::evaluate(&tokens, reads)?;
+    if !q.magnitude.same(Int(1)) {
+        return None;
+    }
+    let shown = print::spelled(&q.units)?;
+    let back = lex::tokens(&shown).is_some_and(|again| {
+        lex::same(&again, &tokens)
+            || tree::evaluate(&again, reads)
+                .is_some_and(|b| b.magnitude.identical(q.magnitude) && b.units.identical(&q.units))
+    });
+    Some(Some((shown, back)))
 }
 
 /// dascore's `units_match` of two unit strings, None or "" for no units.
@@ -119,6 +140,17 @@ mod tests {
 
     fn simplest(text: Option<&str>) -> Option<Option<String>> {
         super::simplest(text, &mut Reads::default())
+    }
+
+    #[test]
+    fn spellings_that_read_back_otherwise() {
+        let back = |text| spelling(text, &mut Reads::default()).unwrap().unwrap();
+        assert_eq!(back("m"), ("m".into(), true));
+        assert_eq!(back("meters/second"), ("m / s".into(), true));
+        assert_eq!(back("nmile"), ("nmi".into(), false));
+        assert_eq!(back("mm*km"), ("km * mm".into(), false));
+        assert_eq!(back("m/m"), ("dimensionless".into(), false));
+        assert_eq!(back("m**2.0"), ("m ** 2".into(), false));
     }
 
     #[test]

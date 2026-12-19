@@ -12,6 +12,7 @@ with dascore's through `both`.
 
 import json
 import os
+import pickle
 import random
 import subprocess
 import sys
@@ -177,7 +178,11 @@ class TestNames:
 
     def test_every_name_prefix_and_plural(self):
         """Bare, plural and under each prefix: the core's answers are dascore's."""
-        names = sorted(k for k in UREG._units if k)
+        # the registry's own names, not the prefixed units parses made
+        made = {id(p.converter) for p in UREG._prefixes.values()}
+        names = sorted(
+            k for k, d in UREG._units.items() if k and id(d.converter) not in made
+        )
         prefixes = [p for p in UREG._prefixes if p]
         cases = [*names, *(f"{n}s" for n in names)]
         cases += [p + n for n in names for p in prefixes]
@@ -386,6 +391,80 @@ class TestPublic:
         finally:
             _engine.units_core("enable")
         assert "km/ms" in calls
+
+
+# units whose spelling reads back as other units: a few named, then a
+# seeded sample of the core's answers for every name under every prefix
+OTHERWISE = [
+    *("nmile", "femtometer", "minch", "yday", "aamu", "mm*km", "m/m", "m**2.0"),
+    *("quectopercent", "Mpercent", "Tjulian_year", "centipercent", "cpermille"),
+    *("cspeed_of_light", "dametric_ton", "datonne", "decipermille", "kgram_force"),
+    *("millicc", "millicircular_mil", "millicmil", "nanomi", "picoc", "picok_B"),
+    *("picometric_ton", "quectotonne", "ronnapercent", "terad", "terapercent"),
+    *("upercent", "u\N{PER MILLE SIGN}"),
+]
+
+
+class TestHeld:
+    """A coordinate's units are what dascore reads the units argument as,
+    which its spelling may read back otherwise: `nmile` (nanomile) is
+    spelled `nmi` (nautical mile).
+    """
+
+    @pytest.mark.parametrize("text", OTHERWISE)
+    def test_units_read_from_what_was_given(self, text):
+        """The quantity, a conversion, the simplest units and the units
+        set again, through the core and through dascore.
+        """
+        answered, spelled = _engine.units_core("spelled", text)
+        assert answered
+        try:
+            back = du.get_quantity(spelled)
+        except pint.errors.PintError:
+            back = None
+        assert back is None or not same_quantity(du.get_quantity(text), back)
+
+        def read(dc):
+            coord = dc.get_coord(data=np.array([1.0, 2.0]), units=text)
+            simplest = dc.get_coord(data=np.array([1.0, 2.0]), units=text)
+            return (
+                repr(coord.units),
+                coord.convert_units("m"),
+                coord.convert_units("dimensionless"),
+                simplest.simplify_units(),
+                coord.set_units(text),
+            )
+
+        both(read)
+
+    def test_a_quantity_and_a_pickle_keep_them(self):
+        """A quantity given as units, a pickled coordinate, and a dascore
+        coordinate converted keep the units dascore holds.
+        """
+        quantity = du.get_quantity("nmile")
+        both(
+            lambda dc: dc.get_coord(data=np.array([1.0]), units=quantity).convert_units(
+                "m"
+            )
+        )
+        coord = dasrust.get_coord(data=np.array([1.0]), units="nmile")
+        again = pickle.loads(pickle.dumps(coord))
+        assert repr(again.units) == repr(du.get_quantity("nmile"))
+        coords = {"x": dascore.get_coord(data=np.arange(2.0), units="nmile")}
+        theirs = dascore.Patch(data=np.zeros(2), coords=coords, dims=("x",))
+        ours = _engine.from_dascore(theirs)
+        assert isinstance(ours.get_coord("x"), dasrust.core.coords.NumericCoord)
+        assert repr(ours.get_coord("x").units) == repr(theirs.get_coord("x").units)
+
+
+def same_quantity(a, b) -> bool:
+    """The same magnitude and units, of one type each and in one order."""
+
+    def key(q):
+        items = [(k, type(e), e) for k, e in q.unit_items()]
+        return type(q.magnitude), q.magnitude, items
+
+    return key(a) == key(b)
 
 
 # a session that changes dascore's registry: dasrust's answer, then dascore's

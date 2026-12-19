@@ -6,6 +6,9 @@
 //! the core leaves alone, dascore's own helpers answer.
 
 mod follow;
+mod held;
+
+pub use held::{Held, Reading, hold, reading};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -72,13 +75,12 @@ pub fn given<'a>(value: &'a Bound<'_, PyAny>) -> Option<Option<&'a str>> {
         .map(Some)
 }
 
-/// dascore's spelling of a unit string; None where the core leaves it.
-pub fn spelled(py: Python<'_>, text: Option<&str>) -> Option<Option<Arc<str>>> {
-    let Some(text) = text else {
-        return Some(None);
-    };
-    let found = answer(py, |reads| core::spelled(text, reads))?;
-    Some(found.map(Arc::from))
+/// dascore's spelling of a unit string, and whether it reads back as the
+/// units the string reads as (`core::spelling`); None where the core
+/// leaves it.
+pub fn spelled(py: Python<'_>, text: &str) -> Option<Option<(Arc<str>, bool)>> {
+    let found = answer(py, |reads| core::spelling(text, reads))?;
+    Some(found.map(|(shown, back)| (Arc::from(shown), back)))
 }
 
 /// dascore's `units_match`; None where the core leaves it.

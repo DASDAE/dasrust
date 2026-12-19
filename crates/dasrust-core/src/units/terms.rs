@@ -63,6 +63,13 @@ impl<K: Copy + PartialEq> Terms<K> {
         Some(())
     }
 
+    /// The same keys in the same order, each exponent of the same type
+    /// and value.
+    pub fn identical(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && (self.0.iter().zip(&other.0)).all(|((k, e), (x, f))| k == x && e.identical(*f))
+    }
+
     /// Dict equality: the same keys, each with an equal exponent.
     pub fn same(&self, other: &Self) -> bool {
         self.0.len() == other.0.len()

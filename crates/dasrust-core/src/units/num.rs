@@ -39,6 +39,15 @@ impl Num {
         }
     }
 
+    /// The same type and value, as `repr` tells numbers apart.
+    pub fn identical(self, other: Num) -> bool {
+        match (self, other) {
+            (Int(a), Int(b)) => a == b,
+            (Float(a), Float(b)) => a.to_bits() == b.to_bits(),
+            _ => false,
+        }
+    }
+
     /// Whether the number is zero, as Python's truth reads it.
     pub fn is_zero(self) -> bool {
         self.same(Int(0))

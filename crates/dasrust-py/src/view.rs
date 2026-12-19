@@ -313,7 +313,16 @@ pub fn from_dascore<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny
         true => python!(py, "fractions", "Fraction")?.call1((step,))?,
         false => step,
     };
-    let out = crate::coord::coord_new(py, &runs, &sources, Some(&dtype), unit_str, Some(&step))?;
+    let units = coord.getattr("units")?;
+    let out = crate::coord::coord_new(
+        py,
+        &runs,
+        &sources,
+        Some(&dtype),
+        unit_str,
+        Some(&step),
+        Some(&units),
+    )?;
     Ok(Bound::new(py, out)?.into_any())
 }
 

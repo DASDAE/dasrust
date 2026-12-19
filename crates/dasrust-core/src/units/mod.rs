@@ -120,6 +120,17 @@ mod tests {
     }
 
     #[test]
+    fn stale_root_units_are_left_to_pint() {
+        // a cold build caches strain's root units before dascore makes it
+        // a base unit: dimensionless in that session, strain in another
+        for text in ["strain", "ϵ", "ε**1.0", "strains"] {
+            assert_eq!(simplest(Some(text)), None, "{text}");
+        }
+        assert_eq!(spelled("strain"), Some(Some("ϵ".into())));
+        assert_eq!(simplest(Some("strain/s")), Some(Some("ϵ / s".into())));
+    }
+
+    #[test]
     fn overflows_are_left_to_pint() {
         for text in ["g**-1000", "kg**-200", "s/kg**1000"] {
             assert_eq!(simplest(Some(text)), None, "{text}");

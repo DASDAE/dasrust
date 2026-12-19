@@ -3,13 +3,15 @@ Unit strings the engine reads in Rust answer as dascore's do through pint.
 
 The units core answers a unit string where it reads it as pint does and
 leaves it to dascore otherwise. Each answer it gives (the engine's
-`units_core` hook) must be dascore's on a session's first call, with pint's
-and dascore's caches emptied (docs/deviations.md), from a call that neither
-warns nor logs; factors compare bit for bit, ints apart from floats. The
-public calls then agree with dascore's through `both`.
+`units_core` hook) must be dascore's on a session's first call
+(docs/deviations.md), from a call that neither warns nor logs, whether
+pint built the registry from an empty disk cache or a warm one: factors
+compare bit for bit, ints apart from floats. The public calls then agree
+with dascore's through `both`.
 """
 
-import logging
+import json
+import os
 import random
 import subprocess
 import sys
@@ -66,56 +68,78 @@ def _core_on():
         pytest.skip("the units core answers only under its table's releases")
 
 
-def first_call(fn, *args):
-    """The answer dascore gives a session's first call, and whether the
-    call warned or pint logged.
+class Oracles:
+    """dascore's first-call answers, from two processes of their own: one
+    whose pint disk cache was empty as it built the registry, one whose
+    cache was warm (`units_oracle.py`).
     """
-    caches = UREG._cache
-    for cache in (caches.root_units, caches.conversion_factor, caches.dimensionality):
-        cache.clear()
-    UREG._base_units_cache.clear()
-    du._get_conversion_factors.cache_clear()
-    du._unit_to_str.cache_clear()
-    logged = []
-    handler = logging.Handler()
-    handler.emit = logged.append
-    logger = logging.getLogger("pint")
-    logger.addHandler(handler)
-    try:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            out = fn(*args)
-    finally:
-        logger.removeHandler(handler)
-    return out, bool(caught or logged)
+
+    def __init__(self, folder: Path):
+        script = Path(__file__).with_name("units_oracle.py")
+        # the first builds the cache the second then reads
+        self.procs = [self.start(script, folder), self.start(script, folder)]
+
+    @staticmethod
+    def start(script: Path, folder: Path) -> subprocess.Popen:
+        """An oracle reading pint's cache from `folder`, its registry built."""
+        env = {**os.environ, "XDG_CACHE_HOME": str(folder)}
+        proc = subprocess.Popen(
+            [sys.executable, "-I", str(script)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            env=env,
+            text=True,
+            encoding="utf-8",
+        )
+        assert proc.stdout.readline().strip() == "ready"
+        return proc
+
+    def ask(self, questions: list) -> list[list]:
+        """Each process's `[answer, noisy]` for each `[op, *args]`."""
+        line = json.dumps(questions) + "\n"
+        for proc in self.procs:
+            proc.stdin.write(line)
+            proc.stdin.flush()
+        return [json.loads(proc.stdout.readline()) for proc in self.procs]
+
+    def close(self):
+        """Let each oracle finish."""
+        for proc in self.procs:
+            proc.stdin.close()
+            proc.wait()
 
 
-ORACLE = {
-    "spelled": lambda s: du.get_quantity_str(du.get_quantity(s)),
-    "matched": du.units_match,
-    "factors": du.conversion_factors,
-    "simplest": lambda s: du.get_factor_and_unit(s, simplify=True)[1],
-}
+ORACLES: list[Oracles] = []
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _oracles(tmp_path_factory):
+    """Start the oracles once a module, from an empty pint cache."""
+    if not ON:
+        yield
+        return
+    ORACLES.append(Oracles(tmp_path_factory.mktemp("pint-cache")))
+    yield
+    ORACLES.pop().close()
 
 
 def check(op: str, cases) -> tuple[int, list]:
     """How many cases the core answered, and those it answered otherwise
-    than dascore's quiet first call.
+    than dascore's quiet first call from either pint cache.
     """
-    answered, wrong = 0, []
+    answered = []
     for args in cases:
         found, answer = _engine.units_core(op, *args)
-        if not found:
-            continue
-        answered += 1
-        try:
-            want, noisy = first_call(ORACLE[op], *args)
-        except Exception as error:  # the core answered what dascore refuses
-            want, noisy = error, True
+        if found:
+            answered.append((args, answer))
+    wrong = []
+    asked = ORACLES[0].ask([[op, *args] for args, _ in answered])
+    for (args, answer), *wants in zip(answered, *asked, strict=True):
         # repr tells an int from a float, and each float's bits
-        if noisy or repr(want) != repr(answer):
-            wrong.append((op, args, answer, want, noisy))
-    return answered, wrong
+        for cache, (want, noisy) in zip(("cold", "warm"), wants, strict=True):
+            if noisy or want != repr(answer):
+                wrong.append((op, args, answer, want, noisy, cache))
+    return len(answered), wrong
 
 
 def expression(rng: random.Random, depth: int = 0) -> str:
@@ -210,6 +234,15 @@ class TestNames:
         du.get_quantity(first)
         assert _engine.units_core("spelled", then) == (False, None)
         both(lambda dc: dc.get_coord(data=np.arange(3.0), units=then).unit_str)
+
+    @pytest.mark.parametrize("text", ["strain", "ϵ", "strains", "ε**1.0"])
+    def test_stale_root_units_are_left_to_dascore(self, text):
+        """Strain's simplest units are dimensionless where pint built the
+        registry from an empty disk cache and strain otherwise; the core
+        leaves them to dascore.
+        """
+        assert check("simplest", [(text,)]) == (0, [])
+        both(lambda dc: dc.get_coord(data=np.arange(3.0), units=text).simplify_units())
 
     @pytest.mark.parametrize(
         "text", ["g**-1000", "kg**-200", "s/kg**1000", "m**((-2)**127)"]

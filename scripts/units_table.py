@@ -6,16 +6,19 @@ defines (its canonical name, symbol, scale and reference, as pint holds
 them, the scale the float or integer pint computed), the names, symbols and
 aliases pint keys them by, the prefixes in pint's order, the plural rule,
 the dimensions, the default system's base units, and the non-ASCII letters
-of the names. The registry is dascore's `get_registry`, built without
-pint's disk cache, so the table holds the units the definitions make and
-none a session adds as it parses. Run it under the pint release the table
-names (`--print` prints the table instead, for the test that checks it):
+of the names, and the units whose root units the registry caches stale.
+The registry is dascore's `get_registry`, built from an empty disk cache
+as a session's first import builds it, so the table holds the units the
+definitions make and none a session adds as it parses. Run it under the
+pint release the table names (`--print` prints the table instead, for the
+test that checks it):
 
     .venv/bin/python scripts/units_table.py
 """
 
 import math
 import sys
+import tempfile
 from pathlib import Path
 
 import dascore.units
@@ -41,14 +44,15 @@ pub const DASCORE: &str = "{dascore}";
 
 
 def registry() -> pint.UnitRegistry:
-    """The registry dascore builds, afresh and without pint's disk cache."""
+    """The registry dascore builds, afresh, from an empty disk cache."""
     dascore.units._UNIT_REGISTRY = None
     built = dascore.units._get_unit_registry
-    dascore.units._get_unit_registry = lambda: pint.UnitRegistry(cache_folder=None)
-    try:
-        ureg = dascore.units.get_registry()
-    finally:
-        dascore.units._get_unit_registry = built
+    with tempfile.TemporaryDirectory() as empty:
+        dascore.units._get_unit_registry = lambda: pint.UnitRegistry(cache_folder=empty)
+        try:
+            ureg = dascore.units.get_registry()
+        finally:
+            dascore.units._get_unit_registry = built
     check(ureg)
     return ureg
 
@@ -144,6 +148,23 @@ class Table:
             if p.name
         )
 
+    def stale(self) -> list[int]:
+        """The units whose root units pint cached as it built the registry
+        and dascore's definitions then changed (strain, made a base unit):
+        a session built from an empty disk cache reads them from the cache.
+        """
+        cache = self.ureg._cache.root_units
+        built = dict(cache)
+        cache.clear()
+        try:
+            found = [k for k, v in built.items() if self.ureg._get_root_units(k) != v]
+        finally:
+            cache.clear()
+            cache.update(built)
+        for k in found:  # each a unit pint defines, to the power one
+            assert len(k) == 1 and next(iter(k.values())) == 1, k
+        return sorted(self.index[next(iter(k))] for k in found)
+
     def def_rows(self) -> list[str]:
         """Each unit definition."""
         rows = []
@@ -205,6 +226,12 @@ class Table:
                 f"({self.index[root]}, {self.refs(dest)}),"
                 for root, dest in system.items()
             ],
+        )
+        out += static(
+            "The units, each to the power one, whose root units pint caches stale\n"
+            "where a session builds the registry from an empty disk cache.",
+            "STALE: &[u16]",
+            [f"{i}," for i in self.stale()],
         )
         letters = sorted(
             {c for k in [*ureg._units, *ureg._prefixes] for c in k if ord(c) > 127}

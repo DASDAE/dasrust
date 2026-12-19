@@ -16,7 +16,7 @@ NAMESPACES = {"top": (dasrust, dascore), "io": (dasrust.io, dascore.io)}
 
 
 def _listed(filename):
-    lines = Path(__file__).with_name(filename).read_text().splitlines()
+    lines = Path(__file__).with_name(filename).read_text(encoding="utf-8").splitlines()
     return {line for line in lines if line and not line.startswith("#")}
 
 

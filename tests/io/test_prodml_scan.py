@@ -70,7 +70,7 @@ def _trace(path, tmp_path, library):
     )
     if library == "dasrust":
         assert json.loads(result.stdout)[0] > 0
-    return len(re.findall(r" = 8000$", trace.read_text(), re.M))
+    return len(re.findall(r" = 8000$", trace.read_text(encoding="utf-8"), re.M))
 
 
 class TestChunkedTimes:

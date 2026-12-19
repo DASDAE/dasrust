@@ -76,5 +76,7 @@ class TestSurface:
         reads = _Reads()
         for path in sorted(root.rglob("*.py")):
             if not path.relative_to(root).as_posix().startswith("tests"):
-                reads.visit(ast.parse(path.read_text(), filename=str(path)))
+                reads.visit(
+                    ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+                )
         assert reads.found == SOURCE

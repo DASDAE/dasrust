@@ -212,9 +212,10 @@ fn lex(text: &str) -> Option<Vec<Token>> {
     (!touching).then_some(out)
 }
 
-/// A number from `start`: digits, and a point and digits; None for one
-/// written otherwise or touching a name or point, which pint's rewrites
-/// and Python's tokenizer read in their own ways.
+/// A number from `start`: digits, and a point and digits, and a power of
+/// ten (`1e-9`); None for one written otherwise or touching a name or
+/// point, which pint's rewrites and Python's tokenizer read in their own
+/// ways, and for one past float64.
 fn number(chars: &[char], start: usize) -> Option<(Num, usize)> {
     let digits = |from: usize| {
         let n = chars[from..]
@@ -228,6 +229,13 @@ fn number(chars: &[char], start: usize) -> Option<(Num, usize)> {
     if chars.get(end) == Some(&'.') && chars.get(end + 1).is_some_and(char::is_ascii_digit) {
         end = digits(end + 1);
     }
+    if matches!(chars.get(end), Some('e' | 'E')) {
+        let signed = matches!(chars.get(end + 1), Some('+' | '-'));
+        let from = end + 1 + usize::from(signed);
+        if chars.get(from).is_some_and(char::is_ascii_digit) {
+            end = digits(from);
+        }
+    }
     let touching = chars.get(end).is_some_and(|&c| c == '.' || starts_name(c));
     let leading_zero = chars[start] == '0' && whole - start > 1;
     if touching || leading_zero {
@@ -236,7 +244,7 @@ fn number(chars: &[char], start: usize) -> Option<(Num, usize)> {
     let text: String = chars[start..end].iter().collect();
     let number = match end == whole {
         true => Num::Int(text.parse().ok()?),
-        false => Num::Float(text.parse().ok()?),
+        false => Num::Float(text.parse().ok().filter(|x: &f64| x.is_finite())?),
     };
     Some((number, end))
 }
@@ -273,6 +281,9 @@ mod tests {
         assert_eq!(shown("m per s").as_deref(), Some("m Div s End"));
         assert_eq!(shown("m**0.5").as_deref(), Some("m Pow 0.5 End"));
         assert_eq!(shown("1 / s").as_deref(), Some("1 Div s End"));
+        assert_eq!(shown("1e3 m").as_deref(), Some("1000.0 m End"));
+        assert_eq!(shown("1.5E-9/s").as_deref(), Some("1.5e-09 Div s End"));
+        assert_eq!(shown("1e-9").as_deref(), Some("1e-09 End"));
     }
 
     #[test]
@@ -285,7 +296,10 @@ mod tests {
             "m squared",
             "sq m",
             "2m",
-            "1e3 m",
+            "1e3m",
+            "1e m",
+            "1e-m",
+            "1e400 m",
             "m.s",
             "m\ts",
             "m//s",

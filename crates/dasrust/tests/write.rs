@@ -303,40 +303,49 @@ fn a_rate_that_parts_the_records_says_so() {
     );
 }
 
+/// `count` samples at 100.00009 Hz, the first sample `from` of a trace.
+/// Written as 100 Hz, they are half a step off after 555,556.
+fn fast(from: i64, count: usize) -> Patch {
+    let step = Ratio::new(i128::from(SECOND) * 100_000, 10_000_009);
+    let start = START + (step * i128::from(from)).round().to_integer() as i64;
+    trace(vec![0i32; count], A, start, step)
+}
+
 #[test]
 fn a_rounded_rate_keeps_every_sample_in_place() {
-    // written as 100 Hz, which is half a step off after 555,556 samples
     let round = Mseed::default().round_times(true);
-    let off = Ratio::new(i128::from(SECOND) * 100_000, 10_000_009);
-    let long = trace(vec![0i32; 600_000], A, START, off);
+    let long = fast(0, 600_000);
     assert_eq!(
         why(long.write_mseed_to(&mut vec![], &round)),
         "channel 0, FDSN:XX_STA_00_H_H_Z: rounded to the microsecond and to a rate of 100.0 Hz, \
          its times would move by more than half its step of 0.0099999910000081 s by the last \
          sample; version 3 holds them"
     );
+    fast(0, 500_000)
+        .write_mseed_to(&mut vec![], &round)
+        .unwrap();
     let dir = Dir::new();
     let path = dir.file("out.mseed");
     long.write_mseed(&path, &Mseed::default().version(3))
         .unwrap();
     assert_eq!(times(&lone(&path)), times(&long));
-    let part = |from: i64, count| {
-        let start = START + (off * i128::from(from)).round().to_integer() as i64;
-        trace(vec![0i32; count], A, start, off)
-    };
-    part(0, 500_000).write_mseed(&path, &round).unwrap();
-    let write = |members: Vec<Patch>| {
+}
+
+#[cfg(feature = "spool")]
+#[test]
+fn members_of_a_rounded_rate_keep_their_place_joined() {
+    let write = |members: [Patch; 2]| {
         let spool = dasrust::Spool::new(members).unwrap();
-        spool.write_mseed_to(&mut vec![], &round)
+        spool.write_mseed_to(&mut vec![], &Mseed::default().round_times(true))
     };
-    // a program that joins members counts their times by the rate too
-    let refused = why(write(vec![part(300_000, 300_000), part(0, 300_000)]));
+    let refused = why(write([fast(300_000, 300_000), fast(0, 300_000)]));
     assert!(
         refused.contains("members that touch would move"),
         "{refused}"
     );
-    write(vec![part(0, 200_000), part(200_000, 200_000)]).unwrap();
-    write(vec![part(0, 300_000), part(300_010, 300_000)]).unwrap();
+    write([fast(0, 200_000), fast(200_000, 200_000)]).unwrap();
+    // ten samples missing: not joined
+    write([fast(0, 300_000), fast(300_010, 300_000)]).unwrap();
 }
 
 #[test]

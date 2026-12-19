@@ -6,6 +6,7 @@
 
 mod attrs;
 pub mod detect;
+mod ruled;
 
 use std::path::Path;
 use std::sync::Arc;

@@ -69,7 +69,24 @@ Differences from dascore, which the parity tests leave out:
 
 `read(path)`, `scan(path)` and `get_format(path)` read a file as dascore 1.0.0b1 reads it, with no Python. The code is in the facade (`read/`), marked to move into the core's `io::native` after A2 merges.
 
-- **Detection.** `READERS` lists dascore's 61 readers in the order it tries them for a file of no extension, with each one's preferred extensions and default snap. A file's extension, as spelled and as Python's `Path.suffix` finds it, puts the readers preferring it first, the order otherwise kept (`detection_order`). Each reader's native detector answers in turn. A reader with no native detector is skipped, as there is nothing to hand it to: a file one of them would claim before any native reader answers is read as the next reader claims it, which renamed copies of every fixture check (section 2.5). A detector's `Ask` is `Error::Undecided`; a file no reader claims is `Unsupported`.
+- **Detection.** `READERS` lists dascore's 61 readers in the order it tries them for a file of no extension, with each one's preferred extensions and default snap. A file's extension, as spelled and as Python's `Path.suffix` finds it, puts the readers preferring it first, the order otherwise kept (`detection_order`). Each reader's native detector answers in turn, and a detector's `Ask` is `Error::Undecided`. A reader with no native detector here never claims an HDF5 file, so it is passed over for one. For any other file it is passed over only where a check of the file's first bytes or its name, the one its dascore detector starts with, rules it out; otherwise the file is `Undecided`, as it would be dascore's to judge (`read/ruled.rs`):
+
+  | reader | passed over unless |
+  |---|---|
+  | DASARROW 1 | the file opens with `ARROW1` or `FF FF FF FF` |
+  | febus_g1_csv 1 | its name's stem has three `_` parts and the file opens with `Param;` |
+  | NETCDF3 1 | it opens with `CDF\x01` or `CDF\x02` |
+  | NokiaOFDR 1 | it opens with `OFDR1MAGIC` |
+  | PICKLE | its first 256 bytes hold `dascore.` |
+  | rsf 1 | the text before `\x0c\x0c\x04` in its first 64 KiB holds no NUL |
+  | sentek 5 | its path ends `.das`, and its first float32s state more than one channel and sample and a flag `int` makes 0 or 1 |
+  | Sintela_Binary 3 | it opens with the sync word `0x11223344` and states version 3 |
+  | Sintela_Protobuf 1 | it opens with `PBUF` |
+  | SR4731 200 | it opens with `Map\0` |
+  | WAV | never: it has no detector |
+  | WITSML 1.4.0.0, 1.4.1.1 | it opens with a UTF-16 mark, or after a UTF-8 one and whitespace with `<` and a name, `?` or `!` |
+
+  A file of no extension or an SDS name meets DASARROW and febus_g1_csv before MSEED 3, those to rsf before SAC 7, and all but WITSML 1.4.0.0 before MSEED 2 and SAC 6; the checks rule each of them out for every miniSEED and SAC file the tests write, so those still read under such names. A file no reader claims is `Unsupported`.
 - **Reading.** The format's kernel finds the file's patches under the format's default snap, `max_shift` 0.2 and `MAX_INDEX_RUNS`. A kernel's decline is `Error::Declined`; a format with no kernel, and DASDAE, whose decoder is not run yet, are `Unsupported`. Units are the file's strings, trimmed, until L4, and warnings a kernel issues are dropped.
 - **Ids** are stamped as dasrust's Python reads stamp them: from the canonical path, the file's size and mtime, each patch's named key and its position.
 - **Attrs.** The payload's fields over the shared ones, each named unit conversion run where the units already agree, then `PatchAttrs`' own fields in order (`base_attrs`, defaults where unstated), then the rest, then the ids. `dims` and the retired id names are taken off, as dascore's validation takes them. Attrs are complete where the payload's class is `PatchAttrs` and every value is one `PatchAttrs` keeps as stated (text, numbers, times, a one-element array unpacked); a units string `PatchAttrs` would parse, a conversion, an array, or another attrs class makes them raw.

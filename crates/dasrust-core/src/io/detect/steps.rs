@@ -3,7 +3,7 @@
 //! dascore's.
 
 use super::{Answer, Detector};
-use crate::io::h5::File;
+use crate::io::file::File;
 
 /// One reader of detection's order.
 #[derive(Clone, Debug, PartialEq, Eq)]

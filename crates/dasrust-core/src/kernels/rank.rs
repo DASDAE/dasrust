@@ -152,7 +152,7 @@ impl Median {
         };
         let large = crate::pool::splits(x.len() * self.count());
         let zip = ndarray::Zip::indexed(out.axis_iter_mut(outer));
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(threaded)]
         if large {
             crate::pool::install(|| zip.par_for_each(rows));
             return true;

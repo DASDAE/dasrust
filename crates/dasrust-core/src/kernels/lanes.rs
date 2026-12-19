@@ -251,7 +251,7 @@ pub fn lanes_into<T: Sync, U: Send>(
 ) {
     let zip = Zip::from(out.lanes_mut(Axis(axis))).and(x.lanes(Axis(axis)));
     let large = crate::pool::splits(x.len());
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if large {
         crate::pool::install(|| zip.par_for_each(|o, i| f(i, o)));
         return;
@@ -269,7 +269,7 @@ pub fn each_lane<T: Sample>(
 ) {
     let large = crate::pool::splits(x.len());
     let zip = Zip::from(x.lanes_mut(Axis(axis)));
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if large {
         crate::pool::install(|| zip.par_for_each(f));
         return;
@@ -289,7 +289,7 @@ pub fn reduce_lanes<T: Sample>(
     let mut out = like(&x.index_axis(Axis(axis), 0));
     let zip = Zip::from(&mut out).and(x.lanes(Axis(axis)));
     let large = crate::pool::splits(x.len());
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if large {
         crate::pool::install(|| zip.par_for_each(|o, i| *o = f(i)));
         return out;
@@ -315,7 +315,7 @@ pub fn in_blocks<L: Send>(
             declined.store(true, Relaxed);
         }
     };
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if crate::pool::splits(len) {
         use rayon::prelude::*;
         crate::pool::install(|| lanes.par_chunks_mut(width).enumerate().for_each(each));
@@ -356,7 +356,7 @@ fn strided_all<T: Sample>(array: &ArrayViewD<'_, T>, holds: impl Fn(T) -> bool +
     let lane =
         |all: bool, lane: ArrayView1<'_, T>| all & lane.iter().fold(true, |all, &x| all & holds(x));
     let zip = Zip::from(array.lanes(Axis(axis)));
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if crate::pool::splits(array.len()) {
         return crate::pool::install(|| zip.par_fold(|| true, lane, |a, b| a & b));
     }

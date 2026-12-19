@@ -5,7 +5,7 @@
 
 use super::{Answer, D};
 use crate::io::bytes;
-use crate::io::h5::File;
+use crate::io::file::File;
 use crate::io::kernels::{segy, tdms};
 
 /// The first `len` bytes of a file, or fewer where it is shorter.

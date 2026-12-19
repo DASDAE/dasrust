@@ -3,12 +3,13 @@
 //! coordinates along channel, and windows of its float32 samples.
 
 use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
-use super::header::{days_from_civil, py_space};
 use super::{Kernel, manager, text_coord};
 use crate::coords::build::{self, Step};
 use crate::coords::stored::{self, Ask, Decode, exact_fraction};
-use crate::io::bytes::{self, Header as Bytes, Order, Value};
-use crate::io::h5::{Decline, File, Result, declined};
+use crate::io::bytes::{self, Header as Bytes, Order, Value, py_space};
+use crate::io::decline::{Decline, Result, declined};
+use crate::io::file::File;
+use crate::values::calendar::days_from_civil;
 use crate::values::exact::decimal;
 use crate::values::{Column, CoordDType, DType, FloatTy, Frac, Num};
 

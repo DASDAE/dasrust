@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use dasrust_core::error::Error as CoreError;
-use dasrust_core::io::kernels::dasdae::DASDAE;
+use dasrust_core::io::kernels::hdf5::dasdae::DASDAE;
 use dasrust_core::io::kernels::{Failure, KERNELS, Kernel, Natives};
 use dasrust_core::kernels::dense::Dense;
 use dasrust_core::lazy::fill::{self, Host, Place};

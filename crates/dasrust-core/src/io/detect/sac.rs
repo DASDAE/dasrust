@@ -2,7 +2,7 @@
 //! the file is a SAC binary file, HDF5 or not.
 
 use super::{Answer, D};
-use crate::io::h5::File;
+use crate::io::file::File;
 use crate::io::kernels::sac;
 
 pub fn detect(file: &File) -> D<Answer> {

@@ -96,6 +96,19 @@ def _dtypes(dc, root):
     return _indexed(dc, root, patches).chunk(time=None)
 
 
+def _big_endian(dtype):
+    """Members stored big-endian, merged in native byte order, as numpy joins
+    them.
+    """
+
+    def chunked(dc, root):
+        patches = [_patch(k) for k in range(3)]
+        patches = [p.new(data=p.data.astype(dtype)) for p in patches]
+        return _indexed(dc, root, patches).chunk(time=None)
+
+    return chunked
+
+
 def _hive(dc, root):
     """Files under a hive folder naming their station."""
     folder = Path(tempfile.mkdtemp(dir=root, prefix=dc.__name__)) / "station=S9"
@@ -143,6 +156,8 @@ FROM_ROWS = {
     "members promoted in order": _promoted,
     "one file of several patches": _one_file,
     "members of two dtypes": _dtypes,
+    "big-endian members": _big_endian(">f8"),
+    "big-endian complex members": _big_endian(">c16"),
     "hive attrs": _hive,
     "ids off": _no_ids,
     "text": _texts,

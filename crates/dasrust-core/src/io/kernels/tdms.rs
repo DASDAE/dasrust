@@ -6,12 +6,13 @@
 //! states, which the file's segments share.
 
 use super::found::{Constant, Ctx, Field, Fields, Found, Make, NameSet, Named, Patch, Payload};
-use super::header::{days_from_civil, py_space};
 use super::{Kernel, manager};
 use crate::coords::build::{self, Range, Step};
 use crate::coords::stored::step_from_rate;
-use crate::io::bytes::{self, Block, Cursor, Order};
-use crate::io::h5::{Decline, File, Result, declined};
+use crate::io::bytes::{self, Block, Cursor, Order, py_space};
+use crate::io::decline::{Decline, Result, declined};
+use crate::io::file::File;
+use crate::values::calendar::days_from_civil;
 use crate::values::{CoordDType, DType, FloatTy, IntTy, Num};
 
 /// The bytes of a segment's lead-in.

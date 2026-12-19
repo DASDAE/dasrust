@@ -1,25 +1,13 @@
 //! The native kernels: formats whose metadata and data the engine reads
 //! itself, and the reader the lazy fill asks for stored members of them.
 
-pub mod ap_sensing;
-pub mod dasdae;
-pub mod dashdf5;
-pub mod febus;
 pub mod found;
-pub mod gdr;
-pub mod h5simple;
-pub mod header;
+#[cfg(feature = "hdf5")]
+pub mod hdf5;
 pub mod mseed;
-pub mod neubrex;
-pub mod nokia;
-pub mod odh4;
-pub mod optodas;
-pub mod prodml;
 pub mod sac;
 pub mod segy;
-pub mod silixa;
 pub mod tdms;
-pub mod terra15;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,14 +16,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::coords::Coord;
 use crate::coords::string::StringCoord;
-use crate::io::file::read_exact_at;
-use crate::io::h5::{self, Decline, Elem, File, Obj, Result, declined, read};
+use crate::io::decline::{Decline, Result};
+use crate::io::file::{File, read_exact_at};
+use crate::io::plain;
 use crate::lazy::fill::Readers;
-use crate::lazy::source::{Identity, Layout, Stat, Stored, identity_of_open, stat_of_open};
+use crate::lazy::source::{Identity, Stat, Stored, identity_of_open, stat_of_open};
 use crate::manager::CoordManager;
 use crate::manager::build;
 use crate::pool::locked;
-use crate::values::{CoordDType, Store};
+use crate::values::CoordDType;
 use found::{Ctx, Found};
 
 /// A format the engine reads natively.
@@ -62,7 +51,7 @@ pub trait Kernel: Sync {
 }
 
 static READS: AtomicUsize = AtomicUsize::new(0);
-static FOUND: AtomicUsize = AtomicUsize::new(0);
+static DECODED: AtomicUsize = AtomicUsize::new(0);
 
 /// How many windows native kernels have read so far.
 pub fn reads() -> usize {
@@ -71,60 +60,19 @@ pub fn reads() -> usize {
 
 /// How many files native kernels have decoded so far.
 pub fn decoded() -> usize {
-    dasdae::decoded() + FOUND.load(Ordering::Relaxed)
+    DECODED.load(Ordering::Relaxed)
+}
+
+/// Count a file a kernel decoded.
+fn count_decoded() {
+    DECODED.fetch_add(1, Ordering::Relaxed);
 }
 
 /// A kernel's patches of a file, counted where it decodes them.
 pub fn found(kernel: &dyn Kernel, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let out = kernel.found(file, ctx)?;
-    FOUND.fetch_add(1, Ordering::Relaxed);
+    count_decoded();
     Ok(out)
-}
-
-/// Where plain reads find a dataset's rows, with its shape, as
-/// `_dataset_source` states them.
-pub fn layout_of(obj: &Obj) -> Option<(Layout, Vec<u64>)> {
-    let info = obj.info()?;
-    Some((info.layout.clone()?, info.shape.clone()))
-}
-
-/// Every dascore constant the kernels hold copies of.
-pub fn constants() -> impl Iterator<Item = &'static (&'static str, found::Constant)> {
-    prodml::CONSTANTS
-        .iter()
-        .chain(febus::CONSTANTS)
-        .chain(silixa::CONSTANTS)
-        .chain(tdms::CONSTANTS)
-        .chain(segy::CONSTANTS)
-        .chain(gdr::CONSTANTS)
-        .chain(odh4::CONSTANTS)
-        .chain(h5simple::CONSTANTS)
-        .chain(dashdf5::CONSTANTS)
-}
-
-/// A group's members, as (name, is a group).
-pub fn members(obj: &Obj) -> Result<Vec<(String, bool)>> {
-    match obj.listed()? {
-        Some(m) => Ok(m.to_vec()),
-        None => declined("a dataset where a group belongs"),
-    }
-}
-
-/// A group's member, declined where it has none of the name.
-pub fn child(file: &File, obj: &Obj, name: &str) -> Result<Arc<Obj>> {
-    file.obj(&format!("{}/{name}", obj.path.trim_end_matches('/')))?
-        .ok_or_else(|| Decline::new("a member not found"))
-}
-
-/// The dtype a dataset of numbers is stored as.
-pub fn dtype_of(obj: &Obj) -> Result<CoordDType> {
-    let Some(Elem::Num(num, big)) = obj.info().map(|i| i.elem) else {
-        return declined("data of a type not read natively");
-    };
-    Ok(CoordDType {
-        dtype: num.dtype(),
-        big_endian: big,
-    })
 }
 
 /// A patch's coordinates, each on the dimension it names (on its own name
@@ -142,93 +90,76 @@ pub fn text_coord(labels: &[String]) -> Result<Coord> {
     Ok(Coord::Text(Arc::new(StringCoord::of_labels(labels)?)))
 }
 
-/// Every value of a dataset of numbers, in C order.
-pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
-    let (ds, info) = obj.dataset().ok_or_else(|| Decline::new("a group"))?;
-    let Elem::Num(num, big) = info.elem else {
-        return Err(Decline::new("values of a type not read natively"));
-    };
-    let shape = h5::sizes(&info.shape)?;
-    h5::bytes_of(&info.shape, num.size())?;
-    let store = Store::new(num.dtype(), big, shape, ds.read_raw_bytes()?);
-    store
-        .column()
-        .cloned()
-        .ok_or_else(|| Decline::new("values not read"))
-}
-
-/// Declined where a dataset states more samples than its file could hold
-/// (an unwritten or corrupt array's shape), so a reader making labels
-/// from its shape makes no more than the file holds values.
-pub fn holds(file: &File, data: &Obj) -> Result<()> {
-    let info = data.info().ok_or_else(|| Decline::new("a group"))?;
-    let samples = info.shape.iter().try_fold(1u64, |n, &k| n.checked_mul(k));
-    let item = match info.elem {
-        Elem::Num(num, _) => num.size() as u64,
-        _ => 1,
-    };
-    h5::held(file.stat.size, samples.unwrap_or(u64::MAX), item).map(|_| ())
-}
-
-/// Declined where a patch's coordinates do not shape its stored data, as
-/// dascore's read of it then raises.
-pub fn fits(coords: &CoordManager, data: &Obj) -> Result<()> {
-    let shape = coords.shape()?;
-    let stored = data.info().map(|i| &i.shape[..]).unwrap_or_default();
-    if shape.len() != stored.len() || shape.iter().zip(stored).any(|(a, b)| *a as u64 != *b) {
-        return declined("coordinates of another shape than the data");
-    }
-    Ok(())
-}
-
-/// A window of the dataset a key names, or of `default` where the key is
-/// empty, read as stored (`H5ArrayMixin.read_array`).
-pub fn keyed_window(
-    file: &File,
-    key: &str,
-    default: &str,
-    windows: &[(u64, u64)],
-    dtype: &CoordDType,
-    out: &mut [u8],
-) -> Result<()> {
-    let path = if key.is_empty() { default } else { key };
-    let data = file
-        .obj(path)?
-        .ok_or_else(|| Decline::new("no dataset at the key"))?;
-    if dtype_of(&data)? != *dtype {
-        return declined("data of another dtype");
-    }
-    let (ds, info) = data.dataset().ok_or_else(|| Decline::new("a group"))?;
-    read::stored_window(file, ds, info, windows, out)
-}
-
 /// Every kernel.
 pub const KERNELS: &[&dyn Kernel] = &[
-    &dasdae::DASDAE,
-    &prodml::PRODML,
-    &prodml::PRODML_FLAT,
-    &febus::FEBUS,
-    &febus::FEBUS_BSL,
-    &febus::FEBUS_MTX,
-    &febus::FEBUS_T1,
-    &terra15::TERRA15,
-    &optodas::OPTODAS,
-    &silixa::SILIXA_H5,
-    &silixa::SILIXA_CARINA,
-    &silixa::SILIXA_IDAS2,
+    #[cfg(feature = "hdf5")]
+    &hdf5::dasdae::DASDAE,
+    #[cfg(feature = "hdf5")]
+    &hdf5::prodml::PRODML,
+    #[cfg(feature = "hdf5")]
+    &hdf5::prodml::PRODML_FLAT,
+    #[cfg(feature = "hdf5")]
+    &hdf5::febus::FEBUS,
+    #[cfg(feature = "hdf5")]
+    &hdf5::febus::FEBUS_BSL,
+    #[cfg(feature = "hdf5")]
+    &hdf5::febus::FEBUS_MTX,
+    #[cfg(feature = "hdf5")]
+    &hdf5::febus::FEBUS_T1,
+    #[cfg(feature = "hdf5")]
+    &hdf5::terra15::TERRA15,
+    #[cfg(feature = "hdf5")]
+    &hdf5::optodas::OPTODAS,
+    #[cfg(feature = "hdf5")]
+    &hdf5::silixa::SILIXA_H5,
+    #[cfg(feature = "hdf5")]
+    &hdf5::silixa::SILIXA_CARINA,
+    #[cfg(feature = "hdf5")]
+    &hdf5::silixa::SILIXA_IDAS2,
     &sac::SAC,
     &mseed::MSEED,
     &tdms::TDMS,
     &segy::SEGY,
-    &ap_sensing::AP_SENSING,
-    &neubrex::NEUBREX_DAS,
-    &neubrex::NEUBREX_RFS,
-    &gdr::GDR,
-    &odh4::ODH4,
-    &nokia::NOKIA_H5,
-    &h5simple::H5SIMPLE,
-    &dashdf5::DASHDF5,
+    #[cfg(feature = "hdf5")]
+    &hdf5::ap_sensing::AP_SENSING,
+    #[cfg(feature = "hdf5")]
+    &hdf5::neubrex::NEUBREX_DAS,
+    #[cfg(feature = "hdf5")]
+    &hdf5::neubrex::NEUBREX_RFS,
+    #[cfg(feature = "hdf5")]
+    &hdf5::gdr::GDR,
+    #[cfg(feature = "hdf5")]
+    &hdf5::odh4::ODH4,
+    #[cfg(feature = "hdf5")]
+    &hdf5::nokia::NOKIA_H5,
+    #[cfg(feature = "hdf5")]
+    &hdf5::h5simple::H5SIMPLE,
+    #[cfg(feature = "hdf5")]
+    &hdf5::dashdf5::DASHDF5,
 ];
+
+/// Every dascore constant the kernels hold copies of.
+pub fn constants() -> impl Iterator<Item = &'static (&'static str, found::Constant)> {
+    const BY_KERNEL: &[&[(&str, found::Constant)]] = &[
+        #[cfg(feature = "hdf5")]
+        hdf5::prodml::CONSTANTS,
+        #[cfg(feature = "hdf5")]
+        hdf5::febus::CONSTANTS,
+        #[cfg(feature = "hdf5")]
+        hdf5::silixa::CONSTANTS,
+        tdms::CONSTANTS,
+        segy::CONSTANTS,
+        #[cfg(feature = "hdf5")]
+        hdf5::gdr::CONSTANTS,
+        #[cfg(feature = "hdf5")]
+        hdf5::odh4::CONSTANTS,
+        #[cfg(feature = "hdf5")]
+        hdf5::h5simple::CONSTANTS,
+        #[cfg(feature = "hdf5")]
+        hdf5::dashdf5::CONSTANTS,
+    ];
+    BY_KERNEL.iter().flat_map(|c| c.iter())
+}
 
 /// The kernel standing for a dascore format and version.
 pub fn kernel(format: &str, version: &str) -> Option<&'static dyn Kernel> {
@@ -384,7 +315,7 @@ impl Natives {
         let item = stored.dtype.dtype.itemsize();
         let read_at = |buf: &mut [u8], at: u64| read_exact_at(raw, buf, at);
         same(Some(*found), *held_identity)
-            && read::by_offsets(read_at, layout, extent, windows, item, out).is_ok()
+            && plain::by_offsets(read_at, layout, extent, windows, item, out).is_ok()
             && same(stat_of_open(raw), identity_of_open(raw))
     }
 
@@ -443,94 +374,59 @@ impl Readers for Natives {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, SystemTime};
-
     use super::*;
-    use crate::lazy::source::{OnChange, stat_of};
-    use crate::values::DType;
 
     #[test]
     fn kernel_selection_matches_both_format_and_version() {
-        for (format, version, name) in [
-            ("sEgY", "2.1", "segy"),
-            ("DaSdAe", "1", "dasdae"),
-            ("DASDAE", "2", "dasdae"),
-        ] {
-            assert_eq!(kernel(format, version).unwrap().name(), name);
-        }
+        assert_eq!(kernel("sEgY", "2.1").unwrap().name(), "segy");
         assert!(kernel("segy", "unsupported").is_none());
         assert!(kernel("unknown", "2.1").is_none());
         assert!(kernel("segy", "2.1 ").is_none());
     }
 
     #[test]
-    fn readers_reuse_parsed_and_explicitly_held_files() {
-        let held = Arc::new(h5::layout_fixture());
-        let path = &held.path;
-        let readers = Natives::default();
-        let file = readers.file(path).unwrap();
-        assert!(Arc::ptr_eq(&file, &readers.file(path).unwrap()));
-
-        let readers = Natives::default();
-        readers.hold(held.clone());
-        assert!(Arc::ptr_eq(&held, &readers.file(path).unwrap()));
-    }
-
-    #[test]
-    fn parsed_reads_require_supported_formats_and_matching_stats() {
-        let file = h5::layout_fixture();
-        let data = file.obj("/rows").unwrap().unwrap();
-        let mut stored = Stored {
-            path: file.path.to_str().unwrap().into(),
-            format: "H5Simple".into(),
-            version: "1".into(),
-            key: "/rows".into(),
-            origin_id: "".into(),
-            dtype: dtype_of(&data).unwrap(),
-            layout: None,
-            stat: Some(file.stat),
-            on_change: OnChange::Refuse,
-            plain: None,
-        };
-        for formats in [
-            vec![],
-            vec![("SEGY".into(), "1".into())],
-            vec![("H5SIMPLE".into(), "2".into())],
-        ] {
-            assert!(!Natives::new(formats).claims(&stored));
-        }
-        let readers = Natives::new(vec![("H5SIMPLE".into(), "1".into())]);
-        assert!(readers.claims(&stored));
-        let mut out = [0u8; 4];
-        assert!(readers.read(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out));
-        assert_eq!(out, [6, 0, 7, 0]);
-
-        stored.stat.as_mut().unwrap().size += 1;
-        out.fill(0xbb);
-        assert!(!readers.read(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out));
-        assert_eq!(out, [0xbb; 4]);
-        // why, asked once
-        let path = Path::new(&*stored.path);
-        let why = "a file changed since it was read";
-        assert!(matches!(readers.failure(path), Some(Failure::Declined(w)) if w == why));
-        assert!(readers.failure(path).is_none());
-        // a file that is not there, whose error is kept
-        stored.path = format!("{}.missing", stored.path).into();
-        assert!(!readers.read(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out));
-        let missing = readers.failure(Path::new(&*stored.path));
-        assert!(
-            matches!(missing, Some(Failure::Io(e)) if e.kind() == std::io::ErrorKind::NotFound)
+    fn kernels_keep_their_order() {
+        const BYTES: [&str; 4] = ["sac", "mseed", "tdms", "segy"];
+        let present = |name: &&str| cfg!(feature = "hdf5") || BYTES.contains(name);
+        let kernels = [
+            "dasdae",
+            "prodml",
+            "prodml_flat",
+            "febus",
+            "febus_bsl_h5",
+            "febus_mtx_h5",
+            "febus_t1",
+            "terra15",
+            "optodas",
+            "silixa_h5",
+            "silixa_carina",
+            "silixa_idas2",
+            "sac",
+            "mseed",
+            "tdms",
+            "segy",
+            "ap_sensing",
+            "neubrex_das",
+            "neubrex_rfs",
+            "gdr",
+            "odh4",
+            "nokia_h5",
+            "h5simple",
+            "dashdf5",
+        ];
+        let listed: Vec<_> = KERNELS.iter().map(|k| k.name()).collect();
+        assert_eq!(
+            listed,
+            kernels.into_iter().filter(present).collect::<Vec<_>>()
         );
-    }
-
-    #[test]
-    fn a_file_held_replaces_one_held_at_its_path() {
-        let first = Arc::new(h5::layout_fixture());
-        let readers = Natives::default();
-        readers.hold(first.clone());
-        let second = Arc::new(File::open(&first.path).unwrap().unwrap());
-        readers.hold(second.clone());
-        assert!(Arc::ptr_eq(&second, &readers.file(&first.path).unwrap()));
+        let groups = [
+            "prodml", "febus", "silixa", "tdms", "segy", "gdr", "odh4", "h5simple", "dashdf5",
+        ];
+        let mut held: Vec<_> = constants()
+            .map(|(name, _)| name.split('.').next().unwrap())
+            .collect();
+        held.dedup();
+        assert_eq!(held, groups.into_iter().filter(present).collect::<Vec<_>>());
     }
 
     #[test]
@@ -551,113 +447,5 @@ mod tests {
         let again = held.get(&path(1));
         assert!(!Arc::ptr_eq(&again, &held.get(&path(0))));
         assert_eq!(held.files.len(), HELD_FILES);
-    }
-
-    #[test]
-    fn plain_reads_need_the_stat_their_source_records() {
-        // A file of three rows of two u32 that is not HDF5, so only reads by
-        // the offsets its source records find them.
-        let dir = std::env::temp_dir().join(format!("dasrust-plain-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("rows.bin");
-        let rows: Vec<u8> = (0..24).collect();
-        std::fs::write(&path, [vec![0xee; 10], rows.clone()].concat()).unwrap();
-        let (dtype, big_endian) = DType::parse("<u4").unwrap();
-        let stored = Stored {
-            path: path.to_str().unwrap().into(),
-            format: "PRODML".into(),
-            version: "2.1".into(),
-            key: "".into(),
-            origin_id: "".into(),
-            dtype: CoordDType { dtype, big_endian },
-            layout: Some(Layout {
-                offsets: vec![10],
-                chunk_rows: 3,
-            }),
-            stat: stat_of(&path),
-            on_change: OnChange::Refuse,
-            plain: None,
-        };
-        let natives = Natives::new(vec![("PRODML".into(), "2.1".into())]);
-        let read = |natives: &Natives| {
-            let mut out = vec![0u8; 8];
-            natives
-                .read(&stored, &[(1, 2), (0, 2)], &[3, 2], &mut out)
-                .then_some(out)
-        };
-        assert_eq!(read(&natives).as_deref(), Some(&rows[8..16]));
-        // rewritten in place: the fill holding it open, and the next one,
-        // find another stat and read nothing stale
-        std::fs::write(&path, vec![0u8; 34]).unwrap();
-        let later = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
-        let file = std::fs::File::options().write(true).open(&path).unwrap();
-        file.set_modified(later).unwrap();
-        assert_eq!(read(&natives), None);
-        assert_eq!(read(&Natives::new(natives.formats.clone())), None);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "Miri's stat states no inode, which tells the files apart"
-    )]
-    fn found_rows_need_the_file_they_were_found_in() {
-        // Rows the engine found are read only from the very file it found
-        // them in: another file of the same size and time, or the same file
-        // written again with its time put back, is not read by them.
-        let dir = std::env::temp_dir().join(format!("dasrust-found-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("rows.bin");
-        let rows: Vec<u8> = (0..24).collect();
-        std::fs::write(&path, [vec![0xee; 10], rows.clone()].concat()).unwrap();
-        let opened = || std::fs::File::open(&path).unwrap();
-        let (dtype, big_endian) = DType::parse("<u4").unwrap();
-        let stat = stat_of(&path).unwrap();
-        let stored = Stored {
-            path: path.to_str().unwrap().into(),
-            format: "PRODML".into(),
-            version: "2.1".into(),
-            key: "".into(),
-            origin_id: "".into(),
-            dtype: CoordDType { dtype, big_endian },
-            layout: None,
-            stat: None,
-            on_change: OnChange::Refuse,
-            plain: Some(crate::lazy::source::Plain {
-                layout: Layout {
-                    offsets: vec![10],
-                    chunk_rows: 3,
-                },
-                stat,
-                identity: identity_of_open(&opened()).unwrap(),
-            }),
-        };
-        let formats = vec![("PRODML".to_string(), "2.1".to_string())];
-        let read = || {
-            let mut out = vec![0u8; 8];
-            Natives::new(formats.clone())
-                .read(&stored, &[(1, 2), (0, 2)], &[3, 2], &mut out)
-                .then_some(out)
-        };
-        assert_eq!(read().as_deref(), Some(&rows[8..16]));
-        let as_found = |file: &std::fs::File| {
-            let at = SystemTime::UNIX_EPOCH + Duration::from_nanos(stat.mtime_ns as u64);
-            file.set_modified(at).unwrap();
-            assert_eq!(stat_of(&path), Some(stat));
-        };
-        // the same file written in place, its time put back
-        let file = std::fs::File::options().write(true).open(&path).unwrap();
-        std::io::Write::write_all(&mut &file, &[0x11; 34]).unwrap();
-        as_found(&file);
-        assert_eq!(read(), None);
-        // another file put in its place, at the same size and time
-        let other = dir.join("other.bin");
-        std::fs::write(&other, [vec![0xee; 10], rows.clone()].concat()).unwrap();
-        std::fs::rename(&other, &path).unwrap();
-        as_found(&opened());
-        assert_eq!(read(), None);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

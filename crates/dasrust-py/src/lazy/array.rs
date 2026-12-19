@@ -41,14 +41,32 @@ fn taken<'py>(py: Python<'py>, first: i64, step: i64, length: i64) -> PyResult<B
 pub struct LazyArray {
     recipe: Recipe,
     cache: PyOnceLock<Py<PyAny>>,
+    /// Whether dascore's patch of the same source holds the values in
+    /// memory, as it holds a row of a spool of no backend and what is taken
+    /// of one: such values print read, where dascore's lazy array is
+    /// described unread.
+    eager: bool,
 }
 
 impl LazyArray {
-    fn of(recipe: Recipe) -> LazyArray {
+    fn of(recipe: Recipe, eager: bool) -> LazyArray {
         LazyArray {
             recipe,
             cache: PyOnceLock::new(),
+            eager,
         }
+    }
+
+    /// A lazy array of `data`, an array, a recipe or a source; `eager`
+    /// where dascore's patch of it holds the values in memory.
+    pub(crate) fn of_data(data: &Bound<'_, PyAny>, eager: bool) -> PyResult<LazyArray> {
+        let ndarray = numpy(data.py())?.getattr("ndarray")?;
+        let recipe = if data.is_instance(&ndarray)? {
+            memory_recipe(data)?
+        } else {
+            recipe_of(data)?
+        };
+        Ok(LazyArray::of(recipe, eager))
     }
 
     /// The array, filled on first use; every later use answers from it.
@@ -68,11 +86,16 @@ impl LazyArray {
         self.cache.get(py).is_some()
     }
 
+    /// Whether dascore's patch of the same source holds the values in memory.
+    pub(crate) fn is_eager(&self) -> bool {
+        self.eager
+    }
+
     /// A new lazy array of `recipe`, as a Python object the cycle collector
     /// leaves alone: it traverses none of a lazy array's fields, so the
     /// array closes no cycle it could find, and a rechunk makes millions.
-    pub(crate) fn lazy(py: Python<'_>, recipe: Recipe) -> PyResult<Py<PyAny>> {
-        let out = Py::new(py, LazyArray::of(recipe))?;
+    pub(crate) fn lazy(py: Python<'_>, recipe: Recipe, eager: bool) -> PyResult<Py<PyAny>> {
+        let out = Py::new(py, LazyArray::of(recipe, eager))?;
         // SAFETY: a live object of a collected type, the interpreter attached.
         unsafe { pyo3::ffi::PyObject_GC_UnTrack(out.as_ptr().cast()) };
         Ok(out.into_any())
@@ -292,7 +315,7 @@ impl LazyArray {
             match r.cast::<PySlice>() {
                 Ok(s) => steps.push(s.indices(n as isize)?),
                 _ => {
-                    let whole = LazyArray::of(boxed);
+                    let whole = LazyArray::of(boxed, self.eager);
                     return whole.data(py)?.get_item(PyTuple::new(py, key)?);
                 }
             }
@@ -318,7 +341,7 @@ impl LazyArray {
         for b in stride::blocks(start, step, counts[axis], per) {
             let mut window: Vec<(i64, i64)> = shape.iter().map(|&n| (0, n)).collect();
             window[axis] = b.rows;
-            let block = LazyArray::of(boxed.slice(&window));
+            let block = LazyArray::of(boxed.slice(&window), self.eager);
             let mut each = rest.clone();
             each[axis] = taken(py, b.first, step, b.rows.1 - b.rows.0)?;
             let mut placed: Vec<Bound<'py, PyAny>> = (0..counts.len())
@@ -356,14 +379,8 @@ impl LazyArray {
 #[pymethods]
 impl LazyArray {
     #[new]
-    pub(crate) fn new(data: &Bound<'_, PyAny>) -> PyResult<LazyArray> {
-        let ndarray = numpy(data.py())?.getattr("ndarray")?;
-        let recipe = if data.is_instance(&ndarray)? {
-            memory_recipe(data)?
-        } else {
-            recipe_of(data)?
-        };
-        Ok(LazyArray::of(recipe))
+    fn new(data: &Bound<'_, PyAny>) -> PyResult<LazyArray> {
+        LazyArray::of_data(data, false)
     }
 
     #[getter]
@@ -428,7 +445,8 @@ impl LazyArray {
             return Ok(array.bind(py).get_item(key)?.unbind());
         }
         if let Some(spans) = self.spans(key)? {
-            return Ok(Py::new(py, LazyArray::of(self.recipe.slice(&spans)))?.into_any());
+            let taken = LazyArray::of(self.recipe.slice(&spans), self.eager);
+            return Ok(Py::new(py, taken)?.into_any());
         }
         match self.boxed(key)? {
             Some(boxed) => Ok(self.read_boxed(py, boxed)?.unbind()),
@@ -449,7 +467,7 @@ impl LazyArray {
         match self.axes(axes) {
             Some(order) => {
                 let recipe = self.recipe.transpose(&order).raised(py)?;
-                Ok(Py::new(py, LazyArray::of(recipe))?.into_any())
+                Ok(Py::new(py, LazyArray::of(recipe, self.eager))?.into_any())
             }
             None => Ok(self.data(py)?.call_method1("transpose", axes)?.unbind()),
         }
@@ -471,7 +489,7 @@ impl LazyArray {
         match LazyArray::squeeze_axes(axis).filter(|_| !zero_d) {
             Some(axes) => {
                 let recipe = self.recipe.squeezed(axes.as_deref());
-                LazyArray::lazy(py, recipe.raised(py)?)
+                LazyArray::lazy(py, recipe.raised(py)?, self.eager)
             }
             None => numpy_does(self.data(py)?),
         }
@@ -511,7 +529,7 @@ impl LazyArray {
                 for _ in own.len()..new.len() {
                     recipe = recipe.expand(recipe.ndim());
                 }
-                LazyArray::lazy(py, recipe)
+                LazyArray::lazy(py, recipe, self.eager)
             }
             None => numpy_does(self.data(py)?),
         }
@@ -527,7 +545,7 @@ impl LazyArray {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
         if self.cache.get(py).is_none() && args.is_empty() && kwargs.is_none_or(|x| x.is_empty()) {
-            return LazyArray::lazy(py, self.recipe.slice(&[]));
+            return LazyArray::lazy(py, self.recipe.slice(&[]), self.eager);
         }
         Ok(self.data(py)?.call_method("copy", args, kwargs)?.unbind())
     }
@@ -638,7 +656,7 @@ impl LazyArray {
             return fail(format!("Bounds {shown} fall outside the array."));
         }
         Ok(LazyPieces {
-            array: LazyArray::of(self.recipe.slice(&[])),
+            array: LazyArray::of(self.recipe.slice(&[]), self.eager),
             held: self.cache.get(py).map(|x| x.clone_ref(py)),
             axis: at as usize,
             cuts,
@@ -648,10 +666,8 @@ impl LazyArray {
     /// A lazy array pickles as the array it holds, read once.
     fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let rebuild = py.import("dasrust._engine")?.getattr("lazy_filled")?;
-        PyTuple::new(
-            py,
-            [rebuild, PyTuple::new(py, [self.data(py)?])?.into_any()],
-        )
+        let args = (self.data(py)?, self.eager).into_pyobject(py)?;
+        PyTuple::new(py, [rebuild, args.into_any()])
     }
 }
 
@@ -681,7 +697,7 @@ impl LazyPieces {
         let mut spans = Vec::with_capacity(self.axis + 1);
         spans.extend((0..self.axis).map(|a| (0, recipe.length_of(a))));
         spans.push(span);
-        LazyArray::lazy(py, recipe.slice(&spans))
+        LazyArray::lazy(py, recipe.slice(&spans), self.array.eager)
     }
 }
 
@@ -714,16 +730,19 @@ impl LazyPieces {
     }
 }
 
-/// A lazy array already holding `array`, which becomes read-only.
+/// A lazy array already holding `array`, which becomes read-only; `eager`
+/// where dascore's patch of it holds the values in memory.
 #[pyfunction]
-pub fn lazy_filled(py: Python<'_>, array: &Bound<'_, PyAny>) -> PyResult<LazyArray> {
-    let out = LazyArray::of(memory_recipe(array)?);
+#[pyo3(signature = (array, eager=false))]
+pub fn lazy_filled(py: Python<'_>, array: &Bound<'_, PyAny>, eager: bool) -> PyResult<LazyArray> {
+    let out = LazyArray::of(memory_recipe(array)?, eager);
     array.getattr("flags")?.setattr("writeable", false)?;
     let _ = out.cache.set(py, array.clone().unbind());
     Ok(out)
 }
 
-/// Lazy arrays laid end to end along `axis`, reading nothing.
+/// Lazy arrays laid end to end along `axis`, reading nothing; eager where
+/// any is, as dascore's join of arrays it holds in memory holds its output.
 #[pyfunction]
 #[pyo3(signature = (arrays, axis=0))]
 pub fn lazy_concat(
@@ -751,8 +770,9 @@ pub fn lazy_concat(
             Some(sample_dtype(&result.call1(PyTuple::new(py, dtypes)?)?)?)
         }
     };
+    let eager = arrays.iter().any(|a| a.get().eager);
     dasrust_core::lazy::join::concat(&recipes, axis, promoted)
-        .map(LazyArray::of)
+        .map(|recipe| LazyArray::of(recipe, eager))
         .raised(py)
 }
 

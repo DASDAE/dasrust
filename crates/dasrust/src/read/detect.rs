@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use dasrust_core::io::detect::Answer;
-use dasrust_core::io::h5::File;
+use dasrust_core::io::file::File;
 use dasrust_core::io::readers::{Role, builtin};
 
 use super::ruled::{HEAD_BYTES, rules_out};

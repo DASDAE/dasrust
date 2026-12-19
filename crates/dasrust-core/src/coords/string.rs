@@ -205,10 +205,16 @@ mod tests {
         assert_eq!((c.min(), c.max()), (Some(1), Some(0)));
         assert!(!c.sorted());
         assert_eq!(c.isin(&[encoded([lone])]), [true, false, false]);
-        assert_eq!(c.glob(&Glob::parse("b*")), [false, false, true]);
         assert_eq!(c.text(0), "\u{FFFD}");
         let ab = coord(&[&[a], &[u32::from('b')]]);
         assert_eq!((ab.min(), ab.max()), (Some(0), Some(1)));
+    }
+
+    #[test]
+    fn globs_read_a_lone_surrogate_as_text() {
+        let lone = 0xD800;
+        let c = coord(&[&[lone], &[u32::from('a')], &[u32::from('b'), lone]]);
+        assert_eq!(c.glob(&Glob::parse("b*")), [false, false, true]);
     }
 
     #[test]

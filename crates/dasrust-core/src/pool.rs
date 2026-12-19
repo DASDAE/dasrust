@@ -3,10 +3,13 @@
 //! Its size is `DASRUST_NUM_THREADS` where that is set, else the size set
 //! through `set_threads` before first use, else one thread inside a worker
 //! process and every core elsewhere. Kernels split work only past
-//! `PARALLEL` items, and run on the calling thread where there are no
-//! threads (wasm). The size and the pool belong to the process that made
+//! `PARALLEL` items. The size and the pool belong to the process that made
 //! them: a forked child, which has none of its parent's threads, is a
 //! worker and starts its own.
+//!
+//! Where there are no threads (wasm, or a build without the `parallel`
+//! feature) the pool is the calling thread: one thread, whatever size was
+//! asked, and no work is split.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -18,6 +21,7 @@ pub fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The fewest items a kernel splits across threads.
+#[cfg(any(threaded, test))]
 const PARALLEL: usize = 1 << 16;
 
 thread_local! {
@@ -43,12 +47,15 @@ pub fn alone<R>(f: impl FnOnce() -> R) -> R {
 /// Whether a kernel splits `n` items across the pool: past `PARALLEL`,
 /// outside a job kept to its thread, and where the pool has threads to
 /// split them across, started (rayon's own pool would take them otherwise).
+#[cfg(threaded)]
 pub fn splits(n: usize) -> bool {
-    #[cfg(not(target_family = "wasm"))]
-    let pooled = || threaded::parallel().is_some();
-    #[cfg(target_family = "wasm")]
-    let pooled = || threads() > 1;
-    n >= PARALLEL && !ALONE.get() && pooled()
+    n >= PARALLEL && !ALONE.get() && threaded::parallel().is_some()
+}
+
+/// Never, where there are no threads.
+#[cfg(not(threaded))]
+pub fn splits(_n: usize) -> bool {
+    false
 }
 
 static CHOSEN: AtomicUsize = AtomicUsize::new(0);
@@ -101,6 +108,7 @@ fn started() -> Option<usize> {
 }
 
 /// How many threads the pool runs, starting it if it has not started.
+#[cfg(threaded)]
 pub fn threads() -> usize {
     if let Some(n) = started() {
         return n;
@@ -114,10 +122,24 @@ pub fn threads() -> usize {
 }
 
 /// How many threads the pool runs, or would start with now, fixing neither.
+#[cfg(threaded)]
 pub fn planned() -> usize {
     started().unwrap_or_else(wanted)
 }
 
+/// One, where there are no threads.
+#[cfg(not(threaded))]
+pub fn threads() -> usize {
+    1
+}
+
+/// One, where there are no threads.
+#[cfg(not(threaded))]
+pub fn planned() -> usize {
+    1
+}
+
+#[cfg(threaded)]
 fn wanted() -> usize {
     let chosen = CHOSEN.load(Ordering::Relaxed);
     size_for((chosen > 0).then_some(chosen))
@@ -138,7 +160,7 @@ fn size_for(chosen: Option<usize>) -> usize {
     from_env.or(chosen).unwrap_or_else(default)
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(threaded)]
 mod threaded {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex, TryLockError};
@@ -254,7 +276,7 @@ mod threaded {
 /// inside it (ndarray's among them) split across the engine's threads; on
 /// the calling thread where there is one thread.
 pub fn install<R: Send>(f: impl FnOnce() -> R + Send) -> R {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if let Some(pool) = threaded::parallel() {
         return pool.install(f);
     }
@@ -263,7 +285,7 @@ pub fn install<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 
 /// `f` of `0..n`, in order, split across the pool past `PARALLEL` items.
 pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if splits(n)
         && let Some(pool) = threaded::parallel()
     {
@@ -275,7 +297,7 @@ pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
 /// `f` of `0..n`, in order, one item a task: for few items that each wait
 /// on the system, such as listing directories.
 pub fn each<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if n > 1
         && !ALONE.get()
         && let Some(pool) = threaded::parallel()
@@ -288,7 +310,7 @@ pub fn each<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
 /// Whether `f` holds for all of `0..n`, split across the pool past
 /// `PARALLEL` items.
 pub fn all(n: usize, f: impl Fn(usize) -> bool + Sync + Send) -> bool {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if splits(n)
         && let Some(pool) = threaded::parallel()
     {
@@ -305,7 +327,7 @@ pub fn alongside<R>(
     work: impl Fn(usize) + Sync + Send,
     meanwhile: impl FnOnce() -> R,
 ) -> R {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     if let Some(pool) = threaded::pool() {
         return threaded::alongside(&pool, n, work, meanwhile);
     }
@@ -342,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(threaded)]
     fn work_runs_here_when_no_thread_starts() {
         threaded::REFUSE.set(true);
         locked(&threaded::POOL).take();
@@ -360,31 +382,101 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn no_split_where_no_thread_starts() {
-        // a child, alone, so no other test starts the pool meanwhile
-        let pid = forked(|| {
-            set_threads(Some(2));
-            threaded::REFUSE.set(true);
-            threads() < 2 || !splits(2 * PARALLEL)
+        alone("no_split_where_no_thread_starts", || {
+            // a child, so the pool it refuses is its own
+            let pid = forked(|| {
+                set_threads(Some(2));
+                threaded::REFUSE.set(true);
+                threads() < 2 || !splits(2 * PARALLEL)
+            });
+            assert!(exits_well(pid));
         });
-        assert!(exits_well(pid));
     }
 
     #[test]
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn a_child_forked_before_the_size_is_fixed_is_a_worker() {
-        set_worker(false);
-        let pid = forked(|| {
-            SIZE.store(0, Ordering::Release);
-            CHOSEN.store(0, Ordering::Relaxed);
-            std::env::var_os("DASRUST_NUM_THREADS").is_some() || planned() == 1
-        });
-        assert!(exits_well(pid));
+        alone(
+            "a_child_forked_before_the_size_is_fixed_is_a_worker",
+            || {
+                set_worker(false);
+                let pid = forked(|| {
+                    SIZE.store(0, Ordering::Release);
+                    CHOSEN.store(0, Ordering::Relaxed);
+                    std::env::var_os("DASRUST_NUM_THREADS").is_some() || planned() == 1
+                });
+                assert!(exits_well(pid));
+            },
+        );
+    }
+
+    /// Run `test`, the test `name`, alone in a run of this test binary of
+    /// its own: a child forked while other tests' threads run can inherit
+    /// a lock one of them holds, and wait on it for ever. The run is given
+    /// a minute, then killed with the children it forked.
+    #[cfg(all(unix, threaded))]
+    fn alone(name: &str, test: fn()) {
+        use std::io::Read;
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        const ALONE: &str = "DASRUST_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some_and(|n| n == name) {
+            return test();
+        }
+        let exe = std::env::current_exe().expect("the test binary");
+        let mut run = Command::new(exe)
+            .args([
+                &format!("pool::tests::{name}"),
+                "--exact",
+                "--test-threads=1",
+            ])
+            .env(ALONE, name)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // a group of its own, so a kill reaches the children it forked
+            .process_group(0)
+            .spawn()
+            .expect("the test binary runs");
+        let drain = |mut pipe: Box<dyn Read + Send>| {
+            std::thread::spawn(move || {
+                let mut bytes = vec![];
+                let _ = pipe.read_to_end(&mut bytes);
+                String::from_utf8_lossy(&bytes).into_owned()
+            })
+        };
+        let out = drain(Box::new(run.stdout.take().expect("piped")));
+        let err = drain(Box::new(run.stderr.take().expect("piped")));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = run.try_wait().expect("the run is waited on") {
+                break Some(status);
+            }
+            if Instant::now() > deadline {
+                let group = libc::pid_t::try_from(run.id()).expect("a pid");
+                // SAFETY: the run's own group, which only it and the
+                // children it forked are in.
+                unsafe { libc::kill(-group, libc::SIGKILL) };
+                run.wait().expect("the killed run is reaped");
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let (out, err) = (out.join().unwrap(), err.join().unwrap());
+        let passed = status.is_some_and(|s| s.success()) && out.contains("1 passed");
+        let how = if status.is_none() {
+            "ran past a minute"
+        } else {
+            "failed"
+        };
+        assert!(passed, "{name} {how}:\n{out}\n{err}");
     }
 
     /// A child forked to run `f`, which leaves with `_exit`.
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn forked(f: fn() -> bool) -> libc::pid_t {
         // SAFETY: the child runs `f`, which takes only the engine's own
         // locks, and leaves with `_exit`.
@@ -400,7 +492,7 @@ mod tests {
 
     /// Whether the child `pid` exits well within 30 s; killed and reaped
     /// where it does not.
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn exits_well(pid: libc::pid_t) -> bool {
         let mut status = 0;
         for _ in 0..600 {
@@ -426,7 +518,7 @@ mod tests {
 
     /// Whether a child forked while another thread holds `mutex` gets
     /// through `f`: the lock it inherits has no thread to let it go.
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn forked_past<T: Send>(mutex: &'static Mutex<T>, f: fn() -> bool) -> bool {
         let (held, holding) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
@@ -443,7 +535,7 @@ mod tests {
     }
 
     /// A child's work on a pool of two threads, as the environment allows.
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn two_threads() -> bool {
         set_threads(Some(2));
         let n = 2 * PARALLEL;
@@ -451,22 +543,47 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn a_child_forked_while_the_pool_is_taken_runs_its_work() {
-        threaded::pool();
-        assert!(forked_past(&threaded::POOL, two_threads));
-        let n = 2 * PARALLEL;
-        assert_eq!(map(n, |i| i).len(), n);
+        alone(
+            "a_child_forked_while_the_pool_is_taken_runs_its_work",
+            || {
+                threaded::pool();
+                assert!(forked_past(&threaded::POOL, two_threads));
+                let n = 2 * PARALLEL;
+                assert_eq!(map(n, |i| i).len(), n);
+            },
+        );
     }
 
     #[test]
-    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[cfg(all(unix, threaded))]
     fn a_child_of_a_started_pool_starts_its_own() {
-        threaded::pool();
-        assert!(exits_well(forked(two_threads)));
+        alone("a_child_of_a_started_pool_starts_its_own", || {
+            threaded::pool();
+            assert!(exits_well(forked(two_threads)));
+        });
     }
 
     #[test]
+    #[cfg(not(threaded))]
+    fn without_threads_the_pool_is_the_calling_thread() {
+        assert!(set_threads(Some(4)));
+        assert_eq!((threads(), planned()), (1, 1));
+        assert!(!splits(4 * PARALLEL));
+        let calling = std::thread::current().id();
+        let here = |_| std::thread::current().id() == calling;
+        let n = 2 * PARALLEL;
+        assert!(map(n, here).into_iter().all(|x| x));
+        assert!(each(3, here).into_iter().all(|x| x));
+        assert!(all(n, here));
+        assert!(install(|| here(0)));
+        assert!(alongside(2, |i| assert!(here(i)), || here(0)));
+        set_threads(None);
+    }
+
+    #[test]
+    #[cfg(threaded)]
     fn the_size_is_fixed_once_started() {
         let started = threads();
         assert!(started >= 1);

@@ -144,7 +144,7 @@ impl Linear {
         };
         let large = crate::pool::splits(out.len());
         let zip = Zip::indexed(out.axis_iter_mut(axis));
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(threaded)]
         if large {
             crate::pool::install(|| zip.par_for_each(row));
             return finite.into_inner();

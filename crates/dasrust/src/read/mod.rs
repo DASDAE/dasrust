@@ -12,9 +12,10 @@ mod ruled;
 use std::path::Path;
 use std::sync::Arc;
 
-use dasrust_core::io::h5::{Decline, File};
-use dasrust_core::io::kernels::dasdae::DASDAE;
+use dasrust_core::io::decline::Decline;
+use dasrust_core::io::file::File;
 use dasrust_core::io::kernels::found::{self, Constant, Ctx, NameSet, Named, Snap};
+use dasrust_core::io::kernels::hdf5::dasdae::DASDAE;
 use dasrust_core::io::kernels::{self, Kernel};
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{OnChange, Source, Stored};

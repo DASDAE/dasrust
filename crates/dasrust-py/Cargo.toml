@@ -13,7 +13,9 @@ test = false
 doctest = false
 
 [dependencies]
-dasrust-core = { path = "../dasrust-core" }
+# Every part of the core; its threads only where there are threads, so a
+# wasm build (Pyodide) builds no rayon.
+dasrust-core = { path = "../dasrust-core", default-features = false, features = ["index", "hdf5"] }
 dasrust = { path = "../dasrust" }
 arrow-array = "60.1"
 arrow-buffer = "60.1"
@@ -22,6 +24,9 @@ arrow-schema = { version = "60.1", features = ["ffi"] }
 pyo3 = { version = "0.30", features = ["abi3-py313"] }
 numpy = "0.30"
 rustc-hash = "2.1"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+dasrust-core = { path = "../dasrust-core", default-features = false, features = ["parallel"] }
 
 [lints]
 workspace = true

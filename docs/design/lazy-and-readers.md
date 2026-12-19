@@ -256,8 +256,9 @@ dasrust-core/src/lazy/   source.rs, block.rs (members made plain), columns.rs, c
                        join.rs (concat; stack, rechunk to come), validate.rs, coalesce.rs, identity.rs, cast.rs,
                        jobs.rs, fill.rs, error.rs, prefetch.rs (to come)
 dasrust-core/src/io/     file.rs (a file opened natively, HDF5 or bytes), bytes.rs (typed headers and sample blocks),
-                       h5/ (open.rs, tree.rs, values.rs, layout.rs, read.rs), detect/ (steps.rs, ruled_out.rs, binary.rs,
-                       one file per format), kernels/ (dasdae.rs, prodml.rs, febus.rs, terra15.rs, sac.rs, mseed/, tdms.rs, segy.rs, ...)
+                       h5/ (open.rs, tree.rs, values.rs, layout.rs, read.rs), detect/ (steps.rs, ruled_out.rs, binary.rs, sac.rs,
+                       hdf5/ with one file per HDF5 format), kernels/ (sac.rs, mseed/, tdms.rs, segy.rs, hdf5/ with dasdae.rs,
+                       prodml.rs, febus.rs, terra15.rs, ...)
 dasrust-py/src/          lazy/ (array.rs: LazyArray; memory.rs: borrowed sources; dascore.rs: dascore's recipes, sources and
                        lazy arrays read off their frames; host.rs: the fill's host), patch.rs (the data property, Lazily),
                        io.rs (Host bridge, payload validation cache)
@@ -272,11 +273,11 @@ python/dasrust/          io/core.py, core/patch.py (the data property and the La
 | `fill.rs` (112) | keep `place` and the box sweep; `Dest` typed by `DType`; errors become core errors | `lazy/fill.rs` | `PyResult` in `check_boxes` | box checks (outside, overlap, 5,050 pairs) as Rust tests; `TestFillChecks` cases as fills through `LazyArray` |
 | `h5.rs` (475) | keep the value mapping and decoders; Python conversions move to `dasrust-py` | `io/h5/values.rs` | `scalar_py`, `value_py`, `attrs_py` (20 refs) | every attribute of every registry HDF5 file against h5py's value (P3b's 2,059 attrs) |
 | `h5tree.rs` (1,326) | split. Keep open checks, lazy tree, stored layout and reads. Drop the h5py facade (`H5Tree` pyclass, KeyError mimicry, `H5Declined` as a `BaseException`, Python attribute shims). Fill jobs move to `lazy/jobs.rs` | `io/h5/{open,tree,layout,read}.rs` | 56 refs, the whole Python section | the Terra15 WIP's `TestLayouts` (every numeric dataset's layout and chunks equal h5py's), now against h5py directly |
-| `h5detect.rs` (817) | keep the 29 detectors; names become constants | `io/detect/*.rs` | `H5Detectors` pyclass, Python-passed names (14 refs) | P6a's detection parity: 42 files × 37 readers (1,554 answers), five extensions, near misses (98 skeletons, 3,626 answers), markers merged in pairs (2,331), shapes, order cases |
-| `dasdae.rs` (932) | redesign: the full mapping in Rust (attrs payloads, coordinates through D1, summaries); keep the parse and decline rules | `io/kernels/dasdae.rs` | `DasdaeFile` pyclass, `parse_dasdae`/`fill_dasdae`, Python-built coordinates (53 refs) | P3b's parity: 6 registry files (declined) and 24 writer files × native and forced dascore |
-| PRODML (`_native_jobs`, Python in dascore's branch) | redesign: metadata mapping and jobs in Rust | `io/kernels/prodml.rs` | — | P6a's 39 cases: 6 registry files, writer files, edited layouts, window fills |
-| Febus (jobs built from `_flatten_febus_info` in Python) | redesign: the (block, row, distance) cube jobs in Rust | `io/kernels/febus.rs` | — | P6a's 20 cases, NaN-aware data comparison |
-| Terra15 WIP (diff) | redesign: finish in Rust. Keep its two fixes: a v4 layout's chunk dims carry the element size as a last dim, and a string or compound dataset declines a plain layout | `io/kernels/terra15.rs`, `io/h5/layout.rs` | — | `terra15-wip-test.py`'s cases (four registry files incl. an unfinished one, edited layouts) |
+| `h5detect.rs` (817) | keep the 29 detectors; names become constants | `io/detect/hdf5/*.rs` | `H5Detectors` pyclass, Python-passed names (14 refs) | P6a's detection parity: 42 files × 37 readers (1,554 answers), five extensions, near misses (98 skeletons, 3,626 answers), markers merged in pairs (2,331), shapes, order cases |
+| `dasdae.rs` (932) | redesign: the full mapping in Rust (attrs payloads, coordinates through D1, summaries); keep the parse and decline rules | `io/kernels/hdf5/dasdae.rs` | `DasdaeFile` pyclass, `parse_dasdae`/`fill_dasdae`, Python-built coordinates (53 refs) | P3b's parity: 6 registry files (declined) and 24 writer files × native and forced dascore |
+| PRODML (`_native_jobs`, Python in dascore's branch) | redesign: metadata mapping and jobs in Rust | `io/kernels/hdf5/prodml.rs` | — | P6a's 39 cases: 6 registry files, writer files, edited layouts, window fills |
+| Febus (jobs built from `_flatten_febus_info` in Python) | redesign: the (block, row, distance) cube jobs in Rust | `io/kernels/hdf5/febus.rs` | — | P6a's 20 cases, NaN-aware data comparison |
+| Terra15 WIP (diff) | redesign: finish in Rust. Keep its two fixes: a v4 layout's chunk dims carry the element size as a last dim, and a string or compound dataset declines a plain layout | `io/kernels/hdf5/terra15.rs`, `io/h5/layout.rs` | — | `terra15-wip-test.py`'s cases (four registry files incl. an unfinished one, edited layouts) |
 | `dascore/io/h5native.py` facade, `_native_parity.py` | drop the facade; the parity helper's comparisons become `tests/io/parity.py`, comparing against dascore itself rather than against forced-Python dascore | `tests/io/` | — | — |
 | `fetch.rs` | not part of the lazy path: SQLite parameters and fetched columns (spool.md §6) | — | — | — |
 

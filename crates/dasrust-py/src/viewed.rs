@@ -1,16 +1,19 @@
 //! numpy's operators, ufuncs and functions on dasrust patches, and dascore's
 //! own code that writes into numpy arrays (a fill onto a grid) or hands
 //! them to writers and other libraries (`dc.write`, the `io` namespaces),
-//! run as on numpy patches: each dasrust patch among the operands is handed over as a
-//! patch of a numpy view of its array, no copy and of no backend, so
-//! dascore takes its numpy path, with nothing converted to warn of and no
+//! run as on numpy patches: each dasrust patch among the operands is handed
+//! over as a patch of a numpy view of its array, no copy and of no backend,
+//! so dascore takes its numpy path, with nothing converted to warn of and no
 //! second array library to refuse; a result of a dasrust patch first among
-//! them is put back on dasrust's backend, wrapped without a copy.
+//! them is put back on dasrust's backend, wrapped without a copy. dascore's
+//! display of a patch is built over its engine array's values, as over a
+//! numpy patch's.
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple, PyType};
 
 use crate::array::Array;
+use crate::lazy::LazyArray;
 use crate::py::within;
 
 /// The dascore patch methods run on numpy views of dasrust patches.
@@ -272,7 +275,7 @@ pub fn viewed_namespace<'py>(cls: &Bound<'py, PyType>) -> PyResult<Bound<'py, Py
 }
 
 /// Give dasrust's patch class dascore's operators, ufuncs and functions run
-/// on numpy views of dasrust patches.
+/// on numpy views of dasrust patches, and dascore's display of them.
 #[pyfunction]
 pub fn viewed_methods(cls: &Bound<'_, PyType>) -> PyResult<()> {
     let py = cls.py();
@@ -284,7 +287,33 @@ pub fn viewed_methods(cls: &Bound<'_, PyType>) -> PyResult<()> {
         };
         cls.setattr(name, Bound::new(py, viewed)?)?;
     }
-    Ok(())
+    let shown = wrap_pyfunction!(repr_node, py)?.into_any();
+    cls.setattr("_repr_node", crate::spool::method(py, shown)?)
+}
+
+/// dascore's display of a patch (`Patch._repr_node`, which its text, rich
+/// and HTML forms render), of the values dascore's patch of the same source
+/// holds: an engine array, and an engine lazy array whose values dascore's
+/// patch holds in memory, are read, once, and their values shown at
+/// dascore's display settings. Any other lazy array is described unread, as
+/// dascore describes its lazy array.
+#[pyfunction]
+fn repr_node<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = patch.py();
+    let shown = python!(py, "dascore", "Patch")?.getattr("_repr_node")?;
+    let data = patch.getattr(pyo3::intern!(py, "_data"))?;
+    let values = if let Ok(array) = data.cast::<Array>() {
+        Array::view(array)?
+    } else if let Ok(lazy) = data.cast::<LazyArray>()
+        && lazy.get().is_eager()
+    {
+        lazy.get().data(py)?.clone()
+    } else {
+        return shown.call1((patch,));
+    };
+    let held = python!(py, "copy", "copy")?.call1((patch,))?;
+    held.setattr(pyo3::intern!(py, "_data"), values)?;
+    shown.call1((held,))
 }
 
 /// Write a patch or a spool to a file, dascore's writer given numpy's

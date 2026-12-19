@@ -35,7 +35,7 @@ pub(super) struct Narrowing {
 
 /// One selection of a spool's coordinates, as its members apply it.
 #[derive(Clone, Debug)]
-pub(super) enum Step {
+pub(crate) enum Step {
     Values(Vec<(Arc<str>, Range)>),
     Samples(Vec<(Arc<str>, Samples)>),
 }

@@ -14,6 +14,7 @@ pub(super) enum Arg {
     Null,
     Bool(bool),
     Int(i64),
+    Text(String),
     Amount(Amount),
     Tuple(Vec<Arg>),
 }
@@ -21,6 +22,12 @@ pub(super) enum Arg {
 impl From<Amount> for Arg {
     fn from(amount: Amount) -> Arg {
         Arg::Amount(amount)
+    }
+}
+
+impl From<&str> for Arg {
+    fn from(text: &str) -> Arg {
+        Arg::Text(text.into())
     }
 }
 
@@ -38,11 +45,25 @@ impl Arg {
             Arg::Bool(true) => "True".into(),
             Arg::Bool(false) => "False".into(),
             Arg::Int(n) => n.to_string(),
+            Arg::Text(text) => text.clone(),
             Arg::Amount(amount) => amount.shown(),
             Arg::Tuple(items) => {
                 let items: Vec<String> = items.iter().map(Arg::shown).collect();
                 format!("({})", items.join(","))
             }
+        }
+    }
+
+    /// As Python's `repr` shows it, in a message.
+    pub(super) fn repr(&self) -> String {
+        match self {
+            Arg::Text(text) => py_repr(text),
+            Arg::Amount(amount) => amount.repr(),
+            Arg::Tuple(items) => {
+                let items: Vec<String> = items.iter().map(Arg::repr).collect();
+                format!("({})", items.join(", "))
+            }
+            _ => self.shown(),
         }
     }
 
@@ -52,6 +73,7 @@ impl Arg {
             Arg::Null => Json::Null,
             Arg::Bool(b) => ids::tagged("$bool", Json::Bool(*b)),
             Arg::Int(n) => Json::Int((*n).into()),
+            Arg::Text(text) => Json::str(text),
             Arg::Amount(amount) => match amount.parts() {
                 (number, None) => ids::num_json(number),
                 (number, Some(text)) => {

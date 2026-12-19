@@ -72,6 +72,14 @@ pub struct Relation {
     pub side: Arc<Side>,
 }
 
+/// A text column's value at `i`, empty where it holds none.
+pub fn text_at(column: &StringArray, i: usize) -> &str {
+    match column.is_null(i) {
+        true => "",
+        false => column.value(i),
+    }
+}
+
 /// An array's rows at these positions.
 pub fn take<A: Array + Clone + 'static>(array: &A, indices: &UInt32Array) -> A {
     let out = arrow_select::take::take(array, indices, None).expect("positions in range");

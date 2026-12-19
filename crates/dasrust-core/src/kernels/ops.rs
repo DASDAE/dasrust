@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, IxDyn};
 use realfft::num_complex::Complex;
 
-use super::calculus::{self, Spacing};
+use super::calculus::{self, Gaps, Spacing};
 use super::correlate::{self, Correlation};
 use super::dense::Dense;
 use super::describe::{Descriptor, Format};
@@ -401,7 +401,9 @@ impl Step {
                 // across rows numpy's whole-array sum is quicker
                 let x = view::<T>(input).filter(|x| contiguous(x, *axis))?;
                 let x = Some(x).filter(|x| !x.is_empty() && all_finite(x))?;
-                calculus::definite(&x, *axis, *spacing)
+                let out = calculus::definite(&x, *axis, Gaps::Even(spacing.dx), false);
+                // a sum that overflows is numpy's to warn of
+                all_finite(&out.view()).then(|| dense_of(out))
             }
             Step::Decimate {
                 axis,
@@ -1138,7 +1140,7 @@ pub(super) fn largest_magnitude<T: Sample>(lane: ArrayView1<'_, T>) -> T {
 }
 
 /// `x / divisor`, a zero divisor read as one, as dascore guards it.
-fn divided<T: Sample>(x: T, divisor: T) -> T {
+pub(super) fn divided<T: Sample>(x: T, divisor: T) -> T {
     x / if divisor == T::zero() {
         T::one()
     } else {
@@ -1163,8 +1165,8 @@ pub(super) fn along<T: Sample>(
         }
         Along::Normalize(norm) => {
             let divisor = match norm {
-                Norm::L1 => sum::lane_of(x, order, |v| v.abs()),
-                Norm::L2 => sum::lane_of(x, order, |v| v.abs() * v.abs()).sqrt(),
+                Norm::L1 => sum::valid_of(x, order, |v| v.abs()),
+                Norm::L2 => sum::valid_of(x, order, |v| v.abs() * v.abs()).sqrt(),
                 Norm::Max => largest_magnitude(x),
                 Norm::Bit => {
                     out.zip_mut_with(&x, |o, &v| *o = divided(v, v.abs()));
@@ -1175,7 +1177,7 @@ pub(super) fn along<T: Sample>(
         }
         Along::Detrend => detrend(x, out),
         Along::Differentiate { spacing, step } => calculus::derivative(x, out, *spacing, *step),
-        Along::Integrate(spacing) => calculus::cumulative(x, out, *spacing),
+        Along::Integrate(spacing) => calculus::cumulative(x, out, Gaps::Even(spacing.dx), false),
         Along::Taper(ramps) => samples::tapered(x, out, ramps),
         Along::Roll(shift) => samples::rolled(x, out, *shift),
         Along::Lagged(step) => samples::lagged(x, out, *step),

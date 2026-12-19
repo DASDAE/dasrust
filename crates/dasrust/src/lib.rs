@@ -6,13 +6,17 @@
 //! The stable surface is what this crate defines and the engine types it
 //! re-exports below; the repository's
 //! [`docs/design/rust-api.md`](https://github.com/DASDAE/dasrust/blob/main/docs/design/rust-api.md)
-//! states what may change.
+//! states what may change. Directory spools (`Spool::open`) need the
+//! `index` feature, which is not a default; the crate's README lists the
+//! features.
 
 mod attrs;
 mod coords;
 mod data;
 mod error;
 mod ids;
+#[cfg(feature = "index")]
+mod index;
 #[cfg(feature = "spool")]
 mod merge;
 mod patch;
@@ -30,6 +34,8 @@ pub use coords::{
 };
 pub use data::{Data, Element};
 pub use error::{EngineError, Error, Result};
+#[cfg(feature = "index")]
+pub use index::{Decode, Open, Skipped};
 #[cfg(feature = "spool")]
 pub use merge::{Conflict, Merge, Missing, Tolerance};
 /// The config defaults a merge plans with, dascore's `patch_kind_attrs`
@@ -39,7 +45,10 @@ pub use merge::{Conflict, Merge, Missing, Tolerance};
 #[doc(hidden)]
 pub use merge::{KINDS, SAMPLING_TOLERANCE};
 pub use patch::Patch;
-pub use process::{Amount, Band, PassFilter};
+pub use process::{
+    Amount, Band, Detrend, Differentiate, Dims, Edges, Integrate, Norm, Normalize, PassFilter,
+    Taper, Trend, Window,
+};
 #[cfg(feature = "readers")]
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};
 #[cfg(feature = "readers")]
@@ -56,6 +65,10 @@ pub use spool::memory::relation;
 pub use dasrust_core::coords::Coord;
 /// What dascore raises for a refusal: its exception's name less `Error`.
 pub use dasrust_core::error::Kind;
+/// The version of the directory index this build reads and writes, which it
+/// shares with dasrust's Python of the same version.
+#[cfg(feature = "index")]
+pub use dasrust_core::index::schema::INDEX_VERSION;
 pub use dasrust_core::lazy::recipe::Recipe;
 pub use dasrust_core::lazy::source::Region;
 pub use dasrust_core::manager::CoordManager;

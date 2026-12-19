@@ -35,7 +35,7 @@ impl Map {
             Map::Abs => true,
             Map::Fill { inf, .. } => match inf {
                 true => !super::lanes::all_finite(x),
-                false => x.iter().any(|v| v.is_nan()),
+                false => super::missing::any_nan(x),
             },
         }
     }

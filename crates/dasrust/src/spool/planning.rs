@@ -16,8 +16,9 @@ use dasrust_core::coords::Coord;
 use dasrust_core::relation::defs::{Def, RunRow};
 use dasrust_core::relation::{Relation, unread_runs};
 
-use super::Spool;
+use super::{Spool, read_empty};
 use crate::error::{Error, Result};
+use crate::patch::Patch;
 
 /// The rows a plan along a dimension plans over, the selections they load
 /// under, and the runs it cuts them at.
@@ -50,12 +51,7 @@ impl Spool {
         let presented = over::presented((rel, cands), &residuals, (dim, enveloped), ());
         let rows = presented.rel.clone();
         let over = over::unemptied(presented, view, &residuals, |i, name| {
-            let member = self.member(rows.rows.patch_row.value(i))?;
-            let held = member
-                .coords()
-                .entry(name)
-                .map(|e| e.coord.shape().iter().product());
-            Ok::<_, Error>(held == Some(0))
+            emptied(self.member(&rows, i), name)
         })?;
         let runs = match residuals.local() {
             true => HashMap::new(),
@@ -99,12 +95,7 @@ impl Spool {
         let parent = merged.parent().taking(self);
         let rows = over.rel.clone();
         let over = over::unemptied(over, &self.0.view, residuals, |i, name| {
-            let member = parent.member(rows.rows.patch_row.value(i))?;
-            let held = member
-                .coords()
-                .entry(name)
-                .map(|e| e.coord.shape().iter().product());
-            Ok::<_, Error>(held == Some(0))
+            emptied(parent.member(&rows, i), name)
         })?;
         let runs = over.index_runs(dim);
         Ok(Some(Planning {
@@ -120,12 +111,39 @@ impl Spool {
     fn runs_along(&self, rel: &Relation, dim: &str) -> Result<HashMap<usize, Vec<RunRow>>> {
         let mut out = HashMap::new();
         for i in unread_runs(rel, dim, false) {
-            let member = self.member(rel.rows.patch_row.value(i))?;
+            // a row whose source is gone states none
+            let member = match self.member(rel, i) {
+                Err(e) if gone(&e) => continue,
+                member => member?,
+            };
             if let Some(Coord::Numeric(c)) = member.coords().entry(dim).map(|e| &e.coord) {
                 out.insert(i, Def::of_numeric(c, usize::MAX)?.runs);
             }
         }
         Ok(out)
+    }
+}
+
+/// Whether a member holds no label of `name`; one its read cut to nothing
+/// holds none, as the bindings judge it (`Reads::coord`).
+fn emptied(member: Result<Patch>, name: &str) -> Result<bool> {
+    let member = match member {
+        Err(e) if read_empty(&e) => return Ok(true),
+        member => member?,
+    };
+    let held = member
+        .coords()
+        .entry(name)
+        .map(|e| e.coord.shape().iter().product());
+    Ok(held == Some(0))
+}
+
+/// Whether a member's source is gone or its read cut to nothing
+/// (`runs_of`).
+fn gone(e: &Error) -> bool {
+    match e {
+        Error::Io(io) => io.kind() == std::io::ErrorKind::NotFound,
+        e => read_empty(e),
     }
 }
 

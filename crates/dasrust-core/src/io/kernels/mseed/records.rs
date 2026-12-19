@@ -164,11 +164,19 @@ fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
         return declined("a version 2 record without a blockette 1000");
     };
     // the C library refuses these starts, on records of no samples too
-    let stamped = match version {
+    let (year, stamped) = match version {
         2 => btime(raw, record.header_byte_order())?,
-        _ => record.start_time.as_nanos(),
+        _ => {
+            let year = raw
+                .get(8..10)
+                .ok_or_else(|| Decline::new("a record cut short"))?;
+            (
+                u16::from_le_bytes([year[0], year[1]]),
+                record.start_time.as_nanos(),
+            )
+        }
     };
-    if stamped < FIRST_START || stamped == NSTERROR {
+    if year < FIRST_YEAR || stamped == NSTERROR {
         return declined("a start the C library refuses");
     }
     if record.sample_count == 0 {
@@ -210,17 +218,18 @@ fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
     }))
 }
 
-/// 1678-01-01T00:00:00: the C library's years start with 1678, the port's
-/// with 1677.
-const FIRST_START: i64 = -9_214_560_000_000_000_000;
+/// The C library's first year, checked as the header states it, before a
+/// second 60 or the like carries it on; the port's is 1677.
+const FIRST_YEAR: u16 = 1678;
 
 /// 1902-001T00:00:00, the C library's error value of a time (`NSTERROR`),
 /// which it refuses as a record's start.
 const NSTERROR: i64 = -2_145_916_800_000_000_000;
 
 /// A version 2 record's start as its fixed header states it, before any
-/// time correction or blockette 1001 (where the C library checks it).
-fn btime(raw: &[u8], order: ByteOrder) -> Result<i64> {
+/// time correction or blockette 1001 (where the C library checks it): its
+/// year, and the time.
+fn btime(raw: &[u8], order: ByteOrder) -> Result<(u16, i64)> {
     let b = raw
         .get(20..30)
         .ok_or_else(|| Decline::new("a record cut short"))?;
@@ -229,10 +238,10 @@ fn btime(raw: &[u8], order: ByteOrder) -> Result<i64> {
         ByteOrder::Little => u16::from_le_bytes([b[at], b[at + 1]]),
     };
     let fract = u32::from(u16_at(8)) * 100_000;
-    let (year, day) = (u16_at(0).into(), u16_at(2).into());
+    let (year, day) = (u16_at(0), u16_at(2).into());
     let (hour, minute, second) = (b[4].into(), b[5].into(), b[6].into());
-    NsTime::from_ordinal(year, day, hour, minute, second, fract)
-        .map(NsTime::as_nanos)
+    NsTime::from_ordinal(year.into(), day, hour, minute, second, fract)
+        .map(|time| (year, time.as_nanos()))
         .map_err(|_| Decline::new("a start of no time"))
 }
 

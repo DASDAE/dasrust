@@ -406,6 +406,16 @@ DECLINED = {
     "nsterror_v2": lambda: dated(station("A", count=100), 1902, 1),
     "nsterror_v3": lambda: dated(station("A", count=100, version=3), 1902, 1),
     "empty_of_1677": lambda: station("A", version=3) + dated(EMPTY, 1677, 300),
+    # 1677's last second 60, which the port carries into 1678
+    **{
+        f"leap_into_1678_v{v}": (
+            lambda v=v: (
+                station("A", count=100, version=v)
+                + dated(station("B", count=100, version=v), 1677, 365, 23, 59, 60)
+            )
+        )
+        for v in (2, 3)
+    },
     # codes past ASCII, which the reader dascore binds splits by byte
     "non_ascii_station": lambda: later_codes(station("A"), station=b"A\xc3\xa9  "),
     "non_ascii_id": lambda: (

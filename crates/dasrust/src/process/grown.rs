@@ -10,7 +10,7 @@ use dasrust_core::kernels::spectral::fast_length;
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::update::{Update, update};
-use dasrust_core::values::{Column, DType, Num};
+use dasrust_core::values::{Column, DType, Num, Store, TimeTy};
 
 use super::interpolate::numbers;
 use crate::coords::MAX_INDEX_RUNS;
@@ -47,7 +47,9 @@ pub(super) fn extended(
             Some(_) => coord.clone(),
             None => change::snap(coord, None, None, false, MAX_INDEX_RUNS)?,
         };
-        let made = change::change_length(&grid, (grid.len()? + more) as i128)?;
+        // the grid read on, not laid out anew: its labels stay the same bits
+        let run = grid.runs()[0].grid_sliced(0, 1, (grid.len()? + more) as i64)?;
+        let made = Arc::new(grid.with_runs(vec![run], None)?);
         let made = nested(dim, vec![dim.to_string()], Coord::Numeric(made));
         change.adds.push(made);
         change.grid.push(dim.to_string());
@@ -70,19 +72,24 @@ pub(super) fn extended(
 }
 
 /// The labels with blanks after them: NaN, NaT, false or no text, integers
-/// as floats to hold the first (`_grown_coord`).
+/// as floats to hold the first, and durations, which numpy counts among
+/// these (`_grown_coord`).
 fn blank_after(coord: &Coord, more: usize) -> Result<Coord> {
     let held = match coord {
         Coord::Text(text) => {
-            let mut labels: Vec<String> = (0..coord.length()?).map(|i| text.text(i)).collect();
-            labels.resize(labels.len() + more, String::new());
-            return Ok(Coord::Text(Arc::new(StringCoord::of_labels(&labels)?)));
+            let (store, length) = (text.store(), coord.length()? + more);
+            let mut bytes = store.bytes().to_vec();
+            bytes.resize(length * store.dtype.itemsize(), 0);
+            let store = Store::new(store.dtype.clone(), store.big_endian, vec![length], bytes);
+            return Ok(Coord::Text(Arc::new(StringCoord::new(Arc::new(store))?)));
         }
         Coord::Numeric(held) => held,
     };
     let labels = held.labels()?;
     let labels = match labels.dtype() {
-        DType::Int(_) => Column::f64s(labels.f64_values().into_owned()),
+        DType::Int(_) | DType::Time(TimeTy { delta: true, .. }) => {
+            Column::f64s(labels.f64_values().into_owned())
+        }
         _ => labels.clone(),
     };
     let dtype = labels.dtype();

@@ -67,11 +67,8 @@ impl Spectral {
         // float32 along any axis but the last is scipy's, as a spectrum is
         // (1.09-1.11 of its time at one thread)
         if let Spectral::Resample { num, then } = self {
-            let fits = then
-                .as_ref()
-                .is_none_or(|l| l.axis == axis && l.knots() == *num);
             let scipys = float == Float::F32 && axis + 1 != shape.len();
-            return n > 0 && *num > 0 && !float.is_complex() && fits && !scipys;
+            return n > 0 && *num > 0 && !float.is_complex() && self.placed(axis) && !scipys;
         }
         if let Spectral::Whiten(whitening) = self {
             return !float.is_complex() && whitening.fits(n);
@@ -80,6 +77,17 @@ impl Spectral {
         let scipys = float == Float::F32
             && matches!(self, Spectral::Dft { real, .. } if *real || axis + 1 != shape.len());
         n > 0 && back == float.is_complex() && !scipys && self.span(n).is_some()
+    }
+
+    /// Whether what interpolates the samples made along `axis` takes them.
+    fn placed(&self, axis: usize) -> bool {
+        match self {
+            Spectral::Resample {
+                num,
+                then: Some(linear),
+            } => linear.axis == axis && linear.knots() == *num,
+            _ => true,
+        }
     }
 
     /// The float it makes of data of `float`.
@@ -161,6 +169,9 @@ impl Spectral {
     /// transform this way.
     pub fn run_any(&self, input: &Dense, axis: usize, float: Float) -> Option<Dense> {
         self.span(*input.shape().get(axis)?)?;
+        if !self.placed(axis) {
+            return None;
+        }
         match (self, float) {
             (Spectral::Dft { real: false, .. }, Float::C64) => {
                 self.spectrum(&view::<Complex<f32>>(input)?, axis)
@@ -176,7 +187,7 @@ impl Spectral {
     }
 
     /// dascore's `dft` of one axis of complex samples, two-sided.
-    fn spectrum<T: Sample + FftNum>(
+    fn spectrum<T: Sample + FftNum + Blank>(
         &self,
         x: &ArrayViewD<'_, Complex<T>>,
         axis: usize,
@@ -193,10 +204,11 @@ impl Spectral {
         shape[axis] = m;
         let c_order: Vec<usize> = (0..shape.len()).collect();
         let (zero, step) = (Complex::new(T::zero(), T::zero()), T::narrow(*step));
+        let any = true;
         let forward = FftPlanner::<T>::new().plan_fft_forward(m);
         let init = || Buffers::new(0, 0, m, forward.get_inplace_scratch_len());
         let mut out = laid::<Complex<T>>(&shape, &c_order);
-        in_blocks(x, &mut out, axis, init, |b, lane, out| {
+        each_lane(x, &mut out, axis, any, init, |b, lane, out| {
             b.full.fill(zero);
             b.full[pad.0..pad.0 + n].copy_from_slice(lane);
             forward.process_with_scratch(&mut b.full, &mut b.scratch);
@@ -209,7 +221,7 @@ impl Spectral {
 
     /// A transform of real data: the analytic signal, its magnitude, or a
     /// spectrum; of samples not finite only where `any`.
-    fn forward<T: Sample + FftNum>(
+    fn forward<T: Sample + FftNum + Blank>(
         &self,
         x: &ArrayViewD<'_, T>,
         axis: usize,
@@ -251,7 +263,7 @@ impl Spectral {
                 let norm = T::narrow(1.0 / n as f64);
                 if *self == Spectral::Envelope {
                     let mut out = laid::<T>(&shape, &c_order);
-                    in_blocks(x, &mut out, axis, init, |b, lane, out| {
+                    each_lane(x, &mut out, axis, any, init, |b, lane, out| {
                         analytic(&*forward, &*back, b, lane);
                         for (o, v) in out.iter_mut().zip(&b.full) {
                             *o = magnitude(*v * norm);
@@ -261,7 +273,7 @@ impl Spectral {
                     return past.kept(out).map(dense_of);
                 }
                 let mut out = laid::<Complex<T>>(&shape, &c_order);
-                in_blocks(x, &mut out, axis, init, |b, lane, out| {
+                each_lane(x, &mut out, axis, any, init, |b, lane, out| {
                     analytic(&*forward, &*back, b, lane);
                     for (o, v) in out.iter_mut().zip(&b.full) {
                         *o = *v * norm;
@@ -276,7 +288,7 @@ impl Spectral {
                 let step = T::narrow(*step);
                 let init = || Buffers::new(m, m / 2 + 1, 0, forward.get_scratch_len());
                 let mut out = laid::<Complex<T>>(&shape, &c_order);
-                in_blocks(x, &mut out, axis, init, |b, lane, out| {
+                each_lane(x, &mut out, axis, any, init, |b, lane, out| {
                     let Buffers {
                         input,
                         half,
@@ -313,7 +325,7 @@ impl Spectral {
 
     /// The inverse of a spectrum, real or complex, trimmed; of one not
     /// finite only where `any`.
-    fn inverse<T: Sample + FftNum>(
+    fn inverse<T: Sample + FftNum + Blank>(
         &self,
         x: &ArrayViewD<'_, Complex<T>>,
         axis: usize,
@@ -350,7 +362,7 @@ impl Spectral {
             let back = RealFftPlanner::<T>::new().plan_fft_inverse(size);
             let init = || Buffers::new(size, size / 2 + 1, 0, back.get_scratch_len());
             let mut out = laid::<T>(&shape, &c_order);
-            in_blocks(x, &mut out, axis, init, |b, lane, out| {
+            each_lane(x, &mut out, axis, any, init, |b, lane, out| {
                 // cut or padded with zeros to the bins `size` takes
                 let Buffers {
                     input,
@@ -379,7 +391,7 @@ impl Spectral {
         let back = FftPlanner::<T>::new().plan_fft_inverse(size);
         let init = || Buffers::new(0, 0, size, back.get_inplace_scratch_len());
         let mut out = laid::<Complex<T>>(&shape, &c_order);
-        in_blocks(x, &mut out, axis, init, |b, lane, out| {
+        each_lane(x, &mut out, axis, any, init, |b, lane, out| {
             // uncentred (sample j the centred lane's j + n/2), then cut or
             // padded with zeros to `size`
             b.full.fill(zero);
@@ -554,6 +566,57 @@ impl<T: Sample> Buffers<T> {
 /// Lanes a task takes together, so its buffers serve many, and lanes
 /// strided in memory are read and written a block at a time.
 const BLOCK: usize = 64;
+
+/// A sample, real or complex, as what is missing is told and made.
+trait Blank: Copy {
+    fn finite(&self) -> bool;
+    fn nan() -> Self;
+}
+
+macro_rules! blank {
+    ($($float:ident),*) => {$(
+        impl Blank for $float {
+            fn finite(&self) -> bool {
+                self.is_finite()
+            }
+
+            fn nan() -> $float {
+                $float::NAN
+            }
+        }
+    )*};
+}
+blank!(f32, f64);
+
+impl<T: Blank> Blank for Complex<T> {
+    fn finite(&self) -> bool {
+        self.re.finite() && self.im.finite()
+    }
+
+    fn nan() -> Complex<T> {
+        Complex::new(T::nan(), T::nan())
+    }
+}
+
+/// `in_blocks`, but where `any` a lane not finite comes out NaN throughout.
+fn each_lane<T, U, B>(
+    x: &ArrayViewD<'_, T>,
+    out: &mut ArrayD<U>,
+    axis: usize,
+    any: bool,
+    init: impl Fn() -> B + Sync + Send,
+    f: impl Fn(&mut B, &[T], &mut [U]) + Sync + Send,
+) where
+    T: Blank + Zero + Sync,
+    U: Blank + Zero + Send,
+{
+    in_blocks(x, out, axis, init, |buffers, lane, out| {
+        match any && !lane.iter().all(Blank::finite) {
+            true => out.fill(U::nan()),
+            false => f(buffers, lane, out),
+        }
+    });
+}
 
 /// `f(buffers, lane, out)` for each lane of `x` along `axis` and the lane
 /// of `out` beside it, both as slices, each task's buffers made once by

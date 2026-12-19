@@ -149,6 +149,7 @@ impl Patch {
         if dims.is_empty() {
             return Ok(self.clone());
         }
+        once(&dims)?;
         for dim in &dims {
             if held.coord(dim)?.length()? == 0 {
                 let message = format!("dft cannot transform {dim}; the dimension is empty.");
@@ -161,6 +162,10 @@ impl Patch {
             // the one-sided transform is the first to run, and named last
             dims.retain(|dim| dim != real);
             dims.push(real.clone());
+        }
+        if options.pad {
+            let padded = dims.iter().map(|dim| (dim.as_str(), "fft".into()));
+            self.named(&padded.collect::<Vec<_>>())?;
         }
         let (mut dense, mut float) = self.data().numbers()?;
         if real.is_some() && float.is_complex() {
@@ -180,12 +185,13 @@ impl Patch {
             options.pad.then_some(held),
         )?;
         let attrs = self.spectral_attrs(&dims)?;
-        let mut step: f64 = steps.iter().map(|step| step.as_f64()).product();
+        let step: f64 = steps.iter().map(|step| step.as_f64()).product();
         for (dim, pad) in dims.iter().zip(&pads).rev() {
             let op = Spectral::Dft {
                 pad: (0, *pad),
                 real: real.as_ref() == Some(dim),
-                step: std::mem::replace(&mut step, 1.0),
+                // scaled once transformed along every one
+                step: if *dim == dims[0] { step } else { 1.0 },
             };
             (dense, float) = transformed(&dense, float, held.axis(dim)?, &op)?;
         }
@@ -224,6 +230,7 @@ impl Patch {
             }
         }
         known(&dims, &held.dims)?;
+        once(&dims)?;
         let mut real = None;
         for dim in &dims {
             unheld(held, &inverse(dim))?;
@@ -338,6 +345,19 @@ fn known(names: &[String], held: &[String]) -> Result<()> {
     let gone = py_tuple(&gone);
     let message = format!("patch is missing required coordinates: {gone}");
     Err(refused(Kind::PatchCoordinate, message))
+}
+
+/// Refused where a dimension is named twice, as dascore refuses the
+/// coordinates of its result.
+fn once(dims: &[String]) -> Result<()> {
+    let twice = (dims.iter().enumerate()).find(|(at, dim)| dims[..*at].contains(dim));
+    match twice {
+        None => Ok(()),
+        Some((_, dim)) => {
+            let message = format!("{dim} is named twice; a dimension is transformed once.");
+            Err(refused(Kind::Parameter, message))
+        }
+    }
 }
 
 /// The steps of evenly sampled dimensions as numbers: Python's, or numpy's

@@ -404,9 +404,15 @@ Test: `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
 ### `idft` says what is wrong with a spectrum it cannot invert
 
-A spectrum without some of its frequencies, or a one-sided one along falling labels, is refused by its own message (`Kind::CoordData`), where dascore transforms it and then refuses the result's shape. So is a patch that has both `time` and `ft_time`, as dascore's `stft` gives it, by `dft` and `idft` along either: dascore gives a patch with two dimensions of one name.
+A spectrum whose number of frequencies is not that of its samples' transform is refused by its own message (`Kind::CoordData`), and so is a one-sided one along falling labels: dascore transforms it and then refuses the result's shape or, where the labels left begin at zero, takes the frequencies missing at the end as zeros. A transform that would name a dimension as another is named is refused too, such as `dft` along `time`, and `idft` along `ft_time`, of the patch with both that dascore's `stft` gives: dascore gives a patch with two dimensions of one name. So is a dimension named twice (`Kind::Parameter`), where dascore refuses the result's coordinates.
 
-Test: `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestAsDascore::test_a_dimension_named_twice`.
+
+### `stalta` sums its windows in float64
+
+Both means are summed in float64 whatever the data's float, within the bounds of the engine's window sums, where dascore sums in the data's. So where the samples of a long window cancel to within those bounds of zero, the ratio is another large number than dascore's, or a number where dascore has an infinity, and a window whose float32 samples sum past float32 has its ratio. For the bindings the engine leaves such data to dascore. Samples that sum past float64 are refused (`Kind::Overflow`). A lone trace in three or more dimensions is rolled as any other, where dascore's pandas refuses it.
+
+Test: `tests/rust_api/test_process.py::TestAsDascore::test_ratios_of_signed_samples`.
 
 ### Processing leaves some data and units to dascore
 

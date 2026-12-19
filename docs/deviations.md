@@ -99,6 +99,39 @@ Cell edges moved with their labels past uint64 (`x = [0, 5]`, edges `x - 1` and 
 
 Tests: `tests/core/test_deviations.py::TestPast64Bits`.
 
+## Units
+
+The first two come from caches pint and dascore keep. Writing to those caches directly (pint's `_cache` and `_base_units_cache`, dascore's `lru_cache`s) is unsupported: the units core never reads them.
+
+### A conversion's factors are its own
+
+Converting a coordinate takes the factors pint gives a session's first call for those units (`docs/design/units.md` §6). dascore caches factors by value: its `_get_conversion_factors` by the two quantities, which compare by value, so any earlier conversion between quantities equal by value answers a later one. That includes units in another order, or another magnitude and unit of the same size. pint caches root units by the quotient of the two units, a container that ignores order. The earlier factors can differ in the last place, or in type:
+
+- After `conversion_factors("mm*mile", "cm**2")`, a coordinate in `mile*mm` converts to `cm**2` by 16093.439999999999 in dascore and by 16093.44 in dasrust, as dascore's first conversion of it gives.
+- After `conversion_factors("0.001 km", "ft")`, a coordinate in `m` converts to `ft` by 3.280839895013124 in dascore and by 3.2808398950131235 in dasrust.
+- After `conversion_factors("m", "12 inch")`, dascore's factors from `m` to `ft` are `(39.37007874015748, 0.0, 0.08333333333333333)`, and dasrust's `(3.2808398950131235, 0.0, 1.0)`. After `("1.0 min", "s")`, dascore's from `min` to `s` are floats, `(60.0, 0.0, 1.0)`, and dasrust's are `(60, 0, 1.0)`.
+
+Integer factors stay ints where a first call gives ints, and floats where it gives floats.
+
+Test: `tests/core/test_deviations.py::TestUnits::test_conversion_factors_are_a_first_calls`.
+
+### A rounded exponent is spelled in the units' own order
+
+Units whose exponent the six-digit format would round are spelled term by term, in the order the units hold their terms. dascore takes that order from caches keyed by unit, which ignore order, so the first order a session meets wins for every later order of the same units. Two caches do this. dascore caches each spelling: after `s**(1/3)*m` is spelled, a coordinate in `m*s**(1/3)` reads `s ** 0.3333333333333333 * m ** 1` in dascore. pint caches each unit's base units: after `get_factor_and_unit("s**(1/3)*m", simplify=True)`, `simplify_units()` of a coordinate in `m*s**(1/3)` gives the same in dascore, even with the spelling cache emptied. dasrust gives `m ** 1 * s ** 0.3333333333333333` for both, as dascore spells it first.
+
+Test: `tests/core/test_deviations.py::TestUnits::test_rounded_exponents_keep_their_order`.
+
+### Units keep the table's reading through a later registry change
+
+A coordinate made while the units core answered keeps its units as the table read them when it was made. Where a later change to dascore's registry or its settings would read them otherwise, their quantity is made again from the table's reading, by the units' names (`docs/design/units.md` §1). dascore keeps the quantity object it made, so the two differ where pint would make a definition only on first use, or apply changed magnitude settings, at that later point:
+
+- A prefixed unit pint makes on first use, its prefix redefined. After `get_coord(units="qm")` and `define("quecto- = 1e-27 = q-")`, dascore's coordinate holds the `quectometer` pint made as it read `qm`, under the old prefix, and converts to `m` by 1e-30. dasrust's names `quectometer`, which pint then makes under the new prefix, and converts by 1e-27.
+- A magnitude setting. After `get_coord(units="m/m")` and `ureg.force_ndarray = True`, dascore's `units.magnitude` is the float it made, and dasrust's an array.
+
+Coordinates made after the change, and every later one, read their units through pint and hold its quantity, as dascore does: a coordinate in `qs` made after the prefix's change converts by 1e-27 in both, and with `force_ndarray` set, both refuse units given to a coordinate ("Units must name a single unit").
+
+Tests: `tests/core/test_deviations.py::TestUnits::test_units_keep_the_tables_reading_of_a_made_prefix`, `tests/core/test_deviations.py::TestUnits::test_units_keep_the_tables_reading_of_a_magnitude`.
+
 ## Coordinate managers
 
 ### A blank's `Fraction` step survives the manager
@@ -175,9 +208,9 @@ Test: `tests/rust_api/test_read.py::TestEdited::test_swapped_numbers_load_native
 
 ### A number does not select a spool's times
 
-A spool's range of numbers on a coordinate some patch holds as times is refused as a `TypeError` (`Kind::Type`), as `Patch::select` refuses it, where dascore reads the numbers as seconds since 1970, or as seconds on durations. An `End::Time` or `End::Duration` states the times.
+A spool's range of numbers on a coordinate some patch the spool still holds holds as times is refused as a `TypeError` (`Kind::Type`), as `Patch::select` refuses it, where dascore reads the numbers as seconds since 1970, or as seconds on durations. An `End::Time` or `End::Duration` states the times. Where a selection has left no patch holding the coordinate as times, the numbers select the others' numbers, as in dascore.
 
-Test: `tests/rust_api/test_spool.py::TestDeviations::test_numbers_do_not_select_times`.
+Tests: `tests/rust_api/test_spool.py::TestDeviations::test_numbers_do_not_select_times` and `test_numbers_select_times_no_member_left_holds`.
 
 ### Text does not select a spool's time attrs
 
@@ -185,17 +218,23 @@ A text query on an attr holding times compares as text, so no time matches it, w
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_text_does_not_select_times`.
 
-### A spool's unit attrs compare as text
+### A spool's unit attrs compare as text where the units core leaves them to pint
 
-A query on a `*_units` attr compares the text the attr holds, where dascore reads the query as units and matches any spelling of them (`meter/second` matches `m / s`). The Rust API has no units until L4.
+A query on a `*_units` attr is read as units, as dascore reads it: a unit string selects its own text and the spelling attrs store (`meter/second` selects `m / s`), through the units core (`docs/design/units.md`). A string the core leaves to pint compares as the text given, where dascore reads it through pint: `degC` does not select `°C`, nor `m,s` select `ms`. Those are the strings outside the core's subset, units that are not plain multiplicative, and magnitudes other than one.
 
-Test: `tests/rust_api/test_spool.py::TestDeviations::test_units_compare_as_text`.
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_units_left_to_pint_compare_as_text`.
 
-### A memory spool's paths count its patches
+### A memory spool's paths count the process's patches
 
-A Rust memory spool names its rows' sources `memorypatch://k`, `k` the patch's place among those given, where dascore names each by a random id. A `source_path` query on it selects by that place.
+A Rust memory spool names its rows' sources `memorypatch://n`, `n` the patch's number among the patches the process has made, which its clones share, where dascore names each by a random id. A patch's path is the same in every spool that holds it, and no other patch's, as dascore's are.
 
-Test: `tests/rust_api/test_spool.py::TestDeviations::test_paths_count_the_patches`.
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_paths_count_the_process_patches`.
+
+### A spool leaves out a reserved attr name without a warning
+
+An attr named as a structural index column (`dtype`, `patch`, `source_path` and the rest of the index's reserved names) is left out of a Rust spool's rows, as dascore leaves it out, but with no warning, where dascore warns `Skipping reserved attr name ...` as the spool is built. The attr stays on the patch, and a query naming it is refused as an unknown name, as in dascore.
+
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_reserved_names_are_left_out_unwarned`.
 
 ### A spool's selectors are judged at select
 

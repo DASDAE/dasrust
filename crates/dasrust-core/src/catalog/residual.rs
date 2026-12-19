@@ -126,21 +126,27 @@ impl Residuals {
     /// The dimensions these selections trim on the rows: each selected
     /// coordinate's dimensions where a row holds it, else its name.
     pub fn trimmed_by(&self, rel: &Relation) -> HashSet<String> {
-        let mut out = HashSet::new();
-        for name in self.names() {
-            let mut found = false;
-            for c in rel.coords_named(name) {
-                for d in c.dims.iter().flatten() {
-                    found = true;
-                    out.extend(d.split(',').map(String::from));
-                }
-            }
-            if !found {
-                out.insert(name.to_string());
+        trimmed_by(&self.log, rel)
+    }
+}
+
+/// The dimensions a log's selections trim on the rows, as
+/// `Residuals::trimmed_by` reads them.
+pub fn trimmed_by(log: &[Selection], rel: &Relation) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for name in log.iter().flat_map(|s| s.coords.iter().map(|(n, _)| &**n)) {
+        let mut found = false;
+        for c in rel.coords_named(name) {
+            for d in c.dims.iter().flatten() {
+                found = true;
+                out.extend(d.split(',').map(String::from));
             }
         }
-        out
+        if !found {
+            out.insert(name.to_string());
+        }
     }
+    out
 }
 
 #[cfg(test)]

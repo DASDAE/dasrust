@@ -6,11 +6,14 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::path::PathBuf;
 
 use arrow_array::{BooleanArray, Int64Array, StringArray};
 use dasrust::{Patch, Query, Range, Spool, Value};
+use dasrust_core::catalog::frame::framed;
 use dasrust_core::relation::{AttrValues, Bounds, Relation};
 use pyo3::exceptions::PyTypeError;
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
 
@@ -35,29 +38,30 @@ fn merge_defaults() -> (Vec<&'static str>, f64, f64) {
     )
 }
 
-/// A Rust spool of `patches`, a patch given twice given once, put through
-/// `steps` in turn, each `(queries, samples)`, then merged along `merge`
-/// where given: its length, and its members as the patch hooks give a
-/// patch, made by `iter`. A query reads as the patch hooks read one; a
-/// list of other than text, a set, a number, a time, a bool or None as a
-/// `Query::Value`. A refusal is raised.
+/// A Rust spool of `patches`, an instance given twice given once, or of
+/// the patches the Rust API reads at `path`, put through `steps` in turn,
+/// each `(queries, samples)`, each spool's members read after it is made
+/// where `realize`, then merged along `merge` where given: its length, its
+/// members as the patch hooks give a patch, made by `members` (`"iter"`,
+/// `"get"` or `"load_all"`), and whether every member was lazy as made. A
+/// query reads as the patch hooks read one; a list of other than text, a
+/// set, a number, a time, a bool or None as a `Query::Value`. A refusal is
+/// raised.
 #[pyfunction]
-#[pyo3(signature = (patches, steps, merge = None))]
+#[pyo3(signature = (patches, steps, realize=false, members="iter", path=None, merge=None))]
 fn spool<'py>(
     py: Python<'py>,
     patches: &Bound<'py, PyList>,
     steps: &Bound<'py, PyList>,
+    realize: bool,
+    members: &str,
+    path: Option<PathBuf>,
     merge: Option<&str>,
-) -> PyResult<(usize, Vec<Bound<'py, PyDict>>)> {
-    let mut made: HashMap<usize, Patch> = HashMap::new();
-    let mut given = vec![];
-    for patch in patches.iter() {
-        let made = match made.entry(patch.as_ptr() as usize) {
-            Entry::Occupied(seen) => seen.into_mut(),
-            Entry::Vacant(new) => new.insert(patch_in(&patch)?),
-        };
-        given.push(made.clone());
-    }
+) -> PyResult<(usize, Vec<Bound<'py, PyDict>>, bool)> {
+    let given = match path {
+        Some(path) => dasrust::read(&path).map_err(|e| raised(py, e))?,
+        None => instances(patches)?,
+    };
     let mut spool = Spool::new(given).map_err(|e| raised(py, e))?;
     for step in steps.iter() {
         let (queries, samples): (Bound<'py, PyDict>, bool) = step.extract()?;
@@ -75,15 +79,47 @@ fn spool<'py>(
             spool.select(&asked)
         }
         .map_err(|e| raised(py, e))?;
+        if realize {
+            let read: dasrust::Result<Vec<Patch>> = spool.iter().collect();
+            read.map_err(|e| raised(py, e))?;
+        }
     }
     if let Some(dim) = merge {
         spool = spool.merge(dim).map_err(|e| raised(py, e))?;
     }
     let len = spool.len().map_err(|e| raised(py, e))?;
-    let members = (spool.iter())
-        .map(|member| answer(py, &member.map_err(|e| raised(py, e))?))
+    let made: dasrust::Result<Vec<Patch>> = match members {
+        "iter" => spool.iter().collect(),
+        "get" => (0..len).map(|i| spool.get(i)).collect(),
+        "load_all" => spool.load_all(),
+        other => return Err(PyTypeError::new_err(format!("no members by {other:?}"))),
+    };
+    let made = made.map_err(|e| raised(py, e))?;
+    let lazy = made.iter().all(|p| !p.is_loaded());
+    let answers = made
+        .iter()
+        .map(|p| answer(py, p))
         .collect::<PyResult<_>>()?;
-    Ok((len, members))
+    Ok((len, answers, lazy))
+}
+
+/// Dasrust patches as Rust ones, each instance once: those dascore's
+/// `_instance_id` names alike are one, as a copy of a patch is.
+fn instances(patches: &Bound<'_, PyList>) -> PyResult<Vec<Patch>> {
+    let mut made: HashMap<String, Patch> = HashMap::new();
+    let mut given = vec![];
+    for patch in patches.iter() {
+        let id: String = patch
+            .getattr(intern!(patches.py(), "_instance_id"))?
+            .str()?
+            .extract()?;
+        let made = match made.entry(id) {
+            Entry::Occupied(seen) => seen.into_mut(),
+            Entry::Vacant(new) => new.insert(patch_in(&patch)?),
+        };
+        given.push(made.clone());
+    }
+    Ok(given)
 }
 
 /// A spool selector as a Rust query: a str a glob where it holds `*`, `?`
@@ -120,20 +156,29 @@ fn given_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     value_in(value)?.ok_or_else(|| PyTypeError::new_err(format!("no Rust value of {value}")))
 }
 
-/// The relation the bindings' memory spool of `patches` reads, and the
-/// one the Rust API builds of the same patches, its rows named as the
-/// bindings name them: each as a dict of columns.
+/// The relation the bindings' memory spool of `patches` reads, as its
+/// frame holds the rows, and the one the Rust API builds of the same
+/// patches, or of the patches it reads at `path` where given (`patches`
+/// then dasrust's read of it), its rows named as the bindings name them:
+/// each as a dict of columns.
 #[pyfunction]
+#[pyo3(signature = (patches, path=None))]
 fn relation<'py>(
     py: Python<'py>,
     patches: &Bound<'py, PyList>,
+    path: Option<PathBuf>,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
     let live = memory::registry(py, patches.as_any())?
         .ok_or_else(|| PyTypeError::new_err("a list of patches"))?;
-    let python = memory::relation(py, &live)?.relation;
-    let given: Vec<Patch> = (live.given.iter())
-        .map(|path| patch_in(live.patches[path].bind(py)))
-        .collect::<PyResult<_>>()?;
+    let built = memory::relation(py, &live)?.relation;
+    // the rows as a fresh spool's frame holds them (`framed_rows`)
+    let python = framed(&built, &built).unwrap_or(built);
+    let given: Vec<Patch> = match path {
+        Some(path) => dasrust::read(&path).map_err(|e| raised(py, e))?,
+        None => (live.given.iter())
+            .map(|path| patch_in(live.patches[path].bind(py)))
+            .collect::<PyResult<_>>()?,
+    };
     let paths: Vec<&str> = live.given.iter().map(|p| &**p).collect();
     let rust = dasrust::relation(&given, &paths).map_err(|e| raised(py, e))?;
     Ok((columns(py, &python)?, columns(py, &rust)?))

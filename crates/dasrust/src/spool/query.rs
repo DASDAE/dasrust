@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use dasrust_core::catalog::frame;
 use dasrust_core::catalog::pred::{
     self, AttrPred, AttrTest, CoordPred, CoordRange, CoordTest, Pred, Span, Typed,
 };
@@ -12,6 +13,7 @@ use dasrust_core::catalog::view::{CoordMeta, Meta};
 use dasrust_core::error::{Arg, Kind};
 use dasrust_core::relation::defs::Bound;
 use dasrust_core::relation::{Family, Kind as Of};
+use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::glob::Glob;
 use dasrust_core::values::num::{NAT, Num};
 use dasrust_core::values::text::{py_float, py_list, py_repr};
@@ -67,8 +69,11 @@ impl Step {
 }
 
 /// The selection of these queries (`Spool.select`).
-pub(super) fn values(meta: &Meta, queries: &[(&str, Query)]) -> Result<Narrowing> {
-    let names = Names::of(meta);
+pub(super) fn values(meta: &Meta, held: &Meta, queries: &[(&str, Query)]) -> Result<Narrowing> {
+    let names = Names {
+        held,
+        ..Names::of(meta)
+    };
     let resolved = names.resolved(queries)?;
     // coordinate selectors are shaped before any value is judged
     let mut ranges: Vec<(&str, Range)> = vec![];
@@ -159,6 +164,30 @@ pub(super) fn samples(meta: &Meta, queries: &[(&str, Samples)]) -> Result<Narrow
     })
 }
 
+/// The names of these queries that are no attr's and bound their samples
+/// (`_resolving`): a rider some row states unknown is read before they
+/// select.
+pub(super) fn bounded<'q, T>(
+    meta: &Meta,
+    queries: &'q [(&'q str, T)],
+    bounds: impl Fn(&T) -> bool,
+) -> Vec<&'q str> {
+    let names = Names::of(meta);
+    (queries.iter())
+        .filter(|(name, query)| names.attrs.binary_search(name).is_err() && bounds(query))
+        .map(|(name, _)| *name)
+        .collect()
+}
+
+/// Whether a query bounds a coordinate's labels: not a no-op.
+pub(super) fn bounds(query: &Query) -> bool {
+    match query {
+        Query::Range(r) => !matches!((r.start, r.stop), (End::Open, End::Open)),
+        Query::Value(v) => *v != Value::Null,
+        _ => true,
+    }
+}
+
 /// Which of a spool's names a selector's is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Side {
@@ -171,6 +200,8 @@ enum Side {
 /// states.
 struct Names<'a> {
     meta: &'a Meta,
+    /// The coordinate variants the rows still kept hold.
+    held: &'a Meta,
     attrs: Vec<&'a str>,
     coords: Vec<&'a str>,
 }
@@ -180,7 +211,7 @@ impl<'a> Names<'a> {
         let mut attrs: Vec<&str> = meta.attrs.iter().map(|a| &*a.name).collect();
         attrs.push("source_path");
         let mut coords: Vec<&str> = (meta.coords.iter())
-            .filter(|c| c.dtype.as_deref().is_some_and(stateable))
+            .filter(|c| c.dtype.as_deref().is_some_and(frame::stateable))
             .map(|c| &*c.name)
             .collect();
         for names in [&mut attrs, &mut coords] {
@@ -189,6 +220,7 @@ impl<'a> Names<'a> {
         }
         Names {
             meta,
+            held: meta,
             attrs,
             coords,
         }
@@ -253,6 +285,11 @@ impl<'a> Names<'a> {
     /// a value of a kind the attr holds none of matches nothing; None for
     /// a null, which selects every patch.
     fn attr_test(&self, name: &str, query: &Query) -> Result<Option<AttrTest>> {
+        let read = name
+            .ends_with("_units")
+            .then(|| units_read(query))
+            .flatten();
+        let query = read.as_ref().unwrap_or(query);
         let kinds = self.attr_kinds(name);
         let text = |s: &str| Value::Str(Arc::from(s));
         Ok(Some(match query {
@@ -284,7 +321,7 @@ impl<'a> Names<'a> {
             .filter(|c| &*c.name == name)
             .collect();
         let ends = Ends::of(range)?;
-        let timed = held.iter().find(|c| &*c.kind == "time");
+        let timed = (self.held.coords.iter()).find(|c| &*c.name == name && &*c.kind == "time");
         if let (Of::Num, Some(timed)) = (ends.kind, timed) {
             return Err(numbers_on_times(range, timed));
         }
@@ -421,6 +458,42 @@ fn end_typed(end: End) -> Result<Option<Typed>> {
     typed(&value, &[]).map(Some)
 }
 
+/// A `*_units` attr's query read as units, as dascore reads it
+/// (`_read_unit_selector`): text the units core reads as units selects
+/// both its own spelling and the one attrs store, exactly, not as a glob;
+/// a list each of its items so. None where nothing is read so: other
+/// text, and text the core leaves to pint, selects as given.
+fn units_read(query: &Query) -> Option<Query> {
+    let text = |t: &str| spellings(t).unwrap_or_else(|| vec![t.to_string()]);
+    let item = |v: &Value| match v {
+        Value::Str(t) => text(t).into_iter().map(|s| Value::Str(s.into())).collect(),
+        other => vec![other.clone()],
+    };
+    Some(match query {
+        Query::Equal(t) | Query::Glob(t) => Query::In(spellings(t)?),
+        Query::Value(Value::Str(t)) => Query::In(spellings(t)?),
+        Query::In(labels) => Query::In(labels.iter().flat_map(|l| text(l)).collect()),
+        Query::Value(Value::List(items)) => {
+            Query::Value(Value::List(items.iter().flat_map(item).collect()))
+        }
+        _ => return None,
+    })
+}
+
+/// A unit string's spellings as given and as attrs store it
+/// (`_unit_spellings`); None for text with `?` or `[`, which no unit uses,
+/// empty text, text that is no unit, and text the core leaves to pint.
+fn spellings(text: &str) -> Option<Vec<String>> {
+    if text.contains(['?', '[']) {
+        return None;
+    }
+    let stored = units::spelled(text, &mut Reads::default())??;
+    Some(match stored == text {
+        true => vec![stored],
+        false => vec![text.to_string(), stored],
+    })
+}
+
 /// A query value as the index types it (`coerce_scalar`): empty text is
 /// text only where the attr holds text; a value it cannot type refused.
 fn typed(value: &Value, kinds: &[Of]) -> Result<Typed> {
@@ -463,13 +536,6 @@ fn one_of(values: impl Iterator<Item = Value>, kinds: &[Of]) -> Result<AttrTest>
         true => AttrTest::Nothing,
         false => AttrTest::In(items),
     })
-}
-
-/// Whether a coordinate of this dtype has an envelope a query can meet:
-/// not booleans.
-fn stateable(dtype: &str) -> bool {
-    let d = dtype.trim_start_matches(['<', '>', '|', '=']);
-    !(d.is_empty() || d.starts_with("bool") || d == "?" || d == "b1")
 }
 
 fn refused(message: String) -> Error {

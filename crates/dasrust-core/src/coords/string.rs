@@ -1,7 +1,7 @@
 //! String coordinates: labels that are text, ordered by code point, selected
 //! by value, glob or position.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::coords::identity::STRING_CLASS;
 use crate::error::{Error, Result};
@@ -17,6 +17,8 @@ use crate::values::{DType, Store};
 pub struct StringCoord {
     pub store: Arc<Store>,
     values: Vec<Box<[u8]>>,
+    /// The data id, hashed once: the labels never change.
+    data_id: OnceLock<String>,
 }
 
 /// Code points as UTF-8 writes each, beyond the scalar values too: a lone
@@ -90,7 +92,11 @@ impl StringCoord {
                 })
                 .collect()
         };
-        Ok(StringCoord { store, values })
+        Ok(StringCoord {
+            store,
+            values,
+            data_id: OnceLock::new(),
+        })
     }
 
     /// Text labels as numpy holds a tuple of them: `<U{n}`, as wide as the
@@ -136,11 +142,18 @@ impl StringCoord {
 
     /// `data_id`: the class path, no units, and the labels' hash.
     pub fn data_id(&self) -> String {
-        let array = Json::List(vec![Json::str("array"), Json::str(&**self.store.id())]);
-        h(
-            "coord",
-            Json::List(vec![Json::str(STRING_CLASS), Json::Null, array]),
-        )
+        self.id().to_string()
+    }
+
+    /// `data_id`, borrowed.
+    pub fn id(&self) -> &str {
+        self.data_id.get_or_init(|| {
+            let array = Json::List(vec![Json::str("array"), Json::str(&**self.store.id())]);
+            h(
+                "coord",
+                Json::List(vec![Json::str(STRING_CLASS), Json::Null, array]),
+            )
+        })
     }
 
     /// Labels nondecreasing by code point; one or none counts as sorted.

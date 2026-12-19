@@ -10,7 +10,7 @@ use std::sync::Arc;
 use dasrust_core::assemble::Planned;
 use dasrust_core::coords::Coord;
 use dasrust_core::coords::query;
-use dasrust_core::coords::request::{Item, concat_items};
+use dasrust_core::coords::request::{Item, Items, concat_items};
 use dasrust_core::coords::string::StringCoord;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::build::{Input, get_coord_manager};
@@ -194,11 +194,16 @@ fn merged_coords(dim: &str, members: &[Patch], order: &[usize]) -> Result<CoordM
 
 /// The members' coordinates along `dim` joined in their order, each in
 /// turn (`concat_coords`); where it cannot join them, joined as their
-/// labels in the data's `order`, as dascore then joins them.
+/// labels in the data's `order`, as dascore then joins them. The planner
+/// keeps members of other units apart, so theirs are one.
 fn joined(dim: &str, members: &[Patch], order: &[usize]) -> Result<Coord> {
     let items = (members.iter())
         .map(|p| Ok(Item::Coord(p.coords().coord(dim)?.clone())))
         .collect::<Result<Vec<Item>>>()?;
+    let items = Items {
+        items,
+        same_units: true,
+    };
     match concat_items(items) {
         Ok(coord) => Ok(Coord::Numeric(coord)),
         Err(e) if e.kind == Kind::Coord => {

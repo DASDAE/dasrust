@@ -4,15 +4,16 @@
 //! bindings build the same columns from dascore's objects
 //! (`dasrust-py`'s `spool::memory`) until they move onto this.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::types::UInt8Type;
 use arrow_array::{BooleanArray, Float64Array, Int64Array, PrimitiveArray};
+use rustc_hash::FxHashMap;
 
 use crate::catalog::names::{Status, status};
 use crate::catalog::pred::{Typed, Value};
 use crate::coords::Coord;
+use crate::coords::string::StringCoord;
 use crate::error::{Error, Kind as ErrorKind, Result};
 use crate::manager::CoordManager;
 use crate::relation::defs::{Def, Defs};
@@ -20,6 +21,7 @@ use crate::relation::side::Side;
 use crate::relation::{
     AttrCol, AttrValues, CoordCol, Family, Kind, Relation, Resolver, Rows, ints, strings,
 };
+use crate::values::DType;
 
 /// The scheme of a live patch's path (`_patch_path`).
 pub const SCHEME: &str = "memorypatch://";
@@ -46,64 +48,90 @@ struct Fill {
 }
 
 /// The relation of these patches, a row each in the order given, their
-/// numeric coordinates' runs kept up to `limit`.
+/// numeric coordinates' runs kept up to `limit`. Patches mostly share
+/// their coordinates' names, dimensions and labels, so each distinct one
+/// is built once: a definition by its coordinate's data id, before it is
+/// built.
 pub fn relation(members: &[Member<'_>], limit: usize) -> Result<Relation> {
     let n = members.len();
     let mut defs = Defs::default();
-    let mut coords: HashMap<(Arc<str>, Family), Fill> = HashMap::new();
+    let mut known: FxHashMap<&str, u32> = FxHashMap::default();
+    let mut by_labels: FxHashMap<Labels<'_>, u32> = FxHashMap::default();
+    let mut joined: FxHashMap<&[String], Arc<str>> = FxHashMap::default();
+    let mut coords: FxHashMap<(&str, Family), Fill> = FxHashMap::default();
+    let mut held: FxHashMap<&str, bool> = FxHashMap::default();
     let mut attr_order: Vec<(Arc<str>, Kind)> = vec![];
-    let mut attrs: HashMap<(Arc<str>, Kind), Vec<Option<&Value>>> = HashMap::new();
+    let mut attrs: FxHashMap<(&str, Kind), usize> = FxHashMap::default();
+    let mut attr_values: Vec<Vec<Option<&Value>>> = vec![];
     let mut dims = Vec::with_capacity(n);
     let mut sizes = Vec::with_capacity(n);
     for (row, member) in members.iter().enumerate() {
-        dims.push(Some(member.coords.dims.join(",")));
+        dims.push(Some(join(&mut joined, &member.coords.dims)));
         sizes.push(Some(data_size(&member.coords.shape()?)?));
         for entry in &member.coords.entries {
-            let def = definition(&entry.name, &entry.coord, limit)?;
-            let (family, dtype) = (def.family, def.dtype.clone());
-            let code = defs.code(def);
+            // labels equal in their bytes are one definition, unhashed
+            let labels = match &entry.coord {
+                Coord::Text(t) => Some(labelled(t)),
+                Coord::Numeric(_) => None,
+            };
+            let seen = labels.and_then(|l| by_labels.get(&l).copied());
+            let code = match seen {
+                Some(code) => code,
+                None => {
+                    let id = data_id(&entry.name, &entry.coord)?;
+                    let code = match known.get(id) {
+                        Some(&code) => code,
+                        None => *known
+                            .entry(id)
+                            .or_insert(defs.code(definition(&entry.coord, limit)?)),
+                    };
+                    if let Some(l) = labels {
+                        by_labels.insert(l, code);
+                    }
+                    code
+                }
+            };
+            let def = defs.get(code);
             let col = coords
-                .entry((Arc::from(entry.name.as_str()), family))
+                .entry((&entry.name, def.family))
                 .or_insert_with(|| Fill {
                     def: vec![None; n],
                     dims: vec![None; n],
                     dtype: vec![None; n],
                 });
             col.def[row] = Some(code);
-            col.dims[row] = Some(Arc::from(entry.dims.join(",")));
-            col.dtype[row] = dtype;
+            col.dims[row] = Some(join(&mut joined, &entry.dims));
+            col.dtype[row] = def.dtype.clone();
         }
         for (name, typed) in member.attrs {
-            if status(name) != Status::Ok {
+            let kept = *held
+                .entry(name)
+                .or_insert_with(|| status(name) == Status::Ok);
+            if !kept {
                 continue;
             }
-            let key = (name.clone(), typed.kind);
-            let values = attrs.entry(key.clone()).or_insert_with(|| {
-                attr_order.push(key);
-                vec![None; n]
+            let at = *attrs.entry((name, typed.kind)).or_insert_with(|| {
+                attr_order.push((name.clone(), typed.kind));
+                attr_values.push(vec![None; n]);
+                attr_values.len() - 1
             });
-            values[row] = Some(&typed.value);
+            attr_values[at][row] = Some(&typed.value);
         }
     }
-    let mut keys: Vec<(Arc<str>, Family)> = coords.keys().cloned().collect();
-    keys.sort();
-    let coords = keys
+    let mut filled: Vec<((&str, Family), Fill)> = coords.into_iter().collect();
+    filled.sort_by(|a, b| a.0.cmp(&b.0));
+    let coords = filled
         .into_iter()
-        .map(|k| {
-            let f = coords.remove(&k).expect("filled");
-            CoordCol::of_defs(k.0, k.1, f.def, f.dims, f.dtype, &defs)
+        .map(|((name, family), f)| {
+            CoordCol::of_defs(Arc::from(name), family, f.def, f.dims, f.dtype, &defs)
         })
         .collect();
-    let attrs = attr_order
-        .into_iter()
-        .map(|k| {
-            let values = column(k.1, &attrs[&k]);
-            AttrCol {
-                name: k.0,
-                kind: k.1,
-                units: None,
-                values,
-            }
+    let attrs = (attr_order.into_iter().zip(&attr_values))
+        .map(|((name, kind), values)| AttrCol {
+            name,
+            kind,
+            units: None,
+            values: column(kind, values),
         })
         .collect();
     let rows = Rows {
@@ -133,14 +161,42 @@ pub fn relation(members: &[Member<'_>], limit: usize) -> Result<Relation> {
     })
 }
 
-/// A coordinate's definition, as dascore's index records it; one of Python
+/// A text coordinate's labels as its store holds them: their width, byte
+/// order, shape and bytes, which its data id hashes.
+type Labels<'a> = (usize, bool, &'a [usize], &'a [u8]);
+
+fn labelled(coord: &StringCoord) -> Labels<'_> {
+    let store = &coord.store;
+    let width = match store.dtype {
+        DType::Str(chars) => chars,
+        _ => unreachable!("a string coordinate's store holds text"),
+    };
+    (width, store.big_endian, &store.shape, store.bytes())
+}
+
+/// Dimension names joined as a row states them, each join made once.
+fn join<'a>(joined: &mut FxHashMap<&'a [String], Arc<str>>, names: &'a [String]) -> Arc<str> {
+    (joined.entry(names))
+        .or_insert_with(|| Arc::from(names.join(",")))
+        .clone()
+}
+
+/// A coordinate's data id, which keys its definition; one of Python
 /// objects has none without Python.
-fn definition(name: &str, coord: &Coord, limit: usize) -> Result<Def> {
+fn data_id<'c>(name: &str, coord: &'c Coord) -> Result<&'c str> {
     match coord {
         Coord::Numeric(c) if c.num_dtype().kind() == 'O' => Err(Error::text(
             ErrorKind::Type,
             format!("Coordinate {name:?} holds Python objects, which no index row states."),
         )),
+        Coord::Numeric(c) => c.id(),
+        Coord::Text(t) => Ok(t.id()),
+    }
+}
+
+/// A coordinate's definition, as dascore's index records it.
+fn definition(coord: &Coord, limit: usize) -> Result<Def> {
+    match coord {
         Coord::Numeric(c) => Def::of_numeric(c, limit),
         Coord::Text(t) => Ok(Def::of_text(t, &t.store.descr())),
     }
@@ -241,6 +297,31 @@ mod tests {
             dtype: "float32",
             attrs,
         }
+    }
+
+    /// The definition codes of each row's station.
+    fn station_codes(managers: &[CoordManager]) -> Vec<u32> {
+        let members: Vec<Member<'_>> = managers.iter().map(|m| member("p", m, &[])).collect();
+        let rel = relation(&members, 256).unwrap();
+        let col = rel.coords_named("station").next().unwrap();
+        (0..rel.len()).map(|i| col.def.value(i)).collect()
+    }
+
+    #[test]
+    fn labels_alike_are_one_definition_and_others_another() {
+        // equal labels in stores of their own, then a label of another
+        // width and one of the same width
+        let managers = [
+            coords(0, &["A"]),
+            coords(10, &["A"]),
+            coords(20, &["AB"]),
+            coords(30, &["B"]),
+        ];
+        let codes = station_codes(&managers);
+        assert_eq!(codes[0], codes[1]);
+        assert_ne!(codes[0], codes[2]);
+        assert_ne!(codes[0], codes[3]);
+        assert_ne!(codes[2], codes[3]);
     }
 
     #[test]

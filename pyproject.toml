@@ -19,6 +19,8 @@ dependencies = [
 test = [
     # dascore's optional readers, so the tests can read every test file.
     "dascore[extras]==1.0.0b1",
+    # the release the units core's table is of, so the tests compare it
+    "pint==0.26.2",
     "pytest",
     "pytest-xdist",
 ]

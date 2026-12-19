@@ -543,11 +543,16 @@ impl NumericCoord {
 
     /// The data id, cached (see `identity`).
     pub fn data_id(&self) -> Result<String> {
+        self.id().map(str::to_string)
+    }
+
+    /// The data id, borrowed.
+    pub fn id(&self) -> Result<&str> {
         if let Some(id) = self.cache.data_id.get() {
-            return Ok(id.clone());
+            return Ok(id);
         }
         let id = crate::coords::identity::numeric_id(self)?;
-        Ok(self.cache.data_id.get_or_init(|| id).clone())
+        Ok(self.cache.data_id.get_or_init(|| id))
     }
 }
 

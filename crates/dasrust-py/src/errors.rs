@@ -196,7 +196,7 @@ pub fn to_py_with<'py>(
 
 /// The pydantic `ValidationError` dascore's constructor raises around an
 /// error; the input it shows is not reproduced.
-fn validation_error(py: Python<'_>, inner: PyErr, model: &str) -> PyResult<PyErr> {
+pub fn validation_error(py: Python<'_>, inner: PyErr, model: &str) -> PyResult<PyErr> {
     let kind = if inner.is_instance_of::<PyAssertionError>(py) {
         "assertion_error"
     } else {

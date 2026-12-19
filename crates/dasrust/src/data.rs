@@ -187,7 +187,7 @@ impl Data {
     /// multiply past `isize::MAX`), as numpy refuses it.
     pub fn from_vec<T: Element>(values: Vec<T>, shape: Vec<usize>) -> Result<Data> {
         if !addressable(&shape, size_of::<T>()) {
-            return Err(Error::Core(too_many(&shape)));
+            return Err(too_many(&shape).into());
         }
         let count = shape.iter().try_fold(1usize, |n, &x| n.checked_mul(x));
         if count != Some(values.len()) {
@@ -469,11 +469,11 @@ fn viewable<T: Element>(dense: &Dense) -> bool {
 /// bytes while the view lives.
 unsafe fn view_of<T: Element>(dense: &Dense) -> Result<ArrayViewD<'_, T>> {
     if !addressable(dense.shape(), size_of::<T>()) {
-        return Err(Error::Core(too_many(dense.shape())));
+        return Err(too_many(dense.shape()).into());
     }
     if dense.size() == 0 {
         let view = ArrayViewD::from_shape(IxDyn(dense.shape()), &[]);
-        return view.map_err(|_| Error::Core(too_many(dense.shape())));
+        return view.map_err(|_| too_many(dense.shape()).into());
     }
     let item = size_of::<T>();
     let mut first = dense.ptr();
@@ -509,7 +509,7 @@ fn too_many(shape: &[usize]) -> CoreError {
 /// the arrays this crate makes never are.
 fn outside(what: &str) -> Error {
     let msg = format!("{what} of an array in memory falls outside its buffer.");
-    Error::Core(CoreError::text(Kind::Value, msg))
+    CoreError::text(Kind::Value, msg).into()
 }
 
 /// The part of an array within `spans`, over the same buffer.

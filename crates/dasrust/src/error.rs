@@ -12,29 +12,79 @@ pub enum Error {
     /// A file that could not be opened or read.
     Io(std::io::Error),
     /// A file no native reader reads, and why.
+    #[non_exhaustive]
     Unsupported { path: PathBuf, why: String },
     /// A file a native reader refused, and why.
+    #[non_exhaustive]
     Declined { path: PathBuf, why: String },
     /// A file whose format a detector cannot tell without asking dascore.
+    #[non_exhaustive]
     Undecided { path: PathBuf, why: String },
     /// A selection or transpose a patch refuses: what dascore raises (its
     /// exception's name less `Error`, or Python's `TypeError` for a value
     /// of a kind this crate does not read as dascore converts it), and why.
+    #[non_exhaustive]
     Select { kind: Kind, message: String },
     /// Data whose shape is not the one expected of it.
+    #[non_exhaustive]
     Shape {
         expected: Vec<usize>,
         found: Vec<usize>,
     },
     /// Data viewed as a type other than the one it is held in.
+    #[non_exhaustive]
     DType { asked: String, held: String },
     /// The engine's refusal, as dascore would raise it.
-    Core(CoreError),
+    Core(EngineError),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// A refusal of the engine's: the class dascore raises it as, and its
+/// message.
+#[derive(Clone, Debug)]
+pub struct EngineError(CoreError);
+
+impl EngineError {
+    /// What dascore raises: its exception's name less `Error`, or
+    /// Python's own.
+    pub fn kind(&self) -> Kind {
+        self.0.kind
+    }
+
+    /// The message as dascore's would read, filled without Python
+    /// (`docs/design/rust-api.md`, §3).
+    pub fn message(&self) -> String {
+        self.0.message()
+    }
+
+    /// The engine's own error, for the bindings, which raise it as
+    /// dascore does; not part of the stable surface.
+    #[doc(hidden)]
+    pub fn engine(&self) -> &CoreError {
+        &self.0
+    }
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}: {}", self.kind(), self.message())
+    }
+}
+
+impl std::error::Error for EngineError {}
+
 impl Error {
+    /// What dascore would raise, for a refusal it has one for: a
+    /// selection's or the engine's.
+    pub fn kind(&self) -> Option<Kind> {
+        match self {
+            Error::Select { kind, .. } => Some(*kind),
+            Error::Core(e) => Some(e.kind()),
+            _ => None,
+        }
+    }
+
     /// A selection or transpose refused, raised as `kind`.
     pub(crate) fn select(kind: Kind, message: impl Into<String>) -> Error {
         Error::Select {
@@ -46,7 +96,7 @@ impl Error {
 
 impl From<CoreError> for Error {
     fn from(error: CoreError) -> Error {
-        Error::Core(error)
+        Error::Core(EngineError(error))
     }
 }
 
@@ -72,7 +122,7 @@ impl fmt::Display for Error {
                 write!(f, "Data of shape {found:?} where {expected:?} is expected.")
             }
             Error::DType { asked, held } => write!(f, "Data of {held} viewed as {asked}."),
-            Error::Core(e) => write!(f, "{:?}: {}", e.kind, e.message()),
+            Error::Core(e) => write!(f, "{e}"),
         }
     }
 }

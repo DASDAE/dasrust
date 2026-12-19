@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 /// One attribute's value.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Value {
     Null,
     Bool(bool),

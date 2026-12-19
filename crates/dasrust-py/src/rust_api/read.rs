@@ -177,6 +177,7 @@ fn value_out<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>>
                 .collect::<PyResult<Vec<_>>>()?;
             PyTuple::new(py, items)?.into_any()
         }
+        other => return Err(PyValueError::new_err(format!("no hook holds {other:?}"))),
     })
 }
 

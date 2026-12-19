@@ -24,7 +24,21 @@ use crate::coords::MAX_INDEX_RUNS;
 use crate::error::{Error, Result};
 
 /// One end of a range of values: open, or a value of the coordinate's kind.
+///
+/// This enum, as the API's others, may gain variants: a match on it takes a
+/// `_` arm.
+///
+/// ```compile_fail
+/// fn open(end: dasrust::End) -> bool {
+///     use dasrust::End::*;
+///     match end {
+///         Open => true,
+///         Time(_) | Duration(_) | Int(_) | Float(_) => false,
+///     }
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum End {
     Open,
     /// Nanoseconds since the epoch, for times.
@@ -38,6 +52,7 @@ pub enum End {
 /// The values from `start` to `stop`, both kept, as dascore's
 /// `select(name=(start, stop))` reads them.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Range {
     pub start: End,
     pub stop: End,
@@ -56,6 +71,7 @@ impl Range {
 
 /// What a selection asks of one coordinate's labels.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Query {
     /// Numbers or times within a range.
     Range(Range),
@@ -80,6 +96,7 @@ impl From<Range> for Query {
 /// from the end), as dascore reads a tuple; or the one sample at an index,
 /// a negative one counted from the end, as dascore reads an int.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Samples {
     Range(Option<i64>, Option<i64>),
     At(i64),
@@ -98,6 +115,7 @@ impl Samples {
 
 /// The samples a selection keeps along one axis of the data.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Indexer {
     /// Samples `start..stop`.
     Span(std::ops::Range<usize>),

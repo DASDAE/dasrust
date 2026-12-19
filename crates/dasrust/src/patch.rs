@@ -11,6 +11,7 @@ use dasrust_core::values::text::py_list;
 use ndarray::ArrayViewD;
 
 use crate::attrs::{Attrs, Value};
+use crate::coords::{Coordinate, coordinate, coordinates};
 use crate::data::{Data, Element};
 use crate::error::{Error, Result};
 use crate::ids;
@@ -61,6 +62,16 @@ impl Patch {
 
     pub fn coords(&self) -> &CoordManager {
         &self.0.coords
+    }
+
+    /// The patch's coordinates, in the order its manager holds them.
+    pub fn coordinates(&self) -> impl ExactSizeIterator<Item = Coordinate<'_>> {
+        coordinates(&self.0.coords)
+    }
+
+    /// The patch's coordinate of this name.
+    pub fn coordinate(&self, name: &str) -> Result<Coordinate<'_>> {
+        coordinate(&self.0.coords, name)
     }
 
     pub fn attrs(&self) -> &Attrs {
@@ -387,7 +398,7 @@ mod tests {
     fn refused(out: Result<Patch>) -> Kind {
         match out {
             Err(Error::Select { kind, .. }) => kind,
-            Err(Error::Core(e)) => e.kind,
+            Err(Error::Core(e)) => e.kind(),
             other => panic!("a refusal, not {other:?}"),
         }
     }

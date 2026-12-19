@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use dasrust::{Patch, Samples, read, scan};
+use dasrust::{Kind, Label, LabelKind, Labels, Patch, Samples, read, scan};
 
 /// `tests/data/mseed_small.py` writes it: two stations of 300 samples.
 const MSEED: &str = concat!(
@@ -74,4 +74,30 @@ fn a_window_of_a_window_of_a_read_is_named_from_the_file() {
     let turned = samples(patch, 2, 298).transpose(&[]).unwrap();
     let after = samples(&turned, 1, 5);
     assert_ne!(after.attrs().get("data_id"), once.attrs().get("data_id"));
+}
+
+#[test]
+fn a_read_patchs_coordinates_read_in_plain_types() {
+    let patch = &scan(MSEED).unwrap()[0];
+    let time = patch.coordinate("time").unwrap();
+    assert_eq!(
+        (time.kind(), time.len(), time.dims()),
+        (LabelKind::Time, 300, &["time".into()][..])
+    );
+    let Some(Label::Duration(step)) = time.step().unwrap() else {
+        panic!("a step of time");
+    };
+    let Some(Labels::Time(times)) = time.labels().unwrap() else {
+        panic!("labels of time");
+    };
+    assert_eq!(Some(Label::Time(times[0])), time.start().unwrap());
+    assert_eq!(times[1] - times[0], step);
+    let station = patch.coordinate("station").unwrap();
+    let texts = Labels::Text(vec!["STA1".into(), "STA2".into()]);
+    assert_eq!(station.labels().unwrap(), Some(texts));
+    let names: Vec<&str> = patch.coordinates().map(|c| c.name()).collect();
+    assert!(names.starts_with(&["channel", "time"]), "{names:?}");
+    let refused = patch.coordinate("depth").unwrap_err();
+    assert_eq!(refused.kind(), Some(Kind::Coord));
+    assert!(!patch.is_loaded());
 }

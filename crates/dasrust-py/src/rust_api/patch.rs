@@ -289,8 +289,8 @@ fn value_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
 /// A Rust refusal as the bindings raise the engine's errors.
 fn raised(py: Python<'_>, error: Error) -> PyErr {
     match error {
-        Error::Core(e) => to_py(py, e, None),
-        Error::Select { kind, message } => to_py(py, CoreError::text(kind, message), None),
+        Error::Core(e) => to_py(py, e.engine().clone(), None),
+        Error::Select { kind, message, .. } => to_py(py, CoreError::text(kind, message), None),
         other => PyValueError::new_err(other.to_string()),
     }
 }
@@ -365,5 +365,6 @@ fn value_out<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>>
                 .collect::<PyResult<Vec<_>>>()?;
             PyTuple::new(py, items)?.into_any()
         }
+        other => return Err(PyTypeError::new_err(format!("no hook holds {other:?}"))),
     })
 }

@@ -16,18 +16,23 @@ mod read;
 mod select;
 
 pub use attrs::{Attrs, Value};
-pub use coords::{MAX_INDEX_RUNS, Number, exact_time, labels, manager, range};
+pub use coords::{
+    Coordinate, Label, LabelKind, Labels, MAX_INDEX_RUNS, Number, coordinate, coordinates,
+    exact_time, labels, manager, range,
+};
 pub use data::{Data, Element};
-pub use error::{Error, Result};
+pub use error::{EngineError, Error, Result};
 pub use patch::Patch;
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};
 pub use read::{MAX_SHIFT, base_attrs, get_format, read, scan};
 pub use select::{End, Indexer, Query, Range, Samples, iselect_indexers, select_indexers};
 
 pub use dasrust_core::coords::Coord;
+/// What dascore raises for a refusal: its exception's name less `Error`.
+pub use dasrust_core::error::Kind;
 pub use dasrust_core::lazy::recipe::Recipe;
 pub use dasrust_core::lazy::source::Region;
 pub use dasrust_core::manager::CoordManager;
-pub use dasrust_core::values::{CoordDType, DType};
+pub use dasrust_core::values::{CoordDType, DType, Num};
 /// The exact step, in nanoseconds, `exact_time` takes.
 pub use num_rational::Ratio;

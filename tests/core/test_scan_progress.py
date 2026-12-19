@@ -1,15 +1,24 @@
 """Directory updates report every scanned file through the public progress API."""
 
+import gc
 import io
 import shutil
+import subprocess
+import sys
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 
 import dascore
 import pytest
-from dascore.exceptions import MissingOptionalDependencyError
+from dascore.exceptions import (
+    MissingOptionalDependencyError,
+    PickleFormatDisabledError,
+    ScanError,
+)
+from dascore.io.core import FiberIO
 from dascore.io.pickle.core import PickleIO
 from rich.console import Console
-from rich.progress import Progress
+from rich.progress import Progress, SpinnerColumn
 
 import dasrust
 from boundary import both
@@ -177,3 +186,97 @@ class TestScanProgress:
             return [t.total for t in bar.tasks], bool(output.getvalue())
 
         assert both(run).value == ([], False)
+
+
+@pytest.fixture()
+def damaged(tmp_path):
+    """A directory of enough damaged files for a scan to draw its bar."""
+    for i in range(20):
+        (tmp_path / f"damaged_{i}.h5").write_bytes(b"\x89HDF\r\n\x1a\n" + bytes(2_000))
+    return tmp_path
+
+
+class TestScanRaises:
+    """A scan that raises stops the bar it drew, where dascore 1.0.0b1's runs on."""
+
+    @staticmethod
+    def raised(lib, call, path, bar):
+        """The error of a scan whose warnings are errors, drawing `bar`."""
+        with warnings.catch_warnings(), dascore.config_context(debug=False):
+            warnings.simplefilter("error")
+            with pytest.raises(UserWarning, match="damaged_") as error:
+                getattr(lib, call)(path, progress=bar)
+        assert len(bar.tasks) == 1
+        return error.value
+
+    @pytest.mark.parametrize("call", ["scan", "scan_to_df"])
+    def test_bar_is_stopped(self, damaged, call):
+        """The bar is stopped while the error, and so its frames, is held."""
+        output = io.StringIO()
+
+        def running(lib):
+            bar = Progress(console=Console(file=output), auto_refresh=False)
+            error = self.raised(lib, call, damaged, bar)
+            assert error.__traceback__ is not None
+            return bar.live.is_started
+
+        assert running(dascore)
+        assert not running(dasrust)
+        gc.collect()  # dascore's bar stops here, while its output is open
+
+    @pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+    def test_error_is_the_scans(self, damaged):
+        """A bar its output cannot encode, drawn as it stops, raises nothing."""
+        output = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        console = Console(file=output, force_terminal=False)
+        bar = Progress(SpinnerColumn(), console=console)
+        self.raised(dasrust, "scan", damaged, bar)
+
+    def test_nested_scan(self, damaged, monkeypatch):
+        """The bar of a scan whose error caused the one raised stops too."""
+        bar = Progress(console=Console(file=io.StringIO()), auto_refresh=False)
+
+        def nested(*_):
+            monkeypatch.undo()
+            try:
+                dascore.scan(damaged, progress=bar, on_error="raise")
+            except ScanError as error:
+                raise ValueError("a reader's") from error
+
+        monkeypatch.setattr(dascore.io.core, "_scan_candidates", nested)
+        with dascore.config_context(debug=False):
+            with pytest.raises(ValueError, match="a reader's") as error:
+                dasrust.scan(damaged, progress=None)
+        assert error.value.__cause__ is not None
+        assert len(bar.tasks) == 1 and not bar.live.is_started
+
+    def test_running_scan_goes_on(self, damaged, monkeypatch):
+        """Stopping a scan's bar leaves a scan running which met the same error."""
+        shared, reached, inner = PickleFormatDisabledError("kept"), [], []
+
+        def failing(*_, **__):
+            if not inner:
+                reached.append(inner.append(True))
+                with pytest.raises(ScanError):
+                    dasrust.scan(damaged, progress=None, on_error="raise")
+                inner.clear()
+            raise shared
+
+        monkeypatch.setattr(FiberIO.manager, "yield_fiberio", failing)
+        dasrust.scan(damaged, progress=None, on_error="ignore")
+        assert len(reached) >= 20  # the directory is asked about too
+
+    @pytest.mark.parametrize("call", ["scan", "scan_to_df"])
+    def test_process_exits(self, damaged, call):
+        """A process whose scan raised ends, its bar's threads stopped."""
+        script = (
+            "import sys, warnings, dasrust\n"
+            "warnings.simplefilter('error', UserWarning)\n"
+            "try:\n"
+            f"    dasrust.{call}(sys.argv[1])\n"
+            "except UserWarning:\n"
+            "    print('raised')\n"
+        )
+        args = [sys.executable, "-c", script, damaged]
+        ran = subprocess.run(args, capture_output=True, text=True, timeout=60)
+        assert ran.stdout.endswith("raised\n") and not ran.returncode

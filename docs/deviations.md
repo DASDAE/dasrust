@@ -196,9 +196,9 @@ Test: `tests/rust_api/test_patch.py::TestDeviations::test_an_open_end_is_spelled
 
 ### A patch of no data id makes none
 
-A patch whose attrs hold no `data_id` gives patches with none from select, transpose and `update_attrs`, where dascore gives each a random one: a random id names nothing a caller can find again.
+A patch whose attrs hold no `data_id` gives patches with none from select, transpose, `update_attrs` and the processing methods, where dascore gives each a random one: a random id names nothing a caller can find again.
 
-Test: `crates/dasrust/src/patch.rs::tests::a_patch_of_no_data_id_makes_none`.
+Tests: `crates/dasrust/src/patch.rs::tests::a_patch_of_no_data_id_makes_none`; `crates/dasrust/src/process/filter.rs::tests::a_call_is_recorded_and_attrs_of_no_data_id_gain_none`.
 
 ### Numbers stored byte-swapped read in native order
 
@@ -319,6 +319,30 @@ Test: `tests/rust_api/test_merge.py::TestDeviations::test_a_member_of_no_data_id
 Members whose histories differ merge with the first's history, as in dascore, which also warns that they differ. The Rust API issues no warnings.
 
 Test: `tests/rust_api/test_merge.py::TestDeviations::test_differing_histories_merge_without_a_warning`.
+
+### Filters design their own sections
+
+dascore filters with sections scipy designs. The Rust API designs the same Butterworth sections itself (`kernels::design`), so their coefficients differ from scipy's in the last bits: each by less than 1e-13 (2e-12 for a band that reaches close to both ends of the spectrum), the gain by 1e-11 of itself. Where a band lies evenly about the middle of the spectrum, the sections may also stand in another order, which scipy leaves to the last bits of its poles. The kernel then runs them as scipy does. A float64 sample then differs from dascore's, as a fraction of the data's largest, by at most 2e-13 where the corners lie between a hundredth and 99 hundredths of the Nyquist frequency (5e-12 at a thousandth, 3e-10 at a ten-thousandth, where the filter itself amplifies the rounding of its coefficients), over 728 filters of 1 to 10 corners; a band that reaches close to both ends, as from 0.0002 to 0.9998 of it, differs by up to 1e-9. There the difference is scipy's rounding: against 40-digit arithmetic the engine's denominators are within 6e-16 and scipy's within 6e-13. A float32 sample differs by at most 2e-7 of the data's largest, about one rounding of it to float32. Past the tested orders the recurrence itself amplifies rounding, in dascore as here: passing 1 to 10 Hz of 100 Hz data, the two agree to 3e-11 with 40 corners and 1e-5 with 80, and from about 100 neither answer holds. A band so narrow or so low that float64 does not hold its poles is refused, in other words than scipy's. `notch_filter` designs its section too, in scipy's order of operations, so it is scipy's bit for bit wherever the platform's `cos` and `tan` are those Python's `math` calls.
+
+Tests: `tests/rust_api/test_process.py::TestDesign`; `tests/rust_api/test_process.py::TestPassFilter::test_options`; `tests/rust_api/test_process.py::TestPassFilter::test_corners_near_zero`; `tests/rust_api/test_process.py::TestPassFilter::test_a_band_below_the_floats`; `tests/rust_api/test_process.py::TestNotchFilter::test_scipys_section`.
+
+### Filters take integers as float64 throughout
+
+dascore hands integers to scipy, which extends each lane at its ends in their own dtype, where the extension wraps once the data use more than half of its range (#24). The Rust API converts integers to float64 first, so its result is that of the same samples as float64.
+
+Tests: `tests/rust_api/test_process.py::TestPassFilter::test_integers_are_filtered_as_float64`; `tests/rust_api/test_process.py::TestNotchFilter::test_integers_are_filtered_as_float64`.
+
+### `pass_filter` refuses an order float64 cannot hold
+
+With several hundred corners, or fewer on a narrow band, the gain of the sections is below the least float64, and dascore gives NaN or zeros. The Rust API refuses the call (`Kind::Value`), and any order above 1,000.
+
+Test: `tests/rust_api/test_process.py::TestPassFilter::test_past_what_is_designed`.
+
+### Processing leaves some data and units to dascore
+
+`Data` of complex numbers, times and text is refused (`Kind::Type`): dascore filters complex data. A limit in units the units core leaves to pint, such as `degC`, is refused as `Error::NeedsDascore`.
+
+Test: `crates/dasrust/src/process/filter.rs`, `what_is_not_filtered_is_refused`.
 
 ## Errors and warnings
 
@@ -598,6 +622,12 @@ Test: `tests/core/test_deviations.py::TestMissingDependencyCounts`.
 An update's scan bar counts every source, including native readers, across the whole update. Native scans report completion between pooled batches of at most 128 sources, where dascore advances its bar after each source. Creating and updating the Python display and dividing native work into batches add some cost: enabling standard progress added about 1–6 ms per update in local stand-ins of 400 DASDAE or 194 chunked PRODML files. `progress=None`, `progress=False` and debug mode retain bulk native scanning without that reporting work. A callback from each native worker into Python would add synchronization to every file; batching keeps that boundary outside the parallel scan.
 
 Tests: `tests/core/test_scan_progress.py::TestScanProgress::test_custom_bar`, `::test_output`, `::test_large_update`.
+
+### A scan that raises stops its bar
+
+dascore's scan leaves its tracker suspended in the frame that raises, so the progress bar it drew runs on until the error's frames are collected, and where that is at the interpreter's exit, the exit can hang (DASDAE/dascore#1836). dasrust's `scan` and `scan_to_df`, which run dascore's, clear that frame before the error reaches the caller, which closes the tracker and stops the bar, a caller's own running one included; a debugger finds the frame without its locals. The error raised is dascore's; one of drawing the bar a last time, as where its output cannot encode it, is reported as ignored, as dascore's is when the bar is collected. `Spool.update` closes a bar of its own. The scans dasrust hands on unchanged, `scan_payloads` and those of `dasrust.io`, are dascore's, bar included.
+
+Test: `tests/core/test_scan_progress.py::TestScanRaises`.
 
 ### An index another version rebuilt while open is refused
 

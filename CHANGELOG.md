@@ -4,8 +4,15 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ## [Unreleased]
 
+### Python package
+
+- Fixed: `Spool.io.to_xarray` refuses a directory's file of labels off the grid from the index, without reading it and giving its `SnapWarning` first, as dascore does (#20).
+- Fixed: a process whose `scan` or `scan_to_df` raised while its progress bar was showing no longer hangs at exit (#19).
+
 ### Rust API
 
+- `Patch::pass_filter`: dascore's Butterworth filter along a dimension, its limits plain numbers or numbers of units, its sections designed in Rust.
+- `Patch::notch_filter`: dascore's notch at a frequency along one or more dimensions.
 - `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given.
 - `Patch::write_sac` and `write_sac_files`: SAC 6 or 7, a file a channel.
 - `Error::Unwritable`: what a format does not hold is refused, never dropped or rounded unless asked (`round_times`, `round_samples`).

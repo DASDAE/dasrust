@@ -105,11 +105,8 @@ fn quantity_json(text: &str) -> Json {
         Some(None) => return Json::Null,
         None => return Json::str(text),
     };
-    let magnitude = match magnitude {
-        Num::Int(n) => Json::Int(n),
-        Num::Float(x) => float_json(x),
-    };
-    tagged("$quantity", Json::List(vec![magnitude, Json::str(&units)]))
+    let pair = vec![num_json(magnitude), Json::str(&units)];
+    tagged("$quantity", Json::List(pair))
 }
 
 /// The data id of a merge of the arrays `parents` names along `dim`, each
@@ -165,10 +162,7 @@ pub(crate) fn grid_quantity(text: &str) -> Option<Json> {
     let Some(Some((one, symbols))) = units::encoded(rest, reads).filter(|_| spelling.back) else {
         return None;
     };
-    let magnitude = match number.mul(one)? {
-        Num::Int(n) => Json::Int(n),
-        Num::Float(x) => float_json(x),
-    };
+    let magnitude = num_json(number.mul(one)?);
     Some(tagged(
         "$quantity",
         Json::List(vec![magnitude, Json::str(&symbols)]),
@@ -232,6 +226,11 @@ pub(crate) fn folded(origins: &[&str]) -> String {
 /// `operation_id(name, params)`, the params a dict: a name given twice
 /// holds its last value, as a call's keywords would.
 fn operation(name: &str, given: Vec<(String, Json)>) -> String {
+    versioned(name, "1.0", given)
+}
+
+/// `operation_id(name, params, version)`.
+pub(crate) fn versioned(name: &str, version: &str, given: Vec<(String, Json)>) -> String {
     let mut params: Vec<(String, Json)> = vec![];
     for (key, value) in given {
         match params.iter_mut().find(|(k, _)| *k == key) {
@@ -241,15 +240,23 @@ fn operation(name: &str, given: Vec<(String, Json)>) -> String {
     }
     let payload = vec![
         ("name".to_string(), Json::str(name)),
-        ("version".to_string(), Json::str("1.0")),
+        ("version".to_string(), Json::str(version)),
         ("params".to_string(), Json::Dict(params)),
     ];
     h("operation", Json::Dict(payload))
 }
 
 /// A value under one of `encode`'s tags.
-fn tagged(tag: &str, value: Json) -> Json {
+pub(crate) fn tagged(tag: &str, value: Json) -> Json {
     Json::Dict(vec![(tag.into(), value)])
+}
+
+/// A magnitude as `encode` spells it.
+pub(crate) fn num_json(n: Num) -> Json {
+    match n {
+        Num::Int(n) => Json::Int(n),
+        Num::Float(x) => float_json(x),
+    }
 }
 
 /// A float as `encode` spells it: tagged where JSON cannot.

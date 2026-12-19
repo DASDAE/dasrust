@@ -125,7 +125,7 @@ impl Patch {
         let paths = (file_names(&traces, &format)?.into_iter())
             .map(|name| dir.as_ref().join(name))
             .collect::<Vec<_>>();
-        let data = unshared(self)?;
+        let data = self.data().apart()?;
         let written = (paths.iter().enumerate())
             .map(|(trace, path)| {
                 Pending::write(path, |out| {
@@ -219,13 +219,6 @@ impl Format {
     }
 }
 
-/// A patch's samples, read into memory that goes when this does, where
-/// viewing the patch's own would keep them as long as it lives.
-fn unshared(patch: &Patch) -> Result<Data> {
-    let whole: Vec<(usize, usize)> = patch.shape().iter().map(|&n| (0, n)).collect();
-    patch.data().sliced(&whole)
-}
-
 fn not_numbers<T>(data: &Data) -> std::result::Result<T, Unwritten> {
     refused(format!(
         "its samples are {}, not numbers",
@@ -263,7 +256,7 @@ fn mseed_member(patch: &Patch, options: &Mseed, format: &Format, out: Sink<'_>) 
     let traces = Traces::of(patch).map_err(refuse)?;
     let ids = source_ids(&traces, options.version, format)?;
     let publication = publication(patch, options).map_err(refuse)?;
-    let data = unshared(patch)?;
+    let data = patch.data().apart()?;
     by_type!(
         data,
         mseed_traces(&traces, &data, (&ids, publication), options, format, out)
@@ -339,7 +332,7 @@ fn sac_patch(patch: &Patch, options: &Sac, out: &mut dyn Write) -> Result<()> {
         );
         return refused(why).map_err(|e| format.unwritten(e));
     }
-    sac_trace(&traces, &unshared(patch)?, 0, options, &format, out)
+    sac_trace(&traces, &patch.data().apart()?, 0, options, &format, out)
 }
 
 /// The SAC file of one of a patch's traces.

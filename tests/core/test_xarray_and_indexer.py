@@ -6,6 +6,7 @@ dasrust with dascore at the pin, through the public names they reach.
 import copy
 import datetime as dt
 import importlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,10 +15,13 @@ import warnings
 from pathlib import Path
 
 import dascore
+import h5py
 import numpy as np
 import pytest
+from dascore.exceptions import PatchConversionError
 from dascore.io._index.catalog import PatchCatalog
 from dascore.utils.coordmanager import merge_coord_managers
+from dascore.utils.downloader import fetch
 
 import dasrust
 from boundary import assert_same, both, run
@@ -685,6 +689,83 @@ class TestSpoolToXarray:
             return _leaves(spool.io.to_xarray())
 
         both(stepless)
+
+    @pytest.mark.parametrize("chunked", [False, True])
+    @pytest.mark.parametrize("stepped_first", [False, True])
+    def test_stepless_file_gives_no_warning(
+        self, xarray, tmp_path, chunked, stepped_first
+    ):
+        """A file of labels off its grid is refused without its snap warning."""
+        source = fetch("prodml_2.1.h5")
+        shutil.copy(source, tmp_path / "b.h5")
+        with h5py.File(tmp_path / "b.h5", "r+") as file:
+            times = file["Acquisition/Raw[0]/RawDataTime"]
+            labels = times[:] + 10**12
+            half = len(labels) // 2
+            labels[half:] += 41 * (labels[1] - labels[0]) + np.arange(half) % 7 * 3
+            times[:] = labels
+        if stepped_first:
+            shutil.copy(source, tmp_path / "a.h5")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for lib in (dascore, dasrust):
+                lib.spool(tmp_path).update(progress=None)
+
+        def refused(dc):
+            spool = dc.spool(tmp_path)
+            spool = spool.chunk(time=None) if chunked else spool
+            return _leaves(spool.io.to_xarray())
+
+        outcome = both(refused)
+        assert isinstance(outcome.error, PatchConversionError)
+        assert not outcome.warnings
+
+    def test_index_of_another_snap_is_not_asked(self, xarray, tmp_path):
+        """A spool converts after another scans its directory without a snap."""
+        shutil.copy(fetch("h5_simple_2.h5"), tmp_path)
+
+        def converted(dc):
+            spool = dc.spool(tmp_path).update(progress=None)
+            spool.get_contents()
+            len(dc.spool(tmp_path, snap=False))
+            return _leaves(spool.io.to_xarray())
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            assert both(converted).error is None
+
+    def test_changed_file_is_read(self, xarray, tmp_path):
+        """A file written again with even labels is judged by them."""
+        patch = dascore.get_example_patch(shape=(12, 40))
+        uneven = patch.update_coords(distance=np.arange(12.0) ** 2)
+        uneven.io.write(tmp_path / "a.h5", "DASDAE")
+        spool = dasrust.spool(tmp_path).update(progress=None)
+        assert spool.get_contents()["distance_step"].isna().all()
+        (tmp_path / "a.h5").unlink()
+        patch.io.write(tmp_path / "a.h5", "DASDAE")
+        assert spool.io.to_xarray().leaves
+
+    def test_stepless_rider_converts(self, xarray):
+        """Labels of no step off a patch's dimensions, one elsewhere, convert."""
+        patch = dascore.get_example_patch(shape=(12, 40))
+        uneven = np.arange(12.0) ** 2
+        later = patch.get_coord("time").values + np.timedelta64(9, "s")
+        rider = patch.update_coords(time=later).rename_coords(distance="channel")
+        rider = rider.update_coords(distance=("channel", uneven))
+
+        both(lambda dc: _leaves(dc.spool([patch, rider]).io.to_xarray()))
+
+    @pytest.mark.parametrize("how", ["chunk", "concatenate"])
+    def test_even_part_of_stepless_converts(self, xarray, how):
+        """A selection of even labels from uneven ones converts, joined again."""
+        patch = dascore.get_example_patch(shape=(12, 40))
+        uneven = np.arange(12.0)
+        uneven[8:] += [0.3, 0.9, 1.1, 2.4]
+        spool = dasrust.spool([patch.update_coords(distance=uneven)])
+        part = spool.select(distance=(0, 8), samples=True)
+        tree = getattr(part, how)(time=None).io.to_xarray()
+        (leaf,) = (x for x in tree.leaves if x.has_data)
+        assert leaf["data"].sizes["distance"] == 8
 
     def test_tolerance_joins_recorded_labels(self, xarray, tmp_path):
         """Files joined across a gap keep their labels, and convert."""

@@ -529,6 +529,19 @@ class TestKept:
         ours, theirs = apart(make, 'ureg.define("@alias meter = zzmeter")', use)
         assert ours == theirs
 
+    @pytest.mark.parametrize(
+        "use",
+        [
+            "made.model_copy().convert_units('m').values.tolist()",
+            "repr(made.model_copy().units)",
+            "dc.get_coord(**made.model_dump()).convert_units('m').values.tolist()",
+        ],
+    )
+    def test_through_the_twin(self, use):
+        """A copy of dascore's twin keeps the units, and a dump spells them."""
+        ours, theirs = apart(coord_of("nmile"), use=use)
+        assert ours == theirs
+
 
 def same_quantity(a, b) -> bool:
     """The same magnitude and units, of one type each and in one order."""

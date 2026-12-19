@@ -135,8 +135,9 @@ impl fmt::Display for Error {
             }
             Error::Declined { path, why } => {
                 // an engine's message may end in its own full stop, or a space
-                let why = why.trim_end_matches(['.', ' ']);
-                write!(f, "{} was not read: {why}.", path.display())
+                let why = why.trim_end();
+                let stop = if why.ends_with('.') { "" } else { "." };
+                write!(f, "{} was not read: {why}{stop}", path.display())
             }
             Error::Undecided { path, why } => {
                 write!(f, "The format of {} is undecided: {why}.", path.display())
@@ -201,6 +202,9 @@ mod tests {
         for why in ["no rows", "no rows.", "no rows "] {
             assert_eq!(declined(why).to_string(), "a.mseed was not read: no rows.");
         }
+        // dots which are the reason's own stay
+        let path = declined("nothing at /tmp/..").to_string();
+        assert_eq!(path, "a.mseed was not read: nothing at /tmp/..");
     }
 
     #[test]

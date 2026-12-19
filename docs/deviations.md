@@ -416,6 +416,12 @@ dascore reads with whatever methods a built-in reader holds, including ones a us
 
 Tests: `tests/core/test_deviations.py::TestReaders`, `tests/io/test_kernels.py::TestBuiltin::test_replaced_not_followed`.
 
+### A native reader needs no optional package
+
+dascore reads MiniSEED through pymseed and SEG-Y through segyio, optional packages, and without them its read and scan of such a file raise `MissingOptionalDependencyError`, as does an update of a directory holding nothing else; where it holds a patch, dascore's update warns, counting the files skipped. dasrust's kernels read both formats without them, so its read, scan and update of the file find the patches dascore would with the package installed. A file a kernel declines falls back to dascore's reader, which still needs the package. Reading through dascore's readers (`dasrust.native_readers(False)`) needs it too.
+
+Test: `tests/core/test_deviations.py::TestReaders::test_no_optional_package`.
+
 ### A DASHDF5 manager's dim map iterates as its coordinates do
 
 dascore builds a DASHDF5 file's manager from a `coord_map` of channel, trace, time, x, y, z and a `dim_map` written time, trace, channel, x, y, z, and keeps the two orders apart until a change rebuilds it, so `list(patch.coords.dim_map)` of a read or spool row starts with time. dasrust's manager holds one order for both, so its `dim_map` iterates channel first. The mappings are equal; only their iteration order differs.

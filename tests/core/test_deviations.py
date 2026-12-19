@@ -480,6 +480,53 @@ class TestReaders:
         )
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
+    @pytest.mark.parametrize(
+        ("package", "name", "patches"),
+        [
+            ("pymseed", "etna_9n_3chan_10s.mseed", 3),
+            ("segyio", "small_channel_patch.sgy", 1),
+        ],
+    )
+    def test_no_optional_package(self, tmp_path, package, name, patches):
+        """Without the package dascore's reader needs, dascore's read, scan
+        and update of the file raise MissingOptionalDependencyError, where
+        dasrust reads it natively and its update indexes it.
+        """
+        path = fetch(name)
+        code = (
+            "import shutil, sys, warnings\n"
+            f"sys.modules[{package!r}] = None\n"
+            "import dascore, dasrust\n"
+            "from dascore.exceptions import MissingOptionalDependencyError\n"
+            "from pathlib import Path\n"
+            f"path, work = {str(path)!r}, Path({str(tmp_path)!r})\n"
+            "def raised(call):\n"
+            "    try:\n"
+            "        call()\n"
+            "    except MissingOptionalDependencyError:\n"
+            "        return True\n"
+            "    return False\n"
+            "for dc in (dascore, dasrust):\n"
+            "    folder = work / dc.__name__\n"
+            "    folder.mkdir()\n"
+            "    shutil.copy(path, folder)\n"
+            "    with warnings.catch_warnings():\n"
+            "        warnings.simplefilter('error')\n"
+            "        made = [\n"
+            "            lambda: len(dc.read(path)),\n"
+            "            lambda: len(dc.scan(path)),\n"
+            "            lambda: len(dc.spool(folder).update()),\n"
+            "        ]\n"
+            "        found = [raised(m) or m() for m in made]\n"
+            "    print(dc.__name__, found)\n"
+            "    if dc is dascore:\n"
+            "        assert found == [True] * 3, found\n"
+            "    else:\n"
+            f"        assert found == [{patches}] * 3, found\n"
+            "        assert all(dasrust._engine.native_counts())\n"
+        )
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
 
 class TestPlanAccidents:
     """Re-planned members load as the plain path loads them."""

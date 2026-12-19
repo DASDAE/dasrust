@@ -2,7 +2,6 @@
 //! in place, by the patch and by its selections, never copied.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use dasrust::{Attrs, Data, End, Patch, Range, Ratio, Region, exact_time, labels, manager, range};
 
@@ -92,34 +91,16 @@ fn a_selection_reads_the_callers_memory() {
     assert_eq!(station.shape(), [1]);
 }
 
-/// Samples the caller writes while the patch holds them, between views.
-struct Written(Vec<AtomicU32>);
-
-// SAFETY: the Vec is never resized, and the test writes it only while no
-// view of it lives.
-unsafe impl Region for Written {
-    fn start(&self) -> *const u8 {
-        self.0.as_ptr().cast()
-    }
-
-    fn size(&self) -> usize {
-        size_of_val(self.0.as_slice())
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
 #[test]
-fn a_write_between_views_is_seen() {
-    let bits = (0..200).map(|v| AtomicU32::new((v as f32).to_bits()));
-    let samples = Arc::new(Written(bits.collect()));
-    let patch = patch(samples.clone());
+fn the_memory_is_let_go_with_the_last_patch_made_from_it() {
+    let samples = Arc::new(Samples((0..200).map(|v| v as f32).collect()));
+    let whole = patch(samples.clone());
     let time = Range::times(T0 + 20 * STEP, T0 + 29 * STEP);
-    let part = patch.select(&[("time", time.into())]).unwrap();
-    assert_eq!(patch.view::<f32>().unwrap()[[1, 25]], 125.0);
-    samples.0[125].store(7.5f32.to_bits(), Ordering::Relaxed);
-    assert_eq!(patch.view::<f32>().unwrap()[[1, 25]], 7.5);
-    assert_eq!(part.view::<f32>().unwrap()[[1, 5]], 7.5);
+    let part = whole.select(&[("time", time.into())]).unwrap();
+    let turned = part.transpose(&[]).unwrap();
+    assert_eq!(turned.view::<f32>().unwrap()[[5, 1]], 125.0);
+    drop((whole, part));
+    assert!(Arc::strong_count(&samples) > 1);
+    drop(turned);
+    assert_eq!(Arc::strong_count(&samples), 1);
 }

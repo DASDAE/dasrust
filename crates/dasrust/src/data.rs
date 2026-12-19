@@ -157,12 +157,14 @@ impl Data {
     ///
     /// # Safety
     ///
-    /// Besides `Region`'s contract, nothing writes the bytes while a view of
-    /// them lives, or while a selection whose positions are not one run in
-    /// order gathers them: both borrow them as a slice, which a fill never
-    /// does. Between those calls the bytes may change, and later views see
-    /// the change, unless the samples were filled into a buffer of their
-    /// own to be viewed (memory not aligned for `T`).
+    /// Besides `Region`'s contract, no byte of the region is written while
+    /// any `Data` or `Patch` made from it lives: this data, its clones, and
+    /// every selection, transpose or patch of them, on any thread. Views
+    /// borrow the bytes as slices, and any of those may make one later.
+    /// The region is let go when the last of them is dropped. An extension
+    /// handing numpy's memory over keeps this by owning the array, or by
+    /// holding it read-only (`writeable=False`) for as long as the patch
+    /// lives; otherwise it copies the array.
     ///
     /// ```
     /// use std::sync::Arc;
@@ -312,7 +314,7 @@ impl Data {
                 Indexer::Positions(p) => p.iter().map(|i| i - low).collect(),
             })
             .collect();
-        Data::of_dense(gathered(part.loaded()?, &picks), self.dtype().clone())
+        Data::of_dense(gathered(part.loaded()?, &picks)?, self.dtype().clone())
     }
 
     /// The samples with their axes in `order` (numpy's `transpose`): the
@@ -455,30 +457,41 @@ fn hull_of(indexer: &Indexer) -> (usize, usize) {
 
 /// The elements at `picks` along each axis of an array, in C order, in a
 /// buffer of their own.
-fn gathered(dense: &Dense, picks: &[Vec<usize>]) -> Dense {
+fn gathered(dense: &Dense, picks: &[Vec<usize>]) -> Result<Dense> {
+    let inside = (picks.iter().zip(dense.shape())).all(|(p, &n)| p.iter().all(|&i| i < n));
+    if picks.len() != dense.ndim() || !inside {
+        return Err(outside("A gather"));
+    }
     let item = dense.itemsize();
     let shape: Vec<usize> = picks.iter().map(Vec::len).collect();
-    let count: usize = shape.iter().product();
-    let mut out = MutableBuffer::new(count * item);
+    let count = if shape.contains(&0) {
+        0
+    } else {
+        shape.iter().product()
+    };
+    let mut out = MutableBuffer::from_len_zeroed(count * item);
     if count > 0 {
-        let bytes = dense.buffer().as_slice();
+        let (from, to) = (dense.ptr(), out.as_mut_ptr());
         // each pick as bytes from the first element
         let steps: Vec<Vec<isize>> = (picks.iter().zip(dense.strides()))
             .map(|(p, &stride)| p.iter().map(|&i| i as isize * stride).collect())
             .collect();
-        let (outer, inner) = steps.split_at(steps.len().saturating_sub(1));
-        let mut at = vec![0usize; outer.len()];
+        let (outer, inner) = steps.split_at(steps.len() - 1);
+        let (mut at, mut written) = (vec![0usize; outer.len()], 0);
         loop {
-            let row = dense.offset() as isize
-                + (outer.iter().zip(&at)).map(|(s, &k)| s[k]).sum::<isize>();
-            match inner.first() {
-                Some(inner) => {
-                    for &step in inner {
-                        let first = (row + step) as usize;
-                        out.extend_from_slice(&bytes[first..first + item]);
-                    }
+            let row: isize = (outer.iter().zip(&at)).map(|(s, &k)| s[k]).sum();
+            for &step in &inner[0] {
+                // SAFETY: each pick is a position along its axis (checked
+                // above), so the element lies in the array and the array in
+                // its buffer (`Dense`); `out` holds `count` elements, this
+                // one of them. Copying through pointers makes no slice of
+                // the source, whose other bytes a region's holder may
+                // change (`Region`).
+                unsafe {
+                    let element = from.offset(row + step);
+                    std::ptr::copy_nonoverlapping(element, to.add(written * item), item);
                 }
-                None => out.extend_from_slice(&bytes[row as usize..row as usize + item]),
+                written += 1;
             }
             // the next row, the last outer axis turning fastest
             let Some(axis) = (0..at.len()).rev().find(|&a| at[a] + 1 < shape[a]) else {
@@ -488,7 +501,7 @@ fn gathered(dense: &Dense, picks: &[Vec<usize>]) -> Dense {
             at[axis + 1..].fill(0);
         }
     }
-    Dense::contiguous(out.into(), shape, item)
+    Ok(Dense::contiguous(out.into(), shape, item))
 }
 
 /// The recipe of an array in memory: one member reading all of it.

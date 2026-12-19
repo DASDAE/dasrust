@@ -7,6 +7,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use dasrust_core::io::readers;
 use dasrust_core::units::{self as core, num::Num};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -20,11 +21,17 @@ static RELEASES: OnceLock<bool> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(true);
 
 /// Find, once, whether the installed pint and dascore are the releases the
-/// core follows; dascore's pin is found first (`io::eligible::check_pin`).
+/// core's table is of: dascore the pin (found first, by
+/// `io::eligible::check_pin`), and the pin the table's dascore. A pint
+/// without a version is another release.
 pub fn check(py: Python<'_>) -> PyResult<()> {
     if RELEASES.get().is_none() {
-        let version: String = py.import("pint")?.getattr("__version__")?.extract()?;
-        let _ = RELEASES.set(version == core::PINT && crate::io::eligible::pinned());
+        let pint = py.import("pint")?;
+        let version = pint
+            .getattr("__version__")
+            .and_then(|v| v.extract::<String>());
+        let dascore = crate::io::eligible::pinned() && readers::pin() == core::DASCORE;
+        let _ = RELEASES.set(version.is_ok_and(|v| v == core::PINT) && dascore);
     }
     Ok(())
 }
@@ -95,8 +102,9 @@ fn number(py: Python<'_>, value: Num) -> PyResult<Bound<'_, PyAny>> {
 
 /// For the tests: `(answered, answer)`, the core's own answer whatever the
 /// releases. `op` is `spelled`, `matched`, `factors` or `simplest`, of `a`
-/// (and `b`); `on` answers whether calls reach the core, and `enable` or
-/// `disable` sends them there or to dascore.
+/// (and `b`); `on` answers whether calls reach the core, `enable` or
+/// `disable` sends them there or to dascore, and `table` answers the pint
+/// and dascore releases the table is of.
 #[pyfunction]
 #[pyo3(signature = (op, a=None, b=None))]
 pub fn units_core<'py>(
@@ -108,6 +116,7 @@ pub fn units_core<'py>(
     let text = |s: Option<String>| s.map_or_else(|| Ok(none(py)), |s| obj(py, s));
     let answer = match op {
         "on" => Some(obj(py, on())?),
+        "table" => Some(PyTuple::new(py, [core::PINT, core::DASCORE])?.into_any()),
         "enable" | "disable" => {
             ENABLED.store(op == "enable", Ordering::Relaxed);
             Some(obj(py, on())?)

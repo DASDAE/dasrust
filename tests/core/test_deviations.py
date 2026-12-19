@@ -38,7 +38,13 @@ class TestEmpty:
 
 
 class TestUnits:
-    """Unit answers that dascore caches by what the session asked first."""
+    """Unit answers that dascore caches by what the session asked first.
+
+    Off the releases the units core's table is of, dascore answers every
+    unit string, and the answers are its own.
+    """
+
+    on = dasrust._engine.units_core("on")[1]
 
     @staticmethod
     def fresh():
@@ -61,7 +67,7 @@ class TestUnits:
             return coord.convert_units("cm**2").values[0]
 
         assert converted(dascore) == 16093.439999999999
-        assert converted(dasrust) == 16093.44
+        assert converted(dasrust) == (16093.44 if self.on else 16093.439999999999)
         self.fresh()
         assert dascore.units.conversion_factors("mile*mm", "cm**2")[0] == 16093.44
 
@@ -74,8 +80,10 @@ class TestUnits:
             units.get_quantity_str(units.get_quantity("s**(1/3)*m"))
             return dc.get_coord(data=np.array([1.0]), units="m*s**(1/3)").unit_str
 
-        assert spelled(dascore) == "s ** 0.3333333333333333 * m ** 1"
-        assert spelled(dasrust) == "m ** 1 * s ** 0.3333333333333333"
+        first = "s ** 0.3333333333333333 * m ** 1"
+        assert spelled(dascore) == first
+        own = "m ** 1 * s ** 0.3333333333333333"
+        assert spelled(dasrust) == (own if self.on else first)
 
 
 class TestManager:

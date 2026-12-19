@@ -23,7 +23,7 @@ use num::Num::{self, Int};
 use registry::Unit;
 use terms::Terms;
 
-pub use table::PINT;
+pub use table::{DASCORE, PINT};
 
 /// Units pint reads a string as, where the magnitude is one: None where
 /// the core leaves the string to pint, `Some(None)` for no units.

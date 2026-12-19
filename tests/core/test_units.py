@@ -14,6 +14,7 @@ import random
 import subprocess
 import sys
 import warnings
+from pathlib import Path
 
 import dascore
 import dascore.units as du
@@ -27,7 +28,8 @@ from boundary import both
 from dasrust import _engine
 
 UREG = du.get_registry()
-ON = pint.__version__ == "0.26.2" and dascore.__version__ == "1.0.0b1"
+# the releases the core's table is of
+ON = (pint.__version__, dascore.__version__) == _engine.units_core("table")[1]
 
 # Strings files and users give, which the core must answer.
 COMMON = [
@@ -61,7 +63,7 @@ MALFORMED = [
 def _core_on():
     """Skip off the releases the core follows."""
     if not ON:
-        pytest.skip("the units core answers only under pint 0.26.2 and the pin")
+        pytest.skip("the units core answers only under its table's releases")
 
 
 def first_call(fn, *args):
@@ -335,7 +337,12 @@ class TestGate:
         assert _engine.units_core("on") == (True, True)
 
     @pytest.mark.parametrize(
-        "change", ["pint.__version__ = '0.25.0'", "dascore.__version__ = '1.0.0'"]
+        "change",
+        [
+            "pint.__version__ = '0.25.0'",
+            "del pint.__version__",
+            "dascore.__version__ = '1.0.0'",
+        ],
     )
     def test_off_under_other_releases(self, change):
         """Under another pint or dascore every string goes to dascore,
@@ -350,3 +357,19 @@ class TestGate:
             [sys.executable, "-c", script], capture_output=True, text=True, check=True
         )
         assert out.stdout.strip() == "(True, False)"
+
+    def test_deviation_tests_hold_under_another_pint(self, tmp_path):
+        """Under another pint the units deviations are dascore's answers,
+        and their tests say so.
+        """
+        args = ["-q", "-p", "no:cacheprovider", "--basetemp", str(tmp_path)]
+        args.append("tests/core/test_deviations.py::TestUnits")
+        script = (
+            "import sys, pint; pint.__version__ = '0.25.0'; import pytest;"
+            f"sys.exit(pytest.main({args!r}))"
+        )
+        root = Path(__file__).parents[2]
+        out = subprocess.run(
+            [sys.executable, "-c", script], cwd=root, capture_output=True, text=True
+        )
+        assert out.returncode == 0, out.stdout[-2000:]

@@ -8,6 +8,8 @@ use super::registry::{Def, Dim, Prefix, Ref};
 
 /// The pint release the table was generated from.
 pub const PINT: &str = "0.26.2";
+/// The dascore release whose registry the table holds.
+pub const DASCORE: &str = "1.0.0b1";
 
 /// Each unit pint defines, in its order.
 pub static DEFS: &[Def] = &[

@@ -35,6 +35,8 @@ use super::registry::{{Def, Dim, Prefix, Ref}};
 
 /// The pint release the table was generated from.
 pub const PINT: &str = "{pint}";
+/// The dascore release whose registry the table holds.
+pub const DASCORE: &str = "{dascore}";
 """
 
 

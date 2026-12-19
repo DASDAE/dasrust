@@ -516,6 +516,23 @@ class TestKept:
             ours, theirs = apart(coord_of(units), change, use)
             assert ours == theirs
 
+    @pytest.mark.parametrize(
+        "use",
+        [
+            "made.model_copy().convert_units('m').values.tolist()",
+            "pickle.loads(pickle.dumps(made)).convert_units('m').values.tolist()",
+            "pickle.loads(pickle.dumps(made.model_copy())).convert_units('m').values.tolist()",
+        ],
+    )
+    def test_read_after_a_change_through_a_copy(self, use):
+        """Units read after a change, as the table reads them otherwise,
+        keep their quantity through a copy and a pickle.
+        """
+        change = 'import pickle; ureg.define("nmile = 2 * meter")'
+        use = use.replace("made", coord_of("nmile"))
+        ours, theirs = apart(change=change, use=use)
+        assert ours == theirs
+
     def test_each_as_made(self):
         """Every quantity a unit string was made as is kept as dascore keeps
         it where a change turns the core off: magnitude, names, exponents,

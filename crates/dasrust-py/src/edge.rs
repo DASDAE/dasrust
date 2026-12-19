@@ -84,13 +84,13 @@ pub fn hold_given(spelled: &Arc<str>, given: &Bound<'_, PyAny>) -> PyResult<()> 
     Ok(())
 }
 
-/// Whether a spelling reads back as this quantity; not where pint cannot
-/// read it back.
+/// Whether a spelling, held with nothing, reads as this quantity, as a
+/// coordinate's units are read (`units::quantity`): as the table reads it
+/// where dascore's registry has come to read it otherwise, so a quantity
+/// read since is held. Not where it cannot be read.
 fn reads_back(spelled: &str, quantity: &Bound<'_, PyAny>) -> PyResult<bool> {
     let py = quantity.py();
-    let back = python!(py, "dascore.units", "get_quantity")?
-        .call1((spelled,))
-        .and_then(|back| same_quantity(quantity, &back));
+    let back = crate::units::quantity(py, spelled).and_then(|back| same_quantity(quantity, &back));
     match back {
         Err(e) if e.is_instance_of::<PyException>(py) => Ok(false),
         back => back,

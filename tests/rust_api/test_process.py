@@ -1822,13 +1822,22 @@ class TestAsDascore:
 
     @pytest.mark.parametrize("rate", [300, 1024, 204800])
     def test_steps_of_no_whole_nanosecond(self, rate):
-        """The frequencies and the scale are those of the step itself, as the
-        same samples at numbers of seconds have them (docs/deviations.md).
+        """The frequencies, the scales and the corners are those of the step
+        itself, as the same samples at numbers of seconds have them
+        (docs/deviations.md).
         """
         start, shape = np.datetime64("2023-01-01", "ns"), (4096,)
         times = dasrust.get_coord(start=start, step=(1, rate), shape=shape)
         numbers = dasrust.get_coord(start=0.0, step=1 / rate, shape=shape, units="s")
         patch = _labelled(time=times)
+        for call in (
+            _called("pass_filter", time=(rate / 100, rate / 10)),
+            _called("notch_filter", time=rate / 10, q=2.0),
+            _called("differentiate", "time"),
+            _called("integrate", "time"),
+        ):
+            same = call(None, patch.update_coords(time=numbers))
+            _same_transform(call(RUST, patch)["data"], np.asarray(same.data))
         for real in (True, None):
             got = RUST.dft(patch, "time", real=real)
             same = patch.update_coords(time=numbers).dft("time", real=real)

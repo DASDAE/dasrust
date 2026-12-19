@@ -93,22 +93,27 @@ class TestReaders:
 
     def test_an_interrupted_units_parse_is_raised(self, monkeypatch):
         """Ctrl+C while a file's units parse stops the read, as in dascore
-        (the counterpart review).
+        (the counterpart review); with the units core off, so the units
+        parse in Python.
         """
         path = fetch("opto_das_1.hdf5")
         parse = dascore.units._str_to_quant
-        for dc in (dascore, dasrust):
-            calls = []
+        _engine.units_core("disable")
+        try:
+            for dc in (dascore, dasrust):
+                calls = []
 
-            def interrupted(*args, calls=calls, **kwargs):
-                calls.append(None)
-                if len(calls) == 1:
-                    raise KeyboardInterrupt
-                return parse(*args, **kwargs)
+                def interrupted(*args, calls=calls, **kwargs):
+                    calls.append(None)
+                    if len(calls) == 1:
+                        raise KeyboardInterrupt
+                    return parse(*args, **kwargs)
 
-            monkeypatch.setattr(dascore.units, "_str_to_quant", interrupted)
-            with pytest.raises(KeyboardInterrupt):
-                dc.read(path)
+                monkeypatch.setattr(dascore.units, "_str_to_quant", interrupted)
+                with pytest.raises(KeyboardInterrupt):
+                    dc.read(path)
+        finally:
+            _engine.units_core("enable")
 
     def test_vax_ordered_floats_are_dascores(self, tmp_path):
         """Data in VAX byte order are dascore's to read."""

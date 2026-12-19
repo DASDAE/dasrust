@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple};
+use pyo3::types::{PyDict, PyString, PyTuple};
 
 use crate::convert::numpy;
 use crate::errors::dascore;
@@ -13,6 +13,9 @@ use crate::py::{none, obj, time_like};
 
 /// The unit string a units argument names, spelled as dascore spells it.
 pub fn units(value: &Bound<'_, PyAny>) -> PyResult<Option<Arc<str>>> {
+    if let Some(found) = crate::units::given(value).and_then(crate::units::spelled) {
+        return Ok(found);
+    }
     let py = value.py();
     let quantity = python!(py, "dascore.units", "get_quantity")?.call1((value,))?;
     let text: Option<String> = python!(py, "dascore.units", "get_quantity_str")?
@@ -26,11 +29,90 @@ pub fn quantity<'py>(py: Python<'py>, unit_str: Option<&str>) -> PyResult<Bound<
     python!(py, "dascore.units", "get_quantity")?.call1((unit_str,))
 }
 
+/// A unit string spelled as dascore spells it.
+pub fn units_text(py: Python<'_>, text: &str) -> PyResult<Option<Arc<str>>> {
+    match crate::units::spelled(Some(text)) {
+        Some(found) => Ok(found),
+        None => units(&PyString::new(py, text)),
+    }
+}
+
 /// dascore's `units_match`, as Python's truth of its answer.
 pub fn units_match(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let given = (crate::units::given(a), crate::units::given(b));
+    if let (Some(x), Some(y)) = given
+        && let Some(matched) = crate::units::matched(x, y)
+    {
+        return Ok(matched);
+    }
     python!(a.py(), "dascore.units", "units_match")?
         .call1((a, b))?
         .is_truthy()
+}
+
+/// `units_match` of a coordinate's units, its unit string, and a units
+/// argument; `quantity` makes its units' quantity, where dascore compares.
+pub fn own_units_match<'py>(
+    own: Option<&str>,
+    quantity: impl FnOnce() -> PyResult<Bound<'py, PyAny>>,
+    units: &Bound<'py, PyAny>,
+) -> PyResult<bool> {
+    if let Some(text) = crate::units::given(units)
+        && let Some(matched) = crate::units::matched(own, text)
+    {
+        return Ok(matched);
+    }
+    units_match(&quantity()?, units)
+}
+
+/// dascore's `conversion_factors` from a coordinate's units (its unit
+/// string, and its quantity for dascore) to a units argument: `(mult1,
+/// add, mult2)`, or None where there is nothing to convert.
+pub fn factors<'py>(
+    own: Option<&str>,
+    quantity: impl FnOnce() -> PyResult<Bound<'py, PyAny>>,
+    to: &Bound<'py, PyAny>,
+) -> PyResult<Option<[Bound<'py, PyAny>; 3]>> {
+    let py = to.py();
+    if let Some(text) = crate::units::given(to)
+        && let Some(found) = crate::units::factors(py, own, text)?
+    {
+        return Ok(found);
+    }
+    let found = python!(py, "dascore.units", "conversion_factors")?.call1((quantity()?, to))?;
+    if found.is_none() {
+        return Ok(None);
+    }
+    let (a, b, c) = found.extract()?;
+    Ok(Some([a, b, c]))
+}
+
+/// Values converted as dascore's `convert_units` converts them, `(x *
+/// mult1 + add) * mult2`; as they are where there are no factors.
+pub fn converted<'py>(
+    x: Bound<'py, PyAny>,
+    factors: &Option<[Bound<'py, PyAny>; 3]>,
+) -> PyResult<Bound<'py, PyAny>> {
+    match factors {
+        None => Ok(x),
+        Some([mult1, add, mult2]) => x.mul(mult1)?.add(add)?.mul(mult2),
+    }
+}
+
+/// `get_factor_and_unit(units, simplify=True)`'s unit, of a coordinate's
+/// unit string; `quantity` makes its quantity, where dascore answers.
+pub fn simplest<'py>(
+    py: Python<'py>,
+    own: Option<&str>,
+    quantity: impl FnOnce() -> PyResult<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if let Some(found) = crate::units::simplest(own) {
+        return Ok(found.map_or_else(|| none(py), |s| PyString::new(py, &s).into_any()));
+    }
+    let factored = python!(py, "dascore.units", "get_factor_and_unit")?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("simplify", true)?;
+    factored.call((quantity()?,), Some(&kwargs))?.get_item(1)
 }
 
 /// A numpy dtype, or None where none is stated (None or "").
@@ -287,14 +369,10 @@ pub fn reduced<'py>(
 /// A step converted as a difference, so an affine offset cancels.
 pub fn converted_step<'py>(
     step: &Bound<'py, PyAny>,
-    to: &Bound<'py, PyAny>,
-    given: &Bound<'py, PyAny>,
+    factors: &Option<[Bound<'py, PyAny>; 3]>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let convert = python!(step.py(), "dascore.units", "convert_units")?;
     let zero = step.mul(0)?;
-    convert
-        .call1((step, to, given))?
-        .sub(convert.call1((zero, to, given))?)
+    converted(step.clone(), factors)?.sub(converted(zero, factors)?)
 }
 
 /// The axes `empty(axes)` is given, as numbers; None for every axis.

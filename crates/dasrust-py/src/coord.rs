@@ -26,8 +26,8 @@ use crate::edge;
 use crate::errors::{engine, engine_with, to_py};
 use crate::public::{coord_out, engine_of};
 use crate::py::{
-    Maybe, Truth, along, call_kw, is_int, max_index_runs, none, obj, slice_all, slice_in,
-    slice_out, time_like,
+    Maybe, Truth, along, is_int, max_index_runs, none, obj, slice_all, slice_in, slice_out,
+    time_like,
 };
 use crate::request::{request_in, summary_in};
 use crate::twin::Twin;
@@ -1021,7 +1021,9 @@ impl Coord {
     #[doc = doc_url!("set_units")]
     fn set_units(slf: &Bound<'_, Self>, units: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        if edge::units_match(slf.get().units(py)?.bind(py), units)? {
+        let this = slf.get();
+        let quantity = || this.units(py).map(|q| q.into_bound(py));
+        if edge::own_units_match(this.inner.units.as_deref(), quantity, units)? {
             return Ok(slf.clone().into_any().unbind());
         }
         let units = edge::units(units)?;
@@ -1037,17 +1039,25 @@ impl Coord {
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
         let this = slf.get();
-        let own = this.units(py)?.into_bound(py);
-        if edge::units_match(&own, units)? || time_like(&this.dtype(py)?)? {
+        let own = this.inner.units.as_deref();
+        let quantity = || this.units(py).map(|q| q.into_bound(py));
+        if edge::own_units_match(own, quantity, units)? || time_like(&this.dtype(py)?)? {
             return Ok(slf.clone().into_any().unbind());
         }
         if own.is_none() {
             return Coord::set_units(slf, units);
         }
-        // each run converted in its own form, with dascore's factors, then read
-        let convert = |x: Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
-            python!(py, "dascore.units", "convert_units")?.call1((x, units, &own))
+        // each run converted in its own form, with dascore's factors (found
+        // at the first value, as dascore finds them), then read
+        let found = std::cell::OnceCell::new();
+        let factors = || -> PyResult<&Option<[Bound<'py, PyAny>; 3]>> {
+            if let Some(factors) = found.get() {
+                return Ok(factors);
+            }
+            let factors = edge::factors(own, quantity, units)?;
+            Ok(found.get_or_init(|| factors))
         };
+        let convert = |x: Bound<'py, PyAny>| edge::converted(x, factors()?);
         let end = |x: Option<Num>| x.map_or_else(|| Ok(none(py)), |v| convert(num_out(py, v)?));
         let plan = Coord::call(slf, |c| units::plan(c))?;
         let mut given = vec![];
@@ -1060,13 +1070,13 @@ impl Coord {
                 }
                 units::Piece::Grid(start, step) => [
                     convert(num_out(py, *start)?)?,
-                    edge::converted_step(&num_out(py, *step)?, units, &own)?,
+                    edge::converted_step(&num_out(py, *step)?, factors()?)?,
                 ],
             });
         }
         let step = this.step(py)?;
         let step = (!step.is_none())
-            .then(|| edge::converted_step(&step, units, &own))
+            .then(|| edge::converted_step(&step, factors()?))
             .transpose()?;
         let to = edge::units(units)?;
         let mut converted = vec![];
@@ -1093,8 +1103,12 @@ impl Coord {
     /// The coordinate in its simplest units.
     #[doc = doc_url!("simplify_units")]
     fn simplify_units(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
-        let units = slf.get().units(slf.py())?;
-        Coord::convert_units(slf, &simplest(slf.py(), units.bind(slf.py()))?)
+        let (py, this) = (slf.py(), slf.get());
+        let quantity = || this.units(py).map(|q| q.into_bound(py));
+        Coord::convert_units(
+            slf,
+            &edge::simplest(py, this.inner.units.as_deref(), quantity)?,
+        )
     }
 
     /// The coordinate's range as one scalar.
@@ -1673,16 +1687,6 @@ pub fn not_equal(other: &Bound<'_, PyAny>, coord: bool) -> PyResult<Py<PyAny>> {
 /// What hashing a coordinate raises.
 pub fn unhashable() -> PyErr {
     PyTypeError::new_err("Coordinates are not hashable; use `data_id` for stable IDs.")
-}
-
-/// `get_factor_and_unit(units, simplify=True)`'s unit.
-pub fn simplest<'py>(py: Python<'py>, units: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let factored = call_kw(
-        python!(py, "dascore.units", "get_factor_and_unit")?,
-        (units,),
-        &[("simplify", obj(py, true)?)],
-    )?;
-    factored.get_item(1)
 }
 
 /// dasrust's `CoordSummary` of these fields, not validated again.

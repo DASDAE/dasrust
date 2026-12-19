@@ -1,0 +1,352 @@
+"""
+Unit strings the engine reads in Rust answer as dascore's do through pint.
+
+The units core answers a unit string where it reads it as pint does and
+leaves it to dascore otherwise. Each answer it gives (the engine's
+`units_core` hook) must be dascore's on a session's first call, with pint's
+and dascore's caches emptied (docs/deviations.md), from a call that neither
+warns nor logs; factors compare bit for bit, ints apart from floats. The
+public calls then agree with dascore's through `both`.
+"""
+
+import logging
+import random
+import subprocess
+import sys
+import warnings
+
+import dascore
+import dascore.units as du
+import numpy as np
+import pint
+import pytest
+from dascore.utils.downloader import fetch, fetcher
+
+import dasrust
+from boundary import both
+from dasrust import _engine
+
+UREG = du.get_registry()
+ON = pint.__version__ == "0.26.2" and dascore.__version__ == "1.0.0b1"
+
+# Strings files and users give, which the core must answer.
+COMMON = [
+    *("m", "s", "Hz", "kHz", "ms", "us", "μs", "ns", "km", "cm", "mm", "um"),
+    *("μm", "nm", "ft", "m/s", "1/s", "1/m", "m/s/s", "m/s^2", "m/s**2", "m²"),
+    *("m^2", "m ** 2", "s⁻¹", "m·s⁻¹", " m ", "meter", "meters", "second"),
+    *("seconds", "hertz", "rad", "radian", "radians", "rad/s", "rad/(s·m)"),
+    *("strain", "ϵ", "nanostrain", "microstrain", "strain/s", "1/s/m", "K"),
+    *("kelvin", "count", "counts", "%", "percent", "permille", "‰", "MB"),
+    *("MiB", "kB", "GB/s", "bit", "byte", "degree", "deg", "m/m", "Pa", "N"),
+    *("V", "mV", "A", "W", "dimensionless", "PI", "RADIANS", "Radians"),
+    *("Radian", "m/(s*m)", "meter / second", "m per s", "m\N{MULTIPLICATION SIGN}s"),
+]
+POOL = [
+    *("m", "s", "Hz", "km", "ft", "inch", "g", "kg", "rad", "strain", "ϵ"),
+    *("N", "Pa", "um", "nm", "min", "hour", "day", "mile", "yd", "L", "mL"),
+    *("J", "W", "V", "A", "ohm", "count", "%", "MB", "MiB", "bit", "byte"),
+    *("degree", "radian", "meter", "second", "microstrain", "PI", "RADIANS"),
+    *("dimensionless", "cm", "mm", "us", "ms", "ns", "kHz", "MHz", "lb"),
+    *("psi", "atm", "bar", "mbar", "gal", "acre", "knot", "mph", "Gy", "rpm"),
+]
+JOINS = [" * ", "*", " / ", "/", " ", "·", "⋅", "\N{MULTIPLICATION SIGN}", " per "]
+POWERS = ["**2", "^2", "**-1", "^-1", "²", "³", "⁻¹", "**0.5", "**(1/3)", "**3"]
+MALFORMED = [
+    *("m/", "*m", "m**", "foo", "m//s", "m +", "(m", "m)", "meter$", "m s )"),
+    *("1 2", "m,s", "m**x", "/", "**", "m ** ** 2", "kilo", "s^", "m^^2"),
+]
+
+
+@pytest.fixture(autouse=True)
+def _core_on():
+    """Skip off the releases the core follows."""
+    if not ON:
+        pytest.skip("the units core answers only under pint 0.26.2 and the pin")
+
+
+def first_call(fn, *args):
+    """The answer dascore gives a session's first call, and whether the
+    call warned or pint logged.
+    """
+    caches = UREG._cache
+    for cache in (caches.root_units, caches.conversion_factor, caches.dimensionality):
+        cache.clear()
+    UREG._base_units_cache.clear()
+    du._get_conversion_factors.cache_clear()
+    du._unit_to_str.cache_clear()
+    logged = []
+    handler = logging.Handler()
+    handler.emit = logged.append
+    logger = logging.getLogger("pint")
+    logger.addHandler(handler)
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            out = fn(*args)
+    finally:
+        logger.removeHandler(handler)
+    return out, bool(caught or logged)
+
+
+ORACLE = {
+    "spelled": lambda s: du.get_quantity_str(du.get_quantity(s)),
+    "matched": du.units_match,
+    "factors": du.conversion_factors,
+    "simplest": lambda s: du.get_factor_and_unit(s, simplify=True)[1],
+}
+
+
+def check(op: str, cases) -> tuple[int, list]:
+    """How many cases the core answered, and those it answered otherwise
+    than dascore's quiet first call.
+    """
+    answered, wrong = 0, []
+    for args in cases:
+        found, answer = _engine.units_core(op, *args)
+        if not found:
+            continue
+        answered += 1
+        try:
+            want, noisy = first_call(ORACLE[op], *args)
+        except Exception as error:  # the core answered what dascore refuses
+            want, noisy = error, True
+        # repr tells an int from a float, and each float's bits
+        if noisy or repr(want) != repr(answer):
+            wrong.append((op, args, answer, want, noisy))
+    return answered, wrong
+
+
+def expression(rng: random.Random, depth: int = 0) -> str:
+    """A random product, quotient and power of units."""
+    terms = []
+    for _ in range(rng.randint(1, 3)):
+        term = rng.choice(POOL)
+        if rng.random() < 0.3:
+            term += rng.choice(POWERS)
+        if depth == 0 and rng.random() < 0.15:
+            term = f"({expression(rng, 1)})"
+        terms.append(term)
+    text = terms[0]
+    for term in terms[1:]:
+        text += rng.choice(JOINS) + term
+    return text
+
+
+TEXTS = [expression(random.Random(20261219 + i)) for i in range(1500)]
+
+
+def dims(text: str):
+    """A unit string's dimensions, or None where dascore cannot read it."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            quantity = du.get_quantity(text)
+    except Exception:
+        return None
+    return None if quantity is None else quantity.dimensionality
+
+
+class TestNames:
+    """Each name pint keys a unit by."""
+
+    def test_every_name_prefix_and_plural(self):
+        """Bare, plural and under each prefix: the core's answers are dascore's."""
+        names = sorted(k for k in UREG._units if k)
+        prefixes = [p for p in UREG._prefixes if p]
+        cases = [*names, *(f"{n}s" for n in names)]
+        cases += [p + n for n in names for p in prefixes]
+        answered, wrong = check("spelled", [(c,) for c in cases])
+        assert not wrong, wrong[:5]
+        # most readings are one, unambiguous unit
+        assert answered > 0.9 * len(cases)
+
+    def test_common_strings_are_answered(self):
+        """What files and users give the core answers, as dascore does."""
+        answered, wrong = check("spelled", [(c,) for c in COMMON])
+        assert not wrong, wrong[:5]
+        assert answered == len(COMMON)
+
+    @pytest.mark.parametrize(
+        "text", ["degC", "°C", "degree_Celsius", "degF", "delta_degC", "degC/s"]
+    )
+    def test_temperatures_are_dascores(self, text):
+        """Offset temperatures are left to dascore, and read as it reads them."""
+        assert _engine.units_core("spelled", text) == (False, None)
+        both(lambda dc: dc.get_coord(data=np.arange(3.0), units=text))
+        both(
+            lambda dc: dc.get_coord(data=np.arange(3.0), units=text).convert_units("K")
+        )
+
+    @pytest.mark.parametrize("text", ["", "dimensionless", "m/m", "%/%"])
+    def test_empty_and_dimensionless(self, text):
+        """No units and dimensionless units answer as dascore's."""
+        answered, wrong = check("spelled", [(text,)])
+        assert answered == 1 and not wrong, wrong
+        both(lambda dc: dc.get_coord(data=np.arange(3.0), units=text).unit_str)
+
+    @pytest.mark.parametrize("text", MALFORMED)
+    def test_malformed_strings_raise_dascores_errors(self, text):
+        """The core leaves a string pint refuses, which raises as in dascore."""
+        assert _engine.units_core("spelled", text) == (False, None)
+        both(lambda dc: dc.get_coord(data=np.arange(3.0), units="m").set_units(text))
+        both(
+            lambda dc: dc.get_coord(data=np.arange(3.0), units="m").convert_units(text)
+        )
+
+    @pytest.mark.parametrize("text", ["m (1e-9)", "m (3)", "strain (1e-9)"])
+    def test_bracketed_factors_warn_as_dascore(self, text):
+        """A bracketed number is left to dascore, which warns about it."""
+        assert _engine.units_core("spelled", text) == (False, None)
+
+        def made(dc):
+            du._str_to_quant.cache_clear()  # it warns once a session
+            return dc.get_coord(data=np.arange(3.0), units=text)
+
+        both(made)
+
+
+class TestExpressions:
+    """Seeded random products, quotients and powers."""
+
+    texts = TEXTS
+
+    @pytest.mark.parametrize("op", ["spelled", "simplest"])
+    def test_one_string(self, op):
+        """Spellings and simplest units are dascore's."""
+        answered, wrong = check(op, [(t,) for t in self.texts])
+        assert not wrong, wrong[:5]
+        assert answered > 0.8 * len(self.texts)
+
+    def test_matched(self):
+        """units_match is dascore's, None and "" among the units."""
+        rng = random.Random(1)
+        others = [*self.texts, *POOL, None, ""]
+        pairs = [(rng.choice(others), rng.choice(others)) for _ in range(1500)]
+        answered, wrong = check("matched", pairs)
+        assert not wrong, wrong[:5]
+        assert answered > 0.7 * len(pairs)
+
+    def test_factors(self):
+        """Factors between units of one dimension are pint's, bit for bit."""
+        rng = random.Random(2)
+        groups = {}
+        for text in [*self.texts, *POOL]:
+            if (found := dims(text)) is not None:
+                groups.setdefault(found, []).append(text)
+        pairs = [(rng.choice(g), rng.choice(g)) for g in groups.values() for _ in g]
+        pairs += [("ft", "m"), ("ft**2", "m**2"), ("km/ft", "dimensionless")]
+        pairs += [("mm*km", "m**2"), ("m", "s"), ("m", None), (None, "m")]
+        answered, wrong = check("factors", pairs)
+        assert not wrong, wrong[:5]
+        assert answered > 0.6 * len(pairs)
+
+
+class TestFiles:
+    """The unit strings of the test data files."""
+
+    def test_file_unit_strings(self, monkeypatch):
+        """Each unit string dascore reads from a data file the core answers
+        as dascore does, or leaves to it.
+        """
+        seen = set()
+        parse = du._str_to_quant
+
+        def recorded(text):
+            if isinstance(text, str):
+                seen.add(text)
+            return parse(text)
+
+        monkeypatch.setattr(du, "_str_to_quant", recorded)
+        for name in sorted(fetcher.registry):
+            try:
+                dascore.scan(fetch(name))
+            except Exception:  # a file dascore cannot scan has no units here
+                continue
+        monkeypatch.undo()
+        answered, wrong = check("spelled", [(s,) for s in sorted(seen)])
+        assert not wrong, wrong[:5]
+        assert seen and answered >= 0.8 * len(seen)
+
+
+class TestPublic:
+    """Public calls that read units in the core give dascore's results."""
+
+    @pytest.mark.parametrize("text", COMMON[::3])
+    def test_get_coord(self, text):
+        """A coordinate's units."""
+        both(lambda dc: dc.get_coord(data=np.arange(4.0), units=text))
+
+    @pytest.mark.parametrize(
+        ("own", "to"),
+        [
+            ("ft", "m"),
+            ("ft**2", "m**2"),
+            ("km/ft", "dimensionless"),
+            ("mm*km", "m**2"),
+            ("m/s", "km/hour"),
+            ("m", "10 m"),
+            ("m", "s"),
+            ("m", None),
+            ("degC", "K"),
+            ("K", "degC"),
+            ("min", "s"),
+            ("s", "ms"),
+        ],
+    )
+    def test_convert_units(self, own, to):
+        """A conversion: the values, step and units."""
+
+        def converted(dc):
+            coord = dc.get_coord(start=1, stop=10, step=1, units=own)
+            labels = dc.get_coord(data=np.arange(4), units=own)
+            return coord.convert_units(to), labels.convert_units(to)
+
+        both(converted)
+
+    @pytest.mark.parametrize("own", ["km/ms", "g", "ft**2/min", "MB", None, "PI"])
+    def test_simplify_and_set_units(self, own):
+        """Simplest units, and units set over others."""
+        both(lambda dc: dc.get_coord(data=np.arange(4.0), units=own).simplify_units())
+        both(lambda dc: dc.get_coord(data=np.arange(4.0), units=own).set_units("m"))
+
+    def test_strings_are_read_in_rust(self, monkeypatch):
+        """A unit string the core reads reaches no Python parse; with the
+        core off, each reaches dascore's.
+        """
+        calls = []
+        parse = du._str_to_quant
+        monkeypatch.setattr(du, "_str_to_quant", lambda x: calls.append(x) or parse(x))
+        coord = dasrust.get_coord(data=np.arange(3.0), units="km/ms")
+        coord.convert_units("m/s").simplify_units().set_units("ft")
+        assert calls == []
+        _engine.units_core("disable")
+        try:
+            dasrust.get_coord(data=np.arange(3.0), units="km/ms").convert_units("m/s")
+        finally:
+            _engine.units_core("enable")
+        assert "km/ms" in calls
+
+
+class TestGate:
+    """The core answers only under the releases its table is of."""
+
+    def test_on_under_the_releases(self):
+        """Under pint 0.26.2 and the pinned dascore the core answers."""
+        assert _engine.units_core("on") == (True, True)
+
+    @pytest.mark.parametrize(
+        "change", ["pint.__version__ = '0.25.0'", "dascore.__version__ = '1.0.0'"]
+    )
+    def test_off_under_other_releases(self, change):
+        """Under another pint or dascore every string goes to dascore,
+        silently but for the reader warning another dascore gives.
+        """
+        script = (
+            "import warnings; warnings.simplefilter('ignore');"
+            f"import pint, dascore; {change};"
+            "from dasrust import _engine; print(_engine.units_core('on'))"
+        )
+        out = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, check=True
+        )
+        assert out.stdout.strip() == "(True, False)"

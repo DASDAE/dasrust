@@ -218,11 +218,11 @@ A text query on an attr holding times compares as text, so no time matches it, w
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_text_does_not_select_times`.
 
-### A spool's unit attrs compare as text
+### A spool's unit attrs compare as text where the units core leaves them to pint
 
-A query on a `*_units` attr compares the text the attr holds, where dascore reads the query as units and matches any spelling of them (`meter/second` matches `m / s`). The Rust API has no units until L4.
+A query on a `*_units` attr is read as units, as dascore reads it: a unit string selects its own text and the spelling attrs store (`meter/second` selects `m / s`), through the units core (`docs/design/units.md`). A string the core leaves to pint compares as the text given, where dascore reads it through pint: `degC` does not select `°C`, nor `m,s` select `ms`. Those are the strings outside the core's subset, units that are not plain multiplicative, and magnitudes other than one.
 
-Test: `tests/rust_api/test_spool.py::TestDeviations::test_units_compare_as_text`.
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_units_left_to_pint_compare_as_text`.
 
 ### A memory spool's paths count the process's patches
 

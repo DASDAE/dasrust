@@ -144,6 +144,38 @@ fn attrs_select_by_label_glob_membership_and_value() {
 }
 
 #[test]
+fn units_attrs_select_by_their_units() {
+    // as dascore states them, and an extra attr's own text
+    let stated = [("m / s", "meter/second"), ("ϵ", "m*s"), ("°C", "m")];
+    let given: Vec<Patch> = (traces().into_iter().zip(stated))
+        .map(|(p, (data, extra))| {
+            let attrs = [("data_units", data), ("extra_units", extra)];
+            p.update_attrs(attrs).unwrap()
+        })
+        .collect();
+    let spool = Spool::new(given).unwrap();
+    let selected = |name: &str, query: Query| stations(&spool.select(&[(name, query)]).unwrap());
+    let text = |t: &str| Query::Equal(t.into());
+    assert_eq!(selected("data_units", text("meter/second")), ["ANMO"]);
+    assert_eq!(selected("data_units", text("strain")), ["COLA"]);
+    assert_eq!(selected("extra_units", text("meter/second")), ["ANMO"]);
+    assert!(selected("extra_units", text("m/s")).is_empty());
+    // a unit with a glob's star selects as units; a glob that is no unit,
+    // or has `?`, selects as a glob
+    assert_eq!(selected("extra_units", Query::Glob("m*s".into())), ["COLA"]);
+    assert_eq!(selected("extra_units", Query::Glob("m*".into())).len(), 3);
+    assert_eq!(
+        selected("data_units", Query::Glob("m / ?".into())),
+        ["ANMO"]
+    );
+    let both = Query::In(vec!["foot".into(), "strain".into()]);
+    assert_eq!(selected("data_units", both), ["COLA"]);
+    // units the core leaves to pint compare as text
+    assert!(selected("data_units", text("degC")).is_empty());
+    assert_eq!(selected("data_units", text("°C")), ["SEP"]);
+}
+
+#[test]
 fn ranges_cut_drop_and_keep_members() {
     let spool = Spool::new(traces()).unwrap();
     // from half a second into the second trace to a second into the third

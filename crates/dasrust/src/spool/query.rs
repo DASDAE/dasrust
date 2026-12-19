@@ -13,6 +13,7 @@ use dasrust_core::catalog::view::{CoordMeta, Meta};
 use dasrust_core::error::{Arg, Kind};
 use dasrust_core::relation::defs::Bound;
 use dasrust_core::relation::{Family, Kind as Of};
+use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::glob::Glob;
 use dasrust_core::values::num::{NAT, Num};
 use dasrust_core::values::text::{py_float, py_list, py_repr};
@@ -284,6 +285,11 @@ impl<'a> Names<'a> {
     /// a value of a kind the attr holds none of matches nothing; None for
     /// a null, which selects every patch.
     fn attr_test(&self, name: &str, query: &Query) -> Result<Option<AttrTest>> {
+        let read = name
+            .ends_with("_units")
+            .then(|| units_read(query))
+            .flatten();
+        let query = read.as_ref().unwrap_or(query);
         let kinds = self.attr_kinds(name);
         let text = |s: &str| Value::Str(Arc::from(s));
         Ok(Some(match query {
@@ -450,6 +456,42 @@ fn end_typed(end: End) -> Result<Option<Typed>> {
         End::Duration(ns) => Value::Duration(ns),
     };
     typed(&value, &[]).map(Some)
+}
+
+/// A `*_units` attr's query read as units, as dascore reads it
+/// (`_read_unit_selector`): text the units core reads as units selects
+/// both its own spelling and the one attrs store, exactly, not as a glob;
+/// a list each of its items so. None where nothing is read so: other
+/// text, and text the core leaves to pint, selects as given.
+fn units_read(query: &Query) -> Option<Query> {
+    let text = |t: &str| spellings(t).unwrap_or_else(|| vec![t.to_string()]);
+    let item = |v: &Value| match v {
+        Value::Str(t) => text(t).into_iter().map(|s| Value::Str(s.into())).collect(),
+        other => vec![other.clone()],
+    };
+    Some(match query {
+        Query::Equal(t) | Query::Glob(t) => Query::In(spellings(t)?),
+        Query::Value(Value::Str(t)) => Query::In(spellings(t)?),
+        Query::In(labels) => Query::In(labels.iter().flat_map(|l| text(l)).collect()),
+        Query::Value(Value::List(items)) => {
+            Query::Value(Value::List(items.iter().flat_map(item).collect()))
+        }
+        _ => return None,
+    })
+}
+
+/// A unit string's spellings as given and as attrs store it
+/// (`_unit_spellings`); None for text with `?` or `[`, which no unit uses,
+/// empty text, text that is no unit, and text the core leaves to pint.
+fn spellings(text: &str) -> Option<Vec<String>> {
+    if text.contains(['?', '[']) {
+        return None;
+    }
+    let stored = units::spelled(text, &mut Reads::default())??;
+    Some(match stored == text {
+        true => vec![stored],
+        false => vec![text.to_string(), stored],
+    })
 }
 
 /// A query value as the index types it (`coerce_scalar`): empty text is

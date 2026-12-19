@@ -559,6 +559,39 @@ class TestSelect:
         ]
         _assert_spool(patches, {"distance_units": "ft"})
 
+    @pytest.mark.parametrize(
+        "units",
+        [
+            "meter/second",
+            "m / s",
+            "m/s",
+            "meter*second",
+            "m*",
+            "m/?",
+            "[m]",
+            "strain",
+            "ϵ",
+            "",
+            "nonsense",
+            ["meter/second", "foot"],
+            {"m/s", "x"},
+            ["kHz", 3],
+            None,
+        ],
+    )
+    def test_units_attrs_select_by_their_units(self, units):
+        """A `*_units` attr's query is read as units: any spelling of them,
+        and an extra attr's own text.
+        """
+        stated = ["m/s", "m*s", "strain", "ft", "kHz"]
+        extra = ["meter/second", "m", "x", "ft", "m/?"]
+        patches = [
+            p.update_attrs(data_units=u, extra_units=x, tag=str(k))
+            for k, (p, u, x) in enumerate(zip(_traces(0, count=5), stated, extra))
+        ]
+        _assert_spool(patches, {"data_units": units})
+        _assert_spool(patches, {"extra_units": units})
+
     def test_a_patch_given_twice_is_one_member(self):
         """A spool holds an instance once, as dascore's does, and a copy of
         one is the instance; another of equal content is another member.
@@ -713,13 +746,15 @@ class TestDeviations:
         assert self._held(patches, {"shot": "2024-01-02"}) == (1, 0)
         assert self._held(patches, {"shot": START}) == (1, 1)
 
-    def test_units_compare_as_text(self):
+    def test_units_left_to_pint_compare_as_text(self):
         """A `*_units` attr's query is units to dascore, any spelling of them;
-        the Rust spool compares the text the attr holds.
+        the Rust spool compares the text of units its core leaves to pint.
         """
-        patches = [dasrust.get_example_patch().update_attrs(data_units="m/s")]
-        assert self._held(patches, {"data_units": "meter/second"}) == (1, 0)
-        assert self._held(patches, {"data_units": "m / s"}) == (1, 1)
+        patches = [dasrust.get_example_patch().update_attrs(data_units="degC")]
+        assert self._held(patches, {"data_units": "degC"}) == (1, 0)
+        assert self._held(patches, {"data_units": "°C"}) == (1, 1)
+        patches = [dasrust.get_example_patch().update_attrs(data_units="ms")]
+        assert self._held(patches, {"data_units": "m,s"}) == (1, 0)
 
     def test_paths_count_the_process_patches(self):
         """A memory spool's sources are named by a random id each in dascore;

@@ -40,7 +40,7 @@ Publishing waits on everything before it, so a failed check publishes nothing. A
 
 ## The dry run
 
-Actions → Release → Run workflow, on any branch, or `gh workflow run release.yml --repo DASDAE/dasrust --ref BRANCH`. It runs steps 1–6, with no tag to check, and skips 7–9: nothing is published or attached from a manual run.
+Actions → Release → Run workflow, on any branch, or `gh workflow run release.yml --repo DASDAE/dasrust --ref BRANCH`. It runs steps 1–6, with no tag to check, and skips 7–9: nothing is published or attached from a manual run. GitHub runs a workflow by hand only once it is on `main`, so a pull request that changes `release.yml` or `scripts/smoke.py` runs the dry run too, CI aside, since the pull request runs that already.
 
 ## One-time setup
 

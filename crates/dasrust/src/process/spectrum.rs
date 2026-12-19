@@ -5,7 +5,8 @@
 use std::sync::Arc;
 
 use dasrust_core::coords::Coord;
-use dasrust_core::coords::build::{Range, Step, range_coord};
+use dasrust_core::coords::build::Step;
+use dasrust_core::coords::index::Slice;
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::dense::Dense;
 use dasrust_core::kernels::lanes;
@@ -13,6 +14,7 @@ use dasrust_core::kernels::ops::Float;
 use dasrust_core::kernels::spectral::Spectral;
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::build::Input;
+use dasrust_core::manager::index::{Item, index_coord};
 use dasrust_core::manager::reshape::{disassociate, drop_coords, nested};
 use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::text::{py_repr, py_tuple};
@@ -22,7 +24,7 @@ use ndarray::{ArrayD, IxDyn};
 use super::built::{built, put};
 use super::call::{Arg, Call};
 use super::dims::Dims;
-use super::grown::{extended, extra};
+use super::grown::{about_zero, extended, extra};
 use super::rate::{Spaced, even, spaced};
 use super::units::pints;
 use super::{PLACED, by_float, refused};
@@ -31,7 +33,6 @@ use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
 use crate::error::Result;
 use crate::patch::Patch;
-use crate::select::{Samples, iselect_indexers};
 
 /// The options of `Patch::dft`, dascore's defaults by `Default`. Its
 /// amplitude and density outputs are not offered.
@@ -173,20 +174,17 @@ impl Patch {
             true => extra(held, &dims)?,
             false => vec![0; dims.len()],
         };
-        let padded = extended(held, &dims, &pads)?;
-        let steps = steps(&padded, &dims)?;
+        let labels = dims.iter().zip(&pads);
+        let labels = labels.map(|(dim, pad)| extended(held, dim, *pad));
+        let labels = labels.collect::<Result<Vec<_>>>()?;
+        let steps = steps(held, &dims)?;
         if real.is_some() && float.is_complex() {
             return Err(refused(Kind::Type, "x must be a real sequence"));
         }
-        let coords = spectral(
-            &padded,
-            &dims,
-            &steps,
-            real.as_ref(),
-            options.pad.then_some(held),
-        )?;
+        let coords = spectral(held, &dims, &labels, &steps, real.as_ref(), options.pad)?;
         let attrs = self.spectral_attrs(&dims)?;
-        let step: f64 = steps.iter().map(|step| step.as_f64()).product();
+        // the integral over the samples' places, in whatever order they are
+        let step: f64 = steps.iter().map(|step| step.as_f64().abs()).product();
         for (dim, pad) in dims.iter().zip(&pads).rev() {
             let op = Spectral::Dft {
                 pad: (0, *pad),
@@ -204,8 +202,11 @@ impl Patch {
     /// `time` or as `ft_time`, or with `Dims::All` along every one
     /// transformed: its labels, what rode them, its data type and units
     /// given back, and its padding taken off. The samples are real where a
-    /// transform was one-sided, complex otherwise. The frequencies must be
-    /// those `dft` gave.
+    /// transform was one-sided, and complex otherwise, as of a dimension of
+    /// one sample. The frequencies must be those `dft` gave. Samples once
+    /// real are no more so while another dimension is transformed, so a
+    /// one-sided transform is the last to be inverted, or inverted with the
+    /// others.
     pub fn idft(&self, dims: impl Into<Dims>) -> Result<Patch> {
         let (given, held) = (dims.into(), self.coords());
         let call = Call::new("idft", "1.1").option("dim", given.arg(), Arg::Null);
@@ -236,42 +237,29 @@ impl Patch {
         for dim in &dims {
             unheld(held, &inverse(dim))?;
             even(held, dim, "idft")?;
-            if held
-                .coord(dim)?
-                .min()?
-                .is_some_and(|min| min.as_f64() == 0.0)
-                && real.replace(dim.clone()).is_some()
-            {
+            if one_sided(held.coord(dim)?)? && real.replace(dim.clone()).is_some() {
                 return Err(refused(Kind::Assertion, "only one real axis allowed."));
             }
         }
         if let Some(real) = &real {
+            whole(held, real, &dims)?;
             dims.retain(|dim| dim != real);
             dims.push(real.clone());
         }
-        let (restored, pads) = restored(self, &dims, real.as_ref())?;
+        let (coords, sizes) = restored(self, &dims, real.as_ref())?;
         let news: Vec<String> = dims.iter().map(|dim| inverse(dim)).collect();
-        let steps = steps(&restored, &news)?;
-        let mut step: f64 = steps.iter().map(|step| step.as_f64()).product();
-        let keeps: Vec<(&str, Samples)> = (news.iter().zip(&pads))
-            .filter(|(_, pad)| **pad > 0)
-            .map(|(dim, pad)| (dim.as_str(), Samples::Range(Some(0), Some(-(*pad as i64)))))
-            .collect();
-        let coords = match keeps.is_empty() {
-            true => restored.clone(),
-            false => iselect_indexers(&restored, &keeps)?.0,
-        };
+        let steps = steps(&coords, &news)?;
+        let mut step: f64 = steps.iter().map(|step| step.as_f64().abs()).product();
         let (mut dense, mut float) = match dims.is_empty() {
             true => self.data().numbers()?,
             false => complexes(self.data())?,
         };
-        for ((dim, new), pad) in dims.iter().zip(&news).zip(&pads) {
-            let size = restored.coord(new)?.length()?;
+        for ((dim, new), size) in dims.iter().zip(&news).zip(&sizes) {
             let op = Spectral::Idft {
                 real: real.as_ref() == Some(dim),
                 step: std::mem::replace(&mut step, 1.0),
-                size: Some(size),
-                keep: Some((0, size - pad)),
+                size: Some(*size),
+                keep: Some((0, coords.coord(new)?.length()?)),
             };
             (dense, float) = transformed(&dense, float, held.axis(dim)?, &op)?;
         }
@@ -391,17 +379,20 @@ pub(super) fn steps(coords: &CoordManager, dims: &[String]) -> Result<Vec<Num>> 
     dims.iter().map(step).collect()
 }
 
-/// The coordinates of the spectrum along `dims` of data on `padded` ones
-/// (`_get_dft_new_coords`), `original` before they were.
+/// The coordinates of the spectrum along `dims` (`_get_dft_new_coords`),
+/// each with the `labels` of its samples, padding included; where they are
+/// `padded` the dimensions' own stay too. What rides a dimension is kept as
+/// it is, without the blanks dascore puts after it.
 fn spectral(
-    padded: &CoordManager,
+    coords: &CoordManager,
     dims: &[String],
+    labels: &[Coord],
     steps: &[Num],
     real: Option<&String>,
-    original: Option<&CoordManager>,
+    padded: bool,
 ) -> Result<CoordManager> {
     let mut riding: Vec<(&str, &str)> = vec![];
-    for entry in &padded.entries {
+    for entry in &coords.entries {
         if let [dim] = &entry.dims[..]
             && dims.contains(dim)
             && !dims.contains(&entry.name)
@@ -411,7 +402,7 @@ fn spectral(
     }
     let mut names = dims.to_vec();
     names.extend(riding.iter().map(|(name, _)| name.to_string()));
-    let held = disassociate(&Arc::new(padded.clone()), &names, MAX_INDEX_RUNS)?;
+    let held = disassociate(&Arc::new(coords.clone()), &names, MAX_INDEX_RUNS)?;
     let mut inputs: Vec<Input> = held.entries.iter().map(Input::of).collect();
     for (name, dim) in riding {
         let to = parked(dim, name);
@@ -430,34 +421,37 @@ fn spectral(
         input.name = to;
         inputs.push(input);
     }
-    for (dim, step) in dims.iter().zip(steps) {
-        let coord = padded.coord(dim)?;
-        let made = frequencies(coord, *step, real == Some(dim))?;
+    for ((dim, labels), step) in dims.iter().zip(labels).zip(steps) {
+        let made = frequencies(labels, *step, real == Some(dim))?;
         let name = forward(dim);
+        put(&mut inputs, nested(dim, vec![], labels.clone()));
         put(&mut inputs, nested(&name, vec![name.clone()], made));
-        if let Some(original) = original {
-            let labels = original.coord(dim)?.clone();
-            put(&mut inputs, nested(&unpadded(dim), vec![], labels));
+        if padded {
+            let own = coords.coord(dim)?.clone();
+            put(&mut inputs, nested(&unpadded(dim), vec![], own));
         }
     }
     let renamed = |dim: &String| match dims.contains(dim) {
         true => forward(dim),
         false => dim.clone(),
     };
-    let dims = padded.dims.iter().map(renamed).collect();
+    let dims = coords.dims.iter().map(renamed).collect();
     built(&inputs, dims)
+}
+
+/// Whether frequencies are those of a one-sided transform: from zero up,
+/// or down of falling labels. One of a single sample is as good as a
+/// two-sided one, whose samples may be complex.
+fn one_sided(frequencies: &Coord) -> Result<bool> {
+    let labels = frequencies.labels()?;
+    Ok(labels.len() > 1 && labels.get(0).as_f64() == 0.0)
 }
 
 /// The frequencies of the transform of samples `step` apart, from zero
 /// where it is one-sided.
 fn frequencies(coord: &Coord, step: Num, real: bool) -> Result<Coord> {
-    let n = coord.length()? as i128;
-    let apart = (Num::PyFloat(1.0) / (Num::PyInt(n) * step)?)?;
-    let at = |bin: i128| Num::PyInt(bin) * apart;
-    let (start, stop) = match real {
-        true => (Num::PyInt(0), at(n / 2 + 1)?),
-        false => (at(-(n / 2))?, at((n - 1) / 2 + 1)?),
-    };
+    let n = coord.length()?;
+    let apart = (Num::PyFloat(1.0) / (Num::PyInt(n as i128) * step)?)?;
     let units = match coord.units() {
         None => None,
         Some(units) => {
@@ -465,12 +459,38 @@ fn frequencies(coord: &Coord, step: Num, real: bool) -> Result<Coord> {
             Some(Arc::from(made.ok_or_else(|| pints(units))?))
         }
     };
-    let range = Range::new(Some(start), Some(stop), Some(Step::Num(apart)), None);
-    Ok(range_coord(&range, units, None)?.into())
+    let (before, count) = if real { (0, n / 2 + 1) } else { (n / 2, n) };
+    about_zero(Num::PyInt(0), Step::Num(apart), before, count, units)
 }
 
-/// The coordinates a spectrum along `dims` came from, padded as it was
-/// transformed, and the samples each of the dimensions was padded by
+/// Refuses the inverse of the one-sided spectrum along `real` by itself while
+/// a dimension not in `dims` is transformed: the samples are complex then,
+/// and half of what gives them is not there.
+pub(super) fn whole(coords: &CoordManager, real: &str, dims: &[String]) -> Result<()> {
+    let left = |dim: &&String| dim.starts_with("ft_") && !dims.contains(dim);
+    let Some(left) = coords.dims.iter().find(left) else {
+        return Ok(());
+    };
+    let message = format!(
+        "{real} holds the frequencies from zero up, half of what its samples have while {left} \
+         is transformed. Invert {} before it, or with it.",
+        inverse(left)
+    );
+    Err(refused(Kind::Parameter, message))
+}
+
+/// The first `kept` labels of a coordinate.
+fn cut(coord: &Coord, kept: usize) -> Result<Coord> {
+    if coord.length()? <= kept {
+        return Ok(coord.clone());
+    }
+    let stop = Some(kept as i64);
+    let slice = Item::Plain(Slice { stop, ..Slice::ALL });
+    Ok(index_coord(coord, &slice, MAX_INDEX_RUNS)?)
+}
+
+/// The coordinates a spectrum along `dims` came from, and the samples each
+/// of the dimensions was transformed at, padding included
 /// (`_get_idft_coords_and_sizes`).
 fn restored(
     patch: &Patch,
@@ -484,7 +504,7 @@ fn restored(
         return Err(refused(Kind::NotImplemented, message));
     }
     let mut inputs: Vec<Input> = held.entries.iter().map(Input::of).collect();
-    let mut pads = vec![];
+    let mut sizes = vec![];
     for dim in dims {
         let new = inverse(dim);
         let coord = held.coord(&new)?;
@@ -501,25 +521,26 @@ fn restored(
             );
             return Err(refused(Kind::CoordData, message));
         }
-        put(&mut inputs, nested(&new, vec![new.clone()], coord.clone()));
+        let at = unpadded(&new);
+        let kept = match held.entry(&at) {
+            Some(entry) => entry.coord.length()?,
+            None => length,
+        };
+        inputs.retain(|input| input.name != at);
+        let own = cut(coord, kept)?;
+        put(&mut inputs, nested(&new, vec![new.clone()], own));
+        sizes.push(length);
         let prefix = parked(&new, "");
         let riders: Vec<&str> = (held.entries.iter())
             .filter_map(|entry| entry.name.strip_prefix(&prefix))
             .collect();
         for name in riders {
             let at = parked(&new, name);
-            let coord = held.coord(&at)?.clone();
+            // of a spectrum dascore made, with blanks beside the padding
+            let coord = cut(held.coord(&at)?, kept)?;
             inputs.retain(|input| input.name != at);
             put(&mut inputs, nested(name, vec![new.clone()], coord));
         }
-        let at = unpadded(&new);
-        pads.push(match held.entry(&at) {
-            None => 0,
-            Some(entry) => {
-                inputs.retain(|input| input.name != at);
-                length.saturating_sub(entry.coord.length()?)
-            }
-        });
     }
     let renamed = |dim: &String| match dims.contains(dim) {
         true => inverse(dim),
@@ -527,5 +548,5 @@ fn restored(
     };
     let made = patch.dims().iter().map(renamed).collect();
     let (made, _) = drop_coords(&Arc::new(built(&inputs, made)?), dims)?;
-    Ok((Arc::unwrap_or_clone(made), pads))
+    Ok((Arc::unwrap_or_clone(made), sizes))
 }

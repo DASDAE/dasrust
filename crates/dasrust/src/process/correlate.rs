@@ -3,8 +3,7 @@
 use std::sync::Arc;
 
 use dasrust_core::coords::Coord;
-use dasrust_core::coords::build::{Range, Step, grid_coord, labelled, range_coord};
-use dasrust_core::coords::change::change_length;
+use dasrust_core::coords::build::{Step, labelled};
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::query::{Next, next_index, next_samples, promoted_dtype};
 use dasrust_core::coords::select::{Bound, compatible, seconds};
@@ -17,13 +16,15 @@ use dasrust_core::manager::build::Input;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::text::{py_list, py_repr};
-use dasrust_core::values::{Column, DType, FloatTy, Num};
+use dasrust_core::values::tolerance::NS_PER_S;
+use dasrust_core::values::{Column, DType, FloatTy, Frac, Num};
 use ndarray::{ArrayD, IxDyn};
 
 use super::along::{converted, percent};
 use super::amount::Amount;
 use super::built::{built, put};
 use super::call::{Arg, Call};
+use super::grown::about_zero;
 use super::interpolate::{column, numbers};
 use super::rate::{even, fractional};
 use super::spectrum::{steps, unheld};
@@ -318,8 +319,7 @@ fn lagged(
     unheld(coords, &name)?;
     put(&mut inputs, nested(&source, vec![source.clone()], sources));
     let lags = lags(numbers(coords.coord(lag)?, lag)?, length)?;
-    let lags = nested(&name, vec![name.clone()], Coord::Numeric(lags));
-    put(&mut inputs, lags);
+    put(&mut inputs, nested(&name, vec![name.clone()], lags));
     let mut dims = coords.dims.clone();
     dims[coords.axis(lag)?] = name;
     dims.push(source);
@@ -329,27 +329,12 @@ fn lagged(
 /// `length` lags a step of the coordinate apart, zero at the middle one
 /// (`CorrelateShift`): along times whose step is no whole number of ticks,
 /// on the grid of that step.
-fn lags(coord: &NumericCoord, length: usize) -> Result<Arc<NumericCoord>> {
+fn lags(coord: &NumericCoord, length: usize) -> Result<Coord> {
     let step = coord.step.expect("the step of an even dimension");
-    if let Some(grid) = fractional(coord)
-        && let Some(first) = grid.num.checked_mul(-((length / 2) as i128))
-        && let Ok(origin) = i64::try_from(first.div_euclid(grid.den))
-    {
-        let range = Range {
-            start: Some(Num::ns(origin, true)),
-            shape: Some(vec![length]),
-            terms: Some((grid.num, grid.den, first.rem_euclid(grid.den))),
-            ..Range::default()
-        };
-        return Ok(Arc::new(grid_coord(range, coord.units.clone(), None)?));
-    }
-    let half = Num::Float((length / 2) as f64, FloatTy::F64);
-    let range = Range::new(
-        Some((-half * step)?),
-        Some((half * step)?),
-        Some(Step::Num(step)),
-        None,
-    );
-    let made = Arc::new(range_coord(&range, coord.units.clone(), None)?);
-    Ok(change_length(&made, length as i128)?)
+    let zero = (Num::Float(0.0, FloatTy::F64) * step)?;
+    let step = match fractional(coord) {
+        None => Step::Num(step),
+        Some(grid) => Step::Frac(Frac::new(grid.num, grid.den * NS_PER_S)),
+    };
+    about_zero(zero, step, length / 2, length, coord.units.clone())
 }

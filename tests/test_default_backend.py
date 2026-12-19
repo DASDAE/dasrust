@@ -5,7 +5,6 @@ on it without copies, and numpy data meeting it are taken in.
 """
 
 import pickle
-import textwrap
 import warnings
 from itertools import pairwise
 
@@ -97,33 +96,6 @@ class TestDefault:
         """A spool set to another backend is another spool, as in dascore."""
         assert files != files.set_backend("numpy") and files == files.set_backend(None)
 
-    def test_printed_as_numpy_prints_its_array(self, tmp_path):
-        """A patch prints a dasrust array as numpy prints it, reading it, as
-        dascore 1.0.0b1 prints another library's array, where it prints a
-        numpy array at its display precision and threshold, and a lazy
-        patch's data unread.
-        """
-        shown = {dascore: str(written(dascore, tmp_path / "dascore")[0])}
-        patch = written(dasrust, tmp_path / "dasrust")[0]
-        before = counts()["reads"]
-        shown[dasrust] = str(patch)
-        assert counts()["reads"] - before == 1
-        data = np.asarray(dasrust.spool(tmp_path / "dasrust")[0].data)
-        config = dascore.get_config()
-        theirs = np.array2string(
-            data,
-            precision=config.display_float_precision,
-            threshold=config.display_array_threshold,
-        )
-        assert textwrap.indent(theirs, "   ") in shown[dascore]
-        assert textwrap.indent(str(data), "   ") in shown[dasrust]
-        # 6 by 100 values: summarised by dascore, every one by dasrust
-        assert "..." in theirs and "..." not in str(data)
-        assert [len(shown[x].splitlines()) for x in (dascore, dasrust)] == [15, 159]
-        lazy = dascore.spool(tmp_path / "dascore").set_backend("lazy")[0]
-        assert "not read yet" in str(lazy)
-        both(lambda dc: str(written(dc, tmp_path / f"again_{dc.__name__}")[0].data))
-
     def test_a_patch_built_by_hand_is_numpys(self, plain):
         """A patch built from a numpy array is of no backend."""
         assert plain.backend is None and type(plain.data) is np.ndarray
@@ -168,6 +140,70 @@ class TestDefault:
         assert counts == {} and merged.backend == LAZY_DASRUST
         expected = files.set_backend(None).select(distance=(1, 4), samples=True)
         np.testing.assert_array_equal(merged.data, expected.chunk(time=None)[0].data)
+
+
+# Patches of a spool, as each is taken from it.
+TAKEN = {
+    "unread": lambda spool: spool[0],
+    "loaded": lambda spool: spool[0].load(),
+    "selected": lambda spool: spool[0].select(distance=(1, 3)),
+    "processed": lambda spool: spool[0].select(distance=(1, 3)).demean("time"),
+    "merged": lambda spool: spool.chunk(time=None)[0],
+    "of no backend": lambda spool: spool.set_backend(None)[0],
+    "merged, of no backend": lambda spool: spool.set_backend(None).chunk(time=None)[0],
+    "lazy": lambda spool: spool.set_backend("lazy")[0],
+    "kept lazy": lambda spool: spool.set_backend(None)[0].set_backend("lazy"),
+}
+# summarised past 100 values to three places, then in full to five
+DISPLAY = {
+    "default": {},
+    "changed": {"display_float_precision": 5, "display_array_threshold": 1000},
+}
+
+
+class TestDisplay:
+    """A patch prints as dascore's patch of the same source prints: its values
+    at dascore's display settings, read once where dascore's are read, and a
+    lazy backend's described unread.
+    """
+
+    @staticmethod
+    def shown(patch, settings):
+        """The patch's text, repr and HTML at the display settings."""
+        with config_context(**settings):
+            return str(patch), repr(patch), patch._repr_html_()
+
+    @pytest.mark.parametrize("settings", DISPLAY.values(), ids=DISPLAY)
+    @pytest.mark.parametrize("take", TAKEN.values(), ids=TAKEN)
+    def test_numbers(self, tmp_path, take, settings):
+        """Numbers, read or not, at the default and at changed settings."""
+        both(lambda dc: self.shown(take(written(dc, tmp_path / dc.__name__)), settings))
+
+    @pytest.mark.parametrize("settings", DISPLAY.values(), ids=DISPLAY)
+    @pytest.mark.parametrize("take", ["unread", "of no backend", "lazy"])
+    def test_text(self, tmp_path, take, settings):
+        """Text, read or not."""
+
+        def shown(dc):
+            patch = dc.get_example_patch("random_das", shape=(6, 40))
+            directory = tmp_path / dc.__name__
+            directory.mkdir()
+            dc.write(
+                patch.new(data=patch.data.astype(str)), directory / "a.h5", "dasdae"
+            )
+            return self.shown(TAKEN[take](dc.spool(directory).update()), settings)
+
+        both(shown)
+
+    def test_printing_reads_once(self, files):
+        """The values are read for the first print, then held."""
+        for patch in (files[0], files.set_backend(None)[0]):
+            assert counted(lambda: str(patch))[1]["reads"] == 1
+            assert counted(lambda: (str(patch), patch._repr_html_()))[1] == {}
+
+    def test_data_print_as_numpy(self, tmp_path):
+        """A patch's data print as numpy prints dascore's."""
+        both(lambda dc: str(written(dc, tmp_path / dc.__name__)[0].data))
 
 
 class TestLazyDasrust:

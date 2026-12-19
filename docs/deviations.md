@@ -446,12 +446,6 @@ A spool over files is on `lazy[dasrust]` until `set_backend` says otherwise (Der
 
 Tests: `tests/test_default_backend.py` (`TestReadErrors` for the errors), `tests/test_interfaces.py::TestSpool::test_call`.
 
-### A patch prints a dasrust array as numpy prints it
-
-dascore 1.0.0b1 prints a patch's numpy data at its display settings, to `display_float_precision` places (three) and summarised past `display_array_threshold` values (100), prints a lazy patch's data it has not read as "not read yet", and prints another library's array as that library prints it. A patch of a dasrust spool holds a `dasrust.Array`, its values not yet read, which prints as numpy prints the array it views: `str(patch)` reads the values, and shows them to numpy's eight places and in full up to numpy's threshold of 1000 values. A 6 × 100 float64 patch of a spool of DASDAE files prints in 159 lines, where dascore's patch of the same file prints in 15, three places to a value and summarised; `str(patch.data)` agrees. Printing it as numpy data would mean dasrust's patch building dascore's display around a numpy view of its array.
-
-Test: `tests/test_default_backend.py::TestDefault::test_printed_as_numpy_prints_its_array`.
-
 ### A linear detrend fits its line in closed form
 
 Under `set_backend("dasrust")`, `detrend` (linear) fits each lane's least-squares line in float64 about the lane's middle sample, where dascore's numpy kernel solves scipy's `lstsq`; the two agree within 16 epsilons of the dtype times the lane's largest magnitude (measured at most 5). Every other engine kernel matches dascore's numpy kernel bit for bit (`docs/design/kernels.md` §3).

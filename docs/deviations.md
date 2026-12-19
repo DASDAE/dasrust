@@ -178,9 +178,9 @@ The `dasrust` crate (`docs/design/rust-api.md`) gives dascore's answers to a Rus
 
 ### `update_attrs` takes values unvalidated
 
-`Patch::update_attrs` keeps each value as given, where dascore validates the attrs: `tag=5` stays an int, which dascore refuses. It spells `data_units` through the units core, as dascore does (`m/s` is held as `m / s`, and its id encodes the quantity dascore reads), but keeps as given the units the core leaves to pint, such as `2 m`, and those pint cannot hash, such as `kg**-200`, which dascore refuses. Its id holds those as text. It does not warn of names that are coordinates'. The Rust API has no attrs model.
+`Patch::update_attrs` keeps each value as given, where dascore validates the attrs: `tag=5` stays an int, which dascore refuses. It spells `data_units` through the units core, as dascore does (`m/s` is held as `m / s`, and its id encodes the quantity dascore reads), but keeps as given the units the core leaves to pint, such as `2 m`, and those pint cannot hash, such as `kg**-200`, which dascore refuses. Its id holds those as text. It finds the units changed as dascore does, where their spellings differ or, spelled alike, their quantities do (`nmile`, a nanomile, is spelled `nmi`, a nautical mile). Where the units given are the units held as a quantity but spelled otherwise (`Hz`, then `1/s`), dascore's `update_attrs` finds no change, and the patch it builds stamps the id dascore's `update` derives over the whole attrs; the Rust API stamps update_attrs's. Units the core leaves to pint compare as text: `degC` given where `°C` is held is a change here and none in dascore. It does not warn of names that are coordinates'. The Rust API has no attrs model.
 
-Test: `tests/rust_api/test_patch.py::TestDeviations::test_update_attrs_takes_values_unvalidated`.
+Tests: `tests/rust_api/test_patch.py::TestDeviations::test_update_attrs_takes_values_unvalidated`, `test_units_spelled_otherwise_stamp_update_attrs` and `test_units_left_to_pint_change_as_text`.
 
 ### A range end of another kind is refused
 

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dasrust_core::coords::Coord;
 use dasrust_core::error::Kind;
 use dasrust_core::manager::{CoordManager, reshape};
-use dasrust_core::units::{self, registry::Reads};
+use dasrust_core::units::{self, num::Num, registry::Reads};
 use dasrust_core::values::CoordDType;
 use dasrust_core::values::text::py_list;
 use ndarray::ArrayViewD;
@@ -253,7 +253,10 @@ impl Patch {
                 params.push((name.to_string(), value));
             }
         }
-        let changed = (params.iter()).any(|(name, _)| !equal(before.get(name), attrs.get(name)));
+        let changed = (params.iter()).any(|(name, given)| {
+            let (was, now) = (before.get(name), attrs.get(name));
+            !equal(was, now) || (name == "data_units" && !one_quantity(was, given))
+        });
         let given = attrs.get("data_id") != before.get("data_id");
         if changed && !given {
             let operation = ids::update_operation(&params);
@@ -407,6 +410,22 @@ fn spelled_units(value: Value) -> Value {
         Some(Some(spelling)) if spelling.hashes => Value::Str(spelling.shown.into()),
         Some(None) => Value::Null,
         _ => value,
+    }
+}
+
+/// Whether units held and units given read as one quantity, as dascore
+/// compares them, where they are spelled alike: `nmile`, a nanomile, is
+/// spelled `nmi`, a nautical mile. Units the core leaves to pint compare
+/// as text, and so are one.
+fn one_quantity(held: Option<&Value>, given: &Value) -> bool {
+    let (Some(Value::Str(held)), Value::Str(given)) = (held, given) else {
+        return true;
+    };
+    match units::factors(Some(held), Some(given), &mut Reads::default()) {
+        Some(Some([mult, add, scale])) => (mult.add(add))
+            .and_then(|one| one.mul(scale))
+            .is_some_and(|one| one.same(Num::Int(1))),
+        Some(None) | None => true,
     }
 }
 
@@ -677,6 +696,15 @@ mod tests {
         };
         assert_eq!(read("m/s"), read("meter / second"));
         assert_ne!(read("m/m"), read("dimensionless"));
+        // a change of quantity, spelled alike, is a change
+        let then = |held: &str, given: &str| {
+            let base = identified().update_attrs([("data_units", held)]).unwrap();
+            let out = base.update_attrs([("data_units", given)]).unwrap();
+            data_id(&out) != data_id(&base)
+        };
+        assert!(then("nmi", "nmile"));
+        assert!(!then("m/s", "m / s"));
+        assert!(!then("degC", "degC"));
     }
 
     #[test]

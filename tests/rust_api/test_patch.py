@@ -401,6 +401,26 @@ class TestUpdateAttrs:
         _assert_same(*_both(_updated(attrs), _nslc_patch(1)))
 
     @pytest.mark.parametrize(
+        ("held", "given"),
+        [
+            ("nmi", "nmile"),
+            ("m/s", "m / s"),
+            ("m", "meter"),
+            ("m", "mm"),
+            ("degC", "K"),
+            ("2 m", "m"),
+            ("m/m", "dimensionless"),
+            ("m", ""),
+        ],
+    )
+    def test_units_change_as_quantities(self, held, given):
+        """The data's units change where the quantity does: a nanomile is
+        spelled as a nautical mile is, and is another length.
+        """
+        patch = _nslc_patch(1).update_attrs(data_units=held, data_id="base")
+        _assert_same(*_both(_updated({"data_units": given}), patch))
+
+    @pytest.mark.parametrize(
         ("first", "then"),
         [
             ({"custom": 1}, {"custom": 1.0}),
@@ -620,6 +640,29 @@ class TestDeviations:
         rust, python = _both(_updated({"tag": 5}), patch)
         assert rust.value["attrs"]["tag"] == 5
         assert python.error is not None
+
+    @pytest.mark.parametrize(("held", "given"), [("Hz", "1/s"), ("km", "1000 m")])
+    def test_units_spelled_otherwise_stamp_update_attrs(self, held, given):
+        """Units given that are the units held as a quantity, spelled
+        otherwise, are no change to dascore's update_attrs, but the patch it
+        builds stamps the id dascore's update derives over its attrs; the
+        Rust API derives update_attrs's.
+        """
+        patch = _nslc_patch(1).update_attrs(data_units=held, data_id="base")
+        rust, python = _both(_updated({"data_units": given}), patch)
+        ids = rust.value["attrs"]["data_id"], python.value.attrs.data_id
+        assert "base" not in ids
+        assert ids[0] != ids[1]
+
+    def test_units_left_to_pint_change_as_text(self):
+        """Units the core leaves to pint compare as text: degC on the °C
+        dascore spells it is a change.
+        """
+        patch = _nslc_patch(1).update_attrs(data_units="degC", data_id="base")
+        rust, python = _both(_updated({"data_units": "degC"}), patch)
+        assert python.value.attrs.data_id == "base"
+        assert rust.value["attrs"]["data_id"] != "base"
+        assert rust.value["attrs"]["data_units"] == "degC"
 
     @pytest.mark.parametrize(
         "queries",

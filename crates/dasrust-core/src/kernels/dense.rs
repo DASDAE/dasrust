@@ -3,6 +3,8 @@
 
 use arrow_buffer::Buffer;
 
+use crate::layout::{addressable, c_layout, reach};
+
 /// The bytes of an array, the place of its first element in them, and how
 /// its elements lie from there. Its layout is private and checked by each
 /// constructor, so every element lies inside the buffer: `bytes` and the
@@ -230,27 +232,6 @@ pub unsafe fn advise_huge(ptr: *const u8, len: usize) {
     let _ = (ptr, len, HUGE);
 }
 
-/// The byte strides of a C-ordered array of `shape`, where it is
-/// `addressable`; None otherwise, a stride past an `isize` included.
-pub fn c_layout(shape: &[usize], itemsize: usize) -> Option<Vec<isize>> {
-    let mut strides = vec![isize::try_from(itemsize).ok()?; shape.len()];
-    for a in (0..shape.len().saturating_sub(1)).rev() {
-        let n = isize::try_from(shape[a + 1]).ok()?;
-        strides[a] = strides[a + 1].checked_mul(n)?;
-    }
-    addressable(shape, &strides, itemsize).then_some(strides)
-}
-
-/// The byte strides of a C-ordered array of `shape`, which the caller
-/// knows is addressable (`c_layout`).
-pub fn c_strides(shape: &[usize], itemsize: usize) -> Vec<isize> {
-    let mut strides = vec![itemsize as isize; shape.len()];
-    for a in (0..shape.len().saturating_sub(1)).rev() {
-        strides[a] = strides[a + 1] * shape[a + 1] as isize;
-    }
-    strides
-}
-
 /// Whether axes' lengths and strides, innermost first, lay them end to
 /// end; axes of length 1 may have any stride, as numpy's flags read them.
 fn contiguous_strides(axes: impl Iterator<Item = (usize, isize)>, itemsize: usize) -> bool {
@@ -262,39 +243,6 @@ fn contiguous_strides(axes: impl Iterator<Item = (usize, isize)>, itemsize: usiz
         expected *= n as isize;
     }
     true
-}
-
-/// The byte range an array's elements span from its first: the lowest
-/// start and the highest end; None where it does not fit an `isize`.
-pub fn reach(item: usize, shape: &[usize], strides: &[isize]) -> Option<(isize, isize)> {
-    if shape.contains(&0) {
-        return Some((0, 0));
-    }
-    let (mut low, mut high) = (0isize, isize::try_from(item).ok()?);
-    for (&n, &s) in shape.iter().zip(strides) {
-        let span = isize::try_from(n - 1).ok()?.checked_mul(s)?;
-        low = low.checked_add(span.min(0))?;
-        high = high.checked_add(span.max(0))?;
-    }
-    Some((low, high))
-}
-
-/// Whether ndarray can address an array of this layout, empty or not, as
-/// its pointer constructors ask: its non-zero lengths multiply to no more
-/// than `isize::MAX` elements, and the bytes moved along every axis,
-/// `(len - 1) * |stride|` summed (an empty axis moving none), to no more
-/// than `isize::MAX`. A broadcast's zero strides move nothing, so it may
-/// have more elements than bytes.
-pub fn addressable(shape: &[usize], strides: &[isize], itemsize: usize) -> bool {
-    let elements = (shape.iter().filter(|&&n| n > 0))
-        .try_fold(1usize, |all, &n| all.checked_mul(n))
-        .is_some_and(|all| all <= isize::MAX as usize);
-    let moved = (shape.iter().zip(strides))
-        .try_fold(0usize, |all, (&n, &s)| {
-            all.checked_add(n.saturating_sub(1).checked_mul(s.unsigned_abs())?)
-        })
-        .is_some_and(|bytes| bytes <= isize::MAX as usize);
-    shape.len() == strides.len() && itemsize <= isize::MAX as usize && elements && moved
 }
 
 /// The number of elements of an array of `shape`.
@@ -335,7 +283,6 @@ mod tests {
         let s = isize::MAX - 3;
         let wide = Dense::viewing(buffer.clone(), 0, vec![usize::MAX; 2], vec![s, s], 4);
         assert!(wide.is_none());
-        assert_eq!(reach(4, &[usize::MAX, usize::MAX], &[s, s]), None);
         let broadcast = Dense::viewing(buffer.clone(), 0, vec![usize::MAX], vec![0], 4);
         assert!(broadcast.is_none());
         let big = Dense::viewing(buffer.clone(), 0, vec![1 << 32, 1 << 31], vec![0, 0], 1);
@@ -343,8 +290,6 @@ mod tests {
         let empty = Dense::viewing(buffer.clone(), 0, vec![0, usize::MAX], vec![0, 0], 4);
         assert!(empty.is_none());
         assert!(Dense::viewing(buffer, usize::MAX, vec![1], vec![4], 4).is_none());
-        assert!(c_layout(&[0, isize::MAX as usize], 1).is_some());
-        assert!(c_layout(&[0, isize::MAX as usize, 2], 1).is_none());
     }
 
     #[test]
@@ -353,16 +298,11 @@ mod tests {
         let buffer = Buffer::from_vec(vec![0u8]);
         let wide = Dense::viewing(buffer, 0, vec![0, 4], vec![1, isize::MAX / 2], 1);
         assert!(wide.is_none());
-        assert!(!addressable(&[0, 4], &[1, isize::MAX / 2], 1));
-        assert!(addressable(&[0, 3], &[1, isize::MAX / 2], 1));
-        // a broadcast of more f64 than bytes can be addressed: no stride
-        // moves it, and its count fits
+        // a broadcast of more f64 than bytes can be addressed
         let many = 1usize << 61;
-        assert!(addressable(&[many], &[0], 8));
         let one = Buffer::from_vec(vec![0f64]);
         let broadcast = Dense::viewing(one, 0, vec![many], vec![0], 8).unwrap();
         assert_eq!(broadcast.size(), many);
-        assert!(!addressable(&[many, 8], &[0, 0], 8));
         // its bytes, 2^64 of them, are not laid end to end
         assert!(broadcast.bytes().is_none());
         assert!(broadcast.values::<f64>().is_none());

@@ -460,7 +460,7 @@ mod tests {
         }
         // an aligned copy: a Vec of bytes may lie at any address under Miri
         let dense = Dense::contiguous(Buffer::from_slice_ref(&bytes), shape.to_vec(), item);
-        let strides = crate::kernels::dense::c_strides(shape, item);
+        let strides = crate::layout::c_strides(shape, item);
         let dtype = crate::values::CoordDType::native(dtype);
         let memory = Memory::new(
             std::sync::Arc::new(bytes),

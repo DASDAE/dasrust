@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use crate::error::{Error, Result};
-use crate::kernels::dense::{addressable, reach};
+use crate::layout::{addressable, reach};
 use crate::values::{CoordDType, Num};
 
 /// A file's modification time and size, as `os.stat` gives them.

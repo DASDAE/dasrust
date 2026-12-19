@@ -12,6 +12,7 @@ pub mod index;
 pub mod io;
 #[cfg(feature = "kernels")]
 pub mod kernels;
+pub mod layout;
 pub mod lazy;
 pub mod manager;
 #[cfg(feature = "spool")]

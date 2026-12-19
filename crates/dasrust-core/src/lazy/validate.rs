@@ -6,7 +6,7 @@
 use super::block::{Block, NEW_AXIS};
 use super::source::Source;
 use crate::error::{Error, Result};
-use crate::kernels::dense::c_layout;
+use crate::layout::c_layout;
 use crate::values::text::py_ints;
 
 pub fn validate(block: &Block) -> Result<()> {

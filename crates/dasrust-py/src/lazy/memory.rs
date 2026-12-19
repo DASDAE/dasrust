@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 use super::sample_dtype;
 use crate::buffer::layout;
 use crate::errors::Raised;
-use dasrust_core::kernels::dense::reach;
+use dasrust_core::layout::reach;
 
 /// A numpy array a memory source reads in place, kept alive with it: the
 /// bytes from its lowest element to the end of its highest.

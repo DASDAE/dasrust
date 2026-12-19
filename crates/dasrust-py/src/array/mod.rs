@@ -22,7 +22,8 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 
 use arrow_buffer::Buffer;
-use dasrust_core::kernels::dense::{Dense, reach};
+use dasrust_core::kernels::dense::Dense;
+use dasrust_core::layout::reach;
 use numpy::npyffi::{NpyTypes, PY_ARRAY_API, get_type_object};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::PyTraverseError;

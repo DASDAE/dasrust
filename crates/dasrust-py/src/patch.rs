@@ -199,8 +199,25 @@ impl Lazily {
         let _unread = composes.then(|| Composing::enter(patch));
         let args: Vec<Bound<'_, PyAny>> = std::iter::once(patch.clone()).chain(args).collect();
         let args = PyTuple::new(py, args)?;
-        Ok(self.method.bind(py).call(args, kwargs)?.unbind())
+        let out = self.method.bind(py).call(args, kwargs)?;
+        if composes {
+            carried(patch, &out)?;
+        }
+        Ok(out.unbind())
     }
+}
+
+/// A patch composed on another's unread lazy array, on that patch's
+/// backend: dascore settles an array a lazy backend does not own on no
+/// backend, so a window of a lazy patch would lose its own.
+fn carried(patch: &Bound<'_, PyAny>, out: &Bound<'_, PyAny>) -> PyResult<()> {
+    let py = patch.py();
+    let name = pyo3::intern!(py, "_backend");
+    let backend = patch.getattr(name)?;
+    if backend.is_none() || unread(out)?.is_none() || !out.getattr(name)?.is_none() {
+        return Ok(());
+    }
+    out.setattr(name, backend)
 }
 
 /// The dasrust patch of a dascore one: its data, attrs, source and identity

@@ -185,3 +185,25 @@ class TestLazyBackend:
         assert isinstance(theirs.data, DascoreLazyArray)
         assert not isinstance(ours.data, LazyArray | DascoreLazyArray)
         np.testing.assert_array_equal(ours.data, theirs.load().data)
+
+    def test_windows_keep_it(self):
+        """A window keeps the lazy backend and the engine's array, unread, as
+        dascore's lazy window keeps its backend; so does a transpose, which
+        dascore's lazy array refuses.
+        """
+        path = fetch("example_dasdae_event_1.h5")
+        ours = dasrust.spool(path)[0].set_backend("lazy")
+        theirs = dascore.spool(path).set_backend("lazy")[0]
+        before = dasrust._engine.lazy_reads()
+        selected = ours.select(time=(0, 10), samples=True)
+        transposed = ours.transpose()
+        assert dasrust._engine.lazy_reads() == before
+        window = theirs.select(time=(0, 10), samples=True)
+        assert selected.backend == window.backend == LazyBackend()
+        assert transposed.backend == LazyBackend()
+        assert isinstance(selected._data, LazyArray)
+        assert isinstance(transposed._data, LazyArray)
+        np.testing.assert_array_equal(selected.data, window.load().data)
+        with pytest.raises(LazyOperationError):
+            theirs.transpose()
+        np.testing.assert_array_equal(transposed.data, theirs.load().transpose().data)

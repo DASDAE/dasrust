@@ -307,13 +307,13 @@ impl Spool {
     }
 
     /// The coordinate variants the rows a selection kept hold, where one
-    /// has narrowed the base.
+    /// has narrowed the base: the rows its replay keeps, as members.
     fn held(&self) -> Result<Option<Meta>> {
         let spec = &self.0.view.spec;
         if spec.preds.is_empty() && spec.log.is_empty() && spec.ids.is_none() {
             return Ok(None);
         }
-        Ok(Some(meta_of(&*self.0.view.ordered()?)))
+        Ok(Some(meta_of(&*self.realized()?)))
     }
 
     /// The spool of the samples these select of each member

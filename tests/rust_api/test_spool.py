@@ -243,6 +243,11 @@ def _matched(patch, name, query):
     return [x for x in labels if any(fnmatchcase(x, p) for p in patterns)]
 
 
+def _stepped(steps):
+    """Steps as the hook takes them, a dict a selection by value."""
+    return [(q, False) if isinstance(q, dict) else q for q in steps]
+
+
 def _same_members(rust, patches):
     """The Rust spool's length and members are these patches, in order."""
     count, members, _ = rust
@@ -775,6 +780,31 @@ class TestDeviations:
         _assert_spool([timed, numbered], {"tag": "b"}, {"time": (2.0, 4.0)})
         with pytest.raises(TypeError, match="does not select labels"):
             RUST.spool([timed, numbered], [({"time": (2.0, 4.0)}, False)])
+
+    def test_numbers_select_times_no_member_a_replay_kept_holds(self):
+        """The members a selection kept are those its replay keeps: a row
+        whose samples a cut left outside a range holds no member.
+        """
+        start = np.datetime64("2024-01-01", "ns")
+        numbered = dasrust.Patch(
+            data=np.zeros((10, 6)),
+            coords={"x": np.arange(10), "time": np.arange(6)},
+            dims=("x", "time"),
+        )
+        timed = dasrust.Patch(
+            data=np.zeros((10, 6)),
+            coords={
+                "x": np.arange(5, 15),
+                "time": start + np.arange(6) * np.timedelta64(1, "s"),
+            },
+            dims=("x", "time"),
+        )
+        steps = [({"x": (5, None)}, True), {"x": (0, 9)}, {"time": (2, 4)}]
+        _assert_spool([numbered, timed], *steps)
+        assert RUST.spool([numbered, timed], _stepped(steps))[1][0]["data"].shape == (
+            5,
+            3,
+        )
 
     def test_text_does_not_select_times(self):
         """Text on an attr of times is a time to dascore; the Rust spool

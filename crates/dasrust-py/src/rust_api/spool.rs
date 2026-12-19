@@ -1,0 +1,112 @@
+//! Spools of the Rust API on dasrust patches: each patch rebuilt as P1a's
+//! hooks rebuild one, and the relation a memory spool of them reads
+//! given back column by column, beside the bindings' own of the same
+//! patches.
+
+use arrow_array::{BooleanArray, Int64Array, StringArray};
+use dasrust::Patch;
+use dasrust_core::relation::{AttrValues, Bounds, Relation};
+use pyo3::exceptions::PyTypeError;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
+
+use super::patch::{patch_in, raised};
+use crate::spool::memory;
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(relation, m)?)?;
+    Ok(())
+}
+
+/// The relation the bindings' memory spool of `patches` reads, and the
+/// one the Rust API builds of the same patches, its rows named as the
+/// bindings name them: each as a dict of columns.
+#[pyfunction]
+fn relation<'py>(
+    py: Python<'py>,
+    patches: &Bound<'py, PyList>,
+) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+    let live = memory::registry(py, patches.as_any())?
+        .ok_or_else(|| PyTypeError::new_err("a list of patches"))?;
+    let python = memory::relation(py, &live)?.relation;
+    let given: Vec<Patch> = (live.given.iter())
+        .map(|path| patch_in(live.patches[path].bind(py)))
+        .collect::<PyResult<_>>()?;
+    let paths: Vec<&str> = live.given.iter().map(|p| &**p).collect();
+    let rust = dasrust::relation(&given, &paths).map_err(|e| raised(py, e))?;
+    Ok((columns(py, &python)?, columns(py, &rust)?))
+}
+
+/// A relation's columns by name: the rows', then each coordinate's and
+/// attr's, named with their family or kind, a definition by its fields.
+fn columns<'py>(py: Python<'py>, rel: &Relation) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    let r = &rel.rows;
+    let ints = |a: &Int64Array| a.iter().collect::<Vec<_>>();
+    let texts = |a: &StringArray| a.iter().map(|x| x.map(String::from)).collect::<Vec<_>>();
+    let flags = |a: &BooleanArray| a.iter().collect::<Vec<_>>();
+    out.set_item("patch_row", ints(&r.patch_row))?;
+    out.set_item("resolver", r.resolver.values().to_vec())?;
+    out.set_item("ordinal", ints(&r.ordinal))?;
+    for (name, a) in [
+        ("source_path", &r.source_path),
+        ("source_format", &r.source_format),
+        ("source_version", &r.source_version),
+        ("source_patch_key", &r.source_patch_key),
+        ("dims", &r.dims),
+        ("dtype", &r.dtype),
+    ] {
+        out.set_item(name, texts(a))?;
+    }
+    for (name, a) in [
+        ("mtime_ns", &r.mtime_ns),
+        ("size_bytes", &r.size_bytes),
+        ("data_size", &r.data_size),
+    ] {
+        out.set_item(name, ints(a))?;
+    }
+    for (name, a) in [
+        ("modified", &r.modified),
+        ("forgot", &r.forgot),
+        ("emptied", &r.emptied),
+        ("attrs_complete", &r.attrs_complete),
+    ] {
+        out.set_item(name, flags(a))?;
+    }
+    let shown = |b: &Bounds| {
+        (0..rel.len())
+            .map(|i| format!("{:?}", b.get(i)))
+            .collect::<Vec<_>>()
+    };
+    for c in &rel.coords {
+        let at = |field: &str| format!("coord {} {:?} {field}", c.name, c.family);
+        let defs: Vec<Option<String>> = (0..rel.len())
+            .map(|i| {
+                c.held(i)
+                    .then(|| format!("{:?}", rel.defs.get(c.def.value(i))))
+            })
+            .collect();
+        out.set_item(at("def"), defs)?;
+        out.set_item(at("dims"), texts(&c.dims))?;
+        out.set_item(at("dtype"), texts(&c.dtype))?;
+        out.set_item(at("units"), texts(&c.units))?;
+        out.set_item(at("len"), ints(&c.len))?;
+        out.set_item(at("exact"), flags(&c.exact))?;
+        out.set_item(at("lo"), shown(&c.lo))?;
+        out.set_item(at("hi"), shown(&c.hi))?;
+        out.set_item(at("step"), shown(&c.step))?;
+        out.set_item(at("terms"), (ints(&c.num), ints(&c.den), ints(&c.phase)))?;
+    }
+    for a in &rel.attrs {
+        let at = |field: &str| format!("attr {} {} {field}", a.name, a.kind.name());
+        out.set_item(at("units"), a.units.as_deref())?;
+        let values: Vec<String> = match &a.values {
+            AttrValues::Num(v) => v.iter().map(|x| format!("{x:?}")).collect(),
+            AttrValues::Str(v) => v.iter().map(|x| format!("{x:?}")).collect(),
+            AttrValues::Bool(v) => v.iter().map(|x| format!("{x:?}")).collect(),
+            AttrValues::Ticks(v) => v.iter().map(|x| format!("{x:?}")).collect(),
+        };
+        out.set_item(at("values"), values)?;
+    }
+    Ok(out)
+}

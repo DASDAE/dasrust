@@ -14,6 +14,7 @@ mod ids;
 mod patch;
 mod read;
 mod select;
+mod spool;
 
 pub use attrs::{Attrs, Value};
 pub use coords::{
@@ -26,6 +27,10 @@ pub use patch::Patch;
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};
 pub use read::{MAX_SHIFT, base_attrs, get_format, read, scan};
 pub use select::{End, Indexer, Query, Range, Samples, iselect_indexers, select_indexers};
+/// The relation a memory spool of these patches reads, its rows named by
+/// `paths`: for the bindings' parity tests, not part of the stable surface.
+#[doc(hidden)]
+pub use spool::memory::relation;
 
 pub use dasrust_core::coords::Coord;
 /// What dascore raises for a refusal: its exception's name less `Error`.

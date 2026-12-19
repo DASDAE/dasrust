@@ -150,7 +150,7 @@ fn updated(patch: &Patch, attrs: Option<&Bound<'_, PyDict>>) -> PyResult<Result<
 
 /// The Rust patch of a dasrust patch: its manager's engine coordinates, a
 /// copy of its data, and the attrs the Rust API can hold.
-fn patch_in(patch: &Bound<'_, PyAny>) -> PyResult<Patch> {
+pub(super) fn patch_in(patch: &Bound<'_, PyAny>) -> PyResult<Patch> {
     let py = patch.py();
     let coords = patch.getattr("coords")?;
     let coords = (*coords.cast::<Manager>()?.get().inner).clone();
@@ -287,7 +287,7 @@ fn value_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
 }
 
 /// A Rust refusal as the bindings raise the engine's errors.
-fn raised(py: Python<'_>, error: Error) -> PyErr {
+pub(super) fn raised(py: Python<'_>, error: Error) -> PyErr {
     match error {
         Error::Core(e) => to_py(py, e.engine().clone(), None),
         Error::Select { kind, message, .. } => to_py(py, CoreError::text(kind, message), None),

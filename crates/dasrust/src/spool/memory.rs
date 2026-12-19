@@ -1,0 +1,83 @@
+//! A memory spool's relation, which the catalog reads: a row a patch, its
+//! attrs typed as dascore's index types them.
+
+use std::sync::Arc;
+
+use dasrust_core::catalog::live::{self, Member};
+use dasrust_core::catalog::pred::{self, Typed};
+use dasrust_core::relation::{Kind, Relation};
+use dasrust_core::values::num::NAT;
+
+use crate::attrs::Value;
+use crate::coords::MAX_INDEX_RUNS;
+use crate::error::Result;
+use crate::patch::Patch;
+
+/// The relation of these patches, a row each in this order, its paths
+/// these: dascore's memory spool's, for the bindings' parity tests.
+pub fn relation(patches: &[Patch], paths: &[&str]) -> Result<Relation> {
+    let dtypes: Vec<String> = patches.iter().map(|p| p.dtype().name()).collect();
+    let attrs: Vec<Vec<(Arc<str>, Typed)>> = patches.iter().map(typed_attrs).collect();
+    let members: Vec<Member<'_>> = (patches.iter().enumerate())
+        .map(|(k, p)| Member {
+            path: paths[k],
+            key: "",
+            coords: p.coords(),
+            dtype: &dtypes[k],
+            attrs: &attrs[k],
+        })
+        .collect();
+    Ok(live::relation(&members, MAX_INDEX_RUNS)?)
+}
+
+/// A patch's attrs the index holds a value of, typed as it types them
+/// (`typed_value`): no nulls, NaNs, NaTs, lists or empty text, but an
+/// empty data id.
+fn typed_attrs(patch: &Patch) -> Vec<(Arc<str>, Typed)> {
+    let attrs = patch.attrs().iter();
+    let typed = attrs.filter_map(|(name, value)| Some((Arc::from(name), typed(name, value)?)));
+    typed.collect()
+}
+
+fn typed(name: &str, value: &Value) -> Option<Typed> {
+    let (kind, value) = match value {
+        Value::Str(s) if s.is_empty() && name != "data_id" => return None,
+        Value::Str(s) => (Kind::Str, pred::Value::Str(s.clone())),
+        Value::Bool(b) => (Kind::Bool, pred::Value::Bool(*b)),
+        Value::Int(i) => (Kind::Num, pred::Value::Num(*i as f64)),
+        Value::Float(x) if x.is_nan() => return None,
+        Value::Float(x) => (Kind::Num, pred::Value::Num(*x)),
+        Value::Time(ns) if *ns != NAT => (Kind::Time, pred::Value::Ticks(*ns)),
+        Value::Duration(ns) if *ns != NAT => (Kind::Dur, pred::Value::Ticks(*ns)),
+        _ => return None,
+    };
+    Some(Typed { kind, value })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_the_index_holds_none_of_are_left_out() {
+        let none = [
+            ("tag", Value::from("")),
+            ("gain", Value::Float(f64::NAN)),
+            ("start", Value::Time(NAT)),
+            ("history", Value::List(vec![])),
+            ("units", Value::Null),
+        ];
+        for (name, value) in none {
+            assert_eq!(typed(name, &value), None, "{name}");
+        }
+        let empty = typed("data_id", &Value::from("")).unwrap();
+        assert_eq!(empty.value, pred::Value::Str(Arc::from("")));
+        let count = typed("count", &Value::Int(3)).unwrap();
+        assert_eq!(
+            (count.kind, count.value),
+            (Kind::Num, pred::Value::Num(3.0))
+        );
+        let span = typed("span", &Value::Duration(5)).unwrap();
+        assert_eq!((span.kind, span.value), (Kind::Dur, pred::Value::Ticks(5)));
+    }
+}

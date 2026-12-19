@@ -227,7 +227,7 @@ fn data_size(shape: &[usize]) -> PyResult<i64> {
     })
 }
 
-fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
+pub(crate) fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
     let order: Vec<(&Arc<str>, Bound<'_, PyAny>)> = live
         .given
         .iter()

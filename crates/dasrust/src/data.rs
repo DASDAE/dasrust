@@ -255,24 +255,25 @@ impl Data {
         Data::of_dense(dense, dtype)
     }
 
-    /// The samples as the kernels take them, read first where they are
-    /// lazy: float32 and float64 where they lie, unless they share bytes (a
-    /// broadcast), and integers and bools as float64, as numpy promotes
-    /// them. Refused for any other.
+    /// The samples as the kernels take them: float32 and float64 where they
+    /// lie, unless they share bytes (a broadcast), and integers and bools
+    /// as float64, as numpy promotes them. Refused for any other. Lazy
+    /// samples are read for the caller alone, and these data stay lazy.
     pub(crate) fn floats(&self) -> Result<(Dense, Float)> {
         macro_rules! widened {
             ($($dtype:pat => $t:ty),* $(,)?) => {
                 match &self.dtype().dtype {
-                    DType::Float(FloatTy::F32) => Ok((self.distinct::<f32>()?, Float::F32)),
-                    DType::Float(FloatTy::F64) => Ok((self.distinct::<f64>()?, Float::F64)),
+                    DType::Float(FloatTy::F32) => Ok((self.apart()?.distinct::<f32>()?, Float::F32)),
+                    DType::Float(FloatTy::F64) => Ok((self.apart()?.distinct::<f64>()?, Float::F64)),
                     DType::Bool => {
-                        let held = lanes::view::<u8>(self.loaded()?);
+                        let read = self.apart()?;
+                        let held = lanes::view::<u8>(read.loaded()?);
                         // any byte but zero is true
                         let out = held.map(|x| lanes::dense_of(x.mapv(|b| (b != 0) as u8 as f64)));
                         Ok((out.ok_or_else(|| outside("Samples"))?, Float::F64))
                     }
                     $($dtype => {
-                        let out = self.view::<$t>()?.mapv(|v| v as f64);
+                        let out = self.apart()?.view::<$t>()?.mapv(|v| v as f64);
                         Ok((lanes::dense_of(out), Float::F64))
                     })*
                     _ => {
@@ -293,6 +294,22 @@ impl Data {
             DType::Int(IntTy::U32) => u32,
             DType::Int(IntTy::U64) => u64,
         }
+    }
+
+    /// These data in memory, read into a cache of their own where they are
+    /// lazy, so a patch, and the spool it is of, does not keep what one
+    /// operation read.
+    fn apart(&self) -> Result<Data> {
+        if self.is_loaded() {
+            return Ok(self.clone());
+        }
+        let _entered = self.entered()?;
+        let read = Data {
+            loaded: Arc::default(),
+            ..self.clone()
+        };
+        read.load()?;
+        Ok(read)
     }
 
     /// The array in memory, a copy of it where its elements share bytes.
@@ -557,16 +574,20 @@ impl Data {
         }
     }
 
+    /// The cache entered by this thread, to fill it: a fill asking for its
+    /// own data would wait on itself for ever (`Region`).
+    fn entered(&self) -> Result<Filling> {
+        Filling::enter(&self.loaded).ok_or_else(|| {
+            let msg = "A fill asked for the data it fills, as a region's start may not.";
+            CoreError::text(Kind::Value, msg).into()
+        })
+    }
+
     fn loaded(&self) -> Result<&Dense> {
         if let Some(dense) = self.loaded.dense.get() {
             return Ok(dense);
         }
-        // a fill asking for its own data on this thread would wait on
-        // itself for ever (`Region`)
-        let Some(_entered) = Filling::enter(&self.loaded) else {
-            let msg = "A fill asked for the data it fills, as a region's start may not.";
-            return Err(CoreError::text(Kind::Value, msg).into());
-        };
+        let _entered = self.entered()?;
         let _filling = locked(&self.loaded.filling);
         if let Some(dense) = self.loaded.dense.get() {
             return Ok(dense);

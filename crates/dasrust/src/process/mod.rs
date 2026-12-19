@@ -2,7 +2,8 @@
 //! processor of its name does, what its kernel takes of the coordinates and
 //! what the result's coordinates and attrs are, and runs the engine's
 //! kernel: the arithmetic is all in `dasrust_core::kernels`. A patch not
-//! yet read is read first, and the result is in memory.
+//! yet read is read for the method alone: the result is in memory, and the
+//! patch stays lazy. One several methods are called on is best loaded first.
 
 mod amount;
 mod call;

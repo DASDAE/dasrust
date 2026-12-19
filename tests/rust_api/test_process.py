@@ -268,6 +268,8 @@ class TestPassFilter:
             {"time": (float("nan"), 10 * q("Hz"))},
             {"time": (float("nan") * q("Hz"), 10)},
             {"time": (float("nan") * q("Hz"), None)},
+            {"time": (None, float("inf") * q("0 Hz"))},
+            {"time": (float("inf") * q("0 Hz"), float("inf") * q("0 Hz"))},
             {"time": (1 * q("m"), None)},
             {"time": (q("1.0"), None)},
             {"time": (0 * q("s"), 1 * q("s"))},

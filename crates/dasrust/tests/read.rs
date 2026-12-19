@@ -67,13 +67,13 @@ fn sac(path: &Path) {
     std::fs::write(path, raw).unwrap();
 }
 
-/// A miniSEED 3 trace of 100,000 samples at 99.99923456789012 Hz, a rate
-/// measured in double precision, from 2023-11-14T22:13:20 (DASDAE/dasrust#30).
-fn measured_rate(path: &Path) {
+/// A miniSEED 3 trace of three samples 5 * 10^9 s apart, from
+/// 2023-11-14T22:13:20.
+fn past_the_times_held(path: &Path) {
     let start = NsTime::from_nanos(1_700_000_000_000_000_000);
     let mut record = Record::new("FDSN:XX_STA_00_H_H_Z", start);
-    record.sample_rate = 99.99923456789012;
-    record.samples = Some(Samples::Int32((0..100_000).collect()));
+    record.sample_rate = 2e-10;
+    record.samples = Some(Samples::Int32(vec![1, 2, 3]));
     let options = PackOptions {
         format: Some(FormatVersion::V3),
         flush: true,
@@ -180,18 +180,17 @@ fn a_big_endian_sac_file_reads_native() {
 
 #[test]
 fn a_file_declined_over_the_engines_refusal_says_why_filled() {
-    // the step is the reciprocal of the rate's shortest decimal, so its
-    // grid's arithmetic passes what datetime64[ns] holds
+    // its last sample is past what datetime64[ns] holds
     let path = written("rate.mseed");
-    measured_rate(&path);
+    past_the_times_held(&path);
     let error = read(&path).unwrap_err();
     assert!(matches!(error, Error::Declined { .. }), "{error:?}");
     assert_eq!(
         error.to_string(),
         format!(
-            "{} was not read: Coord: A grid of 100000 samples with step \
-             100000000000000000000000/9999923456789011 ticks from 1700000000000000000 \
-             exceeds the datetime64[ns] range.",
+            "{} was not read: Coord: A grid of 3 samples with step \
+             5000000000000000000/1 ticks from 1700000000000000000 exceeds the \
+             datetime64[ns] range.",
             path.display()
         )
     );

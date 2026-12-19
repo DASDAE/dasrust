@@ -1,0 +1,437 @@
+"""
+The Rust API's patch operations (`crates/dasrust`) against dasrust's Python
+patch, which the boundary suite keeps equal to dascore's: select by value
+and by sample on numeric and text coordinates, transposes and attrs
+updates, their ids and their refusals, through `_engine._rust_api`.
+
+Each query is one the Rust API states: a range of numbers, times or
+durations, text labels, a glob, or samples.
+"""
+
+import numpy as np
+import pytest
+from dascore.utils.downloader import fetch
+
+import dasrust
+from boundary import run
+from core.coord_cases import _data, build_manager, manager_case
+from dasrust import _engine
+
+RUST = _engine._rust_api
+GLOBS = ["a*", "x?", "[ab]*", "[^a]*", "*", "[z-a]", "[abc", "été", "nope"]
+NSLC_GLOBS = ["AN*", "?EP", "[AU]*", "*", "[^A]*", "B?Z", "*0", "FDSN:IU_*", "[X"]
+NETWORKS = ["IU", "UW", "XX", "N4"]
+STATIONS = ["ANMO", "SEP", "ANTO", "B01"]
+LOCATIONS = ["", "00", "10"]
+SEED_CHANNELS = ["BHZ", "BHN", "HHZ", "EHZ"]
+NSLC = ("source_id", "network", "station", "location", "seed_channel")
+
+
+def _pick(rng, options):
+    return options[int(rng.integers(len(options)))]
+
+
+def _both(call, patch):
+    """What the Rust API and the Python patch each give for `call`."""
+    return run(call, RUST, patch), run(call, None, patch)
+
+
+def _assert_same(rust, python):
+    """The Rust answer matches the Python patch, or its refusal's class."""
+    if python.error is not None:
+        assert rust.error is not None, (
+            f"Rust selects where Python raises {python.error!r}"
+        )
+        assert isinstance(python.error, type(rust.error)), (rust.error, python.error)
+        return
+    assert rust.error is None, f"Rust raises {rust.error!r}"
+    got, patch = rust.value, python.value
+    assert got["dims"] == patch.dims
+    data = np.asarray(patch.data)
+    assert got["data"].dtype == data.dtype
+    np.testing.assert_array_equal(got["data"], data)
+    assert list(got["coords"]) == list(patch.coords.coord_map)
+    for name, coord in patch.coords.coord_map.items():
+        held = got["coords"][name]
+        assert held["dims"] == patch.coords.dim_map[name], name
+        assert held["data_id"] == coord.data_id, name
+        assert held["values"].dtype == coord.values.dtype, name
+        np.testing.assert_array_equal(held["values"], coord.values, err_msg=name)
+        assert held["units"] == coord.units, name
+        assert repr(held["step"]) == repr(coord.step), name
+    dumped = patch.attrs.model_dump()
+    assert list(got["attrs"]) == list(dumped)
+    for key, value in got["attrs"].items():
+        assert value == dumped[key], key
+
+
+def _selected(queries, samples=False):
+    """A select call for `_both`: through the Rust API, or on the patch."""
+
+    def call(rust, patch):
+        if rust is not None:
+            return rust.select(patch, queries, samples=samples)
+        return patch.select(samples=samples, **queries)
+
+    return call
+
+
+def _transposed(dims):
+    """A transpose call for `_both`."""
+
+    def call(rust, patch):
+        return patch.transpose(*dims) if rust is None else rust.transpose(patch, *dims)
+
+    return call
+
+
+def _updated(attrs):
+    """An attrs update for `_both`."""
+
+    def call(rust, patch):
+        if rust is None:
+            return patch.update_attrs(**attrs)
+        return rust.update_attrs(patch, **attrs)
+
+    return call
+
+
+def _label(value):
+    """A label as both take it: a Python number, a time in nanoseconds, or
+    an open end for a null, spelled None as the Rust API spells it in an id;
+    `...` for a number past what the Rust API holds.
+    """
+    if isinstance(value, np.datetime64 | np.timedelta64):
+        if np.isnat(value):
+            return None
+        return value.astype(f"{value.dtype.kind}8[ns]")
+    if isinstance(value, np.integer | int):
+        value = int(value)
+        return value if -(2**63) <= value < 2**63 else ...
+    if isinstance(value, np.floating | float):
+        return None if value != value else float(value)
+    return ...
+
+
+def _end(rng, coord):
+    """A range end: a label, between two, past the ends, or open; only open
+    on a coordinate whose labels are not known.
+    """
+    values = np.asarray(coord.values).ravel() if not coord._partial else []
+    choice = rng.random()
+    if not len(values) or choice < 0.15:
+        return None
+    label = values[int(rng.integers(len(values)))]
+    other = values[int(rng.integers(len(values)))]
+    kind = values.dtype.kind
+    if choice < 0.6 or kind not in "iufmM":
+        return _label(label)
+    if kind in "mM":
+        step = np.timedelta64(int(rng.integers(-3, 4)), "ns")
+        return _label(label.astype(f"{kind}8[ns]") + step)
+    if choice < 0.8:
+        return _label((float(label) + float(other)) / 2)
+    span = float(np.nanmax(values)) - float(np.nanmin(values))
+    return _label(float(np.nanmax(values)) + _pick(rng, [-1, 1]) * (span + 1))
+
+
+def _text(rng, coord, globs):
+    """A label of the coordinate or none, a list of them, or a glob."""
+    values = [str(v) for v in np.asarray(coord.values).ravel()]
+
+    def label():
+        return _pick(rng, values) if values and rng.random() < 0.9 else "nope"
+
+    choice = rng.random()
+    if choice < 0.35:
+        return label()
+    if choice < 0.65:
+        return [label() for _ in range(int(rng.integers(0, 4)))]
+    return _pick(rng, globs)
+
+
+def _query(rng, coord, globs=GLOBS):
+    """A value query for a coordinate, or None where the Rust API has none."""
+    if np.dtype(coord.dtype).kind == "U":
+        if rng.random() < 0.1:
+            return (None, None)
+        return _text(rng, coord, globs)
+    ends = (_end(rng, coord), _end(rng, coord))
+    return None if ... in ends else ends
+
+
+def _samples(rng, coord):
+    """Samples: a range of positions, open ends among them, or one."""
+    n = coord.shape[0] if coord.shape else 1
+
+    def position():
+        return int(rng.integers(-n - 2, n + 2))
+
+    start, stop = _pick(rng, [None, position()]), _pick(rng, [None, position()])
+    return _pick(rng, [(start, stop), position()])
+
+
+def _manager_patch(seed):
+    """A dasrust patch over a boundary manager case, or None."""
+    try:
+        cm = build_manager(dasrust, manager_case(seed))
+        return dasrust.Patch(data=_data(cm), coords=cm, dims=cm.dims)
+    except Exception:
+        return None
+
+
+def _nslc_patch(seed):
+    """A `(channel, time)` patch with the text coordinates the MiniSEED
+    reader puts along `channel`, its channels drawn with repeats.
+    """
+    rng = np.random.default_rng(seed + 4242)
+    k, n = int(rng.integers(1, 7)), int(rng.integers(1, 40))
+    rows = [
+        tuple(_pick(rng, x) for x in (NETWORKS, STATIONS, LOCATIONS, SEED_CHANNELS))
+        for _ in range(k)
+    ]
+    source = [f"FDSN:{a}_{b}_{c}_{d[0]}_{d[1]}_{d[2]}" for a, b, c, d in rows]
+    columns = [source, *zip(*rows, strict=True)]
+    start = np.datetime64("2023-01-01", "ns") + np.timedelta64(
+        int(rng.integers(0, 10**9)), "ns"
+    )
+    step = np.timedelta64(_pick(rng, [10_000_000, 25_000_000, 10**9]), "ns")
+    coords = {
+        "channel": np.arange(k),
+        "time": dasrust.get_coord(start=start, step=step, shape=(n,)),
+    }
+    for name, labels in zip(NSLC, columns, strict=True):
+        coords[name] = ("channel", np.array(labels))
+    data = rng.random((k, n)).astype(np.float32)
+    return dasrust.Patch(data=data, coords=coords, dims=("channel", "time"))
+
+
+def _value_queries(rng, patch, globs=GLOBS):
+    """Queries on one or two 1-D coordinates, a missing name now and then."""
+    names = [n for n, c in patch.coords.coord_map.items() if c.ndim == 1]
+    names += [n for n, c in patch.coords.coord_map.items() if c.ndim > 1][:1]
+    queries = {}
+    for _ in range(int(rng.integers(1, 3))):
+        if not names:
+            break
+        name = _pick(rng, names)
+        query = _query(rng, patch.coords.coord_map[name], globs)
+        if query is not None:
+            queries[name] = query
+    if rng.random() < 0.05:
+        queries["nope"] = (None, None)
+    return queries
+
+
+class TestSelectByValue:
+    """Ranges, open ends and empty results on the boundary's managers."""
+
+    @pytest.mark.parametrize("case", range(250))
+    def test_manager_cases(self, case):
+        """Each query selects what the Python patch selects."""
+        patch = _manager_patch(case)
+        if patch is None:
+            pytest.skip("dasrust refuses this case")
+        rng = np.random.default_rng(case + 77)
+        for _ in range(3):
+            queries = _value_queries(rng, patch)
+            _assert_same(*_both(_selected(queries), patch))
+
+
+class TestSelectText:
+    """Equality, membership and globs on MiniSEED's text coordinates."""
+
+    @pytest.mark.parametrize("case", range(150))
+    def test_nslc(self, case):
+        """Text along channel, with a time range and channel numbers."""
+        patch = _nslc_patch(case)
+        rng = np.random.default_rng(case)
+        coords = patch.coords.coord_map
+        for _ in range(4):
+            queries = {}
+            for name in dict.fromkeys(
+                _pick(rng, NSLC) for _ in range(_pick(rng, [1, 1, 2]))
+            ):
+                queries[name] = _text(rng, coords[name], NSLC_GLOBS)
+            if rng.random() < 0.4:
+                queries["time"] = (_end(rng, coords["time"]), _end(rng, coords["time"]))
+            if rng.random() < 0.2:
+                queries["channel"] = (_end(rng, coords["channel"]), None)
+            _assert_same(*_both(_selected(queries), patch))
+
+    @pytest.mark.parametrize("index", range(3))
+    def test_read_patches(self, index):
+        """The patches the MiniSEED reader makes select alike."""
+        patch = dasrust.read(fetch("etna_9n_3chan_10s.mseed"))[index]
+        coords = patch.coords.coord_map
+        for name in NSLC:
+            label = str(coords[name].values[0])
+            for query in (label, [label, "nope"], "nope", label[:1] + "*"):
+                _assert_same(*_both(_selected({name: query}), patch))
+
+    def test_a_text_dimension(self):
+        """A text dimension selects its own labels."""
+        rng = np.random.default_rng(5)
+        labels = np.array([_pick(rng, STATIONS) for _ in range(9)])
+        patch = dasrust.Patch(
+            data=np.arange(18.0).reshape(9, 2),
+            coords={"station": labels, "time": np.arange(2)},
+            dims=("station", "time"),
+        )
+        for query in ["SEP", ["B01", "ANMO"], "A*", "nope", "[S]?P", (None, None)]:
+            _assert_same(*_both(_selected({"station": query}), patch))
+
+
+class TestSelectBySample:
+    """Samples, as `select(samples=True)` reads them."""
+
+    @pytest.mark.parametrize("case", range(150))
+    def test_manager_cases(self, case):
+        """Ranges, open ends and single samples."""
+        patch = _manager_patch(case)
+        if patch is None:
+            pytest.skip("dasrust refuses this case")
+        rng = np.random.default_rng(case + 99)
+        names = list(patch.coords.coord_map)
+        for _ in range(3):
+            count = _pick(rng, [1, 1, 2]) if names else 0
+            picked = dict.fromkeys(_pick(rng, names) for _ in range(count))
+            queries = {n: _samples(rng, patch.coords.coord_map[n]) for n in picked}
+            _assert_same(*_both(_selected(queries, samples=True), patch))
+
+    @pytest.mark.parametrize("case", range(40))
+    def test_nslc(self, case):
+        """Channels and times by sample, text coordinates too."""
+        patch = _nslc_patch(case)
+        rng = np.random.default_rng(case + 5)
+        for name in ("channel", "time", "station"):
+            queries = {name: _samples(rng, patch.coords.coord_map[name])}
+            _assert_same(*_both(_selected(queries, samples=True), patch))
+
+
+class TestPositions:
+    """Selections that keep samples apart gather them."""
+
+    def test_unordered_labels(self):
+        """Labels out of order keep the positions inside the range."""
+        patch = dasrust.Patch(
+            data=np.arange(12.0).reshape(6, 2),
+            coords={"depth": np.array([5, 1, 4, 2, 6, 3]), "time": np.arange(2)},
+            dims=("depth", "time"),
+        )
+        for query in [(2, 4), (None, 3), (7, 9), (6, None)]:
+            _assert_same(*_both(_selected({"depth": query}), patch))
+
+    def test_text_then_a_range_on_one_dimension(self):
+        """Two queries of one dimension compose their positions."""
+        patch = _nslc_patch(3)
+        queries = {"network": ["IU", "XX", "UW"], "channel": (1, None)}
+        _assert_same(*_both(_selected(queries), patch))
+
+
+class TestTranspose:
+    """Transposes, with `...`, and their refusals."""
+
+    @pytest.mark.parametrize("case", range(80))
+    def test_manager_cases(self, case):
+        """Permutations, `...`, a missing or unknown dimension."""
+        patch = _manager_patch(case)
+        if patch is None:
+            pytest.skip("dasrust refuses this case")
+        rng = np.random.default_rng(case + 11)
+        dims = [patch.dims[i] for i in rng.permutation(len(patch.dims))]
+        choice = rng.random()
+        if choice < 0.2 and dims:
+            dims[int(rng.integers(len(dims)))] = ...
+        elif choice < 0.3:
+            dims = dims[:-1]
+        elif choice < 0.35:
+            dims = [*dims, "nope"]
+        elif choice < 0.4:
+            dims = [...]
+        _assert_same(*_both(_transposed(dims), patch))
+
+    @pytest.mark.parametrize(
+        "dims",
+        [(), ("time", "channel"), (..., "channel"), ("channel", ...), ("time",)],
+    )
+    def test_nslc(self, dims):
+        """A reader's patch turned around, or refused."""
+        _assert_same(*_both(_transposed(dims), _nslc_patch(8)))
+
+    def test_the_data_turns_with_the_dims(self):
+        """The data comes back in the order of the dims."""
+        patch = _nslc_patch(2)
+        once = RUST.transpose(patch)
+        np.testing.assert_array_equal(once["data"].T, np.asarray(patch.data))
+
+
+class TestUpdateAttrs:
+    """Attrs set, and the data id a change derives."""
+
+    @pytest.mark.parametrize(
+        "attrs",
+        [
+            {"tag": "x"},
+            {"tag": ""},
+            {"acquisition_key": "IU.a.00.b", "custom": 3},
+            {"custom": 1.5, "other": "y"},
+            {"tag": "x", "data_id": "mine"},
+            {"data_id": "mine"},
+            {"origin_id": "there"},
+            {},
+        ],
+    )
+    def test_updates(self, attrs):
+        """Each update gives the Python patch's attrs and ids."""
+        _assert_same(*_both(_updated(attrs), _nslc_patch(1)))
+
+
+class TestRefusals:
+    """Refusals raise dascore's classes and messages."""
+
+    def _refused(self, call, patch):
+        rust, python = _both(call, patch)
+        _assert_same(rust, python)
+        assert python.error is not None
+        assert str(rust.error) == str(python.error)
+
+    def test_a_range_of_text(self):
+        """Text takes no range."""
+        self._refused(_selected({"station": (1, 2)}), _nslc_patch(0))
+
+    @pytest.mark.parametrize("query", ["A", "A*", "", [], ["A"], ["A", "B", "C"]])
+    def test_text_of_numbers(self, query):
+        """Text asked of numbers is refused as a range."""
+        self._refused(_selected({"channel": query}), _nslc_patch(0))
+
+    def test_two_labels_of_numbers(self):
+        """Two labels of numbers are a range that does not compare."""
+        _assert_same(*_both(_selected({"channel": ["A", "B"]}), _nslc_patch(0)))
+
+    def test_an_unknown_coordinate(self):
+        """A name no coordinate has."""
+        self._refused(_selected({"depth": (1, 2)}), _nslc_patch(0))
+
+    def test_a_coordinate_of_two_dimensions(self):
+        """Only 1-D coordinates select."""
+        patch = dasrust.Patch(
+            data=np.zeros((2, 3)),
+            coords={
+                "channel": np.arange(2),
+                "time": np.arange(3),
+                "quality": (("channel", "time"), np.zeros((2, 3))),
+            },
+            dims=("channel", "time"),
+        )
+        self._refused(_selected({"quality": (0, 1)}), patch)
+
+    def test_samples_of_one_dimension_twice(self):
+        """Two coordinates of a dimension cannot both be asked by samples."""
+        call = _selected({"channel": (0, 1), "station": (0, 1)}, samples=True)
+        self._refused(call, _nslc_patch(0))
+
+    @pytest.mark.parametrize("dims", [("time",), ("depth", "time"), (..., ...)])
+    def test_transposes(self, dims):
+        """A missing, unknown or doubled dimension."""
+        self._refused(_transposed(dims), _nslc_patch(0))

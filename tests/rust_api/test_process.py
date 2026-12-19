@@ -1630,8 +1630,8 @@ def _turned(patch, python):
     """Whether dascore gives a spectrum its sign turned: along an odd number
     of falling dimensions.
     """
-    gone = set(patch.dims) - set(python.value.dims)
-    labels = [patch.get_array(dim) for dim in gone]
+    made = {*python.value.dims} - {*patch.dims}
+    labels = [patch.get_array(dim) for dim in patch.dims if f"ft_{dim}" in made]
     return sum(len(x) > 1 and x[-1] < x[0] for x in labels) % 2 == 1
 
 
@@ -1640,19 +1640,24 @@ def _negated(same):
     return lambda got, expected: same(got, -expected)
 
 
-def _spectrum_met(held, coords):
-    """What a spectrum holds is dascore's but for what docs/deviations.md
-    gives: two-sided frequencies hold zero, and what rode a dimension has no
-    blanks after it.
+def _transform_met(held, coords):
+    """What a transform holds is dascore's but for what docs/deviations.md
+    gives: frequencies and lags about zero hold it, what rode a padded
+    dimension has no blanks after it, and the taper of the windows is the
+    same on both halves.
     """
     for name, coord in coords.items():
         got, values = held[name], coord.values
-        if name.startswith("ft_") and got["data_id"] != coord.data_id:
+        if got["data_id"] == coord.data_id:
+            continue
+        if name.startswith(("ft_", "lag_")):
             assert (got["values"] == 0).sum() == 1
             apart = 1e-9 * abs(coord.step)
             np.testing.assert_allclose(got["values"], values, rtol=0, atol=apart)
         elif "_associated_" in name and len(got["values"]) < len(values):
             np.testing.assert_array_equal(got["values"], values[: len(got["values"])])
+        elif name.startswith("_tile_analysis_"):
+            np.testing.assert_allclose(got["values"], values, atol=1e-15)
         else:
             continue
         got |= {"values": values, "data_id": coord.data_id, "step": coord.step}
@@ -1777,17 +1782,6 @@ CALLS = dict(
 )
 
 
-def _taper_met(held, coords):
-    """The taper kept for the inverse is dascore's but for rounding, which
-    its id does not overlook.
-    """
-    for name in coords:
-        if name.startswith("_tile_analysis_"):
-            taper = coords[name]
-            np.testing.assert_allclose(held[name]["values"], taper.values, atol=1e-15)
-            held[name] |= {"values": taper.values, "data_id": taper.data_id}
-
-
 # what the Rust API leaves to dascore, in its words (docs/deviations.md)
 LEFT = "|".join(
     (
@@ -1841,10 +1835,8 @@ class TestAsDascore:
             return
         if (name, patch) in GIVES and python.error and not rust.error:
             return
-        if name == "stft" and python.error is None:
-            _taper_met(rust.value["coords"], python.value.coords.coord_map)
-        if name == "dft" and python.error is None:
-            _spectrum_met(rust.value["coords"], python.value.coords.coord_map)
+        if name in ("dft", "stft", "correlate") and not python.error and not rust.error:
+            _transform_met(rust.value["coords"], python.value.coords.coord_map)
             if _turned(PATCHES[patch], python):
                 same = _negated(same)
         _assert_same(rust, python, same)
@@ -1965,6 +1957,32 @@ class TestAsDascore:
             assert back["data"].dtype == "float64"
             _same_transform(back["data"], data)
 
+    @pytest.mark.parametrize("step", [10_000_000, -10_000_000])
+    def test_windows_are_sums(self, step):
+        """Each spectrum that of its window's samples, tapered, about its
+        middle, whichever way the labels run (docs/deviations.md).
+        """
+        patch = _labelled(time=_time(17, step))
+        got = RUST.stft(patch, time=6, samples=True)
+        held = {name: coord["values"] for name, coord in got["coords"].items()}
+        data = np.pad(np.asarray(patch.data), ((0, 0), (6, 6)))
+        offsets = (np.arange(6) - 3) * (step / 1e9)
+        waves = np.exp(-2j * np.pi * np.outer(held["ft_time"], offsets)) * 0.01
+        starts = np.asarray(held["_tile_index_time"])
+        cut = data[:, starts[:, None] + 6 + np.arange(6)] * held["_tile_analysis_time"]
+        _same_transform(got["data"], np.einsum("dwn,fn->dfw", cut, waves))
+        back = RUST.istft(_taken_up(got))["data"]
+        _same_transform(back, np.asarray(patch.data))
+
+    def test_one_sided_windows_are_inverted_last(self):
+        """As one-sided spectra are (docs/deviations.md)."""
+        windows = NOISE.stft(time=16, samples=True).dft("distance")
+        words = "Invert distance before it, or with it"
+        with pytest.raises(dasrust.exceptions.ParameterError, match=words):
+            RUST.istft(windows)
+        back = RUST.istft(_taken_up(RUST.idft(windows, "distance")))["data"]
+        _same_transform(back, np.asarray(NOISE.data))
+
     @pytest.mark.parametrize(
         "patch, dim",
         [
@@ -1992,6 +2010,8 @@ class TestAsDascore:
         assert held["values"][n // 2] == 0
         bins = np.arange(n) - n // 2
         np.testing.assert_allclose(held["values"], bins * held["step"], rtol=1e-15)
+        held = RUST.correlate(patch, distance=0, samples=True)["coords"]["lag_time"]
+        assert (held["values"] == 0).sum() == 1
 
     @pytest.mark.parametrize("real", [None, True])
     def test_riders_keep_their_types(self, real):

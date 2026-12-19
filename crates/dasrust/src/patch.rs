@@ -240,7 +240,8 @@ impl Patch {
     ) -> Result<Patch> {
         let before = &self.0.attrs;
         let mut attrs = before.clone();
-        // as given, as dascore's id holds the units it read before spelling
+        // as given, as dascore's id holds the units it read before spelling;
+        // a name given twice its last value, as a keyword is given once
         let mut params: Vec<(String, Value)> = vec![];
         for (name, value) in changes {
             let (name, value) = (name.as_ref(), value.into());
@@ -249,8 +250,12 @@ impl Patch {
                 _ => value.clone(),
             };
             attrs.insert(name, held);
-            if !UNSTAMPED.contains(&name) {
-                params.push((name.to_string(), value));
+            if UNSTAMPED.contains(&name) {
+                continue;
+            }
+            match params.iter_mut().find(|(n, _)| n == name) {
+                Some(param) => param.1 = value,
+                None => params.push((name.to_string(), value)),
             }
         }
         let changed = (params.iter()).any(|(name, given)| {
@@ -705,6 +710,10 @@ mod tests {
         assert!(then("nmi", "nmile"));
         assert!(!then("m/s", "m / s"));
         assert!(!then("degC", "degC"));
+        // a name given twice is its last value, as a keyword can be given once
+        let base = identified().update_attrs([("data_units", "m")]).unwrap();
+        let twice = base.update_attrs([("data_units", "km"), ("data_units", "m")]);
+        assert_eq!(data_id(&twice.unwrap()), data_id(&base));
     }
 
     #[test]

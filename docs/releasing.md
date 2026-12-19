@@ -26,7 +26,7 @@ DASRust releases three packages at one version: the crates `dasrust-core` and `d
 
 On a published release:
 
-1. **version:** checks that the tag is `v` and the workspace's version, and stops the release where it is not.
+1. **version:** checks that the tag is `v` and the workspace's version, and that its commit is on `main`, and stops the release where either is not.
 2. **ci:** runs `ci.yml` in full, as on a pull request.
 3. **wheels:** one stable-ABI wheel (`cp313-abi3`, CPython 3.13 and later) on each platform's own runner: Linux x86_64 and aarch64 (manylinux 2.28), macOS arm64 and x86_64, Windows x86_64.
 4. **sdist:** the sdist, and a wheel built from it, so it holds everything a build reads.

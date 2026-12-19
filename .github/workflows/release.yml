@@ -33,19 +33,27 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
+      # Every branch's history, without its files, to find the commit on main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
       - id: version
-        name: Check that the tag names the workspace's version
+        name: Check that the tag names the workspace's version, on main
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "The workspace's version is $version."
-          if [ "$GITHUB_EVENT_NAME" = release ] && [ "$TAG" != "v$version" ]; then
+          [ "$GITHUB_EVENT_NAME" = release ] || exit 0
+          if [ "$TAG" != "v$version" ]; then
             echo "::error::The release's tag is not v$version."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The release's commit is not on main."
             exit 1
           fi
 

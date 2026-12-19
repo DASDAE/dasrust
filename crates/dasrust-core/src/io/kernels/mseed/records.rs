@@ -97,6 +97,26 @@ pub struct Header {
     pub offset: u64,
 }
 
+/// Where a record lies, and its samples: what a read of a segment keeps of
+/// each of its records.
+#[derive(Clone, Copy, Debug)]
+pub struct Piece {
+    pub offset: u64,
+    pub length: usize,
+    pub count: u64,
+}
+
+impl Header {
+    /// Where the record lies, and its samples.
+    pub fn piece(&self) -> Piece {
+        Piece {
+            offset: self.offset,
+            length: self.length,
+            count: self.count,
+        }
+    }
+}
+
 /// A file's bytes from a place on, read in turn.
 struct Stream<'a> {
     file: &'a File,
@@ -271,23 +291,22 @@ fn nslc(sid: &str) -> Option<[String; 4]> {
 }
 
 /// The samples of a record a scan found, decoded; declined where pymseed
-/// would decode none or others than its header states.
-pub fn samples(file: &File, header: &Header) -> Result<Samples> {
-    let raw = bytes::read(file, header.offset, header.length)?;
+/// would decode none or others than its header states (`kind`, its
+/// segment's).
+pub fn samples(file: &File, piece: &Piece, kind: Kind) -> Result<Samples> {
+    let raw = bytes::read(file, piece.offset, piece.length)?;
     let flags = ParseFlags::VALIDATE_CRC | ParseFlags::UNPACK_DATA;
     let record = Record::parse(&raw, flags).map_err(refused)?;
     let samples = record
         .samples
         .ok_or_else(|| Decline::new("a record of no samples"))?;
-    let kind = match &samples {
+    let decoded = match &samples {
         Samples::Int32(_) => Kind::Int,
         Samples::Float32(_) => Kind::Float,
         Samples::Float64(_) => Kind::Double,
         Samples::Text(_) => Kind::Text,
     };
-    if record.sample_count != header.count
-        || samples.len() as u64 != header.count
-        || kind != header.kind
+    if record.sample_count != piece.count || samples.len() as u64 != piece.count || decoded != kind
     {
         return declined("a record decoded otherwise than scanned");
     }

@@ -20,10 +20,9 @@ use libmseed::Samples;
 use records::{Header, Kind};
 use traces::{Group, Segment};
 
-/// A file's records with samples, their segments, and the segments'
-/// groups, in group order, with each group's key.
+/// A file's segments of records with samples, and the segments' groups,
+/// in group order, with each group's key.
 struct Parsed {
-    headers: Vec<Header>,
     segments: Vec<Segment>,
     groups: Vec<Group>,
     keys: Vec<String>,
@@ -34,12 +33,10 @@ impl Parsed {
     /// every read of it.
     fn of(file: &File) -> Result<Arc<Parsed>> {
         file.parsed(|file| {
-            let headers = records::scan(file)?;
-            let segments = traces::segments(&headers)?;
-            let groups = traces::groups(&headers, &segments);
-            let keys = keys(&headers, &segments, &groups)?;
+            let segments = traces::segments(records::scan(file)?)?;
+            let groups = traces::groups(&segments);
+            let keys = keys(&segments, &groups)?;
             Ok(Parsed {
-                headers,
                 segments,
                 groups,
                 keys,
@@ -49,7 +46,7 @@ impl Parsed {
 
     /// The headers standing for a group's rows, in order.
     fn rows(&self, group: &Group) -> Vec<&Header> {
-        let segment = |&s: &usize| self.segments[s].first(&self.headers);
+        let segment = |&s: &usize| &self.segments[s].first;
         group.rows.iter().map(segment).collect()
     }
 
@@ -61,8 +58,8 @@ impl Parsed {
 
 /// Each group's key, declined where two share one: dascore keeps the last
 /// of them for both.
-fn keys(headers: &[Header], segments: &[Segment], groups: &[Group]) -> Result<Vec<String>> {
-    let keys: Vec<String> = groups.iter().map(|g| g.key(headers, segments)).collect();
+fn keys(segments: &[Segment], groups: &[Group]) -> Result<Vec<String>> {
+    let keys: Vec<String> = groups.iter().map(|g| g.key(segments)).collect();
     if keys.iter().collect::<HashSet<_>>().len() != keys.len() {
         return declined("groups of one key");
     }
@@ -162,7 +159,7 @@ fn patch(
 /// channels.
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let parsed = Parsed::of(file)?;
-    let channels = traces::channels(&parsed.headers, &parsed.segments);
+    let channels = traces::channels(&parsed.segments);
     let mut patches = vec![];
     for (group, key) in parsed.groups.iter().zip(&parsed.keys) {
         patches.push(patch(&parsed, group, key.clone(), &channels, ctx)?);
@@ -254,11 +251,11 @@ fn read(
     let chosen = &group.rows[c0 as usize..c1 as usize];
     for (&s, out) in chosen.iter().zip(out.chunks_exact_mut(row)) {
         let mut at = 0;
-        for &index in &parsed.segments[s].records {
-            let header = &parsed.headers[index];
-            let (from, to) = (t0.max(at), t1.min(at + header.count));
+        let segment = &parsed.segments[s];
+        for piece in &segment.records {
+            let (from, to) = (t0.max(at), t1.min(at + piece.count));
             if from < to {
-                let samples = records::samples(file, header)?;
+                let samples = records::samples(file, piece, segment.first.kind)?;
                 let size = kind.size();
                 let into = &mut out[(from - t0) as usize * size..(to - t0) as usize * size];
                 place(
@@ -268,7 +265,7 @@ fn read(
                     into,
                 )?;
             }
-            at += header.count;
+            at += piece.count;
         }
     }
     Ok(())

@@ -221,6 +221,12 @@ Where members hold a coordinate riding the merge dimension in several units, the
 
 Test: `tests/rust_api/test_merge.py::TestRiders::test_units_differing_are_refused`.
 
+### A merge keeps its first member's coordinate order
+
+A merged patch holds its coordinates in its first member's order, where dascore's follow a Python set of their names, whose order changes with `PYTHONHASHSEED`.
+
+Test: `tests/rust_api/test_merge.py::TestDeviations::test_coordinates_keep_the_first_members_order`.
+
 ### A merge of a member of no data id makes none
 
 Where a member's attrs hold no `data_id`, the merged patch holds none, where dascore gives it a random one, as for select (above).

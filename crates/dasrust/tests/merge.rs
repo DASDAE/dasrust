@@ -257,3 +257,37 @@ fn coordinates_riding_the_dimension_in_two_units_are_refused() {
     let error = merge(&[ridden(0, "m"), ridden(10, "ft")], "time").unwrap_err();
     assert_eq!(error.kind(), Some(Kind::CoordMerge), "{error}");
 }
+
+/// Windows of a MiniSEED file read and merged unread, as dascore 1.0.0b1
+/// merges them: the file's samples again, the ids it gives.
+#[cfg(feature = "readers")]
+#[test]
+fn windows_of_a_file_merge_into_its_samples() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/data/mseed_small.mseed"
+    );
+    let [whole] = <[Patch; 1]>::try_from(dasrust::read(path).unwrap()).unwrap();
+    let t0 = 1_704_164_645_500_000_000;
+    let window = |a: i64, b: i64| {
+        let range = Range::times(t0 + a * STEP, t0 + b * STEP);
+        whole.select(&[("time", Query::Range(range))]).unwrap()
+    };
+    let cases = [
+        (
+            vec![window(200, 299), window(0, 99), window(100, 199)],
+            "18c557d0b16e66fc51c46f5e157b8c14",
+        ),
+        (
+            vec![window(100, 299), window(0, 149)],
+            "a409a963727bf888e1a2150464b9bb13",
+        ),
+    ];
+    let expected = whole.load().unwrap();
+    for (parts, id) in cases {
+        let [out] = <[Patch; 1]>::try_from(merge(&parts, "time").unwrap()).unwrap();
+        assert!(!out.is_loaded());
+        assert_eq!(out.attrs().get("data_id"), Some(&Value::from(id)));
+        assert_eq!(out.view::<i32>().unwrap(), expected.view::<i32>().unwrap());
+    }
+}

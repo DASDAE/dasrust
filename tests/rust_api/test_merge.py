@@ -16,6 +16,7 @@ from dascore.units import get_quantity
 import dasrust
 from core.spool_cases import build_patch, spool_case
 from dasrust import _engine
+from rust_api.merge_cases import merge_case
 
 RUST = _engine._rust_api
 HISTORIES = pytest.mark.filterwarnings("ignore:Merging patches whose histories differ")
@@ -254,6 +255,15 @@ class TestMerged:
         patches = [_channels(0, 2).update_coords(channel=["a", "b"])]
         _assert_refused(patches, TypeError, "channel")
 
+    def test_unequal_coordinates_are_refused(self):
+        """Codes held at two widths are unequal, as `==` compares them."""
+
+        def coded(start, width):
+            codes = ("channel", np.array(["a"], dtype=f"<U{width}"))
+            return _trace(start, 10).update_coords(sta=codes)
+
+        _assert_refused([coded(0, 1), coded(10, 3)], CoordMergeError)
+
     def test_a_patch_given_twice_is_one_member(self):
         """A spool holds a patch given twice once, as dascore's does."""
         patch = _trace(0, 10)
@@ -419,27 +429,40 @@ class TestAttrs:
         assert out["attrs"]["data_id"] == patch.attrs.data_id
 
 
+def _assert_alike(patches, dim="time", **selected):
+    """Rust merges the patches as Python does, refuses them with Python's
+    class and message, or declines units dascore converts (L5).
+    """
+    python, refused = _outcome(lambda: _python(patches, dim, **selected))
+    rust, declined = _outcome(lambda: _rust(patches, dim, **selected))
+    if declined is not None and DECLINED in str(declined):
+        assert "several units" in str(declined), declined
+        return
+    if refused is not None or declined is not None:
+        assert type(declined) is type(refused), (refused, declined)
+        assert str(declined) == str(refused)
+        return
+    assert len(rust) == len(python)
+    for got, patch in zip(rust, python, strict=True):
+        _assert_same(got, patch)
+
+
 @pytest.mark.filterwarnings("ignore")
 class TestSeeded:
-    """Seeded spool cases merged along time and distance."""
+    """Seeded cases merged as Python merges them."""
+
+    @pytest.mark.parametrize("case", range(200))
+    def test_merge_cases(self, case):
+        """Members joined, overlapping and apart, in every layout."""
+        patches, dim, selected = merge_case(case)
+        _assert_alike(patches, dim, **selected)
 
     @pytest.mark.parametrize("dim", ["time", "distance"])
     @pytest.mark.parametrize("case", range(40))
     def test_spool_cases(self, case, dim):
-        """As Python merges them, refused alike, or declined for units."""
+        """The spool cases' patches, mostly apart, along time and distance."""
         patches = [build_patch(dasrust, spec) for spec in spool_case(case)["patches"]]
-        python, refused = _outcome(lambda: _python(patches, dim))
-        rust, declined = _outcome(lambda: _rust(patches, dim))
-        if refused is not None:
-            assert declined is not None
-            assert DECLINED in str(declined) or isinstance(declined, type(refused))
-            return
-        if declined is not None:
-            assert "several units" in str(declined), declined
-            return
-        assert len(rust) == len(python)
-        for got, patch in zip(rust, python, strict=True):
-            _assert_same(got, patch)
+        _assert_alike(patches, dim)
 
 
 class TestConfig:
@@ -482,6 +505,12 @@ class TestDeviations:
         ]
         named = f"output of IU.S1.00.BHZ, data id {patches[0].attrs.data_id!r}"
         _assert_declined(patches, named.replace("'", '"'))
+
+    def test_coordinates_keep_the_first_members_order(self):
+        """The output's coordinates are in its first member's order."""
+        patches = [_seed("IU.S1.00.BHZ", 0, 10), _seed("IU.S1.00.BHZ", 10, 10)]
+        (out,) = _rust(patches)
+        assert list(out["coords"]) == list(patches[0].coords.coord_map)
 
     def test_a_member_of_no_data_id_makes_none(self):
         """A member naming no data leaves the output naming none."""

@@ -40,12 +40,12 @@ fn main() -> dasrust::Result<()> {
 
 ## Features
 
-Every feature is on by default:
+Every feature but `index` is on by default:
 
 | feature | adds |
 |---|---|
 | `spool` | memory spools, their selections and merges |
-| `index` | the index of a directory's patches (directory spools are not in this API yet) |
+| `index` | the index of a directory's patches, which directory spools will read; nothing in this API uses it yet, and it builds SQLite from C |
 | `readers` | reading files: detection and the native kernels of the formats read as bytes |
 | `hdf5` | the HDF5 formats, read without the C library |
 | `parallel` | the engine's pool on threads |

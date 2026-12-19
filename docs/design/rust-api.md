@@ -301,7 +301,7 @@ ObsPy's scan is `read(headonly=True)`. The probe's read is lazy; taking the data
 
 ### 7.6 What A2's features would turn off
 
-Native seis keeps every feature, the index included (decided 2026-12-19), and the build numbers give it no reason to drop any: its wall time does not move. A lean or WebAssembly build of seis would turn off `index` (rusqlite and the bundled SQLite, the only C this crate brings, and its 29 s build before the core starts), `hdf5` (the HDF5 readers, `hdf5-reader` and its LRU cache) and, for WebAssembly, `parallel`, keeping `readers` for miniSEED and SAC.
+Native seis keeps every feature, the index included (decided 2026-12-19), and the build numbers give it no reason to drop any: its wall time does not move. The index is not among the API's defaults, as nothing in the API uses it before directory spools (P2b), so seis turns it on when they land. A lean or WebAssembly build of seis would turn off `index` (rusqlite and the bundled SQLite, the only C this crate brings, and its 29 s build before the core starts), `hdf5` (the HDF5 readers, `hdf5-reader` and its LRU cache) and, for WebAssembly, `parallel`, keeping `readers` for miniSEED and SAC.
 
 ### 7.7 What the probe leaves open
 

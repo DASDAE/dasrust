@@ -23,11 +23,12 @@ arrow-buffer = "60.1"
 ndarray = "0.17"
 num-rational = { version = "0.4.2", default-features = false, features = ["std"] }
 
-# Every feature is on by default; each forwards the core's of its name
+# Every feature but `index`, which nothing in the API uses until directory
+# spools, is on by default; each forwards the core's of its name
 # (docs/design/features.md). A WebAssembly build turns the defaults off and
 # leaves out `parallel`, as the core's does.
 [features]
-default = ["spool", "index", "readers", "hdf5", "parallel"]
+default = ["spool", "readers", "hdf5", "parallel"]
 # Memory spools: the catalog's views over a relation of patches.
 spool = ["dasrust-core/spool"]
 # The index of a directory's patches, which directory spools read.

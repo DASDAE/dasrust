@@ -167,6 +167,12 @@ A patch whose attrs hold no `data_id` gives patches with none from select, trans
 
 Test: `crates/dasrust/src/patch.rs::tests::a_patch_of_no_data_id_makes_none`.
 
+### Numbers stored byte-swapped read in native order
+
+A file storing its samples big-endian on a little-endian machine (a SAC file written big-endian, an HDF5 dataset of `>f4`) reads in dascore, and in dasrust's Python reads, as an array of the file's byte order. The Rust API's `read` gives the same values in native order: `Data::dtype` is native, and `view::<T>()` gives them as `T`. The bytes equal dascore's array cast to native order.
+
+Test: `tests/rust_api/test_read.py::TestEdited::test_swapped_numbers_load_native`.
+
 ## Errors and warnings
 
 ### Incidental exceptions match by class of failure
@@ -465,14 +471,6 @@ Test: `tests/core/test_deviations.py::TestReaders::test_dashdf5_dim_map_order`.
 ### A file mid-write is read as it is on disk
 
 h5py's file locking refuses a file another process holds open for writing; the engine sees a writer's mark only from superblock version 2 on, so a version 0 file being written is read as it stands. Not pinned by a test: it needs a second process holding the file open.
-
-## The Rust API
-
-### Numbers stored byte-swapped read in native order
-
-A file storing its samples big-endian on a little-endian machine (a SAC file written big-endian, an HDF5 dataset of `>f4`) reads in dascore, and in dasrust's Python reads, as an array of the file's byte order. The Rust API's `read` gives the same values in native order: `Data::dtype` is native, and `view::<T>()` gives them as `T`. The bytes equal dascore's array cast to native order.
-
-Test: `tests/rust_api/test_read.py::TestEdited::test_swapped_numbers_load_native`.
 
 ## The dasrust array backend
 

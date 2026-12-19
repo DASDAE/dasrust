@@ -13,7 +13,7 @@ use dasrust_core::catalog::view::{Deferred, Memory};
 use dasrust_core::coords::Coord;
 use dasrust_core::index::ingest;
 use dasrust_core::index::records::{Attr, Value};
-use dasrust_core::relation::defs::{Def, Defs};
+use dasrust_core::relation::defs::{Def, Defs, keep_negative_zero};
 use dasrust_core::relation::side::Side;
 use dasrust_core::relation::{
     AttrCol, AttrValues, CoordCol, Family, Kind, Relation, Resolver, Rows, ints, strings,
@@ -70,6 +70,20 @@ impl Live {
         }
         Ok(())
     }
+}
+
+/// Tell the core whether dascore's index, the SQLite this Python links,
+/// gives -0.0 back from a REAL column as -0.0, so a relation states its
+/// float bounds as the index does.
+pub fn note_negative_zero(py: Python<'_>) -> PyResult<()> {
+    let index = python!(py, "sqlite3", "connect")?.call1((":memory:",))?;
+    index.call_method1("execute", ("CREATE TABLE t (x REAL)",))?;
+    index.call_method1("execute", ("INSERT INTO t VALUES (?)", (-0.0f64,)))?;
+    let read = index.call_method1("execute", ("SELECT x FROM t",))?;
+    let back: f64 = read.call_method0("fetchone")?.get_item(0)?.extract()?;
+    index.call_method0("close")?;
+    keep_negative_zero(back.is_sign_negative());
+    Ok(())
 }
 
 /// One attr value typed, None where the index leaves it out; an empty

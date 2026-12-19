@@ -10,6 +10,7 @@ import dascore
 import numpy as np
 import pytest
 
+import dasrust
 from boundary import both
 
 
@@ -71,20 +72,38 @@ def _from_negative_zero(dc):
     )
 
 
+def _merged_start(dc):
+    """The first distance of `_from_negative_zero(dc)` merged."""
+    (patch,) = _from_negative_zero(dc).chunk(distance=None)
+    return patch.get_coord("distance").values[0]
+
+
+def _first_max(dc):
+    """The first row's `distance_max` in `_from_negative_zero(dc)`'s contents."""
+    return _from_negative_zero(dc).get_contents()["distance_max"].iloc[0]
+
+
+def _assert_same_sign(fn):
+    """fn(dasrust) has the sign bit fn(dascore) has."""
+    assert np.signbit(fn(dasrust)) == np.signbit(fn(dascore))
+
+
 class TestNegativeZero:
-    """A float bound of -0.0 is stored as 0.0, as the index's SQLite stores it,
-    so a grid fitted from it starts at 0.0.
+    """A float bound of -0.0 is stated as dascore's index gives it back from
+    the SQLite its Python links: as 0.0 before SQLite 3.55.0, which stores an
+    integral REAL as an integer, and as -0.0 from it on. A grid fitted from
+    it starts there.
     """
 
     def test_merged(self):
-        """The merged distance starts at 0.0, and its id follows."""
-        merged = both(lambda dc: list(_from_negative_zero(dc).chunk(distance=None)))
-        assert not np.signbit(merged.value[0].get_coord("distance").values[0])
+        """The merged distance starts with dascore's sign, and its id follows."""
+        both(lambda dc: list(_from_negative_zero(dc).chunk(distance=None)))
+        _assert_same_sign(_merged_start)
 
     def test_contents(self):
-        """The contents state the bound as 0.0."""
-        contents = both(lambda dc: _from_negative_zero(dc).get_contents())
-        assert not np.signbit(contents.value["distance_max"].iloc[0])
+        """The contents state the bound with dascore's sign."""
+        both(lambda dc: _from_negative_zero(dc).get_contents())
+        _assert_same_sign(_first_max)
 
 
 class TestText:

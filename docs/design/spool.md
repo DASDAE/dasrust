@@ -82,6 +82,8 @@ A trim overrides the row's envelope children and keeps its `def` code, so the un
 
 Only directory spools touch SQLite. Memory, file, plan and union relations skip ingest and SQL entirely, which removes the fixed cost that kept the earlier union at 80 ms (dascore 184 ms): about 35 ms per operand in pandas plus a memory index per operand.
 
+What they state is still what dascore's index gives back. A float bound of -0.0 comes back from SQLite's REAL columns as 0.0 before SQLite 3.55.0, which stores an integral REAL as an integer, and as -0.0 from it on; dascore's index is the SQLite its Python links, so the bindings ask that SQLite as the engine loads (`note_negative_zero`), and the core's defs state float bounds and grid terms as it answers (`relation::defs::keep_negative_zero`). The Rust API keeps the sign.
+
 ### 1.5 Views
 
 A spool is a view over a base: `View { base, preds, log, order, ids, cache }`.

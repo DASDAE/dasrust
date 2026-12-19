@@ -239,8 +239,14 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     check_decode(dir, host)?;
     let standing = dir.standing();
     let stored = detached(host, || dir.read(sync::stored))?;
+    // a full host's update of some paths, over an index a native-only host
+    // built, scans those alone, and leaves the whole to its first update of
+    // every path
+    let scoped_over_native =
+        opts.paths.is_some() && standing.native_built && !standing.reset && !host.native_only();
     // only a new, empty index may be built a scope at a time
-    let unfinished = !standing.initial_done && (!stored.is_empty() || standing.reset);
+    let unfinished =
+        !standing.initial_done && !scoped_over_native && (!stored.is_empty() || standing.reset);
     if opts.paths.is_some() && unfinished {
         let msg = format!(
             "The index of {} was rebuilt or never finished its first update; ignoring \
@@ -288,7 +294,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     let mut rules = Rules::default();
     // a full host's first update over an index a native-only host built
     // makes every row and attr again, as its own alone would
-    let rebuilt = standing.native_built && !host.native_only();
+    let rebuilt = standing.native_built && !host.native_only() && scoped.is_none();
     if rebuilt {
         detached(host, || dir.write(write::unsettle_attrs))?;
     }
@@ -416,7 +422,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     if !host.native_only() && detached(host, || dir.read(write::holds_provisional_attrs))? {
         detached(host, || dir.write(write::prune_provisional_attrs))?;
     }
-    if !standing.initial_done {
+    if !standing.initial_done && !scoped_over_native {
         // ordered with the mark, so a batch another update writes before it
         // is ordered by it, and one written after sees the index done
         let native = host.native_only();

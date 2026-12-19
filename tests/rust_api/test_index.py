@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import sqlite3
+import warnings
 from pathlib import Path
 
 import dascore as dc
@@ -819,6 +820,28 @@ def _contents(root):
     spool = dasrust.spool(root)
     contents = spool.get_contents().drop(columns=["patch_row"], errors="ignore")
     return contents, sorted(p.name for p in spool.get_unread_sources())
+
+
+class TestScoped:
+    """dasrust's update of some paths over an index the Rust API built."""
+
+    def test_its_paths_alone_are_read(self, traces):
+        """It reads those paths alone, with no warning, and leaves the rest
+        to dasrust's first update of the whole directory, which reads every
+        file again.
+        """
+        _rust(traces, members=False)
+        _trace(traces / "XX.NEW.00.HHZ.0.mseed", "NEW", "HHZ", 1)
+        paths = ["XX.NEW.00.HHZ.0.mseed"]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            spool = dasrust.spool(traces)
+            decoded, spool = _decoded(lambda: spool.update(paths=paths, progress=None))
+        assert [str(w.message) for w in caught if "paths" in str(w.message)] == []
+        assert (decoded, len(spool)) == (1, len(TRACES) + 1)
+        assert _meta(traces, "last_indexed_ns") == (0,)
+        decoded, _ = _decoded(lambda: _python(traces))
+        assert decoded == len(TRACES) + 1
 
 
 class TestAsItStands:

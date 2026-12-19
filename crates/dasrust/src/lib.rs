@@ -26,6 +26,8 @@ mod read;
 mod select;
 #[cfg(feature = "spool")]
 mod spool;
+#[cfg(feature = "readers")]
+mod write;
 
 pub use attrs::{Attrs, Value, base_attrs};
 pub use coords::{
@@ -61,6 +63,8 @@ pub use spool::Spool;
 #[cfg(feature = "spool")]
 #[doc(hidden)]
 pub use spool::memory::relation;
+#[cfg(feature = "readers")]
+pub use write::{Mseed, Sac};
 
 pub use dasrust_core::coords::Coord;
 /// What dascore raises for a refusal: its exception's name less `Error`.
@@ -69,6 +73,9 @@ pub use dasrust_core::error::Kind;
 /// shares with dasrust's Python of the same version.
 #[cfg(feature = "index")]
 pub use dasrust_core::index::schema::INDEX_VERSION;
+/// How miniSEED encodes integers.
+#[cfg(feature = "readers")]
+pub use dasrust_core::io::kernels::mseed::write::Coding as MseedEncoding;
 /// The samples of an analytic signal or a spectrum.
 pub use dasrust_core::kernels::Complex;
 pub use dasrust_core::lazy::recipe::Recipe;

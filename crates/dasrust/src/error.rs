@@ -50,6 +50,11 @@ pub enum Error {
     /// with dascore installed may ask it instead.
     #[non_exhaustive]
     NeedsDascore { why: String },
+    /// A patch a file's format does not hold, or options it does not have:
+    /// the format and its version, and what does not fit, with what would
+    /// hold it (`docs/design/rust-api.md`, §2.10).
+    #[non_exhaustive]
+    Unwritable { format: String, why: String },
     /// The engine's refusal, as dascore would raise it.
     Core(EngineError),
 }
@@ -170,6 +175,7 @@ impl fmt::Display for Error {
                 "The patches were not merged into the output of {output}: {why}."
             ),
             Error::NeedsDascore { why } => write!(f, "dascore is needed: {why}."),
+            Error::Unwritable { format, why } => write!(f, "Not written as {format}: {why}."),
             Error::Core(e) => write!(f, "{e}"),
         }
     }

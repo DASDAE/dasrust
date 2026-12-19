@@ -8,6 +8,7 @@ mod patch;
 mod process;
 mod read;
 mod spool;
+mod write;
 
 use pyo3::prelude::*;
 
@@ -19,5 +20,6 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     read::register(&m)?;
     spool::register(&m)?;
     index::register(&m)?;
+    write::register(&m)?;
     parent.add_submodule(&m)
 }

@@ -95,7 +95,7 @@ Differences from dascore, which the parity tests leave out:
 
 ### 2.5 Parity
 
-`tests/rust_api/test_read.py` reads, through test hooks (`_engine._rust_api`), every registry file dasrust reads natively, the MiniSEED and SAC files `tests/io` writes and its edited H5Simple files, and checks them against dasrust's Python reads: data bitwise in native order, coordinates by values, step and units, complete attrs equal `model_dump()` in order, raw ones on every field but those the format's class converts. It checks the detection table and order against `yield_fiberio` per extension, and `get_format` of copies renamed to no extension, upper case and an SDS name against `dascore.get_format`. Text samples, which the hooks do not return, are checked by their bytes in a unit test of `read/mod.rs`. `crates/dasrust/tests/read.rs` reads a MiniSEED file of the test data and a SAC file it writes, with no Python.
+`tests/rust_api/test_read.py` reads, through test hooks (`_engine._rust_api`), every registry file dasrust reads natively, the MiniSEED and SAC files `tests/io` writes and its edited H5Simple files, and checks them against dasrust's Python reads: data bitwise in native order, coordinates by values, step and units, complete attrs equal `model_dump()` in order, raw ones on every field but those the format's class converts. It checks the detection table and order against `yield_fiberio` per extension, and `get_format` against `dascore.get_format`: of the native registry files and the written MiniSEED and SAC files, renamed to no extension, upper case and an SDS name; of every other registry file, as named and so renamed, which is dascore's format, `Undecided` or `Unsupported`, never another; and of files a reader with no detector here claims before a native one, which are `Undecided`. Text samples, which the hooks do not return, are checked by their bytes in a unit test of `read/mod.rs`. `crates/dasrust/tests/read.rs` reads a MiniSEED file of the test data and a SAC file it writes, with no Python.
 
 ## 3. What seis can pin
 
@@ -110,6 +110,7 @@ seis pins a commit of this repository; nothing goes to crates.io this week.
   - `Range`, `End`, `Indexer`, `select_indexers`;
   - `Error`, to which variants may be added.
 - **Stable from P1a:** `Patch::iselect`, `transpose` and `update_attrs`; `Query`, `Samples` and `iselect_indexers`. `select` takes a `Query`, which a `Range` converts into, and `Error::Select` carries a `kind`; both changed P0's signatures.
+- **Changed by P1b:** `Error::Unsupported` carries a `why` beside its `path`, and `Patch::with_data` empties the data id (§2.3).
 - **Re-exported from the core:** `Coord`, `CoordManager`, `CoordDType`, `DType`, `Region`. Their methods are the core's, which follows dascore's Python and may change; use them through this crate's functions.
 - **Not stable:** `Data::lazy` and `Recipe`, which readers use; `READERS`, `Reader`, `Snapped`, `detection_order`, `base_attrs` and `MAX_SHIFT`, the tables reads follow, published for the parity tests.
 

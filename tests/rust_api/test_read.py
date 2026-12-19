@@ -48,6 +48,8 @@ def _module(name):
 MSEED = _module("test_mseed").WRITTEN
 SAC_FILES = _module("test_sac")
 SAC = SAC_FILES.WRITTEN
+# Positions in int16 whose span int16 cannot hold.
+AP_WRAP = _module("test_ap_sensing").EDITS["positions_wrap"][0]
 # H5Simple files of edited attrs and arrays that dasrust reads natively,
 # and those of them whose attrs are raw: units to parse, an array attr.
 H5SIMPLE = {k: v for k, v in _module("test_h5simple").EDITS.items() if v[2]}
@@ -248,13 +250,8 @@ def _same_attr(name, value, stated, form):
 
 
 def _same_units(rust, coord, complete):
-    """The units stated: dascore's spelling where complete, else the same
-    units however spelled (until units are read natively).
-    """
-    if complete or rust is None or coord.units is None:
-        assert rust == get_quantity_str(coord.units)
-    else:
-        assert get_quantity(rust) == coord.units
+    """The units stated, as dascore spells them."""
+    assert rust == get_quantity_str(coord.units)
 
 
 def _same_coords(rust, patch, complete):
@@ -552,6 +549,13 @@ class TestEdited:
             return
         assert stated.get(name) != made["attrs"].get(name)
 
+    def test_coordinate_units_are_spelled_as_dascore_spells_them(self, tmp_path):
+        """A coordinate's units in another spelling read as dascore's."""
+        x = lambda h5: h5["x"].attrs.__setitem__("units", "meters")  # noqa: E731
+        path = edited(tmp_path, "PoroTomo_iDAS_1.h5", x)
+        assert API.read(path)[0]["coords"]["x"]["units"] == "m"
+        _same_read(path)
+
     def test_swapped_numbers_load_native(self, tmp_path):
         """Numbers stored big-endian load in native order, where dascore
         keeps the file's (docs/deviations.md).
@@ -562,6 +566,21 @@ class TestEdited:
         made = API.read(path)[0]
         assert (patch.dtype, made["dtype"]) == (np.dtype(">f4"), "float32")
         assert made["data"].tobytes() == _native(patch.data).tobytes()
+
+
+class TestDeclined:
+    """A file its kernel declines says why, in a sentence."""
+
+    @pytest.mark.parametrize("wraps", [False, True])
+    def test_positions_whose_span_wraps(self, tmp_path, wraps):
+        """AP Sensing positions in int16 whose span int16 cannot hold: the
+        same reason whether the engine refuses the span or wraps it.
+        """
+        path = edited(tmp_path, "ap_sensing_1.hdf5", *AP_WRAP)
+        with dasrust.integer_wrapping(wraps), pytest.raises(ValueError) as error:
+            API.read(path)
+        why = "positions whose span wraps"
+        assert error.value.args == ("Declined", f"{path} was not read: {why}.")
 
 
 def _renamed(path, tmp_path, name):

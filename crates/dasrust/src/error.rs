@@ -35,6 +35,10 @@ pub enum Error {
     /// Data viewed as a type other than the one it is held in.
     #[non_exhaustive]
     DType { asked: String, held: String },
+    /// A directory's index opened under a decode other than the one its
+    /// rows were made under: the index, and why.
+    #[non_exhaustive]
+    Decode { index: PathBuf, why: String },
     /// Patches dascore would merge that this crate does not merge yet,
     /// why, and the output they would make, named by its first member's
     /// data id and station codes where it holds them
@@ -140,7 +144,12 @@ impl fmt::Display for Error {
             Error::Unsupported { path, why } => {
                 write!(f, "No native reader reads {}: {why}.", path.display())
             }
-            Error::Declined { path, why } => write!(f, "{} was not read: {why}.", path.display()),
+            Error::Declined { path, why } => {
+                // an engine's message may end in its own full stop, or a space
+                let why = why.trim_end();
+                let stop = if why.ends_with('.') { "" } else { "." };
+                write!(f, "{} was not read: {why}{stop}", path.display())
+            }
             Error::Undecided { path, why } => {
                 write!(f, "The format of {} is undecided: {why}.", path.display())
             }
@@ -149,6 +158,7 @@ impl fmt::Display for Error {
                 write!(f, "Data of shape {found:?} where {expected:?} is expected.")
             }
             Error::DType { asked, held } => write!(f, "Data of {held} viewed as {asked}."),
+            Error::Decode { why, .. } => write!(f, "{why}"),
             Error::Unmerged { why, output: None } => {
                 write!(f, "The patches were not merged: {why}.")
             }
@@ -193,6 +203,20 @@ mod tests {
             shown,
             "Coord: No coordinate named depth in {the} manager; 'time' is."
         );
+    }
+
+    #[test]
+    fn a_reason_ends_its_sentence_once() {
+        let declined = |why: &str| Error::Declined {
+            path: "a.mseed".into(),
+            why: why.into(),
+        };
+        for why in ["no rows", "no rows.", "no rows "] {
+            assert_eq!(declined(why).to_string(), "a.mseed was not read: no rows.");
+        }
+        // dots which are the reason's own stay
+        let path = declined("nothing at /tmp/..").to_string();
+        assert_eq!(path, "a.mseed was not read: nothing at /tmp/..");
     }
 
     #[test]

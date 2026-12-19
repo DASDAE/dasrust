@@ -9,6 +9,7 @@ pub mod detect;
 mod load;
 mod ruled;
 
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -18,6 +19,7 @@ use dasrust_core::io::kernels::found::{self, Constant, Ctx, NameSet, Named, Snap
 use dasrust_core::io::kernels::{self, Kernel};
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{OnChange, Source, Stored};
+use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::ids::read::{Ids, Origin, SnapNames, read_operation, stamp};
 use dasrust_core::values::tolerance::MAX_SHIFT;
 use dasrust_core::values::{CoordDType, DType, Opaque};
@@ -34,6 +36,33 @@ pub(crate) use load::fill;
 /// which reads do not run yet.
 const DASDAE: &str = "dasdae";
 
+/// A `max_shift` a read snaps labels under, and its text as Python's
+/// `repr` gives it, which a kernel's warnings name.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Shift {
+    pub value: f64,
+    pub text: String,
+}
+
+impl Shift {
+    #[cfg(feature = "index")]
+    pub fn of(value: f64) -> Shift {
+        Shift {
+            value,
+            text: dasrust_core::values::text::py_float(value),
+        }
+    }
+}
+
+impl Default for Shift {
+    fn default() -> Shift {
+        Shift {
+            value: MAX_SHIFT.0,
+            text: MAX_SHIFT.1.into(),
+        }
+    }
+}
+
 /// The patches of a file, their data lazy: read by its kernel when first
 /// viewed or loaded, from the file this holds open, so every patch of it
 /// reuses one parse (`read`).
@@ -43,7 +72,7 @@ const DASDAE: &str = "dasdae";
 /// decoder this does not run yet); declined where its kernel refuses it;
 /// undecided where a detector cannot tell its format without dascore.
 pub fn read(path: impl AsRef<Path>) -> Result<Vec<Patch>> {
-    patches(path.as_ref(), true)
+    Ok(file(path.as_ref(), true, &Shift::default())?.patches())
 }
 
 /// The patches of a file as `read` gives them, its file not held: their
@@ -51,7 +80,7 @@ pub fn read(path: impl AsRef<Path>) -> Result<Vec<Patch>> {
 /// scan never does, and never from one an earlier read held at its path
 /// that has been replaced since (`scan`).
 pub fn scan(path: impl AsRef<Path>) -> Result<Vec<Patch>> {
-    patches(path.as_ref(), false)
+    Ok(file(path.as_ref(), false, &Shift::default())?.patches())
 }
 
 /// A file's format and version, as dascore's `get_format` names them; None
@@ -74,8 +103,12 @@ fn open(path: &Path) -> Result<File> {
     match File::open(&absolute).map_err(refused)? {
         Some(file) => Ok(file),
         None => {
-            // the file's own error, else an HDF5 file past a userblock
-            std::fs::File::open(&absolute)?;
+            // the file's own error, which names it, else an HDF5 file past a
+            // userblock
+            let named = |e: std::io::Error| {
+                std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+            };
+            std::fs::File::open(&absolute).map_err(named)?;
             let why = "an HDF5 file after a userblock".into();
             Err(unsupported(path, why))
         }
@@ -89,8 +122,71 @@ fn unsupported(path: &Path, why: String) -> Error {
     }
 }
 
-/// A file's patches, its file held for their reads or not.
-fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
+/// What a read finds in a file: the format and version it was read as,
+/// its patches, and whether it kept a unit string as stated, which the
+/// units core leaves to pint, so dascore may spell it otherwise.
+#[cfg_attr(not(feature = "index"), allow(dead_code))]
+pub(crate) struct Read {
+    pub format: &'static str,
+    pub version: String,
+    pub found: Vec<Found>,
+    pub unproven: bool,
+}
+
+/// A patch a read found, with what its kernel states of it beside: the
+/// dtype it names, its stored array's key and where plain reads find that
+/// array's rows, and the numpy dtypes of its attrs' numbers, which an index
+/// records.
+#[cfg_attr(not(feature = "index"), allow(dead_code))]
+pub(crate) struct Found {
+    pub patch: Patch,
+    pub dtype: String,
+    pub source: Named,
+    pub attr_dtypes: attrs::Dtypes,
+}
+
+impl Read {
+    pub fn patches(self) -> Vec<Patch> {
+        self.found.into_iter().map(|f| f.patch).collect()
+    }
+}
+
+/// The formats and versions whose files a read reads with a native kernel:
+/// every reader's but DASDAE's and those with no kernel here.
+#[cfg(feature = "index")]
+pub(crate) fn readable() -> Vec<(String, String)> {
+    use detect::{READERS, Reader};
+    let read = |r: &&Reader| kernels::kernel(r.name, r.version).is_some_and(|k| k.name() != DASDAE);
+    (READERS.iter().filter(read))
+        .map(|r| (r.name.to_string(), r.version.to_string()))
+        .collect()
+}
+
+/// Whether a format is one of HDF5 files, other than DASDAE, which no build
+/// reads, in a build without the `hdf5` feature.
+#[cfg(feature = "index")]
+pub(crate) fn unbuilt_hdf5(name: &str, version: &str) -> bool {
+    let hdf5 = |r: &detect::Reader| r.extensions.iter().any(|e| *e == "h5" || *e == "hdf5");
+    !cfg!(feature = "hdf5")
+        && name != "DASDAE"
+        && (detect::READERS.iter()).any(|r| r.name == name && r.version == version && hdf5(r))
+}
+
+/// A file read under each format's default snap and `shift`, its file held
+/// for its patches' reads or not.
+pub(crate) fn file(path: &Path, hold: bool, shift: &Shift) -> Result<Read> {
+    file_as(path, hold, shift, None)
+}
+
+/// `file`, a file of the format `recorded` names read by its reader of the
+/// version beside it, whatever version it states now, as dascore reads a
+/// file under the format and version its index recorded.
+pub(crate) fn file_as(
+    path: &Path,
+    hold: bool,
+    shift: &Shift,
+    recorded: Option<(&str, &str)>,
+) -> Result<Read> {
     let file = Arc::new(open(path)?);
     // a stored array names its file in text, which loads open
     if file.path.to_str().is_none() {
@@ -98,6 +194,10 @@ fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
     }
     let Some((name, version)) = detect(&file, path)? else {
         return Err(unsupported(path, "no reader claims it".into()));
+    };
+    let version = match recorded {
+        Some((format, version)) if format == name => version.to_string(),
+        _ => version,
     };
     let kernel = kernels::kernel(name, &version)
         .ok_or_else(|| unsupported(path, format!("{name} {version} has no native reader")))?;
@@ -107,10 +207,13 @@ fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
     }
     let reader = reader_of(name, &version)
         .ok_or_else(|| unsupported(path, format!("{name} {version} is no reader dascore has")))?;
-    let found = found_in(kernel, &file, reader.snap).map_err(|why| Error::Declined {
-        path: path.to_path_buf(),
-        why: why.0,
-    })?;
+    let unproven = Cell::new(false);
+    let default = reader_snap(reader.snap);
+    let found =
+        found_in(kernel, &file, reader.snap, shift, &unproven).map_err(|why| Error::Declined {
+            path: path.to_path_buf(),
+            why: why.0,
+        })?;
     let natives = &*load::NATIVES;
     match hold {
         true => natives.hold(file.clone()),
@@ -129,13 +232,14 @@ fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
             size_bytes: Some(file.stat.size as i64),
             mtime_ns: Some(file.stat.mtime_ns),
         };
-        let (attrs, ids) = attrs::attrs(&found.shared, &found.then, &patch.attrs, |stated| {
-            stamped(&origin, stated)
-        })
-        .map_err(|why| Error::Declined {
-            path: path.to_path_buf(),
-            why,
-        })?;
+        let (attrs, ids, dtypes) =
+            attrs::attrs(&found.shared, &found.then, &patch.attrs, |stated| {
+                stamped(&origin, stated, &default, shift.value)
+            })
+            .map_err(|why| Error::Declined {
+                path: path.to_path_buf(),
+                why,
+            })?;
         let stored =
             stored(&file, reader, &patch, (index, count), &ids.data_id).ok_or_else(|| {
                 Error::Declined {
@@ -146,36 +250,70 @@ fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
         let recipe = recipe(stored, &patch)?;
         let data = Data::read_by(recipe, natives.clone())?;
         let key = Arc::from(patch.source.key());
-        out.push(Patch::read(data, patch.coords, attrs, key)?);
+        out.push(Found {
+            patch: Patch::read(data, patch.coords, attrs, key)?,
+            dtype: patch.dtype,
+            source: patch.source,
+            attr_dtypes: dtypes,
+        });
     }
-    Ok(out)
+    Ok(Read {
+        format: name,
+        version,
+        found: out,
+        unproven: unproven.get(),
+    })
 }
 
 /// A patch's ids, as `_stamp_source_ids` stamps them: an origin id its file
 /// stores, and the data id beside it, win; the decode derives the data id
-/// of labels its attrs say were snapped, the read itself none, as it runs
-/// under the format's default snap and `max_shift`. A data id dascore
-/// mints is the attrs' to leave out.
-fn stamped(origin: &Origin<'_>, stated: &attrs::Stated) -> Ids {
-    let decode = stated
-        .snapped
-        .as_deref()
-        .and_then(|text| read_operation(&SnapNames::listed(text), &SnapNames::of([]), MAX_SHIFT.0));
+/// of labels its attrs say were snapped, else the read's own, which runs
+/// under the format's default snap (`snap`), where `max_shift` is not the
+/// default. A data id dascore mints is the attrs' to leave out.
+fn stamped(origin: &Origin<'_>, stated: &attrs::Stated, snap: &SnapNames, max_shift: f64) -> Ids {
+    let decode = match stated.snapped.as_deref() {
+        Some(text) => read_operation(&SnapNames::listed(text), &SnapNames::of([]), max_shift),
+        None => read_operation(snap, snap, max_shift),
+    };
     let given = stated.given.as_deref().unwrap_or_default();
     stamp(origin, &stated.stored, given, decode.as_deref())
 }
 
-/// What a kernel finds in a file under a snap, with dascore's default
-/// `max_shift` and `max_index_runs`, unit text as stated (until units are
-/// read here) and TDMS's names in the order dascore states them.
+/// A format's default snap, as `_snap_names` names it.
+fn reader_snap(snap: Snapped) -> SnapNames {
+    match snap {
+        Snapped::All | Snapped::Unstated => SnapNames::All,
+        Snapped::Names(names) => SnapNames::of(names.iter().map(|n| n.to_string())),
+    }
+}
+
+/// What a kernel finds in a file under a snap and a `max_shift`, with
+/// dascore's default `max_index_runs`, unit text spelled as dascore spells it
+/// (`get_quantity_str`) and TDMS's names in the order dascore states them.
+/// Text the units core leaves to pint, or whose quantity pint may not hash,
+/// is kept as stated, and `unproven` set.
 fn found_in(
     kernel: &dyn Kernel,
     file: &File,
     snap: Snapped,
+    shift: &Shift,
+    unproven: &Cell<bool>,
 ) -> std::result::Result<found::Found, Decline> {
+    let mut reads = Reads::default();
     let mut units = |text: &str| {
-        let text = Some(text.trim()).filter(|t| !t.is_empty());
-        Ok::<_, Decline>(text.map(Arc::from))
+        let spelled = match units::spelling(text, &mut reads) {
+            Some(Some(found)) if found.hashes => Some(Arc::from(found.shown)),
+            Some(None) => None,
+            Some(Some(found)) => {
+                unproven.set(true);
+                Some(Arc::from(found.shown))
+            }
+            None => {
+                unproven.set(true);
+                Some(text.trim()).filter(|t| !t.is_empty()).map(Arc::from)
+            }
+        };
+        Ok::<_, Decline>(spelled)
     };
     let mut sets = |set: NameSet| match set {
         NameSet::TdmsAttrs => Ok::<_, Decline>(stated_names("tdms.attr_names")),
@@ -186,8 +324,8 @@ fn found_in(
     };
     let mut ctx = Ctx {
         snap,
-        max_shift: MAX_SHIFT.0,
-        max_shift_text: MAX_SHIFT.1.into(),
+        max_shift: shift.value,
+        max_shift_text: shift.text.clone(),
         limit: MAX_INDEX_RUNS,
         units: &mut units,
         sets: &mut sets,
@@ -317,7 +455,7 @@ mod tests {
         let path = dir.join("log.mseed");
         let text = b"a log line, then another";
         std::fs::write(&path, text_record(text)).unwrap();
-        let read = &patches(&path, false).unwrap()[0];
+        let read = &scan(&path).unwrap()[0];
         assert_eq!(
             (read.data().dtype().name(), read.data().shape()),
             ("|S1".into(), &[1, 24][..])
@@ -327,7 +465,7 @@ mod tests {
         let (name, version) = detect(&file, &path).unwrap().unwrap();
         let kernel = kernels::kernel(name, &version).unwrap();
         let snap = reader_of(name, &version).unwrap().snap;
-        let found = found_in(kernel, &file, snap).unwrap();
+        let found = found_in(kernel, &file, snap, &Shift::default(), &Cell::new(false)).unwrap();
         let patch = &found.patches[0];
         let stored = stored(&file, (name, &version), patch, (0, 1), "").unwrap();
         let dense = fill(&recipe(stored, patch).unwrap(), &load::NATIVES).unwrap();

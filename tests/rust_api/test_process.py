@@ -1626,6 +1626,51 @@ def _same_transform(got, expected):
         np.testing.assert_allclose(part(got), part(expected), rtol=0, atol=bound)
 
 
+def _turned(patch, python):
+    """Whether dascore gives a spectrum its sign turned: along an odd number
+    of falling dimensions.
+    """
+    gone = set(patch.dims) - set(python.value.dims)
+    labels = [patch.get_array(dim) for dim in gone]
+    return sum(len(x) > 1 and x[-1] < x[0] for x in labels) % 2 == 1
+
+
+def _negated(same):
+    """The comparison with the answer dascore gives turned."""
+    return lambda got, expected: same(got, -expected)
+
+
+def _spectrum_met(held, coords):
+    """What a spectrum holds is dascore's but for what docs/deviations.md
+    gives: two-sided frequencies hold zero, and what rode a dimension has no
+    blanks after it.
+    """
+    for name, coord in coords.items():
+        got, values = held[name], coord.values
+        if name.startswith("ft_") and got["data_id"] != coord.data_id:
+            assert (got["values"] == 0).sum() == 1
+            apart = 1e-9 * abs(coord.step)
+            np.testing.assert_allclose(got["values"], values, rtol=0, atol=apart)
+        elif "_associated_" in name and len(got["values"]) < len(values):
+            np.testing.assert_array_equal(got["values"], values[: len(got["values"])])
+        else:
+            continue
+        got |= {"values": values, "data_id": coord.data_id, "step": coord.step}
+
+
+def _taken_up(answer):
+    """A patch of an answer of the Rust API, to call it on again."""
+    coords = {
+        name: (
+            held["dims"] or None,
+            dasrust.get_coord(data=held["values"], units=held["units"]),
+        )
+        for name, held in answer["coords"].items()
+    }
+    dims, attrs = answer["dims"], answer["attrs"]
+    return dasrust.Patch(data=answer["data"], coords=coords, dims=dims, attrs=attrs)
+
+
 def _same_ratio(got, expected):
     """Within the bounds of the means over the window reductions."""
     epsilon = np.finfo(expected.dtype).eps
@@ -1798,6 +1843,10 @@ class TestAsDascore:
             return
         if name == "stft" and python.error is None:
             _taper_met(rust.value["coords"], python.value.coords.coord_map)
+        if name == "dft" and python.error is None:
+            _spectrum_met(rust.value["coords"], python.value.coords.coord_map)
+            if _turned(PATCHES[patch], python):
+                same = _negated(same)
         _assert_same(rust, python, same)
         if patch not in REWORDED:
             _refused_alike(rust, python)
@@ -1880,6 +1929,90 @@ class TestAsDascore:
         held = got["coords"]["lag_time"]["values"].astype("int64")
         lags = range(-(held.size // 2), held.size - held.size // 2)
         np.testing.assert_array_equal(held, [lag * 10**9 // rate for lag in lags])
+
+    @pytest.mark.parametrize("real", [None, True])
+    @pytest.mark.parametrize("step", [10_000_000, -10_000_000])
+    def test_a_spectrum_is_the_sum(self, step, real):
+        """Of the samples times the waves at their times, whichever way the
+        labels run, and inverted to the samples (docs/deviations.md).
+        """
+        patch = _labelled(time=_time(17, step))
+        data, times = np.asarray(patch.data), np.arange(17) * (step / 1e9)
+        got = RUST.dft(patch, "time", real=real)
+        waves = np.outer(times, got["coords"]["ft_time"]["values"])
+        _same_transform(got["data"], data @ np.exp(-2j * np.pi * waves) * 0.01)
+        back = RUST.idft(_taken_up(got))["data"]
+        assert back.dtype == ("float64" if real else "complex128")
+        _same_transform(back, data.astype(back.dtype))
+
+    def test_one_sided_spectra_are_inverted_last(self):
+        """Or with the others: before them the samples are not real, and
+        half of what they are is gone (docs/deviations.md).
+        """
+        patch = _patch((6, 40))
+        data = np.asarray(patch.data)
+        spectrum = _taken_up(RUST.dft(patch, None, real="time", pad=False))
+        words = "Invert distance before it, or with it"
+        with pytest.raises(dasrust.exceptions.ParameterError, match=words):
+            RUST.idft(spectrum, "time")
+        first = RUST.idft(spectrum, "distance")
+        _same_transform(first["data"], np.fft.rfft(data) * 0.01)
+        for back in (
+            RUST.idft(_taken_up(first), "time"),
+            RUST.idft(spectrum),
+            RUST.idft(spectrum, ("time", "distance")),
+        ):
+            assert back["data"].dtype == "float64"
+            _same_transform(back["data"], data)
+
+    @pytest.mark.parametrize(
+        "patch, dim",
+        [
+            (_patch((3, 2)).update_coords(time=_time(2, -10_000_000)), "time"),
+            (PATCHES["complex"].select(distance=(0, 1), samples=True), "distance"),
+        ],
+        ids=["two falling labels", "one channel"],
+    )
+    def test_two_sided_from_zero(self, patch, dim):
+        """Zero as the least frequency, or the only one, is no sign of a
+        one-sided spectrum (docs/deviations.md).
+        """
+        data = np.asarray(patch.data)
+        back = RUST.idft(_taken_up(RUST.dft(patch, dim)), dim)["data"]
+        assert back.dtype == "complex128"
+        _same_transform(back, data.astype("complex128"))
+
+    @pytest.mark.parametrize("rate", [300, 1024, 99.98])
+    @pytest.mark.parametrize("n", [2, 97, 999, 3000])
+    def test_zero_frequency(self, n, rate):
+        """Labelled zero, each other a whole number of spacings from it."""
+        times = dasrust.get_coord(start=0.0, step=1 / rate, shape=(n,), units="s")
+        patch = _patch((1, n), dims=("distance", "time")).update_coords(time=times)
+        held = RUST.dft(patch, "time", pad=False)["coords"]["ft_time"]
+        assert held["values"][n // 2] == 0
+        bins = np.arange(n) - n // 2
+        np.testing.assert_allclose(held["values"], bins * held["step"], rtol=1e-15)
+
+    @pytest.mark.parametrize("real", [None, True])
+    def test_riders_keep_their_types(self, real):
+        """Whole numbers past 2**53 and durations too, where the dimension
+        is padded (docs/deviations.md).
+        """
+        riders = {
+            "id": 2**60 + np.arange(97),
+            "delay": np.arange(97).astype("timedelta64[ms]"),
+            "good": np.arange(97) % 3 == 0,
+            "name": np.array([f"s{i}" for i in range(97)]),
+        }
+        patch = NOISE.update_coords(**{k: ("time", v) for k, v in riders.items()})
+        spectrum = RUST.dft(patch, "time", real=real)
+        assert spectrum["coords"]["time"]["values"].shape == (98,)
+        back = RUST.idft(_taken_up(spectrum))["coords"]
+        for name in riders:
+            expected = patch.get_array(name)
+            for got in (spectrum["coords"][f"_time_associated_{name}"], back[name]):
+                assert got["values"].dtype == expected.dtype
+                np.testing.assert_array_equal(got["values"], expected)
 
     def test_a_dimension_named_twice(self):
         """Refused before its samples are transformed twice."""

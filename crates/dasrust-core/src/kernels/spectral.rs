@@ -18,7 +18,7 @@ use rustfft::{Fft, FftPlanner};
 use super::dense::Dense;
 use super::interpolate::Linear;
 use super::lanes::{
-    Sample, all_below, all_finite, complex_dense_of, dense_of, laid, narrowed, view,
+    Sample, all_below, all_finite, complex_dense_of, dense_of, finite, laid, narrowed, view,
 };
 use super::ops::Float;
 use super::whiten::Whitening;
@@ -346,7 +346,7 @@ impl Spectral {
         };
         let below = limit::<T>((n.max(size), 1.0 / *step));
         let small = any || (x.iter()).all(|c| c.re.abs() < below && c.im.abs() < below);
-        if !small && !x.iter().all(|c| c.re.is_finite() && c.im.is_finite()) {
+        if !small && !x.iter().all(finite) {
             return None;
         }
         // numpy divides by a real as by a complex: times its reciprocal
@@ -455,8 +455,7 @@ impl Past {
     }
 
     fn complex<T: Sample>(&self, lane: &[Complex<T>]) {
-        let finite = |all: bool, c: &Complex<T>| all & c.re.is_finite() & c.im.is_finite();
-        if self.check && !lane.iter().fold(true, finite) {
+        if self.check && !lane.iter().fold(true, |all, c| all & finite(c)) {
             self.left.store(true, Ordering::Relaxed);
         }
     }
@@ -588,9 +587,9 @@ macro_rules! blank {
 }
 blank!(f32, f64);
 
-impl<T: Blank> Blank for Complex<T> {
+impl<T: Sample> Blank for Complex<T> {
     fn finite(&self) -> bool {
-        self.re.finite() && self.im.finite()
+        finite(self)
     }
 
     fn nan() -> Complex<T> {

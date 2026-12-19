@@ -15,7 +15,7 @@ use realfft::num_complex::Complex;
 use realfft::{FftNum, RealFftPlanner};
 
 use super::dense::Dense;
-use super::lanes::{Sample, all_finite, complex_dense_of, dense_of, laid};
+use super::lanes::{Sample, all_finite, complex_dense_of, dense_of, finite, laid};
 use super::spectral::in_blocks;
 
 /// Where windows of `size` samples, `stride` apart, lie over a lane of
@@ -77,11 +77,6 @@ fn factors<T: Sample>(step: f64, cycles: &[f64], size: usize) -> Vec<Complex<T>>
             Complex::new(T::narrow(angle.cos()), T::narrow(angle.sin())) * step
         })
         .collect()
-}
-
-/// Whether every part of a complex sample is finite.
-fn finite<T: Sample>(c: &Complex<T>) -> bool {
-    c.re.is_finite() && c.im.is_finite()
 }
 
 /// Which values hold their bound: zeros, or values with one far enough

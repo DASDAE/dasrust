@@ -28,7 +28,7 @@ use super::call::{Arg, Call};
 use super::grown::gridded;
 use super::interpolate::numbers;
 use super::rate::{even, fractional};
-use super::spectrum::{complexes, forward, steps};
+use super::spectrum::{complexes, forward, steps, whole};
 use super::units::pints;
 use super::window::{held, stride, too_small, window};
 use super::{PLACED, by_float, fits, refused, roomy};
@@ -151,7 +151,8 @@ impl Patch {
             stride,
             nfft,
             taper: options.taper.samples(size),
-            step: step.as_f64(),
+            // the integral over the samples' places, in whatever order they are
+            step: step.as_f64().abs(),
             cycles,
         };
         let coords = stacked(held, dim, &op, frequencies)?;
@@ -190,6 +191,8 @@ impl Patch {
                     .into(),
             });
         }
+        let ft_dim = forward(&dim);
+        whole(held, &ft_dim, std::slice::from_ref(&ft_dim))?;
         let taper = held.entry(&format!("_tile_analysis_{dim}"));
         let detrended = attrs.get("_stft_detrended") == Some(&Value::Bool(true));
         let (Some(taper), false) = (taper, detrended) else {
@@ -211,7 +214,6 @@ impl Patch {
         fits(Some(nfft), &format!("The {nfft} samples of a transform"))?;
         let labels = held.coord(&source(&dim))?.clone();
         let restored = unstacked(held, &dim, labels.clone())?;
-        let ft_dim = forward(&dim);
         let bins = held.coord(&ft_dim)?.labels()?.f64_values().into_owned();
         let step = steps(&restored, std::slice::from_ref(&dim))?[0].as_f64();
         let op = windows::Istft {
@@ -228,7 +230,7 @@ impl Patch {
                 );
                 refused(Kind::Parameter, message)
             })?,
-            step,
+            step: step.abs(),
             cycles: windows::frequencies(nfft, step).1,
         };
         let first = bins.len() <= op.cycles.len()

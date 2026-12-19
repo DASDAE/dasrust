@@ -1776,7 +1776,7 @@ GIVES = {
 
 
 # where the Rust API reckons with the fractions of a nanosecond
-EXACT = {("dft", "thirds")}
+EXACT = {(name, "thirds") for name in ("dft", "stft", "correlate")}
 
 
 class TestAsDascore:
@@ -1836,6 +1836,17 @@ class TestAsDascore:
             bins = np.arange(2049 if real else 4096) - (0 if real else 2048)
             held = got["coords"]["ft_time"]["values"]
             np.testing.assert_allclose(held, bins * (rate / 4096), rtol=1e-14)
+        got = RUST.stft(patch, time=64, samples=True)
+        same = patch.update_coords(time=numbers).stft(time=64, samples=True)
+        _same_transform(got["data"], np.asarray(same.data))
+        held = got["coords"]["ft_time"]["values"]
+        np.testing.assert_allclose(held, np.arange(33) * (rate / 64), rtol=1e-14)
+        got = RUST.correlate(patch, distance=1, samples=True)
+        same = patch.update_coords(time=numbers).correlate(distance=1, samples=True)
+        _same_transform(got["data"], np.asarray(same.data))
+        held = got["coords"]["lag_time"]["values"].astype("int64")
+        lags = range(-(held.size // 2), held.size - held.size // 2)
+        np.testing.assert_array_equal(held, [lag * 10**9 // rate for lag in lags])
 
     def test_a_dimension_named_twice(self):
         """Refused before its samples are transformed twice."""

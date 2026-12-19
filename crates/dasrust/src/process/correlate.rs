@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use dasrust_core::coords::Coord;
-use dasrust_core::coords::build::{Range, Step, labelled, range_coord};
+use dasrust_core::coords::build::{Range, Step, grid_coord, labelled, range_coord};
 use dasrust_core::coords::change::change_length;
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::query::{Next, next_index, promoted_dtype};
+use dasrust_core::coords::run::Run;
 use dasrust_core::coords::select::{Bound, compatible, seconds};
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::lags::Lags;
@@ -17,7 +18,7 @@ use dasrust_core::manager::build::Input;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::text::{py_list, py_repr};
-use dasrust_core::values::{Column, DType, FloatTy, Num};
+use dasrust_core::values::{Column, DType, FloatTy, Frac, Num};
 use ndarray::{ArrayD, IxDyn};
 
 use super::along::{converted, percent, whole};
@@ -302,9 +303,24 @@ fn lagged(
 }
 
 /// `length` lags a step of the coordinate apart, zero at the middle one
-/// (`CorrelateShift`).
+/// (`CorrelateShift`): along times whose step is no whole number of ticks,
+/// on the grid of that step.
 fn lags(coord: &NumericCoord, length: usize) -> Result<Arc<NumericCoord>> {
     let step = coord.step.expect("the step of an even dimension");
+    if let Some(Run::Exact(grid)) = coord.grid()
+        && coord.is_time()
+        && step.ns_ticks().map(|ns| Frac::int(ns.into())) != Some(grid.step_ticks())
+        && let Some(first) = grid.num.checked_mul(-((length / 2) as i128))
+        && let Ok(origin) = i64::try_from(first.div_euclid(grid.den))
+    {
+        let range = Range {
+            start: Some(Num::ns(origin, true)),
+            shape: Some(vec![length]),
+            terms: Some((grid.num, grid.den, first.rem_euclid(grid.den))),
+            ..Range::default()
+        };
+        return Ok(Arc::new(grid_coord(range, coord.units.clone(), None)?));
+    }
     let half = Num::Float((length / 2) as f64, FloatTy::F64);
     let range = Range::new(
         Some((-half * step)?),

@@ -89,8 +89,16 @@ pub(crate) fn update_operation(params: &[(String, Value)]) -> String {
     operation("update_attrs", params)
 }
 
-/// `operation_id(name, params)`.
-fn operation(name: &str, params: Vec<(String, Json)>) -> String {
+/// `operation_id(name, params)`, the params a dict: a name given twice
+/// holds its last value, as a call's keywords would.
+fn operation(name: &str, given: Vec<(String, Json)>) -> String {
+    let mut params: Vec<(String, Json)> = vec![];
+    for (key, value) in given {
+        match params.iter_mut().find(|(k, _)| *k == key) {
+            Some(held) => held.1 = value,
+            None => params.push((key, value)),
+        }
+    }
     let payload = vec![
         ("name".to_string(), Json::str(name)),
         ("version".to_string(), Json::str("1.0")),
@@ -144,6 +152,7 @@ fn value_json(value: &Value) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::select::Range;
 
     #[test]
     fn a_window_of_the_whole_array_is_the_array() {
@@ -167,6 +176,15 @@ mod tests {
         let names: Vec<&str> = out.iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["data_id", "tag"]);
         assert_eq!(out.get("data_id"), Some(&Value::from("a!")));
+    }
+
+    #[test]
+    fn a_name_given_twice_is_its_last_query() {
+        let range = |a, z| Query::Range(Range::new(End::Int(a), End::Int(z)));
+        let twice = [("time", range(0, 2)), ("time", range(1, 3))];
+        assert_eq!(select_operation(&twice), select_operation(&twice[1..]));
+        let twice = [("time", Samples::At(0)), ("time", Samples::At(1))];
+        assert_eq!(iselect_operation(&twice), iselect_operation(&twice[1..]));
     }
 
     #[test]

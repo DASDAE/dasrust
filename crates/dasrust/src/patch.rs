@@ -596,6 +596,32 @@ mod tests {
     }
 
     #[test]
+    fn a_name_selected_twice_is_its_last_query() {
+        let patch = identified();
+        let twice = [("time", seconds(0, 2)), ("time", seconds(1, 3))];
+        let (out, last) = (
+            patch.select(&twice).unwrap(),
+            patch.select(&twice[1..]).unwrap(),
+        );
+        assert_eq!(
+            (values(&out), data_id(&out)),
+            (values(&last), data_id(&last))
+        );
+        let twice = [
+            ("station", Query::Equal("A".into())),
+            ("station", Query::Equal("B".into())),
+        ];
+        let (out, last) = (
+            patch.select(&twice).unwrap(),
+            patch.select(&twice[1..]).unwrap(),
+        );
+        assert_eq!(
+            (values(&out), data_id(&out)),
+            (values(&last), data_id(&last))
+        );
+    }
+
+    #[test]
     fn attrs_restated_as_dascore_compares_them_keep_their_id() {
         let patch = identified()
             .update_attrs([

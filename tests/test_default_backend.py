@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from dascore.config import config_context
 from dascore.extensions import LazyArray as DascoreLazyArray
-from dascore.extensions import LazyBackend, NumpyBackend, get_backend
+from dascore.extensions import LazyBackend, NumpyBackend, Recipe, get_backend
 
 import dasrust
 from boundary import both
@@ -154,6 +154,38 @@ TAKEN = {
     "lazy": lambda spool: spool.set_backend("lazy")[0],
     "kept lazy": lambda spool: spool.set_backend(None)[0].set_backend("lazy"),
 }
+
+
+def _of_recipe(dc, stored):
+    """A patch of dc built from a recipe of the stored patch's source."""
+    data = Recipe.from_source(stored._source)
+    return dc.Patch(data=data, coords=stored.coords, attrs=stored.attrs)
+
+
+def _in_memory(dc, stored):
+    """A patch of dc holding the stored patch's values."""
+    return dc.Patch(data=stored.data, coords=stored.coords, attrs=stored.attrs)
+
+
+# Patches built from a recipe or a source, which dascore's holds lazily.
+BUILT = {
+    "from a recipe": _of_recipe,
+    "from a source": lambda dc, stored: dc.Patch(
+        data=(dasrust.lazy.LazyArray if dc is dasrust else DascoreLazyArray)(
+            stored._source
+        ),
+        coords=stored.coords,
+        attrs=stored.attrs,
+    ),
+    "given a recipe": lambda dc, stored: _in_memory(dc, stored).new(
+        data=Recipe.from_source(stored._source)
+    ),
+    "of metadata": lambda dc, stored: (
+        _in_memory(dc, stored).drop_data().to_patch(Recipe.from_source(stored._source))
+    ),
+    "set lazy": lambda dc, stored: _of_recipe(dc, stored).set_backend("lazy"),
+    "in a spool": lambda dc, stored: dc.spool([_of_recipe(dc, stored)])[0],
+}
 # summarised past 100 values to three places, then in full to five
 DISPLAY = {
     "default": {},
@@ -162,9 +194,9 @@ DISPLAY = {
 
 
 class TestDisplay:
-    """A patch prints as dascore's patch of the same source prints: its values
-    at dascore's display settings, read once where dascore's are read, and a
-    lazy backend's described unread.
+    """A patch prints as dascore's patch of the same source prints: the values
+    dascore's holds at dascore's display settings, read once, and where it
+    holds a lazy array, described unread, as dascore's lazy array is.
     """
 
     @staticmethod
@@ -193,6 +225,22 @@ class TestDisplay:
             )
             return self.shown(TAKEN[take](dc.spool(directory).update()), settings)
 
+        both(shown)
+
+    @pytest.mark.parametrize("build", BUILT.values(), ids=BUILT)
+    def test_built_lazily(self, tmp_path, build):
+        """A patch built from a recipe or a source is described unread, but for
+        the operations pending, which only dascore's own lazy array states.
+        """
+        path = tmp_path / "a.h5"
+        dascore.write(dascore.get_example_patch(), path, "DASDAE")
+        stored = dascore.read(path)[0]
+
+        def shown(dc):
+            text = self.shown(build(dc, stored), {})
+            return [x.replace("; 0 operations pending", "") for x in text]
+
+        assert "reads" not in counted(lambda: shown(dasrust))[1]
         both(shown)
 
     def test_printing_reads_once(self, files):

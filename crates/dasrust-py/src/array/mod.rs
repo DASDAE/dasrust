@@ -339,8 +339,8 @@ pub fn wrapped<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 }
 
 /// A dasrust array whose values nothing has read or chained on as dasrust's
-/// lazy array of their recipe, so a join composes it, reading nothing;
-/// anything else as it is.
+/// lazy array of their recipe, which prints them read as the array does, so
+/// a join composes it, reading nothing; anything else as it is.
 pub fn as_lazy<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = value.py();
     let recipe = value.cast::<Array>().ok().and_then(|a| {
@@ -350,7 +350,7 @@ pub fn as_lazy<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
             .map(|r| r.slice(&[]))
     });
     match recipe {
-        Some(recipe) => Ok(crate::lazy::LazyArray::lazy(py, recipe)?.into_bound(py)),
+        Some(recipe) => Ok(crate::lazy::LazyArray::lazy(py, recipe, true)?.into_bound(py)),
         None => Ok(value),
     }
 }

@@ -293,9 +293,10 @@ pub fn viewed_methods(cls: &Bound<'_, PyType>) -> PyResult<()> {
 
 /// dascore's display of a patch (`Patch._repr_node`, which its text, rich
 /// and HTML forms render), of the values dascore's patch of the same source
-/// holds: an engine array is read, once, and its values shown at dascore's
-/// display settings. A lazy array of another library is described unread,
-/// as dascore describes it.
+/// holds: an engine array, and an engine lazy array whose values dascore's
+/// patch holds in memory, are read, once, and their values shown at
+/// dascore's display settings. Any other lazy array is described unread, as
+/// dascore describes its lazy array.
 #[pyfunction]
 fn repr_node<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = patch.py();
@@ -303,7 +304,9 @@ fn repr_node<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let data = patch.getattr(pyo3::intern!(py, "_data"))?;
     let values = if let Ok(array) = data.cast::<Array>() {
         Array::view(array)?
-    } else if let Ok(lazy) = data.cast::<LazyArray>() {
+    } else if let Ok(lazy) = data.cast::<LazyArray>()
+        && lazy.get().is_eager()
+    {
         lazy.get().data(py)?.clone()
     } else {
         return shown.call1((patch,));

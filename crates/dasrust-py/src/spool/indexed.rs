@@ -904,7 +904,8 @@ fn data<'py>(
         kept,
         dtype,
     };
-    LazyArray::lazy(py, laid.recipe()).map(|a| Some(a.into_bound(py)))
+    // dascore's merge of no backend holds the values, read
+    LazyArray::lazy(py, laid.recipe(), true).map(|a| Some(a.into_bound(py)))
 }
 
 /// The dtype members placed in order promote to, and the dtype each first

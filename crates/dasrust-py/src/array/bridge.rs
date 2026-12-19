@@ -76,7 +76,7 @@ impl Bridge {
             .is_ok_and(|a| a.get().pending(py).is_some());
         let unread = self.unread(data);
         let view = match unread {
-            Some(recipe) => LazyArray::lazy(py, recipe)?.into_bound(py),
+            Some(recipe) => LazyArray::lazy(py, recipe, true)?.into_bound(py),
             None => {
                 dasrust_core::kernels::count::BRIDGED.add(1);
                 unwrapped(data)?

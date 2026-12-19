@@ -275,11 +275,12 @@ impl Spool {
             }
         }
         if !trimmed {
+            // the rows fixed anew, which `narrowed` would not refilter
             let mut spec = self.0.view.spec.clone();
             spec.ids = Some(Arc::new(kept.iter().map(|&i| ids[i]).collect()));
             return Ok(Spool(Arc::new(Inner {
                 source: self.0.source.clone(),
-                view: self.0.view.narrowed(spec),
+                view: self.0.view.with(spec),
                 steps: self.0.steps.clone(),
                 rows: OnceLock::new(),
             })));

@@ -267,6 +267,26 @@ fn rows_of_several_labels_are_trimmed_to_those_matching() {
 }
 
 #[test]
+fn text_on_a_text_dimension_keeps_only_its_matches() {
+    // patches whose one dimension is the text, each a label
+    let station = |label: &str| {
+        let coords = manager(
+            &["station"],
+            vec![("station", None, labels(&[label]).unwrap())],
+        );
+        let data = Data::from_vec(vec![0f32], vec![1]).unwrap();
+        Patch::new(data, coords.unwrap(), Attrs::new()).unwrap()
+    };
+    let spool = Spool::new([station("AB"), station("CD")]).unwrap();
+    let ab = spool
+        .select(&[("station", Query::Equal("AB".into()))])
+        .unwrap();
+    assert_eq!(ab.len().unwrap(), 1);
+    assert_eq!(coded(&ab), [["AB"]]);
+    assert_eq!(ab.len().unwrap(), 1);
+}
+
+#[test]
 fn units_attrs_select_by_their_units() {
     // as dascore states them, and an extra attr's own text
     let stated = [("m / s", "meter/second"), ("ϵ", "m*s"), ("°C", "m")];

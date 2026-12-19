@@ -1,6 +1,7 @@
 //! A memory spool's relation, which the catalog reads: a row a patch, its
 //! attrs typed as dascore's index types them.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dasrust_core::catalog::frame;
@@ -32,7 +33,10 @@ pub(super) fn rows(patches: &[Patch], paths: &[&str]) -> Result<Relation> {
         return Err(Error::select(dasrust_core::error::Kind::Value, message));
     }
     let dtypes: Vec<String> = patches.iter().map(|p| p.dtype().name()).collect();
-    let attrs: Vec<Vec<(Arc<str>, Typed)>> = patches.iter().map(typed_attrs).collect();
+    // patches mostly share their attrs' names, each made once
+    let mut names: HashMap<&str, Arc<str>> = HashMap::new();
+    let attrs: Vec<Vec<(Arc<str>, Typed)>> =
+        patches.iter().map(|p| typed_attrs(p, &mut names)).collect();
     let members: Vec<Member<'_>> = (patches.iter().enumerate())
         .map(|(k, p)| Member {
             path: paths[k],
@@ -48,9 +52,16 @@ pub(super) fn rows(patches: &[Patch], paths: &[&str]) -> Result<Relation> {
 /// A patch's attrs the index holds a value of, typed as it types them
 /// (`typed_value`): no nulls, NaNs, NaTs, lists or empty text, but an
 /// empty data id.
-fn typed_attrs(patch: &Patch) -> Vec<(Arc<str>, Typed)> {
+fn typed_attrs<'p>(
+    patch: &'p Patch,
+    names: &mut HashMap<&'p str, Arc<str>>,
+) -> Vec<(Arc<str>, Typed)> {
     let attrs = patch.attrs().iter();
-    let typed = attrs.filter_map(|(name, value)| Some((Arc::from(name), typed(name, value)?)));
+    let typed = attrs.filter_map(|(name, value)| {
+        let typed = typed(name, value)?;
+        let name = names.entry(name).or_insert_with(|| Arc::from(name)).clone();
+        Some((name, typed))
+    });
     typed.collect()
 }
 

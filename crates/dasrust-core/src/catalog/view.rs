@@ -792,18 +792,21 @@ pub fn meta_of(rel: &Relation) -> Meta {
             Family::Dur => Some(true),
             _ => None,
         };
-        for i in 0..rel.len() {
-            if !c.held(i) {
+        // each distinct variant once, its text made once
+        let mut seen: Vec<(Option<&str>, Option<&str>)> = vec![];
+        for i in (0..rel.len()).filter(|&i| c.held(i)) {
+            let units = c.units.is_valid(i).then(|| c.units.value(i));
+            let dtype = c.dtype.is_valid(i).then(|| c.dtype.value(i));
+            if seen.contains(&(units, dtype)) {
                 continue;
             }
-            let units = c.units.is_valid(i).then(|| Arc::from(c.units.value(i)));
-            let dtype = c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i)));
+            seen.push((units, dtype));
             let one = CoordMeta {
                 name: c.name.clone(),
                 kind: Arc::from(c.family.kind()),
-                units,
+                units: units.map(Arc::from),
                 relative,
-                dtype,
+                dtype: dtype.map(Arc::from),
             };
             if !coords.contains(&one) {
                 coords.push(one);

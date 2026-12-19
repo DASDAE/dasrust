@@ -4,8 +4,9 @@
 //! untrimmed envelope is the definition's.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::sync::Arc;
+
+use rustc_hash::FxHashMap;
 
 use super::coords::Family;
 use crate::coords::exact_grid::ExactGrid;
@@ -161,7 +162,7 @@ impl Def {
 #[derive(Clone, Debug, Default)]
 pub struct Defs {
     pub items: Vec<Def>,
-    codes: HashMap<Arc<str>, u32>,
+    codes: FxHashMap<Arc<str>, u32>,
 }
 
 impl Defs {

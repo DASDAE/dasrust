@@ -80,7 +80,7 @@ pub fn spool_snap_coords<'py>(
             };
             let def = match &entry.coord {
                 Coord::Numeric(c) => Def::of_numeric(c, limit).raised(py)?,
-                Coord::Text(t) => Def::of_text(t, &t.store.descr()),
+                Coord::Text(t) => Def::of_text(t, &t.store().descr()),
             };
             snapped.insert((i, Arc::from(dim.as_str())), def);
         }

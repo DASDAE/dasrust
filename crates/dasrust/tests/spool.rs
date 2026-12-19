@@ -267,6 +267,98 @@ fn rows_of_several_labels_are_trimmed_to_those_matching() {
 }
 
 #[test]
+fn text_on_a_text_dimension_keeps_only_its_matches() {
+    // patches whose one dimension is the text, each a label
+    let station = |label: &str| {
+        let coords = manager(
+            &["station"],
+            vec![("station", None, labels(&[label]).unwrap())],
+        );
+        let data = Data::from_vec(vec![0f32], vec![1]).unwrap();
+        Patch::new(data, coords.unwrap(), Attrs::new()).unwrap()
+    };
+    let spool = Spool::new([station("AB"), station("CD")]).unwrap();
+    let ab = spool
+        .select(&[("station", Query::Equal("AB".into()))])
+        .unwrap();
+    assert_eq!(ab.len().unwrap(), 1);
+    assert_eq!(coded(&ab), [["AB"]]);
+    assert_eq!(ab.len().unwrap(), 1);
+}
+
+/// A `(channel, time)` patch as `stationed` makes, from T0, with a
+/// location along each channel too.
+fn located(stations: &[&str], locations: &[&str], first: f32) -> Patch {
+    let channels = stations.len();
+    let coords = manager(
+        &["channel", "time"],
+        vec![
+            ("channel", None, range(0i64, 1, channels, None).unwrap()),
+            (
+                "time",
+                None,
+                exact_time(T0, Ratio::from(SECOND as i128), 3).unwrap(),
+            ),
+            ("station", Some("channel"), labels(stations).unwrap()),
+            ("location", Some("channel"), labels(locations).unwrap()),
+        ],
+    );
+    let samples: Vec<f32> = (0..channels * 3).map(|k| first + k as f32).collect();
+    let data = Data::from_vec(samples, vec![channels, 3]).unwrap();
+    Patch::new(data, coords.unwrap(), Attrs::new()).unwrap()
+}
+
+/// Each member's shape and samples.
+fn contents(spool: &Spool) -> Vec<(Vec<usize>, Vec<f32>)> {
+    let samples = |p: &Patch| p.view::<f32>().unwrap().iter().copied().collect();
+    (spool.iter())
+        .map(|p| p.unwrap())
+        .map(|p| (p.shape().to_vec(), samples(&p)))
+        .collect()
+}
+
+#[test]
+fn selectors_of_one_call_keep_what_successive_calls_keep() {
+    // A and Y share the first patch's last channel, and none of the second's
+    let given = [
+        located(&["A", "B", "A"], &["X", "Y", "Y"], 0.0),
+        located(&["A", "B"], &["X", "Y"], 100.0),
+    ];
+    let spool = Spool::new(given).unwrap();
+    let channels = Range::new(End::Int(1), End::Int(2));
+    let selectors: [(&str, Query); 3] = [
+        ("station", Query::Equal("A".into())),
+        ("location", Query::In(vec!["Y".into()])),
+        ("channel", channels.into()),
+    ];
+    let orders: [&[usize]; 9] = [
+        &[0, 1],
+        &[1, 0],
+        &[0, 2],
+        &[2, 0],
+        &[0, 1, 2],
+        &[0, 2, 1],
+        &[1, 0, 2],
+        &[1, 2, 0],
+        &[2, 1, 0],
+    ];
+    for order in orders {
+        let asked: Vec<(&str, Query)> = order.iter().map(|&k| selectors[k].clone()).collect();
+        let once = spool.select(&asked).unwrap();
+        let mut each = spool.clone();
+        for selector in &asked {
+            each = each.select(std::slice::from_ref(selector)).unwrap();
+        }
+        assert_eq!(once.len().unwrap(), each.len().unwrap(), "{order:?}");
+        assert_eq!(contents(&once), contents(&each), "{order:?}");
+        assert_eq!(once.len().unwrap(), contents(&once).len(), "{order:?}");
+    }
+    let both = &selectors[..2];
+    let kept = spool.select(both).unwrap();
+    assert_eq!(contents(&kept), [(vec![1, 3], vec![6.0, 7.0, 8.0])]);
+}
+
+#[test]
 fn units_attrs_select_by_their_units() {
     // as dascore states them, and an extra attr's own text
     let stated = [("m / s", "meter/second"), ("ϵ", "m*s"), ("°C", "m")];
@@ -402,6 +494,18 @@ fn selectors_are_refused_at_select_as_dascore_refuses_them() {
     let (kind, message) = refusal(spool.select(&[("time", Query::Glob("HH*".into()))]));
     assert_eq!(kind, Kind::InvalidSpoolQuery);
     assert!(message.ends_with("Got 'HH*'."), "{message}");
+    // labels, which dascore takes as a list, a range's two ends
+    let (kind, message) = refusal(spool.select(&[("time", Query::In(vec!["0".into()]))]));
+    assert_eq!(kind, Kind::Parameter);
+    assert_eq!(
+        message,
+        "Coordinate range for 'time' must be a length 2 sequence."
+    );
+    let two = Query::In(vec!["0".into(), "1".into()]);
+    assert_eq!(
+        refusal(spool.select(&[("time", two)])).0,
+        Kind::InvalidSpoolQuery
+    );
     let open = Range::new(End::Open, End::Open);
     let (kind, message) = refusal(spool.select(&[("station", open.into())]));
     assert_eq!(kind, Kind::InvalidSpoolQuery);

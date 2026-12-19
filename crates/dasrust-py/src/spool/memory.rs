@@ -311,7 +311,7 @@ pub(crate) fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
                     (def, family)
                 }
                 Coord::Text(t) => {
-                    let dtype = t.store.descr();
+                    let dtype = t.store().descr();
                     (Def::of_text(t, &dtype), Family::Str)
                 }
             };

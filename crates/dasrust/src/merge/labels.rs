@@ -79,16 +79,16 @@ fn positions(shapes: &[&[usize]], axis: usize) -> Vec<usize> {
 
 /// Text labels joined in `order`, as wide as the widest part's.
 fn text(parts: &[&StringCoord], order: &[usize], shape: Vec<usize>) -> Result<StringCoord> {
-    let width = |t: &StringCoord| match t.store.dtype {
+    let width = |t: &StringCoord| match t.store().dtype {
         DType::Str(n) => n,
         _ => unreachable!("a text coordinate holds strings"),
     };
     let wide = parts.iter().map(|t| width(t)).max().unwrap_or(0);
     let mut points: Vec<[u8; 4]> = vec![];
     for t in parts {
-        let (n, big) = (width(t), t.store.big_endian);
-        let held = t.store.bytes().as_chunks::<4>().0;
-        for e in 0..t.store.size() {
+        let (n, big) = (width(t), t.store().big_endian);
+        let held = t.store().bytes().as_chunks::<4>().0;
+        for e in 0..t.store().size() {
             for point in &held[e * n..(e + 1) * n] {
                 let point = if big {
                     u32::from_be_bytes(*point)

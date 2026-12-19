@@ -178,9 +178,9 @@ The `dasrust` crate (`docs/design/rust-api.md`) gives dascore's answers to a Rus
 
 ### `update_attrs` takes values unvalidated
 
-`Patch::update_attrs` keeps each value as given, where dascore validates the attrs: `data_units="m/s"` stays that string, which dascore parses to `m / s`, and `tag=5` stays an int, which dascore refuses. The id it derives follows the values given, and it does not warn of names that are coordinates'. The Rust API has no units until L4, nor dascore's attrs model.
+`Patch::update_attrs` keeps each value as given, where dascore validates the attrs: `tag=5` stays an int, which dascore refuses. It spells `data_units` through the units core, as dascore does (`m/s` is held as `m / s`, and its id encodes the quantity dascore reads), but keeps as given the units the core leaves to pint, such as `2 m`, and those pint cannot hash, such as `kg**-200`, which dascore refuses. Its id holds those as text. It finds the units changed as dascore does, where their spellings differ or, spelled alike, their quantities do (`nmile`, a nanomile, is spelled `nmi`, a nautical mile). Where the units given are the units held as a quantity but spelled otherwise (`Hz`, then `1/s`), dascore's `update_attrs` finds no change, and the patch it builds stamps the id dascore's `update` derives over the whole attrs; the Rust API stamps update_attrs's. Units the core leaves to pint compare as text: `degC` given where `°C` is held is a change here and none in dascore. It does not warn of names that are coordinates'. The Rust API has no attrs model.
 
-Test: `tests/rust_api/test_patch.py::TestDeviations::test_update_attrs_takes_values_unvalidated`.
+Tests: `tests/rust_api/test_patch.py::TestDeviations::test_update_attrs_takes_values_unvalidated`, `test_units_spelled_otherwise_stamp_update_attrs` and `test_units_left_to_pint_change_as_text`.
 
 ### A range end of another kind is refused
 
@@ -254,6 +254,12 @@ Test: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges_
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_select`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
+### A spool takes labels on a coordinate of no text as a list
+
+dascore reads a list on a spool's coordinate as a range's ends: one of other than two items is a `ParameterError` (`Coordinate range for 'channel' must be a length 2 sequence.`), which the Rust spool gives too, for `Query::In` and a list value alike. A list of two, which dascore selects by, as `[0, 1]` selects as `(0, 1)`, is refused here as membership (`InvalidSpoolQueryError`): a range is a `Range`. A set, which dascore refuses as membership, is the Rust API's `Query::In` as a list is, so one of other than two labels is the `ParameterError`.
+
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_two_items_on_a_coordinate_are_no_range` and `test_a_set_on_a_coordinate_is_a_list`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
+
 ### Text follows one glob rule
 
 Where the Rust API matches text, a string is a Unix-style glob pattern, one without `*`, `?` or `[` matching its own text, and a set or list of strings matches where any of its patterns does (DASDAE/dascore#1833). dascore 1.0.0b1 reads text otherwise, and dasrust's Python keeps its reading until dascore changes:
@@ -262,7 +268,9 @@ Where the Rust API matches text, a string is a Unix-style glob pattern, one with
 - A set's or a list's items are text, not patterns: `station=["AB*"]` keeps no channel of a patch there, and `["AB01", "CD*"]` keeps only `AB01`'s; on a spool's attrs, `station={"AB01", "CD*"}` selects only `AB01`.
 - `[!...]` is a set holding `!`, where the Rust API reads it as one character outside the set, as `[^...]` reads in both: `AB0[!1]` matches `AB01` there and `AB02` here.
 
-Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`.
+A list of text with no `*`, `?` or `[` means the same in both, and a selection by it derives dascore's id. A list holding a pattern does not, so its id is derived from its items under a tag of its own (`{"$glob": [...]}`, a key dascore's ids give no value): `["A*"]` and the literal `Query::Equal("A*")`, which dascore's `["A*"]` is, take different labels and derive different ids.
+
+Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`, and `crates/dasrust/src/patch.rs::tests::a_literal_and_a_pattern_derive_their_own_ids`.
 
 ### A spool selects its text coordinates by text
 

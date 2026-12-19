@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 use dasrust_core::coords::Coord;
 use dasrust_core::error::Kind;
 use dasrust_core::manager::{CoordManager, reshape};
+use dasrust_core::units::{self, num::Num, registry::Reads};
 use dasrust_core::values::CoordDType;
 use dasrust_core::values::text::py_list;
 use ndarray::ArrayViewD;
@@ -263,29 +264,37 @@ impl Patch {
     }
 
     /// This patch with these attributes set (`Patch.update_attrs`): raw, as
-    /// nothing here validates them, and where one changed, the data id
-    /// dascore derives for the change, unless the change states its own.
+    /// nothing here validates them but the data's units, spelled as dascore
+    /// spells them, and where one changed, the data id dascore derives for
+    /// the change, unless the change states its own.
     pub fn update_attrs<K: AsRef<str>, V: Into<Value>>(
         &self,
         changes: impl IntoIterator<Item = (K, V)>,
     ) -> Result<Patch> {
         let before = self.attrs();
         let mut attrs = before.clone();
-        let mut named: Vec<String> = vec![];
+        // as given, as dascore's id holds the units it read before spelling;
+        // a name given twice its last value, as a keyword is given once
+        let mut params: Vec<(String, Value)> = vec![];
         for (name, value) in changes {
-            let name = name.as_ref();
-            attrs.insert(name, value);
-            if !UNSTAMPED.contains(&name) && !named.iter().any(|n| n == name) {
-                named.push(name.to_string());
+            let (name, value) = (name.as_ref(), value.into());
+            let held = match name {
+                "data_units" => spelled_units(value.clone()),
+                _ => value.clone(),
+            };
+            attrs.insert(name, held);
+            if UNSTAMPED.contains(&name) {
+                continue;
+            }
+            match params.iter_mut().find(|(n, _)| n == name) {
+                Some(param) => param.1 = value,
+                None => params.push((name.to_string(), value)),
             }
         }
-        let params: Vec<(String, Value)> = (named.into_iter())
-            .map(|name| {
-                let value = attrs.get(&name).cloned().expect("an attribute set");
-                (name, value)
-            })
-            .collect();
-        let changed = (params.iter()).any(|(name, value)| !equal(before.get(name), Some(value)));
+        let changed = (params.iter()).any(|(name, given)| {
+            let (was, now) = (before.get(name), attrs.get(name));
+            !equal(was, now) || (name == "data_units" && !one_quantity(was, given))
+        });
         let given = attrs.get("data_id") != before.get("data_id");
         if changed && !given {
             let operation = ids::update_operation(&params);
@@ -436,6 +445,36 @@ fn loose_moved(before: &CoordManager, after: &CoordManager) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Units text as dascore's attrs hold it (`get_quantity_str`), through
+/// the units core: empty text none, and as given the text the core leaves
+/// to pint, or that pint cannot hash, which dascore refuses.
+fn spelled_units(value: Value) -> Value {
+    let Value::Str(text) = &value else {
+        return value;
+    };
+    match units::spelling(text, &mut Reads::default()) {
+        Some(Some(spelling)) if spelling.hashes => Value::Str(spelling.shown.into()),
+        Some(None) => Value::Null,
+        _ => value,
+    }
+}
+
+/// Whether units held and units given read as one quantity, as dascore
+/// compares them, where they are spelled alike: `nmile`, a nanomile, is
+/// spelled `nmi`, a nautical mile. Units the core leaves to pint compare
+/// as text, and so are one.
+fn one_quantity(held: Option<&Value>, given: &Value) -> bool {
+    let (Some(Value::Str(held)), Value::Str(given)) = (held, given) else {
+        return true;
+    };
+    match units::factors(Some(held), Some(given), &mut Reads::default()) {
+        Some(Some([mult, add, scale])) => (mult.add(add))
+            .and_then(|one| one.mul(scale))
+            .is_some_and(|one| one.same(Num::Int(1))),
+        Some(None) | None => true,
+    }
 }
 
 #[cfg(test)]
@@ -688,6 +727,69 @@ mod tests {
         );
         assert_eq!(refused(patch.transpose(&["time"])), Kind::Parameter);
         assert_eq!(refused(patch.transpose(&["time", "time"])), Kind::Parameter);
+    }
+
+    #[test]
+    fn a_literal_and_a_pattern_derive_their_own_ids() {
+        // labels a literal and a pattern each gather, the pattern one more
+        let coords = manager(
+            &["channel", "time"],
+            vec![
+                ("channel", None, range(0i64, 1, 4, None).unwrap()),
+                ("time", None, exact_time(0, Ratio::from(1), 1).unwrap()),
+                (
+                    "station",
+                    Some("channel"),
+                    labels(&["A*", "B", "A*", "AB"]).unwrap(),
+                ),
+            ],
+        );
+        let data = Data::from_vec(vec![0f32, 1.0, 2.0, 3.0], vec![4, 1]).unwrap();
+        let attrs = [("data_id", "base")].into_iter().collect();
+        let patch = Patch::new(data, coords.unwrap(), attrs).unwrap();
+        let id = |query: Query| {
+            let out = patch.select(&[("station", query)]).unwrap();
+            (values(&out), data_id(&out).cloned())
+        };
+        let (literal, pattern) = (
+            id(Query::Equal("A*".into())),
+            id(Query::In(vec!["A*".into()])),
+        );
+        assert_eq!(
+            (literal.0, pattern.0),
+            (vec![0.0, 2.0], vec![0.0, 2.0, 3.0])
+        );
+        assert_ne!(literal.1, pattern.1);
+    }
+
+    #[test]
+    fn the_datas_units_are_held_as_dascore_spells_them() {
+        let units = |given: &str| {
+            let out = identified().update_attrs([("data_units", given)]).unwrap();
+            out.attrs().get("data_units").cloned()
+        };
+        assert_eq!(units("m/s"), Some(Value::from("m / s")));
+        assert_eq!(units(""), Some(Value::Null));
+        assert_eq!(units("2 m"), Some(Value::from("2 m")));
+        let read = |given: &str| {
+            let out = identified().update_attrs([("data_units", given)]).unwrap();
+            data_id(&out).cloned()
+        };
+        assert_eq!(read("m/s"), read("meter / second"));
+        assert_ne!(read("m/m"), read("dimensionless"));
+        // a change of quantity, spelled alike, is a change
+        let then = |held: &str, given: &str| {
+            let base = identified().update_attrs([("data_units", held)]).unwrap();
+            let out = base.update_attrs([("data_units", given)]).unwrap();
+            data_id(&out) != data_id(&base)
+        };
+        assert!(then("nmi", "nmile"));
+        assert!(!then("m/s", "m / s"));
+        assert!(!then("degC", "degC"));
+        // a name given twice is its last value, as a keyword can be given once
+        let base = identified().update_attrs([("data_units", "m")]).unwrap();
+        let twice = base.update_attrs([("data_units", "km"), ("data_units", "m")]);
+        assert_eq!(data_id(&twice.unwrap()), data_id(&base));
     }
 
     #[test]

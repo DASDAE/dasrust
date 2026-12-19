@@ -214,7 +214,7 @@ def _assert_spool(
     whose patches dasrust's read gave as `patches`; its members are made by
     `members`, and each spool's members are read after it where `realize`.
     """
-    steps = [(q, False) if isinstance(q, dict) else q for q in steps]
+    steps = _stepped(steps)
     rust = run(RUST.spool, patches, steps, realize, members, path)
     python = _python(patches, steps, realize, members)
     if python.error is not None:
@@ -241,6 +241,11 @@ def _matched(patch, name, query):
     patterns = [t.replace("[^", "[!") for t in texts]
     labels = [str(x) for x in np.asarray(patch.coords.get_array(name)).ravel()]
     return [x for x in labels if any(fnmatchcase(x, p) for p in patterns)]
+
+
+def _stepped(steps):
+    """Steps as the hook takes them, a dict a selection by value."""
+    return [(q, False) if isinstance(q, dict) else q for q in steps]
 
 
 def _same_members(rust, patches):
@@ -707,12 +712,17 @@ class TestRefusals:
             {"network": [np.nan]},
             {"network": [None]},
             {"time": (np.nan, None)},
+            {"channel": ["0"]},
+            {"channel": [0]},
+            {"channel": []},
+            {"time": ["0", "1", "2"]},
+            {"time": [0, 1, 2]},
         ],
     )
     def test_selectors(self, queries):
-        """Unknown names; a coordinate of no text given other than a range;
-        ranges of no bound, of two kinds or reversed; values the index
-        cannot type.
+        """Unknown names; a coordinate of no text given other than a range,
+        or a list of other than two items; ranges of no bound, of two kinds
+        or reversed; values the index cannot type.
         """
         _assert_spool(_traces(0), queries)
 
@@ -760,6 +770,26 @@ class TestDeviations:
         with pytest.raises(TypeError, match="does not select labels of datetime64"):
             RUST.spool(patches, [({"time": (0, 2e9)}, False)])
 
+    @pytest.mark.parametrize("items", [["0", "1"], [0, 1]])
+    def test_two_items_on_a_coordinate_are_no_range(self, items):
+        """A list of two items on a coordinate of no text is its range's ends
+        to dascore; the Rust API refuses it as it refuses membership.
+        """
+        python = _python(_traces(0), [({"channel": items}, False)])
+        assert python.error is None
+        with pytest.raises(dasrust.exceptions.InvalidSpoolQueryError):
+            RUST.spool(_traces(0), [({"channel": items}, False)])
+
+    def test_a_set_on_a_coordinate_is_a_list(self):
+        """A set of labels on a coordinate of no text is membership, which
+        dascore refuses; the Rust API takes its labels as a list, which
+        dascore refuses where it holds other than two.
+        """
+        python = _python(_traces(0), [({"channel": {"0"}}, False)])
+        assert isinstance(python.error, dasrust.exceptions.InvalidSpoolQueryError)
+        with pytest.raises(dasrust.exceptions.ParameterError, match="length 2"):
+            RUST.spool(_traces(0), [({"channel": {"0"}}, False)])
+
     def test_numbers_select_times_no_member_left_holds(self):
         """The refusal is judged on the members a selection kept: where none
         holds times, numbers select the others' numbers, as in dascore.
@@ -775,6 +805,31 @@ class TestDeviations:
         _assert_spool([timed, numbered], {"tag": "b"}, {"time": (2.0, 4.0)})
         with pytest.raises(TypeError, match="does not select labels"):
             RUST.spool([timed, numbered], [({"time": (2.0, 4.0)}, False)])
+
+    def test_numbers_select_times_no_member_a_replay_kept_holds(self):
+        """The members a selection kept are those its replay keeps: a row
+        whose samples a cut left outside a range holds no member.
+        """
+        start = np.datetime64("2024-01-01", "ns")
+        numbered = dasrust.Patch(
+            data=np.zeros((10, 6)),
+            coords={"x": np.arange(10), "time": np.arange(6)},
+            dims=("x", "time"),
+        )
+        timed = dasrust.Patch(
+            data=np.zeros((10, 6)),
+            coords={
+                "x": np.arange(5, 15),
+                "time": start + np.arange(6) * np.timedelta64(1, "s"),
+            },
+            dims=("x", "time"),
+        )
+        steps = [({"x": (5, None)}, True), {"x": (0, 9)}, {"time": (2, 4)}]
+        _assert_spool([numbered, timed], *steps)
+        assert RUST.spool([numbered, timed], _stepped(steps))[1][0]["data"].shape == (
+            5,
+            3,
+        )
 
     def test_text_does_not_select_times(self):
         """Text on an attr of times is a time to dascore; the Rust spool
@@ -838,6 +893,26 @@ class TestDeviations:
         later = {"time": (START + np.timedelta64(61, "s"), None)}
         rust = RUST.spool(patches, [*steps, (later, False)], True, members)
         _same_members(rust, list(dasrust.spool(trimmed).select(**later)))
+
+    @pytest.mark.parametrize("label", ["*", ["A", "B"]])
+    def test_riders_restated_by_text_still_resolve(self, label):
+        """Text matching every label a cut left keeps the rows it restated
+        to read them, whose other riders a later range still reads: as
+        dascore selects without the text.
+        """
+        patch = dasrust.Patch(
+            data=np.arange(3.0),
+            coords={
+                "x": np.arange(3),
+                "label": ("x", np.array(["A", "B", "C"])),
+                "y": ("x", np.array([0.0, 5.0, 1.0])),
+            },
+            dims=("x",),
+        )
+        cut, later = {"x": (0, 1)}, {"y": (0, 10)}
+        rust = RUST.spool([patch], _stepped([cut, {"label": label}, later]))
+        _same_members(rust, _python([patch], _stepped([cut, later])).value[1])
+        assert list(rust[1][0]["coords"]["y"]["values"]) == [0.0, 5.0]
 
     def test_read_traces_select_by_their_codes(self):
         """Read traces select by their text coordinates, members lazy until

@@ -309,7 +309,7 @@ fn same(a: &Coord, b: &Coord) -> bool {
             Arc::ptr_eq(x, y) || query::equal(x, y).unwrap_or(false)
         }
         (Coord::Text(x), Coord::Text(y)) => {
-            let width = |c: &StringCoord| (c.store.dtype.clone(), c.store.big_endian);
+            let width = |c: &StringCoord| (c.store().dtype.clone(), c.store().big_endian);
             width(x) == width(y) && x.shape() == y.shape() && x.values() == y.values()
         }
         _ => false,

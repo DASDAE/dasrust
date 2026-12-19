@@ -183,7 +183,7 @@ fn coord_out<'py>(py: Python<'py>, dims: &[String], coord: &Coord) -> PyResult<B
             out.set_item("step", step)?;
         }
         Coord::Text(t) => {
-            out.set_item("values", store_array(py, &t.store)?)?;
+            out.set_item("values", store_array(py, t.store())?)?;
             out.set_item("units", none(py))?;
             out.set_item("step", none(py))?;
         }

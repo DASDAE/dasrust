@@ -95,7 +95,7 @@ fn texts(coord: &Coord) -> (Vec<String>, DType) {
         panic!("not a string coordinate: {coord:?}")
     };
     let n = t.values().len();
-    ((0..n).map(|i| t.text(i)).collect(), t.store.dtype.clone())
+    ((0..n).map(|i| t.text(i)).collect(), t.store().dtype.clone())
 }
 
 fn numeric(coord: &Coord) -> &Arc<NumericCoord> {

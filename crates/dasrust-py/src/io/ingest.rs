@@ -679,7 +679,7 @@ impl<'py> Ingest<'py> {
         for entry in &patch.coords.entries {
             let def = match &entry.coord {
                 Held::Numeric(c) => Defined::of_numeric(c, self.limit).raised(py)?,
-                Held::Text(t) => Defined::of_text(t, &t.store.descr()),
+                Held::Text(t) => Defined::of_text(t, &t.store().descr()),
             };
             if def.run_count.unwrap_or(0) > 1 && def.runs.is_empty() {
                 let count = def.run_count.unwrap_or(0);

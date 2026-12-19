@@ -395,7 +395,7 @@ impl Patterns {
 }
 
 /// Whether text is a pattern: it holds one of the characters a glob reads.
-fn is_pattern(text: &str) -> bool {
+pub(crate) fn is_pattern(text: &str) -> bool {
     text.contains(['*', '?', '['])
 }
 

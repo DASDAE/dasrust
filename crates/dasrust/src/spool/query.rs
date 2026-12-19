@@ -367,6 +367,9 @@ fn shaped(name: &str, query: &Query) -> Result<Option<Range>> {
         Query::Range(r) => Ok(Some(*r)),
         Query::Value(Value::Null) => Ok(None),
         Query::Equal(label) | Query::Glob(label) => Err(not_a_range(name, &py_repr(label))),
+        // a list dascore reads as a range's ends, which takes two
+        Query::In(labels) if labels.len() != 2 => Err(not_two(name)),
+        Query::Value(Value::List(items)) if items.len() != 2 => Err(not_two(name)),
         Query::In(labels) => Err(not_a_range(name, &py_list(labels))),
         Query::Value(value) => Err(not_a_range(name, &shown(value))),
     }
@@ -609,6 +612,15 @@ fn not_a_range(name: &str, got: &str) -> Error {
          open ends); scalar, membership, and boolean-mask values are not supported. Got {got}.",
         py_repr(name)
     ))
+}
+
+/// dascore's refusal of a list of other than two items on a coordinate.
+fn not_two(name: &str) -> Error {
+    let message = format!(
+        "Coordinate range for {} must be a length 2 sequence.",
+        py_repr(name)
+    );
+    Error::select(Kind::Parameter, message)
 }
 
 /// `Patch::select`'s refusal of a number as the end of a range of times.

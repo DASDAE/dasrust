@@ -13,9 +13,22 @@ use crate::values::{DType, Store};
 /// is its code points as Python holds them, a lone surrogate among them,
 /// written as UTF-8 writes any code point: valid text is its UTF-8, and
 /// byte order is code point order.
+///
+/// Its store is read, not replaced, so the data id hashed of it stays its:
+///
+/// ```compile_fail
+/// use std::sync::Arc;
+/// use dasrust_core::coords::string::StringCoord;
+/// use dasrust_core::values::{DType, Store};
+///
+/// let mut coord = StringCoord::of_labels(&["A"]).unwrap();
+/// let _ = coord.data_id();
+/// coord.store = Arc::new(Store::new(DType::Str(2), false, vec![1], vec![65, 0, 0, 0, 0, 0, 0, 0]));
+/// ```
 #[derive(Debug)]
 pub struct StringCoord {
-    pub store: Arc<Store>,
+    /// Private, so the labels and id made of it cannot outlive it.
+    store: Arc<Store>,
     values: Vec<Box<[u8]>>,
     /// The data id, hashed once: the labels never change.
     data_id: OnceLock<String>,
@@ -133,6 +146,11 @@ impl StringCoord {
 
     pub fn shape(&self) -> &[usize] {
         &self.store.shape
+    }
+
+    /// The store the labels are read from.
+    pub fn store(&self) -> &Arc<Store> {
+        &self.store
     }
 
     /// A 0-d or empty shape.

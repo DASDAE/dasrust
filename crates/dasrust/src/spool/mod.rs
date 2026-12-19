@@ -54,6 +54,15 @@ struct Inner {
     rows: OnceLock<Vec<i64>>,
 }
 
+/// Whether a patch holds no sample along a dimension of a text asked.
+fn emptied(patch: &Patch, asked: &[(Arc<str>, Query)]) -> bool {
+    let along = |dim: &String| patch.dims().iter().position(|d| d == dim);
+    (asked.iter())
+        .filter_map(|(name, _)| patch.coords().entry(name))
+        .flat_map(|entry| entry.dims.iter().filter_map(along))
+        .any(|axis| patch.shape()[axis] == 0)
+}
+
 /// What a spool's rows stand for: the patch of each.
 pub(crate) trait Source: Send + Sync {
     /// The patch of a row, untrimmed.
@@ -62,6 +71,13 @@ pub(crate) trait Source: Send + Sync {
     /// The merge whose outputs the rows are, where they are one's.
     fn merged(&self) -> Option<&crate::merge::Merged> {
         None
+    }
+
+    /// Whether the rows restate others', whose riders a cut left of
+    /// unknown range though no selection is left to apply, as dascore's
+    /// plan rows are.
+    fn restated(&self) -> bool {
+        false
     }
 }
 
@@ -92,6 +108,10 @@ impl Source for Restated {
         let row =
             found.ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))?;
         self.spool.member(*row)
+    }
+
+    fn restated(&self) -> bool {
+        true
     }
 }
 
@@ -309,16 +329,17 @@ impl Spool {
             }
             if fit != Fit::None {
                 trimmed |= fit == Fit::Some;
-                kept.push(i);
+                kept.push((i, fit));
                 members.push(member);
             }
         }
         if !trimmed {
+            // the rows fixed anew, which `narrowed` would not refilter
             let mut spec = self.0.view.spec.clone();
-            spec.ids = Some(Arc::new(kept.iter().map(|&i| ids[i]).collect()));
+            spec.ids = Some(Arc::new(kept.iter().map(|&(i, _)| ids[i]).collect()));
             return Ok(Spool(Arc::new(Inner {
                 source: self.0.source.clone(),
-                view: self.0.view.narrowed(spec),
+                view: self.0.view.with(spec),
                 steps: self.0.steps.clone(),
                 rows: OnceLock::new(),
             })));
@@ -327,12 +348,18 @@ impl Spool {
             .map(|(name, query)| (&**name, query.clone()))
             .collect();
         let (mut patches, mut paths) = (vec![], vec![]);
-        for (i, member) in kept.into_iter().zip(members) {
+        for ((i, fit), member) in kept.into_iter().zip(members) {
             let member = match member {
                 Some(made) => made,
                 None => self.member(ids[i])?,
             };
-            patches.push(member.select(&queries)?);
+            let patch = member.select(&queries)?;
+            // texts each matching some labels of one dimension, none alike,
+            // keep none, as they do one select after another
+            if fit == Fit::Some && emptied(&patch, asked) {
+                continue;
+            }
+            patches.push(patch);
             paths.push(rows.rows.source_path.value(i));
         }
         let rows = memory::rows(&patches, &paths)?;
@@ -340,13 +367,13 @@ impl Spool {
     }
 
     /// The coordinate variants the rows a selection kept hold, where one
-    /// has narrowed the base.
+    /// has narrowed the base: the rows its replay keeps, as members.
     fn held(&self) -> Result<Option<Meta>> {
         let spec = &self.0.view.spec;
         if spec.preds.is_empty() && spec.log.is_empty() && spec.ids.is_none() {
             return Ok(None);
         }
-        Ok(Some(meta_of(&*self.0.view.ordered()?)))
+        Ok(Some(meta_of(&*self.realized()?)))
     }
 
     /// The spool of the samples these select of each member
@@ -366,7 +393,8 @@ impl Spool {
     /// from the members (`_resolving`, `load_coords`): a spool of the
     /// members as they are, with no selection left to apply.
     fn resolving(&self, bounded: &[&str]) -> Result<Spool> {
-        if self.0.steps.is_empty() || bounded.is_empty() {
+        let cut = !self.0.steps.is_empty() || self.0.source.restated();
+        if !cut || bounded.is_empty() {
             return Ok(self.clone());
         }
         // which names ride is the base's to say, before any row is read
@@ -390,7 +418,7 @@ impl Spool {
                 };
                 let def = match member.coords().entry(name).map(|e| &e.coord) {
                     Some(Coord::Numeric(c)) => Def::of_numeric(c, MAX_INDEX_RUNS)?,
-                    Some(Coord::Text(t)) => Def::of_text(t, &t.store.descr()),
+                    Some(Coord::Text(t)) => Def::of_text(t, &t.store().descr()),
                     None => continue,
                 };
                 snapped.insert((i, Arc::from(*name)), def);

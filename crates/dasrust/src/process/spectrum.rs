@@ -12,10 +12,10 @@ use dasrust_core::kernels::dense::Dense;
 use dasrust_core::kernels::lanes;
 use dasrust_core::kernels::ops::Float;
 use dasrust_core::kernels::spectral::Spectral;
-use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::build::{Input, get_coord_manager};
-use dasrust_core::manager::index::{Item, Key, index_coord};
+use dasrust_core::manager::index::{Item, index_coord};
 use dasrust_core::manager::reshape::{disassociate, drop_coords, nested};
+use dasrust_core::manager::{CoordManager, Entry};
 use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::text::{py_repr, py_tuple};
 use dasrust_core::values::{FloatTy, Num};
@@ -483,19 +483,14 @@ pub(super) fn whole(coords: &CoordManager, real: &str, dims: &[String]) -> Resul
     Err(refused(Kind::Parameter, message))
 }
 
-/// The first `kept` labels of a dimension, the same as before, or of what
-/// rides one, read again as dascore reads what a selection leaves of it.
-fn cut(coord: &Coord, kept: usize, rides: bool) -> Result<Coord> {
+/// The first `kept` labels of a coordinate.
+fn cut(coord: &Coord, kept: usize) -> Result<Coord> {
     if coord.length()? <= kept {
         return Ok(coord.clone());
     }
     let stop = Some(kept as i64);
-    let slice = Slice { stop, ..Slice::ALL };
-    let item = match rides {
-        true => Item::Tuple(vec![Key::Slice(slice)]),
-        false => Item::Plain(slice),
-    };
-    Ok(index_coord(coord, &item, MAX_INDEX_RUNS)?)
+    let slice = Item::Plain(Slice { stop, ..Slice::ALL });
+    Ok(index_coord(coord, &slice, MAX_INDEX_RUNS)?)
 }
 
 /// The coordinates a spectrum along `dims` came from, and the samples each
@@ -512,7 +507,19 @@ fn restored(
             transformed to Fourier domain with dft method.";
         return Err(refused(Kind::NotImplemented, message));
     }
-    let mut inputs: Vec<Input> = held.entries.iter().map(Input::of).collect();
+    let mut entries = held.entries.clone();
+    let mut back = |from: &str, name: &str, dim: &str, coord: Coord| {
+        entries.retain(|entry| entry.name != from);
+        let entry = Entry {
+            name: name.into(),
+            dims: vec![dim.into()],
+            coord,
+        };
+        match entries.iter_mut().find(|held| held.name == name) {
+            Some(held) => *held = entry,
+            None => entries.push(entry),
+        }
+    };
     let mut sizes = vec![];
     for dim in dims {
         let new = inverse(dim);
@@ -535,9 +542,7 @@ fn restored(
             Some(entry) => entry.coord.length()?,
             None => length,
         };
-        inputs.retain(|input| input.name != at);
-        let own = cut(coord, kept, false)?;
-        put(&mut inputs, nested(&new, vec![new.clone()], own));
+        back(&at, &new, &new, cut(coord, kept)?);
         sizes.push(length);
         let prefix = parked(&new, "");
         let riders: Vec<&str> = (held.entries.iter())
@@ -546,9 +551,7 @@ fn restored(
         for name in riders {
             let at = parked(&new, name);
             // of a spectrum dascore made, with blanks beside the padding
-            let coord = cut(held.coord(&at)?, kept, true)?;
-            inputs.retain(|input| input.name != at);
-            put(&mut inputs, nested(name, vec![new.clone()], coord));
+            back(&at, name, &new, cut(held.coord(&at)?, kept)?);
         }
     }
     let renamed = |dim: &String| match dims.contains(dim) {
@@ -556,7 +559,7 @@ fn restored(
         false => dim.clone(),
     };
     let made = patch.dims().iter().map(renamed).collect();
-    let made = get_coord_manager(&inputs, Some(made), None, &[], MAX_INDEX_RUNS)?;
+    let made = CoordManager::new(made, entries, false)?;
     let (made, _) = drop_coords(&Arc::new(made), dims)?;
     Ok((Arc::unwrap_or_clone(made), sizes))
 }

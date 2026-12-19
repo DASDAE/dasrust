@@ -50,3 +50,13 @@ fn samples_of_a_read_patch_transpose_before_they_load() {
         .unwrap();
     transposed(&part, 10..20);
 }
+
+#[test]
+fn new_attrs_share_the_patchs_load() {
+    let patch = &scan(MSEED).unwrap()[0];
+    let tagged = patch.update_attrs([("tag", "x")]).unwrap();
+    patch.load().unwrap();
+    assert!(tagged.is_loaded());
+    let at = patch.view::<i32>().unwrap().as_ptr();
+    assert_eq!(tagged.view::<i32>().unwrap().as_ptr(), at);
+}

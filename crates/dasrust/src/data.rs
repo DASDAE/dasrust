@@ -67,10 +67,8 @@ fn native<T: Element>() -> CoordDType {
 pub struct Data {
     recipe: Recipe,
     shape: Vec<usize>,
-    /// The array in memory: the caller's, or the recipe filled.
-    loaded: OnceLock<Dense>,
-    /// Held while the recipe fills, so threads viewing at once fill it once.
-    filling: Mutex<()>,
+    /// The array in memory, shared by the data's clones.
+    loaded: Arc<Cache>,
     /// The native readers of the files a read's recipe names, shared by
     /// the patches of one read.
     readers: Option<Arc<Natives>>,
@@ -82,7 +80,6 @@ impl Clone for Data {
             recipe: self.recipe.slice(&[]),
             shape: self.shape.clone(),
             loaded: self.loaded.clone(),
-            filling: Mutex::new(()),
             readers: self.readers.clone(),
         }
     }
@@ -96,6 +93,16 @@ impl std::fmt::Debug for Data {
             .field("loaded", &self.is_loaded())
             .finish()
     }
+}
+
+/// The array a data's samples make in memory, the caller's or the recipe
+/// filled: shared by the data's clones, so a fill by any is seen by all,
+/// and filled once.
+#[derive(Default)]
+struct Cache {
+    dense: OnceLock<Dense>,
+    /// Held while the recipe fills, so clones viewing at once fill it once.
+    filling: Mutex<()>,
 }
 
 /// An Arrow buffer's bytes as a memory source reads them.
@@ -233,15 +240,14 @@ impl Data {
     }
 
     fn of(recipe: Recipe, shape: Vec<usize>, dense: Option<Dense>) -> Data {
-        let loaded = OnceLock::new();
+        let loaded = Arc::new(Cache::default());
         if let Some(dense) = dense {
-            let _ = loaded.set(dense);
+            let _ = loaded.dense.set(dense);
         }
         Data {
             recipe,
             shape,
             loaded,
-            filling: Mutex::new(()),
             readers: None,
         }
     }
@@ -256,7 +262,7 @@ impl Data {
 
     /// Whether the samples are in memory, so viewing them reads nothing.
     pub fn is_loaded(&self) -> bool {
-        self.loaded.get().is_some()
+        self.loaded.dense.get().is_some()
     }
 
     /// Read the samples into memory, once.
@@ -289,6 +295,7 @@ impl Data {
         let shape = spans.iter().map(|(a, z)| z - a).collect();
         let dense = self
             .loaded
+            .dense
             .get()
             .map(|d| dense_window(d, spans))
             .transpose()?;
@@ -322,7 +329,7 @@ impl Data {
     pub(crate) fn transposed(&self, order: &[usize]) -> Result<Data> {
         let axes: Vec<i64> = order.iter().map(|&a| a as i64).collect();
         let shape = order.iter().map(|&a| self.shape[a]).collect();
-        let dense = self.loaded.get().map(|d| {
+        let dense = self.loaded.dense.get().map(|d| {
             let shape = order.iter().map(|&a| d.shape()[a]).collect();
             let strides = order.iter().map(|&a| d.strides()[a]).collect();
             Dense::viewing(d.buffer().clone(), d.offset(), shape, strides, d.itemsize())
@@ -341,11 +348,11 @@ impl Data {
     }
 
     fn loaded(&self) -> Result<&Dense> {
-        if let Some(dense) = self.loaded.get() {
+        if let Some(dense) = self.loaded.dense.get() {
             return Ok(dense);
         }
-        let _filling = locked(&self.filling);
-        if let Some(dense) = self.loaded.get() {
+        let _filling = locked(&self.loaded.filling);
+        if let Some(dense) = self.loaded.dense.get() {
             return Ok(dense);
         }
         let readers: &dyn Readers = match &self.readers {
@@ -353,7 +360,7 @@ impl Data {
             None => &NoReaders,
         };
         let dense = fill::prepare(&self.recipe)?.dense(&mut Unread, readers)?;
-        Ok(self.loaded.get_or_init(|| dense))
+        Ok(self.loaded.dense.get_or_init(|| dense))
     }
 }
 
@@ -764,7 +771,7 @@ mod tests {
     }
 
     #[test]
-    fn threads_viewing_at_once_fill_once() {
+    fn clones_viewing_at_once_fill_once() {
         let reads_of = |threads: usize| {
             let region = Arc::new(Slow {
                 bytes: [1.5f32; 8].iter().flat_map(|v| v.to_ne_bytes()).collect(),
@@ -783,15 +790,32 @@ mod tests {
             let barrier = Barrier::new(threads);
             std::thread::scope(|scope| {
                 for _ in 0..threads {
-                    scope.spawn(|| {
+                    let (data, barrier) = (data.clone(), &barrier);
+                    scope.spawn(move || {
                         barrier.wait();
                         assert_eq!(data.view::<f32>().unwrap().sum(), 12.0);
                     });
                 }
             });
+            assert!(data.is_loaded());
             region.reads.load(Ordering::Relaxed) - before
         };
         assert_eq!(reads_of(8), reads_of(1));
+    }
+
+    #[test]
+    fn clones_share_one_fill() {
+        let constant = Source::Constant(Constant {
+            value: Num::PyFloat(0.5),
+            dtype: native::<f64>(),
+        });
+        let recipe = Recipe::of_source(constant, vec![3], vec![0], vec![3]);
+        let data = Data::lazy(recipe).unwrap();
+        let clone = data.clone();
+        data.load().unwrap();
+        assert!(clone.is_loaded());
+        let at = data.view::<f64>().unwrap().as_ptr();
+        assert_eq!(clone.view::<f64>().unwrap().as_ptr(), at);
     }
 
     #[test]

@@ -273,6 +273,33 @@ fn riders_in_units_spelled_two_ways_join() {
     );
 }
 
+/// A grid in units spelled out joins the id as dascore spells the
+/// quantity, `[1, "m"]` for "meter": dascore 1.0.0b1's id for these
+/// members, whose second moves onto the grid.
+#[test]
+fn a_grid_in_units_spelled_out_joins_the_id_abbreviated() {
+    let at = |start: f64, k: usize| {
+        let distance = range(start, 1.0, 5, Some("meter")).unwrap();
+        let coords = manager(&["distance"], vec![("distance", None, distance)]).unwrap();
+        let attrs: Attrs = [
+            ("data_id", Value::from(format!("id{k}"))),
+            ("origin_id", Value::from(format!("o{k}"))),
+        ]
+        .into_iter()
+        .collect();
+        Patch::new(
+            Data::from_vec(vec![0f32; 5], vec![5]).unwrap(),
+            coords,
+            attrs,
+        )
+        .unwrap()
+    };
+    let [out] =
+        <[Patch; 1]>::try_from(merge(&[at(0.0, 0), at(5.1, 1)], "distance").unwrap()).unwrap();
+    let id = out.attrs().get("data_id");
+    assert_eq!(id, Some(&Value::from("b4b4f55c65f8e73f4f3fd7ec29108147")));
+}
+
 #[test]
 fn units_spelled_two_ways_merge_as_one() {
     let out = merge(&[along(5, 5, "meter"), along(0, 5, "m")], "distance").unwrap();

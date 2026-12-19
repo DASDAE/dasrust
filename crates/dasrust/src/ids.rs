@@ -138,12 +138,16 @@ pub(crate) fn label_block(descr: &str, n: usize, bytes: &[u8]) -> Json {
     tagged("$dict", Json::List(vec![pair]))
 }
 
-/// A unit string as `encode` spells the quantity it reads as: the
-/// magnitude it starts with, else 1, then its symbols. The quantity is
-/// the string evaluated, so its magnitude is a float where it divides or
-/// takes a power no whole number gives, as Python's arithmetic makes one.
+/// A unit string as `encode` spells the quantity it reads as
+/// (`f"{units:~}"`): spelled as dascore spells it, abbreviated, "m" for
+/// "meter", where the core reads it; then the magnitude it starts with,
+/// else 1, and its symbols. The quantity is the string evaluated, so its
+/// magnitude is a float where it divides or takes a power no whole number
+/// gives, as Python's arithmetic makes one.
 #[cfg(feature = "spool")]
 fn quantity(units: &str) -> Json {
+    let spelled = dasrust_core::units::spelled(units, &mut Default::default()).flatten();
+    let units = spelled.as_deref().unwrap_or(units);
     let (stated, symbols) = match units.split_once(' ') {
         Some((head, rest)) if head.parse::<f64>().is_ok() => (Some(head), rest),
         _ if units.parse::<f64>().is_ok() => (Some(units), ""),

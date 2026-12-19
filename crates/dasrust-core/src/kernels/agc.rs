@@ -5,17 +5,17 @@
 //! behind it, or its largest magnitude. A window running off an end reads
 //! the samples reflected there. A sample not finite counts in no window.
 
-use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Zip};
-use std::collections::VecDeque;
+use ndarray::{ArrayD, ArrayViewD, Zip};
 
 use super::correlate::{Correlation, correlated};
 use super::edges::Mode;
-use super::lanes::{Sample, map_lanes};
-use super::ops::Norm;
+use super::lanes::Sample;
+use super::ops::{Norm, Reduction};
+use super::windows::{self, Windows};
 
-/// Each sample over the norm of the `window` samples centred on it, along
-/// `axis`; None for `Norm::Bit`, which has no window, no samples, or squares
-/// past the data's float.
+/// Each sample over the norm of the `window` samples centred on it, an odd
+/// number, along `axis`; None for `Norm::Bit`, which has no window, for no
+/// samples, and for the largest of more than a lane has.
 pub fn scaled<T: Sample>(
     x: &ArrayViewD<'_, T>,
     axis: usize,
@@ -25,9 +25,7 @@ pub fn scaled<T: Sample>(
     let filled = x.mapv(|v| if v.is_finite() { v.abs() } else { T::zero() });
     let norms = match norm {
         Norm::Bit => return None,
-        Norm::Max => map_lanes(&filled.view(), axis, |lane, out| {
-            extremes(lane, out, window)
-        }),
+        Norm::Max => extremes(&filled.view(), axis, window)?,
         Norm::L1 => means(x, &filled, axis, window)?,
         Norm::L2 => means(x, &filled.mapv(|v| v * v), axis, window)?.mapv(T::sqrt),
     };
@@ -55,9 +53,27 @@ fn means<T: Sample>(
         cval: 0.0,
         ends: None,
     }];
-    let counts = x.mapv(|v| if v.is_finite() { T::one() } else { T::zero() });
-    let mut out = correlated(&passes, &powers.view())?;
-    let counts = correlated(&passes, &counts.view())?;
+    let marked = |test: &dyn Fn(T) -> bool, of: &ArrayViewD<'_, T>| {
+        let marks = of.mapv(|v| if test(v) { T::one() } else { T::zero() });
+        correlated(&passes, &marks.view())
+    };
+    // a power past the data's float takes the mean of its windows with it
+    let past = |v: T| v.is_infinite();
+    let mut out = if powers.iter().any(|&v| past(v)) {
+        let held = powers.mapv(|v| if past(v) { T::zero() } else { v });
+        let mut out = correlated(&passes, &held.view())?;
+        Zip::from(&mut out)
+            .and(&marked(&past, &powers.view())?)
+            .for_each(|sum, &over| {
+                if over > T::zero() {
+                    *sum = T::infinity();
+                }
+            });
+        out
+    } else {
+        correlated(&passes, &powers.view())?
+    };
+    let counts = marked(&|v| v.is_finite(), x)?;
     Zip::from(&mut out).and(&counts).for_each(|sum, &count| {
         // a window of no samples sums to zero as well
         *sum = *sum / if count == T::zero() { T::one() } else { count };
@@ -65,28 +81,26 @@ fn means<T: Sample>(
     Some(out)
 }
 
-/// The largest sample in the window of each, the lane reflected past its
-/// ends.
-fn extremes<T: Sample>(x: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, T>, window: usize) {
-    let (n, before) = (x.len(), (window / 2) as isize);
-    let sample = |at: isize| x[Mode::Reflect.source(at, n).expect("a sample reflected")];
-    // the samples of the window none after them reaches, the largest first
-    let mut held: VecDeque<(isize, T)> = VecDeque::new();
-    for at in -before..n as isize + (window as isize - 1 - before) {
-        let v = sample(at);
-        while held.back().is_some_and(|&(_, h)| h <= v) {
-            held.pop_back();
-        }
-        held.push_back((at, v));
-        let centre = at - (window as isize - 1 - before);
-        if centre < 0 {
-            continue;
-        }
-        while held.front().is_some_and(|&(k, _)| k < centre - before) {
-            held.pop_front();
-        }
-        out[centre as usize] = held.front().expect("a sample in the window").1;
-    }
+/// The largest magnitude in the window of each sample. A reflected sample
+/// is one its window holds already, so a window is cut at the ends.
+fn extremes<T: Sample>(
+    magnitudes: &ArrayViewD<'_, T>,
+    axis: usize,
+    window: usize,
+) -> Option<ArrayD<T>> {
+    let n = *magnitudes.shape().get(axis)?;
+    let windows = Windows {
+        op: Reduction::Max,
+        size: window,
+        step: 1,
+        before: window / 2,
+        first: window / 2,
+        valid: (n + 1).checked_sub(window)?,
+        total: n,
+        partial: true,
+        across: false,
+    };
+    Some(windows::reduce(magnitudes, axis, &windows)?.mapv(T::narrow))
 }
 
 #[cfg(test)]
@@ -108,6 +122,13 @@ mod tests {
             assert!((got - x / mean).abs() < 1e-15);
         }
         assert!(scaled(&x.view(), 1, Norm::Bit, 3).is_none());
+    }
+
+    #[test]
+    fn a_square_past_the_float_takes_its_windows_to_zero() {
+        let x = arr2(&[[1e20f32, 1.0, 1.0, 1.0]]).into_dyn();
+        let out = scaled(&x.view(), 1, Norm::L2, 3).unwrap();
+        assert_eq!(out.as_slice(), Some(&[0.0, 0.0, 1.0, 1.0][..]));
     }
 
     #[test]

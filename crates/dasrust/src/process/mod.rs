@@ -8,6 +8,7 @@ mod along;
 mod amount;
 mod calculus;
 mod call;
+mod dims;
 mod filter;
 mod level;
 mod notch;
@@ -16,6 +17,7 @@ mod taper;
 
 pub use amount::{Amount, Band};
 pub use calculus::{Differentiate, Integrate};
+pub use dims::Dims;
 pub use filter::PassFilter;
 pub use level::{Detrend, Norm, Normalize, Trend};
 pub use taper::{Edges, Taper};
@@ -42,6 +44,26 @@ impl Patch {
         self.made(coords, attrs, data)
     }
 }
+
+/// `body` with `T` the type of the samples of a `Float`.
+macro_rules! by_float {
+    ($float:expr, $t:ident => $body:expr) => {
+        match $float {
+            dasrust_core::kernels::ops::Float::F32 => {
+                type $t = f32;
+                $body
+            }
+            _ => {
+                type $t = f64;
+                $body
+            }
+        }
+    };
+}
+use by_float;
+
+/// Why `Data::floats` always views as its float.
+const PLACED: &str = "floats the engine reads in place";
 
 /// What dascore refuses, raised as `kind` with its message.
 fn refused(kind: Kind, message: impl Into<String>) -> Error {

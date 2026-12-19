@@ -39,13 +39,17 @@ pub fn mean(a: &[f64]) -> f64 {
     pairwise_sum(a) / a.len() as f64
 }
 
-/// `np.mean` of int64 values, which numpy casts and sums a buffer at a time.
+/// `np.mean` of int64 values (`mean_of_cast`).
 pub fn mean_of_ints(a: &[i64]) -> f64 {
+    let cast: Vec<f64> = a.iter().map(|&x| x as f64).collect();
+    mean_of_cast(&cast)
+}
+
+/// `np.mean` of integers, here cast to float64: numpy casts them, and sums
+/// them, a buffer at a time.
+pub fn mean_of_cast(a: &[f64]) -> f64 {
     const BUFFER: usize = 8192;
-    let sum = a.chunks(BUFFER).fold(0.0, |sum, chunk| {
-        let cast: Vec<f64> = chunk.iter().map(|&x| x as f64).collect();
-        sum + pairwise_sum(&cast)
-    });
+    let sum = (a.chunks(BUFFER)).fold(0.0, |sum, chunk| sum + pairwise_sum(chunk));
     sum / a.len() as f64
 }
 

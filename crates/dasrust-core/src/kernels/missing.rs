@@ -5,7 +5,7 @@
 //! sample, left out of a norm, a mean, a fit and an integral, and stays NaN;
 //! an infinity is a value like any other.
 
-use ndarray::{ArrayView1, ArrayViewMut1};
+use ndarray::{Array1, ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1};
 
 use super::calculus::{self, Gaps};
 use super::dense::Dense;
@@ -36,11 +36,23 @@ fn each<T: Sample>(op: &Along, axis: usize, input: &Dense) -> Option<Dense> {
         return Some(dense_of(like(&x)));
     }
     let order = Order::along(&x, axis);
-    // dascore asks this of the whole array, not of each lane
-    let missing = x.iter().any(|v| v.is_nan());
+    let missing = any_nan(&x);
     Some(dense_of(map_lanes(&x, axis, |lane, out| {
         one(op, lane, out, order, missing)
     })))
+}
+
+/// Whether a sample is missing, which dascore asks of the whole array, not
+/// of each lane.
+pub fn any_nan<T: Sample>(x: &ArrayViewD<'_, T>) -> bool {
+    x.iter().any(|v| v.is_nan())
+}
+
+/// Each lane of an array with samples missing less its least-squares line,
+/// or its mean where not `linear` (`_nan_detrend`).
+pub fn detrended<T: Sample>(x: &ArrayViewD<'_, T>, axis: usize, linear: bool) -> ArrayD<T> {
+    let order = Order::along(x, axis);
+    map_lanes(x, axis, |lane, out| fitted(lane, out, order, linear))
 }
 
 fn one<T: Sample>(
@@ -51,7 +63,7 @@ fn one<T: Sample>(
     missing: bool,
 ) {
     match op {
-        Along::Detrend if missing => fitted(x, out),
+        Along::Detrend if missing => fitted(x, out, order, true),
         Along::Detrend => scaled(x, out, order),
         Along::Demean => {
             let (m, _) = sum::valid_moments(x, order);
@@ -75,16 +87,33 @@ fn one<T: Sample>(
     }
 }
 
-/// The lane less the least-squares line of its samples but NaN
-/// (`_nan_detrend`): NaN throughout where they are fewer than two.
-fn fitted<T: Sample>(x: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, T>) {
+/// The lane less the least-squares line, or the mean, of its samples but
+/// NaN, fitted in float64, a missing one adding zero to each sum in its
+/// turn as numpy adds it: NaN throughout where they are too few to fit.
+fn fitted<T: Sample>(
+    x: ArrayView1<'_, T>,
+    mut out: ArrayViewMut1<'_, T>,
+    order: Order,
+    linear: bool,
+) {
     let total = |f: &dyn Fn(f64, f64) -> f64| {
-        let samples = x.iter().enumerate().filter(|(_, v)| !v.is_nan());
-        let terms: Vec<f64> = samples.map(|(i, v)| f(i as f64, v.wide())).collect();
-        sum::pairwise(&terms)
+        let term = |(i, v): (usize, &T)| {
+            if v.is_nan() {
+                0.0
+            } else {
+                f(i as f64, v.wide())
+            }
+        };
+        let terms: Array1<f64> = x.iter().enumerate().map(term).collect();
+        sum::lane(terms.view(), order)
     };
     let count = total(&|_, _| 1.0);
-    let (middle, mean) = (total(&|i, _| i) / count, total(&|_, v| v) / count);
+    let mean = total(&|_, v| v) / count;
+    if !linear {
+        out.zip_mut_with(&x, |o, v| *o = T::narrow(v.wide() - mean));
+        return;
+    }
+    let middle = total(&|i, _| i) / count;
     let spread = total(&|i, _| (i - middle) * (i - middle));
     let slope = total(&|i, v| (i - middle) * v) / spread;
     for (i, (o, v)) in out.iter_mut().zip(x).enumerate() {
@@ -111,7 +140,7 @@ fn scaled<T: Sample>(x: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, T>, order:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::{ArrayD, arr2};
+    use ndarray::arr2;
 
     fn run(op: &Along, rows: [[f64; 4]; 2]) -> Vec<f64> {
         let x = dense_of(arr2(&rows).into_dyn());
@@ -143,6 +172,19 @@ mod tests {
         let line = [1.0 - a, nan, 3.0 - a - 2.0 * b, 5.0 - a - 3.0 * b];
         assert_close(&lines[..4], &line);
         assert!(lines[4..].iter().all(|v| v.is_nan()));
+    }
+
+    #[test]
+    fn a_mean_is_taken_out_in_float64() {
+        let nan = f32::NAN;
+        let x = arr2(&[
+            [1e6f32, 1e6 + 0.125, 1e6 + 0.125, nan],
+            [nan, 1e38, 2e38, 1e38],
+        ]);
+        let out = detrended(&x.view().into_dyn(), 1, false);
+        assert_eq!(out[[0, 0]], -0.083333336);
+        assert_eq!(out[[0, 1]], 0.041666668);
+        assert!(out.iter().filter(|v| v.is_nan()).count() == 2 && out[[1, 2]].is_finite());
     }
 
     #[test]

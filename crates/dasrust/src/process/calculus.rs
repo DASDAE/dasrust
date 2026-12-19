@@ -16,10 +16,11 @@ use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::update::{Update, drop_associated, update};
 use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::reduce;
-use dasrust_core::values::{Column, Num};
+use dasrust_core::values::{Column, DType, Num};
 use ndarray::ArrayD;
 
 use super::call::{Arg, Call};
+use super::dims::Dims;
 use super::rate::{Spaced, spaced, unsegmented};
 use super::refused;
 use crate::attrs::{Attrs, Value};
@@ -66,9 +67,8 @@ impl Integrate {
 }
 
 impl Patch {
-    /// The first derivative along a dimension, or along several in turn,
-    /// all of them where `dims` is empty (`Patch.differentiate`): central
-    /// differences by the labels' spacing, even or not, and second-order
+    /// The first derivative along a dimension, or along several in turn
+    /// (`Patch.differentiate`): central differences by the labels' spacing, even or not, and second-order
     /// one-sided ones at the ends. dascore's other orders of accuracy,
     /// which findiff makes, are not offered. The data units are divided by
     /// the dimensions', and `data_type` names the derivative where dascore
@@ -82,12 +82,13 @@ impl Patch {
     /// # let data = Data::from_vec(vec![0.0, 1.0, 2.0, 3.0], vec![4])?;
     /// # let patch = Patch::new(data, coords, Attrs::new())?;
     ///
-    /// let rate = patch.differentiate(&["time"], &Differentiate::default())?;
+    /// let rate = patch.differentiate("time", &Differentiate::default())?;
     /// # assert!(rate.view::<f64>()?.iter().all(|v| *v == 2.0));
     /// # Ok::<(), dasrust::Error>(())
     /// ```
-    pub fn differentiate(&self, dims: &[&str], options: &Differentiate) -> Result<Patch> {
-        let axes = self.axes(dims, "differentiate")?;
+    pub fn differentiate(&self, dims: impl Into<Dims>, options: &Differentiate) -> Result<Patch> {
+        let dims = dims.into();
+        let axes = self.axes(&dims, "differentiate")?;
         if options.step > 1 && axes.len() > 1 {
             let message = "Step in patch.differentiate can only be used along one axis.";
             return Err(refused(Kind::Parameter, message));
@@ -95,10 +96,18 @@ impl Patch {
         let step = options.step.max(1);
         let attrs = self.calculated(&axes, true)?;
         let shape = self.shape();
-        if axes.iter().any(|along| shape[along.axis] < 3 * step) {
-            let message = "Shape of array too small to calculate a numerical gradient, at least \
-                (edge_order + 1) elements are required.";
-            return Err(refused(Kind::Value, message));
+        for along in &axes {
+            let n = shape[along.axis];
+            // numpy looks at the first of the labels' differences first
+            if matches!(along.spaced, Spaced::Labels(_)) && n <= step {
+                let message = "index 0 is out of bounds for axis 0 with size 0";
+                return Err(refused(Kind::Index, message));
+            }
+            if step > n / 3 {
+                let message = "Shape of array too small to calculate a numerical gradient, at \
+                    least (edge_order + 1) elements are required.";
+                return Err(refused(Kind::Value, message));
+            }
         }
         let (mut dense, float) = self.data().floats()?;
         for Along1 { axis, spaced, .. } in &axes {
@@ -119,22 +128,22 @@ impl Patch {
         }
         let data = Data::made(dense, float)?;
         let call = Call::new("differentiate", "1.3")
-            .given("dim", named(dims))
+            .given("dim", dims.arg())
             .option("order", Arg::Int(2), Arg::Int(2))
             .option("step", Arg::Int(options.step as i64), Arg::Int(1));
         Ok(self.processed(&attrs, self.coords().clone(), data, &call))
     }
 
-    /// The integral along a dimension, or along several in turn, all of
-    /// them where `dims` is empty, by the trapezoidal rule
-    /// (`Patch.integrate`): up to each sample, or a definite one, which
+    /// The integral along a dimension, or along several in turn, by the
+    /// trapezoidal rule (`Patch.integrate`): up to each sample, or a definite one, which
     /// leaves the dimension one sample at the mean of its labels, their
     /// extremes kept as `pre_integrate_{dim}_min` and `_max`. A NaN is a
     /// missing sample: what lies beside it adds nothing, and it stays NaN.
     /// The data units are multiplied by the dimensions', and `data_type`
     /// names the integral where dascore has a name for it.
-    pub fn integrate(&self, dims: &[&str], options: &Integrate) -> Result<Patch> {
-        let axes = self.axes(dims, "integrate")?;
+    pub fn integrate(&self, dims: impl Into<Dims>, options: &Integrate) -> Result<Patch> {
+        let dims = dims.into();
+        let axes = self.axes(&dims, "integrate")?;
         let coords = match options.definite {
             true => collapsed(self.coords(), &axes)?,
             false => self.coords().clone(),
@@ -142,17 +151,14 @@ impl Patch {
         let attrs = self.calculated(&axes, false)?;
         let data = integrated(self.data(), &axes, options.definite)?;
         let call = Call::new("integrate", "1.4")
-            .given("dim", named(dims))
+            .given("dim", dims.arg())
             .option("definite", Arg::Bool(options.definite), Arg::Bool(false));
         Ok(self.processed(&attrs, coords, data, &call))
     }
 
-    /// The dimensions a call names, every one where it names none.
-    fn axes(&self, dims: &[&str], caller: &str) -> Result<Vec<Along1>> {
-        let dims: Vec<String> = match dims {
-            [] => self.dims().to_vec(),
-            dims => dims.iter().map(|d| d.to_string()).collect(),
-        };
+    /// The dimensions a call names.
+    fn axes(&self, dims: &Dims, caller: &str) -> Result<Vec<Along1>> {
+        let dims = dims.names(self.dims());
         for dim in &dims {
             unsegmented(self.coords(), dim, caller)?;
         }
@@ -198,15 +204,6 @@ struct Along1 {
     dim: String,
     axis: usize,
     spaced: Spaced,
-}
-
-/// The dimensions as dascore's `dim` names them.
-fn named(dims: &[&str]) -> Arg {
-    match dims {
-        [] => Arg::Null,
-        [dim] => (*dim).into(),
-        dims => Arg::Tuple(dims.iter().map(|dim| (*dim).into()).collect()),
-    }
 }
 
 /// What a derivative of data of `kind` along a dimension is, or an
@@ -290,7 +287,13 @@ fn collapsed(coords: &CoordManager, axes: &[Along1]) -> Result<CoordManager> {
                 let sum = sum::pairwise(&values.values());
                 Num::f64((f64::from(sum) / values.len() as f64) as f32 as f64)
             }
-            labels => Num::f64(reduce::mean(&labels.f64_values())),
+            labels => {
+                let cast = labels.f64_values();
+                Num::f64(match labels.dtype() {
+                    DType::Float(_) => reduce::mean(&cast),
+                    _ => reduce::mean_of_cast(&cast),
+                })
+            }
         };
         let one = |value: Num| -> Result<Coord> {
             let column = Column::from_nums(&labels.dtype(), [value]).expect("a label's number");

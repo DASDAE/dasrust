@@ -118,8 +118,8 @@ impl Taper {
 }
 
 impl Patch {
-    /// The patch with the ends of a dimension scaled down to zero by the
-    /// edges of a window (`Patch.taper`). Integers and bools become
+    /// The patch with the ends of a dimension scaled by the edges of a
+    /// window, which for most windows fall to zero (`Patch.taper`). Integers and bools become
     /// float64.
     ///
     /// ```

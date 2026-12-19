@@ -350,9 +350,17 @@ dascore tapers with scipy's windows. The Rust API computes them itself (`kernels
 
 Tests: `tests/rust_api/test_process.py::TestTaper::test_windows_are_scipys`; `tests/rust_api/test_process.py::TestTaper::test_window_types`.
 
-### A derivative is of the second order
+### A derivative is of the second order, by labels that are numbers
 
-`Patch::differentiate` gives dascore's `order=2`, numpy's gradient. Its other orders of accuracy, which the optional package findiff makes, are not offered.
+`Patch::differentiate` gives dascore's `order=2`, numpy's gradient. Its other orders of accuracy, which the optional package findiff makes, are not offered. It and `integrate` refuse a dimension labelled by text (`Kind::Type`), which dascore reads as numbers where it can.
+
+Test: `tests/rust_api/test_process.py::TestCalculus::test_text_labels`.
+
+### A taper refuses labels in no order
+
+dascore raises an `AttributeError` there. `Patch::taper` refuses the dimension as `Kind::Coord`.
+
+Test: `tests/rust_api/test_process.py::TestTaper::test_shuffled_labels`.
 
 ### Processing leaves some data and units to dascore
 

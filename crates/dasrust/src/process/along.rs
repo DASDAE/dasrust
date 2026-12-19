@@ -55,6 +55,18 @@ pub(super) fn bound(coord: &NumericCoord, dim: &str, amount: &Amount) -> Result<
     })
 }
 
+/// A number as Python's `int` cuts it, refused as it refuses one.
+pub(super) fn whole(x: f64) -> Result<i128> {
+    match x {
+        x if x.is_nan() => Err(refused(Kind::Value, "cannot convert float NaN to integer")),
+        x if x.is_infinite() => {
+            let message = "cannot convert float infinity to integer";
+            Err(refused(Kind::Overflow, message))
+        }
+        x => Ok(x as i128),
+    }
+}
+
 /// The samples an amount spans along a dimension, rounded away from zero
 /// (`get_sample_count`).
 pub(super) fn samples(coord: &NumericCoord, dim: &str, amount: &Amount) -> Result<i128> {

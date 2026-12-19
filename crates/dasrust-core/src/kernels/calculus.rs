@@ -313,8 +313,8 @@ mod tests {
         let labels = [0.0, 1.0, 3.0, 4.0, 8.0, 9.0];
         let x = arr1(&labels.map(|t: f64| t * t)).into_dyn();
         let close = |out: ArrayD<f64>| {
-            let apart = out.iter().zip(&labels).map(|(o, t)| (o - 2.0 * t).abs());
-            assert!(apart.fold(0.0, f64::max) < 1e-12, "{out}");
+            let mut apart = out.iter().zip(&labels).map(|(o, t)| (o - 2.0 * t).abs());
+            assert!(out.len() == 6 && apart.all(|by| by < 1e-12), "{out}");
         };
         close(derivative_over(&x.view(), 0, &labels, 1));
         close(derivative_over(&x.view(), 0, &labels, 2));

@@ -121,14 +121,24 @@ pub(super) fn spaced(coords: &CoordManager, dim: &str) -> Result<Spaced> {
     Ok(Spaced::Labels(offsets.collect::<Result<_>>()?))
 }
 
-/// A step as a number: a duration in seconds, any other as it is.
+/// A step as a number: a duration in seconds, as numpy divides it by one,
+/// and any other as it is.
 fn seconds(step: Num) -> Result<f64> {
-    if !step.is_time() {
+    const SECOND: i128 = 1_000_000_000_000_000_000;
+    let Num::Time(ticks, ty) = step else {
         return Ok(step.as_f64());
+    };
+    if step.is_null() {
+        return Ok(f64::NAN);
     }
-    match step.ns_ticks() {
-        Some(ns) => Ok(ns as f64 / 1e9),
-        None => Err(refused(Kind::Overflow, "A step past i64 nanoseconds.")),
+    let units = i128::from(ticks) * i128::from(ty.mult);
+    match ty.unit.attos() {
+        Some(attos) if attos >= SECOND => Ok((units * (attos / SECOND)) as f64),
+        Some(attos) => Ok(units as f64 / (SECOND / attos) as f64),
+        None => {
+            let message = format!("A duration in {} is no seconds.", ty.unit_text());
+            Err(refused(Kind::Type, message))
+        }
     }
 }
 

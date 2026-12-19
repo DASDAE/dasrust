@@ -10,6 +10,7 @@ in the last bits, and a filtered sample by `_close`'s bounds.
 
 import numpy as np
 import pytest
+from dascore.exceptions import CoordError
 from dascore.units import get_quantity as q
 from scipy.signal import get_window, iirfilter, iirnotch, sos2tf, sosfilt_zi
 
@@ -466,9 +467,11 @@ class TestDetrend:
     @staticmethod
     def _check(call, patch):
         """The line fitted in closed form (docs/deviations.md)."""
+        held = np.abs(np.asarray(patch.data, "float64"))
+        largest = held.max(where=np.isfinite(held), initial=0)
 
         def same(got, expected):
-            bound = 16 * np.finfo(expected.dtype).eps * 1000
+            bound = 16 * np.finfo(expected.dtype).eps * largest
             np.testing.assert_allclose(got, expected, rtol=0, atol=bound)
 
         rust, python = _both(call, patch)
@@ -494,6 +497,23 @@ class TestDetrend:
         """NaN is left out of the fit."""
         for patch in (_patch(dtype=dtype), _patch((4, 1), dtype), _patch((3, 2))):
             self._check(_called("detrend", "time", type=kind), _holed(patch))
+
+    @pytest.mark.parametrize("kind", ["linear", "constant"])
+    def test_long_lanes_missing_samples(self, kind):
+        """Summed in numpy's order, so as near where rounding adds up."""
+        flat = _patch((2, 10_000)).new(data=np.full((2, 10_000), 0.1))
+        patch = _with(flat, ((0, 0), np.nan))
+        for held in (patch, _transposed(patch)):
+            self._check(_called("detrend", "time", type=kind), held)
+
+    def test_a_mean_in_float64(self):
+        """The mean of float32 samples is taken in float64 where one is
+        missing.
+        """
+        patch = _patch((2, 4), "float32")
+        data = [[1e6, 1e6 + 0.125, 1e6 + 0.125, np.nan], [np.nan, 1e38, 2e38, 1e38]]
+        patch = patch.new(data=np.array(data, "float32"))
+        _exact(_called("detrend", "time", type="constant"), patch)
 
     def test_infinity(self):
         """A line has no fit to one, unless dascore fits the lanes itself."""
@@ -562,9 +582,38 @@ class TestLevels:
         _exact(call, _patch())
         _exact(call, _uneven(_patch()))
 
+    def test_a_window_past_the_samples(self):
+        """The largest of more samples than a trace has is refused."""
+        call = _called("normalize", "time", norm="max", window=401, samples=True)
+        _exact(call, _patch())
+
+    def test_a_window_past_memory(self):
+        """Refused, not attempted."""
+        call = _called("normalize", "time", window=10**18 + 1, samples=True)
+        rust, python = _both(call, _patch())
+        assert isinstance(rust.error, MemoryError)
+        assert isinstance(python.error, MemoryError)
+
+    @pytest.mark.parametrize("window", [None, 3])
+    @pytest.mark.parametrize("dtype", FLOATS)
+    def test_powers_past_the_float(self, dtype, window):
+        """A square past the float is an infinity in its windows."""
+        loud = {"float32": 1e20, "float64": 1e200}[dtype]
+        patch = _with(_patch(dtype=dtype), ((0, 9), loud))
+        kwargs = {} if window is None else {"window": window, "samples": True}
+        _exact(_called("normalize", "time", **kwargs), patch)
+
+    @pytest.mark.parametrize("norm", ["l1", "l2", "max"])
+    @pytest.mark.parametrize("shape", [(3, 0), (0, 400)])
+    def test_no_samples(self, shape, norm):
+        """None have no largest."""
+        _exact(_called("normalize", "time", norm=norm), _patch(shape))
+
     @pytest.mark.parametrize(
         "kwargs",
         [
+            {"window": float("inf"), "samples": True},
+            {"window": float("nan"), "samples": True},
             {"norm": "bit", "window": 3},
             {"window": 4, "samples": True},
             {"window": 0, "samples": True},
@@ -574,6 +623,7 @@ class TestLevels:
             {"window": 4.0},
             {"window": 1 * q("m")},
             {"window": 5 * q("s"), "samples": True},
+            {"window": q("1")},
         ],
     )
     def test_refusals(self, kwargs):
@@ -637,6 +687,7 @@ class TestTaper:
             (250 * q("ms"), 1.5 * q("s")),
             (20 * q("percent"), 12 * q("percent")),
             (0.1, 1 * q("s")),
+            q("1"),
         ],
     )
     def test_edges(self, dtype, edges):
@@ -673,6 +724,12 @@ class TestTaper:
         """Tapers too long, overlapping, or of another kind."""
         _check(_called("taper", **kwargs), _patch())
 
+    def test_shuffled_labels(self):
+        """Labels in no order have no ends (docs/deviations.md)."""
+        labels = np.array([4.0, 0.0, 2.0])
+        with pytest.raises(CoordError, match="not sorted"):
+            RUST.taper(_patch().update_coords(distance=labels), distance=0.1)
+
     def test_segments(self):
         """A gap along the dimension is refused."""
         times = np.array(_patch().get_array("time"))
@@ -685,6 +742,37 @@ class TestCalculus:
 
     UNITS = ("m/s", "m", "strain", "rad", "1/s", None, "counts", "s")
     KINDS = ("velocity", "strain_rate", "displacement", "acceleration", "", "phase")
+
+    @pytest.mark.parametrize("dim", [("time",), (), ("distance", "time")])
+    def test_a_tuple_of_dims(self, dim):
+        """One dimension in a tuple is told from one by name, and none in one
+        from all of them.
+        """
+        patch = _patch((5, 30)).update_attrs(data_type="velocity", data_units="m/s")
+        for call in (
+            _called("differentiate", dim),
+            _called("integrate", dim),
+            _called("integrate", dim, definite=True),
+        ):
+            _exact(call, patch)
+
+    def test_whole_labels(self):
+        """Their mean, summed a buffer at a time as numpy sums it."""
+        patch = _patch((2, 10_000))
+        for dtype in ("int64", "uint64", "int16"):
+            first = 10**16 if dtype.endswith("64") else -5000
+            labels = first + np.arange(10_000, dtype=dtype)
+            held = patch.update_coords(time=labels.astype(dtype))
+            _exact(_called("integrate", "time", definite=True), held)
+
+    def test_fine_labels(self):
+        """Uneven times a nanosecond is too coarse for."""
+        patch = _patch((2, 4))
+        for unit in ("ps", "ns", "us", "s", "h"):
+            labels = np.array([0, 2, 5, 9], f"datetime64[{unit}]")
+            held = patch.update_coords(time=labels)
+            _exact(_called("integrate", "time"), held)
+            _exact(_called("differentiate", "time"), held)
 
     @pytest.mark.parametrize("dim", ["time", "distance", ("time", "distance"), None])
     @pytest.mark.parametrize("dtype", (*FLOATS, "int16"))
@@ -769,3 +857,18 @@ class TestCalculus:
         """A step along two dimensions, and one past the samples."""
         _exact(_called("differentiate", None, step=2), _patch())
         _exact(_called("differentiate", "time", step=20), _patch((4, 59)))
+        _exact(_called("differentiate", "time", step=6148914691236517206), _patch())
+
+    @pytest.mark.parametrize("name", ["differentiate", "integrate"])
+    def test_text_labels(self, name):
+        """Text is not read as numbers (docs/deviations.md)."""
+        patch = _patch().update_coords(distance=np.array(["0", "1", "2"]))
+        with pytest.raises(TypeError, match="no numbers"):
+            getattr(RUST, name)(patch, "distance")
+
+    def test_one_label(self):
+        """Labels of no difference, which numpy looks for first."""
+        patch = _patch((4, 3))
+        _exact(_called("differentiate", "time", step=3), _uneven(patch))
+        one = _patch((4, 1)).update_coords(time=np.array([0]))
+        _exact(_called("differentiate", "time"), one)

@@ -2,16 +2,14 @@
 //! `Patch.demean`, `Patch.standardize` and `Patch.normalize`.
 
 use dasrust_core::error::Kind;
-use dasrust_core::kernels::dense::Dense;
-use dasrust_core::kernels::lanes::{self, Sample};
-use dasrust_core::kernels::ops::{Along, Float, Norm as Kernel};
-use dasrust_core::kernels::{agc, missing};
+use dasrust_core::kernels::ops::{Along, Norm as Kernel};
+use dasrust_core::kernels::{agc, lanes, missing};
 use dasrust_core::values::text::{py_repr, py_tuple};
 
-use super::along::{along, samples};
+use super::along::{along, samples, whole};
 use super::amount::Amount;
 use super::call::{Arg, Call};
-use super::refused;
+use super::{PLACED, by_float, refused};
 use crate::data::Data;
 use crate::error::Result;
 use crate::patch::Patch;
@@ -135,10 +133,7 @@ impl Patch {
             name.into(),
             "linear".into(),
         );
-        let data = match options.trend {
-            Trend::Linear => lines(self.data(), axis)?,
-            Trend::Constant => along(self.data(), axis, &op)?,
-        };
+        let data = trended(self.data(), axis, &op)?;
         Ok(self.processed(self.attrs(), self.coords().clone(), data, &call))
     }
 
@@ -169,6 +164,10 @@ impl Patch {
     pub fn normalize(&self, dim: &str, options: &Normalize) -> Result<Patch> {
         let axis = self.coords().axis(dim)?;
         let data = match &options.window {
+            None if options.norm == Norm::Max && self.shape()[axis] == 0 => {
+                let message = "zero-size array to reduction operation fmax which has no identity";
+                return Err(refused(Kind::Value, message));
+            }
             None => along(self.data(), axis, &Along::Normalize(options.norm.kernel()))?,
             Some(window) => {
                 let window = self.window(dim, window, options)?;
@@ -202,7 +201,7 @@ impl Patch {
             numeric.ok_or_else(|| refused(Kind::Coord, message))
         };
         let count = match counted {
-            true => number.float().trunc() as i128,
+            true => whole(number.float())?,
             false => samples(numeric()?, dim, amount)?,
         };
         let length = coord.length()? as i128;
@@ -229,6 +228,18 @@ impl Patch {
             );
             return Err(refused(Kind::Parameter, message));
         }
+        if options.norm == Norm::Max && count > length {
+            let axis = self.coords().axis(dim)?;
+            let message =
+                format!("Window size ({count}) larger than data size ({length}) along axis {axis}");
+            return Err(refused(Kind::Parameter, message));
+        }
+        // scipy makes a weight for each sample of a window
+        let fits = usize::try_from(count).map(|n| Vec::<f64>::new().try_reserve_exact(n));
+        if !matches!(fits, Ok(Ok(()))) {
+            let message = format!("A window of {count} samples does not fit in memory.");
+            return Err(refused(Kind::Memory, message));
+        }
         match (count % 2 == 1, counted) {
             (true, _) => Ok(count as usize),
             (false, true) => {
@@ -251,41 +262,35 @@ impl Patch {
     }
 }
 
-/// The least-squares line of each lane taken out, which an infinity has
-/// none of: scipy refuses one, unless a NaN has dascore fit the lanes itself.
-fn lines(data: &Data, axis: usize) -> Result<Data> {
-    fn held<T: Sample>(dense: &Dense) -> (bool, bool) {
-        let x = lanes::view::<T>(dense).expect("floats the engine reads in place");
-        let each = |(nan, inf), v: &T| (nan | v.is_nan(), inf | v.is_infinite());
-        x.iter().fold((false, false), each)
-    }
+/// The trend of each lane taken out, its least-squares line or its mean
+/// (`op`). An infinity has no line: scipy refuses one, unless a NaN has
+/// dascore fit the lanes itself.
+fn trended(data: &Data, axis: usize, op: &Along) -> Result<Data> {
     let (dense, float) = data.floats()?;
-    let (nan, infinite) = match float {
-        Float::F32 => held::<f32>(&dense),
-        _ => held::<f64>(&dense),
-    };
-    if infinite && !nan {
-        let message = "array must not contain infs or NaNs";
-        return Err(refused(Kind::Value, message));
-    }
-    let out = missing::along(&Along::Detrend, axis, &dense, float);
-    Data::made(out.expect("floats the engine reads in place"), float)
+    let linear = *op == Along::Detrend;
+    let out = by_float!(float, T => {
+        let x = lanes::view::<T>(&dense).expect(PLACED);
+        if missing::any_nan(&x) {
+            lanes::dense_of(missing::detrended(&x, axis, linear))
+        } else if linear && x.iter().any(|v| v.is_infinite()) {
+            let message = "array must not contain infs or NaNs";
+            return Err(refused(Kind::Value, message));
+        } else {
+            missing::along(op, axis, &dense, float).expect(PLACED)
+        }
+    });
+    Data::made(out, float)
 }
 
 /// Each sample over the norm of the window centred on it.
 fn gained(data: &Data, axis: usize, norm: Norm, window: usize) -> Result<Data> {
-    fn run<T: Sample>(dense: &Dense, axis: usize, norm: Norm, window: usize) -> Option<Dense> {
-        let x = lanes::view::<T>(dense).expect("floats the engine reads in place");
-        agc::scaled(&x, axis, norm.kernel(), window).map(lanes::dense_of)
-    }
     let (dense, float) = data.floats()?;
     if dense.size() == 0 {
         return Data::made(dense, float);
     }
-    let out = match float {
-        Float::F32 => run::<f32>(&dense, axis, norm, window),
-        _ => run::<f64>(&dense, axis, norm, window),
-    };
-    let message = "The data's squares are past what their float holds.";
-    Data::made(out.ok_or_else(|| refused(Kind::Overflow, message))?, float)
+    let out = by_float!(float, T => {
+        let x = lanes::view::<T>(&dense).expect(PLACED);
+        agc::scaled(&x, axis, norm.kernel(), window).map(lanes::dense_of)
+    });
+    Data::made(out.expect("a window the lanes hold"), float)
 }

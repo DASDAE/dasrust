@@ -122,9 +122,13 @@ fn mismatch(units: &Terms<Unit>, to: &Terms<Unit>, reads: &mut Reads) -> Option<
 }
 
 /// A quantity as a number of the units `to` (`convert_units`); None where
-/// the core leaves a unit to pint, and dascore's refusals otherwise.
+/// the core leaves a unit to pint, and dascore's refusals otherwise. A
+/// quantity of no units is a number of any.
 pub fn converted(given: Given, to: Option<&str>, reads: &mut Reads) -> Option<Result<Num>> {
     let (value, units) = read(Some(given), reads)??;
+    if units.0.is_empty() {
+        return Some(Ok(value));
+    }
     let Some(to) = to.filter(|to| !to.is_empty()) else {
         let msg = "Cannot convert units to_units are not specified";
         return Some(Err(err!(Unit, msg)));

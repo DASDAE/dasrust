@@ -2,8 +2,8 @@
 //! calls them and answered as `patch` answers.
 
 use dasrust::{
-    Amount, Band, Detrend, Differentiate, Edges, Integrate, Norm, Normalize, PassFilter, Patch,
-    Taper, Trend, Window,
+    Amount, Band, Detrend, Differentiate, Dims, Edges, Integrate, Norm, Normalize, PassFilter,
+    Patch, Taper, Trend, Window,
 };
 use dasrust_core::kernels::design;
 use dasrust_core::kernels::filter::Sections;
@@ -223,8 +223,7 @@ fn differentiate<'py>(
         options = options.step(step);
     }
     let dims = dims_in(dim)?;
-    let dims: Vec<&str> = dims.iter().map(String::as_str).collect();
-    run(patch, |patch| patch.differentiate(&dims, &options))
+    run(patch, |patch| patch.differentiate(dims, &options))
 }
 
 /// `patch.integrate(dim, definite=definite)`.
@@ -240,18 +239,18 @@ fn integrate<'py>(
         options = options.definite(definite);
     }
     let dims = dims_in(dim)?;
-    let dims: Vec<&str> = dims.iter().map(String::as_str).collect();
-    run(patch, |patch| patch.integrate(&dims, &options))
+    run(patch, |patch| patch.integrate(dims, &options))
 }
 
-/// The dimensions a `dim` argument names; None names them all.
-fn dims_in(dim: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
+/// The dimensions a `dim` argument names.
+fn dims_in(dim: &Bound<'_, PyAny>) -> PyResult<Dims> {
     if dim.is_none() {
-        return Ok(vec![]);
+        return Ok(Dims::All);
     }
-    dim.extract::<String>()
-        .map(|one| vec![one])
-        .or_else(|_| dim.extract())
+    match dim.extract::<String>() {
+        Ok(name) => Ok(Dims::One(name)),
+        Err(_) => Ok(Dims::Each(dim.extract()?)),
+    }
 }
 
 fn named(name: &str) -> PyResult<Window> {

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use dasrust_core::coords::Coord;
-use dasrust_core::coords::build::{Range, Step, range_coord};
+use dasrust_core::coords::build::Step;
 use dasrust_core::coords::index::Slice;
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::dense::Dense;
@@ -23,7 +23,7 @@ use ndarray::{ArrayD, IxDyn};
 
 use super::call::{Arg, Call};
 use super::dims::Dims;
-use super::grown::{extended, extra};
+use super::grown::{about_zero, extended, extra};
 use super::rate::{Spaced, even, spaced};
 use super::units::pints;
 use super::{PLACED, by_float, refused};
@@ -450,13 +450,10 @@ fn one_sided(frequencies: &Coord) -> Result<bool> {
 }
 
 /// The frequencies of the transform of samples `step` apart, from zero
-/// where it is one-sided: each a whole number of spacings, so that zero is
-/// exactly that.
+/// where it is one-sided.
 fn frequencies(coord: &Coord, step: Num, real: bool) -> Result<Coord> {
     let n = coord.length()?;
     let apart = (Num::PyFloat(1.0) / (Num::PyInt(n as i128) * step)?)?;
-    let count = if real { n / 2 + 1 } else { n };
-    let stop = (Num::PyInt(count as i128) * apart)?;
     let units = match coord.units() {
         None => None,
         Some(units) => {
@@ -464,14 +461,8 @@ fn frequencies(coord: &Coord, step: Num, real: bool) -> Result<Coord> {
             Some(Arc::from(made.ok_or_else(|| pints(units))?))
         }
     };
-    let zero = Some(Num::PyInt(0));
-    let range = Range::new(zero, Some(stop), Some(Step::Num(apart)), None);
-    let rising = range_coord(&range, units, None)?;
-    if real {
-        return Ok(rising.into());
-    }
-    let below = rising.runs()[0].grid_sliced(-((n / 2) as i64), 1, n as i64)?;
-    Ok(rising.with_runs(vec![below], None)?.into())
+    let (before, count) = if real { (0, n / 2 + 1) } else { (n / 2, n) };
+    about_zero(Num::PyInt(0), Step::Num(apart), before, count, units)
 }
 
 /// Refuses the inverse of the one-sided spectrum along `real` by itself while

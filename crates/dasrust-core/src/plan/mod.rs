@@ -15,7 +15,6 @@ pub mod emptied;
 mod fill;
 pub mod framing;
 pub mod grids;
-pub mod intervals;
 pub mod kinds;
 pub mod labels;
 pub mod output;

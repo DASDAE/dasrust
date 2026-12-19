@@ -6,7 +6,6 @@
 //! select (`manager::query`).
 
 use dasrust_core::units::{self, num::Num, registry::Reads};
-#[cfg(feature = "spool")]
 use dasrust_core::values::ids::hash_array;
 use dasrust_core::values::ids::read::derive;
 use dasrust_core::values::ids::{Json, h};

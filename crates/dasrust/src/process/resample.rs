@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use dasrust_core::coords::build::{Snap, from_data};
-use dasrust_core::coords::{Coord, numeric::NumericCoord, query::is_close, select::seconds};
+use dasrust_core::coords::{
+    Coord, intervals, numeric::NumericCoord, query::is_close, select::seconds,
+};
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::{lanes, spectral};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::update::{Update, drop_associated, update};
-use dasrust_core::plan::intervals;
 use dasrust_core::units::{bounds, registry::Reads};
 use dasrust_core::values::{Column, DType, Num, Store, TimeTy};
 

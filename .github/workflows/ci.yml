@@ -133,8 +133,9 @@ jobs:
             [ "$size" -le 10000000 ] || { echo "::error::$crate is over 10 MB"; exit 1; }
           done
 
-  # Off until dasrust is on crates.io: it compares the Rust API with the
-  # last release published there. Turn it on once 0.0.1 is out.
+  # The Rust API against its last release on crates.io. Off through 0.0.x,
+  # where cargo-semver-checks takes every release as breaking and checks
+  # nothing; turned on with 0.1.0 (docs/releasing.md).
   semver:
     if: false
     runs-on: ubuntu-24.04

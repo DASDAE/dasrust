@@ -67,8 +67,11 @@ impl Step {
 }
 
 /// The selection of these queries (`Spool.select`).
-pub(super) fn values(meta: &Meta, queries: &[(&str, Query)]) -> Result<Narrowing> {
-    let names = Names::of(meta);
+pub(super) fn values(meta: &Meta, held: &Meta, queries: &[(&str, Query)]) -> Result<Narrowing> {
+    let names = Names {
+        held,
+        ..Names::of(meta)
+    };
     let resolved = names.resolved(queries)?;
     // coordinate selectors are shaped before any value is judged
     let mut ranges: Vec<(&str, Range)> = vec![];
@@ -195,6 +198,8 @@ enum Side {
 /// states.
 struct Names<'a> {
     meta: &'a Meta,
+    /// The coordinate variants the rows still kept hold.
+    held: &'a Meta,
     attrs: Vec<&'a str>,
     coords: Vec<&'a str>,
 }
@@ -213,6 +218,7 @@ impl<'a> Names<'a> {
         }
         Names {
             meta,
+            held: meta,
             attrs,
             coords,
         }
@@ -308,7 +314,7 @@ impl<'a> Names<'a> {
             .filter(|c| &*c.name == name)
             .collect();
         let ends = Ends::of(range)?;
-        let timed = held.iter().find(|c| &*c.kind == "time");
+        let timed = (self.held.coords.iter()).find(|c| &*c.name == name && &*c.kind == "time");
         if let (Of::Num, Some(timed)) = (ends.kind, timed) {
             return Err(numbers_on_times(range, timed));
         }

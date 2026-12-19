@@ -513,6 +513,22 @@ class TestDeviations:
         with pytest.raises(TypeError, match="does not select labels of datetime64"):
             RUST.spool(patches, [({"time": (0, 2e9)}, False)])
 
+    def test_numbers_select_times_no_member_left_holds(self):
+        """The refusal is judged on the members a selection kept: where none
+        holds times, numbers select the others' numbers, as in dascore.
+        """
+        timed = dasrust.get_example_patch().update_attrs(tag="a")
+        coords = {"time": np.arange(6.0), "distance": np.arange(2.0)}
+        numbered = dasrust.Patch(
+            data=np.zeros((2, 6)),
+            coords=coords,
+            dims=("distance", "time"),
+            attrs={"tag": "b"},
+        )
+        _assert_spool([timed, numbered], {"tag": "b"}, {"time": (2.0, 4.0)})
+        with pytest.raises(TypeError, match="does not select labels"):
+            RUST.spool([timed, numbered], [({"time": (2.0, 4.0)}, False)])
+
     def test_text_does_not_select_times(self):
         """Text on an attr of times is a time to dascore; the Rust spool
         compares text with text, which no time equals.

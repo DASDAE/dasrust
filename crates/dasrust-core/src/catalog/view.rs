@@ -774,7 +774,7 @@ fn variants_of(rel: &Relation) -> Variants {
 
 /// The attrs and coordinate variants a relation holds, as an index of it
 /// would list them.
-fn meta_of(rel: &Relation) -> Meta {
+pub fn meta_of(rel: &Relation) -> Meta {
     let attrs = rel
         .attrs
         .iter()

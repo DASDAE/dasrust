@@ -175,9 +175,9 @@ Test: `tests/rust_api/test_read.py::TestEdited::test_swapped_numbers_load_native
 
 ### A number does not select a spool's times
 
-A spool's range of numbers on a coordinate some patch holds as times is refused as a `TypeError` (`Kind::Type`), as `Patch::select` refuses it, where dascore reads the numbers as seconds since 1970, or as seconds on durations. An `End::Time` or `End::Duration` states the times.
+A spool's range of numbers on a coordinate some patch the spool still holds holds as times is refused as a `TypeError` (`Kind::Type`), as `Patch::select` refuses it, where dascore reads the numbers as seconds since 1970, or as seconds on durations. An `End::Time` or `End::Duration` states the times. Where a selection has left no patch holding the coordinate as times, the numbers select the others' numbers, as in dascore.
 
-Test: `tests/rust_api/test_spool.py::TestDeviations::test_numbers_do_not_select_times`.
+Tests: `tests/rust_api/test_spool.py::TestDeviations::test_numbers_do_not_select_times` and `test_numbers_select_times_no_member_left_holds`.
 
 ### Text does not select a spool's time attrs
 

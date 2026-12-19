@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use dasrust_core::catalog::live::SCHEME;
 use dasrust_core::catalog::replay::SourceRuns;
 use dasrust_core::catalog::residual::trimmed_by;
-use dasrust_core::catalog::view::{Memory, Spec, View};
+use dasrust_core::catalog::view::{Memory, Meta, Spec, View, meta_of};
 use dasrust_core::coords::Coord;
 use dasrust_core::error::Kind;
 use dasrust_core::plan::derived::identity;
@@ -163,7 +163,19 @@ impl Spool {
         let meta = self.0.view.base.meta()?;
         let spool = self.resolving(&query::bounded(&meta, queries, query::bounds))?;
         let meta = spool.0.view.base.meta()?;
-        Ok(spool.narrowed(query::values(&meta, queries)?))
+        let held = spool.held()?;
+        let narrowing = query::values(&meta, held.as_ref().unwrap_or(&meta), queries)?;
+        Ok(spool.narrowed(narrowing))
+    }
+
+    /// The coordinate variants the rows a selection kept hold, where one
+    /// has narrowed the base.
+    fn held(&self) -> Result<Option<Meta>> {
+        let spec = &self.0.view.spec;
+        if spec.preds.is_empty() && spec.log.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(meta_of(&*self.0.view.ordered()?)))
     }
 
     /// The spool of the samples these select of each member

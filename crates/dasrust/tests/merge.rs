@@ -243,7 +243,12 @@ fn members_a_selection_empties_are_left_out() {
 /// `(channel, time)` channels `first..first + 2` coded `codes` along
 /// `channel`.
 fn coded(first: i64, codes: [&str; 2]) -> Patch {
-    let time = exact_time(T0, Ratio::from(STEP as i128), 10).unwrap();
+    coded_at(first, 0, codes)
+}
+
+/// `coded`, its ten samples from sample `start` of the grid.
+fn coded_at(first: i64, start: i64, codes: [&str; 2]) -> Patch {
+    let time = exact_time(T0 + start * STEP, Ratio::from(STEP as i128), 10).unwrap();
     let coords = manager(
         &["channel", "time"],
         vec![
@@ -259,6 +264,22 @@ fn coded(first: i64, codes: [&str; 2]) -> Patch {
         Attrs::new(),
     )
     .unwrap()
+}
+
+#[test]
+fn members_a_text_selection_trims_merge_as_trimmed() {
+    let parts = [coded_at(0, 10, ["A", "B"]), coded_at(0, 0, ["A", "B"])];
+    let spool = Spool::new(parts).unwrap();
+    let a = spool
+        .select(&[("station", Query::Equal("A".into()))])
+        .unwrap();
+    let out: Vec<Patch> = a
+        .merge("time")
+        .unwrap()
+        .iter()
+        .collect::<Result<_>>()
+        .unwrap();
+    assert_eq!(shapes(&out), [[1, 20]]);
 }
 
 #[test]

@@ -730,6 +730,18 @@ def _hive_days(root, folder):
     return root
 
 
+# Orders a walk meets two channels' files in, each by its channel and minute,
+# with the channels of the merge's outputs then: one channel's files before
+# the other's, either way, and a channel's run met first by its second file,
+# the other channel's first file before its own first.
+WALKS = {
+    "A0 A1 A3 A4 B0 B1 B3 B4": "ABAB",
+    "B4 B3 B1 B0 A4 A3 A1 A0": "BABA",
+    "A1 B0 A0 B1 B4 A3 B3 A4": "ABBA",
+    "B1 A0 B0 A1 A4 B3 A3 B4": "BAAB",
+}
+
+
 class TestMergeAgainstDascore:
     """A directory's merge against dascore's of the same directory, each
     library with its own index of it.
@@ -766,6 +778,34 @@ class TestMergeAgainstDascore:
         overlap = [k for k, shape in enumerate(shapes) if shape == (1, 3500)]
         differs = [k for k in range(len(rust)) if ids["dascore"][k] != ids["rust"][k]]
         assert differs == (overlap if folder else [])
+
+    @pytest.mark.parametrize("walk", WALKS)
+    def test_outputs_that_start_together(self, tmp_path, walk):
+        """Two channels' runs of two minutes, then two more after a gap, an
+        output of each channel starting with one of the other's: those come
+        in the order the walk met them, each by the first met of its files,
+        as dascore's do.
+        """
+        root = tmp_path / "met"
+        root.mkdir()
+        met = walk.split()
+        for k in range(len(met)):
+            (root / f"{k}.mseed").touch()
+        # a walk takes a directory as it is listed, which file systems do in
+        # orders of their own, so each file is written where it is met
+        for path, (channel, minute) in zip(list(os.scandir(root)), met, strict=True):
+            _trace(Path(path), "ANMO", f"HH{channel}", int(minute))
+        maps = dc.get_config().directory_index_map_dir
+        after = [("merge", "time")]
+        rust = RUST.open_spool(root, [], False, maps, after, "iter")["answers"]
+        dascore = dc.spool(root).update(progress=None).chunk(time=None)
+        tags = {
+            "rust": [p["attrs"]["tag"] for p in rust],
+            "dasrust": [p.attrs.tag for p in _python(root).chunk(time=None)],
+            "dascore": [p.attrs.tag for p in dascore],
+        }
+        wanted = [f"XX.00.HH{channel}" for channel in WALKS[walk]]
+        assert tags == {library: wanted for library in tags}
 
 
 class TestPythonAfterRust:

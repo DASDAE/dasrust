@@ -347,19 +347,75 @@ fn same_members(a: &Spool, b: &Spool) {
     }
 }
 
+/// The order a walk meets a directory's files in: each a station and its
+/// file's place in time.
+type Met = [(&'static str, usize); 8];
+
 /// A directory of two stations' SAC files of five samples, each station's
 /// two in a run, then two after a gap, the last overlapping the one before.
-fn stretches(name: &str) -> PathBuf {
+/// A walk, which takes a directory as it is listed, meets them in the order
+/// `met` gives: file systems list names in orders of their own, so each is
+/// written into the file listed at its place.
+fn stretches(name: &str, met: &Met) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("dasrust-index-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    for station in [b"AAA     ", b"BBB     "] {
-        for (k, msec) in [0, 100, 300, 380].into_iter().enumerate() {
-            let code = String::from_utf8_lossy(&station[..3]).to_string();
-            sac_at(&dir.join(format!("{code}.{k}.sac")), station, 15, msec);
-        }
+    for k in 0..met.len() {
+        fs::write(dir.join(format!("{k}.sac")), "").unwrap();
+    }
+    let listed: Vec<PathBuf> = (fs::read_dir(&dir).unwrap())
+        .map(|e| e.unwrap().path())
+        .collect();
+    for (path, (station, k)) in listed.iter().zip(met) {
+        let code = format!("{station:<8}");
+        let msec = [0, 100, 300, 380][*k];
+        sac_at(path, code.as_bytes().try_into().unwrap(), 15, msec);
     }
     dir
+}
+
+/// A walk that meets `AAA`'s first run first by its second file, after
+/// which `BBB`'s first file comes before `AAA`'s, and their second runs the
+/// other way around.
+const CROSSED: Met = [
+    ("AAA", 1),
+    ("BBB", 0),
+    ("AAA", 0),
+    ("BBB", 1),
+    ("BBB", 3),
+    ("AAA", 2),
+    ("BBB", 2),
+    ("AAA", 3),
+];
+
+/// The station of each of a spool's members.
+fn stations(spool: &Spool) -> Vec<String> {
+    let code = |tag: String| tag.split('.').nth(1).unwrap().to_string();
+    tags(spool).into_iter().map(code).collect()
+}
+
+/// Outputs that start together come in the order the walk met them: each
+/// where the first met of its files is, whichever of them that is, not the
+/// first of them in time. dascore's come so (`TestMergeAgainstDascore` in
+/// `tests/rust_api/test_index.py`).
+#[test]
+fn outputs_that_start_together_come_in_the_order_the_walk_met_them() {
+    let (a, b) = ("AAA", "BBB");
+    let in_turn = |first, then| std::array::from_fn(|k| ([first, then][k / 4], 3 - k % 4));
+    let walks: [(Met, [&str; 4]); 4] = [
+        (in_turn(a, b), [a, b, a, b]),
+        (in_turn(b, a), [b, a, b, a]),
+        (CROSSED, [a, b, b, a]),
+        (
+            CROSSED.map(|(s, k)| (if s == a { b } else { a }, k)),
+            [b, a, a, b],
+        ),
+    ];
+    for (k, (met, outputs)) in walks.iter().enumerate() {
+        let dir = stretches(&format!("met-{k}"), met);
+        let merged = Spool::open(&dir).unwrap().merge("time").unwrap();
+        assert_eq!(stations(&merged), outputs, "{met:?}");
+    }
 }
 
 /// A merge plans over the index's rows as over a memory spool's of the
@@ -367,27 +423,13 @@ fn stretches(name: &str) -> PathBuf {
 /// of one run) and the outputs it makes are the same.
 #[test]
 fn a_directory_merges_as_a_spool_of_its_members_does() {
-    let dir = stretches("merge");
+    let dir = stretches("merge", &CROSSED);
     let spool = Spool::open(&dir).unwrap();
     let memory = Spool::new(spool.load_all().unwrap()).unwrap();
     let merged = spool.merge("time").unwrap();
     // each station's run one output, and its overlapping pair another, by
-    // their start; two that start together come in the order the walk met
-    // their first files, readdir's, as dascore's indexer walks, which
-    // differs between file systems
-    let tags: Vec<_> = (merged.load_all().unwrap().iter())
-        .map(|p| p.attrs().get("tag").cloned().unwrap())
-        .collect();
-    let listed: Vec<_> = (fs::read_dir(&dir).unwrap())
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    let met = |name: String| listed.iter().position(|n| *n == name).unwrap();
-    let (a, b) = (Value::from("NT.AAA.10.HSF"), Value::from("NT.BBB.10.HSF"));
-    let pair = |k: usize| match met(format!("AAA.{k}.sac")) < met(format!("BBB.{k}.sac")) {
-        true => [a.clone(), b.clone()],
-        false => [b.clone(), a.clone()],
-    };
-    assert_eq!(tags, [pair(0), pair(2)].concat());
+    // their start
+    assert_eq!(stations(&merged), ["AAA", "BBB", "BBB", "AAA"]);
     let shapes: Vec<_> = (merged.load_all().unwrap().iter())
         .map(|p| p.shape().to_vec())
         .collect();

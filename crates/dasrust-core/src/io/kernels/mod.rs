@@ -33,9 +33,9 @@ use crate::io::h5::{self, Decline, Elem, File, Obj, Result, declined, read};
 use crate::lazy::fill::Readers;
 use crate::lazy::source::{Identity, Layout, Stat, Stored, identity_of_open, stat_of_open};
 use crate::manager::CoordManager;
-use crate::manager::build::{Form, Input, get_coord_manager};
+use crate::manager::build;
 use crate::pool::locked;
-use crate::values::{CoordDType, DType, Store};
+use crate::values::{CoordDType, Store};
 use found::{Ctx, Found};
 
 /// A format the engine reads natively.
@@ -134,48 +134,12 @@ pub fn manager(
     dims: &[impl AsRef<str>],
     limit: usize,
 ) -> Result<CoordManager> {
-    let inputs: Vec<Input> = coords
-        .into_iter()
-        .map(|(name, on, made)| {
-            let coord = made;
-            let form = match on {
-                None => Form::Simple,
-                Some(dim) => Form::Nested {
-                    dims: vec![dim.into()],
-                    shape: coord.shape().to_vec(),
-                },
-            };
-            Input {
-                name: name.into(),
-                form,
-                coord: Some(coord),
-            }
-        })
-        .collect();
-    let dims = dims.iter().map(|d| d.as_ref().to_string()).collect();
-    Ok(get_coord_manager(&inputs, Some(dims), None, &[], limit)?)
+    Ok(build::of_coords(coords, dims, limit)?)
 }
 
-/// Text labels as numpy holds a tuple of them (`<U{n}`, at least one
-/// character wide), as a coordinate.
+/// Text labels as numpy holds a tuple of them, as a coordinate.
 pub fn text_coord(labels: &[String]) -> Result<Coord> {
-    let width = labels
-        .iter()
-        .map(|l| l.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max(1);
-    let mut bytes = Vec::with_capacity(labels.len() * width * 4);
-    for label in labels {
-        let mut count = 0;
-        for c in label.chars() {
-            bytes.extend_from_slice(&u32::from(c).to_le_bytes());
-            count += 1;
-        }
-        bytes.extend(std::iter::repeat_n(0u8, (width - count) * 4));
-    }
-    let store = Store::new(DType::Str(width), false, vec![labels.len()], bytes);
-    Ok(Coord::Text(Arc::new(StringCoord::new(Arc::new(store))?)))
+    Ok(Coord::Text(Arc::new(StringCoord::of_labels(labels)?)))
 }
 
 /// Every value of a dataset of numbers, in C order.

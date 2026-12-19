@@ -201,7 +201,7 @@ impl Memory {
         origin_id: Arc<str>,
     ) -> Result<Memory> {
         let item = dtype.dtype.itemsize();
-        if shape.len() != strides.len() || !addressable(&shape, item) {
+        if !addressable(&shape, &strides, item) {
             return Err(Error::parameter(
                 "An array in memory has more elements than can be addressed.",
             ));

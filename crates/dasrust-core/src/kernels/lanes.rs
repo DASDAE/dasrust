@@ -54,6 +54,10 @@ pub fn view<T: Plain>(dense: &Dense) -> Option<ArrayViewD<'_, T>> {
     if dense.strides().iter().any(|s| s % item != 0) || !dense.is_distinct() {
         return None;
     }
+    if dense.size() == 0 {
+        // no element to place, so no pointer: ndarray's own empty view
+        return ArrayViewD::from_shape(IxDyn(dense.shape()), &[]).ok();
+    }
     // from the lowest address, every stride positive, then the reversed
     // axes turned back
     let mut first = dense.ptr();
@@ -68,9 +72,9 @@ pub fn view<T: Plain>(dense: &Dense) -> Option<ArrayViewD<'_, T>> {
         .map(|s| (s.unsigned_abs()) / item as usize)
         .collect();
     let shape = IxDyn(dense.shape()).strides(IxDyn(&steps));
-    // SAFETY: the elements lie in the buffer (`Dense::viewing`), aligned
-    // and of T's size, any bytes of which are a T (`Plain`), and the buffer
-    // is never written; an empty array reads none.
+    // SAFETY: the elements lie in the buffer, and the layout is one ndarray
+    // can address (`Dense::viewing`), aligned and of T's size, any bytes of
+    // which are a T (`Plain`), and the buffer is never written.
     let mut out: ArrayViewD<'_, T> = unsafe { ArrayViewD::from_shape_ptr(shape, first.cast()) };
     for (axis, &s) in dense.strides().iter().enumerate() {
         if s < 0 {
@@ -374,6 +378,17 @@ pub fn all_below<T: Sample>(array: &ArrayViewD<'_, T>, limit: T) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow_buffer::Buffer;
+
+    #[test]
+    fn an_empty_array_is_viewed_with_no_pointer() {
+        // empty, its second axis moving 2 * (isize::MAX / 2) bytes, which
+        // ndarray could not offset a pointer by from a one-byte buffer
+        let buffer = Buffer::from_vec(vec![0u8]);
+        let dense = Dense::viewing(buffer, 0, vec![0, 3], vec![1, isize::MAX / 2], 1).unwrap();
+        let out = view::<u8>(&dense).unwrap();
+        assert_eq!((out.shape(), out.len()), (&[0, 3][..], 0));
+    }
 
     #[test]
     fn blocks_are_told_their_first_lane() {

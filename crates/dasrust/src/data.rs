@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use arrow_buffer::{ArrowNativeType, Buffer, MutableBuffer};
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::io::kernels::Natives;
-use dasrust_core::kernels::dense::{Dense, addressable};
+use dasrust_core::kernels::dense::{Dense, addressable, c_layout};
 use dasrust_core::lazy::block::Block;
 use dasrust_core::lazy::fill::{self, Host, NoReaders, Place, Readers};
 use dasrust_core::lazy::jobs::Task;
@@ -182,11 +182,11 @@ unsafe impl Region for Held {
 
 impl Data {
     /// Samples in a `Vec` of C-ordered values, taken without copying.
-    /// Refused where the shape does not hold them, or has more elements
-    /// than can be addressed (its non-zero lengths and the item size
-    /// multiply past `isize::MAX`), as numpy refuses it.
+    /// Refused where the shape does not hold them, or where its C layout
+    /// cannot be addressed (more than `isize::MAX` elements, or strides or
+    /// a span past `isize::MAX` bytes), as numpy refuses it.
     pub fn from_vec<T: Element>(values: Vec<T>, shape: Vec<usize>) -> Result<Data> {
-        if !addressable(&shape, size_of::<T>()) {
+        if c_layout(&shape, size_of::<T>()).is_none() {
             return Err(too_many(&shape).into());
         }
         let count = shape.iter().try_fold(1usize, |n, &x| n.checked_mul(x));
@@ -468,7 +468,7 @@ fn viewable<T: Element>(dense: &Dense) -> bool {
 /// The array holds `T`s, is `viewable` as them, and nothing writes its
 /// bytes while the view lives.
 unsafe fn view_of<T: Element>(dense: &Dense) -> Result<ArrayViewD<'_, T>> {
-    if !addressable(dense.shape(), size_of::<T>()) {
+    if !addressable(dense.shape(), dense.strides(), size_of::<T>()) {
         return Err(too_many(dense.shape()).into());
     }
     if dense.size() == 0 {

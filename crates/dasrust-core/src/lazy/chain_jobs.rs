@@ -344,6 +344,10 @@ unsafe fn padded(
         }
         let mut span = out_shape.to_vec();
         span[at] = x.len_of(Axis(at));
+        if span.contains(&0) {
+            // no sample to write, and no pointer to make
+            return;
+        }
         // SAFETY: the caller's contract; the span's samples, every stride
         // the output's own.
         let out = unsafe {

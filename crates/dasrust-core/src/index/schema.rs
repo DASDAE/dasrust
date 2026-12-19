@@ -7,8 +7,11 @@
 // Version 2 records the direction of coordinates without a grid step;
 // version 3 drops the rows of Febus A1 power spectral density, which earlier
 // versions indexed as time series, and the columns nothing read (dascore's
-// version, a source's scan time, the time step and the distance envelope).
-pub const INDEX_VERSION: i64 = 3;
+// version, a source's scan time, the time step and the distance envelope);
+// version 4 rescans the files of indexes whose ids, on Windows, hashed each
+// file's verbatim path (`\\?\C:\...`) where dascore's hash the path Python
+// resolves.
+pub const INDEX_VERSION: i64 = 4;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "dasrust_spool_index";
 /// The index file's name inside a data directory.

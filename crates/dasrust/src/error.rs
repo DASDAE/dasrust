@@ -133,9 +133,12 @@ impl fmt::Display for Error {
             Error::Unsupported { path, why } => {
                 write!(f, "No native reader reads {}: {why}.", path.display())
             }
-            Error::Declined { path, why } => write!(f, "{} was not read: {why}.", path.display()),
+            Error::Declined { path, why } => {
+                write!(f, "{} was not read: {why}{}", path.display(), stop(why))
+            }
             Error::Undecided { path, why } => {
-                write!(f, "The format of {} is undecided: {why}.", path.display())
+                let path = path.display();
+                write!(f, "The format of {path} is undecided: {why}{}", stop(why))
             }
             Error::Select { kind, message } => write!(f, "{kind:?}: {message}"),
             Error::Shape { expected, found } => {
@@ -156,6 +159,12 @@ impl fmt::Display for Error {
             Error::Core(e) => write!(f, "{e}"),
         }
     }
+}
+
+/// The full stop a reason ends a sentence with: none where it ends in its
+/// own, as the engine's messages do.
+fn stop(why: &str) -> &'static str {
+    if why.ends_with('.') { "" } else { "." }
 }
 
 impl std::error::Error for Error {
@@ -185,6 +194,31 @@ mod tests {
         assert_eq!(
             shown,
             "Coord: No coordinate named depth in {the} manager; 'time' is."
+        );
+    }
+
+    #[test]
+    fn a_reason_ends_its_sentence_once() {
+        let path = PathBuf::from("a.mseed");
+        let declined = |why: &str| Error::Declined {
+            path: path.clone(),
+            why: why.into(),
+        };
+        assert_eq!(
+            declined("a group of no rows").to_string(),
+            "a.mseed was not read: a group of no rows."
+        );
+        assert_eq!(
+            declined("Coord: A grid exceeds the range.").to_string(),
+            "a.mseed was not read: Coord: A grid exceeds the range."
+        );
+        let undecided = Error::Undecided {
+            path,
+            why: "Its header is cut short.".into(),
+        };
+        assert_eq!(
+            undecided.to_string(),
+            "The format of a.mseed is undecided: Its header is cut short."
         );
     }
 

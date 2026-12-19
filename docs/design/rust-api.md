@@ -27,7 +27,7 @@
 ### 2.1 No copies
 
 - **Caller memory:** `Data::in_place::<T>(region, offset, shape, strides)` takes a `Region`, the core's trait for memory a holder keeps alive. seis implements it on its numpy holder, as the bindings do. The recipe reads the region as a memory source, and the `Dense` is the same bytes through an Arrow buffer that holds the region, so `view` gives the caller's pointer (tested by pointer identity, `tests/caller_memory.rs`).
-  - It is `unsafe`. Besides `Region`'s contract (the bytes stay allocated and in place), no byte of the region may be written while any `Data` or `Patch` made from it lives: views, fills and gathers read it when they please, a view can outlive the call that made it, and threads read it at once. The region is let go when the last of them is dropped (`tests/caller_memory.rs`). A caller whose memory others may write owns it outright, holds it read-only for the patch's life, or copies it (`from_vec`); 7.3 does so from pyo3.
+  - It is `unsafe`. Besides `Region`'s contract (the bytes stay allocated and in place), no byte of the region may be written while any `Data` or `Patch` made from it lives: views, fills and gathers read it when they please, a view can outlive the call that made it, and threads read it at once. The region is let go when the last of them is dropped (`tests/caller_memory.rs`). The caller keeps it only by controlling every writable alias of the memory, and keeping writability from being restored, for the patch's life: in practice it owns the storage, or copies it into storage of its own (`from_vec`); read-only flags alone do not keep it (7.3).
   - Memory not aligned for `T`, or with strides that are not whole elements, is filled into a buffer of its own when first viewed.
   - A shape whose elements, times the item size, pass `isize::MAX` bytes is refused, by `in_place`, `from_vec` and every view, as is a layout reaching outside its buffer; the arithmetic is checked, and nothing panics.
 - **A `Vec`:** `Data::from_vec` takes it into an Arrow buffer without copying.
@@ -189,11 +189,10 @@ struct Borrowed {
 
 The probe refuses memory not aligned for `T`, or with strides that are not whole elements, with `ValueError` rather than filling it into a copy, so the patch always views the caller's bytes. Holding a reference keeps numpy from resizing the array; `ndarray.resize(refcheck=False)` can still free it, as it can under any numpy view.
 
-The probe let Python write the array while the patch lived, holding the GIL around each Rust read. That is not enough under `in_place`'s contract (2.1): no byte may be written while any `Data` or `Patch` made from the memory lives, since the numpy array of 7.2 holds a view past the call that made it, and fills and gathers read without the GIL. A pyo3 extension keeps it one of three ways:
+The probe let Python write the array while the patch lived, holding the GIL around each Rust read. That is not enough under `in_place`'s contract (2.1): no byte may be written while any `Data` or `Patch` made from the memory lives, since the numpy array of 7.2 holds a view past the call that made it, and fills and gathers read without the GIL. The extension must control every writable alias of the memory and keep writability from being restored for that long. numpy's flags cannot show either: a view taken before an array is frozen stays writable (`alias = x.view()`, then `x.flags.writeable = False`), and an array owning its data can be made writable again. So a pyo3 extension keeps the contract one of two ways:
 
-- **Own the array.** Make it in Rust, or take one no other reference writes, and hand out only read-only views of it (7.2).
-- **Hold it read-only.** Take only an array whose `flags.writeable` is False, and whose base is not writable either, for the patch's life; a writable one is copied, or refused.
-- **Copy it** into a `Vec` and take it with `Data::from_vec`, which costs the copy and no contract.
+- **Own the storage.** Allocate it in Rust, or in a numpy array the extension makes and never hands out writable, and give Python only read-only views of it (7.2).
+- **Copy it** into storage of its own, a `Vec` taken with `Data::from_vec`, which costs the copy and no contract. A caller's numpy array is copied so.
 
 With the contract kept, a select need not hold the GIL for the caller's bytes: a select of a lazy patch releases it, since a gather may read the file, and one of memory may release it too.
 

@@ -252,10 +252,13 @@ impl Data {
     /// any `Data` or `Patch` made from it lives: this data, its clones, and
     /// every selection, transpose or patch of them, on any thread. Views
     /// borrow the bytes as slices, and any of those may make one later.
-    /// The region is let go when the last of them is dropped. An extension
-    /// handing numpy's memory over keeps this by owning the array, or by
-    /// holding it read-only (`writeable=False`) for as long as the patch
-    /// lives; otherwise it copies the array.
+    /// The region is let go when the last of them is dropped. The caller
+    /// keeps this only by controlling every writable alias of the memory,
+    /// and keeping writability from being restored, for as long as any of
+    /// them lives: in practice, by owning the storage itself. Read-only
+    /// flags do not show it, since an alias taken before the freeze stays
+    /// writable and an owner can make itself writable again; memory the
+    /// caller does not own is copied into its own (`from_vec`).
     ///
     /// ```
     /// use std::sync::Arc;

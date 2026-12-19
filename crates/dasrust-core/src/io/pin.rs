@@ -1,7 +1,7 @@
 //! The dascore release a `pyproject.toml` pins: its one requirement on
 //! dascore in `[project].dependencies`, which must read `dascore==<release>`
-//! (spaces around `==` allowed). The build script reads it, so any other
-//! form fails the build.
+//! (spaces around `==` allowed), the release a public version as PEP 440
+//! spells it. The build script reads it, so any other form fails the build.
 
 /// The release `[project].dependencies` pins dascore to, or why it pins none.
 pub fn dependency_pin(project: &str) -> Result<&str, String> {
@@ -25,8 +25,7 @@ fn name(requirement: &str) -> String {
     given[..end].to_ascii_lowercase().replace(['_', '.'], "-")
 }
 
-/// The release of `dascore==<release>`: digits first, then letters,
-/// digits and single dots.
+/// The release of `dascore==<release>`.
 fn release(requirement: &str) -> Option<&str> {
     let out = requirement
         .trim()
@@ -34,11 +33,41 @@ fn release(requirement: &str) -> Option<&str> {
         .trim_start()
         .strip_prefix("==")?
         .trim_start();
-    let spelled = out.starts_with(|c: char| c.is_ascii_digit())
-        && out.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
-        && !out.contains("..")
-        && !out.ends_with('.');
-    spelled.then_some(out)
+    is_version(out).then_some(out)
+}
+
+/// Whether `text` is a public version as PEP 440 spells it, its letters in
+/// any case: a release `N(.N)*`, then optionally a pre-release (`aN`, `bN`
+/// or `rcN`), a `.postN` and a `.devN`.
+fn is_version(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    let mut rest = text.as_str();
+    let mut spelled = number(&mut rest);
+    while let Some(after) = rest.strip_prefix('.')
+        && after.starts_with(|c: char| c.is_ascii_digit())
+    {
+        rest = after;
+        number(&mut rest);
+    }
+    if let Some(tag) = ["a", "b", "rc"].iter().find(|t| rest.starts_with(**t)) {
+        rest = &rest[tag.len()..];
+        spelled &= number(&mut rest);
+    }
+    for tag in [".post", ".dev"] {
+        if let Some(after) = rest.strip_prefix(tag) {
+            rest = after;
+            spelled &= number(&mut rest);
+        }
+    }
+    spelled && rest.is_empty()
+}
+
+/// Whether `rest` starts with a number, taken from it.
+fn number(rest: &mut &str) -> bool {
+    let left = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let found = left.len() < rest.len();
+    *rest = left;
+    found
 }
 
 /// The strings of the `dependencies` array of the `[project]` table.
@@ -116,6 +145,16 @@ mod tests {
         }
         let inline = "[project]\ndependencies = [\"dascore==2\"]\n";
         assert_eq!(dependency_pin(inline), Ok("2"));
+        for version in [
+            "10.20.3",
+            "1.0.0RC2",
+            "1.2.post3",
+            "1.2.dev4",
+            "1.2a1.post2.dev3",
+        ] {
+            let listed = format!("\"dascore=={version}\"");
+            assert_eq!(dependency_pin(&project(&listed)), Ok(version));
+        }
     }
 
     #[test]
@@ -127,6 +166,15 @@ mod tests {
             "\"dascore~=1.0.0b1\"",
             "\"dascore==1.0.0b1,<2\"",
             "\"dascore==1.0.*\"",
+            "\"dascore==1banana\"",
+            "\"dascore==1.2b3junk\"",
+            "\"dascore==1.\"",
+            "\"dascore==1..2\"",
+            "\"dascore==.1\"",
+            "\"dascore==1.0b\"",
+            "\"dascore==1.0.post\"",
+            "\"dascore==1.0.0b1+local\"",
+            "\"dascore==\"",
             "\"dascore[extras]==1.0.0b1\"",
             "\"dascore==1.0.0b1; python_version >= '3.13'\"",
             "\"dascore @ git+https://host/repo@15645889d\"",

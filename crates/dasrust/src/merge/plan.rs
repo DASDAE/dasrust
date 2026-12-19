@@ -4,20 +4,22 @@
 //! tolerance, and conflicts raised. Nothing here converts units, so a plan
 //! that would respell the dimension's is declined.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dasrust_core::assemble;
 use dasrust_core::error::{Error as CoreError, Kind, Result as CoreResult};
 use dasrust_core::plan::along::Units;
 use dasrust_core::plan::chunk::{self, Args, Host, Length, PartInfo};
+use dasrust_core::plan::derived;
 use dasrust_core::plan::output::{Conflict, Mode};
 use dasrust_core::plan::report::{LabelKind, Tolerances};
 use dasrust_core::plan::seams::Tolerance;
+use dasrust_core::relation::Relation;
 use dasrust_core::values::tolerance::MAX_SHIFT;
 
 use crate::error::{Error, Result};
-use crate::spool::Planning;
+use crate::spool::{Planning, token};
 
 /// dascore's `patch_kind_attrs`: attrs patches of one kind share, which a
 /// merge never joins across.
@@ -35,10 +37,11 @@ pub const SAMPLING_TOLERANCE: f64 = 0.05;
 
 /// The plan merging a spool's rows along `dim`, as the bindings plan
 /// `chunk(dim=None)` over theirs: its outputs, each one's members (rows of
-/// the planning's relation) and its slice of its stretch's grid. A
+/// the planning's relation) and its slice of its stretch's grid; and the
+/// outputs' rows, as a spool of them presents them (`_output_records`). A
 /// selection by samples resolves against each whole patch, so its rows are
 /// not cut where planning joins them.
-pub(crate) fn planned(planning: Planning, dim: &str) -> Result<assemble::Planned> {
+pub(crate) fn planned(planning: Planning, dim: &str) -> Result<(assemble::Planned, Relation)> {
     let Planning {
         over,
         residuals,
@@ -70,7 +73,19 @@ pub(crate) fn planned(planning: Planning, dim: &str) -> Result<assemble::Planned
         return Err(Error::unmerged(why));
     }
     let plan = planned?.coalesced();
-    Ok(assemble::Planned {
+    let stale: HashSet<String> = stale.into_iter().collect();
+    let ranged = over.ranged.as_deref();
+    let parents = over.parents();
+    let rows = derived::outputs(
+        (&over.rel, &parents),
+        &plan,
+        dim,
+        &stale,
+        ranged,
+        &token(),
+        Conflict::Raise,
+    )?;
+    let planned = assemble::Planned {
         mode: Mode::Chunk,
         count: None,
         conflict: Conflict::Raise,
@@ -82,7 +97,8 @@ pub(crate) fn planned(planning: Planning, dim: &str) -> Result<assemble::Planned
         restated: over.restated,
         stretches: plan.outputs.iter().map(|o| o.stretch.clone()).collect(),
         members: plan.members_by_output(),
-    })
+    };
+    Ok((planned, rows))
 }
 
 /// The planner's host without Python: dascore's defaults, and no units

@@ -171,6 +171,48 @@ fn mixed_dtypes_are_declined() {
 }
 
 #[test]
+fn an_output_that_cannot_merge_is_refused_only_where_read() {
+    let data = Data::from_vec((10..20).map(f64::from).collect(), vec![1, 10]).unwrap();
+    let parts = [
+        trace("A", 0, 10),
+        trace("A", 10, 10).with_data(data).unwrap(),
+        trace("B", 0, 10),
+        trace("B", 10, 10),
+    ];
+    let merged = Spool::new(parts).unwrap().merge("time").unwrap();
+    assert_eq!(merged.len().unwrap(), 2);
+    let read: Vec<Result<Patch>> = merged.iter().collect();
+    assert!(
+        matches!(&read[0], Err(Error::Unmerged { .. })),
+        "{:?}",
+        read[0]
+    );
+    assert_eq!(read[1].as_ref().unwrap().shape(), [1, 20]);
+    assert!(merged.get(0).is_err());
+    assert_eq!(merged.get(1).unwrap().shape(), [1, 20]);
+}
+
+#[test]
+fn a_merged_spool_selects_and_merges_again() {
+    let parts = [trace("A", 10, 10), trace("A", 0, 10), trace("B", 0, 10)];
+    let merged = Spool::new(parts).unwrap().merge("time").unwrap();
+    let id = |p: &Patch| p.attrs().get("data_id").cloned();
+    let outs: Vec<Patch> = merged.iter().collect::<Result<_>>().unwrap();
+    let again: Vec<Patch> = (merged.merge("time").unwrap().iter())
+        .collect::<Result<_>>()
+        .unwrap();
+    assert_eq!(
+        again.iter().map(id).collect::<Vec<_>>(),
+        outs.iter().map(id).collect::<Vec<_>>()
+    );
+    let b = merged.select(&[("tag", Query::Equal("B".into()))]).unwrap();
+    assert_eq!(b.len().unwrap(), 1);
+    let time = Range::times(T0 + 5 * STEP, T0 + 14 * STEP);
+    let cut = merged.select(&[("time", Query::Range(time))]).unwrap();
+    assert_eq!(shapes(&cut.load_all().unwrap()), [[1, 10], [1, 5]]);
+}
+
+#[test]
 fn units_differing_as_text_are_declined() {
     let error = merge(&[along(0, 5, "m"), along(5, 5, "meter")], "distance").unwrap_err();
     assert!(matches!(error, Error::Unmerged { .. }), "{error}");

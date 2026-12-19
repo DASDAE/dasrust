@@ -341,7 +341,8 @@ fn with_step(coord: &NumericCoord, grid: &Run, step: Step) -> Result<Arc<Numeric
 }
 
 /// `snap(step, max_shift, warn)`: the labels spread evenly, or placed on a
-/// step's grid; refusing a move past `max_shift` steps, warning past one.
+/// step's grid; refusing a move past `max_shift` steps, warning past one,
+/// and labels of several axes.
 pub fn snap(
     coord: &Arc<NumericCoord>,
     step: Option<Num>,
@@ -351,6 +352,9 @@ pub fn snap(
 ) -> Result<Arc<NumericCoord>> {
     if coord.is_blank() || (coord.grid().is_some() && step.is_none()) {
         return Ok(coord.clone());
+    }
+    if coord.ndim() != 1 {
+        return Err(crate::err!(Coord, "snap only works on 1D coords."));
     }
     let out = match step {
         None => spread(coord)?,

@@ -31,14 +31,14 @@ class TestComplexFilter:
     """A filter of complex data is scipy's, never chained as the engine's."""
 
     def test_lazy_analytic_signal_filtered(self, path):  # noqa: F811
-        """The analytic signal filtered: complex128, as eager gives it."""
+        """The analytic signal filtered: complex64, as eager gives it."""
 
         def call(p):
             return p.hilbert("time").pass_filter(time=(2, 50))
 
         values = np.asarray(call(lazy(path)).data)
         eager = np.asarray(call(dasrust.read(path)[0].set_backend("dasrust")).data)
-        assert values.dtype == eager.dtype == np.complex128
+        assert values.dtype == eager.dtype == np.complex64
         np.testing.assert_array_equal(values, eager)
 
 

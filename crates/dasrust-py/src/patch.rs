@@ -146,7 +146,10 @@ pub struct Lazily {
 }
 
 impl Lazily {
-    /// Whether the kernel the operation runs on numpy data is its own.
+    /// Whether the kernel the operation runs on numpy data is its own. Asked
+    /// before the method's body builds the processor, so one registered
+    /// whose `accepts` declines it still has the array read, and dascore's
+    /// lookup passes it over then.
     fn own_kernel(&self, py: Python<'_>) -> PyResult<bool> {
         let operation = self.operation.bind(py);
         let found = operation.call_method1(pyo3::intern!(py, "kernel_for"), ("numpy",))?;

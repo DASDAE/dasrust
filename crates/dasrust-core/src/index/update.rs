@@ -45,7 +45,9 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
     let mut marker = meta.last_indexed_ns;
     let (snap, shift) = &dir.decode;
     let same = meta.snap.as_deref() == Some(snap.as_str()) && meta.max_shift == Some(*shift);
-    if !same && marker > 0 {
+    // rows an interrupted first update wrote are as stale; it leaves them
+    // under the mark 0, or -1 after a rebuild
+    if !same && (marker > 0 || detached(host, || dir.read(sync::holds_sources))?) {
         let msg = format!(
             "The index of {} was scanned with snap={} and max_shift={}; rescanning its \
              files with snap={snap} and max_shift={}.",
@@ -164,7 +166,7 @@ fn write_records(
         let plan = plan_units(attrs, &stored, host)?;
         let wrote = detached(host, || {
             dir.write(|c| {
-                let wrote = write::write(c, records, &plan, now())?;
+                let wrote = write::write(c, records, &plan)?;
                 // another update may have finished the first since this one began
                 if wrote == Wrote::Done && (keep_order || write::is_done(c)?) {
                     order::renumber(c)?;
@@ -179,8 +181,8 @@ fn write_records(
 }
 
 /// Sources scanned, validated and written this many at a time, so an
-/// update holds no more than a batch of them.
-const BATCH: usize = 2_000;
+/// update holds no more than a batch of them, as dascore's does.
+pub const BATCH: usize = 500;
 
 /// Update the index: scan new and changed sources, drop removed ones,
 /// rename moved ones in place. Callers hold `dir.syncing`, so updates of
@@ -264,7 +266,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
         detached(host, || {
             dir.write(|c| {
                 write::floor(c)?;
-                write::move_rows(c, &moves, now())?;
+                write::move_rows(c, &moves)?;
                 write::delete(c, &stale)?;
                 order::renumber(c)?;
                 Ok(())
@@ -278,18 +280,51 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
         // stopped before that is not marked done, so the next update walks
         // the whole directory again and keeps the order.
         host.start_scan(plan.changed.len())?;
+        // a first update interrupted after a batch with patches resumes as
+        // one scan of the whole directory would end
+        let resumed = unfinished && !stored.is_empty();
         let scanned: Result<()> = (|| {
-            for changed in plan.changed.chunks(batch) {
-                let units: Vec<Scan> = changed
-                    .iter()
-                    .map(|e| Scan {
-                        rel: e.rel.clone(),
-                        abs: abs_of(root, &e.rel),
-                        mtime_ns: e.mtime,
-                        size_bytes: e.size,
-                    })
-                    .collect();
-                let mut records = host.scan(root, &units)?;
+            let units: Vec<Scan> = plan
+                .changed
+                .iter()
+                .map(|e| Scan {
+                    rel: e.rel.clone(),
+                    abs: abs_of(root, &e.rel),
+                    mtime_ns: e.mtime,
+                    size_bytes: e.size,
+                })
+                .collect();
+            let given = host.batches(&units)?;
+            let own = given.is_none();
+            let sizes = given.unwrap_or_else(|| {
+                let n = units.len();
+                (0..n).step_by(batch).map(|k| batch.min(n - k)).collect()
+            });
+            // the update's own batches wait for the scan to meet a patch: a
+            // scan finding none raises at its end where a reader's
+            // dependency is missing, and must not first store the files it
+            // skipped; the last waits for that end
+            let (mut found, mut waiting): (bool, Vec<Vec<Source>>) = (resumed || !own, vec![]);
+            let (mut start, last) = (0, sizes.len());
+            for (k, size) in sizes.into_iter().enumerate() {
+                let (changed, units) = (
+                    &plan.changed[start..start + size],
+                    &units[start..start + size],
+                );
+                start += size;
+                let mut records = match host.scan(root, units) {
+                    Ok(records) => records,
+                    Err(e) => {
+                        // the patch met before a failure wrote those waiting
+                        if host.met_a_patch() {
+                            for records in waiting {
+                                write_records(dir, &records, host, standing.initial_done)?;
+                            }
+                        }
+                        return Err(e);
+                    }
+                };
+                found = found || records.iter().any(|s| !s.patches.is_empty());
                 // every unit walked gets a row, patches or none, so one no
                 // reader reads is not new on every update
                 let recorded: HashSet<String> = records.iter().map(|s| s.path.clone()).collect();
@@ -299,9 +334,20 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
                         records.push(Source::unread(&e.rel, e.mtime, e.size, attrs));
                     }
                 }
+                waiting.push(records);
+                if found {
+                    // all but the last of the update's own batches
+                    let held = usize::from(own && k + 1 == last);
+                    for records in waiting.drain(..waiting.len() - held) {
+                        write_records(dir, &records, host, standing.initial_done)?;
+                    }
+                }
+            }
+            host.scanned_all(found)?;
+            for records in waiting {
                 write_records(dir, &records, host, standing.initial_done)?;
             }
-            Ok(())
+            host.wrote_all()
         })();
         let closed = host.end_scan();
         scanned?;
@@ -331,9 +377,61 @@ mod tests {
     use crate::index::host::Unit;
     use crate::index::walk::Problem;
 
-    /// A host reading nothing, keeping the size of each scan it is asked
-    /// for, and refusing the scans after the first `fails_after`.
-    struct Counting(Vec<usize>, usize);
+    /// A source of one patch, as a reader gives it.
+    fn patched(scan: &Scan) -> Source {
+        let patch = crate::index::records::Patch {
+            key: String::new(),
+            dims: "time".into(),
+            dtype: "float64".into(),
+            data_size: Some(1),
+            attrs: vec![],
+            coords: vec![],
+            attrs_complete: false,
+            attr_dtypes: None,
+            attr_defaults: None,
+            data_offsets: None,
+            data_chunk_rows: None,
+        };
+        Source {
+            path: scan.rel.clone(),
+            format: "DASDAE".into(),
+            version: "1".into(),
+            mtime_ns: Some(scan.mtime_ns),
+            size_bytes: Some(scan.size_bytes),
+            path_attrs: None,
+            patches: vec![patch],
+        }
+    }
+
+    /// A host keeping the size of each scan it is asked for, refusing the
+    /// scans after the first `fails_after`, and reading a patch from each
+    /// unit from scan `reads_from` on; `given` are the batches it scans in,
+    /// `found` what it was told when the update's own batches were scanned.
+    struct Counting {
+        sizes: Vec<usize>,
+        fails_after: usize,
+        reads_from: usize,
+        given: Option<Vec<usize>>,
+        found: Option<bool>,
+        /// The failing scan met a patch first.
+        met: bool,
+        /// The scan's end refuses the update.
+        refuses: bool,
+    }
+
+    impl Counting {
+        fn new(fails_after: usize) -> Counting {
+            Counting {
+                sizes: vec![],
+                fails_after,
+                reads_from: 0,
+                given: None,
+                found: None,
+                met: false,
+                refuses: false,
+            }
+        }
+    }
 
     impl Host for Counting {
         fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
@@ -346,11 +444,27 @@ mod tests {
             Ok(true)
         }
         fn scan(&mut self, _: &Path, units: &[Scan]) -> Result<Vec<Source>> {
-            if self.0.len() >= self.1 {
+            if self.sizes.len() >= self.fails_after {
                 return Err(Error::text(Kind::Value, "stopped"));
             }
-            self.0.push(units.len());
-            Ok(vec![])
+            self.sizes.push(units.len());
+            match self.sizes.len() > self.reads_from {
+                true => Ok(units.iter().map(patched).collect()),
+                false => Ok(vec![]),
+            }
+        }
+        fn met_a_patch(&mut self) -> bool {
+            self.met
+        }
+        fn batches(&mut self, _: &[Scan]) -> Result<Option<Vec<usize>>> {
+            Ok(self.given.clone())
+        }
+        fn scanned_all(&mut self, found: bool) -> Result<()> {
+            self.found = Some(found);
+            match self.refuses {
+                true => Err(Error::text(Kind::Value, "refused")),
+                false => Ok(()),
+            }
         }
         fn warn(&mut self, _: Category, _: &str) -> Result<()> {
             Ok(())
@@ -370,7 +484,6 @@ mod tests {
             std::fs::write(dir.path().join(format!("f{k}.x")), b"x").unwrap();
         }
         let fresh = Fresh {
-            version: "0",
             snap: "null",
             max_shift: 0.0,
         };
@@ -394,9 +507,9 @@ mod tests {
     fn scans_and_writes_a_batch_at_a_time() {
         for (files, scans) in [(4, vec![2, 2]), (5, vec![2, 2, 1])] {
             let (_dir, base) = indexed(files);
-            let mut host = Counting(vec![], usize::MAX);
+            let mut host = Counting::new(usize::MAX);
             update_in(&base, &Update::default(), &mut host, 2).unwrap();
-            assert_eq!(host.0, scans);
+            assert_eq!(host.sizes, scans);
             let want: Vec<(String, Option<i64>)> = (0..files)
                 .map(|k| (format!("f{k}.x"), Some(k as i64)))
                 .collect();
@@ -407,16 +520,104 @@ mod tests {
     #[test]
     fn an_established_index_stopped_between_batches_keeps_its_order() {
         let (dir, base) = indexed(2);
-        update_in(&base, &Update::default(), &mut Counting(vec![], 1), 2).unwrap();
+        update_in(&base, &Update::default(), &mut Counting::new(1), 2).unwrap();
         for k in 2..6 {
             std::fs::write(dir.path().join(format!("f{k}.x")), b"x").unwrap();
         }
-        let stopped = update_in(&base, &Update::default(), &mut Counting(vec![], 1), 2);
+        let stopped = update_in(&base, &Update::default(), &mut Counting::new(1), 2);
         assert!(stopped.is_err());
         let rows = ordered(&base);
         assert_eq!(rows.len(), 4, "the first batch was written");
         let ordinals: Vec<Option<i64>> = rows.iter().map(|r| r.1).collect();
         assert_eq!(ordinals, [Some(0), Some(1), Some(2), Some(3)]);
+    }
+
+    #[test]
+    fn batches_wait_for_the_first_patch() {
+        // stopped at its third batch, after a second giving the first patch
+        let (_dir, base) = indexed(6);
+        let mut host = Counting::new(2);
+        host.reads_from = 1;
+        assert!(update_in(&base, &Update::default(), &mut host, 2).is_err());
+        assert_eq!(paths(&base).len(), 4);
+        // stopped before any batch gave one
+        let (_dir, base) = indexed(6);
+        let mut host = Counting::new(2);
+        host.reads_from = 2;
+        assert!(update_in(&base, &Update::default(), &mut host, 2).is_err());
+        assert!(paths(&base).is_empty());
+        assert_eq!(host.found, None);
+        // run out without a patch: written after the host is told
+        let (_dir, base) = indexed(3);
+        let mut host = Counting::new(usize::MAX);
+        host.reads_from = usize::MAX;
+        update_in(&base, &Update::default(), &mut host, 2).unwrap();
+        assert_eq!((paths(&base).len(), host.found), (3, Some(false)));
+    }
+
+    #[test]
+    fn a_patch_met_before_a_failure_writes_the_batches_waiting() {
+        // the second batch gives the first patch, then fails
+        for (met, written) in [(true, 2), (false, 0)] {
+            let (_dir, base) = indexed(6);
+            let mut host = Counting::new(1);
+            (host.reads_from, host.met) = (1, met);
+            assert!(update_in(&base, &Update::default(), &mut host, 2).is_err());
+            assert_eq!(paths(&base).len(), written, "{met}");
+        }
+    }
+
+    #[test]
+    fn the_last_batch_waits_for_the_scans_end() {
+        // the update's own batches, then a host's, written as scanned
+        for (given, written) in [(None, 4), (Some(vec![2, 2, 1]), 5)] {
+            let (_dir, base) = indexed(5);
+            let mut host = Counting::new(usize::MAX);
+            (host.given, host.refuses) = (given, true);
+            assert!(update_in(&base, &Update::default(), &mut host, 2).is_err());
+            assert_eq!(paths(&base).len(), written);
+        }
+    }
+
+    #[test]
+    fn a_patch_met_in_the_last_batch_writes_those_waiting() {
+        // the first two batches give no patch, the last gives one
+        let (_dir, base) = indexed(5);
+        let mut host = Counting::new(usize::MAX);
+        (host.reads_from, host.refuses) = (2, true);
+        assert!(update_in(&base, &Update::default(), &mut host, 2).is_err());
+        assert_eq!(paths(&base).len(), 4);
+    }
+
+    #[test]
+    fn a_resumed_first_update_has_found_a_patch() {
+        let (dir, base) = indexed(2);
+        update_in(&base, &Update::default(), &mut Counting::new(usize::MAX), 2).unwrap();
+        // as a first update stopped after its first batch leaves it
+        base.write(|c| {
+            c.execute("UPDATE meta_data SET last_indexed_ns = 0", [])?;
+            Ok(())
+        })
+        .unwrap();
+        base.set_standing(Standing::default());
+        for k in 2..4 {
+            std::fs::write(dir.path().join(format!("f{k}.x")), b"x").unwrap();
+        }
+        let mut host = Counting::new(usize::MAX);
+        host.reads_from = usize::MAX;
+        update_in(&base, &Update::default(), &mut host, 2).unwrap();
+        assert_eq!(host.found, Some(true));
+    }
+
+    #[test]
+    fn a_hosts_batches_are_written_as_scanned() {
+        let (_dir, base) = indexed(5);
+        let mut host = Counting::new(2);
+        host.reads_from = usize::MAX;
+        host.given = Some(vec![3, 1, 1]);
+        assert!(update_in(&base, &Update::default(), &mut host, 2).is_err());
+        assert_eq!((host.sizes, host.found), (vec![3, 1], None));
+        assert_eq!(paths(&base).len(), 4);
     }
 
     /// A host whose first scan waits while another connection's update of
@@ -435,7 +636,7 @@ mod tests {
         }
         fn scan(&mut self, _: &Path, _: &[Scan]) -> Result<Vec<Source>> {
             if let Some(other) = self.0.take() {
-                let mut host = Counting(vec![], usize::MAX);
+                let mut host = Counting::new(usize::MAX);
                 update_in(other, &Update::default(), &mut host, 2)?;
             }
             self.1 += 1;
@@ -459,7 +660,6 @@ mod tests {
     fn a_first_update_another_finished_meanwhile_keeps_its_order() {
         let (dir, base) = indexed(5);
         let fresh = Fresh {
-            version: "0",
             snap: "null",
             max_shift: 0.0,
         };
@@ -537,7 +737,6 @@ mod tests {
     fn a_batch_written_before_another_update_marks_it_done_is_ordered() {
         let (dir, base) = indexed(5);
         let fresh = Fresh {
-            version: "0",
             snap: "null",
             max_shift: 0.0,
         };
@@ -798,39 +997,41 @@ mod tests {
     }
 
     #[test]
-    fn a_decode_change_rescans_only_a_finished_index() {
+    fn a_decode_change_rescans_what_was_scanned() {
         let same = ("null", 0.0);
         let shifted = ("null", 1.0);
         let snapped = ("[\"time\"]", 0.0);
-        // the mark and the decode opened with; warned, the standing and the mark after
+        // the mark, whether a source is held, and the decode opened with;
+        // warned, the standing and the mark after: rows an interrupted first
+        // update wrote are rescanned too
         let cases = [
-            (5, same, false, (true, false), 5),
-            (0, same, false, (false, false), 0),
-            (-1, same, false, (false, true), -1),
-            (5, shifted, true, (false, true), -1),
-            (5, snapped, true, (false, true), -1),
-            (0, shifted, false, (false, false), 0),
-            (-1, snapped, false, (false, true), -1),
+            (5, true, same, false, (true, false), 5),
+            (0, true, same, false, (false, false), 0),
+            (-1, true, same, false, (false, true), -1),
+            (5, true, shifted, true, (false, true), -1),
+            (5, true, snapped, true, (false, true), -1),
+            (0, true, shifted, true, (false, true), -1),
+            (-1, true, snapped, true, (false, true), -1),
+            (0, false, shifted, false, (false, false), 0),
+            (-1, false, snapped, false, (false, true), -1),
         ];
-        for (mark, (snap, max_shift), warned, (initial_done, reset), after) in cases {
+        for (mark, held, (snap, max_shift), warned, (initial_done, reset), after) in cases {
             let (dir, base) = indexed(0);
+            let source =
+                "INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a');";
             base.write(|c| {
                 Ok(c.execute_batch(&format!(
-                    "INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a'); \
-                     UPDATE meta_data SET last_indexed_ns = {mark}"
+                    "{} UPDATE meta_data SET last_indexed_ns = {mark}",
+                    if held { source } else { "" }
                 ))?)
             })
             .unwrap();
-            let fresh = Fresh {
-                version: "0",
-                snap,
-                max_shift,
-            };
+            let fresh = Fresh { snap, max_shift };
             let index = dir.path().join(".index.sqlite3");
             let other = Directory::open(dir.path(), &index, false, &fresh).unwrap();
             let mut host = Noting::default();
             check_decode(&other, &mut host).unwrap();
-            let case = format!("{mark} {snap} {max_shift}");
+            let case = format!("{mark} {held} {snap} {max_shift}");
             let want = Standing {
                 initial_done,
                 reset,
@@ -843,7 +1044,7 @@ mod tests {
                 (Some(snap), Some(max_shift)),
                 "{case}"
             );
-            assert_eq!(paths(&other).len(), if warned { 0 } else { 1 }, "{case}");
+            assert_eq!(paths(&other).len(), usize::from(held && !warned), "{case}");
             let message = format!(
                 "The index of {} was scanned with snap=null and max_shift=0.0; rescanning \
                  its files with snap={snap} and max_shift={}.",
@@ -918,12 +1119,11 @@ mod tests {
         let before = clock();
         update(&base, &Update::default(), &mut Noting::default()).unwrap();
         let after = clock();
-        let sql = "SELECT (SELECT last_indexed_ns FROM meta_data), last_indexed_ns FROM sources";
-        let (marked, scanned): (i64, i64) = base
-            .read(|c| Ok(c.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?))
+        let sql = "SELECT last_indexed_ns FROM meta_data";
+        let marked: i64 = base
+            .read(|c| Ok(c.query_row(sql, [], |r| r.get(0))?))
             .unwrap();
         assert!((before..=after).contains(&marked), "{marked}");
-        assert!((before..=after).contains(&scanned), "{scanned}");
     }
 
     #[test]

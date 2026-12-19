@@ -168,7 +168,7 @@ pub trait Kernel: Sync {
 | byte detector only | MSEED 2, 3 | dascore's FiberIO |
 | detectors only | ai4eps, ap_sensing, asdf, dashdf5, dasvader, gdr, h5simple, neubrex_das, neubrex_rfs, nokia_h5, odh4, optodas 7–11, puniu, silixa_h5 1–3, uptech, xdas, netcdf_cf, netcdf_nocf (29 detectors in all) | dascore's FiberIO |
 
-OptoDAS, Sintela and Silixa H5 join later in D4, each with a full kernel. `docs/follows.toml` records the dascore source files each kernel follows. At a pin move, `scripts/pin_changes.py OLD NEW --repo /path/to/dascore` lists changes to those files and borrowed modules for inspection. The engine reads the dependency pin from `pyproject.toml`; native readers still require that exact installed commit. A kernel's `PatchMeta` holds:
+OptoDAS, Sintela and Silixa H5 join later in D4, each with a full kernel. `docs/follows.toml` records the dascore source files each kernel follows. At a pin move, `scripts/pin_changes.py OLD NEW --repo /path/to/dascore` lists changes to those files and borrowed modules for inspection. The engine's build reads the dependency pin from `pyproject.toml`'s `[project].dependencies`, and fails on any requirement on dascore but `dascore==<release>`, the release a public version in PEP 440's canonical form without an epoch or a local part; native readers require that release installed, its version equal to the pin as PEP 440 compares them (a local part aside). A kernel's `PatchMeta` holds:
 
 - dims and coordinates, built with the D1 core, including the reader snap helper (`dascore.io.utils.stored_coord`, rule 3, `step_from_rate`, `step_from_interval`), which D1 must add as `coords/stored.rs`;
 - an attrs payload: the attrs class's import path, which of its constructors the reader calls (`from_dict`, `model_validate` or the class itself), and typed field values;
@@ -206,7 +206,7 @@ An index update is the engine's alone, file by file with no Python call per file
 2. **Detect, then read.** Each unit is detected natively in walk order, the previous file's reader hinted (§5.2); dascore's detection order is asked once per extension and hint. Kernels read the chosen units' metadata.
 3. **Attrs.** The payloads of the whole update are gathered by attrs class and validated with one `TypeAdapter(list[cls])` call per class, which runs the class's validators on every item; a batch that fails is validated item by item, and a unit whose attrs do not validate is dascore's to scan and report. The validated dumps are typed by `_extract_attrs`' rules (`io/attrs.rs`).
 4. **Ids.** `origin_id` and `data_id` are stamped in Rust by the rules of `_stamp_source_ids` (`values/ids/read.rs`, `io/stamp.rs`): the source identity (canonical path, size, mtime, ordinal or key, format, version), a stored origin id and the data id beside it where the validated attrs hold them, and the decode's operation id where they record what was snapped.
-5. **Records.** Coordinates become definitions from the engine's own coordinates; no summary or `PatchMeta` object is made. Units no kernel reads go to `dascore.scan` and `summaries_to_records`.
+5. **Records.** Coordinates become definitions from the engine's own coordinates; no summary or `PatchMeta` object is made. Units no kernel reads go to dascore's scan, iterated as `_iter_scan_steps` (what `dascore.scan` iterates), so a scan that stops says the input it had reached, and to `summaries_to_records`.
 
 ### 5.4 Reads
 
@@ -227,7 +227,7 @@ Declining is a normal, silent answer: the whole file goes to dascore's FiberIO, 
 | values | attr values h5py maps differently: compound, enum other than bool, reference, float16, Null dataspace, vlen sequences, empty arrays; datasets of compound, array, opaque, reference, bitfield or vlen types |
 | DASDAE | legacy patch groups (no `__attrs_coords_separate__`: every PyTables-written file and pickled attr); missing version; a dataset among patch groups; a group named like a node; undeclared coordinate nodes; a dangling soft link in an old-style group (dascore crashes there, so the native kernel declines to match, unlike P3b) |
 | PRODML | compound `GaugeLength` (both readers then fail alike) |
-| Febus | a zone dataset that is not 3-D |
+| Febus | a zone dataset that is not 3-D; any zone that may hold power spectral density (a dataset name holding PSD, or `DataDomain` [4, 3, 13]), which dascore skips with a warning, or refuses where no time series remain |
 | per read | a window the kernel cannot place: that member is read by dascore inside the fill (§4.2) |
 
 ### 5.6 dascore objects into dasrust, without copying data

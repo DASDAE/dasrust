@@ -1,4 +1,4 @@
-# Runtime borrowing at 15645889. Shrink these lists; additions require an explicit boundary decision.
+# Runtime borrowing at 1.0.0b1. Shrink these lists; additions require an explicit boundary decision.
 
 # A. Spool inventory and display.
 [names.A]
@@ -39,6 +39,7 @@ resolve_query = "dascore.io._index.query:resolve_query"
 FileResolver = "dascore.io._index.catalog:FileResolver"
 RESERVED_ATTR_COLUMNS = "dascore.io._index.schema:RESERVED_ATTR_COLUMNS"
 _coord_record = "dascore.io._index.ingest:_coord_record"
+_iter_scan_steps = "dascore.io.core:_iter_scan_steps"
 _scan_with_client = "dascore.io._index.indexer:_scan_with_client"
 apply_exact_residuals = "dascore.io._index.catalog:apply_exact_residuals"
 directory_decodes = "dascore.io._index.catalog:directory_decodes"
@@ -204,6 +205,7 @@ PatchAttrs = { target = "dascore:PatchAttrs", kind = "producer" }
 PatchMeta = { target = "dascore:PatchMeta", kind = "own" }
 PatchProcessor = { target = "dascore:PatchProcessor", kind = "producer" }
 PatchSummary = { target = "dascore:PatchSummary", kind = "producer" }
+Pipeline = { target = "dascore:Pipeline", kind = "producer" }
 Spool = { target = "dascore:Spool", kind = "own" }
 __version__ = { target = "dascore:__version__", kind = "own" }
 annotations = { target = "dascore:annotations", kind = "pure" }
@@ -338,6 +340,7 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_is_lazy" = "dascore"
 "_is_missing" = "dascore"
 "_is_text_coercible_array" = "dascore"
+"_iter_scan_steps" = "dascore"
 "_labels" = "dascore"
 "_loaded_to" = "dascore"
 "_max" = "public"
@@ -479,8 +482,8 @@ entries = [
     "patch:dascore.io.core.FiberIO.manager.get_fiberio",
     "patch:dascore.io.core.FiberIO.manager.yield_fiberio",
     "patch:dascore.io.core.FiberIO.read",
-    "patch:dascore.io.core._iter_scan_results",
     "patch:dascore.io.core._open_array_reader",
+    "patch:dascore.io.core._scan_candidates",
     "patch:dascore.io._index.catalog.FileResolver.resolve",
     "patch:dascore.io.optodas.core.OptoDASPatchAttrs.from_dict",
     "patch:dascore.io.pickle.core.PickleIO.scan",
@@ -578,3 +581,4 @@ names = ["add", "ahead", "axes", "axis", "before", "behind", "centres", "const",
 "_gaussian_kernel1d" = "scipy.ndimage._filters:_gaussian_kernel1d"
 "_getframe" = "sys:_getframe"
 "_implementation" = "NumPy array function dispatcher implementation"
+"_max_workers" = "concurrent.futures:Executor capacity, read as dascore's _scan_with_client reads it"

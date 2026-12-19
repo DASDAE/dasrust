@@ -21,28 +21,10 @@ pub fn builtin(name: &str, version: &str) -> Option<Role> {
         .map(|(_, role)| *role)
 }
 
-/// The dependency commit the engine was written against.
+/// The dependency release the engine was written against, as the package's
+/// `[project].dependencies` pins it (read at build time, `io/pin.rs`).
 pub fn pin() -> &'static str {
-    dependency_pin(include_str!("../../../../pyproject.toml"))
-        .expect("the runtime dependency states a commit pin")
-}
-
-fn dependency_pin(project: &str) -> Option<&str> {
-    project.split(['"', '\'']).find_map(|value| {
-        let requirement = value.strip_prefix("dascore @ ")?;
-        let commit = requirement.rsplit_once('@')?.1.split(';').next()?.trim();
-        (commit.len() == 40 && commit.bytes().all(|c| c.is_ascii_hexdigit())).then_some(commit)
-    })
-}
-
-/// Whether a dascore version (`0.1.26.dev730+g2acc27c4d`) is a build of the
-/// pinned commit: its local part names the commit.
-pub fn is_pin(version: &str) -> bool {
-    let Some((_, local)) = version.split_once("+g") else {
-        return false;
-    };
-    let commit = local.split('.').next().unwrap_or("");
-    commit.len() >= 7 && commit.bytes().all(|b| b.is_ascii_hexdigit()) && pin().starts_with(commit)
+    env!("DASRUST_DASCORE_PIN")
 }
 
 /// Each built-in reader's public format name and version, and its role.
@@ -141,37 +123,8 @@ mod tests {
     }
 
     #[test]
-    fn the_pin_is_a_commit() {
-        assert_eq!(pin().len(), 40);
-        assert!(pin().bytes().all(|b| b.is_ascii_hexdigit()));
-    }
-
-    #[test]
-    fn dependency_pin_ignores_list_layout_and_markers() {
-        for quote in ['"', '\''] {
-            for tail in ["", ","] {
-                let project = format!(
-                    "dependencies = [{quote}dascore @ git+https://host/repo@{}{quote}{tail}]",
-                    pin()
-                );
-                assert_eq!(dependency_pin(&project), Some(pin()));
-            }
-        }
-        let marked = format!(
-            "dependencies = [\"dascore @ git+https://host/repo@{}; python_version >= '3.13'\"]",
-            pin()
-        );
-        assert_eq!(dependency_pin(&marked), Some(pin()));
-        assert_eq!(dependency_pin("dependencies = []"), None);
-    }
-
-    #[test]
-    fn versions_of_the_pin() {
-        let short = &pin()[..9];
-        assert!(is_pin(&format!("0.1.26.dev722+g{short}")));
-        assert!(is_pin(&format!("0.1.26.dev722+g{short}.d20261122")));
-        assert!(!is_pin("0.1.26"));
-        assert!(!is_pin("0.1.26.dev722+g0000000"));
-        assert!(!is_pin(&format!("0.1.26.dev722+g{}", &short[..6])));
+    fn the_pin_is_a_release() {
+        assert!(pin().starts_with(|c: char| c.is_ascii_digit()));
+        assert!(!pin().contains('+'));
     }
 }

@@ -238,7 +238,7 @@ class TestWindows:
         np.testing.assert_array_equal(values, theirs)
 
     def test_window_reduction_in_jobs(self, large):
-        """A window mean after a detrend runs in jobs, in float64, as eager."""
+        """A window mean after a detrend runs in jobs, in float32, as eager."""
 
         def call(p):
             return p.detrend("time").window(time=100, samples=True).mean()
@@ -248,7 +248,7 @@ class TestWindows:
         values = np.asarray(out.data)
         done = since(before)
         assert done["runs"] == 1 and done["jobs"] > 1 and done["computed"] == 2
-        assert values.dtype == np.float64 and out.dtype == np.float64
+        assert values.dtype == np.float32 and out.dtype == np.float32
         np.testing.assert_array_equal(values, eager(large, call))
 
 

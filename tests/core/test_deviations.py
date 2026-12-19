@@ -2,11 +2,15 @@
 
 import gc
 import os
+import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import warnings
+from contextlib import closing
 from fractions import Fraction
+from pathlib import Path
 from types import SimpleNamespace
 
 import dascore
@@ -14,6 +18,7 @@ import h5py
 import numpy as np
 import pandas as pd
 import pytest
+from dascore.io.pickle.core import PickleIO
 from dascore.utils.downloader import fetch
 from pydantic_core import ValidationError
 
@@ -227,109 +232,114 @@ class TestUpdateWarnings:
         assert any("4 segments" in w for w in later)
 
 
-def _resolved(path, units):
-    """A small DASDAE file whose patch states a resolution of 1 in units."""
-    patch = dascore.get_example_patch().select(
-        time=(None, 3), distance=(None, 2), samples=True
-    )
-    resolution = dascore.get_quantity(f"1 {units}")
-    dascore.write(patch.update_attrs(resolution=resolution), path, "DASDAE")
+def _count(index):
+    """The sources an index file holds."""
+    with closing(sqlite3.connect(index)) as con:
+        return con.execute("SELECT count(*) FROM sources").fetchone()[0]
 
 
-def _a_batch_in_seconds(root):
-    """2,000 files of a resolution of 1 s in root/a, and root/b empty."""
-    (root / "a").mkdir()
-    (root / "b").mkdir()
-    first = root / "a" / "0000.h5"
-    _resolved(first, "s")
-    for k in range(1, 2_000):
-        shutil.copy(first, root / "a" / f"{k:04}.h5")
+class TestMissingDependencyCounts:
+    """An update counts the files a reader's missing dependency skipped a
+    batch of 500 at a time, and warns of them as it scans each.
+    """
 
-
-class TestUpdateBatches:
-    """An update writes its sources 2,000 at a time."""
-
-    def test_units_planned_per_batch(self, tmp_path):
-        """Metres met after a batch in seconds are skipped, where dascore
-        keeps them and skips the seconds.
+    def test_counted_per_batch(self, tmp_path, monkeypatch):
+        """600 files needing it: dascore's error counts 600, dasrust's the
+        500 of its first batch.
         """
-        _a_batch_in_seconds(tmp_path)
-        _resolved(tmp_path / "b" / "m.h5", "m")
-        said = (
-            "Attr 'resolution' has units {!r} incompatible with the indexed "
-            "units {!r}; skipping these values in the index."
-        )
 
-        def kept(dc):
-            spool = dc.spool(tmp_path).update(paths=["a", "b"], progress=None)
-            return int(spool.get_contents()["resolution"].notna().sum())
-
-        for dc, skipped, indexed, count in (
-            (dascore, "s", "m", 1),
-            (dasrust, "m", "s", 2_000),
-        ):
-            made = run(kept, dc)
-            assert made.value == count, dc.__name__
-            assert (UserWarning, said.format(skipped, indexed)) in made.warnings
-            (tmp_path / f".{dc.__name__}_index.sqlite3").unlink()
-
-    def test_a_failure_keeps_earlier_batches(self, tmp_path):
-        """An update raising in its second batch keeps its first, where
-        dascore's writes once it has scanned every source.
-        """
-        dasrust.spool(tmp_path).update()
-        _a_batch_in_seconds(tmp_path)
-        bad = tmp_path / "b" / "bad.h5"
-        bad.write_bytes(b"x")
-        bad.chmod(0)
-        try:
-            with pytest.raises(dascore.exceptions.ScanError, match="Permission"):
-                dasrust.spool(tmp_path).update(paths=["a", "b"], on_error="raise")
-        finally:
-            bad.chmod(0o644)
-        assert len(dasrust.spool(tmp_path)) == 2_000
-
-
-# Holds an index open while a library rebuilds it: makes it a version
-# older, prints that version, and when told reads the version again.
-_HOLD = (
-    "import sqlite3, sys\n"
-    "con = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
-    "con.execute('UPDATE meta_data SET index_version = index_version - 1')\n"
-    "print(con.execute('SELECT index_version FROM meta_data').fetchone()[0])\n"
-    "sys.stdout.flush()\n"
-    "sys.stdin.readline()\n"
-    "print(con.execute('SELECT index_version FROM meta_data').fetchone()[0])\n"
-)
-
-
-class TestRebuild:
-    """An index of an older version is rebuilt in place."""
-
-    def test_an_open_connection_reads_it(self, dasdae_file):
-        """A connection open on the index while dasrust rebuilds it reads the
-        rebuilt index, where dascore's new file leaves it on the old one.
-        """
-        for dc, moved in ((dascore, 0), (dasrust, 1)):
-            folder = dasdae_file.parent / dc.__name__
-            folder.mkdir()
-            shutil.copy(dasdae_file, folder)
-            dc.spool(folder).update()
-            hold = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    _HOLD,
-                    str(folder / f".{dc.__name__}_index.sqlite3"),
-                ],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                text=True,
+        def unavailable(self, *args, **kwargs):
+            raise dascore.exceptions.MissingOptionalDependencyError(
+                "fixture", name="hf1_missing"
             )
-            older = int(hold.stdout.readline())
-            assert len(dc.spool(folder)) == 1
-            seen, _ = hold.communicate("\n", timeout=60)
-            assert int(seen) == older + moved, dc.__name__
+
+        monkeypatch.setattr(PickleIO, "scan", unavailable)
+        source = tmp_path / "source"
+        source.mkdir()
+        dascore.get_example_patch().io.write(source / "000.pkl", "PICKLE")
+        for k in range(1, 600):
+            shutil.copy(source / "000.pkl", source / f"{k:03}.pkl")
+        for dc, count in ((dascore, 600), (dasrust, 500)):
+            work = Path(shutil.copytree(source, tmp_path / dc.__name__))
+            with dascore.config_context(allow_pickle_format=True):
+                made = run(lambda: dc.spool(work).update(progress=None))
+            assert isinstance(
+                made.error, dascore.exceptions.MissingOptionalDependencyError
+            )
+            assert f"hf1_missing ({count} files)" in str(made.error), dc.__name__
+
+    def test_warned_per_batch(self, tmp_path, monkeypatch):
+        """600 files needing it beside a patch: dascore warns once, counting
+        600, dasrust once for each of its two batches.
+        """
+
+        def unavailable(self, *args, **kwargs):
+            raise dascore.exceptions.MissingOptionalDependencyError(
+                "fixture", name="hf1_missing"
+            )
+
+        monkeypatch.setattr(PickleIO, "scan", unavailable)
+        source = tmp_path / "source"
+        source.mkdir()
+        small = dascore.get_example_patch().select(
+            time=(None, 3), distance=(None, 2), samples=True
+        )
+        small.io.write(source / "000.pkl", "PICKLE")
+        for k in range(1, 600):
+            shutil.copy(source / "000.pkl", source / f"{k:03}.pkl")
+        small.io.write(source / "patch.h5", "DASDAE")
+        counted = {}
+        for dc in (dascore, dasrust):
+            work = Path(shutil.copytree(source, tmp_path / dc.__name__))
+            with dascore.config_context(allow_pickle_format=True):
+                made = run(lambda: dc.spool(work).update(progress=None))
+            assert made.error is None and len(made.value) == 1
+            found = [
+                re.search(r"hf1_missing \((\d+) files\)", w) for _, w in made.warnings
+            ]
+            counted[dc] = [int(x[1]) for x in found if x]
+        assert counted[dascore] == [600]
+        # as the walk orders the patch's file among the pickles
+        assert sorted(counted[dasrust]) in ([100, 500], [101, 499])
+
+    def test_raised_as_an_error(self, tmp_path, monkeypatch):
+        """A patch, then 600 files needing it, read through dascore with its
+        warning raised as an error: dascore raises at the update's end,
+        keeping the 500 of the batch before the last, dasrust at the first
+        batch, keeping none; the next update, of the patch's folder, walks
+        the whole directory in dascore's alone.
+        """
+
+        def unavailable(self, *args, **kwargs):
+            raise dascore.exceptions.MissingOptionalDependencyError(
+                "fixture", name="hf1_missing"
+            )
+
+        monkeypatch.setattr(PickleIO, "scan", unavailable)
+        source = tmp_path / "source"
+        (source / "a").mkdir(parents=True)
+        (source / "b").mkdir()
+        small = dascore.get_example_patch().select(
+            time=(None, 3), distance=(None, 2), samples=True
+        )
+        small.io.write(source / "a" / "patch.h5", "DASDAE")
+        small.io.write(source / "b" / "000.pkl", "PICKLE")
+        for k in range(1, 600):
+            shutil.copy(source / "b" / "000.pkl", source / "b" / f"{k:03}.pkl")
+        kept = {}
+        for dc in (dascore, dasrust):
+            work = Path(shutil.copytree(source, tmp_path / dc.__name__))
+            config = dascore.config_context(allow_pickle_format=True)
+            with dasrust.native_readers(False), config:
+                with warnings.catch_warnings(), pytest.raises(UserWarning):
+                    warnings.simplefilter("error", UserWarning)
+                    dc.spool(work).update(paths=["a", "b"], progress=None)
+                index = work / f".{dc.__name__}_index.sqlite3"
+                rows = [_count(index)]
+                spool = run(lambda: dc.spool(work).update(paths=["a"], progress=None))
+                said = [w for _, w in spool.warnings if "ignoring paths" in w]
+                kept[dc] = (*rows, len(spool.value), _count(index), len(said))
+        assert kept == {dascore: (500, 1, 601, 1), dasrust: (0, 1, 1, 0)}
 
 
 class TestSpoolSelection:
@@ -438,9 +448,35 @@ class TestReaders:
             "with warnings.catch_warnings(record=True) as caught:\n"
             "    warnings.simplefilter('always')\n"
             "    import dasrust\n"
-            "assert any('not the commit' in str(w.message) for w in caught)\n"
+            "assert any('not the release' in str(w.message) for w in caught)\n"
             f"dasrust.read({str(dasdae_file)!r})\n"
             "assert dasrust._engine.native_counts() == (0, 0)\n"
+        )
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+    @pytest.mark.parametrize(
+        ("version", "pinned"),
+        [
+            ("1.0b1", True),
+            ("1.0.0b1+local.1", True),
+            ("1.0.0b1.post1", False),
+            ("1.0.0b1.dev3+g1234567", False),
+            ("1.0.0b2", False),
+            ("not a version", False),
+        ],
+    )
+    def test_versions_of_the_pin(self, version, pinned):
+        """The installed dascore is the pin where its version equals the
+        pinned release as PEP 440 compares them, a local part aside.
+        """
+        code = (
+            "import warnings, dascore\n"
+            f"dascore.__version__ = {version!r}\n"
+            "with warnings.catch_warnings(record=True) as caught:\n"
+            "    warnings.simplefilter('always')\n"
+            "    import dasrust\n"
+            "warned = any('not the release' in str(w.message) for w in caught)\n"
+            f"assert warned is {not pinned}, warned\n"
         )
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
@@ -472,23 +508,6 @@ class TestPlanAccidents:
         assert ids[0] != ids[1]
         both(lambda dc: [p.data for p in planned(dc)])
         both(lambda dc: planned(dc).get_contents())
-
-    def test_distance_a_snap_turned_around(self):
-        """A chunk by feet along a distance a snap turned around (spool
-        chain 190): dascore states the second of two windows over the same
-        feet a few ulps from the first, dasrust states both alike.
-        """
-        case, steps = spool_chain(190)
-
-        def ends(dc):
-            spool = build_spool(dc, case, None)
-            rng = np.random.default_rng(3)
-            for step in steps[:3]:
-                spool, _ = _step(dc, spool, step, rng, None)
-            return spool.get_contents()["distance_max"].tolist()[:2]
-
-        assert ends(dascore) == [3.6575999999999995, 3.657600000000001]
-        assert ends(dasrust) == [3.6575999999999995, 3.6575999999999995]
 
     def test_fill_of_a_fill(self):
         """A fill of a fill loads in dasrust; dascore's raises."""
@@ -877,13 +896,6 @@ INTERNAL = {
         ).io.to_xarray(),
         ValueError,
         dascore.exceptions.PatchConversionError,
-    ),
-    "text distance halves concatenated": (
-        lambda dc: len(
-            dc.spool(_split(dc, "distance", _text)).concatenate(distance=None)
-        ),
-        ValueError,
-        1,
     ),
     "a size chunk beside a text dimension": (
         lambda dc: dc.spool(

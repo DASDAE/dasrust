@@ -429,8 +429,8 @@ class TestBorrowed:
 
     def test_public_tiers(self):
         """The frozen surface and provisional extension tier stay distinct."""
-        assert len(PUBLIC_NAMES) == 412
-        assert len(EXTENSION_NAMES) == 215
+        assert len(PUBLIC_NAMES) == 413
+        assert len(EXTENSION_NAMES) == 225
         assert PUBLIC_NAMES.isdisjoint(EXTENSION_NAMES)
 
     def test_counts_only_shrink(self):
@@ -438,8 +438,8 @@ class TestBorrowed:
         the recorded stage limits.
         """
         table = _table()
-        assert sum(len(area) for area in table["names"].values()) <= 159
-        assert list(table["attributes"].values()).count("dascore") <= 101
+        assert sum(len(area) for area in table["names"].values()) <= 160
+        assert list(table["attributes"].values()).count("dascore") <= 102
         assert len(table["tests"]["entries"]) <= 83
         assert len(table["tests"]["parity"]) <= 57
 

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, Axis, Zip};
 use realfft::num_complex::Complex;
 
-use super::lanes::{Sample, dense_of, laid};
+use super::lanes::{Sample, dense_of, laid, narrowed};
 use super::ops::Float;
 use super::sum::{self, Order};
 
@@ -80,9 +80,13 @@ impl Descriptor {
         }
     }
 
-    /// Whether the result is the power's float rather than float64.
+    /// Whether the result is the power's float rather than float64, the
+    /// data's where they are real.
     pub fn in_power(&self) -> bool {
-        matches!(self.kind, Kind::PeakAmplitude | Kind::Flatness)
+        matches!(
+            self.kind,
+            Kind::PeakAmplitude | Kind::Entropy { .. } | Kind::Flatness
+        )
     }
 
     /// The descriptor of each lane of complex coefficients, of `T`'s
@@ -253,12 +257,13 @@ impl Descriptor {
                     })
                     .collect();
                 let entropy = -sum::lane(ArrayView1::from(&terms[..]), order);
+                // normalized over numpy's float64 logarithm of the count
                 let entropy = match (normalize, p.len()) {
-                    (false, _) => entropy.wide(),
-                    (true, 1) => 0.0,
-                    (true, n) => entropy.wide() / (n as f64).log2(),
+                    (false, _) => entropy,
+                    (true, 1) => P::zero(),
+                    (true, n) => P::narrow(entropy.wide() / (n as f64).log2()),
                 };
-                Out::Float(entropy)
+                Out::Power(entropy)
             }
             Kind::Kurtosis => {
                 let shares = fractions(p, total);
@@ -327,6 +332,17 @@ impl<P: Sample> Described<P> {
     pub fn dense(self) -> super::dense::Dense {
         match self {
             Described::Power(a) => dense_of(a),
+            Described::Float(a) => dense_of(a),
+        }
+    }
+}
+
+impl Described<f64> {
+    /// The descriptors of real data of `T`: those in the power's float in
+    /// `T`, as dascore casts single data's back.
+    pub fn of_data<T: Sample>(self) -> super::dense::Dense {
+        match self {
+            Described::Power(a) => narrowed::<T>(a),
             Described::Float(a) => dense_of(a),
         }
     }

@@ -12,7 +12,7 @@ use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyAttributeError, PyIndexError, PyNotImplementedError};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::types::{IntoPyDict, PyBytes, PyDict, PyList, PySlice, PyString, PyTuple};
+use pyo3::types::{IntoPyDict, PyBool, PyBytes, PyDict, PyList, PySlice, PyString, PyTuple};
 
 use crate::convert::{dtype_out, flat_out, numpy, store_array, store_copy, store_dtype};
 use crate::coord::{
@@ -94,13 +94,15 @@ impl StringCoord {
         if args.is_instance_of::<PySlice>() || args.is_instance_of::<PyTuple>() {
             return Err(refused(py, "range selection"));
         }
-        let values = slf.get().values(py)?;
+        // patterns match labels, whatever the shape
+        let labels = slf.get().values(py)?.call_method0("ravel")?;
+        let mask = |found: Vec<bool>| np.getattr("array")?.call1((found, py.get_type::<PyBool>()));
         if args.is_instance(python!(py, "re", "Pattern")?)? {
-            let found = values
+            let found = labels
                 .try_iter()?
                 .map(|v| args.call_method1("search", (v?,))?.is_truthy())
                 .collect::<PyResult<Vec<bool>>>()?;
-            return values.get_item(np.getattr("array")?.call1((found,))?);
+            return labels.get_item(mask(found)?);
         }
         let pattern = match args.cast::<PyString>() {
             Ok(text) => points(text)?,
@@ -110,10 +112,9 @@ impl StringCoord {
             .iter()
             .any(|&c| (*b"*?[").map(u32::from).contains(&c))
         {
-            // a list of bools, as dascore builds it: no labels make a float array
             let glob = Glob::of(&pattern);
-            let mask = slf.get().run(py, |c| c.glob(&glob))?;
-            return values.get_item(np.getattr("array")?.call1((mask,))?);
+            let found = slf.get().run(py, |c| c.glob(&glob))?;
+            return labels.get_item(mask(found)?);
         }
         np.getattr("asarray")?.call1(([args],))
     }

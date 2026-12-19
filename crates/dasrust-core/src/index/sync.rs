@@ -45,6 +45,11 @@ pub fn stored(conn: &Connection) -> Result<Vec<Stored>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Whether the index holds any source.
+pub fn holds_sources(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM sources)", [], |r| r.get(0))?)
+}
+
 /// What one update does.
 #[derive(Default, Debug)]
 pub struct Plan {

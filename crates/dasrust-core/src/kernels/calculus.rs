@@ -3,7 +3,9 @@
 //! (`Patch.differentiate`), the trapezoids summed in turn or all together
 //! (`Patch.integrate`), and the difference of samples a gauge apart
 //! (`Patch.velocity_to_strain_rate_edgeless`). Each operation is numpy's, in
-//! its order and precision, so the results are numpy's bit for bit.
+//! its order and precision, so the results are numpy's bit for bit; dascore
+//! integrates float32 data in float64 and divides their differences by a
+//! float64 gauge, then casts the result back.
 
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis, Slice, Zip};
 
@@ -69,84 +71,70 @@ fn gradient<T: Sample, C: Sample>(y: ArrayView1<'_, T>, mut out: ArrayViewMut1<'
 }
 
 /// numpy's indefinite integral of a lane: zero, then the running sum of the
-/// trapezoids between neighbours (`cumsum`), in the float the trapezoids
-/// are made in.
-pub fn cumulative<T: Sample>(x: ArrayView1<'_, T>, out: ArrayViewMut1<'_, T>, spacing: Spacing) {
-    match spacing.wide {
-        true => running::<T, f64>(x, out, spacing.dx),
-        false => running::<T, T>(x, out, spacing.dx),
-    }
-}
-
-fn running<T: Sample, C: Sample>(y: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, T>, d: f64) {
-    let half = C::narrow(d / 2.0);
+/// trapezoids between neighbours (`cumsum`), in float64 of the samples
+/// widened, each sum stored in the data's float.
+pub fn cumulative<T: Sample>(
+    y: ArrayView1<'_, T>,
+    mut out: ArrayViewMut1<'_, T>,
+    spacing: Spacing,
+) {
+    let half = spacing.dx / 2.0;
     out[0] = T::zero();
-    let mut held: Option<C> = None;
+    let mut held: Option<f64> = None;
     for k in 1..y.len() {
-        let area = up::<T, C>(y[k] + y[k - 1]) * half;
+        let area = (y[k].wide() + y[k - 1].wide()) * half;
         let sum = held.map_or(area, |h| h + area);
-        out[k] = down(sum);
+        out[k] = T::narrow(sum);
         held = Some(sum);
     }
 }
 
-/// numpy's definite integral along `axis` (`trapezoid`): the trapezoids
-/// laid out as the data are, summed in numpy's order, the axis kept at
-/// length one; in float64 where a float64 step widens float32 data. None
-/// where a sum overflows, which numpy warns of.
+/// numpy's definite integral along `axis` (`trapezoid`): the trapezoids of
+/// the samples widened to float64, laid out as the data are, summed in
+/// numpy's order, the axis kept at length one, stored in the data's float.
+/// None where a sum overflows, or its cast back does, which numpy warns of.
 pub fn definite<T: Sample>(x: &ArrayViewD<'_, T>, axis: usize, spacing: Spacing) -> Option<Dense> {
-    match spacing.wide {
-        true => definite_in::<T, f64>(x, axis, spacing.dx).map(dense_of),
-        false => definite_in::<T, T>(x, axis, spacing.dx).map(dense_of),
-    }
-}
-
-fn definite_in<T: Sample, C: Sample>(
-    x: &ArrayViewD<'_, T>,
-    axis: usize,
-    d: f64,
-) -> Option<ArrayD<C>> {
     let later = x.slice_axis(Axis(axis), Slice::from(1..));
     let earlier = x.slice_axis(Axis(axis), Slice::from(..-1));
     if later.is_empty() {
         // no trapezoids: numpy's sum of none, zero
         let mut shape = x.shape().to_vec();
         shape[axis] = 1;
-        return Some(laid(&shape, &k_order(x.strides())));
+        return Some(dense_of(laid::<T>(&shape, &k_order(x.strides()))));
     }
-    let mut areas: ArrayD<C> = laid(later.shape(), &k_order(x.strides()));
-    let (d, two) = (C::narrow(d), C::narrow(2.0));
+    let mut areas: ArrayD<f64> = laid(later.shape(), &k_order(x.strides()));
+    let d = spacing.dx;
     Zip::from(&mut areas)
         .and(&later)
         .and(&earlier)
-        .for_each(|a, &b, &e| *a = d * up::<T, C>(b + e) / two);
+        .for_each(|a, &b, &e| *a = d * (b.wide() + e.wide()) / 2.0);
     let mut out = super::ops::reduced(Reduction::Sum, &areas.view(), axis)?;
     out.insert_axis_inplace(Axis(axis));
-    out.iter().all(|v| v.is_finite()).then_some(out)
+    let out = out.mapv(T::narrow);
+    out.iter().all(|v| v.is_finite()).then(|| dense_of(out))
 }
 
 /// The difference of samples `lag` apart along `axis` over the gauge
 /// length (`(x[lag:] - x[:-lag]) / gauge`, dascore's edgeless strain rate),
 /// into `out`, of `x`'s shape with `lag` fewer samples along `axis`, which
 /// the engine hands it: the difference in the data's float `T`, divided in
-/// `U`, float64 where the gauge is numpy's float64, as numpy promotes;
-/// false where a result is not finite (a sample was not, or the difference
-/// overflowed), which numpy warns of.
-pub fn staggered<T: Sample, U: Sample>(
+/// float64, stored in `T`; false where a result is not finite (a sample was
+/// not, the difference overflowed, or its cast back did), which numpy warns
+/// of.
+pub fn staggered<T: Sample>(
     x: &ArrayViewD<'_, T>,
     axis: usize,
     lag: usize,
     gauge: f64,
-    out: ArrayViewMutD<'_, U>,
+    out: ArrayViewMutD<'_, T>,
 ) -> bool {
     let n = x.len_of(Axis(axis));
     let ahead = x.slice_axis(Axis(axis), Slice::from(lag..));
     let behind = x.slice_axis(Axis(axis), Slice::from(..n - lag));
-    let gauge = U::narrow(gauge);
     let large = crate::pool::splits(out.len());
     let zip = Zip::from(out).and(&ahead).and(&behind);
-    let each = |finite: bool, o: &mut U, &a: &T, &b: &T| {
-        *o = up::<T, U>(a - b) / gauge;
+    let each = |finite: bool, o: &mut T, &a: &T, &b: &T| {
+        *o = T::narrow((a - b).wide() / gauge);
         finite & o.is_finite()
     };
     #[cfg(not(target_family = "wasm"))]
@@ -196,17 +184,17 @@ mod tests {
 
     #[test]
     fn a_staggered_difference_is_numpys() {
-        // (x[2:] - x[:-2]) / 0.5 along either axis, in float64 for a wide gauge
+        // (x[2:] - x[:-2]) / 0.3 along either axis, divided in float64
         let x = ndarray::Array2::from_shape_fn((4, 5), |(i, j)| (i * 5 + j * j) as f32).into_dyn();
         for axis in 0..2 {
             let mut shape = x.shape().to_vec();
             shape[axis] -= 2;
-            let mut out = ArrayD::<f64>::zeros(shape);
-            assert!(staggered(&x.view(), axis, 2, 0.5, out.view_mut()));
+            let mut out = ArrayD::<f32>::zeros(shape);
+            assert!(staggered(&x.view(), axis, 2, 0.3, out.view_mut()));
             let n = x.len_of(Axis(axis));
             let a = x.slice_axis(Axis(axis), Slice::from(2..));
             let b = x.slice_axis(Axis(axis), Slice::from(..n - 2));
-            let expected = (&a - &b).mapv(|v| f64::from(v) / 0.5);
+            let expected = (&a - &b).mapv(|v| (f64::from(v) / 0.3) as f32);
             assert_eq!(out, expected);
         }
         let mut out = ArrayD::<f32>::zeros(vec![4, 4]);

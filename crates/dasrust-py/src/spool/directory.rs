@@ -94,11 +94,9 @@ pub fn directory_spool<'py>(
         }
         None => index_path(py, &root)?,
     };
-    let version: String = python!(py, "dascore", "__version__")?.extract()?;
     let shift = max_shift(py)?;
     let text = snap_text(snap)?;
     let fresh = Fresh {
-        version: &version,
         snap: &text,
         max_shift: shift,
     };
@@ -253,10 +251,8 @@ pub fn file_spool<'py>(
         (None, None) => unreachable!("scanned where not made natively"),
     };
     let shift = max_shift(py)?;
-    let version_text: String = python!(py, "dascore", "__version__")?.extract()?;
     let text = snap_text(snap)?;
     let fresh = Fresh {
-        version: &version_text,
         snap: &text,
         max_shift: shift,
     };
@@ -275,7 +271,7 @@ pub fn file_spool<'py>(
     )
     .raised(py)?;
     dir.write(|c| {
-        write::write(c, &records, &plan, 0)?;
+        write::write(c, &records, &plan)?;
         order::renumber(c).map(|_| ())
     })
     .raised(py)?;
@@ -367,10 +363,8 @@ pub fn read_only<'py>(
             index.str()?
         )));
     }
-    let version: String = python!(py, "dascore", "__version__")?.extract()?;
     let (text, shift) = (snap_text(snap)?, max_shift(py)?);
     let fresh = Fresh {
-        version: &version,
         snap: &text,
         max_shift: shift,
     };

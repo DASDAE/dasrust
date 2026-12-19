@@ -117,7 +117,7 @@ Presenters run as dascore's `PRESENTERS` (`utils/pd.py` 104): `_{c}_units` → `
 
 ### 2.1 Decision: own the index
 
-dasrust owns `.dasrust_index.sqlite3`, identified by `dasrust_spool_index` in `meta_data`, at schema version 2, which records the direction of coordinates stating no step (PB1 decision 1, 2026-12-04). Its schema and triggers live in `index/schema.rs` and no longer track dascore's statements or version. Archives already indexed by dascore are scanned again on first use; each library leaves the other's index and legacy files alone. Hidden indexes are skipped by both walks.
+dasrust owns `.dasrust_index.sqlite3`, identified by `dasrust_spool_index` in `meta_data`, at schema version 3: version 2 records the direction of coordinates stating no step (PB1 decision 1, 2026-12-04), and version 3 drops the Febus A1 rows of power spectral density earlier versions indexed as time series (dascore 1.0.0b1 skips those zones, #1814). Its schema and triggers live in `index/schema.rs` and no longer track dascore's statements or version. Archives already indexed by dascore are scanned again on first use; each library leaves the other's index and legacy files alone. Hidden indexes are skipped by both walks.
 
 The public `dascore.get_config().directory_index_map_dir` setting controls where external index locations are cached. dasrust uses its own hidden `.dasrust` child: `.dasrust_index_map.sqlite3` maps fsencoded root paths to explicit index paths, and `.dasrust_index_<BLAKE2b of fsencoded path>.sqlite3` holds indexes for read-only roots and directory formats. No dascore map helper is called. Dascore's non-hidden map artifacts are excluded from scans at the configured map location.
 
@@ -146,13 +146,13 @@ Moved in from the earlier engine, reorganized, behaviour as P3 measured it again
 | moves | path and path attrs rewritten without opening the file; rescanned instead when the move drops a key or is ambiguous |
 | scoped (`paths=`) | only the named files or folders; moves in caught by mtime; moved-out sources wait for a full update; a rebuilt or never-finished index ignores `paths` with a warning |
 | hive (`hive.rs`) | `key=value` folder segments, `__` separated, file name never parsed, values stay strings, reserved and `_` keys skipped, path wins over file; percent-decoding in Rust; acquisition-key validation asks dascore's `validate_acquisition_key` once per distinct key |
-| scan | native kernels on engine threads for formats they claim; every other file through dascore's FiberIO (lazy-and-readers.md §6); results become records in one write |
+| scan | native kernels on engine threads for formats they claim; every other file through dascore's FiberIO (lazy-and-readers.md §6); 500 sources at a time, each batch written in its own transaction as dascore's indexer writes them: those giving no patch wait until the scan meets one, and are written then though the scan stops in that batch: a patch of a unit walked before the one it stopped at, read natively or by dascore's scan of the rest (iterated as its scan steps, which say each input they reach); and the last waits for the scan's end, where a reader's missing dependency raises only if the update, or the batches an interrupted first update wrote, found no patch; with a client, each of its batches is written as it comes back |
 
 P3's departures from dascore (symlink loops, non-UTF-8 names, vanished subdirectories, unsearchable folders reported instead of raising) go to `docs/deviations.md` with their tests. See decisions.
 
 ### 2.5 Version, decode and concurrency
 
-Against dasrust's compiled `INDEX_VERSION` (§2.1): another identity → request a separate index path; incomplete → raise and say to delete it; older → rebuild; newer → error; read-only → raise on any mismatch. The `snap` and `max_shift` an index was scanned under are recorded, and opening under others rescans with dascore's `UserWarning` ("The index of {path} was scanned with snap=...; rescanning its files with ..."). The page cache grows to 64 MB only inside write transactions (P3b). Multiple dasrust processes share one file, writing under `BEGIN IMMEDIATE` and waiting on the busy timeout.
+Against dasrust's compiled `INDEX_VERSION` (§2.1): another identity → request a separate index path; incomplete → raise and say to delete it; older → rebuild; newer → error; read-only → raise on any mismatch. The `snap` and `max_shift` an index was scanned under are recorded, and opening under others an index that finished its first update or holds sources (an interrupted first update's batches) rescans with dascore's `UserWarning` ("The index of {path} was scanned with snap=...; rescanning its files with ..."). The page cache grows to 64 MB only inside write transactions (P3b). Multiple dasrust processes share one file, writing under `BEGIN IMMEDIATE` and waiting on the busy timeout.
 
 ## 3. Operations over the relation
 
@@ -260,7 +260,7 @@ The presented realization (§1.6), a caller-owned writable copy. One pass, no pr
 
 ### 3.10 `update`
 
-As dascore (spool.py 3419): read-only raises; a view raises `InvalidSpoolError` with the "only allowed on a root spool" message; a directory re-indexes (§2.4) with `paths`, `retry_unreadable`, `on_error` and `client`; a file rescans and re-sniffs; a memory spool returns itself. With `client`, the files no native kernel claims are scanned in its workers through dascore's batch scan; native ones stay on engine threads.
+As dascore (spool.py 3419): read-only raises; a view raises `InvalidSpoolError` with the "only allowed on a root spool" message; a directory re-indexes (§2.4) with `paths`, `retry_unreadable`, `on_error` and `client`; a file rescans and re-sniffs; a memory spool returns itself. With `client`, the changed files are scanned in its workers through dascore's batch scan, in the batches dascore's indexer hands it, each written as it comes back.
 
 ### 3.11 `map` and `get_patch_names`
 

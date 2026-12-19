@@ -112,6 +112,20 @@ pub fn dense_of<T: Sample>(array: ArrayD<T>) -> Dense {
         .expect("an owned array's elements lie in its values")
 }
 
+/// The dense array of values computed in float64 for data of `T`, stored
+/// in `T` in the same layout, as dascore casts single data's results back;
+/// float64 values kept as they are.
+pub fn narrowed<T: Sample>(array: ArrayD<f64>) -> Dense {
+    let array: Box<dyn std::any::Any> = Box::new(array);
+    match array.downcast::<ArrayD<T>>() {
+        Ok(kept) => dense_of(*kept),
+        Err(array) => {
+            let array = array.downcast::<ArrayD<f64>>().expect("float64 values");
+            dense_of(array.mapv(T::narrow))
+        }
+    }
+}
+
 /// The axes slowest-varying first, by the size of their strides, ties in
 /// the axes' own order, as C order breaks them: numpy's order K.
 pub fn k_order(strides: &[isize]) -> Vec<usize> {

@@ -1,6 +1,6 @@
 # Deviations from dascore
 
-Each deliberate difference between dasrust and dascore at the pinned commit (15645889d, on dascore dev), with the test that pins it.
+Each deliberate difference between dasrust and dascore at the pinned release (1.0.0b1, from PyPI), with the test that pins it.
 
 ## Namespace
 
@@ -166,7 +166,6 @@ Some calls fail in dascore inside a Python or numpy operation on a value dascore
 - text labels with text cell edges, a limit cleared (`cm.update(x_min=None)`): TypeError subtracting numpy strings in dascore; dasrust returns the manager;
 - a dimension given anew beside its limit (`get_coord_manager({"time": t}, dims=("time",)).update(time=("time", np.arange(3)), time_min=2)`): AttributeError ("'numpy.ndarray' object has no attribute 'update'") in dascore; dasrust returns the manager; and text edges given beside a limit: the same AttributeError there, CoordError ("String coordinates do not support limit updates.") here;
 - a spool of a text `distance` to xarray: ValueError ("could not convert string to float: 'c000'") in dascore; PatchConversionError here, its refusal of labels no row states a step for;
-- two halves of a text `distance` concatenated (`concatenate(distance=None)`): the same ValueError in dascore; one patch here, as both give for a text dimension named otherwise (`channel`);
 - a chunk by data size beside a text dimension (`chunk(time=1 * MB)`): TypeError ("operation 'sub' not supported for dtype 'str' with dtype 'str'") in dascore; ChunkError here ("the sample count of another dimension cannot be determined from its envelope");
 - a lazy recipe of negative shapes: ValueError ("length should not be negative", from Python's `slice.indices` inside the recipe) in dascore; ParameterError ("A lazy array cannot have shape (-5, -4).") here, the words of dascore's own validation, which dasrust runs first.
 
@@ -207,12 +206,6 @@ Test: `tests/core/test_deviations.py::TestSpoolSelection::test_sample_selector_e
 A member window on a duration coordinate with units selects as a quantity in seconds in dascore's plans, which shows in the ids of a re-plan along durations (a chunk of a concatenation); dasrust selects it as a duration, so the outputs' data ids differ while their contents and data agree. The spool chains leave out re-plans along durations of a plan stating its units, a concatenation or a chunk by a quantity (`_plan_accident`).
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_duration_window_with_units`. dascore issue: DASDAE/dascore#1640 (the first).
-
-### A chunk along a distance a snap turned around states its windows alike
-
-`snap_coords` turning a descending distance around restates the row's coordinate as it loads, while the distance envelope the row caches stays the descending one, in both (dascore's `write_sources` restates only the time envelope; dasrust follows it). A later chunk along distance by a length in other units then states an end differently: in spool chain 190 dascore states two windows over the same 10 to 12 ft as ending at 3.6575999999999995 and 3.657600000000001 m, dasrust both at 3.6575999999999995. The data and coordinates the outputs load agree. Where dascore's planner takes the other spelling is not traced; the spool chains leave such steps out.
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_distance_a_snap_turned_around`.
 
 ### A fill of a fill loads
 
@@ -379,11 +372,11 @@ The warnings dasrust's engine raises while it indexes a file natively, such as a
 
 Test: `tests/core/test_deviations.py::TestUpdateWarnings`.
 
-### An update writes its sources 2,000 at a time
+### An update counts a missing dependency's files a batch at a time
 
-An update scans and writes its new and changed sources 2,000 at a time, in the order its walk lists them, so it holds no more than a batch of records; dascore's scans them all, then writes them at once. An update raising partway (`update(paths=["a", "b"], on_error="raise")`, with 2,000 new files in `a` and an unreadable one in `b`) leaves the 2,000 in the index, and the next update scans only the rest, where dascore's leaves none of them. Each batch plans its attrs' units against what earlier batches wrote: with every file in `a` stating a `resolution` of 1 s and one in `b` stating 1 m, dasrust indexes the seconds and skips the metres ("Attr 'resolution' has units 'm' incompatible with the indexed units 's'; skipping these values in the index."), where dascore, planning over the whole update, indexes the metres and skips the seconds. Updates of 2,000 sources or fewer agree, as do units met in separate updates. Matching dascore would mean holding a whole update's records before writing them (Derrick, 2026-11-29).
+An update scans and writes its changed sources 500 at a time, as dascore's does, but scans each batch's files that no kernel reads in a scan of their own, where dascore's one scan spans the update. The files a reader's missing optional dependency skips are therefore counted per batch: an update of 600 files needing it, and nothing else, raises `MissingOptionalDependencyError` counting "hf1_missing (500 files)", the first batch's, where dascore's counts 600; where the update finds a patch, it warns once for each batch holding such files, where dascore warns once: those 600 and a DASDAE file walked among the first batch's give "hf1_missing (499 files)" and "hf1_missing (101 files)", where dascore gives "hf1_missing (600 files)". Raised as an error, the warning stops the update at the first batch whose own scan by dascore met both a patch and such a file, keeping only the batches before it, where dascore raises once, at the end of the update's scan, after writing every batch but the last: a DASDAE file, then 600 files needing it, read through dascore (native readers off), keep 500 rows in dascore and none in dasrust, and the next update of the DASDAE file's folder walks the whole directory in dascore (601 rows, warning that it ignores the paths) and that folder alone in dasrust (1 row). Updates of 500 sources or fewer agree. Counting across batches would mean rebuilding dascore's message from the counts in each batch's.
 
-Test: `tests/core/test_deviations.py::TestUpdateBatches`.
+Test: `tests/core/test_deviations.py::TestMissingDependencyCounts`.
 
 ### Native scan progress advances between batches
 
@@ -391,13 +384,11 @@ An update's scan bar counts every source, including native readers, across the w
 
 Tests: `tests/core/test_scan_progress.py::TestScanProgress::test_custom_bar`, `::test_output`, `::test_large_update`.
 
-### An index of an older version is rebuilt in place
+### An index another version rebuilt while open is refused
 
-dascore answers an index of another version by deleting the file and making a new one; dasrust rebuilds it in the same file, in one write transaction that checks the version again first. A connection open on the file then reads the rebuilt index, where after dascore's rebuild it goes on reading and writing the deleted file, which shares its journal's path with the new one. Several processes opening the old index at once (the first jobs after an upgrade) no longer delete each other's new files: with four at once, dascore's runs failed with `disk I/O error`, `attempt to write a readonly database` or `No such file or directory` in each of ten tries, and dasrust's had in two.
+Both rebuild an index of an older version in the same file, in one write transaction that checks the version again first, keeping the first patch row the old index never handed out, so a connection open on the file reads the rebuilt index. dasrust also checks the version inside each read and write transaction and refuses an index another version rebuilt since it opened it (`InvalidIndexError`: "The index ... was rebuilt as index version 3 by another version of dasrust while this one (index version 2) had it open; open the spool again."), so a row a view of the old index holds names no patch of the new one. dascore checks the version only when it opens the index, and goes on reading and writing the rebuilt one.
 
-The trade is a process of an older version left open on the file, which now finds the rebuilt index under its connection where it used to keep the deleted one. An older dascore reads the rebuilt index as it is (empty until an update) and writes its own rows into it at its next update, under the newer version's number. dasrust checks the version inside each read and write transaction and refuses an index another version rebuilt since it opened it (`InvalidIndexError`: "The index ... was rebuilt as index version 43 by another version of DASCore while this one (index version 42) had it open; open the spool again."). The rebuild keeps the first patch row the old index never handed out, so a row an older process's view still holds names no new patch.
-
-Tests: `tests/core/test_deviations.py::TestRebuild`; `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
+Tests: `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
 
 ### A file whose mtime passes 2262 is left out
 
@@ -421,7 +412,7 @@ Test: `tests/io/test_stamp.py::TestStamp::test_update_validates_once`.
 
 ### A built-in reader's replaced methods are not followed
 
-dascore reads with whatever methods a built-in reader holds, including ones a user replaced on its class or instance. dasrust reads natively wherever the reader's class is a dascore built-in (the class dascore's module defined at its name when dasrust first met it; rebinding the name later is not followed either) and the installed dascore is the pinned commit, checked once at import from dascore's version; a replaced detector, metadata or array method is not run. The snap a read takes by default is dascore's, from the metadata method the class holds, so a replacement stating another snap is read under it; where the kernel does not read under that snap (DASDAE's under `True` or names), the reader's methods run, replacements included, as in dascore. A single-file spool's row dasrust reads takes the default in force at its read, where dascore's takes the one in force when the spool was made. `dasrust.native_readers(False)` reads through dascore's readers, replacements included. Off the pin, every format reads through dascore, with one `UserWarning` at import. A plugin's reader, or a subclass, is dascore's to run, as before.
+dascore reads with whatever methods a built-in reader holds, including ones a user replaced on its class or instance. dasrust reads natively wherever the reader's class is a dascore built-in (the class dascore's module defined at its name when dasrust first met it; rebinding the name later is not followed either) and the installed dascore is the pinned release, checked once at import from dascore's version; a replaced detector, metadata or array method is not run. The snap a read takes by default is dascore's, from the metadata method the class holds, so a replacement stating another snap is read under it; where the kernel does not read under that snap (DASDAE's under `True` or names), the reader's methods run, replacements included, as in dascore. A single-file spool's row dasrust reads takes the default in force at its read, where dascore's takes the one in force when the spool was made. `dasrust.native_readers(False)` reads through dascore's readers, replacements included. Off the pin, every format reads through dascore, with one `UserWarning` at import. A plugin's reader, or a subclass, is dascore's to run, as before.
 
 Tests: `tests/core/test_deviations.py::TestReaders`, `tests/io/test_kernels.py::TestBuiltin::test_replaced_not_followed`.
 
@@ -443,6 +434,12 @@ A spool over files is on `lazy[dasrust]` until `set_backend` says otherwise (Der
 
 Tests: `tests/test_default_backend.py` (`TestReadErrors` for the errors), `tests/test_interfaces.py::TestSpool::test_call`.
 
+### A patch prints a dasrust array as numpy prints it
+
+dascore 1.0.0b1 prints a patch's numpy data at its display settings, to `display_float_precision` places (three) and summarised past `display_array_threshold` values (100), prints a lazy patch's data it has not read as "not read yet", and prints another library's array as that library prints it. A patch of a dasrust spool holds a `dasrust.Array`, its values not yet read, which prints as numpy prints the array it views: `str(patch)` reads the values, and shows them to numpy's eight places and in full up to numpy's threshold of 1000 values. A 6 × 100 float64 patch of a spool of DASDAE files prints in 159 lines, where dascore's patch of the same file prints in 15, three places to a value and summarised; `str(patch.data)` agrees. Printing it as numpy data would mean dasrust's patch building dascore's display around a numpy view of its array.
+
+Test: `tests/test_default_backend.py::TestDefault::test_printed_as_numpy_prints_its_array`.
+
 ### A linear detrend fits its line in closed form
 
 Under `set_backend("dasrust")`, `detrend` (linear) fits each lane's least-squares line in float64 about the lane's middle sample, where dascore's numpy kernel solves scipy's `lstsq`; the two agree within 16 epsilons of the dtype times the lane's largest magnitude (measured at most 5). Every other engine kernel matches dascore's numpy kernel bit for bit (`docs/design/kernels.md` §3).
@@ -463,7 +460,7 @@ Tests: `tests/proc/test_backend_windows.py::TestEngineWindows` and `::TestAcross
 
 ### Transforms are rustfft's, within a bound of scipy's
 
-Under `set_backend("dasrust")`, `dft` and `idft` of one axis, `hilbert` and `envelope` transform each lane through realfft and rustfft, where dascore's numpy kernels call scipy's pocketfft. The two split a transform into different butterflies, so each sample agrees within 4 epsilons of the dtype times log2 of the transform's length times the largest magnitude in its lane of dascore's result (measured at most 1.3); for an `idft` trimmed of `dft`'s padding, the lane's largest magnitude before the trim, since rounding follows the whole inverse. dascore's metadata, coordinates, padding (`Pad`) and trim are its own; dtypes and shapes match. Transforms along several axes, `dft`'s amplitude and density outputs, and spectra of float32 data one-sided or along any axis but the last run dascore's kernels. `resample` (K6, no window) is two such transforms, a lane's real FFT and its inverse to the new length, then dascore's linear interpolation where its new step is not exact: each sample within 4 epsilons of the data's float (float32's for float32 data, interpolated into float64) times log2 of the longer of the two lengths (at least 1) times the larger of the lane's largest magnitudes in the data and in dascore's result (measured at most 1.46, a lane of three resampled to two and interpolated to one: the output can be far smaller than the input whose rounding it carries); float32 data along any axis but the last run scipy's. Tests: `tests/test_resampling.py::TestResample`, the resampling forms of `tests/proc/test_backend_gate.py`.
+Under `set_backend("dasrust")`, `dft` and `idft` of one axis, `hilbert` and `envelope` transform each lane through realfft and rustfft, where dascore's numpy kernels call scipy's pocketfft. The two split a transform into different butterflies, so each sample agrees within 4 epsilons of the dtype times log2 of the transform's length times the largest magnitude in its lane of dascore's result (measured at most 1.3); for an `idft` trimmed of `dft`'s padding, the lane's largest magnitude before the trim, since rounding follows the whole inverse. dascore's metadata, coordinates, padding (`Pad`) and trim are its own; dtypes and shapes match. Transforms along several axes, `dft`'s amplitude and density outputs, and spectra of float32 data one-sided or along any axis but the last run dascore's kernels. `resample` (K6, no window) is two such transforms, a lane's real FFT and its inverse to the new length, then dascore's linear interpolation where its new step is not exact: each sample within 4 epsilons of the data's float (float32's for float32 data, which stay float32 interpolated) times log2 of the longer of the two lengths (at least 1) times the larger of the lane's largest magnitudes in the data and in dascore's result (measured at most 1.46, a lane of three resampled to two and interpolated to one: the output can be far smaller than the input whose rounding it carries); float32 data along any axis but the last run scipy's. Tests: `tests/test_resampling.py::TestResample`, the resampling forms of `tests/proc/test_backend_gate.py`.
 
 Tests: `tests/test_spectral.py`, `tests/test_chains.py::TestSpectralChains`, the transforms' forms of `tests/proc/test_backend_gate.py`.
 
@@ -485,7 +482,7 @@ Under the dasrust backend (K8), `whiten`, `correlate` (sources among the traces)
 
 - `whiten`: each bin is divided by its smoothed amplitude (its own magnitude with no smoothing), so a bin's error is the FFT's (4 epsilons of the data's float times log2 of the padded length times the lane's root sum of squares, in the spectrum's scale) over that amplitude, times one and the bin's whitened magnitude; each sample of a lane is within twice the mean of those over the bins, plus the bins' own rounding and the inverse's, over the step the inverse divides by (measured at most 0.008 of it). A bin whose amplitude is near the transform's rounding has a phase set by rounding alone, in dascore as here; the bound grows with the lane's dynamic range.
 - `correlate`: each lag within 4 epsilons times log2 of the padded length times the root of the trace's and the source's energies (one for normalized traces; measured at most 0.32 of it).
-- `slope_filter`: each sample within 4 epsilons of the data's float times log2 of the padded size times the input's largest magnitude (measured at most 0.06 of it). The engine works in float64 throughout, where dascore transforms float32 data in single precision before its double mask.
+- `slope_filter`: each sample within 4 epsilons of the data's float times log2 of the padded size times the input's largest magnitude (measured at most 0.06 of it). The engine works in float64 throughout and casts float32 data's result back, where dascore transforms, masks and transforms back float32 data in single precision.
 - `phase_weighted_stack`: each sample's analytic signal over its magnitude (at least the float's epsilon) carries the FFT's error over that magnitude into the phasors' mean, its power and the product with the data's mean (measured at most 0.03 of it).
 
 `fbe`'s rolling mean is the window reductions' (above): its energy is within the mean's bound through the root and the logarithm (measured at most 0.08 of it); its filter is `pass_filter`'s, bit for bit. So are `stalta`'s two: its ratio within their bounds carried through the quotient, `(b_short + |ratio| b_long) / |long-term mean|` (measured at most 0.37 of it); `kurtosis` is dascore's numba loops' bit for bit. The spectral entropy, kurtosis and flatness take logarithms, exponentials and powers, which numpy's vector loops round their own way: within 64 epsilons of the power's float times the result's magnitude, at least one (measured at most 0.02 of it); the centroid, the median and peak frequencies and the peak amplitude are numpy's bit for bit.
@@ -497,7 +494,7 @@ Tests: `tests/test_spectral_analyses.py` (`TestReview` for those).
 
 ### `savgol_filter`'s refitted ends are within a bound
 
-In its default mode (`"interp"`), dascore's `savgol_filter` fits a polynomial to the first and last windows of each lane (scipy's scaled least squares, `polyfit`) and evaluates it at the samples within half a window of each end. The engine (K7, float64 data, a polynomial of order three at most) applies the linear map that fit makes of a window instead, the fit of each unit sample worked out once by numpy's `polyfit` when the step is made, so each refitted sample agrees within 512 epsilons of float64 times the largest magnitude in its window (measured at most 111 over random, alternating and offset lanes of five to 101 samples; the error grows about fourfold an order with the fit's conditioning, and order four on seven samples was 651 epsilons off, so higher orders run scipy's). A window holding a sample past 1e150 runs scipy's, whose fit then overflows where the map would not. The samples away from the ends, and every other mode, are scipy's bit for bit. Float32 data in this mode run scipy's: scipy fits their ends in float32, in its own rounding. Tests: `tests/test_smoothing.py::TestFitted`.
+In its default mode (`"interp"`), dascore's `savgol_filter` fits a polynomial to the first and last windows of each lane (scipy's scaled least squares, `polyfit`) and evaluates it at the samples within half a window of each end. The engine (K7, float64 data, a polynomial of order three at most) applies the linear map that fit makes of a window instead, the fit of each unit sample worked out once by numpy's `polyfit` when the step is made, so each refitted sample agrees within 512 epsilons of float64 times the largest magnitude in its window (measured at most 111 over random, alternating and offset lanes of five to 101 samples; the error grows about fourfold an order with the fit's conditioning, and order four on seven samples was 651 epsilons off, so higher orders run scipy's). A window holding a sample past 1e150 runs scipy's, whose fit then overflows where the map would not. The samples away from the ends, and every other mode, are scipy's bit for bit. Float32 data in this mode run dascore's kernel, which widens them to float64 for scipy and casts the result back. Tests: `tests/test_smoothing.py::TestFitted`.
 
 ### Separate directory index and map
 

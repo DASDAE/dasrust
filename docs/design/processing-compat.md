@@ -248,4 +248,4 @@ dascore dev holds the interfaces (#1755, `dascore/core/interfaces.py`) and the h
 
 ### Revised for P7 (2026-11-27)
 
-dascore dev holds every hook dasrust used: the provider (#1756), the readers (#1764), `ArrayBackend.from_source` (#1765) and the one-element range fix (#1766). dasrust pins dascore dev 15645889d, which includes the public API freeze (#1795) and the extension tier's second round (#1796); no hooks branch is pinned. The readers dascore merged leave the default snap and the ids' stamp to dascore (`lazy-and-readers.md` §5.4, §6).
+dascore dev holds every hook dasrust used: the provider (#1756), the readers (#1764), `ArrayBackend.from_source` (#1765) and the one-element range fix (#1766). dasrust pins dascore dev 15645889d, which includes the public API freeze (#1795) and the extension tier's second round (#1796); no hooks branch is pinned. The readers dascore merged leave the default snap and the ids' stamp to dascore (`lazy-and-readers.md` §5.4, §6). Since 2026-12-18 dasrust pins the release 1.0.0b1 (dev d36b3e18) from PyPI instead.

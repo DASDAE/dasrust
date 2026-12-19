@@ -50,6 +50,9 @@ REGISTRY = {
     "H5Simple": ("h5_simple_1.h5", "h5_simple_2.h5"),
     "DASHDF5": ("PoroTomo_iDAS_1.h5",),
 }
+# Registry files a read refuses on purpose, as dascore's benchmark leaves
+# them out: a Febus A1 file holding only power spectral density.
+UNREADABLE = frozenset({"febus_2.h5"})
 DASDAE_COUNT, DASDAE_SHAPE = 400, (50, 2000)
 SAC_COUNT, SAC_SAMPLES = 50, 60_000
 
@@ -137,13 +140,16 @@ def registry(name: str) -> dict[str, Path]:
 
 
 def mixed() -> dict[str, Path]:
-    """Every native format's registry files and 50 DASDAE files, per library."""
+    """Every native format's readable registry files and 50 DASDAE files, per
+    library.
+    """
     key = "formats-mixed"
     out = {lib: DATA / key / lib for lib in LIBRARIES}
     if not made(key).exists():
         shutil.rmtree(DATA / key, ignore_errors=True)
         # a registry folder holds an index once its spool fill row has run
         paths = [x for n in REGISTRY for x in files(registry(n)["dascore"])]
+        paths = [x for x in paths if x.name not in UNREADABLE]
         paths += sorted(dasdae()["dascore"].glob("f_*.h5"))[:50]
         for folder in out.values():
             folder.mkdir(parents=True)

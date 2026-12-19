@@ -17,7 +17,9 @@ use rustfft::{Fft, FftPlanner};
 
 use super::dense::Dense;
 use super::interpolate::Linear;
-use super::lanes::{Sample, all_below, all_finite, complex_dense_of, dense_of, laid, view};
+use super::lanes::{
+    Sample, all_below, all_finite, complex_dense_of, dense_of, laid, narrowed, view,
+};
 use super::ops::Float;
 use super::whiten::Whitening;
 
@@ -87,8 +89,7 @@ impl Spectral {
             Spectral::Hilbert | Spectral::Dft { .. } => float.complex(),
             Spectral::Idft { real: true, .. } => float.real(),
             Spectral::Idft { real: false, .. } => float,
-            Spectral::Resample { then: Some(_), .. } => Float::F64,
-            Spectral::Resample { then: None, .. } => float,
+            Spectral::Resample { .. } => float,
         }
     }
 
@@ -172,7 +173,7 @@ impl Spectral {
             // an FFT that overflowed is scipy's, which keeps it finite
             let made = Some(resampled(x, axis, *num)).filter(|m| all_finite(&m.view()))?;
             return match then {
-                Some(linear) => linear.interpolated(&made.view()).map(dense_of),
+                Some(linear) => linear.interpolated(&made.view()).map(narrowed::<T>),
                 None => Some(dense_of(made)),
             };
         }

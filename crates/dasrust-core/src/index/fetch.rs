@@ -472,7 +472,6 @@ mod tests {
     fn one_patch(kind: &str, runs: i64) -> (crate::tempdir::Dir, Conn) {
         let dir = crate::tempdir::Dir::new("fetch");
         let fresh = Fresh {
-            version: "",
             snap: "null",
             max_shift: 0.5,
         };
@@ -495,7 +494,6 @@ mod tests {
     fn rows_read_as_the_index_holds_them() {
         let dir = crate::tempdir::Dir::new("fetch");
         let fresh = Fresh {
-            version: "",
             snap: "null",
             max_shift: 0.5,
         };

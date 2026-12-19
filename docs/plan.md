@@ -34,7 +34,7 @@ Rust implementations of dascore's spool machinery (indexing, the catalog, planni
 
 - **D0 Setup.**
   - Cargo workspace (`dasrust-core`, `dasrust-py`), maturin mixed layout and a uv venv.
-  - dascore pinned at a dev commit, with `tests/boundary.py`.
+  - dascore pinned (a dev commit then, the 1.0.0b1 release since 2026-12-18), with `tests/boundary.py`.
   - cargo and pytest checks, and a bench harness with a dascore column.
   - A survey of how dascore's processing touches coordinates and patches: constructors, `isinstance` checks, private attributes. It ends with the compatibility mechanism chosen.
 - **D1 Coordinates.** Every coordinate type and the coordinate manager, in Rust with the dascore API (`docs/design/coordinates.md`). Gate: boundary tests over generated coordinates and operation chains.

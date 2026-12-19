@@ -4,7 +4,9 @@
 //! `sosfiltfilt` does. The sections and the start states are designed in
 //! Python, by scipy, where dascore designs them; the engine runs the
 //! recurrence only, each operation in scipy's order, so the results are
-//! scipy's bit for bit.
+//! scipy's bit for bit. Float32 data run through float64 sections as scipy
+//! runs them: extended in float32, filtered in float64, the result cast
+//! back to float32 as dascore casts it.
 //!
 //! The recurrence waits on its own last result at every sample, so a lane
 //! alone runs no faster than scipy's loop. The engine runs `LANES` lanes
@@ -29,7 +31,8 @@ pub struct Sections {
     pub start: Option<Vec<[f64; 2]>>,
     /// The samples of odd extension at each end, forward and back.
     pub edge: usize,
-    /// Whether the sections are float32, for float32 data.
+    /// Whether the sections are float32, for float32 data only; float64
+    /// sections run on either.
     pub single: bool,
 }
 
@@ -43,6 +46,12 @@ impl Sections {
         n > 0 && (self.start.is_none() || n > self.edge)
     }
 
+    /// Whether the sections run on data of `T`: float32 sections on
+    /// float32 data only.
+    pub fn runs_on<T: Sample>(&self) -> bool {
+        !self.single || size_of::<T>() == 4
+    }
+
     /// The lanes of `x` along `axis` filtered, laid out as scipy lays its
     /// result (the other axes in order, the filtered one innermost); None
     /// where a lane is not finite (scipy's to run) or does not fit.
@@ -52,11 +61,10 @@ impl Sections {
         let ins: Vec<ArrayView1<'_, T>> = x.lanes(Axis(axis)).into_iter().collect();
         let mut outs: Vec<ArrayViewMut1<'_, T>> = out.lanes_mut(Axis(axis)).into_iter().collect();
         let fine = in_blocks(&mut outs, LANES, x.len(), |at, block| {
-            let mut buffer = vec![];
-            if !self.block(&ins[at..at + block.len()], &mut buffer) {
+            let Some(buffer) = self.run(&ins[at..at + block.len()]) else {
                 return false;
-            }
-            self.scatter(&buffer, block);
+            };
+            buffer.scatter(self.reach(), block);
             true
         });
         fine.then_some(out)
@@ -69,43 +77,65 @@ impl Sections {
         let mut lanes: Vec<ArrayViewMut1<'_, T>> = x.lanes_mut(Axis(axis)).into_iter().collect();
         in_blocks(&mut lanes, LANES, len, |_, block| {
             let views: Vec<ArrayView1<'_, T>> = block.iter().map(|l| l.view()).collect();
-            let mut buffer = vec![];
-            if !self.block(&views, &mut buffer) {
+            let Some(buffer) = self.run(&views) else {
                 return false;
-            }
+            };
             drop(views);
-            self.scatter(&buffer, block);
+            buffer.scatter(self.reach(), block);
             true
         })
     }
 
-    /// A block of lanes extended and filtered into `buffer`, their samples
-    /// interleaved (a sample of each lane in turn); false where a lane is
-    /// not finite or does not fit.
-    fn block<T: Sample>(&self, lanes: &[ArrayView1<'_, T>], buffer: &mut Vec<T>) -> bool {
+    /// A block of lanes filtered, in float64 where the sections are and
+    /// the data float32; None where a lane is not finite or does not fit,
+    /// or the sections do not run on the data.
+    fn run<T: Sample>(&self, lanes: &[ArrayView1<'_, T>]) -> Option<Buffer<T>> {
+        if !self.runs_on::<T>() {
+            return None;
+        }
+        if !self.single && size_of::<T>() == 4 {
+            let mut buffer = vec![];
+            return self
+                .block(lanes, &mut buffer)
+                .then_some(Buffer::Double(buffer));
+        }
+        let mut buffer = vec![];
+        self.block(lanes, &mut buffer)
+            .then_some(Buffer::Data(buffer))
+    }
+
+    /// A block of lanes extended in their float `T` and filtered in `C`
+    /// into `buffer`, their samples interleaved (a sample of each lane in
+    /// turn); false where a lane is not finite or does not fit.
+    fn block<T: Sample, C: Sample>(
+        &self,
+        lanes: &[ArrayView1<'_, T>],
+        buffer: &mut Vec<C>,
+    ) -> bool {
         let n = lanes[0].len();
         if !self.fits(n) || !lanes.iter().all(|lane| finite(*lane)) {
             return false;
         }
         let edge = self.reach();
         let len = n + 2 * edge;
-        buffer.resize(len * LANES, T::zero());
+        buffer.resize(len * LANES, C::zero());
         let two = T::one() + T::one();
+        let up = |v: T| C::narrow(v.wide());
         for (g, x) in lanes.iter().enumerate() {
             let (first, last) = (x[0], x[n - 1]);
             for j in 0..edge {
-                buffer[j * LANES + g] = two * first - x[edge - j];
-                buffer[(edge + n + j) * LANES + g] = two * last - x[n - 2 - j];
+                buffer[j * LANES + g] = up(two * first - x[edge - j]);
+                buffer[(edge + n + j) * LANES + g] = up(two * last - x[n - 2 - j]);
             }
             for (k, &v) in x.iter().enumerate() {
-                buffer[(edge + k) * LANES + g] = v;
+                buffer[(edge + k) * LANES + g] = up(v);
             }
         }
-        let sections: Vec<[T; 5]> = (self.coefficients.iter())
-            .map(|c| c.map(T::narrow))
+        let sections: Vec<[C; 5]> = (self.coefficients.iter())
+            .map(|c| c.map(C::narrow))
             .collect();
-        let start: Option<Vec<[T; 2]>> =
-            (self.start.as_ref()).map(|s| s.iter().map(|z| z.map(T::narrow)).collect());
+        let start: Option<Vec<[C; 2]>> =
+            (self.start.as_ref()).map(|s| s.iter().map(|z| z.map(C::narrow)).collect());
         passes(&sections, start.as_deref(), buffer);
         true
     }
@@ -117,14 +147,30 @@ impl Sections {
             None => 0,
         }
     }
+}
 
-    /// The lanes' filtered samples, past the extension, written out.
-    fn scatter<T: Sample>(&self, buffer: &[T], block: &mut [ArrayViewMut1<'_, T>]) {
-        let edge = self.reach();
-        for (g, lane) in block.iter_mut().enumerate() {
-            for (k, o) in lane.iter_mut().enumerate() {
-                *o = buffer[(edge + k) * LANES + g];
-            }
+/// A block of lanes filtered, their samples interleaved: in the data's
+/// float, or in float64.
+enum Buffer<T> {
+    Data(Vec<T>),
+    Double(Vec<f64>),
+}
+
+impl<T: Sample> Buffer<T> {
+    /// The lanes' filtered samples, past the `edge` of extension, written
+    /// out in their float.
+    fn scatter(&self, edge: usize, block: &mut [ArrayViewMut1<'_, T>]) {
+        match self {
+            Buffer::Data(buffer) => scattered(buffer, edge, block),
+            Buffer::Double(buffer) => scattered(buffer, edge, block),
+        }
+    }
+}
+
+fn scattered<T: Sample, C: Sample>(buffer: &[C], edge: usize, block: &mut [ArrayViewMut1<'_, T>]) {
+    for (g, lane) in block.iter_mut().enumerate() {
+        for (k, o) in lane.iter_mut().enumerate() {
+            *o = T::narrow(buffer[(edge + k) * LANES + g].wide());
         }
     }
 }

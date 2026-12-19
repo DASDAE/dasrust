@@ -236,7 +236,7 @@ pub enum Wrote {
 
 /// Insert or replace sources and everything they hold (`write_sources`);
 /// nothing is written where the plan no longer holds.
-pub fn write(conn: &Connection, records: &[Source], plan: &UnitPlan, now: i64) -> Result<Wrote> {
+pub fn write(conn: &Connection, records: &[Source], plan: &UnitPlan) -> Result<Wrote> {
     if !plan_holds(conn, plan)? {
         return Ok(Wrote::Stale);
     }
@@ -279,12 +279,10 @@ pub fn write(conn: &Connection, records: &[Source], plan: &UnitPlan, now: i64) -
                 int(s.mtime_ns),
                 int(s.size_bytes),
                 text(dump_path_attrs(&s.path_attrs).as_deref()),
-                Sql::Integer(now),
                 Sql::Null,
             ]))?;
             for p in &s.patches {
-                let [t0, t1, ts] = p.time_envelope();
-                let [d0, d1, ds] = p.distance_envelope();
+                let [t0, t1] = p.time_envelope();
                 patches.execute(params_from_iter([
                     Sql::Integer(patch_row),
                     Sql::Integer(source_row),
@@ -294,10 +292,6 @@ pub fn write(conn: &Connection, records: &[Source], plan: &UnitPlan, now: i64) -
                     int(p.data_size),
                     int(t0),
                     int(t1),
-                    int(ts),
-                    real(d0),
-                    real(d1),
-                    real(ds),
                     Sql::Integer(p.attrs_complete as i64),
                     text(p.attr_dtypes.as_deref()),
                     text(p.attr_defaults.as_deref()),
@@ -454,7 +448,7 @@ pub struct Move {
 /// str column is set and the attr's columns of other kinds cleared, as a
 /// fresh ingest of the merged attrs would give, and the ids a path derived
 /// are forgotten, since they name where the source used to be.
-pub fn move_rows(conn: &Connection, moves: &[Move], now: i64) -> Result<()> {
+pub fn move_rows(conn: &Connection, moves: &[Move]) -> Result<()> {
     if moves.is_empty() {
         return Ok(());
     }
@@ -498,12 +492,11 @@ pub fn move_rows(conn: &Connection, moves: &[Move], now: i64) -> Result<()> {
     }
     {
         let mut stmt = conn.prepare_cached(
-            "UPDATE sources SET source_path = ?, path_attrs = ?, last_indexed_ns = ? \
-             WHERE source_row = ?",
+            "UPDATE sources SET source_path = ?, path_attrs = ? WHERE source_row = ?",
         )?;
         for (row, m) in &found {
             let attrs = dump_path_attrs(&Some(m.attrs.clone()));
-            stmt.execute(rusqlite::params![m.new, attrs, now, row])?;
+            stmt.execute(rusqlite::params![m.new, attrs, row])?;
         }
     }
     // a folder rename gives its sources one assignment, applied at once
@@ -613,7 +606,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute(
-            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, '', 0, 0, 'null', 0.5, 0)",
+            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0)",
             [],
         )
         .unwrap();
@@ -672,23 +665,14 @@ mod tests {
             skip: HashSet::new(),
         };
         let first = plan(Some("m"), None);
-        assert_eq!(
-            write(&conn, &[source("m")], &first, 0).unwrap(),
-            Wrote::Done
-        );
+        assert_eq!(write(&conn, &[source("m")], &first).unwrap(), Wrote::Done);
         assert_eq!(count(&conn, "patches"), 1);
         // made before another writer gave the column its units
         let stale = plan(Some("s"), None);
-        assert_eq!(
-            write(&conn, &[source("s")], &stale, 0).unwrap(),
-            Wrote::Stale
-        );
+        assert_eq!(write(&conn, &[source("s")], &stale).unwrap(), Wrote::Stale);
         assert_eq!((count(&conn, "sources"), count(&conn, "patches")), (1, 1));
         let fresh = plan(Some("m"), Some(Some("m")));
-        assert_eq!(
-            write(&conn, &[source("m")], &fresh, 0).unwrap(),
-            Wrote::Done
-        );
+        assert_eq!(write(&conn, &[source("m")], &fresh).unwrap(), Wrote::Done);
         assert_eq!(count(&conn, "patches"), 1);
     }
 
@@ -760,7 +744,7 @@ mod tests {
         refused(set_decode(&conn, "null", 0.5));
         let conn = index();
         refuse(&conn, "attr_meta", "INSERT", "1");
-        refused(write(&conn, &[source("m")], &holds("m"), 0));
+        refused(write(&conn, &[source("m")], &holds("m")));
         // a column held without units, given them
         let conn = index();
         let key = ("resolution".to_string(), Kind::Num);
@@ -768,18 +752,18 @@ mod tests {
             canonical: [(key.clone(), None)].into(),
             ..UnitPlan::default()
         };
-        write(&conn, &[source("m")], &bare, 0).unwrap();
+        write(&conn, &[source("m")], &bare).unwrap();
         refuse(&conn, "attr_meta", "UPDATE", "1");
         let given = UnitPlan {
             stored: [(key, None)].into(),
             ..holds("m")
         };
-        refused(write(&conn, &[source("m")], &given, 0));
+        refused(write(&conn, &[source("m")], &given));
         let conn = index();
         refuse(&conn, "coord_defs", "INSERT", "1");
-        refused(write(&conn, &[with_coord(source("m"))], &holds("m"), 0));
+        refused(write(&conn, &[with_coord(source("m"))], &holds("m")));
         let conn = index();
-        write(&conn, &[source("m")], &holds("m"), 0).unwrap();
+        write(&conn, &[source("m")], &holds("m")).unwrap();
         refuse(&conn, "sources", "DELETE", "1");
         refused(clear(&conn));
     }
@@ -788,7 +772,7 @@ mod tests {
     fn a_failed_count_turns_the_triggers_back_on() {
         let conn = index();
         refuse(&conn, "meta_data", "UPDATE", "1");
-        refused(write(&conn, &[source("m")], &holds("m"), 0));
+        refused(write(&conn, &[source("m")], &holds("m")));
         let trigger = rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER;
         assert!(conn.db_config(trigger).unwrap());
     }
@@ -796,26 +780,22 @@ mod tests {
     #[test]
     fn a_move_without_lineage_renames_the_source() {
         let conn = index();
-        write(&conn, &[source("m")], &holds("m"), 0).unwrap();
+        write(&conn, &[source("m")], &holds("m")).unwrap();
         let moved = Move {
             old: "a.h5".into(),
             new: "b.h5".into(),
             attrs: vec![],
         };
-        move_rows(&conn, std::slice::from_ref(&moved), 7).unwrap();
-        let (path, at): (String, i64) = conn
-            .query_row(
-                "SELECT source_path, last_indexed_ns FROM sources",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+        move_rows(&conn, std::slice::from_ref(&moved)).unwrap();
+        let path: String = conn
+            .query_row("SELECT source_path FROM sources", [], |r| r.get(0))
             .unwrap();
-        assert_eq!((path.as_str(), at), ("b.h5", 7));
+        assert_eq!(path, "b.h5");
         // the sources table without a column it sets, or gone, refuses it
         for (edit, message) in [
             (
-                "ALTER TABLE sources RENAME COLUMN last_indexed_ns TO other",
-                "no such column: last_indexed_ns",
+                "ALTER TABLE sources RENAME COLUMN path_attrs TO other",
+                "no such column: path_attrs",
             ),
             (
                 "ALTER TABLE sources RENAME TO gone",
@@ -824,7 +804,7 @@ mod tests {
         ] {
             let conn = index();
             conn.execute_batch(edit).unwrap();
-            let Err(e) = move_rows(&conn, std::slice::from_ref(&moved), 7) else {
+            let Err(e) = move_rows(&conn, std::slice::from_ref(&moved)) else {
                 panic!("a move after {edit}");
             };
             assert_eq!(e.message(), message);
@@ -880,7 +860,7 @@ mod tests {
 
     /// Write records holding no attrs.
     fn written(conn: &Connection, records: &[Source]) {
-        let wrote = write(conn, records, &UnitPlan::default(), 0).unwrap();
+        let wrote = write(conn, records, &UnitPlan::default()).unwrap();
         assert_eq!(wrote, Wrote::Done);
     }
 
@@ -975,13 +955,9 @@ mod tests {
                 "5 1 1 9.5 9.5 NULL NULL NULL NULL"
             ]
         );
-        // the patches table copies the time and distance envelopes
-        let hot = rows(
-            &conn,
-            "SELECT time_min, time_max, time_step, distance_min, distance_max, \
-             distance_step FROM patches",
-        );
-        assert_eq!(hot, ["1000 1900 300 2.5 4.0 0.5"]);
+        // the patches table copies the time envelope
+        let hot = rows(&conn, "SELECT time_min, time_max FROM patches");
+        assert_eq!(hot, ["1000 1900"]);
     }
 
     #[test]
@@ -1030,7 +1006,7 @@ mod tests {
         let mut empty = source("m");
         empty.path = "b.h5".into();
         empty.path_attrs = Some(vec![]);
-        write(&conn, &[keyed, empty], &holds("m"), 0).unwrap();
+        write(&conn, &[keyed, empty], &holds("m")).unwrap();
         let stored = rows(&conn, "SELECT path_attrs FROM sources ORDER BY source_path");
         assert_eq!(
             stored,
@@ -1050,7 +1026,7 @@ mod tests {
                 ..attr.clone()
             })
             .to_vec();
-        write(&conn, &[many], &UnitPlan::default(), 0).unwrap();
+        write(&conn, &[many], &UnitPlan::default()).unwrap();
         let columns = rows(
             &conn,
             "SELECT attr_name, column_name FROM attr_meta ORDER BY 2",
@@ -1084,7 +1060,7 @@ mod tests {
         )
         .unwrap();
         assert!(stored_units(&conn).unwrap().is_empty());
-        write(&conn, &[source("m")], &holds("m"), 0).unwrap();
+        write(&conn, &[source("m")], &holds("m")).unwrap();
         let column: String = conn
             .query_row(
                 "SELECT column_name FROM attr_meta WHERE attr_name = 'resolution'",

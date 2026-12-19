@@ -670,19 +670,6 @@ def _lazy_accident(done, step) -> bool:
     return bool(backends) and backends[-1] == "lazy" and (planned or step[0] == "map")
 
 
-def _snap_accident(case, done, step) -> bool:
-    """
-    Whether a step plans along distance after a snap turned a descending
-    distance around, where dascore states a window's end apart from dasrust's
-    by a float's last digits (docs/deviations.md).
-    """
-    if _along(step) != "distance":
-        return False
-    snapped = any(s[0] == "snap" and "time" not in s[1] for s in done)
-    held = [p for p, _ in _held(case, done) if "distance" in p["dims"]]
-    return snapped and any(p["distance"][0] < 0 for p in held)
-
-
 def _fill_accident(case, done, step) -> bool:
     """
     Whether a step fills a spool holding times of several kinds, a view of
@@ -761,7 +748,6 @@ def run_spool_chain(dc, case, steps, root=None):
         if (
             _plan_accident(case, done, step)
             or _lazy_accident(done, step)
-            or _snap_accident(case, done, step)
             or _fill_accident(case, done, step)
             or _windows_accident(case, ran, step)
         ):

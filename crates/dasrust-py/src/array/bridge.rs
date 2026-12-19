@@ -14,6 +14,7 @@ use super::kernels::{Kernel, op_for};
 use super::pending::Pending;
 use super::{Array, unwrapped, wrapped};
 use crate::lazy::LazyArray;
+use crate::py::kwarg;
 use dasrust_core::lazy::recipe::Recipe;
 
 /// The operations whose kernel takes a view of the data, which composes on
@@ -54,7 +55,8 @@ impl Bridge {
         pending.unread().map(|recipe| recipe.slice(&[]))
     }
 
-    /// dascore's numpy kernel of the processor's class, on a view.
+    /// dascore's numpy kernel of the processor's class, on a view: one
+    /// registered whose `accepts` declines the processor is passed over.
     pub fn run<'py>(
         &self,
         processor: &Bound<'py, PyAny>,
@@ -62,9 +64,11 @@ impl Bridge {
         plan: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = processor.py();
-        let kernel = processor
-            .get_type()
-            .call_method1(pyo3::intern!(py, "kernel_for"), ("numpy",))?;
+        let kernel = processor.get_type().call_method(
+            pyo3::intern!(py, "kernel_for"),
+            ("numpy",),
+            Some(&kwarg(py, "processor", processor)?),
+        )?;
         // a view of unread values is taken of a lazy array of their recipe,
         // which composes it, reading nothing
         let chained = data

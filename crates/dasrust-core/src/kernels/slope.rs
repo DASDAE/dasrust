@@ -5,11 +5,12 @@
 //! Hermitian, so the engine transforms one-sided along the second axis
 //! (realfft), complex along the first (rustfft), and masks each bin by the
 //! mean of the mask at it and at its mirror: half the transforms, the same
-//! result. In float64 throughout, as dascore's mask makes its spectra
-//! (float32 data transformed in single precision first), with the step
-//! dascore scales the spectrum by and divides out again left out. Within a
-//! bound (`docs/deviations.md`): the FFTs' rounding of the input's largest
-//! magnitude.
+//! result. In float64 throughout, as dascore's mask makes the spectra of
+//! float64 data (float32 data dascore transforms, masks and transforms back
+//! in single precision, which the engine's result is cast to), with the
+//! step dascore scales the spectrum by and divides out again left out.
+//! Within a bound (`docs/deviations.md`): the FFTs' rounding of the input's
+//! largest magnitude.
 
 use ndarray::{ArrayD, ArrayViewD, Axis, IxDyn};
 use realfft::RealFftPlanner;
@@ -30,7 +31,8 @@ pub struct SlopeMask {
     pub keep: [(usize, usize); 2],
     /// The padded shape the spectrum has.
     pub sizes: [usize; 2],
-    /// The mask, C-ordered over the centred spectrum (`fftshift`'s order).
+    /// The mask, C-ordered over the centred spectrum (`fftshift`'s order);
+    /// float32's values for float32 data.
     pub mask: Vec<f64>,
     /// The step dascore scales the spectrum by (in the data's float).
     pub step: f64,

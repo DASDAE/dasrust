@@ -401,9 +401,7 @@ fn detached(py: Python<'_>, given: &Bound<'_, PyTuple>, riders: bool) -> PyResul
     let read_only = given.get_item(4)?.extract()?;
     let root: std::path::PathBuf = given.get_item(0)?.extract()?;
     let snap = super::directory::snap_text(&given.get_item(2)?)?;
-    let version: String = python!(py, "dascore", "__version__")?.extract()?;
     let fresh = Fresh {
-        version: &version,
         snap: &snap,
         max_shift: given.get_item(5)?.extract()?,
     };

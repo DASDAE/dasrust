@@ -260,7 +260,7 @@ fn out_of_bounds(values: Column) -> Error {
 }
 
 /// The dtype numpy makes of these numbers as one array.
-fn promoted_dtype(values: &[Num]) -> DType {
+pub fn promoted_dtype(values: &[Num]) -> DType {
     let dtypes: Vec<DType> = values.iter().map(|v| select::strong(*v).dtype()).collect();
     DType::promote_all(&dtypes).unwrap_or(DType::F64)
 }

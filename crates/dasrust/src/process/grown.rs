@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use dasrust_core::coords::build::labelled;
+use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::string::StringCoord;
 use dasrust_core::coords::{Coord, change};
 use dasrust_core::kernels::spectral::fast_length;
@@ -42,11 +43,7 @@ pub(super) fn extended(
         return Ok(coords.clone());
     }
     for (dim, more) in &longer {
-        let coord = numbers(coords.coord(dim)?, dim)?;
-        let grid = match coord.grid() {
-            Some(_) => coord.clone(),
-            None => change::snap(coord, None, None, false, MAX_INDEX_RUNS)?,
-        };
+        let grid = gridded(numbers(coords.coord(dim)?, dim)?)?;
         let made = change::change_length(&grid, (grid.len()? + more) as i128)?;
         let made = nested(dim, vec![dim.to_string()], Coord::Numeric(made));
         change.adds.push(made);
@@ -67,6 +64,14 @@ pub(super) fn extended(
     }
     let made = update(&Arc::new(coords.clone()), change, MAX_INDEX_RUNS)?;
     Ok(Arc::unwrap_or_clone(made))
+}
+
+/// A coordinate of evenly spaced labels as the grid they lie on.
+pub(super) fn gridded(coord: &Arc<NumericCoord>) -> Result<Arc<NumericCoord>> {
+    match coord.grid() {
+        Some(_) => Ok(coord.clone()),
+        None => Ok(change::snap(coord, None, None, false, MAX_INDEX_RUNS)?),
+    }
 }
 
 /// The labels with blanks after them: NaN, NaT, false or no text, integers

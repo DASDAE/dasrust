@@ -17,6 +17,8 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `Patch::decimate`, `interpolate` and `resample`: dascore's methods of those names, `interpolate` linear only, and `resample` with no window.
 - `Patch::hilbert`, `envelope`, `stalta`, `dft` and `idft`: dascore's methods of those names, `dft` with dascore's `output="FFT"` only.
 - `Data` and `Patch` hold complex samples, viewed as `Complex<f32>` or `Complex<f64>`, which the crate re-exports.
+- `Patch::stft` and `istft`: dascore's methods of those names, for real data along one dimension.
+- `Patch::correlate`: dascore's method of that name, with sources among the patch's own traces.
 
 ## [0.0.1] - 2026-12-19
 

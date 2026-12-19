@@ -12,13 +12,14 @@ use dasrust_core::kernels::lanes;
 use dasrust_core::kernels::ops::Float;
 use dasrust_core::kernels::spectral::Spectral;
 use dasrust_core::manager::CoordManager;
-use dasrust_core::manager::build::{Input, get_coord_manager};
+use dasrust_core::manager::build::Input;
 use dasrust_core::manager::reshape::{disassociate, drop_coords, nested};
 use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::text::{py_repr, py_tuple};
 use dasrust_core::values::{FloatTy, Num};
 use ndarray::{ArrayD, IxDyn};
 
+use super::built::{built, put};
 use super::call::{Arg, Call};
 use super::dims::Dims;
 use super::grown::{extended, extra};
@@ -81,7 +82,7 @@ impl Dft {
 }
 
 /// What dascore calls the frequencies of a dimension.
-fn forward(dim: &str) -> String {
+pub(super) fn forward(dim: &str) -> String {
     match dim.strip_prefix("ift_") {
         Some(held) => held.into(),
         None => format!("ft_{dim}"),
@@ -253,13 +254,10 @@ impl Patch {
             true => restored.clone(),
             false => iselect_indexers(&restored, &keeps)?.0,
         };
-        let (mut dense, mut float) = self.data().numbers()?;
-        if !float.is_complex() && !dims.is_empty() {
-            dense = by_float!(float, T => lanes::complex_dense_of(
-                lanes::view::<T>(&dense).expect(PLACED).mapv(|v| v.into())
-            ));
-            float = float.complex();
-        }
+        let (mut dense, mut float) = match dims.is_empty() {
+            true => self.data().numbers()?,
+            false => complexes(self.data())?,
+        };
         for ((dim, new), pad) in dims.iter().zip(&news).zip(&pads) {
             let size = restored.coord(new)?.length()?;
             let op = Spectral::Idft {
@@ -288,6 +286,19 @@ impl Patch {
         let attrs = attrs.restated("data_type", "fourier_transform".into());
         Ok(attrs.noted("_dft_output", "FFT".into()))
     }
+}
+
+/// The samples as complex numbers, real ones beside zeros.
+pub(super) fn complexes(data: &Data) -> Result<(Dense, Float)> {
+    let (dense, float) = data.numbers()?;
+    if float.is_complex() {
+        return Ok((dense, float));
+    }
+    let made = by_float!(float, T => {
+        let held = lanes::view::<T>(&dense).expect(PLACED);
+        lanes::complex_dense_of(held.mapv(|v| v.into()))
+    });
+    Ok((made, float.complex()))
 }
 
 /// `op` run along an axis of samples of `float`, and the float it makes.
@@ -342,7 +353,7 @@ fn known(names: &[String], held: &[String]) -> Result<()> {
 
 /// The steps of evenly sampled dimensions as numbers: Python's, or numpy's
 /// seconds along times.
-fn steps(coords: &CoordManager, dims: &[String]) -> Result<Vec<Num>> {
+pub(super) fn steps(coords: &CoordManager, dims: &[String]) -> Result<Vec<Num>> {
     let step = |dim: &String| match spaced(coords, dim)? {
         Spaced::Step(step, true) => Ok(Num::Float(step, FloatTy::F64)),
         Spaced::Step(step, false) => Ok(Num::PyFloat(step)),
@@ -352,14 +363,6 @@ fn steps(coords: &CoordManager, dims: &[String]) -> Result<Vec<Num>> {
         }
     };
     dims.iter().map(step).collect()
-}
-
-/// An input put among others, in the place of one of its name.
-fn put(inputs: &mut Vec<Input>, input: Input) {
-    match inputs.iter_mut().find(|held| held.name == input.name) {
-        Some(held) => *held = input,
-        None => inputs.push(input),
-    }
 }
 
 /// The coordinates of the spectrum along `dims` of data on `padded` ones
@@ -416,13 +419,7 @@ fn spectral(
         false => dim.clone(),
     };
     let dims = padded.dims.iter().map(renamed).collect();
-    Ok(get_coord_manager(
-        &inputs,
-        Some(dims),
-        None,
-        &[],
-        MAX_INDEX_RUNS,
-    )?)
+    built(&inputs, dims)
 }
 
 /// The frequencies of the transform of samples `step` apart, from zero
@@ -503,7 +500,6 @@ fn restored(
         false => dim.clone(),
     };
     let made = patch.dims().iter().map(renamed).collect();
-    let made = get_coord_manager(&inputs, Some(made), None, &[], MAX_INDEX_RUNS)?;
-    let (made, _) = drop_coords(&Arc::new(made), dims)?;
+    let (made, _) = drop_coords(&Arc::new(built(&inputs, made)?), dims)?;
     Ok((Arc::unwrap_or_clone(made), pads))
 }

@@ -8,7 +8,7 @@ use dasrust_core::coords::select::{Bound, seconds};
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::missing;
 use dasrust_core::kernels::ops::Along;
-use dasrust_core::units::{self, bounds, registry::Reads};
+use dasrust_core::units::{self, bounds, num::Num as Number, registry::Reads};
 use dasrust_core::values::Num;
 
 use super::amount::Amount;
@@ -23,23 +23,35 @@ pub(super) fn along(data: &Data, axis: usize, op: &Along) -> Result<Data> {
     Data::made(out.expect(PLACED), float)
 }
 
+/// The number of an amount in percent.
+pub(super) fn percent(amount: &Amount) -> Option<f64> {
+    let (number, units) = amount.parts();
+    let percent = units::matched(Some(units?), Some("percent"), &mut Reads::default());
+    (percent == Some(true)).then(|| number.float())
+}
+
+/// An amount along a coordinate as a number of its units.
+pub(super) fn converted(coord: &NumericCoord, dim: &str, amount: &Amount) -> Result<Number> {
+    let (number, units) = amount.parts();
+    let Some(text) = units else {
+        return Ok(number);
+    };
+    let held = coord.units.as_deref();
+    let read = bounds::converted((number, text), held, &mut Reads::default());
+    let read = read.ok_or_else(|| Error::NeedsDascore {
+        why: format!("the units of an amount along {dim} are pint's to read"),
+    });
+    Ok(read??)
+}
+
 /// An amount along a coordinate as the engine reads one counted from its
 /// ends: in its units, a duration in nanoseconds along times, or a percent
 /// of its span (`_get_compatible_value`, `relative=True`).
 pub(super) fn bound(coord: &NumericCoord, dim: &str, amount: &Amount) -> Result<Bound> {
-    let (number, units) = amount.parts();
-    let mut reads = Reads::default();
-    let number = match units {
-        None => number,
-        Some(text) if units::matched(Some(text), Some("percent"), &mut reads) == Some(true) => {
-            return Ok(Bound::Percent(number.float()));
-        }
-        Some(text) => bounds::converted((number, text), coord.units.as_deref(), &mut reads)
-            .ok_or_else(|| Error::NeedsDascore {
-                why: format!("the units of an amount along {dim} are pint's to read"),
-            })??,
-    };
-    Ok(match Num::from(number) {
+    if let Some(percent) = percent(amount) {
+        return Ok(Bound::Percent(percent));
+    }
+    Ok(match Num::from(converted(coord, dim, amount)?) {
         number if number.is_null() => Bound::Open,
         number if coord.is_time() => Bound::Value(seconds(number)?),
         number => Bound::Value(number),

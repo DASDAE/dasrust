@@ -182,7 +182,7 @@ pub(super) fn numbers<'a>(coord: &'a Coord, dim: &str) -> Result<&'a Arc<Numeric
 }
 
 /// Labels as the engine holds them.
-fn column(labels: &Labels) -> Result<Column> {
+pub(super) fn column(labels: &Labels) -> Result<Column> {
     Ok(match labels {
         Labels::Int(values) => Column::i64s(values.clone()),
         Labels::Float(values) => Column::f64s(values.clone()),

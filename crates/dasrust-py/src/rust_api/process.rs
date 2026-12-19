@@ -2,8 +2,9 @@
 //! calls them and answered as `patch` answers.
 
 use dasrust::{
-    Amount, Antialias, Band, Decimate, Detrend, Dft, Differentiate, Dims, Edges, Integrate, Labels,
-    Norm, Normalize, PassFilter, Patch, Resample, Stalta, Taper, Trend, Window,
+    Amount, Antialias, Band, Correlate, Decimate, Detrend, Dft, Differentiate, Dims, Edges,
+    Integrate, Labels, Norm, Normalize, PassFilter, Patch, Resample, Sources, Stalta, Stft, Taper,
+    Trend, Window,
 };
 use dasrust_core::kernels::design;
 use dasrust_core::kernels::filter::Sections;
@@ -34,6 +35,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stalta, m)?)?;
     m.add_function(wrap_pyfunction!(dft, m)?)?;
     m.add_function(wrap_pyfunction!(idft, m)?)?;
+    m.add_function(wrap_pyfunction!(stft, m)?)?;
+    m.add_function(wrap_pyfunction!(istft, m)?)?;
+    m.add_function(wrap_pyfunction!(correlate, m)?)?;
     m.add_function(wrap_pyfunction!(chebyshev, m)?)?;
     m.add_function(wrap_pyfunction!(windowed_sinc, m)?)?;
     m.add_function(wrap_pyfunction!(butterworth, m)?)
@@ -390,6 +394,75 @@ fn idft<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let dims = dim.map_or(Ok(Dims::All), dims_in)?;
     run(patch, |patch| patch.idft(dims))
+}
+
+/// `patch.stft(taper_window=.., samples=.., nfft=.., **window)`, its
+/// `overlap` among the window, where None is none and not the default.
+#[pyfunction]
+#[pyo3(signature = (patch, taper_window=None, samples=None, nfft=None, **window))]
+fn stft<'py>(
+    patch: &Bound<'py, PyAny>,
+    taper_window: Option<&str>,
+    samples: Option<bool>,
+    nfft: Option<&Bound<'py, PyAny>>,
+    window: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let mut options = Stft::default();
+    if let Some(window) = window
+        && let Some(overlap) = window.get_item("overlap")?
+    {
+        window.del_item("overlap")?;
+        options = match amount_in(&overlap)? {
+            Some(overlap) => options.overlap(overlap),
+            None => options.no_overlap(),
+        };
+    }
+    let (dim, size) = along(window)?;
+    let size = amount_in(&size)?.ok_or_else(|| unstated("an open window"))?;
+    if let Some(name) = taper_window {
+        options = options.taper_window(named(name)?);
+    }
+    if let Some(samples) = samples {
+        options = options.samples(samples);
+    }
+    if let Some(nfft) = nfft.map(amount_in).transpose()?.flatten() {
+        options = options.nfft(nfft);
+    }
+    run(patch, |patch| patch.stft(&dim, size, &options))
+}
+
+/// `patch.istft()`.
+#[pyfunction]
+fn istft<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
+    run(patch, |patch| patch.istft())
+}
+
+/// `patch.correlate(samples=.., lag_dim=.., normalize=.., **sources)`.
+#[pyfunction]
+#[pyo3(signature = (patch, samples=None, lag_dim=None, normalize=None, **sources))]
+fn correlate<'py>(
+    patch: &Bound<'py, PyAny>,
+    samples: Option<bool>,
+    lag_dim: Option<&str>,
+    normalize: Option<bool>,
+    sources: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (dim, given) = along(sources)?;
+    let sources = match given.hasattr("dtype")? {
+        true => labels_in(&given)?.into(),
+        false => amount_in(&given)?.map_or(Sources::All, Sources::One),
+    };
+    let mut options = Correlate::default();
+    if let Some(samples) = samples {
+        options = options.samples(samples);
+    }
+    if let Some(dim) = lag_dim {
+        options = options.lag_dim(dim);
+    }
+    if let Some(normalize) = normalize {
+        options = options.normalize(normalize);
+    }
+    run(patch, |patch| patch.correlate(&dim, sources, &options))
 }
 
 /// An array of one axis: whole numbers, floats, or nanoseconds.

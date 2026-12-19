@@ -7,7 +7,7 @@
 //! leaves both out, scaling by the step only where dascore keeps it. Within
 //! a bound (`docs/deviations.md`): the FFTs' rounding times the energies.
 
-use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis, Ix1};
+use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis, Ix1, IxDyn};
 use realfft::num_complex::Complex;
 use realfft::{FftNum, RealFftPlanner};
 
@@ -72,6 +72,51 @@ impl Lags {
         if !self.fits(x.shape()) || !all_finite(x) {
             return None;
         }
+        finite(self.made(x, false))
+    }
+
+    /// The lags whatever the samples hold, and of each pair of axes of data
+    /// of more than two: a trace not finite makes its lags NaN, and those
+    /// of every trace with it where it is a source.
+    pub fn correlated_any<T: Sample + FftNum>(&self, x: &ArrayViewD<'_, T>) -> Option<ArrayD<T>> {
+        let beside = (0..x.ndim()).filter(|&a| a != self.axis && a != self.source_axis);
+        let mut order: Vec<usize> = beside.collect();
+        let others = order.len();
+        order.extend([self.source_axis, self.axis]);
+        let x = x.view().permuted_axes(IxDyn(&order));
+        let flat = Lags {
+            axis: 1,
+            source_axis: 0,
+            ..self.clone()
+        };
+        if !flat.fits(&x.shape()[others..]) {
+            return None;
+        }
+        let mut shape = x.shape()[..others].to_vec();
+        shape.extend(flat.shape(&x.shape()[others..]));
+        let order_in_memory: Vec<usize> = (0..shape.len()).collect();
+        let mut out = laid::<T>(&shape, &order_in_memory);
+        for at in ndarray::indices(IxDyn(&shape[..others])) {
+            let (mut pair, mut room) = (x.view(), out.view_mut());
+            for k in (0..others).map(|axis| at[axis]) {
+                pair = pair.index_axis_move(Axis(0), k);
+                room = room.index_axis_move(Axis(0), k);
+            }
+            room.assign(&flat.made(&pair, true));
+        }
+        // the axes where the data's were, the sources last
+        let mut back = vec![0; order.len()];
+        for (k, &axis) in order.iter().enumerate() {
+            back[axis] = k;
+        }
+        back.push(order.len());
+        Some(out.permuted_axes(IxDyn(&back)))
+    }
+
+    /// The lags of two-axis data the correlation fits; those of a trace
+    /// whose spectrum leaves the normal floats where dascore scales it are
+    /// NaN, unless `any` is what is wanted.
+    fn made<T: Sample + FftNum>(&self, x: &ArrayViewD<'_, T>, any: bool) -> ArrayD<T> {
         let (n, m) = (x.shape()[self.axis], self.size(x.shape()[self.axis]));
         let bins = m / 2 + 1;
         // every trace's spectrum, a row each, scaled to unit energy where asked
@@ -107,8 +152,10 @@ impl Lags {
                 input[self.pad.0..self.pad.0 + n].copy_from_slice(lane);
                 (forward.process_with_scratch(input, out, scratch)).expect("the lengths");
                 if self.normalize {
-                    unit_energy(out, m, order, self.step);
-                } else if !scaled_fits(largest_magnitude(ArrayView1::from(lane)), n, self.step) {
+                    unit_energy(out, m, order, self.step, any);
+                } else if !any
+                    && !scaled_fits(largest_magnitude(ArrayView1::from(lane)), n, self.step)
+                {
                     out.fill(Complex::new(T::nan(), T::nan()));
                 }
             },
@@ -151,13 +198,13 @@ impl Lags {
                     .enumerate()
                     .for_each_init(init, |held, (t, lags)| each(held, t, lags))
             });
-            return finite(out);
+            return out;
         }
         let mut held = init();
         for (t, lags) in rows.enumerate() {
             each(&mut held, t, lags);
         }
-        finite(out)
+        out
     }
 }
 
@@ -200,8 +247,15 @@ fn rolled<T: Sample>(lane: &[T], mut out: ArrayViewMut1<'_, T>, shift: usize, no
 /// (the spectrum times `step` in its float, the powers' sum times the step
 /// squared, `m` times it), or the unit spectrum and its products times the
 /// step and its square, leaves the normal floats, the spectrum is NaN,
-/// so the lags are numpy's (`finite`).
-fn unit_energy<T: Sample>(spectrum: &mut [Complex<T>], m: usize, order: Order, step: f64) {
+/// so the lags are numpy's (`finite`); unless `any` is what is wanted, and
+/// the energy is one.
+fn unit_energy<T: Sample>(
+    spectrum: &mut [Complex<T>],
+    m: usize,
+    order: Order,
+    step: f64,
+    any: bool,
+) {
     // numpy's magnitude in the spectrum's float, squared in float64, summed
     // in numpy's order of the spectrum's layout
     let power = |c: &Complex<T>| magnitude(*c).wide().powi(2);
@@ -226,7 +280,7 @@ fn unit_energy<T: Sample>(spectrum: &mut [Complex<T>], m: usize, order: Order, s
         && (2.0 * theirs).is_finite()
         && (total == 0.0 || theirs.is_normal())
         && (m as f64 * squared).is_normal();
-    if !(norm.is_finite() && fits) {
+    if !(norm.is_finite() && (fits || any)) {
         spectrum.fill(Complex::new(T::nan(), T::nan()));
         return;
     }
@@ -235,5 +289,57 @@ fn unit_energy<T: Sample>(spectrum: &mut [Complex<T>], m: usize, order: Order, s
             true => Complex::new(c.re / norm, c.im / norm),
             false => Complex::new(T::zero(), T::zero()),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::{Array3, Ix4};
+
+    #[test]
+    fn each_pair_of_axes_is_correlated_apart() {
+        let (shots, traces, n) = (2, 3, 5);
+        let value = |(s, t, k): (usize, usize, usize)| ((s * 31 + t * 7 + k) as f64 * 1.3).sin();
+        let x = Array3::from_shape_fn((shots, traces, n), value);
+        // the lags along the first axis, the sources along the last
+        let turned = x.view().permuted_axes([2, 0, 1]).into_dyn();
+        let op = Lags {
+            axis: 0,
+            source_axis: 2,
+            pad: (0, 5),
+            length: 10,
+            sources: vec![2, 0],
+            normalize: false,
+            step: 1.0,
+            scale: 1.0,
+        };
+        let out = op.correlated_any(&turned).expect("lags");
+        assert_eq!(out.shape(), [10, shots, traces, 2]);
+        for ((lag, s, t, k), v) in out.into_dimensionality::<Ix4>().unwrap().indexed_iter() {
+            let (source, shift) = (op.sources[k], lag as isize - 5);
+            let each = (0..n).filter_map(|at| {
+                let later = usize::try_from(at as isize + shift)
+                    .ok()
+                    .filter(|l| *l < n)?;
+                Some(x[[s, t, later]] * x[[s, source, at]])
+            });
+            let want: f64 = each.sum();
+            assert!((v - want).abs() < 1e-14, "{lag} {s} {t} {k}: {v} {want}");
+        }
+
+        // a trace not finite is NaN alone, unless it is a source
+        let mut holed = turned.to_owned();
+        holed[[3, 1, 1]] = f64::NAN;
+        let out = op.correlated_any(&holed.view()).expect("lags");
+        let lost = out.map(|v| v.is_nan());
+        for ((_, s, t, _), lost) in lost.into_dimensionality::<Ix4>().unwrap().indexed_iter() {
+            assert_eq!(*lost, (s, t) == (1, 1));
+        }
+        let far = Lags {
+            sources: vec![3],
+            ..op
+        };
+        assert!(far.correlated_any(&turned).is_none());
     }
 }

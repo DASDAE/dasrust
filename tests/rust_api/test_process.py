@@ -87,12 +87,18 @@ def _patch(shape=(3, 400), dtype="float64", seed=0, dims=("distance", "time")):
 
 def _refused_alike(rust, python):
     """A refusal has dascore's class and message, but for the names of its
-    own functions.
+    own functions and how it shows coordinates and arrays.
     """
     if python.error is not None:
         assert type(rust.error) is type(python.error)
         said = str(python.error).replace("_get_idft_dims_steps_axis", "idft")
-        assert str(rust.error) == said
+        said = re.sub(r"NumericCoord\(.* \)", "<coordinate>", said)
+        said = re.sub(
+            r"array\((\[.*?\])(,\s+dtype=\S+)?\)",
+            lambda held: f"array({held[1].replace(',', '')})",
+            said,
+        )
+        assert str(rust.error).split() == said.split()
 
 
 def _check(call, patch, bound=1e-12, single=2e-7):
@@ -1346,7 +1352,24 @@ PATCHES |= {
     "magnitudes": NOISE.dft("time", real=True).abs(),
     "amplitudes": NOISE.dft("time", real=True, output="AS"),
     "cut": NOISE.dft("time").select(ft_time=(1, 5), samples=True),
-    "windows": NOISE.stft(time=16, samples=True),
+    "windows": _riding(NOISE).stft(time=16, samples=True),
+    "float32 windows": PATCHES["float32 transposed"].stft(distance=0.3 * q("m") * 20),
+    "holed windows": _with(NOISE.stft(time=5, samples=True), ((2, 1, 3), np.nan)),
+    "abutting windows": NOISE.stft(time=0.1, overlap=None, taper_window="hamming"),
+    "lost windows": NOISE.stft(time=9, samples=True, overlap=None),
+    "windows transposed": NOISE.stft(time=9, samples=True, nfft=16).transpose(),
+    "some windows": NOISE.stft(time=0.2, overlap=0.15).select(
+        time=np.array([1, 2, 5, 9]), samples=True
+    ),
+    "falling windows": _labelled(time=_time(17, -10_000_000))
+    .stft(time=5, samples=True)
+    .sort_coords("time"),
+    "low windows": NOISE.stft(time=12, samples=True).select(
+        ft_time=(0, 4), samples=True
+    ),
+    "magnitudes of windows": NOISE.stft(time=12, samples=True).abs(),
+    "detrended windows": NOISE.stft(time=12, samples=True, detrend=True),
+    "tiles": NOISE.stft(time=12, distance=4, samples=True),
     # a rider of time has no place to wait beside the spectrum
     "taken": NOISE.update_coords(
         x=("time", np.arange(97.0)), _time_associated_x=(None, np.arange(2.0))
@@ -1392,13 +1415,12 @@ def _calls(name, same, *calls, over=False, **options):
     """Calls of one method, by what they say, with every mix of options; of
     the magnitudes of the samples where they are divided by (`over`).
     """
-    for args in calls:
+    for given in calls:
         for mix in itertools.product(*options.values()):
             kwargs = dict(zip(options, mix, strict=True))
-            if isinstance(args, dict):
-                kwargs, args = args | kwargs, ()
-            else:
-                args = args if isinstance(args, list) else [args]
+            args = given if isinstance(given, list) else [given]
+            if isinstance(given, dict):
+                args, kwargs = [], given | kwargs
             shown = ", ".join(
                 [*map(repr, args), *(f"{k}={v}" for k, v in kwargs.items())]
             )
@@ -1432,8 +1454,52 @@ CALLS = dict(
             over=True,
             samples=(True,),
         ),
+        *_calls(
+            *("stft", _same_transform, {"time": 8}, {"time": 5}, {"distance": 3}),
+            *({"time": 0.04 * q("s")}, {"time": 1}, {"time": 0}, {"time": 500}),
+            *({"time": 8.0}, {"tim": 8}),
+            samples=(True,),
+            overlap=(50 * q("percent"), None, 3, 0),
+        ),
+        *_calls(
+            *("stft", _same_transform, {"time": 0.08}, {"time": 10 * q("percent")}),
+            *({"distance": 6}, {"distance": 10 * q("ft")}),
+            nfft=(None, 16, 0.2 * q("s"), 2, 16.0),
+        ),
+        *_calls(
+            *("stft", _same_transform, {"time": 8}),
+            samples=(True,),
+            overlap=(0.02 * q("s"), 90 * q("percent"), 101 * q("percent"), -1, 8, 2.0),
+            taper_window=("hann", "boxcar"),
+        ),
+        *_calls("istft", _same_transform, []),
+        *_calls(
+            *("correlate", _same_transform, {"distance": 1}, {"time": 3}, {"shot": 0}),
+            *({"time": np.array([2, 0])}, {"time": -1}, {"distance": 500}, {"tim": 1}),
+            *({"distance": np.array([], "int64")}, {"distance": 1.0}),
+            samples=(True,),
+            normalize=(False, True),
+        ),
+        *_calls(
+            *("correlate", _same_transform, {"distance": 2.0}, {"distance": 2}),
+            *({"distance": np.array([2.0, 4.0])}, {"distance": 2 * q("m")}),
+            *({"distance": None}, {"distance": 5 * q("ft")}, {"distance": 2 * q("s")}),
+            *({"time": _time(5).values[1::2]}, {"time": 0.01}, {"offset": 3.0}),
+            lag_dim=(None, "time", "distance"),
+        ),
     )
 )
+
+
+def _taper_met(held, coords):
+    """The taper kept for the inverse is dascore's but for rounding, which
+    its id does not overlook.
+    """
+    for name in coords:
+        if name.startswith("_tile_analysis_"):
+            taper = coords[name]
+            np.testing.assert_allclose(held[name]["values"], taper.values, atol=1e-15)
+            held[name] |= {"values": taper.values, "data_id": taper.data_id}
 
 
 # what the Rust API leaves to dascore, in its words (docs/deviations.md)
@@ -1445,10 +1511,26 @@ LEFT = "|".join(
     )
 )
 COMPLEX = [name for name, held in PATCHES.items() if held.dtype.kind == "c"]
+WINDOWS = [
+    name
+    for name, held in PATCHES.items()
+    if any(f"ft_{dim}" in held.dims for dim in held.dims)
+]
 LEAVES = {
-    *itertools.product(["stalta"], COMPLEX),
-    *itertools.product(("stalta", "dft"), ["celsius"]),
-    *itertools.product(("dft", "idft"), ["windows"]),
+    *itertools.product(("stalta", "stft", "correlate"), COMPLEX),
+    *itertools.product(("stalta", "dft", "stft", "correlate"), ["celsius"]),
+    *itertools.product(["correlate"], ["magnitudes", "amplitudes"]),
+    *itertools.product(("dft", "idft"), WINDOWS),
+    ("istft", "tiles"),
+}
+# refused for what they are, not for what dascore makes of them first
+# (docs/deviations.md)
+REWORDED = ("cut", "detrended windows")
+# correlated by the Rust API, which transforms no coordinates on the way
+# where dascore fails on them (docs/deviations.md)
+GIVES = {
+    *itertools.product(["correlate"], WINDOWS),
+    *itertools.product(["correlate"], ["taken", "falling"]),
 }
 
 
@@ -1465,10 +1547,12 @@ class TestAsDascore:
         rust, python = _both(call, PATCHES[patch])
         if (name, patch) in LEAVES and re.search(LEFT, str(rust.error)):
             return
+        if (name, patch) in GIVES and python.error is not None:
+            return
+        if name == "stft" and python.error is None:
+            _taper_met(rust.value["coords"], python.value.coords.coord_map)
         _assert_same(rust, python, same)
-        # a spectrum cut short is refused for what it is, not for the shape
-        # of what it makes (docs/deviations.md)
-        if patch != "cut":
+        if patch not in REWORDED:
             _refused_alike(rust, python)
 
     @pytest.mark.parametrize("units", ["m", "ft", "1/m", "s", "ms", "10 m", None])
@@ -1480,3 +1564,24 @@ class TestAsDascore:
             _assert_same(rust, python, _same_transform)
             rust, python = _both(_called("idft"), python.value)
             _assert_same(rust, python, _same_transform)
+
+    def test_lags_along_falling_times(self):
+        """Dascore refuses them; they are those along rising ones."""
+        falling = PATCHES["falling"]
+        call = _called("correlate", distance=1, samples=True)
+        rust, _ = _both(call, falling)
+        lags = falling.sort_coords("time").correlate(distance=1, samples=True)
+        _same_transform(rust.value["data"][:, ::-1], lags.data)
+        times = rust.value["coords"]["lag_time"]["values"]
+        np.testing.assert_array_equal(times[::-1], lags.get_array("lag_time"))
+
+    def test_windows_not_as_cut(self):
+        """A window held twice and frequencies without the first are refused."""
+        windows = NOISE.stft(time=8, samples=True)
+        starts = np.array(windows.get_array("_tile_index_time"))
+        starts[1] = starts[0]
+        twice = windows.update_coords(_tile_index_time=("time", starts))
+        high = windows.select(ft_time=(1, None), samples=True)
+        for patch, why in ((twice, "twice"), (high, "other frequencies")):
+            with pytest.raises(dasrust.exceptions.CoordDataError, match=why):
+                RUST.istft(patch)

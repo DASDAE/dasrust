@@ -408,9 +408,17 @@ A spectrum without some of its frequencies, or a one-sided one along falling lab
 
 Test: `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
+### `stft` and `correlate` take the plainest of dascore's calls
+
+`Patch::stft` takes real data along one dimension, under one of dascore's named tapers, and has no `detrend`; `Patch::correlate` takes its sources from the patch's own traces, and neither an `other` patch nor one already transformed. `Patch::istft` refuses with `Error::NeedsDascore` a patch dascore's `stft` made in any other way. The spectra and the inverses are within the bounds of the engine's kernels ("Short-time transforms are within the FFT bound of each window", below), whatever the axis and the samples.
+
+`istft` takes a patch some of whose windows or highest frequencies were left out, as dascore's does, but refuses (`Kind::CoordData`) one that holds a window twice, which dascore adds twice, or whose frequencies do not begin at the first, which dascore inverts as if they did. `correlate` makes no spectrum on the way whose coordinates could be wrong, so it also takes what dascore fails on there: a patch with a coordinate that has no place to wait in for the inverse, one whose lags run along falling labels, and the magnitudes of `stft`'s windows along the windows. The taper `stft` keeps for the inverse is the same on both halves, where scipy's halves differ in the last bit, so the id of its coordinate is not dascore's.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestAsDascore::test_windows_not_as_cut`.
+
 ### Processing leaves some data and units to dascore
 
-`Data` of times and text is refused (`Kind::Type`), and so are complex samples but by `dft` and `idft`: dascore filters complex data too. A limit in units the units core leaves to pint, those of an offset or a logarithm such as `°C` and `dB`, is refused as `Error::NeedsDascore`, and so are the methods that change the units of data in them, such as `integrate` and `dft`.
+`Data` of times and text is refused (`Kind::Type`), and so are complex samples but by `dft`, `idft` and `istft`: dascore filters complex data too. A limit in units the units core leaves to pint, those of an offset or a logarithm such as `°C` and `dB`, is refused as `Error::NeedsDascore`, and so are the methods that change the units of data in them, such as `integrate` and `dft`.
 
 Tests: `crates/dasrust/src/process/filter.rs`, `what_is_not_filtered_is_refused`; `tests/rust_api/test_process.py::TestCalculus::test_units_left_to_pint`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 

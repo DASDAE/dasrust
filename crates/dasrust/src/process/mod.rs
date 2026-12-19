@@ -8,8 +8,10 @@
 mod along;
 mod amount;
 mod analytic;
+mod built;
 mod calculus;
 mod call;
+mod correlate;
 mod decimate;
 mod dims;
 mod filter;
@@ -21,12 +23,14 @@ mod rate;
 mod resample;
 mod spectrum;
 mod stalta;
+mod stft;
 mod taper;
 mod units;
 mod window;
 
 pub use amount::{Amount, Band};
 pub use calculus::{Differentiate, Integrate};
+pub use correlate::{Correlate, Sources};
 pub use decimate::{Antialias, Decimate};
 pub use dims::Dims;
 pub use filter::PassFilter;
@@ -34,6 +38,7 @@ pub use level::{Detrend, Norm, Normalize, Trend};
 pub use resample::Resample;
 pub use spectrum::Dft;
 pub use stalta::Stalta;
+pub use stft::Stft;
 pub use taper::{Edges, Taper};
 
 pub use dasrust_core::kernels::tapers::Window;
@@ -69,13 +74,18 @@ impl Patch {
         Ok(self.made(coords, attrs, data))
     }
 
-    /// The axis of the one dimension a call names, `given` for it
-    /// (`get_dim_axis_value`).
+    /// The axis of the one dimension a call names, `given` for it.
     fn one_axis(&self, dim: &str, given: &Arg) -> Result<usize> {
+        self.axis_of(dim, given, "exactly one")
+    }
+
+    /// The axis of a dimension a call names, `given` for it, of as many as
+    /// dascore's takes (`get_dim_axis_value`).
+    fn axis_of(&self, dim: &str, given: &Arg, many: &str) -> Result<usize> {
         let dims = self.dims();
         dims.iter().position(|held| held == dim).ok_or_else(|| {
             let message = format!(
-                "You must specify exactly one dimension name in args or kwargs. You passed the \
+                "You must specify {many} dimension name in args or kwargs. You passed the \
                  following kwargs: {{{}: {}}} args: () to a patch with dimensions {}",
                 py_repr(dim),
                 given.repr(),

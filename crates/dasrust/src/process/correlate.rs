@@ -216,6 +216,8 @@ fn chosen(
     let coord = numbers(coords.coord(dim)?, dim)?;
     // labels in no order are refused before the sources are read
     next_index(coord, Next::Samples(vec![]), false, false)?;
+    // every source is one by its label, which dascore reads as a position
+    let counted = counted && !matches!(sources, Sources::All);
     let given = match sources {
         Sources::All => coord.labels()?.clone(),
         Sources::One(amount) => {

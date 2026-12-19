@@ -1,0 +1,265 @@
+"""
+Files the Rust API writes (`crates/dasrust`), read by others.
+
+Through the test hooks in `_engine._rust_api`: what `write_mseed` and
+`write_sac` make of a patch is read by dasrust, by dascore with its own
+readers, by obspy and, for miniSEED, record by record by the C library
+(pymseed), and compared with what the patch holds. The refusals, the options
+and the files themselves are tested in `crates/dasrust/tests/write.rs`.
+"""
+
+import importlib.util
+from pathlib import Path
+
+import dascore as dc
+import numpy as np
+import obspy
+import pymseed
+import pytest
+
+import dasrust
+from dasrust import _engine
+
+API = _engine._rust_api
+START = np.datetime64("2024-01-02T03:04:05.500", "ns")
+CODES = ("network", "station", "location", "seed_channel")
+
+
+def _module(name):
+    """A `tests/io` module, for the files it writes."""
+    path = Path(__file__).parents[1] / "io" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"rust_write_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# The files those modules write, but the ones of no patch.
+MSEED, SAC = (
+    {k: v for k, v in _module(name).WRITTEN.items() if k != empty}
+    for name, empty in (("test_mseed", "only_empty"), ("test_sac", "no_samples"))
+)
+# Those of them a version does not hold: text, and in version 2 times, a
+# rate and codes past its fields; in SAC a code not ASCII, and in version 6
+# a step of a third of a second.
+REFUSED = {
+    ("miniSEED", 2): {
+        "v2_text",
+        "v3_text",
+        "uneven_rate",
+        "year_1678",
+        "after_nsterror_v3",
+        "padded_channel",
+        "blank_channel",
+        "extended_ids",
+    },
+    ("miniSEED", 3): {"v2_text", "v3_text"},
+    ("SAC", 6): {"padded_text", "v7_big", "v7_little"},
+    ("SAC", 7): {"padded_text"},
+}
+
+
+def samples(dtype, count=3_000):
+    """A random walk of counts, or the same as floats of a fraction."""
+    walk = np.cumsum(np.random.default_rng(0).integers(-900, 900, count))
+    if np.dtype(dtype).kind == "f":
+        return (walk / 7).astype(dtype)
+    return walk.astype(dtype)
+
+
+def traces(data, stations=("STA",), start=START, step=np.timedelta64(10, "ms")):
+    """A `(channel, time)` patch of traces at stations, its codes text."""
+    data = np.atleast_2d(data)
+    coords = {
+        "channel": np.arange(len(stations)),
+        "time": dc.get_coord(start=start, step=step, shape=(data.shape[1],)),
+        "network": ("channel", np.array(["XX"] * len(stations))),
+        "station": ("channel", np.array(stations)),
+        "location": ("channel", np.array(["00"] * len(stations))),
+        "seed_channel": ("channel", np.array(["HHZ"] * len(stations))),
+    }
+    return dasrust.Patch(data=data, coords=coords, dims=("channel", "time"))
+
+
+def same(read, wrote, dtype=None):
+    """A patch read is the one written: samples, times and codes."""
+    data = np.asarray(wrote.data).astype(dtype or wrote.data.dtype)
+    assert read.data.dtype == data.dtype
+    np.testing.assert_array_equal(read.data, data)
+    times = [p.coords.get_array("time") for p in (read, wrote)]
+    np.testing.assert_array_equal(*times)
+    for name in CODES:
+        codes = [p.coords.get_array(name).tolist() for p in (read, wrote)]
+        assert codes[0] == codes[1]
+
+
+def refused(write, source, path, name, version, case):
+    """Write a file's first patch to `path`; whether it is refused, as
+    `REFUSED` has it, with no file left.
+    """
+    if case not in REFUSED[name, version]:
+        write(source, path, version=version)
+        return False
+    with pytest.raises(ValueError, match=f"^Not written as {name} {version}: "):
+        write(source, path, version=version)
+    assert [p.name for p in path.parent.iterdir()] == [source.name]
+    return True
+
+
+def readers(path):
+    """The one patch of a file, as dasrust and as dascore read it."""
+    return [lib.read(path)[0] for lib in (dasrust, dc)]
+
+
+class TestMseed:
+    """miniSEED files."""
+
+    @pytest.mark.parametrize("version", [2, 3])
+    @pytest.mark.parametrize("dtype", ["int32", "float32", "float64"])
+    def test_read_back(self, tmp_path, version, dtype):
+        """The patch written is what dasrust and dascore read."""
+        path = tmp_path / "out.mseed"
+        data = np.stack([samples(dtype), -samples(dtype)])
+        patch = traces(data, ("STA", "STB"))
+        API.write_mseed(patch, path, version=version)
+        for read in readers(path):
+            same(read, patch)
+
+    @pytest.mark.parametrize("version", [2, 3])
+    def test_records(self, tmp_path, version):
+        """The C library reads each record as the patch labels it."""
+        path = tmp_path / "out.mseed"
+        # across the leap second that ended 2016
+        start = np.datetime64("2016-12-31T23:59:50", "ns")
+        patch = traces(samples("int32", 9_000), start=start)
+        API.write_mseed(
+            patch, path, version=version, record_length=512, publication_version=3
+        )
+        times, at = patch.coords.get_array("time").astype("int64"), 0
+        for record in pymseed.MS3Record.from_file(str(path), unpack_data=True):
+            assert record.sourceid == "FDSN:XX_STA_00_H_H_Z"
+            assert (record.formatversion, record.pubversion) == (version, 3)
+            assert (record.starttime, record.samprate) == (times[at], 100.0)
+            ends = at + record.numsamples
+            np.testing.assert_array_equal(record.np_datasamples, patch.data[0, at:ends])
+            assert record.reclen <= 512
+            at = ends
+        assert at == len(times)
+
+    @pytest.mark.parametrize("dtype", ["int32", "float32", "float64"])
+    def test_obspy(self, tmp_path, dtype):
+        """Version 2, the default, is one obspy trace a channel."""
+        path = tmp_path / "out.mseed"
+        data = np.stack([samples(dtype), -samples(dtype)])
+        API.write_mseed(traces(data, ("STA", "STB")), path)
+        stream = obspy.read(str(path))
+        assert [t.id for t in stream] == ["XX.STA.00.HHZ", "XX.STB.00.HHZ"]
+        for trace, row in zip(stream, data, strict=True):
+            assert trace.data.dtype == dtype
+            np.testing.assert_array_equal(trace.data, row)
+            assert trace.stats.starttime.ns == START.astype("int64")
+            assert trace.stats.sampling_rate == 100.0
+            # the publication version no patch states
+            assert trace.stats.mseed.dataquality == "D"
+
+    @pytest.mark.filterwarnings("ignore::UserWarning")
+    def test_obspy_reads_no_version_three(self, tmp_path):
+        """What the docs say of obspy 1.5.2."""
+        path = tmp_path / "out.mseed"
+        API.write_mseed(traces(samples("int32")), path, version=3)
+        with pytest.raises(TypeError, match="Unknown format"):
+            obspy.read(str(path))
+        with pytest.raises(Exception, match="julday out of bounds"):
+            obspy.read(str(path), format="MSEED")
+
+    def test_blank_codes(self, tmp_path):
+        """A blank network is written; the readers' detection of version 2
+        asks for one, so dascore reads it when told the format.
+        """
+        path = tmp_path / "out.mseed"
+        patch = traces(samples("int32")).update_coords(network=("channel", [""]))
+        API.write_mseed(patch, path)
+        assert obspy.read(str(path))[0].id == ".STA.00.HHZ"
+        same(dc.read(path, file_format="MSEED", file_version="2")[0], patch)
+        API.write_mseed(patch, path, version=3)
+        for read in readers(path):
+            same(read, patch)
+
+    @pytest.mark.parametrize("version", [2, 3])
+    @pytest.mark.parametrize("case", MSEED)
+    def test_rewritten(self, tmp_path, case, version):
+        """The first patch of every file `test_mseed` writes, written again,
+        is read as it was, or refused.
+        """
+        source, path = tmp_path / "in.mseed", tmp_path / "out.mseed"
+        source.write_bytes(MSEED[case]())
+        first = dc.read(source)[0]
+        if refused(API.write_mseed, source, path, "miniSEED", version, case):
+            return
+        for read in readers(path):
+            same(read, first)
+            for name in ("sample_rate", "mseed_publication_version"):
+                assert getattr(read.attrs, name) == getattr(first.attrs, name)
+
+
+class TestSac:
+    """SAC files."""
+
+    @pytest.mark.parametrize("version", [6, 7])
+    @pytest.mark.parametrize("dtype", ["float32", "int32"])
+    def test_read_back(self, tmp_path, version, dtype):
+        """The patch written is what dasrust and dascore read."""
+        path = tmp_path / "out.sac"
+        start = START + np.timedelta64(123_456_789, "ns")
+        patch = traces(samples(dtype), start=start)
+        API.write_sac(patch, path, version=version)
+        for read in readers(path):
+            same(read, patch, "float32")
+
+    def test_obspy(self, tmp_path):
+        """Version 6, the default, is read by obspy, its header filled in."""
+        path = tmp_path / "out.sac"
+        data = samples("float32")
+        API.write_sac(traces(data), path)
+        trace = obspy.read(str(path))[0]
+        assert trace.id == "XX.STA.00.HHZ"
+        np.testing.assert_array_equal(trace.data, data)
+        assert trace.stats.starttime.ns == START.astype("int64")
+        assert trace.stats.delta == 0.01
+        header = trace.stats.sac
+        assert (header.depmin, header.depmax) == (data.min(), data.max())
+        assert header.depmen == pytest.approx(data.mean(dtype="f8"))
+        assert header.e == pytest.approx(29.99)
+        assert (header.leven, header.iftype, header.iztype) == (1, 1, 9)
+
+    def test_obspy_reads_no_version_seven(self, tmp_path):
+        """What the docs say of obspy 1.5.2."""
+        path = tmp_path / "out.sac"
+        API.write_sac(traces(samples("float32")), path, version=7)
+        with pytest.raises(Exception, match="file size are inconsistent"):
+            obspy.read(str(path))
+
+    def test_files(self, tmp_path):
+        """A file a channel, named by its codes."""
+        data = np.stack([samples("float32"), -samples("float32")])
+        paths = API.write_sac_files(traces(data, ("STA", "STB")), tmp_path)
+        assert [Path(p).name for p in paths] == [
+            "XX.STA.00.HHZ.sac",
+            "XX.STB.00.HHZ.sac",
+        ]
+        for path, row in zip(paths, data, strict=True):
+            np.testing.assert_array_equal(dc.read(path)[0].data[0], row)
+
+    @pytest.mark.parametrize("version", [6, 7])
+    @pytest.mark.parametrize("case", SAC)
+    def test_rewritten(self, tmp_path, case, version):
+        """Every file `test_sac` writes, written again, is read as it was,
+        or refused.
+        """
+        source, path = tmp_path / "in.sac", tmp_path / "out.sac"
+        SAC[case](source)
+        first = dc.read(source)[0]
+        if refused(API.write_sac, source, path, "SAC", version, case):
+            return
+        for read in readers(path):
+            same(read, first)

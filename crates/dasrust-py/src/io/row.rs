@@ -280,13 +280,13 @@ pub fn cut_to<'py>(
 }
 
 /// The patch of coordinates, attrs and a source, its data a lazy array of
-/// the source.
+/// the source, which dascore's read holds in memory.
 pub fn patch_of<'py>(
     py: Python<'py>,
     [coords, attrs, source]: [Bound<'py, PyAny>; 3],
 ) -> PyResult<Bound<'py, PyAny>> {
     let kwargs = PyDict::new(py);
-    kwargs.set_item("data", Bound::new(py, LazyArray::new(&source)?)?)?;
+    kwargs.set_item("data", Bound::new(py, LazyArray::of_data(&source, true)?)?)?;
     kwargs.set_item("coords", coords)?;
     kwargs.set_item("attrs", attrs)?;
     kwargs.set_item("source", source)?;

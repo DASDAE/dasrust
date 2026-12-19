@@ -220,7 +220,7 @@ fn late(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
     LATE.get_or_try_init(py, || {
         let ns = PyDict::new(py);
         ns.set_item("__module__", "dasrust.core.spool")?;
-        let lazy = py.get_type::<crate::lazy::LazyArray>();
+        let lazy = wrap_pyfunction!(read_late, py)?;
         let from_source = python!(py, "builtins", "staticmethod")?.call1((lazy,))?;
         ns.set_item("from_source", from_source)?;
         let base = python!(py, "dascore.extensions", "NumpyBackend")?;
@@ -229,6 +229,13 @@ fn late(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
         Ok(class.call0()?.unbind())
     })
     .map(|x| x.bind(py))
+}
+
+/// The engine's lazy array of a stored window, which dascore's spool of no
+/// backend holds read.
+#[pyfunction]
+fn read_late(source: &Bound<'_, PyAny>) -> PyResult<crate::lazy::LazyArray> {
+    crate::lazy::LazyArray::of_data(source, true)
 }
 
 /// How a kernel reads a directory's row natively (`FileResolver.resolve`):

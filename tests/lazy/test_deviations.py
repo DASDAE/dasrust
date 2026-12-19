@@ -100,6 +100,56 @@ class TestRowsReadLazily:
             np.asarray(patch.data)
 
 
+class TestPendingCount:
+    """dasrust's lazy array is described unread without its pending count."""
+
+    def test_described(self, tmp_path):
+        """Unread, dasrust's states no count where dascore's states none
+        pending, nor after a window it composes, where dascore's states one;
+        the rest of the text is dascore's.
+        """
+        path = tmp_path / "a.h5"
+        dascore.write(dascore.get_example_patch(), path, "DASDAE")
+        stored = dascore.read(path)[0]
+
+        def shown(dc, take):
+            data = Recipe.from_source(stored._source)
+            patch = dc.Patch(data=data, coords=stored.coords, attrs=stored.attrs)
+            return str(take(patch))
+
+        before = dasrust._engine.lazy_reads()
+        for pending, take in (
+            ("; 0 operations pending", lambda p: p),
+            ("; 1 operation pending", lambda p: p.select(time=(0, 10), samples=True)),
+        ):
+            ours, theirs = shown(dasrust, take), shown(dascore, take)
+            assert "pending" not in ours and pending in theirs
+            assert ours == theirs.replace(pending, "")
+        assert dasrust._engine.lazy_reads() == before
+
+
+class TestLazyRechunk:
+    """A lazy rechunk's piece of one member states its window as pending."""
+
+    def test_window_pending(self, tmp_path):
+        """The piece holds its member's lazy array with the window as one step
+        pending, where dascore's holds a recipe of the window with none; their
+        values are the same.
+        """
+        pieces = []
+        for dc in (dasrust, dascore):
+            folder = tmp_path / dc.__name__
+            folder.mkdir()
+            dascore.write(dascore.get_example_patch(), folder / "a.h5", "DASDAE")
+            spool = dc.spool(folder).update(progress=None).set_backend("lazy")
+            pieces.append(spool.chunk(time=1)[1])
+        ours, theirs = pieces
+        assert len(ours.data.chain) == 1 and len(theirs.data.chain) == 0
+        assert "1 operation pending" in str(ours)
+        assert "0 operations pending" in str(theirs)
+        np.testing.assert_array_equal(ours.load().data, theirs.load().data)
+
+
 class TestZeroWidthText:
     """A recipe of a text dtype of no width."""
 
@@ -185,3 +235,25 @@ class TestLazyBackend:
         assert isinstance(theirs.data, DascoreLazyArray)
         assert not isinstance(ours.data, LazyArray | DascoreLazyArray)
         np.testing.assert_array_equal(ours.data, theirs.load().data)
+
+    def test_windows_keep_it(self):
+        """A window keeps the lazy backend and the engine's array, unread, as
+        dascore's lazy window keeps its backend; so does a transpose, which
+        dascore's lazy array refuses.
+        """
+        path = fetch("example_dasdae_event_1.h5")
+        ours = dasrust.spool(path)[0].set_backend("lazy")
+        theirs = dascore.spool(path).set_backend("lazy")[0]
+        before = dasrust._engine.lazy_reads()
+        selected = ours.select(time=(0, 10), samples=True)
+        transposed = ours.transpose()
+        assert dasrust._engine.lazy_reads() == before
+        window = theirs.select(time=(0, 10), samples=True)
+        assert selected.backend == window.backend == LazyBackend()
+        assert transposed.backend == LazyBackend()
+        assert isinstance(selected._data, LazyArray)
+        assert isinstance(transposed._data, LazyArray)
+        np.testing.assert_array_equal(selected.data, window.load().data)
+        with pytest.raises(LazyOperationError):
+            theirs.transpose()
+        np.testing.assert_array_equal(transposed.data, theirs.load().transpose().data)

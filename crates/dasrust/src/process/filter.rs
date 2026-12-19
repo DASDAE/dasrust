@@ -1,11 +1,9 @@
 //! `Patch.pass_filter`.
 
 use dasrust_core::error::Kind;
-
 use dasrust_core::kernels::design::{self, butterworth};
 use dasrust_core::kernels::filter::Sections;
-use dasrust_core::kernels::lanes::{self};
-
+use dasrust_core::kernels::lanes;
 use dasrust_core::units::num::Num;
 use dasrust_core::units::{bounds, registry::Reads};
 use dasrust_core::values::text::py_float;

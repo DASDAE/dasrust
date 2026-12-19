@@ -42,21 +42,22 @@ impl From<Error> for Unwritten {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Codes {
     pub source_id: Option<String>,
-    pub network: Option<String>,
-    pub station: Option<String>,
-    pub location: Option<String>,
-    pub seed_channel: Option<String>,
+    /// Those of `Codes::NAMES`, in that order.
+    pub codes: [Option<String>; 4],
 }
 
 impl Codes {
+    /// The codes a source id is made of, as reads name them.
+    pub const NAMES: [&str; 4] = ["network", "station", "location", "seed_channel"];
+
     /// Each code but the source id, by name.
-    pub fn each(&self) -> [(&'static str, Option<&str>); 4] {
-        [
-            ("network", self.network.as_deref()),
-            ("station", self.station.as_deref()),
-            ("location", self.location.as_deref()),
-            ("seed_channel", self.seed_channel.as_deref()),
-        ]
+    pub fn each(&self) -> impl Iterator<Item = (&'static str, Option<&str>)> {
+        (Codes::NAMES.into_iter()).zip(self.codes.iter().map(Option::as_deref))
+    }
+
+    /// Each code but the source id, empty where none is stated.
+    pub fn plain(&self) -> [&str; 4] {
+        (self.codes.each_ref()).map(|code| code.as_deref().unwrap_or_default())
     }
 }
 

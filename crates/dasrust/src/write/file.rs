@@ -22,7 +22,7 @@ pub struct Pending {
 impl Pending {
     /// What `fill` writes, for `path`.
     pub fn write(path: &Path, fill: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<Pending> {
-        let named = |e| at(path, e);
+        let named = |e| Error::Io(at(path, e));
         let place = place(path).map_err(named)?;
         let (file, written) = beside(&place).map_err(named)?;
         // from here on, removed if anything fails
@@ -38,16 +38,16 @@ impl Pending {
             }
             file.set_permissions(kept).map_err(named)?;
         }
-        let mut out = BufWriter::with_capacity(1 << 16, file);
+        let mut out = BufWriter::with_capacity(1 << 16, Named { path, file });
         fill(&mut out)?;
-        out.flush().map_err(named)?;
+        out.flush().map_err(Error::Io)?;
         Ok(pending)
     }
 
     /// The file moved to its place, over what was there.
     pub fn commit(mut self) -> Result<()> {
         if let Some(written) = &self.written {
-            fs::rename(written, &self.place).map_err(|e| at(&self.place, e))?;
+            fs::rename(written, &self.place).map_err(|e| Error::Io(at(&self.place, e)))?;
         }
         self.written = None;
         Ok(())
@@ -67,10 +67,26 @@ impl Drop for Pending {
     }
 }
 
+/// A file whose errors name the path it is written for.
+struct Named<'a> {
+    path: &'a Path,
+    file: File,
+}
+
+impl Write for Named<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.file.write(bytes).map_err(|e| at(self.path, e))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush().map_err(|e| at(self.path, e))
+    }
+}
+
 /// An error of the file system's, naming the file.
-fn at(path: &Path, error: io::Error) -> Error {
+fn at(path: &Path, error: io::Error) -> io::Error {
     let why = format!("{}: {error}", path.display());
-    Error::Io(io::Error::new(error.kind(), why))
+    io::Error::new(error.kind(), why)
 }
 
 /// Where a path leads: the file a link names, there or not, not the link;
@@ -105,5 +121,19 @@ fn beside(place: &Path) -> io::Result<(File, PathBuf)> {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_write_names_its_file() {
+        // open to be read alone, as the disk of one gone full
+        let file = File::open(env!("CARGO_MANIFEST_PATH")).unwrap();
+        let path = Path::new("out.mseed");
+        let error = Named { path, file }.write_all(b"x").unwrap_err();
+        assert!(error.to_string().starts_with("out.mseed: "), "{error}");
     }
 }

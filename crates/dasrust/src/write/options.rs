@@ -31,7 +31,7 @@ pub struct Mseed {
     /// refused as by default: in version 2 each record's start to the
     /// microsecond, and the rate to what a ratio of two integers up to
     /// 32,767, or a float32, holds. A sample that would move by half a
-    /// step is refused still.
+    /// step is refused still, over the whole of a trace.
     pub round_times: bool,
 }
 

@@ -11,6 +11,7 @@ use crate::coords::stored::{self, Ask, Decode, exact_fraction};
 use crate::io::bytes::{self, Header as Bytes, Order, Value, py_space};
 use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
+use crate::io::kernels::mseed;
 use crate::values::calendar::days_from_civil;
 use crate::values::exact::decimal;
 use crate::values::{Column, CoordDType, DType, FloatTy, Frac, Num};
@@ -195,22 +196,14 @@ fn start(header: &Header) -> Result<Num> {
     Ok(Num::ns(ns, relative))
 }
 
-/// `_source_id`: the FDSN source id, a three-letter channel code split.
+/// `_source_id`: the FDSN source id of a header's codes.
 fn source_id(header: &Header) -> String {
-    let channel = &header.seed_channel;
-    let channel = if channel.chars().count() == 3 {
-        channel
-            .chars()
-            .map(String::from)
-            .collect::<Vec<_>>()
-            .join("_")
-    } else {
-        channel.clone()
-    };
-    format!(
-        "FDSN:{}_{}_{}_{channel}",
-        header.network, header.station, header.location
-    )
+    mseed::source_id([
+        &header.network,
+        &header.station,
+        &header.location,
+        &header.seed_channel,
+    ])
 }
 
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {

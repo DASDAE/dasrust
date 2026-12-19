@@ -23,7 +23,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `Patch::detrend`, `demean`, `standardize`, `normalize`, `taper`, `differentiate` and `integrate`: dascore's methods of those names, samples missing (NaN) included.
 - `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given.
 - `Patch::write_sac` and `write_sac_files`: SAC 6 or 7, a file a channel.
-- `Error::Unwritable`: what a format does not hold is refused, never dropped or rounded unless asked (`round_times`, `round_samples`).
+- `Error::Unwritable`: samples, times and codes a format does not hold are refused, never dropped or rounded unless asked (`round_times`, `round_samples`). Other coordinates, units and attrs are not written.
 - Fixed: `Error::Declined` reads as a sentence where a native reader declines a file over one of the engine's refusals (#31). The engine's message is filled, as for a miniSEED 3 file whose time grid passes the `datetime64[ns]` range; it showed the message's template and arguments. An AP Sensing file whose positions lie further apart than their integer type holds is declined for `positions whose span wraps`; it showed the refusal's Rust debug form.
 
 ## [0.0.1] - 2026-12-19

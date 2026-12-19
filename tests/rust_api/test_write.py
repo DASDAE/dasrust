@@ -168,6 +168,23 @@ class TestMseed:
             # the publication version no patch states
             assert trace.stats.mseed.dataquality == "D"
 
+    def test_obspy_counts_rounded_times(self, tmp_path):
+        """The records of a rounded rate, which obspy joins and counts the times
+        of by it, are written up to where that is half a step off.
+        """
+        path = tmp_path / "out.mseed"
+        step = np.timedelta64(9_999_991, "ns")
+        data = np.zeros(600_000, "int32")
+        with pytest.raises(ValueError, match="version 3 holds them"):
+            API.write_mseed(traces(data, step=step), path, round_times=True)
+        data = data[:500_000]
+        API.write_mseed(traces(data, step=step), path, round_times=True)
+        (trace,) = obspy.read(str(path))
+        assert (trace.stats.npts, trace.stats.sampling_rate) == (data.size, 100.0)
+        last = START + (data.size - 1) * step
+        off = abs(trace.stats.endtime.ns - last.astype("int64"))
+        assert 0.4 < off / step.astype("int64") <= 0.5
+
     @pytest.mark.filterwarnings("ignore::UserWarning")
     def test_obspy_reads_no_version_three(self, tmp_path):
         """What the docs say of obspy 1.5.2."""
@@ -237,6 +254,18 @@ class TestSac:
         assert header.depmen == pytest.approx(data.mean(dtype="f8"))
         assert header.e == pytest.approx(29.99)
         assert (header.leven, header.iftype, header.iztype) == (1, 1, 9)
+
+    @pytest.mark.parametrize("rate", [128, 512])
+    def test_obspy_keeps_the_step(self, tmp_path, rate):
+        """A step off the microsecond, which obspy rounds unless told not to."""
+        path = tmp_path / "out.sac"
+        step = np.timedelta64(1_000_000_000 // rate, "ns")
+        data = samples("float32", rate * 60)
+        API.write_sac(traces(data, step=step), path)
+        trace = obspy.read(str(path), round_sampling_interval=False)[0]
+        last = START + (data.size - 1) * step
+        assert trace.stats.delta == 1 / rate
+        assert abs(trace.stats.endtime.ns - last.astype("int64")) <= 1
 
     def test_obspy_reads_no_version_seven(self, tmp_path):
         """What the docs say of obspy 1.5.2."""

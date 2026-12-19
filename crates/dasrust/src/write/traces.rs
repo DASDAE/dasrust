@@ -67,41 +67,44 @@ impl<'a> Traces<'a> {
     }
 }
 
-/// Each trace's codes: the labels of the text coordinate of a code's name
-/// along the channels, else the attr of the name, the same for all.
+/// Each trace's codes.
 fn codes(patch: &Patch, count: usize) -> Result<Vec<Codes>> {
     let mut out = vec![Codes::default(); count];
-    type Field = fn(&mut Codes) -> &mut Option<String>;
-    let fields: [(&str, Field); 5] = [
-        ("source_id", |c| &mut c.source_id),
-        ("network", |c| &mut c.network),
-        ("station", |c| &mut c.station),
-        ("location", |c| &mut c.location),
-        ("seed_channel", |c| &mut c.seed_channel),
-    ];
-    for (name, field) in fields {
-        match patch.coords().entry(name) {
-            Some(entry) => {
-                let Coord::Text(labels) = &entry.coord else {
-                    return refused(format!("its coordinate {name} holds no text"));
-                };
-                if entry.dims != [CHANNEL] {
-                    return refused(format!("its coordinate {name} does not lie along channel"));
-                }
-                for (trace, codes) in out.iter_mut().enumerate() {
-                    *field(codes) = Some(labels.text(trace));
-                }
-            }
-            None => match patch.attrs().get(name) {
-                None | Some(Value::Null) => {}
-                Some(Value::Str(code)) => {
-                    for codes in &mut out {
-                        *field(codes) = Some(code.to_string());
-                    }
-                }
-                Some(_) => return refused(format!("its attr {name} is not text")),
-            },
-        }
+    state(patch, "source_id", &mut out, |c| &mut c.source_id)?;
+    for (at, name) in Codes::NAMES.iter().enumerate() {
+        state(patch, name, &mut out, |c| &mut c.codes[at])?;
     }
     Ok(out)
+}
+
+/// Each trace's code of a name: the labels of the text coordinate of the
+/// name along the channels, else the attr of the name, the same for all.
+fn state(
+    patch: &Patch,
+    name: &str,
+    out: &mut [Codes],
+    field: impl Fn(&mut Codes) -> &mut Option<String>,
+) -> Result<()> {
+    if let Some(entry) = patch.coords().entry(name) {
+        let Coord::Text(labels) = &entry.coord else {
+            return refused(format!("its coordinate {name} holds no text"));
+        };
+        if entry.dims != [CHANNEL] {
+            return refused(format!("its coordinate {name} does not lie along channel"));
+        }
+        for (trace, codes) in out.iter_mut().enumerate() {
+            *field(codes) = Some(labels.text(trace));
+        }
+        return Ok(());
+    }
+    match patch.attrs().get(name) {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::Str(code)) => {
+            for codes in out {
+                *field(codes) = Some(code.to_string());
+            }
+            Ok(())
+        }
+        Some(_) => refused(format!("its attr {name} is not text")),
+    }
 }

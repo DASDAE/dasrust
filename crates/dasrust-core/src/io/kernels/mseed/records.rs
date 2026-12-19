@@ -274,6 +274,17 @@ pub fn codes(sid: &str) -> [String; 4] {
     })
 }
 
+/// The FDSN source id of a network, station, location and channel code, a
+/// channel of three characters its band, source and subsource.
+pub fn source_id([network, station, location, channel]: [&str; 4]) -> String {
+    let mut parts = channel.chars();
+    let channel = match [parts.next(), parts.next(), parts.next(), parts.next()] {
+        [Some(band), Some(source), Some(sub), None] => format!("{band}_{source}_{sub}"),
+        _ => channel.to_string(),
+    };
+    format!("FDSN:{network}_{station}_{location}_{channel}")
+}
+
 /// The longest code `pymseed.sourceid2nslc` returns, its buffers' size
 /// less the terminator.
 const CODE: usize = 15;

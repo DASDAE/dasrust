@@ -143,10 +143,15 @@ pub fn source_id(codes: &Codes, version: u8) -> Result<String> {
         ));
     }
     let read = records::codes(&sid);
-    for ((name, stated), read) in codes.each().iter().zip(&read) {
+    for ((name, stated), read) in codes.each().zip(&read) {
         if let Some(stated) = stated.filter(|s| s != read) {
+            let way = match codes.source_id {
+                Some(_) => "; change the source_id with the codes, or drop it",
+                None => "",
+            };
             return refused(format!(
-                "its {name} {stated:?} would be read back as {read:?} from the source id {sid:?}"
+                "its {name} {stated:?} would be read back as {read:?} from the source id \
+                 {sid:?}{way}"
             ));
         }
     }
@@ -156,41 +161,43 @@ pub fn source_id(codes: &Codes, version: u8) -> Result<String> {
     Ok(sid)
 }
 
-/// The source id codes make: an FDSN id, a channel of three characters its
-/// band, source and subsource.
+/// The source id codes make, refused where they would not be told apart in
+/// it.
 fn made(codes: &Codes) -> Result<String> {
-    let [network, station, location, channel] = codes.each().map(|(_, code)| code.unwrap_or(""));
-    let extended = match channel.as_bytes() {
-        [band, source, sub] if channel.is_ascii() => [*band, *source, *sub]
-            .map(|b| char::from(b).to_string())
-            .join("_"),
-        _ if channel.matches('_').count() == 2 => channel.to_string(),
-        [] => {
-            return refused(
-                "nothing names its channel: miniSEED needs a seed_channel code, as a text \
-                 coordinate along channel or as an attr, beside network, station and location",
-            );
-        }
-        _ => {
+    let codes = codes.plain();
+    let [.., channel] = codes;
+    for (name, code) in Codes::NAMES.iter().zip(&codes[..3]) {
+        if code.contains(['_', ':']) {
             return refused(format!(
-                "its seed_channel {channel:?} is neither three characters nor \
-                 band_source_subsource codes"
+                "its {name} {code:?} holds an underscore or a colon, where a source id is taken \
+                 apart"
             ));
         }
+    }
+    if channel.is_empty() {
+        return refused(
+            "nothing names its channel: miniSEED needs a seed_channel code, as a text coordinate \
+             along channel or as an attr, beside network, station and location",
+        );
+    }
+    let parts = match channel.chars().count() {
+        3 => 0,
+        _ => 2,
     };
-    Ok(format!("FDSN:{network}_{station}_{location}_{extended}"))
+    if channel.matches('_').count() != parts || channel.contains(':') {
+        return refused(format!(
+            "its seed_channel {channel:?} is neither three characters other than _ and :, nor \
+             band_source_subsource codes"
+        ));
+    }
+    Ok(records::source_id(codes))
 }
 
 /// Refuse codes longer than version 2's fields, and a source id that is
 /// not the one they make, which is the one read back.
 fn held_by_two(sid: &str, read: &[String; 4]) -> Result<()> {
-    let [network, station, location, channel] = read;
-    let fields = [
-        ("network", network),
-        ("station", station),
-        ("location", location),
-    ];
-    for ((name, code), most) in fields.into_iter().zip(CODES) {
+    let [.., channel] = read;
+    for ((name, code), most) in Codes::NAMES.iter().zip(read).zip(CODES) {
         if code.len() > most {
             return refused(format!(
                 "version 2 holds {most} characters of {name}, not {code:?}; version 3 holds it"
@@ -202,14 +209,7 @@ fn held_by_two(sid: &str, read: &[String; 4]) -> Result<()> {
             "version 2 holds three characters of seed_channel, not {channel:?}; version 3 holds it"
         ));
     }
-    let codes = Codes {
-        source_id: None,
-        network: Some(network.clone()),
-        station: Some(station.clone()),
-        location: Some(location.clone()),
-        seed_channel: Some(channel.clone()),
-    };
-    if made(&codes)? != sid {
+    if records::source_id(read.each_ref().map(String::as_str)) != sid {
         return refused(format!(
             "version 2 holds the codes of its source id {sid:?}, not the id; version 3 holds it"
         ));
@@ -281,15 +281,34 @@ impl Numbers<'_> {
 /// The stretches of records a file was written of, each as the header of
 /// its first record, with the samples of them all.
 #[derive(Default)]
-pub struct Stretches(Vec<Header>);
+pub struct Stretches {
+    read: Vec<Header>,
+    rounded: Vec<Rounded>,
+}
+
+/// A trace whose rate was rounded. Other programs join it to the traces it
+/// touches, and count the times of them all by the rate. Nanoseconds, all.
+struct Rounded {
+    source_id: String,
+    /// The rate it is read at, in Hz.
+    rate: f64,
+    step: f64,
+    start: i64,
+    /// Where the sample after its last would be.
+    end: i64,
+    /// How far the rate moves that one.
+    moved: f64,
+}
 
 impl Stretches {
     /// Refuse a file that would not be read: the reader joins the stretches
     /// of a source that continue each other, whichever trace they came of,
     /// and needs a grid for the times of each joined, and a key of codes
-    /// for each patch.
-    pub fn check(self) -> Result<()> {
-        let parsed = Parsed::from(self.0).map_err(|e| {
+    /// for each patch. Refused too where the rounded rate of traces that
+    /// touch moves a sample of theirs by more than half a step, joined.
+    pub fn check(mut self) -> Result<()> {
+        self.check_rounded()?;
+        let parsed = Parsed::from(self.read).map_err(|e| {
             Unwritten::Refused(format!(
                 "its file would not be read back: {}; its network, location and seed_channel \
                  codes, joined by dots, do not tell its sources apart",
@@ -310,6 +329,31 @@ impl Stretches {
                 }
                 io => io,
             })?;
+        }
+        Ok(())
+    }
+
+    fn check_rounded(&mut self) -> Result<()> {
+        let at = |x: &Rounded| (x.source_id.clone(), x.start);
+        self.rounded.sort_by_cached_key(at);
+        let mut moved = 0.0;
+        for (k, next) in self.rounded.iter().enumerate() {
+            let touches = k.checked_sub(1).is_some_and(|k| {
+                let last = &self.rounded[k];
+                let apart = next.start.abs_diff(last.end) as f64;
+                (&last.source_id, last.rate) == (&next.source_id, next.rate)
+                    && apart * 2.0 <= next.step
+            });
+            moved = next.moved + if touches { moved } else { 0.0 };
+            if moved.abs() * 2.0 > next.step {
+                return refused(format!(
+                    "{}: rounded to a rate of {} Hz, the times of its members that touch would \
+                     move by more than half a step where a program joins them; version 3 holds \
+                     the rate",
+                    next.source_id,
+                    py_float(next.rate)
+                ));
+            }
         }
         Ok(())
     }
@@ -363,11 +407,12 @@ pub fn write(
         out.write_all(&raw)?;
         at += took;
     }
+    file.rounded.extend(packing.rounded(first));
     for stretch in packing.read {
-        file.0.push(Header {
+        file.read.push(Header {
             count: stretch.count,
             // the order of those that start together
-            offset: file.0.len() as u64,
+            offset: file.read.len() as u64,
             ..stretch.first
         });
     }
@@ -481,8 +526,15 @@ impl Packing<'_> {
                 self.trace.times.shown(start)
             ));
         }
-        if self.near(read.rate) && follows {
-            return Ok(());
+        if self.near(read.rate) {
+            if follows {
+                return Ok(());
+            }
+            return refused(format!(
+                "by its rate of {} Hz as the reader counts it, its samples from {from} on would \
+                 not be read back as one stretch with those before; round_times writes them so",
+                py_float(read.rate)
+            ));
         }
         refused(format!(
             "its rate of {} Hz would be read back as {} Hz, and its times off the ones it has; {}",
@@ -500,17 +552,33 @@ impl Packing<'_> {
         (rate - self.rate).abs() <= 2.0 * f64::EPSILON * self.rate
     }
 
+    /// The trace, from `start`, as others join it, where its rate was
+    /// rounded.
+    fn rounded(&self, start: i64) -> Option<Rounded> {
+        let read = &self.read.first()?.first;
+        let (count, step) = (self.trace.times.count as f64, 1e9 / self.rate);
+        (!self.near(read.rate)).then(|| Rounded {
+            source_id: read.source_id.clone(),
+            rate: read.rate,
+            step,
+            start,
+            end: start.saturating_add((count * step) as i64),
+            moved: count * (1e9 / read.rate - step),
+        })
+    }
+
     /// Refuse a rounded record some sample of which would be read back
-    /// nearer another's time.
+    /// nearer another's time, by this reader, or by those that join the
+    /// trace's records and count its times by the rate.
     fn check_rounded(&self, read: &Header, start: i64) -> Result<()> {
         let times = self.trace.times;
         let step = traces::rate(read.rate).map_or(Frac::int(0), Frac::recip);
-        if times.keeps_place(step, read.count as usize, read.start_ns.abs_diff(start)) {
+        if times.keeps_place(step, times.count, read.start_ns.abs_diff(start)) {
             return Ok(());
         }
         refused(format!(
             "rounded to the microsecond and to a rate of {} Hz, its times would move by more than \
-             half its step of {} s; version 3 holds them",
+             half its step of {} s by the last sample; version 3 holds them",
             py_float(read.rate),
             seconds(times.step)
         ))
@@ -545,7 +613,7 @@ mod tests {
         let mut raw = vec![];
         let mut file = Stretches::default();
         write(&trace, layout, &mut file, &mut raw).unwrap();
-        assert_eq!(file.0.len(), 1);
+        assert_eq!(file.read.len(), 1);
         file.check().unwrap();
         let mut at = 0;
         std::iter::from_fn(|| {
@@ -561,9 +629,8 @@ mod tests {
 
     fn codes(channel: &str) -> Codes {
         Codes {
-            network: Some("XX".into()),
-            seed_channel: Some(channel.into()),
-            ..Codes::default()
+            source_id: None,
+            codes: [Some("XX".into()), None, None, Some(channel.into())],
         }
     }
 

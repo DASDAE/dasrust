@@ -292,6 +292,54 @@ fn times_version_two_does_not_hold_are_refused_or_rounded() {
 }
 
 #[test]
+fn a_rate_that_parts_the_records_says_so() {
+    // a step whose rate, in double precision, is nanoseconds off in a record
+    let slow = Ratio::from(i128::from(SECOND) * 123_457);
+    let patch = trace(vec![0.5f64; 2_000], A, START, slow);
+    let refused = why(patch.write_mseed_to(&mut vec![], &Mseed::default().version(3)));
+    assert!(
+        refused.contains("would not be read back as one stretch with those before"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_rounded_rate_keeps_every_sample_in_place() {
+    // written as 100 Hz, which is half a step off after 555,556 samples
+    let round = Mseed::default().round_times(true);
+    let off = Ratio::new(i128::from(SECOND) * 100_000, 10_000_009);
+    let long = trace(vec![0i32; 600_000], A, START, off);
+    assert_eq!(
+        why(long.write_mseed_to(&mut vec![], &round)),
+        "channel 0, FDSN:XX_STA_00_H_H_Z: rounded to the microsecond and to a rate of 100.0 Hz, \
+         its times would move by more than half its step of 0.0099999910000081 s by the last \
+         sample; version 3 holds them"
+    );
+    let dir = Dir::new();
+    let path = dir.file("out.mseed");
+    long.write_mseed(&path, &Mseed::default().version(3))
+        .unwrap();
+    assert_eq!(times(&lone(&path)), times(&long));
+    let part = |from: i64, count| {
+        let start = START + (off * i128::from(from)).round().to_integer() as i64;
+        trace(vec![0i32; count], A, start, off)
+    };
+    part(0, 500_000).write_mseed(&path, &round).unwrap();
+    let write = |members: Vec<Patch>| {
+        let spool = dasrust::Spool::new(members).unwrap();
+        spool.write_mseed_to(&mut vec![], &round)
+    };
+    // a program that joins members counts their times by the rate too
+    let refused = why(write(vec![part(300_000, 300_000), part(0, 300_000)]));
+    assert!(
+        refused.contains("members that touch would move"),
+        "{refused}"
+    );
+    write(vec![part(0, 200_000), part(200_000, 200_000)]).unwrap();
+    write(vec![part(0, 300_000), part(300_010, 300_000)]).unwrap();
+}
+
+#[test]
 fn integers_go_to_32_bits_where_they_fit() {
     let dir = Dir::new();
     let path = dir.file("out.mseed");
@@ -367,9 +415,23 @@ fn codes_not_read_back_are_refused() {
         (
             ["XX", "STA", "00", "HZ"],
             3,
-            "seed_channel \"HZ\" is neither three characters nor",
+            "seed_channel \"HZ\" is neither three characters other than _ and :, nor",
         ),
-        (["XX", "S_A", "00", "HHZ"], 3, "would be read back as"),
+        (
+            ["XX", "STA", "00", "H_Z"],
+            3,
+            "seed_channel \"H_Z\" is neither",
+        ),
+        (
+            ["XX", "S_A", "00", "HHZ"],
+            3,
+            "its station \"S_A\" holds an",
+        ),
+        (
+            ["XX", "STA", "0:", "HHZ"],
+            3,
+            "its location \"0:\" holds an",
+        ),
         (["XX", "S A", "00", "HHZ"], 3, "not plain ASCII"),
         (["XX", "STÉ", "00", "HHZ"], 2, "not plain ASCII"),
         (["XX", "STA", "00", ""], 2, "nothing names its channel"),
@@ -401,9 +463,10 @@ fn codes_not_read_back_are_refused() {
     attrs.insert("source_id", "FDSN:XX_OTHER_00_H_H_Z");
     let patch = trace(vec![1i32], A, START, hz(1));
     let patch = Patch::new(patch.data().clone(), patch.coords().clone(), attrs).unwrap();
-    assert!(
-        why(patch.write_mseed_to(&mut vec![], &Mseed::default()))
-            .contains("its station \"STA\" would be read back as \"OTHER\"")
+    assert_eq!(
+        why(patch.write_mseed_to(&mut vec![], &Mseed::default())),
+        "channel 0: its station \"STA\" would be read back as \"OTHER\" from the source id \
+         \"FDSN:XX_OTHER_00_H_H_Z\"; change the source_id with the codes, or drop it"
     );
 }
 
@@ -774,6 +837,8 @@ fn each_channel_has_a_sac_file() {
     for (codes, said) in [
         ([A, A], "its file would be that of channel 0"),
         ([A, ["XX", "../STA", "", "HHZ"]], "cannot name a file"),
+        ([A, ["nul", "STA", "00", "HHZ"]], "cannot name a file"),
+        ([A, ["COM1", "STA", "00", "HHZ"]], "cannot name a file"),
         ([A, ["", "", "", ""]], "no code names its file"),
         (
             [A, ["XX", "NINECHARS", "", "HHZ"]],

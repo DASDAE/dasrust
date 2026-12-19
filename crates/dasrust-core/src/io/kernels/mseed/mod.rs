@@ -19,8 +19,8 @@ use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
 use crate::values::{Column, CoordDType, DType, Num};
 use libmseed::Samples;
-pub use records::codes;
 use records::{Header, Kind};
+pub use records::{codes, source_id};
 use traces::{Group, Segment};
 
 /// A file's segments of records with samples, and the segments' groups,

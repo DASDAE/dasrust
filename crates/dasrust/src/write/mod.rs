@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 use dasrust_core::io::kernels::mseed::write::{self as mseed, Stretches, Trace};
 use dasrust_core::io::kernels::sac::write as sac;
 use dasrust_core::io::write::{Unwritten, refused};
-use dasrust_core::values::{DType, FloatTy, IntTy};
 
 use crate::attrs::Value;
+use crate::by_number;
 use crate::data::Data;
 use crate::error::{Error, Result};
 use crate::patch::Patch;
@@ -30,26 +30,6 @@ use traces::Traces;
 
 /// The attr a patch's publication version is read into.
 const PUBLICATION: &str = "mseed_publication_version";
-
-/// `$run::<T>(..)` with `T` the type `$data` is held in; None where it is
-/// no number the formats take.
-macro_rules! by_type {
-    ($data:expr, $run:ident($($arg:expr),*)) => {
-        match &$data.dtype().dtype {
-            DType::Int(IntTy::I8) => Some($run::<i8>($($arg),*)),
-            DType::Int(IntTy::I16) => Some($run::<i16>($($arg),*)),
-            DType::Int(IntTy::I32) => Some($run::<i32>($($arg),*)),
-            DType::Int(IntTy::I64) => Some($run::<i64>($($arg),*)),
-            DType::Int(IntTy::U8) => Some($run::<u8>($($arg),*)),
-            DType::Int(IntTy::U16) => Some($run::<u16>($($arg),*)),
-            DType::Int(IntTy::U32) => Some($run::<u32>($($arg),*)),
-            DType::Int(IntTy::U64) => Some($run::<u64>($($arg),*)),
-            DType::Float(FloatTy::F32) => Some($run::<f32>($($arg),*)),
-            DType::Float(FloatTy::F64) => Some($run::<f64>($($arg),*)),
-            _ => None,
-        }
-    };
-}
 
 impl Patch {
     /// Write the patch to a miniSEED file, whole or not at all, over one
@@ -118,7 +98,8 @@ impl Patch {
     /// channels' order.
     ///
     /// Refused as `write_sac` refuses a channel, and where two channels
-    /// have the same codes, or codes that cannot name a file.
+    /// have the same codes, or codes that cannot name a file on every
+    /// system.
     pub fn write_sac_files(&self, dir: impl AsRef<Path>, options: &Sac) -> Result<Vec<PathBuf>> {
         let format = Format::sac(options)?;
         let traces = Traces::of(self).map_err(|e| format.unwritten(e))?;
@@ -264,11 +245,11 @@ fn mseed_member(patch: &Patch, options: &Mseed, format: &Format, out: Sink<'_>) 
     let ids = source_ids(&traces, options.version, format)?;
     let publication = publication(patch, options).map_err(refuse)?;
     let data = patch.data().apart()?;
-    by_type!(
-        data,
-        mseed_traces(&traces, &data, (&ids, publication), options, format, out)
+    by_number!(
+        &data.dtype().dtype,
+        T => mseed_traces::<T>(&traces, &data, (&ids, publication), options, format, out),
+        _ => not_numbers(&data).map_err(refuse),
     )
-    .unwrap_or_else(|| not_numbers(&data).map_err(refuse))
 }
 
 /// Each trace's source id, refused where two share one: they would be read
@@ -351,8 +332,11 @@ fn sac_trace(
     format: &Format,
     out: &mut dyn Write,
 ) -> Result<()> {
-    by_type!(data, sac_samples(traces, data, trace, options, format, out))
-        .unwrap_or_else(|| not_numbers(data).map_err(|e| format.unwritten(e)))
+    by_number!(
+        &data.dtype().dtype,
+        T => sac_samples::<T>(traces, data, trace, options, format, out),
+        _ => not_numbers(data).map_err(|e| format.unwritten(e)),
+    )
 }
 
 /// The SAC file of a trace held as `T`.
@@ -368,7 +352,7 @@ fn sac_samples<T: Sample>(
     T::singles(traces.samples(&all, trace), options.round_samples)
         .and_then(|samples| sac::write(codes, &traces.times, &samples, &options.layout(), out))
         .map_err(|e| {
-            let named = codes.each().map(|(_, code)| code.unwrap_or("")).join(".");
+            let named = codes.plain().join(".");
             format.unwritten_at(trace, named.trim_matches('.'), e)
         })
 }
@@ -383,7 +367,7 @@ fn file_names(traces: &Traces<'_>, format: &Format) -> Result<Vec<String>> {
         let name = codes.join(".");
         let why = if codes.iter().all(String::is_empty) {
             Some("no code names its file; write_sac takes a path".to_string())
-        } else if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+        } else if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) || device(&name) {
             Some(format!(
                 "its codes {name:?} cannot name a file; write_sac takes a path"
             ))
@@ -398,4 +382,15 @@ fn file_names(traces: &Traces<'_>, format: &Format) -> Result<Vec<String>> {
         out.push(format!("{name}.sac"));
     }
     Ok(out)
+}
+
+/// Whether Windows takes a name for a device's, whatever follows its first
+/// dot.
+fn device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default();
+    let stem = stem.trim_end().to_ascii_uppercase();
+    match stem.strip_prefix("COM").or(stem.strip_prefix("LPT")) {
+        Some(port) => matches!(port.as_bytes(), [b'1'..=b'9']),
+        None => matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL"),
+    }
 }

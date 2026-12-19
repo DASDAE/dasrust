@@ -135,7 +135,8 @@ impl Held {
         let read = source_id(&self.0);
         match &codes.source_id {
             Some(sid) if *sid != read => refused(format!(
-                "its source id {sid:?} would be read back as {read:?}: SAC holds the codes alone"
+                "its source id {sid:?} would be read back as {read:?}: SAC holds the codes alone, \
+                 and is written without a source_id"
             )),
             _ => Ok(()),
         }
@@ -298,7 +299,7 @@ fn reference(first: i64) -> Result<([i32; 6], i64)> {
 pub fn held_codes(codes: &Codes) -> Result<[String; 4]> {
     let from_id = codes.source_id.as_deref().map(mseed::codes);
     let mut out = [const { String::new() }; 4];
-    for (at, (name, stated)) in codes.each().into_iter().enumerate() {
+    for (at, (name, stated)) in codes.each().enumerate() {
         let code = match (stated, &from_id) {
             (Some(code), _) => code,
             (None, Some(read)) => &read[at],
@@ -344,10 +345,8 @@ mod tests {
         };
         let step = Step::Frac(Frac::new(1, 100));
         let time = sampled(start, step, samples.len(), None).unwrap();
-        let codes = Codes {
-            station: Some("STA".into()),
-            ..Codes::default()
-        };
+        let mut codes = Codes::default();
+        codes.codes[1] = Some("STA".into());
         let layout = Layout {
             version,
             round_times: false,

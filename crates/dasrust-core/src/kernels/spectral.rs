@@ -66,7 +66,7 @@ impl Spectral {
         let n = shape[axis];
         // float32 along any axis but the last is scipy's, as a spectrum is
         // (1.09-1.11 of its time at one thread)
-        if let Spectral::Resample { num, then } = self {
+        if let Spectral::Resample { num, .. } = self {
             let scipys = float == Float::F32 && axis + 1 != shape.len();
             return n > 0 && *num > 0 && !float.is_complex() && self.placed(axis) && !scipys;
         }

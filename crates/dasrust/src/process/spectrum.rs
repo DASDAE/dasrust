@@ -374,13 +374,18 @@ fn once(dims: &[String]) -> Result<()> {
 /// The steps of evenly sampled dimensions as numbers: Python's, or numpy's
 /// seconds along times.
 pub(super) fn steps(coords: &CoordManager, dims: &[String]) -> Result<Vec<Num>> {
-    let step = |dim: &String| match spaced(coords, dim)? {
-        Spaced::Step(step, true) => Ok(Num::Float(step, FloatTy::F64)),
-        Spaced::Step(step, false) => Ok(Num::PyFloat(step)),
-        Spaced::Labels(_) => {
-            let message = format!("Coordinate {dim} is not evenly sampled.");
-            Err(refused(Kind::Coord, message))
-        }
+    let step = |dim: &String| {
+        let step = match spaced(coords, dim)? {
+            Spaced::Step(step, true) => Num::Float(step, FloatTy::F64),
+            Spaced::Step(step, false) => Num::PyFloat(step),
+            Spaced::Labels(_) => {
+                let message = format!("Coordinate {dim} is not evenly sampled.");
+                return Err(refused(Kind::Coord, message));
+            }
+        };
+        // a coordinate riding a dimension is none
+        coords.axis(dim)?;
+        Ok(step)
     };
     dims.iter().map(step).collect()
 }

@@ -9,7 +9,7 @@ use dasrust_core::values::text::py_repr;
 use super::along::{percent, samples, whole};
 use super::amount::Amount;
 use super::rate::step_shown;
-use super::refused;
+use super::{fits, refused};
 use crate::error::{Error, Result};
 
 /// The samples an amount spans along a dimension, a plain number in samples
@@ -115,14 +115,9 @@ pub(super) fn window(
 /// The samples of a window, or of its transform, longer than the data
 /// maybe, with a number for each.
 pub(super) fn held(count: i128) -> Result<usize> {
-    let fits = usize::try_from(count).map(|n| (n, Vec::<f64>::new().try_reserve_exact(n)));
-    match fits {
-        Ok((count, Ok(()))) => Ok(count),
-        _ => {
-            let message = format!("A window of {count} samples does not fit in memory.");
-            Err(refused(Kind::Memory, message))
-        }
-    }
+    let held = usize::try_from(count).ok();
+    fits(held, &format!("The weights of a window of {count} samples"))?;
+    Ok(held.expect("a count that fits"))
 }
 
 /// How far each window of `size` samples advances (`_resolve_stride`),

@@ -2,17 +2,20 @@
 
 use std::sync::Arc;
 
-use dasrust_core::coords::build::{Snap, from_data};
-use dasrust_core::coords::{
-    Coord, intervals, numeric::NumericCoord, query::is_close, select::seconds,
-};
+use dasrust_core::coords::build::{Range, Snap, from_data, grid_coord};
+use dasrust_core::coords::exact_grid::{ExactGrid, to_tick};
+use dasrust_core::coords::numeric::NumericCoord;
+use dasrust_core::coords::run::Run;
+use dasrust_core::coords::stored::simplest_fraction;
+use dasrust_core::coords::{Coord, intervals, query::is_close, select::seconds};
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::{lanes, spectral};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::update::{Update, drop_associated, update};
 use dasrust_core::units::{bounds, registry::Reads};
-use dasrust_core::values::{Column, DType, Num, Store, TimeTy};
+use dasrust_core::values::tolerance::NS_PER_S;
+use dasrust_core::values::{Column, DType, Frac, Num, Store};
 
 use super::along::whole;
 use super::amount::Amount;
@@ -20,7 +23,7 @@ use super::call::Call;
 use super::interpolate::{numbers, placed};
 use super::rate::even;
 use super::units::pints_along;
-use super::{PLACED, by_float, refused};
+use super::{PLACED, by_float, fits, refused};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
 use crate::error::Result;
@@ -48,7 +51,9 @@ impl Patch {
     /// the period asked lies between two such numbers. A plain number is a
     /// period in seconds along times, and in the coordinate's units along
     /// any other; one with units is that, or a frequency or wavenumber. The
-    /// labels must be evenly spaced. What rides the dimension is left out,
+    /// labels must be evenly spaced, and times keep the fractions of a
+    /// nanosecond of their step and of the period, so that none drifts off
+    /// its sample. What rides the dimension is left out,
     /// and as with dascore the dimension loses its units. float32 samples
     /// stay float32, and integers and bools become float64. dascore's
     /// `window` and other kinds of `interp_kind` are not offered.
@@ -76,43 +81,21 @@ impl Patch {
             let message = format!("index {length} is out of bounds for axis 0 with size {length}");
             return Err(refused(Kind::Index, message));
         }
-        let (period, made) = match options.samples {
-            true => (None, count(&to)?),
-            false => {
-                let period = period(coord, dim, &to)?;
-                let step = coord.step.expect("evenly spaced labels have a step");
-                let made = Num::PyInt(length as i128) * (step / period)?;
-                (Some(period), made?)
-            }
+        let asked = match options.samples {
+            true => Asked::Samples(count(&to)?),
+            false => Asked::Period(period(coord, dim, &to)?),
         };
-        let num = rounded(made)?;
-        let lanes = self.data().shape().iter().product::<usize>() / length.max(1);
-        fits(num, lanes)?;
-        let even = spread(coord, length, num)?;
-        let mut coords = replaced(self.coords(), dim, even.clone())?;
+        let lanes = self.data().shape().iter().product::<usize>() / length;
+        let sampled = match coord.is_time() {
+            true => along_times(coord, length, asked, lanes)?,
+            false => along_numbers(coord, length, asked, lanes)?,
+        };
+        let Sampled { num, even, at } = sampled;
+        let mut coords = replaced(self.coords(), dim, even)?;
         let mut then = None;
-        if let Some(period) = period
-            && !is_close(made, Num::PyInt(num as i128))
-        {
-            let (first, last) = (even.min()?, even.max()?);
-            let positions = match coord.is_time() {
-                true => {
-                    let ticks = |t: Num| Num::i64(t.ns_ticks().unwrap_or(0));
-                    let [first, last, period] = [first, last, period].map(ticks);
-                    let ns = intervals::between(first, last, period, true)?;
-                    let ns = ns
-                        .iter()
-                        .map(|t| t.int_value().unwrap_or(0) as i64)
-                        .collect();
-                    Column::times(ns, time_of(coord))
-                }
-                false => {
-                    let made = intervals::between(first, last, period, false)?;
-                    Column::f64s(made.iter().map(|x| x.as_f64()).collect())
-                }
-            };
-            let (at, linear) = placed(&coords, dim, axis, &positions)?;
-            (coords, then) = (at, Some(linear));
+        if let Some(at) = at {
+            let (new, linear) = placed(&coords, dim, axis, at)?;
+            (coords, then) = (new, Some(linear));
         }
         let (dense, float) = self.data().floats()?;
         let out = by_float!(float, T => {
@@ -128,6 +111,158 @@ impl Patch {
     }
 }
 
+/// What a dimension is sampled to: so many samples over its span, or one
+/// every so many seconds, or units of its coordinate.
+enum Asked {
+    Samples(Num),
+    Period(Num),
+}
+
+/// A dimension sampled anew: the samples its spectrum makes, their labels,
+/// and the labels those are then interpolated at, where they are others.
+struct Sampled {
+    num: usize,
+    even: Arc<NumericCoord>,
+    at: Option<Arc<NumericCoord>>,
+}
+
+/// Times sampled anew, their step and the period exact. dascore cuts both
+/// to whole nanoseconds, and its labels drift off the samples.
+fn along_times(coord: &NumericCoord, length: usize, asked: Asked, lanes: usize) -> Result<Sampled> {
+    let grid = nanoseconds(coord)?;
+    let step = grid.step_ticks();
+    let (made, period) = match asked {
+        Asked::Samples(number) => (number.as_f64(), None),
+        Asked::Period(number) => {
+            let period = exact_period(number)?;
+            let steps = period.map_or(f64::NAN, |period| {
+                let exact = step.checked_div(period).map(Frac::to_f64);
+                exact.unwrap_or(step.to_f64() / period.to_f64())
+            });
+            (length as f64 * steps, period)
+        }
+    };
+    let (num, met) = nearest(made, lanes)?;
+    let far = || refused(Kind::Overflow, "The new step is past the steps held.");
+    let step = step.checked_mul(Frac::new(length as i128, num as i128));
+    let even = restepped(&grid, step.ok_or_else(far)?, num)?;
+    let at = match period.filter(|_| !met) {
+        None => None,
+        Some(period) => {
+            // from the first label to before the last
+            let last = num as i128 - 1;
+            let exact = even.step_ticks().checked_mul(Frac::int(last));
+            let exact = exact.and_then(|span| span.checked_div(period)?.ceil().try_into().ok());
+            let count = exact.unwrap_or((last as f64 * made / num as f64).ceil() as usize);
+            Some(restepped(&grid, period, count)?)
+        }
+    };
+    let delta = matches!(coord.num_dtype(), DType::Time(ty) if ty.delta);
+    let labels = |grid: ExactGrid| {
+        let range = Range {
+            start: Some(Num::ns(grid.origin as i64, delta)),
+            shape: Some(vec![grid.count as usize]),
+            terms: Some((grid.num, grid.den, grid.phase)),
+            ..Range::default()
+        };
+        grid_coord(range, None, None).map(Arc::new)
+    };
+    Ok(Sampled {
+        num,
+        even: labels(even)?,
+        at: at.map(labels).transpose()?,
+    })
+}
+
+/// The grid of evenly spaced times, in nanoseconds whatever their unit.
+fn nanoseconds(coord: &NumericCoord) -> Result<ExactGrid> {
+    if let Some(Run::Exact(grid)) = coord.grid() {
+        return Ok(*grid);
+    }
+    // whole steps of a coarser unit
+    let labels = coord.labels()?;
+    let (first, second) = (to_tick(labels.get(0))?, to_tick(labels.get(1))?);
+    Ok(ExactGrid::new(
+        first,
+        second - first,
+        1,
+        labels.len() as i64,
+        0,
+        0,
+    )?)
+}
+
+/// `count` labels of a grid's first, `step` nanoseconds apart.
+fn restepped(grid: &ExactGrid, step: Frac, count: usize) -> Result<ExactGrid> {
+    // a grid counts its labels in fractions of 1/den in an int64
+    let most = (1 << 62) / count.max(1) as i128;
+    let step = step.limit_denominator(most).unwrap_or(step);
+    let phase = grid.phase * step.den / grid.den;
+    Ok(ExactGrid::new(
+        grid.origin,
+        step.num,
+        step.den,
+        count as i64,
+        0,
+        phase,
+    )?)
+}
+
+/// A period in seconds as the fraction of nanoseconds it stands for, and
+/// refused as dascore refuses it; None where it is not finite.
+fn exact_period(period: Num) -> Result<Option<Frac>> {
+    let rounded = seconds(period)?;
+    if rounded.is_null() {
+        return Ok(None);
+    }
+    let whole = Frac::int(to_tick(rounded)?);
+    let exact = simplest_fraction(period.as_f64());
+    let exact = exact.and_then(|seconds| seconds.checked_mul(Frac::int(NS_PER_S)));
+    // a time counts no less than a nanosecond
+    Ok(Some(
+        exact.filter(|ns| ns.abs() >= Frac::int(1)).unwrap_or(whole),
+    ))
+}
+
+/// Numbers sampled anew, reckoned as dascore reckons them.
+fn along_numbers(
+    coord: &NumericCoord,
+    length: usize,
+    asked: Asked,
+    lanes: usize,
+) -> Result<Sampled> {
+    let step = coord.step.expect("evenly spaced labels have a step");
+    let (made, period) = match asked {
+        Asked::Samples(number) => (number, None),
+        Asked::Period(period) => {
+            let made = Num::PyInt(length as i128) * (step / period)?;
+            (made?, Some(period))
+        }
+    };
+    let (num, met) = nearest(made.as_f64(), lanes)?;
+    let labels = coord.labels()?;
+    let (first, second) = (labels.get(0), labels.get(1));
+    let step = ((second - first)? * Num::PyFloat(length as f64 / num as f64))?;
+    let label = |k: usize| first.as_f64() + step.as_f64() * k as f64;
+    let at = period.filter(|_| !met).map(|period| {
+        let ends = [0, num - 1].map(|k| Num::f64(label(k)));
+        let made = intervals::between(ends[0], ends[1], period)?;
+        of_floats(made.iter().map(|x| x.as_f64()).collect(), Snap::Released)
+    });
+    Ok(Sampled {
+        num,
+        even: of_floats((0..num).map(label).collect(), Snap::Exact)?,
+        at: at.transpose()?,
+    })
+}
+
+/// The coordinate of these labels.
+fn of_floats(labels: Vec<f64>, snap: Snap) -> Result<Arc<NumericCoord>> {
+    let shape = vec![labels.len()];
+    let store = Arc::new(Store::from_column(&Column::f64s(labels), shape));
+    Ok(from_data(store, None, snap, None, None, MAX_INDEX_RUNS)?)
+}
+
 /// The samples asked for.
 fn count(to: &Amount) -> Result<Num> {
     match to.parts() {
@@ -139,7 +274,7 @@ fn count(to: &Amount) -> Result<Num> {
     }
 }
 
-/// The period asked for, a duration along times.
+/// The period asked for, in seconds along times.
 fn period(coord: &NumericCoord, dim: &str, to: &Amount) -> Result<Num> {
     let number = match to.parts() {
         (number, None) => number,
@@ -153,15 +288,15 @@ fn period(coord: &NumericCoord, dim: &str, to: &Amount) -> Result<Num> {
             low.or(high).expect("a bound is given")
         }
     };
-    Ok(match coord.is_time() {
-        true => seconds(number.into())?,
-        false => number.into(),
-    })
+    Ok(number.into())
 }
 
-/// A number of samples, rounded, refused as dascore refuses it.
-fn rounded(made: Num) -> Result<usize> {
-    let num = made.as_f64().round_ties_even();
+/// The whole number of samples nearest to what a period makes, refused as
+/// dascore refuses it and where `lanes` of them do not fit in memory; and
+/// whether the two are one. dascore takes them for one within a hundred
+/// thousandth of the number, which is whole samples of a long record.
+fn nearest(made: f64, lanes: usize) -> Result<(usize, bool)> {
+    let num = made.round_ties_even();
     whole(num)?;
     if num == 0.0 {
         return Err(refused(Kind::ZeroDivision, "division by zero"));
@@ -171,46 +306,14 @@ fn rounded(made: Num) -> Result<usize> {
         let message = format!("invalid number of data points ({bins}) specified");
         return Err(refused(Kind::Value, message));
     }
-    Ok(num as usize)
-}
-
-/// Refuse more samples than there is memory for.
-fn fits(num: usize, lanes: usize) -> Result<()> {
-    let total = num.checked_mul(lanes.max(1));
-    let room = total.map(|n| Vec::<f64>::new().try_reserve_exact(n));
-    match room {
-        Some(Ok(())) => Ok(()),
-        _ => {
-            let message = format!("{num} samples along a dimension do not fit in memory.");
-            Err(refused(Kind::Memory, message))
-        }
-    }
-}
-
-/// `num` labels from the coordinate's first, over the span of its `length`.
-fn spread(coord: &NumericCoord, length: usize, num: usize) -> Result<Arc<NumericCoord>> {
-    let labels = coord.labels()?;
-    let (first, second) = (labels.get(0), labels.get(1));
-    let step = ((second - first)? * Num::PyFloat(length as f64 / num as f64))?;
-    let label = |k: usize| Ok((first + (step * Num::i64(k as i64))?)?);
-    let labels = (0..num).map(label).collect::<Result<Vec<Num>>>()?;
-    let labels = Column::from_nums(&labels[0].dtype(), labels.iter().copied());
-    let labels = labels.expect("labels of one dtype");
-    let store = Arc::new(Store::from_column(&labels, vec![num]));
-    Ok(from_data(
-        store,
-        None,
-        Snap::Exact,
-        None,
-        None,
-        MAX_INDEX_RUNS,
-    )?)
-}
-
-/// Nanoseconds since the epoch, or of a duration, as the coordinate's are.
-fn time_of(coord: &NumericCoord) -> TimeTy {
-    let delta = matches!(coord.num_dtype(), DType::Time(ty) if ty.delta);
-    TimeTy::ns(delta)
+    let met = is_close(Num::f64(made), Num::f64(num)) && (made - num).abs() < 1e-3;
+    let num = num as usize;
+    // the samples of the transform and of the interpolation, whose labels
+    // and weights are fewer than twelve numbers each
+    let numbers = lanes.saturating_mul(2).saturating_add(12);
+    let what = format!("{num} samples along a dimension");
+    fits(num.checked_mul(numbers), &what)?;
+    Ok((num, met))
 }
 
 /// The coordinates with `dim` replaced, and what rides it left out.

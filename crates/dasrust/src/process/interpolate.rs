@@ -65,7 +65,9 @@ impl Patch {
                 even.labels()?.clone()
             }
         };
-        let (coords, linear) = placed(self.coords(), dim, axis, &positions)?;
+        let store = Arc::new(Store::from_column(&positions, vec![positions.len()]));
+        let new = from_data(store, None, Snap::Released, None, None, MAX_INDEX_RUNS)?;
+        let (coords, linear) = placed(self.coords(), dim, axis, new)?;
         let (dense, float) = self.data().floats()?;
         let out = by_float!(float, T => {
             let x = lanes::view::<T>(&dense).expect(PLACED);
@@ -79,25 +81,26 @@ impl Patch {
     }
 }
 
-/// The coordinates with `dim` at these positions and what rides it
+/// The coordinates with `dim` at these labels and what rides it
 /// interpolated onto them, and the interpolation of data of them.
 pub(super) fn placed(
     coords: &CoordManager,
     dim: &str,
     axis: usize,
-    positions: &Column,
+    new: Arc<NumericCoord>,
 ) -> Result<(CoordManager, Linear)> {
-    let store = Arc::new(Store::from_column(positions, vec![positions.len()]));
-    let new = from_data(store, None, Snap::Released, None, None, MAX_INDEX_RUNS)?;
-    // a time as its nanoseconds
-    let place = |label: Num| label.ns_ticks().filter(|_| label.is_time());
+    let held = numbers(coords.coord(dim)?, dim)?.labels()?;
+    // a time as its nanoseconds from the first label, which float64 holds
+    // where it does not hold those since 1970
+    let ns = |label: Num| label.ns_ticks().filter(|_| label.is_time());
+    let first = i128::from(held.nums().next().and_then(ns).unwrap_or(0));
+    let place = |label: Num| ns(label).map(|ns| i128::from(ns) - first);
     let at: Vec<f64> = match new.is_blank() {
-        true => vec![f64::NAN; positions.len()],
+        true => vec![f64::NAN; new.len()?],
         false => (new.labels()?.nums())
-            .map(|label| place(label).map_or(label.as_f64(), |ns| ns as f64))
+            .map(|label| place(label).map_or(label.as_f64() - first as f64, |ns| ns as f64))
             .collect(),
     };
-    let held = numbers(coords.coord(dim)?, dim)?.labels()?;
     let linear = |axis| {
         let knots: Vec<i64>;
         let floats;
@@ -108,7 +111,8 @@ pub(super) fn placed(
             }
             _ => {
                 let ints = held.nums().map(|label| {
-                    place(label).or(label.int_value().and_then(|n| n.try_into().ok()))
+                    let at = place(label).or(label.int_value());
+                    at.and_then(|n| i64::try_from(n).ok())
                 });
                 let ints: Option<Vec<i64>> = ints.collect();
                 knots = ints?;

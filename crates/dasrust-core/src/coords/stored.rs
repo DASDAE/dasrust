@@ -12,6 +12,7 @@ use crate::coords::Coord;
 use crate::coords::build::{self, Step};
 use crate::coords::numeric::NumericCoord;
 use crate::error::Result;
+use crate::values::exact::simplest_between;
 use crate::values::text::format_g;
 use crate::values::tolerance::NS_PER_S;
 use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumTy, TimeTy, TimeUnit};
@@ -212,6 +213,23 @@ pub fn exact_fraction(x: f64) -> Option<Option<Frac>> {
         return Some(None);
     }
     Some((frac.to_f64() == x).then_some(frac))
+}
+
+/// The simplest fraction within two units in the last place of a double:
+/// the one it was worked out from, as 1/30 or 1/204800, whose terms
+/// `exact_fraction` bounds as dascore does. None past the fractions held.
+pub fn simplest_fraction(x: f64) -> Option<Frac> {
+    if x == 0.0 {
+        return Some(Frac::int(0));
+    }
+    let size = x.abs();
+    let [low, high] =
+        [size.next_down().next_down(), size.next_up().next_up()].map(|x| exact_of(Num::PyFloat(x)));
+    let found = simplest_between(low?, high?)?;
+    Some(match x < 0.0 {
+        true => Frac::int(0).checked_sub(found)?,
+        false => found,
+    })
 }
 
 /// `dc.to_timedelta64(seconds)` of a float, as a step.
@@ -541,10 +559,11 @@ pub(crate) fn exact_of(x: Num) -> Option<Frac> {
     }
     let (mantissa, exp) = crate::values::exact::float_parts(f);
     let m = mantissa as i128;
+    let power = 1i128.checked_shl(exp.unsigned_abs()).filter(|p| *p > 0)?;
     Some(if exp >= 0 {
-        Frac::int(m.checked_mul(1i128.checked_shl(exp as u32)?)?)
+        Frac::int(m.checked_mul(power)?)
     } else {
-        Frac::new(m, 1i128.checked_shl((-exp) as u32)?)
+        Frac::new(m, power)
     })
 }
 
@@ -609,6 +628,28 @@ mod tests {
             _ => None,
         };
         assert_eq!((ticks(-0.001), ticks(0.0)), (Some(-1_000_000), Some(0)));
+    }
+
+    #[test]
+    fn the_fraction_a_double_stands_for() {
+        for (num, den) in [
+            (1, 30),
+            (1, 204_800),
+            (100, 2997),
+            (-13, 1000),
+            (0, 1),
+            (7, 1),
+        ] {
+            let found = simplest_fraction(num as f64 / den as f64);
+            assert_eq!(found, Some(Frac::new(num, den)));
+        }
+        // one worked out twice, so two of its last places off
+        assert_eq!(simplest_fraction(0.1 + 0.2), Some(Frac::new(3, 10)));
+        // one in 2**127ths, whose sign an i128 loses
+        let fine = (2f64.powi(52) + 1.0) * 2f64.powi(-127);
+        for x in [f64::NAN, f64::INFINITY, f64::MIN_POSITIVE, fine, 1e300] {
+            assert_eq!(simplest_fraction(x), None);
+        }
     }
 
     #[test]

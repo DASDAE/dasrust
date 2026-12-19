@@ -404,19 +404,57 @@ dascore raises an `AttributeError` there. `Patch::taper` refuses the dimension a
 
 Test: `tests/rust_api/test_process.py::TestTaper::test_shuffled_labels`.
 
-### `decimate` designs its own filters, and sums its weights in float64
+### `decimate` designs its own filters, and runs them in float64
 
-`Patch::decimate` filters with a Chebyshev low pass or windowed weights of its own design, within 1e-13 and 1e-15 of scipy's, the recursive filter's gain within 1e-11 of itself. A float64 sample is within 1e-10 of dascore's, as a fraction of the data's largest, for any factor tested (to 1,000), and within 1e-12 at a factor of 4. scipy sums float32 samples by the weights in float32, and the Rust API in float64, stored in float32: the two are within 1e-6 of the data's largest by the recursive filter, and by the weights within 5 epsilons of float32 times the root of their number (20 times the factor, and one).
+`Patch::decimate` filters with a Chebyshev low pass or windowed weights of its own design, within 1e-13 and 1e-15 of scipy's, the recursive filter's gain within 1e-11 of itself. A float64 sample is within 1e-10 of dascore's, as a fraction of the data's largest, for any factor tested (to 1,000), and within 1e-12 at a factor of 4. Float32 samples are filtered in float64, as `pass_filter` filters them, and stored in float32. scipy filters them in float32, and its recursive filter loses them with the factor and with an offset. Over 200,000 samples of noise of deviation 1, dascore's largest error, as a fraction of the data's largest sample:
+
+| Factor | No offset | An offset of 1,000 |
+|---|---|---|
+| 4 | 7e-7 | 9e-6 |
+| 10 | 2e-6 | 5e-5 |
+| 100 | 7e-5 | 2e-3, twice the noise |
+| 1,000 | 3e-2 | 0.4 |
+
+By the weights, the two are within 5 epsilons of float32 times the root of their number (20 times the factor, and one).
 
 scipy pads the weights with zeros, so one sample of its result may read a sample by a weight of zero, and is NaN where that one is NaN or infinite. The Rust API sums only the weights there are, so such a sample is the sum of the others.
 
-Tests: `tests/rust_api/test_process.py::TestDecimate::test_scipys_designs`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestDecimate::test_a_missing_sample_reaches_its_weights`.
+Tests: `tests/rust_api/test_process.py::TestDecimate::test_scipys_designs`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestDecimate::test_single_samples_are_filtered_in_float64`; `tests/rust_api/test_process.py::TestDecimate::test_a_missing_sample_reaches_its_weights`.
 
 ### Interpolation is linear, between distinct labels
 
 `Patch::interpolate` gives dascore's `kind="linear"`, and `Patch::resample` its `interp_kind="linear"` and `window=None`; the others are not offered. Where two labels of the dimension are one, or there is only one, scipy divides by zero and gives NaN or infinities; the Rust API refuses them, and positions that are not finite, as `Kind::Parameter`. It reckons with the labels and what rides them in float64, where numpy reckons in float32 with float32 labels: a float32 sample may differ there in its last bit, and a float32 coordinate riding such a dimension becomes float64.
 
 Tests: `tests/rust_api/test_process.py::TestInterpolate::test_refusals`; `tests/rust_api/test_process.py::TestInterpolate::test_single_labels`.
+
+### Times are interpolated counted from the first
+
+`interpolate`, and the interpolation `resample` ends with, count times in nanoseconds from the dimension's first label. dascore hands scipy nanoseconds since 1970, which float64 holds to 256 ns today, so its positions are rounded by up to 128 ns and the samples' own times do not give the samples back. On 100,000 samples of white noise of deviation 1, dascore's largest error is 1e-4 at 100 Hz, 9e-4 at 1 kHz, 8e-3 at 10 kHz and 0.9 at 1 MHz; the Rust API's is float64's rounding.
+
+Tests: `tests/rust_api/test_process.py::TestInterpolate::test_the_samples_at_their_own_times`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
+### `resample` keeps the fractions of a nanosecond
+
+`Patch::resample` along times reckons with the exact step (976562.5 ns at 1024 Hz) and the exact period (1/30 s for 30 Hz), and its labels are the exact grid's, each cut down to its nanosecond as any exact time coordinate's is. dascore cuts the step and the new step to whole nanoseconds and multiplies the cut, so its labels drift off the samples under them:
+
+| An hour at | To | dascore's last label is off by | Largest error of a 10 Hz sinusoid of amplitude 1 |
+|---|---|---|---|
+| 1024 Hz | 512 Hz, and a sample fewer | 1.95 ms, a sample | 0.12 |
+| 1024 Hz | 100 Hz | 2.16 ms, 0.2 samples | 0.13 |
+| 300 Hz | 100 Hz | 0.36 ms, 0.04 samples | 0.02 |
+| 100 Hz | 200 Hz | 0 | 2e-11 |
+
+The labels are in nanoseconds whatever the unit of the dimension's, where dascore cuts them to a coarser unit too. The period of a plain float is the simplest fraction within two units in its last place.
+
+Tests: `tests/rust_api/test_process.py::TestResample::test_long_records`; `tests/rust_api/test_process.py::TestResample::test_times`; `tests/rust_api/test_process.py::TestResample::test_coarse_times`.
+
+### `resample` gives the period asked for
+
+Where the record holds no whole number of periods, `Patch::resample` makes the nearest number of samples and interpolates them at the period. dascore skips the interpolation where the two numbers are within a hundred thousandth of one another, which any are from 50,000 samples on: an hour at 100 Hz, both ends included, comes back every 20000055 ns where 20 ms was asked for, its last label half a sample off. The Rust API skips it within a thousandth of a sample. The interpolation is linear, as dascore's is for shorter records: halfway between two samples it takes 5% off a sinusoid of a tenth of the new rate, and 19% off one of a fifth. A period that fits the record a whole number of times needs none.
+
+Along a falling dimension dascore interpolates at no sample, and the result is empty. The Rust API steps from the first label to the last.
+
+Tests: `tests/rust_api/test_process.py::TestResample::test_the_period_asked_for`; `tests/rust_api/test_process.py::TestResample::test_falling_labels`.
 
 ### `resample` transforms float32 along any axis in float32
 
@@ -443,6 +481,12 @@ Test: `tests/rust_api/test_process.py::TestResample::test_coordinates`.
 `Patch::dft` gives dascore's `output="FFT"`; its amplitude, power and density outputs, and `db`, are not offered. The Rust API runs the engine's transforms along one axis after another, for float32 data and for samples not finite too, where dascore runs scipy's over all the axes at once: each sample is within 4 epsilons of the data's float, times log2 of the number of samples, times the largest magnitude of the result. `hilbert` and `envelope` agree as closely. A trace holding NaN or an infinity is NaN throughout, where scipy may give infinities.
 
 Test: `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
+### Steps and rates keep the fractions of a nanosecond
+
+The Rust API's methods reckon with the exact step of a dimension of times, 976562.5 ns at 1024 Hz. dascore takes the step its coordinate shows, rounded to whole nanoseconds: a relative error of 5e-7 at 1024 Hz and 4e-5 at 204.8 kHz. `dft`'s frequencies are off by as much in dascore, the highest of an hour at 1024 Hz by one of its bins, and so are its scale, the derivatives and integrals of `differentiate` and `integrate`, and the corners of `pass_filter` and `notch_filter`. `correlate` multiplies the cut step by a lag's number, so its lags are 1.8 ms off at the end of an hour at 1024 Hz; the Rust API's are the exact grid's.
+
+Test: `tests/rust_api/test_process.py::TestAsDascore::test_steps_of_no_whole_nanosecond`.
 
 ### `idft` says what is wrong with a spectrum it cannot invert
 

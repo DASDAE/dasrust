@@ -8,15 +8,13 @@ use dasrust_core::kernels::design;
 use dasrust_core::kernels::edges::Mode;
 use dasrust_core::kernels::filter::Sections;
 use dasrust_core::kernels::lanes;
-use dasrust_core::kernels::ops::Float;
-use dasrust_core::kernels::samples;
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape;
 
 use super::call::{Arg, Call};
-use super::filter::{padded, unstable};
+use super::filter::{filtered, padded, unstable};
 use super::rate::unsegmented;
-use super::{PLACED, by_float, refused, regridded};
+use super::{PLACED, by_float, fits, refused, regridded};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
 use crate::error::{Error, Result};
@@ -102,18 +100,21 @@ impl Patch {
         let held = Arc::new(self.coords().clone());
         let coords = reshape::decimate(&held, &[(dim.into(), step)], MAX_INDEX_RUNS)?;
         let mut coords = CoordManager::clone(&coords);
+        let every = |data: &Data| {
+            let whole = self.shape().iter().map(|&n| Indexer::Span(0..n));
+            let mut picks: Vec<Indexer> = whole.collect();
+            picks[axis] = Indexer::Positions((0..self.shape()[axis]).step_by(factor).collect());
+            data.taken(&picks)
+        };
         let data = match options.filter {
-            None => {
-                let every = (0..self.shape()[axis]).step_by(factor).collect();
-                let whole = self.shape().iter().map(|&n| Indexer::Span(0..n));
-                let mut picks: Vec<Indexer> = whole.collect();
-                picks[axis] = Indexer::Positions(every);
-                self.data().taken(&picks)?
-            }
+            None => every(self.data())?,
             Some(filter) => {
                 unsegmented(self.coords(), dim, "filtered decimate")?;
                 coords = regridded(coords, dim)?;
-                thinned(self.data(), axis, factor, filter)?
+                match filter {
+                    Antialias::Iir => every(&smoothed(self.data(), axis, factor)?)?,
+                    Antialias::Fir => weighed(self.data(), axis, factor)?,
+                }
             }
         };
         let filter = |of: &Decimate| of.filter.map_or(Arg::Null, |f| f.name().into());
@@ -125,57 +126,37 @@ impl Patch {
     }
 }
 
-/// Every `factor`-th of the filtered samples, as scipy's `decimate` filters
-/// them: by the sections in the data's float, or by the weights over the
-/// samples and zeros past the ends.
-fn thinned(data: &Data, axis: usize, factor: usize, filter: Antialias) -> Result<Data> {
-    let (dense, float) = data.floats()?;
-    let corner = 1.0 / factor as f64;
-    let out = match filter {
-        Antialias::Iir => {
-            let designed = design::chebyshev(8, 0.05, 0.8 * corner)?;
-            let sections = match float {
-                Float::F32 => Sections::single(&designed),
-                _ => Sections::new(designed, true),
-            };
-            let sections = sections.ok_or_else(|| failed(&unstable()))?;
-            padded(dense.shape()[axis], sections.edge).map_err(|e| failed(&e))?;
-            by_float!(float, T => {
-                let x = lanes::view::<T>(&dense).expect(PLACED);
-                // an array of no lane has none to filter
-                let filtered = match x.is_empty() {
-                    true => x.to_owned(),
-                    false => sections.filtered_any(&x, axis).expect("lanes past the extension"),
-                };
-                lanes::dense_of(samples::taken(&filtered.view(), axis, factor))
-            })
-        }
-        Antialias::Fir => {
-            if factor == 1 {
-                let why = "Invalid cutoff frequency: frequencies must be greater than 0 and \
-                    less than fs/2.";
-                return Err(failed(&refused(Kind::Value, why)));
-            }
-            let room = factor
-                .checked_mul(20)
-                .map(|n| Vec::<f64>::new().try_reserve_exact(n));
-            if !matches!(room, Some(Ok(()))) {
-                let message = format!("The weights of a factor of {factor} do not fit in memory.");
-                return Err(refused(Kind::Memory, message));
-            }
-            let pass = Correlation {
-                axis,
-                weights: design::windowed_sinc(10 * factor, corner),
-                mode: Mode::Constant,
-                cval: 0.0,
-                ends: None,
-            };
-            by_float!(float, T => {
-                let x = lanes::view::<T>(&dense).expect(PLACED);
-                lanes::dense_of(pass.thinned(&x, factor))
-            })
-        }
+/// The samples filtered as scipy's `decimate` filters them by default, but
+/// float32 ones in float64, as `pass_filter` filters them.
+fn smoothed(data: &Data, axis: usize, factor: usize) -> Result<Data> {
+    let designed = design::chebyshev(8, 0.05, 0.8 / factor as f64)?;
+    let sections = Sections::new(designed, true).ok_or_else(|| failed(&unstable()))?;
+    padded(data.shape()[axis], sections.edge).map_err(|e| failed(&e))?;
+    filtered(data, axis, &sections)
+}
+
+/// Every `factor`-th sample of those scipy's weights make of the samples
+/// and zeros past the ends.
+fn weighed(data: &Data, axis: usize, factor: usize) -> Result<Data> {
+    if factor == 1 {
+        let why = "Invalid cutoff frequency: frequencies must be greater than 0 and less than \
+                   fs/2.";
+        return Err(failed(&refused(Kind::Value, why)));
+    }
+    let what = format!("The weights of a factor of {factor}");
+    fits(factor.checked_mul(20), &what)?;
+    let pass = Correlation {
+        axis,
+        weights: design::windowed_sinc(10 * factor, 1.0 / factor as f64),
+        mode: Mode::Constant,
+        cval: 0.0,
+        ends: None,
     };
+    let (dense, float) = data.floats()?;
+    let out = by_float!(float, T => {
+        let x = lanes::view::<T>(&dense).expect(PLACED);
+        lanes::dense_of(pass.thinned(&x, factor))
+    });
     Data::made(out, float)
 }
 

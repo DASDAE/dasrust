@@ -31,7 +31,7 @@ use dasrust_core::manager::CoordManager;
 use dasrust_core::plan::output::{Member, Mode};
 use dasrust_core::relation::defs::Bound as Edge;
 use dasrust_core::relation::{AttrValues, CoordCol, Family, Kind, Relation, Resolver};
-use dasrust_core::values::{CoordDType, Num};
+use dasrust_core::values::{CoordDType, DType, Num};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
@@ -847,7 +847,11 @@ fn data<'py>(
     let text = sources
         .iter()
         .any(|s| matches!(s.dtype.dtype.kind(), 'O' | 'U' | 'S'));
-    let (dtype, cast) = match sources.iter().all(|s| s.dtype == first) && !text {
+    // members joined take numpy's dtype of their join, in native byte order
+    let native =
+        !first.big_endian && !matches!(&first.dtype, DType::Opaque(o) if o.descr.starts_with('>'));
+    let alike = sources.iter().all(|s| s.dtype == first) && (native || sources.len() == 1);
+    let (dtype, cast) = match alike && !text {
         true => (first, Coded::same(None)),
         false => {
             // promoted a member at a time, each rounded where that chain

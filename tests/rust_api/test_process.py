@@ -1477,6 +1477,7 @@ CALLS = dict(
             *("correlate", _same_transform, {"distance": 1}, {"time": 3}, {"shot": 0}),
             *({"time": np.array([2, 0])}, {"time": -1}, {"distance": 500}, {"tim": 1}),
             *({"distance": np.array([], "int64")}, {"distance": 1.0}),
+            *({"distance": 3 * q("ft")}, {"distance": 1e300}),
             samples=(True,),
             normalize=(False, True),
         ),
@@ -1485,6 +1486,7 @@ CALLS = dict(
             *({"distance": np.array([2.0, 4.0])}, {"distance": 2 * q("m")}),
             *({"distance": None}, {"distance": 5 * q("ft")}, {"distance": 2 * q("s")}),
             *({"time": _time(5).values[1::2]}, {"time": 0.01}, {"offset": 3.0}),
+            *({dim: 30 * q("percent")} for dim in ("time", "distance")),
             lag_dim=(None, "time", "distance"),
         ),
     )

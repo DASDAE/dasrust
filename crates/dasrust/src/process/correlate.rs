@@ -20,7 +20,7 @@ use dasrust_core::values::text::{py_list, py_repr};
 use dasrust_core::values::{Column, DType, FloatTy, Num};
 use ndarray::{ArrayD, IxDyn};
 
-use super::along::{converted, whole};
+use super::along::{converted, percent, whole};
 use super::amount::Amount;
 use super::built::{built, put};
 use super::call::{Arg, Call};
@@ -218,15 +218,28 @@ fn chosen(
     let given = match sources {
         Sources::All => coord.labels()?.clone(),
         Sources::One(amount) => {
-            let number = Num::from(converted(coord, dim, amount)?);
+            let number = match percent(amount) {
+                // a position, whatever its units
+                _ if counted => amount.parts().0.into(),
+                Some(percent) => compatible(coord, Bound::Percent(percent), false)?
+                    .expect("a percent of the labels' span"),
+                None => Num::from(converted(coord, dim, amount)?),
+            };
             Column::from_nums(&number.dtype(), [number]).expect("a number")
         }
         Sources::Each(labels) => column(labels)?,
     };
     let (query, labels, units) = match counted {
         true => {
-            let at = given.nums().map(|at| Ok(whole(at.as_f64())? as i64));
-            (Next::Samples(at.collect::<Result<_>>()?), given, None)
+            let (first, last) = (i64::MIN as i128, i64::MAX as i128);
+            let at = given
+                .nums()
+                .map(|at| Ok(whole(at.as_f64())?.clamp(first, last) as i64));
+            let units = match sources {
+                Sources::One(amount) => amount.parts().1.map(Into::into),
+                _ => None,
+            };
+            (Next::Samples(at.collect::<Result<_>>()?), given, units)
         }
         false => {
             let mut values = vec![];

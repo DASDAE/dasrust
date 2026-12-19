@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use dasrust_core::coords::Coord;
 use dasrust_core::coords::build::labelled;
+use dasrust_core::coords::exact_grid::ExactGrid;
 use dasrust_core::coords::numbers::zero;
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::error::Kind;
@@ -18,7 +19,7 @@ use dasrust_core::manager::build::Input;
 use dasrust_core::manager::reshape::{disassociate, nested};
 use dasrust_core::units::{joined, num::Num as Number, registry::Reads};
 use dasrust_core::values::{Column, DType, IntTy, Num};
-use ndarray::{ArrayD, IxDyn};
+use ndarray::IxDyn;
 
 use super::along::samples;
 use super::amount::Amount;
@@ -26,11 +27,11 @@ use super::built::{built, put};
 use super::call::Call;
 use super::grown::gridded;
 use super::interpolate::numbers;
-use super::rate::even;
+use super::rate::{even, fractional};
 use super::spectrum::{complexes, forward, steps};
 use super::units::pints;
 use super::window::{held, stride, too_small, window};
-use super::{PLACED, by_float, refused};
+use super::{PLACED, by_float, fits, refused, roomy};
 use crate::attrs::{Attrs, Value};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
@@ -143,10 +144,7 @@ impl Patch {
             return Err(too_small(dim, size as i128, 2, None));
         }
         let step = steps(held, &[dim.to_string()])?[0];
-        let frequencies: Vec<f64> = {
-            let apart = 1.0 / (nfft as f64 * step.as_f64());
-            (0..=nfft / 2).map(|bin| bin as f64 * apart).collect()
-        };
+        let (frequencies, cycles) = windows::frequencies(nfft, step.as_f64());
         let op = windows::Stft {
             axis,
             size,
@@ -154,7 +152,7 @@ impl Patch {
             nfft,
             taper: options.taper.samples(size),
             step: step.as_f64(),
-            cycles: frequencies.iter().map(|f| f * step.as_f64()).collect(),
+            cycles,
         };
         let coords = stacked(held, dim, &op, frequencies)?;
         let attrs = self.stacked_attrs(dim, &op)?;
@@ -207,6 +205,10 @@ impl Patch {
             whole(format!("_tile_stride_{dim}"))?,
             whole(format!("_stft_mfft_{dim}"))?,
         );
+        if nfft < taper.len() {
+            return Err(uncut("has transforms shorter than the windows"));
+        }
+        fits(Some(nfft), &format!("The {nfft} samples of a transform"))?;
         let labels = held.coord(&source(&dim))?.clone();
         let restored = unstacked(held, &dim, labels.clone())?;
         let ft_dim = forward(&dim);
@@ -227,7 +229,7 @@ impl Patch {
                 refused(Kind::Parameter, message)
             })?,
             step,
-            cycles: (0..=nfft / 2).map(|bin| bin as f64 / nfft as f64).collect(),
+            cycles: windows::frequencies(nfft, step).1,
         };
         let first = bins.len() <= op.cycles.len()
             && (bins.iter().zip(&op.cycles))
@@ -329,7 +331,9 @@ fn stacked(
         true => vec![],
         false => vec![&start, &stop],
     };
-    let mut claimed = bounds.into_iter().chain([&index, &source, &analysis]);
+    // dascore lays the windows' samples along the offsets on the way
+    let offset = format!("{dim}_offset");
+    let mut claimed = (bounds.into_iter()).chain([&index, &offset, &source, &analysis]);
     if let Some(taken) = claimed.find(|name| coords.entry(name).is_some()) {
         let message = format!("The patch already has a coordinate called {taken}.");
         return Err(refused(Kind::Parameter, message));
@@ -423,6 +427,21 @@ fn labels_at(coord: &Arc<NumericCoord>, starts: &[i64], shift: i64) -> Result<Co
 /// The edges of the cells the windows cover, half a step past their first
 /// and last samples.
 fn cells(coord: &Arc<NumericCoord>, starts: &[i64], size: usize) -> Result<(Column, Column)> {
+    if let Some(grid) = fractional(coord) {
+        // the grid at half samples, so windows that meet share their edge
+        let (den, phase) = (2 * grid.den, 2 * grid.phase);
+        let halves = ExactGrid::new(grid.origin, grid.num, den, grid.count, 0, phase)?;
+        let edges = |shift: i64| {
+            let at: Vec<i64> = starts.iter().map(|at| 2 * (at + shift) - 1).collect();
+            halves.labels(&at, coord.num_dtype())
+        };
+        let (first, last) = (edges(0)?, edges(size as i64)?);
+        return Ok(if grid.num < 0 {
+            (last, first)
+        } else {
+            (first, last)
+        });
+    }
     let first = labels_at(coord, starts, 0)?;
     let last = labels_at(coord, starts, size as i64 - 1)?;
     let step = coord.step.expect("the step of an even grid");
@@ -456,6 +475,7 @@ fn spectra(data: &Data, op: &windows::Stft) -> Result<Data> {
     if dense.size() == 0 {
         return Err(refused(Kind::Value, "need at least one array to stack"));
     }
+    roomy(&op.shape(dense.shape()), 2)?;
     let out = by_float!(float, T => {
         let x = lanes::view::<T>(&dense).expect(PLACED);
         op.of_any(&x).expect("windows that tile the dimension")
@@ -467,6 +487,9 @@ fn spectra(data: &Data, op: &windows::Stft) -> Result<Data> {
 /// `starts`, the windows along the axis `along` of the data.
 fn blended(data: &Data, op: &windows::Istft, starts: &[f64], along: usize) -> Result<Data> {
     let (complex, float) = complexes(data)?;
+    if complex.size() == 0 {
+        return Err(refused(Kind::Value, "need at least one array to stack"));
+    }
     let places = op
         .places(starts)
         .ok_or_else(|| uncut("has windows stft did not cut, or one of them twice"))?;
@@ -476,13 +499,9 @@ fn blended(data: &Data, op: &windows::Istft, starts: &[f64], along: usize) -> Re
         // the windows last, as the engine takes them
         let mut order: Vec<usize> = (0..x.ndim()).filter(|a| *a != along).collect();
         order.push(along);
-        let whole = op.filled(&x.permuted_axes(IxDyn(&order)), &places);
-        let whole = whole.expect("windows stft cut");
-        let shape = op.shape(whole.shape());
-        match whole.is_empty() {
-            true => lanes::dense_of::<T>(ArrayD::default(IxDyn(&shape))),
-            false => op.of_any(&whole.view()).expect("windows that tile the dimension"),
-        }
+        let x = x.permuted_axes(IxDyn(&order));
+        roomy(&op.shape(x.shape()), 1)?;
+        op.of_any(&x, &places).expect("windows stft cut")
     });
     Data::made(out, real)
 }

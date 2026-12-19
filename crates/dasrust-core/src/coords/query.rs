@@ -174,34 +174,43 @@ pub enum Next {
     Values(Vec<Num>),
 }
 
+fn unsorted() -> Error {
+    let msg = "Coords must be sorted to use get_next_index, {} is not.";
+    Error::new(Kind::Coord, msg, vec![Arg::This])
+}
+
+/// `get_next_index(samples=True)` of a coordinate of any labels, `n` of
+/// them, `sorted` or refused: negative positions count from the end.
+pub fn next_samples(
+    sorted: bool,
+    n: i64,
+    mut array: Vec<i64>,
+    allow_out: bool,
+) -> Result<Vec<i64>> {
+    if !sorted {
+        return Err(unsorted());
+    }
+    if !allow_out {
+        for x in array.iter_mut().filter(|x| **x < 0) {
+            *x += n;
+        }
+        if array.iter().any(|x| !(0..n).contains(x)) {
+            return Err(out_of_bounds(Column::i64s(array)));
+        }
+    }
+    Ok(array)
+}
+
 pub fn next_index(
     coord: &NumericCoord,
     query: Next,
     allow_out: bool,
     relative: bool,
 ) -> Result<Vec<i64>> {
-    if !coord.sorted()? {
-        let msg = "Coords must be sorted to use get_next_index, {} is not.";
-        return Err(Error::new(Kind::Coord, msg, vec![Arg::This]));
-    }
-    let n = coord.len()? as i64;
+    let (sorted, n) = (coord.sorted()?, coord.len()? as i64);
     match query {
-        Next::Samples(mut array) => {
-            let (lo, hi) = (0, n - 1);
-            if !allow_out {
-                for x in array.iter_mut().filter(|x| **x < 0) {
-                    *x += hi + 1;
-                }
-            }
-            let outside = array.iter().any(|x| *x > hi || *x < lo);
-            if outside && !allow_out {
-                return Err(out_of_bounds(Column::i64s(array.clone())));
-            }
-            if outside {
-                return Ok(array);
-            }
-            Ok(array.iter().map(|x| (*x).clamp(lo, hi)).collect())
-        }
+        Next::Samples(array) => next_samples(sorted, n, array, allow_out),
+        Next::Values(_) if !sorted => Err(unsorted()),
         Next::Values(values) => {
             let mut compat = vec![];
             for v in values {

@@ -6,17 +6,25 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ### Python package
 
+- A spool's first read leaves a directory index that exists as it stands, whichever of the Python package and the Rust API built or added to it: under the decode the index records, it scans and writes nothing, and only `update()` does. A directory with no index still gets one on the first read.
+- An index 0.0.1 wrote (version 3) is added to in place, as before, and its first update reads each file again, once, to record which reader read it. One that cannot be written is read as it stands, nothing added.
+- Over an index the Rust API built, `update(paths=...)` reads those paths alone, with no warning, and an update of a read-only archive with nothing changed succeeds, writing nothing.
+- An update of an index that cannot be written names it: `InvalidIndexError`, "Cannot write the index …/.dasrust_index.sqlite3: attempt to write a readonly database".
 - Fixed: `Spool.io.to_xarray` refuses a directory's file of labels off the grid from the index, without reading it and giving its `SnapWarning` first, as dascore does (#20).
 - Fixed: a process whose `scan` or `scan_to_df` raised while its progress bar was showing no longer hangs at exit (#19).
 
 ### Rust API
 
+- Directory spools, with the `index` feature (`features = ["index"]`, not a default): `Spool::open(dir)` and `open_with(dir, &Open)` open the index dasrust's Python keeps for the directory, in the same file, as it stands, or build one where there is none, and `Spool::update()` brings it up to date. An open writes nothing to an index that exists, whatever `Open` asks, save to bring one of an older version up to this one (a version 3 index is added to, an older one built again). An update is refused where another has scanned the index again under another decode since the open. They select, merge and load as memory spools do; `skipped()` lists the files that give no member, and why.
+- `Open`, `Decode`, `Skipped`, `Error::Decode`, `Kind::InvalidSpool` and `INDEX_VERSION`.
+- `iter` and `load_all` skip a missing member (`Kind::MissingPatch`), as dascore's iteration skips a `MissingPatchError`, but with no warning where dascore warns "Skipping patch at index k (see #583): …": one a selection left with no sample, and one whose file, rewritten since the index was updated, no longer holds its patch. `get` gives `Kind::MissingPatch` for it. A file that is gone (`Error::Io`, naming it), is of another format now, or holds several patches where the index recorded one (`Error::Declined`, saying so) is an error they do not skip.
 - `Patch::pass_filter`: dascore's Butterworth filter along a dimension, its limits plain numbers or numbers of units, its sections designed in Rust.
 - `Patch::notch_filter`: dascore's notch at a frequency along one or more dimensions.
 - `Patch::detrend`, `demean`, `standardize`, `normalize`, `taper`, `differentiate` and `integrate`: dascore's methods of those names, samples missing (NaN) included.
 - `Patch::decimate`, `interpolate` and `resample`: dascore's methods of those names, `interpolate` linear only, and `resample` with no window.
 - `Patch::hilbert`, `envelope`, `stalta`, `dft` and `idft`: dascore's methods of those names, `dft` with dascore's `output="FFT"` only.
-- `Data` and `Patch` hold complex samples, viewed as `Complex<f32>` or `Complex<f64>`, which the crate re-exports.
+- `Data` and `Patch` hold complex samples, viewed as `Complex<f32>` or `Complex<f64>`, which the crate re-exports. `Element` covers them, so it no longer implies `ArrowNativeType`: name that bound beside it where it is needed.
+- Fixed: `Error::Declined` reads as a sentence where a native reader declines a file over one of the engine's refusals (#31). The engine's message is filled, as for a miniSEED 3 file whose time grid passes the `datetime64[ns]` range; it showed the message's template and arguments. An AP Sensing file whose positions lie further apart than their integer type holds is declined for `positions whose span wraps`; it showed the refusal's Rust debug form.
 - `Patch::stft` and `istft`: dascore's methods of those names, for real data along one dimension.
 - `Patch::correlate`: dascore's method of that name, with sources among the patch's own traces.
 

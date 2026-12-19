@@ -114,7 +114,7 @@ pub fn floor(conn: &Connection) -> Result<i64> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS patch_row_floor (key INTEGER PRIMARY KEY \
          CHECK (key = 0), next_row INTEGER NOT NULL) STRICT;\
-         INSERT OR IGNORE INTO patch_row_floor \
+         INSERT OR IGNORE INTO patch_row_floor (key, next_row) \
          SELECT 0, coalesce(max(patch_row), 0) + 1 FROM patches;\
          UPDATE patch_row_floor SET next_row = max(next_row, \
          (SELECT coalesce(max(patch_row), 0) + 1 FROM patches));",
@@ -136,12 +136,15 @@ pub fn raise_floor(conn: &Connection, next: i64) -> Result<()> {
 struct Column {
     name: String,
     units: Option<String>,
+    /// Brought by provisional rows alone.
+    provisional: bool,
 }
 
 /// The `attr_meta` rows by key, and every column name taken.
 fn attr_meta(conn: &Connection) -> Result<(HashMap<Key, Column>, HashSet<String>)> {
-    let mut stmt =
-        conn.prepare_cached("SELECT attr_name, value_kind, column_name, units FROM attr_meta")?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT attr_name, value_kind, column_name, units, provisional IS 1 FROM attr_meta",
+    )?;
     let mut rows = stmt.query([])?;
     let mut map = HashMap::new();
     let mut taken = HashSet::new();
@@ -155,6 +158,7 @@ fn attr_meta(conn: &Connection) -> Result<(HashMap<Key, Column>, HashSet<String>
                 Column {
                     name: column,
                     units,
+                    provisional: row.get(4)?,
                 },
             );
         }
@@ -178,12 +182,20 @@ fn plan_holds(conn: &Connection, plan: &UnitPlan) -> Result<bool> {
 }
 
 /// The column of each key, in first-seen order, adding the missing ones
-/// with the plan's units.
-fn attr_columns(conn: &Connection, keys: &[Key], plan: &UnitPlan) -> Result<HashMap<Key, String>> {
+/// with the plan's units; those of `settled` (a row not provisional holds
+/// them) are marked so, and the rest provisional where new.
+fn attr_columns(
+    conn: &Connection,
+    keys: &[Key],
+    settled: &HashSet<&Key>,
+    plan: &UnitPlan,
+) -> Result<HashMap<Key, String>> {
     let (meta, mut taken) = attr_meta(conn)?;
+    let made = insert_sql("attr_meta", &columns_of("attr_meta"));
     let mut out = HashMap::new();
     for key in keys {
         let canonical = plan.canonical.get(key).cloned().flatten();
+        let provisional = !settled.contains(key);
         match meta.get(key) {
             Some(column) => {
                 if column.units.is_none() && canonical.is_some() {
@@ -191,6 +203,25 @@ fn attr_columns(conn: &Connection, keys: &[Key], plan: &UnitPlan) -> Result<Hash
                         "UPDATE attr_meta SET units = ? WHERE attr_name = ? AND value_kind = ?",
                         rusqlite::params![canonical, key.0, key.1.name()],
                     )?;
+                }
+                // settled, it takes its place after the attrs before it, as
+                // a write of a full host alone would have made it now
+                if !provisional && column.provisional {
+                    let units = match column.units.is_none() {
+                        true => canonical.clone(),
+                        false => column.units.clone(),
+                    };
+                    let mut unmade = conn.prepare_cached(
+                        "DELETE FROM attr_meta WHERE attr_name = ? AND value_kind = ?",
+                    )?;
+                    unmade.execute(rusqlite::params![key.0, key.1.name()])?;
+                    conn.prepare_cached(&made)?.execute(rusqlite::params![
+                        key.0,
+                        key.1.name(),
+                        column.name,
+                        units,
+                        provisional
+                    ])?;
                 }
                 out.insert(key.clone(), column.name.clone());
             }
@@ -204,10 +235,13 @@ fn attr_columns(conn: &Connection, keys: &[Key], plan: &UnitPlan) -> Result<Hash
                 }
                 taken.insert(column.clone());
                 conn.execute_batch(&schema::add_column("attrs", &column, store_of(key.1)))?;
-                conn.execute(
-                    "INSERT INTO attr_meta VALUES (?, ?, ?, ?)",
-                    rusqlite::params![key.0, key.1.name(), column, canonical],
-                )?;
+                conn.prepare_cached(&made)?.execute(rusqlite::params![
+                    key.0,
+                    key.1.name(),
+                    column,
+                    canonical,
+                    provisional
+                ])?;
                 out.insert(key.clone(), column);
             }
         }
@@ -226,6 +260,104 @@ pub fn delete(conn: &Connection, paths: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// The decode the index records its files were read under: the snap, as
+/// JSON, and the `max_shift`.
+pub fn decode(conn: &Connection) -> Result<(Option<String>, Option<f64>)> {
+    let sql = "SELECT snap, max_shift FROM meta_data";
+    Ok(conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+}
+
+/// Whether some attr only provisional rows have brought.
+pub fn holds_provisional_attrs(conn: &Connection) -> Result<bool> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM attr_meta WHERE provisional = 1)";
+    Ok(conn.query_row(sql, [], |r| r.get(0))?)
+}
+
+/// Drop the attrs only provisional rows brought that no row holds now, as
+/// a full update leaves them once it has read those rows' sources again:
+/// their `attr_meta` rows and their columns.
+pub fn prune_provisional_attrs(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("SELECT column_name FROM attr_meta WHERE provisional = 1")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut dead = vec![];
+    for column in columns {
+        let col = quote(&column);
+        let held: bool = conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM attrs WHERE {col} IS NOT NULL)"),
+            [],
+            |r| r.get(0),
+        )?;
+        if !held {
+            conn.execute("DELETE FROM attr_meta WHERE column_name = ?", [&column])?;
+            dead.push(column);
+        }
+    }
+    match dead.as_slice() {
+        [] => Ok(()),
+        [one] => Ok(conn.execute_batch(&format!("ALTER TABLE attrs DROP COLUMN {}", quote(one)))?),
+        _ => attrs_without(conn, &dead),
+    }
+}
+
+/// Make the attrs table again without the columns `dead`: its rows copied
+/// once, where a drop of each column rewrites them all.
+fn attrs_without(conn: &Connection, dead: &[String]) -> Result<()> {
+    let mut stmt =
+        conn.prepare("SELECT name, type FROM pragma_table_info('attrs') ORDER BY cid")?;
+    let kept: Vec<(String, String)> = (stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?)
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?
+        .into_iter()
+        .filter(|(name, _)| !dead.contains(name))
+        .collect();
+    let table = schema::table("attrs").expect("the schema holds attrs");
+    let mut parts: Vec<String> = (kept.iter())
+        .map(|(name, store)| format!("{} {store}", quote(name)))
+        .collect();
+    parts.extend(table.constraints.iter().map(|c| c.to_string()));
+    let names: Vec<String> = kept.iter().map(|(name, _)| quote(name)).collect();
+    let names = names.join(", ");
+    conn.execute_batch(&format!(
+        "CREATE TABLE attrs_kept ({}) STRICT; \
+         INSERT INTO attrs_kept ({names}) SELECT {names} FROM attrs; \
+         DROP TABLE attrs; ALTER TABLE attrs_kept RENAME TO attrs;",
+        parts.join(", ")
+    ))?;
+    Ok(())
+}
+
+/// The records a write keeps: all but the provisional ones of sources the
+/// index holds settled under the same stats. Where such a source records
+/// no reader, as in an index of version 3, the record's reader is recorded
+/// for it, its rows kept: a kernel that reads the file now read it then.
+fn unsettling<'a>(conn: &Connection, records: &'a [Source]) -> Result<Vec<&'a Source>> {
+    let mut settled = conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM sources WHERE base_uri = '' AND source_path = ? \
+         AND provisional IS NOT 1 AND mtime_ns = ? AND size_bytes = ?)",
+    )?;
+    let mut reader = conn.prepare_cached(
+        "UPDATE sources SET native = ? WHERE base_uri = '' AND source_path = ? \
+         AND native IS NULL",
+    )?;
+    let mut out = Vec::with_capacity(records.len());
+    for s in records {
+        let kept = match (s.provisional, s.mtime_ns, s.size_bytes) {
+            (true, Some(mtime), Some(size)) => {
+                let params = rusqlite::params![s.path, mtime, size];
+                !settled.query_row(params, |r| r.get::<_, bool>(0))?
+            }
+            _ => true,
+        };
+        if kept {
+            out.push(s);
+        } else {
+            reader.execute(rusqlite::params![s.native, s.path])?;
+        }
+    }
+    Ok(out)
+}
+
 /// What a write did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Wrote {
@@ -235,11 +367,14 @@ pub enum Wrote {
 }
 
 /// Insert or replace sources and everything they hold (`write_sources`);
-/// nothing is written where the plan no longer holds.
+/// nothing is written where the plan no longer holds. A provisional record
+/// of a source the index holds settled, of the same stats, is left out: a
+/// full update indexed the same file since the native-only one planned it.
 pub fn write(conn: &Connection, records: &[Source], plan: &UnitPlan) -> Result<Wrote> {
     if !plan_holds(conn, plan)? {
         return Ok(Wrote::Stale);
     }
+    let records = unsettling(conn, records)?;
     let first_row = floor(conn)?;
     let paths: Vec<&str> = records.iter().map(|s| s.path.as_str()).collect();
     delete(conn, &paths)?;
@@ -254,7 +389,20 @@ pub fn write(conn: &Connection, records: &[Source], plan: &UnitPlan) -> Result<W
             keys.push((a.name.clone(), a.kind));
         }
     }
-    let columns = attr_columns(conn, &keys, plan)?;
+    // a key is settled by a value a settled row keeps in its column, NaN,
+    // which SQLite stores as NULL, among them: dascore keeps a column of
+    // NULLs
+    let held: HashSet<(&str, Kind)> = (records.iter().filter(|s| !s.provisional))
+        .flat_map(|s| &s.patches)
+        .flat_map(|p| &p.attrs)
+        .filter(|a| plan.keeps(a))
+        .map(|a| (a.name.as_str(), a.kind))
+        .collect();
+    let settled: HashSet<&Key> = keys
+        .iter()
+        .filter(|k| held.contains(&(k.0.as_str(), k.1)))
+        .collect();
+    let columns = attr_columns(conn, &keys, &settled, plan)?;
     let mut source_row = one_int(conn, "SELECT max(source_row) FROM sources")?.map_or(1, |x| x + 1);
     let mut patch_row = first_row;
     let total: usize = records.iter().map(|s| s.patches.len()).sum();
@@ -269,7 +417,7 @@ pub fn write(conn: &Connection, records: &[Source], plan: &UnitPlan) -> Result<W
         let mut groups: Vec<(Vec<&str>, Vec<Vec<Sql>>)> = vec![];
         let mut group_of: HashMap<Vec<&str>, usize> = HashMap::new();
         let mut links: Vec<(i64, &Coord)> = vec![];
-        for s in records {
+        for s in &records {
             sources.execute(params_from_iter([
                 Sql::Integer(source_row),
                 Sql::Text(String::new()),
@@ -280,6 +428,8 @@ pub fn write(conn: &Connection, records: &[Source], plan: &UnitPlan) -> Result<W
                 int(s.size_bytes),
                 text(dump_path_attrs(&s.path_attrs).as_deref()),
                 Sql::Null,
+                Sql::Integer(s.provisional as i64),
+                Sql::Integer(s.native as i64),
             ]))?;
             for p in &s.patches {
                 let [t0, t1] = p.time_envelope();
@@ -467,7 +617,22 @@ pub fn move_rows(conn: &Connection, moves: &[Move]) -> Result<()> {
         canonical: keys.iter().map(|k| (k.clone(), None)).collect(),
         skip: HashSet::new(),
     };
-    let columns = attr_columns(conn, &keys, &plan)?;
+    // a key is settled by a settled source whose patches the move gives it
+    let mut held: HashSet<&str> = HashSet::new();
+    for m in moves {
+        let sql = "SELECT s.provisional IS NOT 1 AND EXISTS \
+                   (SELECT 1 FROM patches p WHERE p.source_row = s.source_row) \
+                   FROM sources s WHERE s.source_path = ? AND s.base_uri = ''";
+        let settles: Option<bool> = conn.query_row(sql, [&m.old], |r| r.get(0)).optional()?;
+        if settles == Some(true) {
+            held.extend(m.attrs.iter().map(|(name, _)| name.as_str()));
+        }
+    }
+    let settled: HashSet<&Key> = keys
+        .iter()
+        .filter(|k| held.contains(k.0.as_str()))
+        .collect();
+    let columns = attr_columns(conn, &keys, &settled, &plan)?;
     let mut kinds: HashMap<String, Vec<(String, String)>> = HashMap::new();
     {
         let mut stmt = conn.prepare("SELECT attr_name, value_kind, column_name FROM attr_meta")?;
@@ -567,7 +732,7 @@ pub fn clear(conn: &Connection) -> Result<()> {
     floor(conn)?;
     conn.execute_batch(
         "DELETE FROM sources; DELETE FROM coord_runs; DELETE FROM coord_defs; \
-         UPDATE meta_data SET last_indexed_ns = -1, max_time_span = 0;",
+         UPDATE meta_data SET last_indexed_ns = -1, native_indexed_ns = 0, max_time_span = 0;",
     )?;
     Ok(())
 }
@@ -581,16 +746,31 @@ pub fn set_decode(conn: &Connection, snap: &str, max_shift: f64) -> Result<()> {
     Ok(())
 }
 
-/// Whether a first update was marked complete.
+/// Whether a first update, a full or a native-only host's, was marked
+/// complete.
 pub fn is_done(conn: &Connection) -> Result<bool> {
-    let sql = "SELECT last_indexed_ns FROM meta_data";
+    let sql = "SELECT max(COALESCE(last_indexed_ns, 0), COALESCE(native_indexed_ns, 0)) \
+               FROM meta_data";
     let mark: Option<i64> = conn.query_row(sql, [], |r| r.get(0))?;
     Ok(mark.is_some_and(|m| m > 0))
 }
 
-/// Mark the first update complete.
-pub fn mark_done(conn: &Connection, now: i64) -> Result<()> {
-    conn.execute("UPDATE meta_data SET last_indexed_ns = ?", [now])?;
+/// Mark the first update complete: a native-only host's in its own mark,
+/// which a full host does not read.
+pub fn mark_done(conn: &Connection, now: i64, native: bool) -> Result<()> {
+    let column = if native {
+        "native_indexed_ns"
+    } else {
+        "last_indexed_ns"
+    };
+    conn.execute(&format!("UPDATE meta_data SET {column} = ?"), [now])?;
+    Ok(())
+}
+
+/// Mark every attr provisional, so a full update over an index a
+/// native-only host built settles each again, in the order it writes them.
+pub fn unsettle_attrs(conn: &Connection) -> Result<()> {
+    conn.execute_batch("UPDATE attr_meta SET provisional = 1")?;
     Ok(())
 }
 
@@ -598,7 +778,7 @@ pub fn mark_done(conn: &Connection, now: i64) -> Result<()> {
 mod tests {
     use super::*;
     use crate::index::records::{Attr, Patch};
-    use crate::relation::defs::Def;
+    use crate::relation::defs::{Def, RunRow};
 
     fn index() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -606,7 +786,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute(
-            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0)",
+            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 1, 0)",
             [],
         )
         .unwrap();
@@ -641,6 +821,8 @@ mod tests {
             size_bytes: Some(2),
             path_attrs: None,
             patches: vec![patch],
+            provisional: false,
+            native: false,
         }
     }
 
@@ -775,6 +957,172 @@ mod tests {
         refused(write(&conn, &[source("m")], &holds("m")));
         let trigger = rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER;
         assert!(conn.db_config(trigger).unwrap());
+    }
+
+    /// A later version's column in any table, which an index it made may
+    /// hold where it says this version writes it, is left NULL by every
+    /// write that adds rows: a raw source's, its settling, a move that
+    /// brings an attr, and another writer's, which the triggers count.
+    #[test]
+    fn a_column_of_a_later_version_is_left_null() {
+        let tables = (schema::TABLES.iter().map(|t| t.name)).chain(["patch_row_floor"]);
+        for table in tables {
+            let conn = index();
+            if table == "patch_row_floor" {
+                floor(&conn).unwrap();
+                conn.execute_batch("DELETE FROM patch_row_floor").unwrap();
+            }
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN later TEXT"))
+                .unwrap();
+            let wrote = |what: &str, out: Result<()>| {
+                out.unwrap_or_else(|e| panic!("{what}, with a later {table}: {}", e.message()))
+            };
+            let mut raw = with_coord(source("m"));
+            raw.provisional = true;
+            raw.patches[0].coords[0].def.runs = vec![RunRow {
+                count: 4,
+                min: Some(Bound::Num(0.0)),
+                max: Some(Bound::Num(3.0)),
+                step: Some(Bound::Num(1.0)),
+            }];
+            wrote("a raw source", write(&conn, &[raw], &holds("m")).map(drop));
+            assert_eq!(provisional_attrs(&conn), ["resolution"]);
+            let held = UnitPlan {
+                stored: stored_units(&conn).unwrap(),
+                ..holds("m")
+            };
+            let settled = with_coord(source("m"));
+            wrote("its settling", write(&conn, &[settled], &held).map(drop));
+            assert!(provisional_attrs(&conn).is_empty());
+            let moved = Move {
+                old: "a.h5".into(),
+                new: "kind=raw/a.h5".into(),
+                attrs: vec![("kind".into(), "raw".into())],
+            };
+            wrote("a move", move_rows(&conn, &[moved]));
+            let linked = "INSERT INTO patches (patch_row, source_row, source_patch_key, dims) \
+                          VALUES (90, 1, 'other', 'distance'); \
+                          INSERT INTO patch_coords (patch_row, coord_name, coord_dims, coord_row, \
+                          dtype) VALUES (90, 'distance', 'distance', 1, 'float32')";
+            let linked = conn
+                .execute_batch(linked)
+                .map_err(crate::error::Error::from);
+            wrote("another's patch", linked);
+            assert_eq!(count(&conn, "attr_meta"), 2);
+            assert_eq!(count(&conn, "coord_variants"), 2);
+            let given = format!("{table} WHERE later IS NOT NULL");
+            assert!(count(&conn, table) > 0, "no row of {table}");
+            assert_eq!(count(&conn, &given), 0);
+        }
+    }
+
+    fn provisional_attrs(conn: &Connection) -> Vec<String> {
+        let sql = "SELECT attr_name FROM attr_meta WHERE provisional = 1 ORDER BY 1";
+        let mut stmt = conn.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    #[test]
+    fn dead_provisional_attrs_are_dropped_in_one_copy_of_the_table() {
+        let conn = index();
+        conn.execute_batch(
+            "INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a'); \
+             INSERT INTO patches (patch_row, source_row, dims) VALUES (7, 1, 'time'); \
+             ALTER TABLE attrs ADD COLUMN kept__str TEXT; \
+             ALTER TABLE attrs ADD COLUMN dead__num REAL; \
+             ALTER TABLE attrs ADD COLUMN also__str TEXT; \
+             ALTER TABLE attrs ADD COLUMN held__num REAL; \
+             INSERT INTO attr_meta VALUES ('kept', 'str', 'kept__str', NULL, 0), \
+             ('dead', 'num', 'dead__num', NULL, 1), ('also', 'str', 'also__str', NULL, 1), \
+             ('held', 'num', 'held__num', 'm', 1); \
+             INSERT INTO attrs (patch_row, kept__str, held__num) VALUES (7, 'x', 1.5);",
+        )
+        .unwrap();
+        let root = "SELECT rootpage FROM sqlite_master WHERE name = 'attrs'";
+        let before: i64 = conn.query_row(root, [], |r| r.get(0)).unwrap();
+        // a copy made once, where a drop of each column rewrites the rows
+        let changes = conn.total_changes();
+        prune_provisional_attrs(&conn).unwrap();
+        assert_eq!(conn.total_changes() - changes, 2 + 1);
+        let after: i64 = conn.query_row(root, [], |r| r.get(0)).unwrap();
+        assert_ne!(before, after);
+        let columns = rows(&conn, "SELECT name, type FROM pragma_table_info('attrs')");
+        assert_eq!(
+            columns,
+            ["patch_row INTEGER", "kept__str TEXT", "held__num REAL"]
+        );
+        assert_eq!(rows(&conn, "SELECT * FROM attrs"), ["7 x 1.5"]);
+        assert_eq!(provisional_attrs(&conn), ["held"]);
+        // the table is as strict, and its rows go with their patch
+        let wrong = conn.execute(
+            "INSERT INTO attrs (patch_row, held__num) VALUES (7, 'text')",
+            [],
+        );
+        assert!(wrong.is_err());
+        conn.execute_batch("PRAGMA foreign_keys = ON; DELETE FROM patches")
+            .unwrap();
+        assert!(rows(&conn, "SELECT * FROM attrs").is_empty());
+    }
+
+    #[test]
+    fn only_a_value_a_settled_row_keeps_settles_its_attr() {
+        let conn = index();
+        let mut raw = source("m");
+        raw.provisional = true;
+        write(&conn, &[raw], &holds("m")).unwrap();
+        assert_eq!(provisional_attrs(&conn), ["resolution"]);
+        // a settled row of units the column refuses stores no value
+        let mut refused = source("s");
+        refused.path = "b.h5".into();
+        let plan = UnitPlan {
+            stored: [(("resolution".into(), Kind::Num), Some("m".into()))].into(),
+            canonical: [(("resolution".into(), Kind::Num), Some("m".into()))].into(),
+            skip: [("resolution".into(), Kind::Num, "s".into())].into(),
+        };
+        write(&conn, &[refused], &plan).unwrap();
+        assert_eq!(provisional_attrs(&conn), ["resolution"]);
+        // one of NaN does, which SQLite stores as NULL, as dascore keeps a
+        // column of NULLs
+        let mut missing = source("m");
+        missing.path = "c.h5".into();
+        missing.patches[0].attrs[0].value = Value::Num(f64::NAN);
+        let plan = UnitPlan {
+            stored: [(("resolution".into(), Kind::Num), Some("m".into()))].into(),
+            ..holds("m")
+        };
+        write(&conn, &[missing], &plan).unwrap();
+        assert!(provisional_attrs(&conn).is_empty());
+    }
+
+    #[test]
+    fn a_move_settles_a_key_only_for_a_settled_source_of_patches() {
+        let conn = index();
+        let mut raw = source("m");
+        raw.path = "experiment=raw/a.h5".into();
+        raw.provisional = true;
+        raw.patches[0].attrs.push(Attr {
+            name: "experiment".into(),
+            kind: Kind::Str,
+            value: Value::Str("raw".into()),
+            units: None,
+        });
+        let mut notes = source("m");
+        notes.path = "notes.txt".into();
+        notes.patches.clear();
+        write(&conn, &[raw, notes], &holds("m")).unwrap();
+        assert_eq!(provisional_attrs(&conn), ["experiment", "resolution"]);
+        let moved = |old: &str, new: &str| Move {
+            old: old.into(),
+            new: new.into(),
+            attrs: vec![("experiment".into(), "notes".into())],
+        };
+        // a settled source of no patch gives the key no value
+        move_rows(&conn, &[moved("notes.txt", "experiment=notes/notes.txt")]).unwrap();
+        assert_eq!(provisional_attrs(&conn), ["experiment", "resolution"]);
+        // nor does a source the index no longer holds
+        move_rows(&conn, &[moved("gone.h5", "experiment=gone/gone.h5")]).unwrap();
+        assert_eq!(provisional_attrs(&conn), ["experiment", "resolution"]);
     }
 
     #[test]
@@ -1045,7 +1393,7 @@ mod tests {
     fn a_first_update_is_done_once_marked_with_its_time() {
         let conn = index();
         assert!(!is_done(&conn).unwrap(), "a new index");
-        mark_done(&conn, 7).unwrap();
+        mark_done(&conn, 7, false).unwrap();
         assert!(is_done(&conn).unwrap());
         clear(&conn).unwrap();
         assert!(!is_done(&conn).unwrap(), "a cleared index");
@@ -1056,7 +1404,7 @@ mod tests {
         let conn = index();
         conn.execute_batch(
             "PRAGMA ignore_check_constraints = ON; \
-             INSERT INTO attr_meta VALUES ('odd', 'bogus', 'resolution__num', NULL)",
+             INSERT INTO attr_meta VALUES ('odd', 'bogus', 'resolution__num', NULL, 0)",
         )
         .unwrap();
         assert!(stored_units(&conn).unwrap().is_empty());

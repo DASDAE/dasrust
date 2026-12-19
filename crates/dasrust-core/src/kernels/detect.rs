@@ -42,12 +42,9 @@ impl Stalta {
         let floor = ((self.long as f64).log2() + 3.0) * T::epsilon().wide() * top * scale;
         let mut near = false;
         Zip::from(&mut ratio).and(&lta).for_each(|s, &l| {
-            let (s2, l2) = match self.scale {
-                Some(k) => (*s * k, l * k),
-                None => (*s, l),
-            };
-            near |= l2.abs() <= floor;
-            *s = s2 / l2;
+            let (short, long) = self.scaled(*s, l);
+            near |= long.abs() <= floor;
+            *s = short / long;
         });
         (!near).then_some(ratio)
     }
@@ -78,12 +75,18 @@ impl Stalta {
         };
         let (mut ratio, long) = (mean(self.short)?, mean(self.long)?);
         Zip::from(&mut ratio).and(&long).for_each(|s, &l| {
-            *s = match self.scale {
-                Some(k) => (*s * k) / (l * k),
-                None => *s / l,
-            };
+            let (short, long) = self.scaled(*s, l);
+            *s = short / long;
         });
         Some(ratio)
+    }
+
+    /// The two means, in the data's units.
+    fn scaled(&self, short: f64, long: f64) -> (f64, f64) {
+        match self.scale {
+            Some(k) => (short * k, long * k),
+            None => (short, long),
+        }
     }
 }
 

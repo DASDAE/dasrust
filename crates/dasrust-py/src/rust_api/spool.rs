@@ -43,7 +43,8 @@ fn merge_defaults() -> (Vec<&'static str>, f64, f64) {
 /// each `(queries, samples)`, each spool's members read after it is made
 /// where `realize`, then through `after` in turn, each `("merge", dim)` or
 /// `("merge", dim, options)`, `chunk`'s keywords for a merge,
-/// `("select", queries)` or `("iselect", queries)`: its length, its members
+/// `("select", queries)`, `("iselect", queries)` or `("update",)`: its
+/// length, its members
 /// as the patch hooks give a patch, made by `members` (`"iter"`, `"get"` or
 /// `"load_all"`, or `"each"`, each by `get` or the error it raised), and
 /// whether every member was lazy as made. A query reads
@@ -64,7 +65,21 @@ fn spool<'py>(
         Some(path) => dasrust::read(&path).map_err(|e| raised(py, e))?,
         None => instances(patches)?,
     };
-    let mut spool = Spool::new(given).map_err(|e| raised(py, e))?;
+    let spool = Spool::new(given).map_err(|e| raised(py, e))?;
+    let spool = stepped(py, spool, steps, realize, after)?;
+    members_of(py, &spool, members)
+}
+
+/// A spool put through `steps` in turn, each `(queries, samples)`, as the
+/// `spool` hook takes them, each spool's members read after it is made
+/// where `realize`, then through `after` in turn, as the hook takes it.
+pub(super) fn stepped<'py>(
+    py: Python<'py>,
+    mut spool: Spool,
+    steps: &Bound<'py, PyList>,
+    realize: bool,
+    after: Option<&Bound<'py, PyList>>,
+) -> PyResult<Spool> {
     for step in steps.iter() {
         let (queries, samples): (Bound<'py, PyDict>, bool) = step.extract()?;
         spool = selected(&spool, &queries, samples)?.map_err(|e| raised(py, e))?;
@@ -75,8 +90,12 @@ fn spool<'py>(
     }
     for op in after.into_iter().flat_map(|a| a.iter()) {
         let op = op.cast_into::<PyTuple>()?;
-        let (kind, arg): (String, Bound<'py, PyAny>) =
-            (op.get_item(0)?.extract()?, op.get_item(1)?);
+        let kind: String = op.get_item(0)?.extract()?;
+        if kind == "update" {
+            spool = py.detach(|| spool.update()).map_err(|e| raised(py, e))?;
+            continue;
+        }
+        let arg = op.get_item(1)?;
         spool = match kind.as_str() {
             "merge" => {
                 let options = op.get_item(2).ok();
@@ -89,6 +108,17 @@ fn spool<'py>(
         }?
         .map_err(|e| raised(py, e))?;
     }
+    Ok(spool)
+}
+
+/// A spool's length, its members as the patch hooks give a patch, made by
+/// `members` as the `spool` hook takes it, and whether every member was
+/// lazy as made.
+pub(super) fn members_of<'py>(
+    py: Python<'py>,
+    spool: &Spool,
+    members: &str,
+) -> PyResult<(usize, Vec<Bound<'py, PyAny>>, bool)> {
     let len = spool.len().map_err(|e| raised(py, e))?;
     if members == "each" {
         let each = (0..len).map(|i| match spool.get(i) {

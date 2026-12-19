@@ -306,7 +306,8 @@ def _riding(patch, dim="time"):
         count=(dim, np.arange(n) ** 2),
         shot_time=(dim, later),
         good=(dim, np.arange(n) % 3 == 0),
-        name=(dim, np.array([f"s{i}" for i in range(n)])),
+        delay=(dim, np.arange(n) * np.timedelta64(1, "ms")),
+        name=(dim, np.array([f"s{i}" for i in range(n)], "<U8")),
         quality=(patch.dims, np.random.default_rng(5).uniform(size=patch.shape)),
     )
 
@@ -683,6 +684,8 @@ PATCHES = {
     "falling": _labelled(time=_time(17, -10_000_000)),
     "thirds": _labelled(time=_third(17)),
     "whole": _labelled(time=np.arange(17) * 3 - 5),
+    "tenths": _labelled(time=dasrust.get_coord(start=0.0, step=0.1, shape=(17,))),
+    "float32 tenths": _labelled(time=np.arange(17, dtype="float32") * np.float32(0.1)),
     "coarse": _labelled(time=np.arange(17).astype("datetime64[h]")),
     "feet": NOISE.set_units(distance="ft", time="s"),
     "scaled": NOISE.update_attrs(data_units="10 m/s"),
@@ -701,6 +704,7 @@ PATCHES |= {
     "complex": NOISE.hilbert("time"),
     "complex64": PATCHES["float32"].hilbert("time"),
     "spectrum": NOISE.dft("time", real=True),
+    "infinite spectrum": _with(NOISE.dft("time", real=True), ((1, 4), np.inf)),
     "spectra": _riding(NOISE).dft(("time", "distance")),
     "magnitudes": NOISE.dft("time", real=True).abs(),
     "amplitudes": NOISE.dft("time", real=True, output="AS"),
@@ -731,11 +735,11 @@ PATCHES |= {
 
 
 def _same_transform(got, expected):
-    """Within the bound docs/deviations.md gives of a transform, and not
-    finite where dascore's is not.
+    """Within the bound docs/deviations.md gives of a transform, and NaN
+    where dascore's is not finite.
     """
     finite = np.isfinite(expected)
-    np.testing.assert_array_equal(np.isfinite(got), finite)
+    np.testing.assert_array_equal(np.isnan(got), ~finite)
     got, expected = np.where(finite, got, 0), np.where(finite, expected, 0)
     epsilon = np.finfo(expected.dtype).eps * np.log2(max(expected.size, 2))
     bound = 4 * epsilon * np.abs(expected).max(initial=0)
@@ -978,12 +982,16 @@ GIVEN = dict(
         ),
         *_calls("hilbert", _same_transform, "tim"),
         *_calls("envelope", _same_transform, "tim"),
-        *_calls("dft", _same_transform, "offset", real=(None, True)),
+        *_calls(
+            *("dft", _same_transform, "offset", "time_start", ("time", "time_start")),
+            real=(None, True),
+        ),
         *_calls(
             *("stalta", _same_ratio),
             *({"time": x} for x in ((0.013, 0.1), (0.5, 0.1), (0, 0.1), (0.1, 10.0))),
             *({"time": x} for x in ((50 * MS, 0.5 * S), (1 * PERCENT, 10 * PERCENT))),
             *({"distance": (1 * FT, 4 * M)}, {"tim": (1, 2)}),
+            *({"time": x} for x in ((0.1 * S, 1), (0.1, 1 * S), (10 * PERCENT, 0.5))),
             of=_of_magnitudes,
         ),
         *_calls(
@@ -1098,6 +1106,30 @@ class TestAsDascore:
         _assert_same(rust, python, same)
         if patch not in REWORDED:
             _refused_alike(rust, python)
+
+    @pytest.mark.parametrize("dtype", FLOATS)
+    def test_ratios_of_signed_samples(self, dtype):
+        """Within the means' bounds carried through the quotient, which are
+        wide where a long mean is near zero (docs/deviations.md).
+        """
+        patch = _patch((3, 400), dtype)
+        rust, python = _both(_called("stalta", time=(2, 11), samples=True), patch)
+        got, expected = (
+            rust.value["data"][:, 10:],
+            np.asarray(python.value.data)[:, 10:],
+        )
+        data = np.asarray(patch.data, "float64")
+        long = np.lib.stride_tricks.sliding_window_view(data, 11, axis=1).mean(axis=-1)
+        bound = np.finfo(dtype).eps * (np.log2(11) + 3) * np.abs(data).max()
+        assert (
+            np.abs(got - expected) * np.abs(long) <= bound * (2 + np.abs(got))
+        ).all()
+
+    def test_a_dimension_named_twice(self):
+        """Refused before its samples are transformed twice."""
+        for name, patch in (("dft", NOISE), ("idft", NOISE.dft("time"))):
+            with pytest.raises(dasrust.exceptions.ParameterError, match="named twice"):
+                getattr(RUST, name)(patch, ("time", "time"))
 
     @pytest.mark.parametrize("units", ["m", "ft", "1/m", "s", "ms", "10 m", None])
     def test_units_of_spectra(self, units):

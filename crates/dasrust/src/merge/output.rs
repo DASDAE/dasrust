@@ -33,7 +33,7 @@ use crate::select::{End, Range};
 pub(crate) fn assembled(
     plan: &Planned,
     (output, regrid): (usize, &Regrid),
-    member: impl Fn(usize) -> Result<Patch>,
+    member: impl Fn(&Member) -> Result<Patch>,
 ) -> Result<Patch> {
     let members = &plan.members[output];
     let order = plan.order(output);
@@ -41,7 +41,7 @@ pub(crate) fn assembled(
         let mut ordered = vec![];
         for &k in &order {
             let m = &members[k];
-            ordered.push(trimmed(plan, m, &member(m.row)?)?);
+            ordered.push(trimmed(plan, m, &member(m)?)?);
         }
         match <[Patch; 1]>::try_from(ordered) {
             Ok([one]) => grid::placed(plan, output, one, regrid),
@@ -51,7 +51,7 @@ pub(crate) fn assembled(
     made().map_err(|e| match e {
         Error::Unmerged { why, output: None } => Error::Unmerged {
             why,
-            output: member(members[order[0]].row).ok().as_ref().and_then(named),
+            output: member(&members[order[0]]).ok().as_ref().and_then(named),
         },
         other => other,
     })

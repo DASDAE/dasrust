@@ -104,15 +104,31 @@ impl Patch {
     }
 }
 
-/// Whether one amount is more than another, in its units.
+/// Whether one amount is more than another, in its units: as pint compares
+/// them, a plain number with one of no dimension alone.
 fn exceeds(long: &Amount, short: &Amount) -> Result<bool> {
     let ((high, of), (low, to)) = (long.parts(), short.parts());
-    let high = match of {
-        Some(of) if to != Some(of) => {
-            let read = bounds::converted((high, of), to, &mut Reads::default());
-            read.ok_or_else(|| pints(of))??
+    let high = match of == to {
+        true => high,
+        false => {
+            let [of, to] = [of, to].map(|units| units.unwrap_or("dimensionless"));
+            let read = bounds::converted((high, of), Some(to), &mut Reads::default());
+            let read = read.ok_or_else(|| pints(of))?;
+            match (long.parts().1.is_some(), short.parts().1.is_some()) {
+                (true, true) => read?,
+                (known, _) => read.map_err(|_| {
+                    let plain = match if known { low } else { high } {
+                        Num::Int(_) => "int",
+                        Num::Float(_) => "float",
+                    };
+                    let message = format!("Cannot compare PlainQuantity and <class '{plain}'>");
+                    refused(Kind::Value, message)
+                })?,
+            }
         }
-        _ => high,
     };
-    Ok(high.float() > low.float())
+    Ok(match (high, low) {
+        (Num::Int(high), Num::Int(low)) => high > low,
+        _ => high.float() > low.float(),
+    })
 }

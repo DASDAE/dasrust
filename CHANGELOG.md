@@ -4,6 +4,10 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ## [Unreleased]
 
+### Python package
+
+- Fixed: a process whose `scan` or `scan_to_df` raised while its progress bar was showing no longer hangs at exit (#19).
+
 ## [0.0.1] - 2026-12-19
 
 The first release.

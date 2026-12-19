@@ -24,6 +24,7 @@ use dasrust_core::values::{CoordDType, DType, FloatTy, IntTy, Prim};
 use ndarray::{ArrayViewD, Axis, IxDyn, ShapeBuilder};
 
 use crate::error::{Error, Result};
+use crate::ids;
 use crate::select::Indexer;
 
 mod sealed {
@@ -72,6 +73,60 @@ pub struct Data {
     /// The native readers of the files a read's recipe names, shared by
     /// the patches of one read.
     readers: Option<Arc<Natives>>,
+    /// The window of the array a read stored these samples still are, set
+    /// by a read, narrowed by a slice, lost by a transpose or a take of
+    /// positions.
+    stored: Option<Stored>,
+}
+
+/// The window of an array a read stored, which dascore's `ArraySource`
+/// names: the array's id, the samples kept along each axis counted from
+/// its start, and its shape.
+#[derive(Clone, Debug)]
+struct Stored {
+    base: Arc<str>,
+    windows: Vec<(usize, usize)>,
+    extent: Vec<usize>,
+}
+
+impl Stored {
+    /// The window a read's recipe reads, where it reads one stored array
+    /// in order: as `Recipe::of_source` makes it.
+    fn of(recipe: &Recipe) -> Result<Option<Stored>> {
+        let block = recipe.block()?;
+        let ndim = block.shape.len() as i64;
+        let ([Source::Stored(source)], [_]) = (&*block.sources, &block.source[..]) else {
+            return Ok(None);
+        };
+        if source.origin_id.is_empty() || !block.src_axis.iter().copied().eq(0..ndim) {
+            return Ok(None);
+        }
+        let windows = (block.src_start.iter().zip(&block.shape))
+            .map(|(&a, &n)| (a as usize, (a + n) as usize))
+            .collect();
+        let extent = block.src_extent.iter().map(|&n| n as usize).collect();
+        Ok(Some(Stored {
+            base: source.origin_id.clone(),
+            windows,
+            extent,
+        }))
+    }
+
+    /// `ArraySource.data_id`.
+    fn id(&self) -> String {
+        ids::window(&self.base, &self.windows, &self.extent)
+    }
+
+    /// The window `spans` take of this one (`ArraySource.narrow`).
+    fn sliced(&self, spans: &[(usize, usize)]) -> Stored {
+        let windows = (self.windows.iter().zip(spans))
+            .map(|(&(start, _), &(a, z))| (start + a, start + z))
+            .collect();
+        Stored {
+            windows,
+            ..self.clone()
+        }
+    }
 }
 
 impl Clone for Data {
@@ -81,6 +136,7 @@ impl Clone for Data {
             shape: self.shape.clone(),
             loaded: self.loaded.clone(),
             readers: self.readers.clone(),
+            stored: self.stored.clone(),
         }
     }
 }
@@ -232,9 +288,11 @@ impl Data {
     /// Samples of files a read found, read when first viewed or loaded by
     /// the native readers given.
     pub(crate) fn read_by(recipe: Recipe, readers: Arc<Natives>) -> Result<Data> {
+        let stored = Stored::of(&recipe)?;
         let data = Data::lazy(recipe)?;
         Ok(Data {
             readers: Some(readers),
+            stored,
             ..data
         })
     }
@@ -249,6 +307,7 @@ impl Data {
             shape,
             loaded,
             readers: None,
+            stored: None,
         }
     }
 
@@ -299,7 +358,16 @@ impl Data {
             .get()
             .map(|d| dense_window(d, spans))
             .transpose()?;
-        Ok(self.remade(self.recipe.slice(&windows), shape, dense))
+        Ok(Data {
+            stored: self.stored.as_ref().map(|s| s.sliced(spans)),
+            ..self.remade(self.recipe.slice(&windows), shape, dense)
+        })
+    }
+
+    /// The id of the window of a stored array these samples are, while they
+    /// are one: where a read made them, and only slices have been taken.
+    pub(crate) fn stored_id(&self) -> Option<String> {
+        self.stored.as_ref().map(Stored::id)
     }
 
     /// The samples each indexer takes along its axis: viewed again, as
@@ -311,7 +379,14 @@ impl Data {
             .map(|ix| ix.run().map(|r| (r.start, r.end)))
             .collect();
         if let Some(spans) = runs {
-            return self.sliced(&spans);
+            // positions in a run are a slice of the samples, but no window
+            // of the stored array, as dascore's source takes only slices
+            let spanned = indexers.iter().all(|ix| matches!(ix, Indexer::Span(_)));
+            let sliced = self.sliced(&spans)?;
+            return Ok(Data {
+                stored: sliced.stored.filter(|_| spanned),
+                ..sliced
+            });
         }
         let hull: Vec<(usize, usize)> = indexers.iter().map(hull_of).collect();
         let part = self.sliced(&hull)?;

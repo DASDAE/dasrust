@@ -206,10 +206,12 @@ impl Patch {
     }
 
     /// The patch of a selection's coordinates and the samples its indexers
-    /// keep, stamped as dascore stamps one: this patch where the
-    /// coordinates equal its own (`coords == meta.coords`), a window's id
-    /// where each axis keeps a span and no coordinate outside the
-    /// dimensions moved, and an id derived from the operation otherwise.
+    /// keep, stamped as dascore stamps one (`narrowed_data_id`): this patch
+    /// where the coordinates equal its own (`coords == meta.coords`); where
+    /// each axis keeps a span and no coordinate outside the dimensions
+    /// moved, the id of the window, counted from the stored array while
+    /// the patch still is a window of it, else from this patch; and an id
+    /// derived from the operation otherwise.
     fn narrowed(
         &self,
         coords: CoordManager,
@@ -229,9 +231,19 @@ impl Patch {
             })
             .collect::<Option<_>>()
             .filter(|_| !loose);
-        let attrs = ids::restamped(&self.0.attrs, |base| match windows {
-            Some(windows) => ids::window(base, &windows, shape),
-            None => ids::derived(base, &operation()),
+        // a patch that still is the window of a stored array its id names
+        // is counted from that array, so slicing twice and once agree
+        let before = windows.as_ref().and(self.0.data.stored_id());
+        let stored = match before {
+            Some(id) if self.0.attrs.get("data_id") == Some(&Value::from(id.as_str())) => {
+                data.stored_id()
+            }
+            _ => None,
+        };
+        let attrs = ids::restamped(&self.0.attrs, |base| match (stored, windows) {
+            (Some(after), _) => after,
+            (None, Some(windows)) => ids::window(base, &windows, shape),
+            (None, None) => ids::derived(base, &operation()),
         });
         Ok(Patch(Arc::new(Inner {
             coords,

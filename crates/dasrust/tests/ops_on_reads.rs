@@ -60,3 +60,18 @@ fn new_attrs_share_the_patchs_load() {
     let at = patch.view::<i32>().unwrap().as_ptr();
     assert_eq!(tagged.view::<i32>().unwrap().as_ptr(), at);
 }
+
+#[test]
+fn a_window_of_a_window_of_a_read_is_named_from_the_file() {
+    let patch = &read(MSEED).unwrap()[0];
+    let samples = |patch: &Patch, start, stop| {
+        let asked = [("time", Samples::Range(Some(start), Some(stop)))];
+        patch.iselect(&asked).unwrap()
+    };
+    let twice = samples(&samples(patch, 2, 298), 1, 5);
+    let once = samples(patch, 3, 7);
+    assert_eq!(twice.attrs().get("data_id"), once.attrs().get("data_id"));
+    let turned = samples(patch, 2, 298).transpose(&[]).unwrap();
+    let after = samples(&turned, 1, 5);
+    assert_ne!(after.attrs().get("data_id"), once.attrs().get("data_id"));
+}

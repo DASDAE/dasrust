@@ -8,6 +8,8 @@ Each query is one the Rust API states: a range of numbers, times or
 durations, text labels, a glob, or samples.
 """
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from dascore.utils.downloader import fetch
@@ -385,6 +387,95 @@ class TestUpdateAttrs:
     def test_updates(self, attrs):
         """Each update gives the Python patch's attrs and ids."""
         _assert_same(*_both(_updated(attrs), _nslc_patch(1)))
+
+
+# Files the Rust API reads natively, in the formats whose read patches it
+# selects from: their ids name windows of the stored array.
+READ_FILES = (
+    "mseed_small",
+    "etna_9n_3chan_10s.mseed",
+    "h5_simple_2.h5",
+    "sample_tdms_file_v4713.tdms",
+)
+
+
+def _read_path(name):
+    """The path of a file `READ_FILES` names."""
+    if name == "mseed_small":
+        return str(Path(__file__).parents[1] / "data" / "mseed_small.mseed")
+    return str(fetch(name))
+
+
+def _chains(patch):
+    """Operations in turn on a read patch: windows of windows by sample and
+    by value, a transpose or new attrs between, positions before a window.
+    """
+    first, last = patch.dims[0], patch.dims[-1]
+    n = patch.shape[-1]
+    labels = patch.coords.get_array(last)
+    by_value = (labels[min(10, n - 1)], labels[min(200, n - 1)])
+    inner = (labels[min(50, n - 1)], labels[min(100, n - 1)])
+    text = [x for x in patch.coords.coord_map if x not in patch.dims][:1]
+    samples = [
+        [("select", {last: (2, n - 2)}, True), ("select", {last: (1, 5)}, True)],
+        [("select", {first: (0, 1)}, True), ("select", {last: (1, 5)}, True)],
+        [("select", {last: (1, None)}, True), ("select", {first: 0}, True)],
+        [("select", {last: by_value}), ("select", {last: inner})],
+        [("select", {last: by_value}), ("select", {last: (1, 5)}, True)],
+        [("transpose", ()), ("select", {last: (1, 5)}, True)],
+        [
+            ("select", {last: (1, 9)}, True),
+            ("transpose", ()),
+            ("select", {last: (2, 4)}, True),
+        ],
+        [("update_attrs", {"tag": patch.attrs.tag}), ("select", {last: (1, 5)}, True)],
+        [("update_attrs", {"tag": "other"}), ("select", {last: (1, 5)}, True)],
+        [("select", {last: (3, 3)}, True), ("select", {last: (0, 1)}, True)],
+    ]
+    if text:
+        label = str(patch.coords.get_array(text[0])[0])
+        samples.append(
+            [("select", {text[0]: [label]}), ("select", {last: (1, 5)}, True)]
+        )
+    return samples
+
+
+def _chained(path, index, ops, scan):
+    """A chain for `_both`: through the Rust API's read or scan of `path`,
+    or on dasrust's read.
+    """
+
+    def call(rust, _):
+        if rust is not None:
+            return rust.chain(path, index, ops, scan=scan)
+        # a Rust scan's patch is a read's, not yet loaded
+        patch = dasrust.read(path)[index]
+        for name, *args in ops:
+            if name == "select":
+                patch = patch.select(samples=bool(args[1:] and args[1]), **args[0])
+            elif name == "transpose":
+                patch = patch.transpose(*args[0])
+            else:
+                patch = patch.update_attrs(**args[0])
+        return patch
+
+    return call
+
+
+class TestOnReads:
+    """Operations in turn on read and scanned patches: a window of a window
+    is counted from the stored array while the patch still is one.
+    """
+
+    @pytest.mark.parametrize("scan", [False, True])
+    @pytest.mark.parametrize("name", READ_FILES)
+    def test_chains(self, name, scan):
+        """Each chain gives what dasrust's patch gives, ids included."""
+        path = _read_path(name)
+        patch = dasrust.read(path)[0]
+        for ops in _chains(patch):
+            rust, python = _both(_chained(path, 0, ops, scan), None)
+            _assert_same(rust, python)
 
 
 class TestRefusals:

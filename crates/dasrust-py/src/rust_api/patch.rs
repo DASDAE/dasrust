@@ -5,6 +5,8 @@
 //! coordinate of it, and its attrs. A refusal is raised as the bindings
 //! raise the engine's errors.
 
+use std::path::PathBuf;
+
 use dasrust::{Attrs, Data, Element, End, Error, Patch, Query, Range, Samples, Value};
 use dasrust_core::error::Error as CoreError;
 use dasrust_core::values::{DType, FloatTy, IntTy};
@@ -20,6 +22,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(select, m)?)?;
     m.add_function(wrap_pyfunction!(transpose, m)?)?;
     m.add_function(wrap_pyfunction!(update_attrs, m)?)?;
+    m.add_function(wrap_pyfunction!(chain, m)?)?;
     Ok(())
 }
 
@@ -34,24 +37,8 @@ fn select<'py>(
     queries: &Bound<'py, PyDict>,
     samples: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let py = patch.py();
-    let rust = patch_in(patch)?;
-    let mut names = vec![];
-    for name in queries.keys() {
-        names.push(name.extract::<String>()?);
-    }
-    let out = if samples {
-        let asked = (names.iter())
-            .map(|n| Ok((n.as_str(), samples_in(&queries.as_any().get_item(n)?)?)))
-            .collect::<PyResult<Vec<_>>>()?;
-        rust.iselect(&asked)
-    } else {
-        let asked = (names.iter())
-            .map(|n| Ok((n.as_str(), query_in(&queries.as_any().get_item(n)?)?)))
-            .collect::<PyResult<Vec<_>>>()?;
-        rust.select(&asked)
-    };
-    answer(py, &out.map_err(|e| raised(py, e))?)
+    let out = selected(&patch_in(patch)?, queries, samples)?;
+    answer(patch.py(), &out.map_err(|e| raised(patch.py(), e))?)
 }
 
 /// `patch.transpose(*dims)`, `...` among them.
@@ -61,18 +48,8 @@ fn transpose<'py>(
     patch: &Bound<'py, PyAny>,
     dims: &Bound<'py, PyTuple>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let py = patch.py();
-    let mut names = vec![];
-    for d in dims.iter() {
-        names.push(if d.is(py.Ellipsis()) {
-            "...".to_string()
-        } else {
-            d.extract()?
-        });
-    }
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let out = patch_in(patch)?.transpose(&names);
-    answer(py, &out.map_err(|e| raised(py, e))?)
+    let out = transposed(&patch_in(patch)?, dims)?;
+    answer(patch.py(), &out.map_err(|e| raised(patch.py(), e))?)
 }
 
 /// `patch.update_attrs(**attrs)`.
@@ -82,15 +59,93 @@ fn update_attrs<'py>(
     patch: &Bound<'py, PyAny>,
     attrs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let py = patch.py();
+    let out = updated(&patch_in(patch)?, attrs)?;
+    answer(patch.py(), &out.map_err(|e| raised(patch.py(), e))?)
+}
+
+/// Patch `index` of a file the Rust API reads, or scans with `scan`, put
+/// through `ops` in turn: each `("select", queries, samples)`,
+/// `("transpose", dims)` or `("update_attrs", attrs)`, read as the hooks
+/// of each read them.
+#[pyfunction]
+#[pyo3(signature = (path, index, ops, scan=false))]
+fn chain<'py>(
+    py: Python<'py>,
+    path: PathBuf,
+    index: usize,
+    ops: &Bound<'py, PyList>,
+    scan: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let read = if scan {
+        dasrust::scan(&path)
+    } else {
+        dasrust::read(&path)
+    };
+    let mut patch = read.map_err(|e| raised(py, e))?.swap_remove(index);
+    for op in ops.iter() {
+        let op = op.cast::<PyTuple>()?;
+        let args = op.get_slice(1, op.len());
+        let out = match op.get_item(0)?.extract::<String>()?.as_str() {
+            "select" => {
+                let samples = args.len() > 1 && args.get_item(1)?.extract()?;
+                selected(&patch, args.get_item(0)?.cast()?, samples)?
+            }
+            "transpose" => transposed(&patch, args.get_item(0)?.cast()?)?,
+            "update_attrs" => updated(&patch, Some(args.get_item(0)?.cast()?))?,
+            other => return Err(PyValueError::new_err(format!("no operation {other}"))),
+        };
+        patch = out.map_err(|e| raised(py, e))?;
+    }
+    answer(py, &patch)
+}
+
+/// `select` on a Rust patch: its queries read, then run.
+fn selected(
+    patch: &Patch,
+    queries: &Bound<'_, PyDict>,
+    samples: bool,
+) -> PyResult<Result<Patch, Error>> {
+    let mut names = vec![];
+    for name in queries.keys() {
+        names.push(name.extract::<String>()?);
+    }
+    Ok(if samples {
+        let asked = (names.iter())
+            .map(|n| Ok((n.as_str(), samples_in(&queries.as_any().get_item(n)?)?)))
+            .collect::<PyResult<Vec<_>>>()?;
+        patch.iselect(&asked)
+    } else {
+        let asked = (names.iter())
+            .map(|n| Ok((n.as_str(), query_in(&queries.as_any().get_item(n)?)?)))
+            .collect::<PyResult<Vec<_>>>()?;
+        patch.select(&asked)
+    })
+}
+
+/// `transpose` on a Rust patch, `...` read as the dimensions not named.
+fn transposed(patch: &Patch, dims: &Bound<'_, PyTuple>) -> PyResult<Result<Patch, Error>> {
+    let py = dims.py();
+    let mut names = vec![];
+    for d in dims.iter() {
+        names.push(if d.is(py.Ellipsis()) {
+            "...".to_string()
+        } else {
+            d.extract()?
+        });
+    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    Ok(patch.transpose(&names))
+}
+
+/// `update_attrs` on a Rust patch.
+fn updated(patch: &Patch, attrs: Option<&Bound<'_, PyDict>>) -> PyResult<Result<Patch, Error>> {
     let mut changes = vec![];
     for (name, value) in attrs.map(|a| a.iter()).into_iter().flatten() {
         let value = value_in(&value)?
             .ok_or_else(|| PyTypeError::new_err("an attr the Rust API cannot hold"))?;
         changes.push((name.extract::<String>()?, value));
     }
-    let out = patch_in(patch)?.update_attrs(changes);
-    answer(py, &out.map_err(|e| raised(py, e))?)
+    Ok(patch.update_attrs(changes))
 }
 
 /// The Rust patch of a dasrust patch: its manager's engine coordinates, a

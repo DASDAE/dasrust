@@ -9,10 +9,12 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use super::records::{Header, Piece};
+use crate::coords::stored::exact_fraction;
 use crate::io::decline::{Decline, Result};
 use crate::values::Frac;
 use crate::values::exact::shortest_decimal;
 use crate::values::text::format_g;
+use crate::values::tolerance::NS_PER_S;
 
 /// A source's contiguous records: the first one's header stands for it
 /// (`_merge_summaries`), with the samples and the longest record of all;
@@ -26,9 +28,33 @@ pub struct Segment {
     pub length: usize,
 }
 
-/// `Fraction(str(rate))`: the rate in Hz as the decimal Python writes it.
-pub fn rate(rate: f64) -> Result<Frac> {
-    shortest_decimal(rate).ok_or_else(|| Decline::new("a rate past the fractions held"))
+/// A record's rate in Hz: the one its factor and multiplier state, else
+/// the simple fraction its double stands for (1/3 for 0.3333333333333333),
+/// else the decimal Python writes it as, `Fraction(str(rate))`, which is
+/// all dascore takes.
+pub fn rate(of: &Header) -> Result<Frac> {
+    let simple = || exact_fraction(of.rate).flatten().filter(|x| x.num > 0);
+    (of.ratio.or_else(simple))
+        .or_else(|| shortest_decimal(of.rate))
+        .ok_or_else(|| Decline::new("a rate past the fractions held"))
+}
+
+/// The step in seconds of `count` samples at a record's rate. A grid's
+/// terms in nanoseconds, and its count times its denominator, are held in
+/// 64 bits: a step of more digits is the nearest fraction that leaves them
+/// the room, where that moves no sample by a nanosecond.
+pub fn step(of: &Header, count: u64) -> Result<Frac> {
+    let step = rate(of)?.recip();
+    let Some(ns) = Frac::int(NS_PER_S).checked_div(rate(of)?) else {
+        return Ok(step);
+    };
+    let room = i128::from(i64::MAX) / i128::from(count).max(ns.num / ns.den + 1);
+    let near = ns.limit_denominator(room).unwrap_or(ns);
+    // the nearest is less than one part in both denominators off
+    if ns.den > room && near.num > 0 && i128::from(count) < near.den * room {
+        return Ok(Frac::new(near.num, near.den * NS_PER_S));
+    }
+    Ok(step)
 }
 
 /// `_duration_ns`: nanoseconds of `count` samples, half to even.
@@ -60,7 +86,7 @@ pub fn merges(segment: &Segment, next: &Header) -> Result<bool> {
     if !same {
         return Ok(false);
     }
-    let rate = rate(first.rate)?;
+    let rate = rate(first)?;
     let expected = i128::from(first.start_ns) + duration_ns(rate, segment.count)?;
     continues(expected, next.start_ns, rate)
 }
@@ -199,6 +225,7 @@ mod tests {
             version: 3,
             start_ns,
             rate,
+            ratio: None,
             count,
             kind: Kind::Int,
             encoding: 11,
@@ -208,24 +235,51 @@ mod tests {
         }
     }
 
+    fn hz(x: f64) -> Frac {
+        rate(&header("A_", 0, 1, x)).unwrap()
+    }
+
+    #[test]
+    fn rates_are_the_fractions_stated() {
+        assert_eq!(hz(1.0 / 60.0), Frac::new(1, 60));
+        assert_eq!(hz(1000.0 / 3.0), Frac::new(1000, 3));
+        assert_eq!(hz(99.98), Frac::new(4999, 50));
+        assert_eq!(hz(33.333_333), Frac::new(33_333_333, 1_000_000));
+        // what a factor and a multiplier state, past a simple fraction
+        let mut slow = header("A_", 0, 1, 1.0 / 600_000.0);
+        slow.ratio = Some(Frac::new(1, 600_000));
+        assert_eq!(rate(&slow).unwrap(), Frac::new(1, 600_000));
+    }
+
+    #[test]
+    fn steps_leave_a_grid_its_room() {
+        let measured = header("A_", 0, 1, 99.999_234_567_890_12);
+        let exact = rate(&measured).unwrap().recip();
+        assert_eq!(step(&measured, 100).unwrap(), exact);
+        for count in [10_000u64, 1_000_000_000] {
+            let held = step(&measured, count).unwrap();
+            let ns = Frac::new(held.num * NS_PER_S, held.den);
+            assert!(ns.den * i128::from(count) <= i64::MAX.into() && ns.num <= i64::MAX.into());
+            let last = |step: Frac| step.num * NS_PER_S * i128::from(count) / step.den;
+            assert!((last(held) - last(exact)).abs() <= 1, "{count}");
+        }
+    }
+
     #[test]
     fn durations_round_half_to_even() {
         // 1009 samples at 1024 Hz end at .5 ns
-        let rate = rate(1024.0).unwrap();
+        let rate = hz(1024.0);
         assert_eq!(duration_ns(rate, 1009).unwrap(), 985_351_562);
         assert_eq!(duration_ns(rate, 3).unwrap(), 2_929_688);
-        assert_eq!(
-            duration_ns(super::rate(0.1).unwrap(), 1).unwrap(),
-            10_000_000_000
-        );
+        assert_eq!(duration_ns(hz(0.1), 1).unwrap(), 10_000_000_000);
     }
 
     #[test]
     fn records_continue_within_a_nanosecond_off_the_grid() {
-        let off_grid = rate(1024.0).unwrap();
+        let off_grid = hz(1024.0);
         assert!(continues(1000, 1001, off_grid).unwrap());
         assert!(!continues(1000, 1002, off_grid).unwrap());
-        let on_grid = rate(1000.0).unwrap();
+        let on_grid = hz(1000.0);
         assert!(continues(1000, 1000, on_grid).unwrap());
         assert!(!continues(1000, 999, on_grid).unwrap());
     }

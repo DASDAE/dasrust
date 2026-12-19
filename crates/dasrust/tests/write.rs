@@ -303,6 +303,25 @@ fn a_rate_that_parts_the_records_says_so() {
     );
 }
 
+#[test]
+fn round_steps_and_measured_rates_are_held() {
+    let second = i128::from(SECOND);
+    for (num, den) in [(86_400, 1), (60, 1), (7, 1), (3, 1), (15, 1000), (3, 1000)] {
+        let patch = trace(walk(10_000), A, START, Ratio::new(num * second, den));
+        for version in [2, 3] {
+            round_trip::<i32>(&patch, &Mseed::default().version(version));
+        }
+    }
+    let measured = Ratio::new(100_000_000_000_000 * second, 9_999_923_456_789_012);
+    let patch = trace(walk(100_000), A, START, measured);
+    let dir = Dir::new();
+    let path = dir.file("out.mseed");
+    patch
+        .write_mseed(&path, &Mseed::default().version(3))
+        .unwrap();
+    assert!(apart(&times(&lone(&path)), &times(&patch)) <= 1);
+}
+
 /// `count` samples at 100.00009 Hz, the first sample `from` of a trace.
 /// Written as 100 Hz, they are half a step off after 555,556.
 fn fast(from: i64, count: usize) -> Patch {

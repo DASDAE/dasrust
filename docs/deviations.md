@@ -829,6 +829,12 @@ dascore builds a DASHDF5 file's manager from a `coord_map` of channel, trace, ti
 
 Test: `tests/core/test_deviations.py::TestReaders::test_dashdf5_dim_map_order`.
 
+### A MiniSEED step is the one its file states
+
+dascore steps a MiniSEED trace by the decimal Python writes its rate as, `1 / Fraction(str(rate))`, so 1/60 Hz is 8333333333333333/500000000000000000 Hz. Its grids have no room for so many digits: past some thousands of samples, 1,106 at 1/60 Hz and 2,767 at 1/3 Hz, a read of the file raises ("A grid of 1440 samples with step … exceeds the datetime64[ns] range."), whatever else the file holds, and a spool of fewer raises as it is indexed ("Python int too large to convert to SQLite INTEGER"). dasrust steps by the rate a version 2 record's factor and multiplier make (-60 and -1), where a blockette 100 does not state another to single precision; else by the simple fraction the rate's double is the nearest double to (terms up to 100,000, as dascore's SAC reader takes a step); else by the decimal. Where a grid has no room for that either, as for 99.99923456789012 Hz, it steps by the nearest fraction that leaves it room, which moves no sample by a nanosecond. So these files are read and indexed. Of a trace both read, `step_exact` is other than dascore's where a simple fraction stands for no short decimal (1/3 Hz), and the labels are the same or, for a blockette 100 beside a factor and multiplier of its rate, those of the exact rate rather than of its single precision (99.98 Hz, not 99.9800033569336 Hz, 3 ms apart over a day). The `sample_rate` attr is dascore's, the rate in floating point.
+
+Test: `tests/io/test_mseed.py::TestRates`.
+
 ### A file mid-write is read as it is on disk
 
 h5py's file locking refuses a file another process holds open for writing; the engine sees a writer's mark only from superblock version 2 on, so a version 0 file being written is read as it stands. Not pinned by a test: it needs a second process holding the file open.

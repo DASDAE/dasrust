@@ -12,6 +12,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - An update of an index that cannot be written names it: `InvalidIndexError`, "Cannot write the index …/.dasrust_index.sqlite3: attempt to write a readonly database".
 - Fixed: `Spool.io.to_xarray` refuses a directory's file of labels off the grid from the index, without reading it and giving its `SnapWarning` first, as dascore does (#20).
 - Fixed: a process whose `scan` or `scan_to_df` raised while its progress bar was showing no longer hangs at exit (#19).
+- Fixed: MiniSEED files of rates such as 1/60, 1/3 and 200/3 Hz are read and indexed, whatever their length (#30). The step is the fraction the file states, by factor and multiplier or as the rate's double stands for it, where it was the decimal of the double, which a grid has no room to count; one such channel made a whole file unreadable, as it does in dascore. A measured rate of many digits is stepped by to within a nanosecond over the trace.
 
 ### Rust API
 
@@ -29,6 +30,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `array`, `times` and `durations`: the coordinate of an array's labels, evenly spaced ones of one dimension held as their grid (#35).
 - `same_coords`: whether two coordinate managers are equal, as dascore's `==` compares them (#35).
 - `set_threads`: the size of the engine's pool, set before it starts (#35).
+- Fixed: `read`, `scan` and directory spools take MiniSEED's exact rates, and `write_mseed` writes them, as the Python package does (#30).
 
 ## [0.0.1] - 2026-12-19
 

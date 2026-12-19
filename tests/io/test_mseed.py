@@ -14,6 +14,7 @@ native where the kernel reads the file, dascore's results where it declines.
 import io
 import re
 import struct
+from fractions import Fraction
 
 import dascore
 import numpy as np
@@ -26,7 +27,7 @@ from pymseed import DataEncoding
 import dasrust
 from boundary import both, run
 from dasrust import _engine
-from parity import alike, channel_reads, counted, directory, reads, scans
+from parity import alike, channel_reads, counted, directory
 
 START = 1_700_000_000_123_456_000
 SID = "FDSN:XX_STA_00_H_S_F"
@@ -126,7 +127,7 @@ def later_codes(raw, **codes):
     return first + edited_codes(b"".join(rest), **codes)
 
 
-def obspy_written(encoding, count=700, reclen=512):
+def obspy_written(encoding, count=700, reclen=512, rate=250.0):
     """Little-endian version 2 records obspy writes."""
     data = samples(encoding, count)
     stats = {
@@ -134,7 +135,7 @@ def obspy_written(encoding, count=700, reclen=512):
         "station": "LIT",
         "location": "10",
         "channel": "HSF",
-        "sampling_rate": 250.0,
+        "sampling_rate": float(rate),
         "starttime": obspy.UTCDateTime(2024, 2, 3, 4, 5, 6, 789000),
     }
     if encoding == "int16":
@@ -423,12 +424,11 @@ DECLINED = {
     ),
 }
 
-# Files whose patches' time steps are off the nanosecond grid: dascore's
-# spools of them fail to index, alike, so only their scans and reads compare.
-OFF_GRID = {
-    "third_hz": lambda: station("A", rate=-3.0, version=3),
-    "uneven_rate_v2": lambda: station("A", rate=33.3333),
-}
+# Rates in Hz as files state them: those whose double no short decimal
+# writes, which dascore's grids have no room for, and some they have.
+THIRDS = "1/3 1/7 1/15 1/30 1/60 1/300 2/3 50/3 200/3 1000/3"
+DECIMALS = "250 99.98 62.5 33.3 30 18.2 0.1 0.01 6.666666"
+THIRDS, DECIMALS = ([Fraction(x) for x in y.split()] for y in (THIRDS, DECIMALS))
 
 
 def write(path, raw):
@@ -462,22 +462,6 @@ class TestWritten:
         decoded, _ = counted(lambda: both(lambda dc: dc.scan(path)))
         assert decoded == 0
         both(lambda dc: dc.read(path))
-
-    @pytest.mark.parametrize("case", sorted(OFF_GRID))
-    def test_off_grid(self, tmp_path, case):
-        """Scans and reads (their patches, as their spools do not index)
-        of steps off the grid equal dascore's, natively; their spools fail
-        to index as dascore's do.
-        """
-        path = write(tmp_path / f"{case}.mseed", OFF_GRID[case]())
-        for call in scans(path)[1:]:
-            assert counted(lambda c=call: both(c))[0]
-        for call in reads(path):
-            found = []
-            patches = lambda dc, c=call: list(c(dc))  # noqa: E731
-            decoded, read = counted(lambda c=patches: found.append(both(c)))
-            assert decoded and (read or not any(p.data.size for p in found[0].value))
-        assert both(lambda dc: dc.spool(path).get_contents()).error
 
     @pytest.mark.parametrize("version", [2, 3])
     @pytest.mark.parametrize("encoding", sorted(set(ENCODINGS) - {"text"}))
@@ -519,6 +503,125 @@ class TestWritten:
         paths += [fetch(name) for name in (*others, "kolsass_dts_netcdf3.nc")]
         decoded, read = directory(tmp_path, paths)
         assert decoded >= len(WRITTEN) + len(others) and read
+
+
+def stated(raw, factor, multiplier, actual=None):
+    """Version 2 records of these, and of this rate in a blockette 100 in
+    place of their blockette 1001.
+    """
+    out = []
+    for record in split(raw):
+        record = bytearray(record)
+        struct.pack_into(">hh", record, 32, factor, multiplier)
+        if actual is not None:
+            (at,) = struct.unpack_from(">H", record, 50)
+            assert struct.unpack_from(">H", record, at) == (1001,)
+            struct.pack_into(">H", record, at, 100)
+            struct.pack_into(">f", record, at + 4, actual)
+        out.append(bytes(record))
+    return b"".join(out)
+
+
+def grid(rate, count, start=START):
+    """The labels of `count` samples at an exact rate."""
+    num, den = (10**9 / Fraction(rate)).as_integer_ratio()
+    labels = [start + k * num // den for k in range(count)]
+    return np.array(labels, "datetime64[ns]")
+
+
+class TestRates:
+    """Steps as files state their rates, where dascore counts them by the
+    decimal of the rate's double.
+    """
+
+    @pytest.mark.parametrize("version", [2, 3])
+    @pytest.mark.parametrize("rate", THIRDS + DECIMALS, ids=str)
+    def test_read(self, tmp_path, rate, version):
+        """The step is the rate's, and every sample at its time, in the
+        pieces a version 2 file's microseconds leave; the file is spooled.
+        """
+        count = 5_000
+        raw = station("A", rate=float(rate), count=count, version=version)
+        path = write(tmp_path / "x.mseed", raw)
+        patches = []
+        assert counted(lambda: patches.extend(dasrust.read(path)))[0]
+        if (rate, version) == (Fraction("6.666666"), 2):
+            rate = Fraction(20, 3)  # what its factor and multiplier make
+        assert {p.get_coord("time").step_exact for p in patches} == {1 / rate}
+        patches.sort(key=lambda p: p.coords.min("time"))
+        data = np.concatenate([np.asarray(p.data)[0] for p in patches])
+        np.testing.assert_array_equal(data, samples("steim2", count))
+        labels = np.concatenate([p.coords.get_array("time") for p in patches])
+        off = np.abs((labels - grid(rate, count)).astype("int64"))
+        assert off.max() <= (501 if version == 2 else 1)
+        assert version == 2 or len(patches) == 1
+        contents = dasrust.spool(path).get_contents()
+        assert len(contents) == len(patches)
+
+    @pytest.mark.parametrize("rate", THIRDS, ids=str)
+    def test_obspy(self, tmp_path, rate):
+        """Files obspy writes are read at the times obspy reads."""
+        path = write(tmp_path / "x.mseed", obspy_written("steim2", 5_000, rate=rate))
+        (trace,) = obspy.read(str(path))
+        (patch,) = dasrust.read(path)
+        times = patch.get_coord("time")
+        assert times.step_exact == 1 / rate
+        np.testing.assert_array_equal(np.asarray(patch.data)[0], trace.data)
+        ends = [t.ns for t in (trace.stats.starttime, trace.stats.endtime)]
+        read = [t.astype("int64") for t in (times.min(), times.max())]
+        assert np.abs(np.subtract(read, ends)).max() <= 1
+
+    @pytest.mark.parametrize(
+        "factor, multiplier, rate",
+        [
+            (100, 1, 100),
+            (25, 4, 100),
+            (1000, -3, Fraction(1000, 3)),
+            (-3, 2, Fraction(2, 3)),
+            (-60, -1, Fraction(1, 60)),
+            (-600, -1000, Fraction(1, 600_000)),
+            (32_767, 5, 163_835),
+        ],
+    )
+    def test_factor_and_multiplier(self, tmp_path, factor, multiplier, rate):
+        """Each sign of them, with a blockette 100 of the same rate or none."""
+        one = station("A", count=100, rate=30.0)
+        for actual in (None, float(rate)):
+            raw = stated(one, factor, multiplier, actual)
+            (patch,) = dasrust.read(write(tmp_path / "x.mseed", raw))
+            assert patch.get_coord("time").step_exact == 1 / Fraction(rate)
+            if actual is not None:
+                assert patch.attrs["sample_rate"] == np.float32(actual)
+
+    def test_blockette_100(self, tmp_path):
+        """Another rate in a blockette 100 is the record's."""
+        raw = stated(station("A", count=100, rate=30.0), 30, 1, 30.25)
+        (patch,) = dasrust.read(write(tmp_path / "x.mseed", raw))
+        assert patch.get_coord("time").step_exact == Fraction(4, 121)
+
+    @pytest.mark.parametrize("version", [2, 3])
+    def test_beside_others(self, tmp_path, version):
+        """A channel of one sample a minute leaves a file's others read."""
+        raw = station("A", count=3_000, version=version)
+        raw += station("B", count=3_000, version=version, rate=-60.0)
+        path = write(tmp_path / "x.mseed", raw)
+        spool = dasrust.spool(path)
+        steps = {p.get_coord("time").step_exact for p in spool}
+        assert (len(spool), steps) == (2, {Fraction(1, 100), Fraction(60)})
+        with pytest.raises(Exception, match="exceeds the datetime64"):
+            dascore.read(path)
+
+    def test_measured(self, tmp_path):
+        """A rate of as many digits as a double has, over many samples: its
+        labels are the exact grid's to a nanosecond.
+        """
+        rate, count = 99.99923456789012, 200_000
+        data = np.zeros(count, "int32")
+        raw = records(data, rate=rate, version=3, reclen=4096)
+        (patch,) = dasrust.read(write(tmp_path / "x.mseed", raw))
+        labels = patch.coords.get_array("time")
+        off = np.abs((labels - grid(str(rate), count)).astype("int64"))
+        assert (len(labels), off.max() <= 1) == (count, True)
 
 
 def random_file(seed):

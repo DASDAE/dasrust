@@ -113,8 +113,8 @@ fn patch(
     if let Some(kept) = channel.kept {
         ctx.kept.push(("channel".into(), kept));
     }
-    let step = Step::Frac(traces::rate(first.rate)?.recip());
     let count = parsed.count(group);
+    let step = Step::Frac(traces::step(first, count)?);
     let time = build::sampled(Num::ns(first.start_ns, false), step, count as usize, None)?;
     let along = |name, label: fn(&Header) -> &str| -> Result<_> {
         let labels: Vec<String> = rows.iter().map(|h| label(h).to_string()).collect();

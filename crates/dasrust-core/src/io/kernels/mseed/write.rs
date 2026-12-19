@@ -316,10 +316,10 @@ impl Stretches {
             ))
         })?;
         for read in &parsed.segments {
-            let rate = traces::rate(read.first.rate).map_err(|e| Unwritten::Refused(e.0))?;
+            let step = traces::step(&read.first, read.count);
             check_read(
                 read.first.start_ns,
-                rate.recip(),
+                step.map_err(|e| Unwritten::Refused(e.0))?,
                 read.count as usize,
                 false,
             )
@@ -572,7 +572,7 @@ impl Packing<'_> {
     /// trace's records and count its times by the rate.
     fn check_rounded(&self, read: &Header, start: i64) -> Result<()> {
         let times = self.trace.times;
-        let step = traces::rate(read.rate).map_or(Frac::int(0), Frac::recip);
+        let step = traces::rate(read).map_or(Frac::int(0), Frac::recip);
         if times.keeps_place(step, times.count, read.start_ns.abs_diff(start)) {
             return Ok(());
         }

@@ -12,6 +12,7 @@ use libmseed::{ByteOrder, Encoding, FormatVersion, MsReader, NsTime, ParseFlags,
 use crate::io::bytes;
 use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
+use crate::values::Frac;
 
 /// What a record's samples decode to (`_record_dtype`, by its encoding).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +90,9 @@ pub struct Header {
     pub start_ns: i64,
     /// The rate in Hz, as `msr3_sampratehz` gives it.
     pub rate: f64,
+    /// The rate exactly, where a version 2 record's factor and multiplier
+    /// state it.
+    pub ratio: Option<Frac>,
     pub count: u64,
     pub kind: Kind,
     pub encoding: u8,
@@ -210,6 +214,10 @@ pub fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
     if !(rate.is_finite() && rate > 0.0) {
         return declined("a rate dascore cannot step by");
     }
+    let ratio = match version {
+        2 => ratio(raw, record.header_byte_order(), rate),
+        _ => None,
+    };
     let start_ns = record.start_time.as_nanos();
     if start_ns == i64::MIN {
         return declined("a start that is NaT");
@@ -227,6 +235,7 @@ pub fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
         version,
         start_ns,
         rate,
+        ratio,
         count: record.sample_count,
         kind,
         encoding: encoding.0,
@@ -234,6 +243,23 @@ pub fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
         length,
         offset,
     }))
+}
+
+/// The rate a version 2 record's factor and multiplier make: each a rate
+/// in Hz, or where negative a period in seconds. None where `rate`, the
+/// record's, is another, as a blockette 100 states it in single precision.
+fn ratio(raw: &[u8], order: ByteOrder, rate: f64) -> Option<Frac> {
+    let part = |at: usize| {
+        let x = i128::from(u16_of(raw.get(at..at + 2)?, order) as i16);
+        match x.signum() {
+            1 => Some(Frac::int(x)),
+            -1 => Some(Frac::new(1, -x)),
+            _ => None,
+        }
+    };
+    let (factor, multiplier) = (part(32)?, part(34)?);
+    let exact = Frac::new(factor.num * multiplier.num, factor.den * multiplier.den);
+    (exact.to_f64() as f32 == rate as f32).then_some(exact)
 }
 
 /// The C library's first year, checked as the header states it, before a
@@ -244,6 +270,13 @@ const FIRST_YEAR: u16 = 1678;
 /// which it refuses as a record's start.
 const NSTERROR: i64 = -2_145_916_800_000_000_000;
 
+fn u16_of(b: &[u8], order: ByteOrder) -> u16 {
+    match order {
+        ByteOrder::Big => u16::from_be_bytes([b[0], b[1]]),
+        ByteOrder::Little => u16::from_le_bytes([b[0], b[1]]),
+    }
+}
+
 /// A version 2 record's start as its fixed header states it, before any
 /// time correction or blockette 1001 (where the C library checks it): its
 /// year, and the time.
@@ -251,12 +284,8 @@ fn btime(raw: &[u8], order: ByteOrder) -> Result<(u16, i64)> {
     let b = raw
         .get(20..30)
         .ok_or_else(|| Decline::new("a record cut short"))?;
-    let u16_at = |at: usize| match order {
-        ByteOrder::Big => u16::from_be_bytes([b[at], b[at + 1]]),
-        ByteOrder::Little => u16::from_le_bytes([b[at], b[at + 1]]),
-    };
-    let fract = u32::from(u16_at(8)) * 100_000;
-    let (year, day) = (u16_at(0), u16_at(2).into());
+    let fract = u32::from(u16_of(&b[8..], order)) * 100_000;
+    let (year, day) = (u16_of(b, order), u16_of(&b[2..], order).into());
     let (hour, minute, second) = (b[4].into(), b[5].into(), b[6].into());
     NsTime::from_ordinal(year.into(), day, hour, minute, second, fract)
         .map(|time| (year, time.as_nanos()))

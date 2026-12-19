@@ -1,0 +1,16 @@
+[package]
+name = "dasrust"
+description = "Patches of DAS and seismic data in Rust, on dasrust's engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dasrust-core = { path = "../dasrust-core" }
+arrow-buffer = "60.1"
+ndarray = "0.17"
+num-rational = { version = "0.4.2", default-features = false, features = ["std"] }

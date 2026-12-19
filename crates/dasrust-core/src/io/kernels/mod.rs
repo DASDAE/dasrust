@@ -22,9 +22,9 @@ use crate::io::plain;
 use crate::lazy::fill::Readers;
 use crate::lazy::source::{Identity, Stat, Stored, identity_of_open, stat_of_open};
 use crate::manager::CoordManager;
-use crate::manager::build::{Form, Input, get_coord_manager};
+use crate::manager::build;
 use crate::pool::locked;
-use crate::values::{CoordDType, DType, Store};
+use crate::values::CoordDType;
 use found::{Ctx, Found};
 
 /// A format the engine reads natively.
@@ -82,48 +82,12 @@ pub fn manager(
     dims: &[impl AsRef<str>],
     limit: usize,
 ) -> Result<CoordManager> {
-    let inputs: Vec<Input> = coords
-        .into_iter()
-        .map(|(name, on, made)| {
-            let coord = made;
-            let form = match on {
-                None => Form::Simple,
-                Some(dim) => Form::Nested {
-                    dims: vec![dim.into()],
-                    shape: coord.shape().to_vec(),
-                },
-            };
-            Input {
-                name: name.into(),
-                form,
-                coord: Some(coord),
-            }
-        })
-        .collect();
-    let dims = dims.iter().map(|d| d.as_ref().to_string()).collect();
-    Ok(get_coord_manager(&inputs, Some(dims), None, &[], limit)?)
+    Ok(build::of_coords(coords, dims, limit)?)
 }
 
-/// Text labels as numpy holds a tuple of them (`<U{n}`, at least one
-/// character wide), as a coordinate.
+/// Text labels as numpy holds a tuple of them, as a coordinate.
 pub fn text_coord(labels: &[String]) -> Result<Coord> {
-    let width = labels
-        .iter()
-        .map(|l| l.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max(1);
-    let mut bytes = Vec::with_capacity(labels.len() * width * 4);
-    for label in labels {
-        let mut count = 0;
-        for c in label.chars() {
-            bytes.extend_from_slice(&u32::from(c).to_le_bytes());
-            count += 1;
-        }
-        bytes.extend(std::iter::repeat_n(0u8, (width - count) * 4));
-    }
-    let store = Store::new(DType::Str(width), false, vec![labels.len()], bytes);
-    Ok(Coord::Text(Arc::new(StringCoord::new(Arc::new(store))?)))
+    Ok(Coord::Text(Arc::new(StringCoord::of_labels(labels)?)))
 }
 
 /// Every kernel.
@@ -208,11 +172,21 @@ pub fn kernel(format: &str, version: &str) -> Option<&'static dyn Kernel> {
 
 /// A file a fill reads, opened at most once each way while it is held: as
 /// bytes, for plain reads by the offsets its sources record, with its stat
-/// then; and parsed, for its kernel.
+/// then; and parsed, for its kernel, once it parses. And why its kernel's
+/// last read of it failed, until asked.
 #[derive(Default)]
 struct Opened {
     plain: OnceLock<Option<(std::fs::File, Stat, Option<Identity>)>>,
-    parsed: OnceLock<Result<Arc<File>>>,
+    parsed: OnceLock<Arc<File>>,
+    failed: Mutex<Option<Failure>>,
+}
+
+/// Why a kernel did not read a stored array: its file could not be opened,
+/// or the kernel declined it.
+#[derive(Debug)]
+pub enum Failure {
+    Io(std::io::Error),
+    Declined(String),
 }
 
 /// The most files a fill holds open; the one used longest ago is let go
@@ -235,15 +209,22 @@ impl Held {
             *used = now;
             return found.clone();
         }
-        if self.files.len() >= HELD_FILES {
+        let made = Arc::new(Opened::default());
+        self.put(path, made.clone());
+        made
+    }
+
+    /// Hold a file at a path, in place of any held there; the one used
+    /// longest ago is let go where as many as may be are held.
+    fn put(&mut self, path: &Path, opened: Arc<Opened>) {
+        self.clock += 1;
+        if !self.files.contains_key(path) && self.files.len() >= HELD_FILES {
             let oldest = self.files.iter().min_by_key(|(_, (_, used))| *used);
             if let Some(path) = oldest.map(|(p, _)| p.clone()) {
                 self.files.remove(&path);
             }
         }
-        let made = Arc::new(Opened::default());
-        self.files.insert(path.to_path_buf(), (made.clone(), now));
-        made
+        self.files.insert(path.to_path_buf(), (opened, self.clock));
     }
 }
 
@@ -264,10 +245,34 @@ impl Natives {
         }
     }
 
-    /// Hold an open file, so a read reuses it.
+    /// Hold an open file, so a read reuses it: in place of any held at its
+    /// path, which may be older.
     pub fn hold(&self, file: Arc<File>) {
-        let path = file.path.clone();
-        self.opened(&path).parsed.get_or_init(|| Ok(file));
+        let opened = Opened::default();
+        opened.parsed.get_or_init(|| file.clone());
+        locked(&self.held).put(&file.path, Arc::new(opened));
+    }
+
+    /// Let go of what is held at a path that is not the file whose stat is
+    /// `stat`, the one there now: a file replaced since it was opened. The
+    /// next read of the path opens the file there.
+    pub fn forget_replaced(&self, path: &Path, stat: Stat) {
+        let mut held = locked(&self.held);
+        let Some((opened, _)) = held.files.get(path) else {
+            return;
+        };
+        let parsed = opened.parsed.get().map(|file| file.stat);
+        let plain = (opened.plain.get()).and_then(|plain| plain.as_ref().map(|(_, at, _)| *at));
+        if parsed.into_iter().chain(plain).any(|at| at != stat) {
+            held.files.remove(path);
+        }
+    }
+
+    /// Why the last read of a stored array at a path failed, if it did and
+    /// the file is still held; asked once.
+    pub fn failure(&self, path: &Path) -> Option<Failure> {
+        let opened = locked(&self.held).files.get(path)?.0.clone();
+        locked(&opened.failed).take()
     }
 
     /// The fill's file at a path, opened or not.
@@ -275,12 +280,22 @@ impl Natives {
         locked(&self.held).get(path)
     }
 
-    fn file(&self, path: &Path) -> Result<Arc<File>> {
-        let parse = || {
-            let file = File::open(path)?.ok_or_else(|| Decline::new("dascore's to open"))?;
-            Ok(Arc::new(file))
+    /// The file parsed: opened again where it failed to open or parse
+    /// before, as that may pass (a descriptor limit, a file being written).
+    fn file(&self, path: &Path) -> std::result::Result<Arc<File>, Failure> {
+        let opened = self.opened(path);
+        if let Some(file) = opened.parsed.get() {
+            return Ok(file.clone());
+        }
+        let file = match File::open(path) {
+            Ok(Some(file)) => file,
+            Ok(None) => match std::fs::File::open(path) {
+                Err(error) => return Err(Failure::Io(error)),
+                Ok(_) => return Err(Failure::Declined("dascore's to open".into())),
+            },
+            Err(why) => return Err(Failure::Declined(why.0)),
         };
-        self.opened(path).parsed.get_or_init(parse).clone()
+        Ok(opened.parsed.get_or_init(|| Arc::new(file)).clone())
     }
 
     /// Read a window by the byte offsets its source records, or the engine
@@ -349,15 +364,22 @@ impl Readers for Natives {
             .map(|(a, z)| (*a as u64, *z as u64))
             .collect();
         let extent: Vec<u64> = extent.iter().map(|&n| n as u64).collect();
-        let parsed = |out: &mut [u8]| -> Result<()> {
-            let file = self.file(Path::new(&*stored.path))?;
+        let path = Path::new(&*stored.path);
+        let parsed = |out: &mut [u8]| -> std::result::Result<(), Failure> {
+            let file = self.file(path)?;
             // the file a patch's metadata were read from, or none
             if stored.stat.is_some_and(|s| s != file.stat) {
-                return Err(Decline::new("a file changed since it was read"));
+                return Err(Failure::Declined("a file changed since it was read".into()));
             }
-            kernel.read(&file, &stored.key, &windows, &stored.dtype, out)
+            let read = kernel.read(&file, &stored.key, &windows, &stored.dtype, out);
+            read.map_err(|why| Failure::Declined(why.0))
         };
-        let done = self.plain(stored, &windows, &extent, out) || parsed(out).is_ok();
+        let done = self.plain(stored, &windows, &extent, out) || {
+            let failed = parsed(out).err();
+            let read = failed.is_none();
+            *locked(&self.opened(path).failed) = failed;
+            read
+        };
         if done {
             READS.fetch_add(1, Ordering::Relaxed);
         }
@@ -375,6 +397,21 @@ mod tests {
         assert!(kernel("segy", "unsupported").is_none());
         assert!(kernel("unknown", "2.1").is_none());
         assert!(kernel("segy", "2.1 ").is_none());
+    }
+
+    #[test]
+    fn a_replaced_file_is_let_go() {
+        let dir = crate::tempdir::Dir::new("replaced");
+        let path = dir.path().join("rows.bin");
+        std::fs::write(&path, [1u8; 8]).unwrap();
+        let readers = Natives::default();
+        let first = readers.file(&path).unwrap();
+        readers.forget_replaced(&path, first.stat);
+        assert!(Arc::ptr_eq(&first, &readers.file(&path).unwrap()));
+        std::fs::write(&path, [2u8; 16]).unwrap();
+        let now = File::open(&path).unwrap().unwrap().stat;
+        readers.forget_replaced(&path, now);
+        assert_eq!(readers.file(&path).unwrap().stat, now);
     }
 
     #[test]

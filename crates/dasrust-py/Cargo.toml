@@ -16,6 +16,7 @@ doctest = false
 # Every part of the core; its threads only where there are threads, so a
 # wasm build (Pyodide) builds no rayon.
 dasrust-core = { path = "../dasrust-core", default-features = false, features = ["index", "hdf5"] }
+dasrust = { path = "../dasrust" }
 arrow-array = "60.1"
 arrow-buffer = "60.1"
 arrow-data = { version = "60.1", features = ["ffi"] }

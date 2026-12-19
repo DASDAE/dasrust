@@ -1,0 +1,213 @@
+//! The data id an operation stamps on the patch it makes, as dascore
+//! stamps it (`dascore.utils.identity`): a window of an array is named from
+//! the array's id and the window, anything else is derived from its input's
+//! id and the operation's. Attrs holding no data id are left without one,
+//! where dascore gives a random one. Marked to move into the core with
+//! select (`manager::query`).
+
+use dasrust_core::values::ids::read::derive;
+use dasrust_core::values::ids::{Json, h};
+
+use crate::attrs::{Attrs, Value};
+use crate::select::{End, Query, Samples};
+
+/// The attrs with the data id `id` makes of theirs, as they are where they
+/// hold none.
+pub(crate) fn restamped(attrs: &Attrs, id: impl FnOnce(&str) -> String) -> Attrs {
+    match attrs.get("data_id") {
+        Some(Value::Str(base)) if !base.is_empty() => attrs.stamped(id(base)),
+        _ => attrs.clone(),
+    }
+}
+
+/// `window_data_id(base, windows, extent)`: the id of the samples a
+/// `start..stop` on each axis takes of an array of `extent`.
+pub(crate) fn window(base: &str, windows: &[(usize, usize)], extent: &[usize]) -> String {
+    let whole = windows.iter().zip(extent).all(|(&w, &n)| w == (0, n));
+    if windows.is_empty() || whole {
+        return base.to_string();
+    }
+    let int = |n: usize| Json::Int(n as i128);
+    let windows = (windows.iter())
+        .map(|&(start, stop)| Json::List(vec![int(start), int(stop)]))
+        .collect();
+    h(
+        "window",
+        Json::List(vec![Json::str(base), Json::List(windows)]),
+    )
+}
+
+/// `derive([base], operation)`: the id of what an operation made of one
+/// array.
+pub(crate) fn derived(base: &str, operation: &str) -> String {
+    derive(&[base], operation)
+}
+
+/// The id of `select(**queries)`, each query spelled as a Python caller
+/// spells it: a range as a tuple, an open end as None.
+pub(crate) fn select_operation(queries: &[(&str, Query)]) -> String {
+    let params = (queries.iter())
+        .map(|(name, query)| (name.to_string(), query_json(query)))
+        .collect();
+    operation("select", params)
+}
+
+/// The id of `select(samples=True, **queries)`, a range spelled as a
+/// tuple and one sample as an int.
+pub(crate) fn iselect_operation(queries: &[(&str, Samples)]) -> String {
+    let end = |e: Option<i64>| e.map_or(Json::Null, |i| Json::Int(i.into()));
+    let samples = |s: &Samples| match *s {
+        Samples::Range(start, stop) => Json::List(vec![end(start), end(stop)]),
+        Samples::At(index) => Json::Int(index.into()),
+    };
+    let mut params: Vec<(String, Json)> = (queries.iter())
+        .map(|(name, s)| (name.to_string(), samples(s)))
+        .collect();
+    params.push(("samples".into(), tagged("$bool", Json::Bool(true))));
+    operation("select", params)
+}
+
+/// The id of `transpose(*dims)`, `...` standing for the dimensions not
+/// named; none given is its default.
+pub(crate) fn transpose_operation(dims: &[&str]) -> String {
+    let dim = |d: &&str| match *d {
+        "..." => tagged("$ellipsis", Json::Bool(true)),
+        name => Json::str(name),
+    };
+    let params = match dims {
+        [] => vec![],
+        dims => vec![("dims".into(), Json::List(dims.iter().map(dim).collect()))],
+    };
+    operation("transpose", params)
+}
+
+/// The id of `update_attrs(**params)`.
+pub(crate) fn update_operation(params: &[(String, Value)]) -> String {
+    let params = (params.iter())
+        .map(|(name, v)| (name.clone(), value_json(v)))
+        .collect();
+    operation("update_attrs", params)
+}
+
+/// `operation_id(name, params)`, the params a dict: a name given twice
+/// holds its last value, as a call's keywords would.
+fn operation(name: &str, given: Vec<(String, Json)>) -> String {
+    let mut params: Vec<(String, Json)> = vec![];
+    for (key, value) in given {
+        match params.iter_mut().find(|(k, _)| *k == key) {
+            Some(held) => held.1 = value,
+            None => params.push((key, value)),
+        }
+    }
+    let payload = vec![
+        ("name".to_string(), Json::str(name)),
+        ("version".to_string(), Json::str("1.0")),
+        ("params".to_string(), Json::Dict(params)),
+    ];
+    h("operation", Json::Dict(payload))
+}
+
+/// A value under one of `encode`'s tags.
+fn tagged(tag: &str, value: Json) -> Json {
+    Json::Dict(vec![(tag.into(), value)])
+}
+
+/// A float as `encode` spells it: tagged where JSON cannot.
+fn float_json(x: f64) -> Json {
+    match x {
+        x if x.is_nan() => tagged("$float", Json::str("nan")),
+        x if x.is_infinite() => tagged("$float", Json::str(if x > 0.0 { "inf" } else { "-inf" })),
+        x => Json::Float(x),
+    }
+}
+
+fn query_json(query: &Query) -> Json {
+    let end = |e: End| match e {
+        End::Open => Json::Null,
+        End::Time(ns) => tagged("$datetime64", Json::Int(ns.into())),
+        End::Duration(ns) => tagged("$timedelta64", Json::Int(ns.into())),
+        End::Int(i) => Json::Int(i.into()),
+        End::Float(x) => float_json(x),
+    };
+    match query {
+        Query::Range(r) => Json::List(vec![end(r.start), end(r.stop)]),
+        // a label a Python caller could not pass as a str, which would be
+        // read as a glob, is passed as a list of it
+        Query::Equal(label) if label.contains(['*', '?', '[']) => {
+            Json::List(vec![Json::str(label.as_str())])
+        }
+        Query::Equal(label) | Query::Glob(label) => Json::str(label.as_str()),
+        Query::In(labels) => Json::List(labels.iter().map(|l| Json::str(l.as_str())).collect()),
+    }
+}
+
+fn value_json(value: &Value) -> Json {
+    match value {
+        Value::Null => Json::Null,
+        Value::Bool(b) => tagged("$bool", Json::Bool(*b)),
+        Value::Int(i) => Json::Int((*i).into()),
+        Value::Float(x) => float_json(*x),
+        Value::Str(s) => Json::str(&**s),
+        Value::Time(ns) => tagged("$datetime64", Json::Int((*ns).into())),
+        Value::Duration(ns) => tagged("$timedelta64", Json::Int((*ns).into())),
+        Value::List(items) => Json::List(items.iter().map(value_json).collect()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::select::Range;
+
+    #[test]
+    fn a_window_of_the_whole_array_is_the_array() {
+        assert_eq!(window("a", &[(0, 3)], &[3]), "a");
+        assert_eq!(window("a", &[], &[]), "a");
+        assert_ne!(window("a", &[(0, 2)], &[3]), "a");
+        assert_ne!(window("a", &[(0, 2)], &[3]), window("a", &[(1, 3)], &[3]));
+    }
+
+    #[test]
+    fn attrs_without_a_data_id_keep_none() {
+        let attrs: Attrs = [("tag", "a")].into_iter().collect();
+        let out = restamped(&attrs, |_| unreachable!("no id to derive from"));
+        assert_eq!(out, attrs);
+    }
+
+    #[test]
+    fn a_stamp_keeps_the_attrs_place_and_the_rest() {
+        let attrs: Attrs = [("data_id", "a"), ("tag", "t")].into_iter().collect();
+        let out = restamped(&attrs, |base| format!("{base}!"));
+        let names: Vec<&str> = out.iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["data_id", "tag"]);
+        assert_eq!(out.get("data_id"), Some(&Value::from("a!")));
+    }
+
+    #[test]
+    fn a_name_given_twice_is_its_last_query() {
+        let range = |a, z| Query::Range(Range::new(End::Int(a), End::Int(z)));
+        let twice = [("time", range(0, 2)), ("time", range(1, 3))];
+        assert_eq!(select_operation(&twice), select_operation(&twice[1..]));
+        let twice = [("time", Samples::At(0)), ("time", Samples::At(1))];
+        assert_eq!(iselect_operation(&twice), iselect_operation(&twice[1..]));
+    }
+
+    #[test]
+    fn a_label_spelled_as_a_glob_is_a_list_of_it() {
+        let id = |query: Query| select_operation(&[("station", query)]);
+        let label = || Query::Equal("A*".into());
+        assert_eq!(id(label()), id(Query::In(vec!["A*".into()])));
+        assert_ne!(id(label()), id(Query::Glob("A*".into())));
+        assert_eq!(id(Query::Equal("A".into())), id(Query::Glob("A".into())));
+    }
+
+    #[test]
+    fn floats_json_cannot_spell_are_tagged() {
+        assert_eq!(float_json(f64::NAN), tagged("$float", Json::str("nan")));
+        assert_eq!(
+            float_json(-f64::INFINITY),
+            tagged("$float", Json::str("-inf"))
+        );
+        assert_eq!(float_json(0.5), Json::Float(0.5));
+    }
+}

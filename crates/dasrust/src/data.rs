@@ -1,0 +1,1058 @@
+//! A patch's samples: the recipe of where they come from and, once they
+//! are in memory, the array they make, viewed in place.
+//!
+//! Memory the caller holds (a numpy array, a `Vec`) is read where it lies:
+//! its recipe reads it as a memory source, and its array is the same bytes
+//! seen through an Arrow buffer that keeps the holder alive. A lazy recipe
+//! is filled once, when first viewed or loaded.
+
+use std::cell::RefCell;
+use std::panic::AssertUnwindSafe;
+use std::ptr::NonNull;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use arrow_buffer::{ArrowNativeType, Buffer, MutableBuffer};
+use dasrust_core::error::{Error as CoreError, Kind};
+use dasrust_core::io::kernels::Natives;
+use dasrust_core::kernels::dense::Dense;
+use dasrust_core::layout::{addressable, c_layout};
+use dasrust_core::lazy::block::Block;
+use dasrust_core::lazy::fill::{self, Host, NoReaders, Place};
+use dasrust_core::lazy::jobs::Task;
+use dasrust_core::lazy::output;
+use dasrust_core::lazy::recipe::Recipe;
+use dasrust_core::lazy::source::{Memory, Region, Source};
+use dasrust_core::pool::locked;
+use dasrust_core::values::{CoordDType, DType, FloatTy, IntTy, Prim};
+use ndarray::{ArrayViewD, Axis, IxDyn, ShapeBuilder};
+
+use crate::error::{Error, Result};
+use crate::ids;
+use crate::select::Indexer;
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// A number type samples are viewed as, in native byte order.
+pub trait Element: ArrowNativeType + sealed::Sealed {
+    fn dtype() -> DType;
+}
+
+macro_rules! element {
+    ($($t:ty => $dtype:expr),* $(,)?) => {$(
+        impl sealed::Sealed for $t {}
+        impl Element for $t {
+            fn dtype() -> DType {
+                $dtype
+            }
+        }
+    )*};
+}
+
+element! {
+    i8 => DType::Int(IntTy::I8),
+    i16 => DType::Int(IntTy::I16),
+    i32 => DType::Int(IntTy::I32),
+    i64 => DType::Int(IntTy::I64),
+    u8 => DType::Int(IntTy::U8),
+    u16 => DType::Int(IntTy::U16),
+    u32 => DType::Int(IntTy::U32),
+    u64 => DType::Int(IntTy::U64),
+    f32 => DType::Float(FloatTy::F32),
+    f64 => DType::Float(FloatTy::F64),
+}
+
+fn native<T: Element>() -> CoordDType {
+    CoordDType::native(T::dtype())
+}
+
+/// A patch's samples, lazy or in memory.
+pub struct Data {
+    recipe: Recipe,
+    shape: Vec<usize>,
+    /// The array in memory, shared by the data's clones.
+    loaded: Arc<Cache>,
+    /// The native readers of the files a read's recipe names, shared by
+    /// the patches of one read.
+    readers: Option<Arc<Natives>>,
+    /// The window of the array a read stored these samples still are, set
+    /// by a read, narrowed by a slice, lost by a transpose or a take of
+    /// positions.
+    stored: Option<Stored>,
+}
+
+/// The window of an array a read stored, which dascore's `ArraySource`
+/// names: the array's id, the samples kept along each axis counted from
+/// its start, and its shape.
+#[derive(Clone, Debug)]
+struct Stored {
+    base: Arc<str>,
+    windows: Vec<(usize, usize)>,
+    extent: Vec<usize>,
+}
+
+impl Stored {
+    /// The window a read's recipe reads, where it reads one stored array
+    /// in order: as `Recipe::of_source` makes it.
+    fn of(recipe: &Recipe) -> Result<Option<Stored>> {
+        let block = recipe.block()?;
+        let ndim = block.shape.len() as i64;
+        let ([Source::Stored(source)], [_]) = (&*block.sources, &block.source[..]) else {
+            return Ok(None);
+        };
+        if source.origin_id.is_empty() || !block.src_axis.iter().copied().eq(0..ndim) {
+            return Ok(None);
+        }
+        let windows = (block.src_start.iter().zip(&block.shape))
+            .map(|(&a, &n)| (a as usize, (a + n) as usize))
+            .collect();
+        let extent = block.src_extent.iter().map(|&n| n as usize).collect();
+        Ok(Some(Stored {
+            base: source.origin_id.clone(),
+            windows,
+            extent,
+        }))
+    }
+
+    /// `ArraySource.data_id`.
+    fn id(&self) -> String {
+        ids::window(&self.base, &self.windows, &self.extent)
+    }
+
+    /// The window `spans` take of this one (`ArraySource.narrow`).
+    fn sliced(&self, spans: &[(usize, usize)]) -> Stored {
+        let windows = (self.windows.iter().zip(spans))
+            .map(|(&(start, _), &(a, z))| (start + a, start + z))
+            .collect();
+        Stored {
+            windows,
+            ..self.clone()
+        }
+    }
+}
+
+impl Clone for Data {
+    fn clone(&self) -> Data {
+        Data {
+            recipe: self.recipe.slice(&[]),
+            shape: self.shape.clone(),
+            loaded: self.loaded.clone(),
+            readers: self.readers.clone(),
+            stored: self.stored.clone(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Data {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Data")
+            .field("shape", &self.shape)
+            .field("dtype", &self.dtype().name())
+            .field("loaded", &self.is_loaded())
+            .finish()
+    }
+}
+
+/// The array a data's samples make in memory, the caller's or the recipe
+/// filled: shared by the data's clones, so a fill by any is seen by all,
+/// and filled once.
+#[derive(Default)]
+struct Cache {
+    dense: OnceLock<Dense>,
+    /// Held while the recipe fills, so clones viewing at once fill it once.
+    filling: Mutex<()>,
+}
+
+thread_local! {
+    /// The caches this thread is filling.
+    static FILLING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A cache this thread fills, until dropped.
+struct Filling(usize);
+
+impl Filling {
+    /// The cache entered, or None where this thread already fills it.
+    fn enter(cache: &Cache) -> Option<Filling> {
+        let key = std::ptr::from_ref(cache) as usize;
+        FILLING.with_borrow_mut(|filling| {
+            (!filling.contains(&key)).then(|| {
+                filling.push(key);
+                Filling(key)
+            })
+        })
+    }
+}
+
+impl Drop for Filling {
+    fn drop(&mut self) {
+        FILLING.with_borrow_mut(|filling| filling.retain(|&key| key != self.0));
+    }
+}
+
+/// An Arrow buffer's bytes as a memory source reads them.
+struct Held(Buffer);
+
+// SAFETY: an Arrow buffer's bytes neither move nor change while it lives,
+// and the value holds it.
+unsafe impl Region for Held {
+    fn start(&self) -> *const u8 {
+        self.0.as_ptr()
+    }
+
+    fn size(&self) -> usize {
+        self.0.len()
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl Data {
+    /// Samples in a `Vec` of C-ordered values, taken without copying.
+    /// Refused where the shape does not hold them, or where its C layout
+    /// cannot be addressed (more than `isize::MAX` elements, or strides or
+    /// a span past `isize::MAX` bytes), as numpy refuses it.
+    pub fn from_vec<T: Element>(values: Vec<T>, shape: Vec<usize>) -> Result<Data> {
+        if c_layout(&shape, size_of::<T>()).is_none() {
+            return Err(too_many(&shape).into());
+        }
+        let count = shape.iter().try_fold(1usize, |n, &x| n.checked_mul(x));
+        if count != Some(values.len()) {
+            let expected = vec![count.unwrap_or(usize::MAX)];
+            let found = vec![values.len()];
+            return Err(Error::Shape { expected, found });
+        }
+        Data::of_dense(Dense::from_values(values, shape), native::<T>())
+    }
+
+    /// Samples in an array of their own, read where they lie.
+    fn of_dense(dense: Dense, dtype: CoordDType) -> Result<Data> {
+        let region = Arc::new(Held(dense.buffer().clone()));
+        let (shape, strides) = (dense.shape().to_vec(), dense.strides().to_vec());
+        let memory = Memory::new(
+            region,
+            dense.offset(),
+            shape.clone(),
+            strides,
+            dtype,
+            "".into(),
+        )?;
+        Ok(Data::of(memory_recipe(memory), shape, Some(dense)))
+    }
+
+    /// Samples in memory the caller holds, read in place: the element at
+    /// `offset` bytes into `region` first, then `strides` bytes apart along
+    /// each axis, as numpy lays out an array. Refused where an element
+    /// falls outside the region.
+    ///
+    /// # Safety
+    ///
+    /// Besides `Region`'s contract, no byte of the region is written while
+    /// any `Data` or `Patch` made from it lives: this data, its clones, and
+    /// every selection, transpose or patch of them, on any thread. Views
+    /// borrow the bytes as slices, and any of those may make one later.
+    /// The region is let go when the last of them is dropped. The caller
+    /// keeps this only by controlling every writable alias of the memory,
+    /// and keeping writability from being restored, for as long as any of
+    /// them lives: in practice, by owning the storage itself. Read-only
+    /// flags do not show it, since an alias taken before the freeze stays
+    /// writable and an owner can make itself writable again; memory the
+    /// caller does not own is copied into its own (`from_vec`).
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use dasrust::{Data, Region};
+    ///
+    /// /// Samples a caller owns, as seis would hold a numpy array.
+    /// struct Samples(Vec<f32>);
+    ///
+    /// // SAFETY: the Vec is never resized or written once shared.
+    /// unsafe impl Region for Samples {
+    ///     fn start(&self) -> *const u8 {
+    ///         self.0.as_ptr().cast()
+    ///     }
+    ///     fn size(&self) -> usize {
+    ///         self.0.len() * 4
+    ///     }
+    ///     fn as_any(&self) -> &dyn std::any::Any {
+    ///         self
+    ///     }
+    /// }
+    ///
+    /// let samples = Arc::new(Samples(vec![0.5; 6]));
+    /// let at = samples.0.as_ptr();
+    /// // SAFETY: nothing writes the samples.
+    /// let data = unsafe { Data::in_place::<f32>(samples, 0, vec![2, 3], vec![12, 4]) }?;
+    /// assert_eq!(data.view::<f32>()?.as_ptr(), at);
+    /// # Ok::<(), dasrust::Error>(())
+    /// ```
+    pub unsafe fn in_place<T: Element>(
+        region: Arc<dyn Region>,
+        offset: usize,
+        shape: Vec<usize>,
+        strides: Vec<isize>,
+    ) -> Result<Data> {
+        let dtype = native::<T>();
+        let memory = Memory::new(
+            region.clone(),
+            offset,
+            shape.clone(),
+            strides.clone(),
+            dtype,
+            "".into(),
+        )?;
+        let item = size_of::<T>();
+        let dense = Dense::viewing(buffer_of(region), offset, shape.clone(), strides, item)
+            .filter(viewable::<T>);
+        Ok(Data::of(memory_recipe(memory), shape, dense))
+    }
+
+    /// Samples a recipe describes, read when first viewed or loaded; numbers
+    /// stored byte-swapped are filled in native order.
+    pub fn lazy(recipe: Recipe) -> Result<Data> {
+        let recipe = native_order(recipe)?;
+        let shape = recipe.shape().iter().map(|&n| n as usize).collect();
+        Ok(Data::of(recipe, shape, None))
+    }
+
+    /// Samples of files a read found, read when first viewed or loaded by
+    /// the native readers given.
+    pub(crate) fn read_by(recipe: Recipe, readers: Arc<Natives>) -> Result<Data> {
+        let stored = Stored::of(&recipe)?;
+        let data = Data::lazy(recipe)?;
+        Ok(Data {
+            readers: Some(readers),
+            stored,
+            ..data
+        })
+    }
+
+    fn of(recipe: Recipe, shape: Vec<usize>, dense: Option<Dense>) -> Data {
+        let loaded = Arc::new(Cache::default());
+        if let Some(dense) = dense {
+            let _ = loaded.dense.set(dense);
+        }
+        Data {
+            recipe,
+            shape,
+            loaded,
+            readers: None,
+            stored: None,
+        }
+    }
+
+    pub fn shape(&self) -> &[usize] {
+        &self.shape
+    }
+
+    pub fn dtype(&self) -> &CoordDType {
+        self.recipe.dtype()
+    }
+
+    /// Whether the samples are in memory, so viewing them reads nothing.
+    pub fn is_loaded(&self) -> bool {
+        self.loaded.dense.get().is_some()
+    }
+
+    /// Read the samples into memory, once.
+    pub fn load(&self) -> Result<()> {
+        self.loaded().map(|_| ())
+    }
+
+    /// The samples as an array of `T`, read first where they are lazy;
+    /// refused where they are held as another type.
+    pub fn view<T: Element>(&self) -> Result<ArrayViewD<'_, T>> {
+        let asked = native::<T>();
+        if *self.dtype() != asked {
+            let held = self.dtype().name();
+            return Err(Error::DType {
+                asked: asked.name(),
+                held,
+            });
+        }
+        let dense = self.loaded()?;
+        // SAFETY: the array holds the data's dtype, which is `T`'s; it is
+        // viewable (`in_place`, and a fill's buffer is aligned and C-ordered),
+        // and `in_place`'s caller keeps writers away while the view lives.
+        unsafe { view_of(dense) }
+    }
+
+    /// The samples within `spans`, one `start..stop` per axis: the recipe
+    /// sliced, and the array in memory viewed again, not copied.
+    pub(crate) fn sliced(&self, spans: &[(usize, usize)]) -> Result<Data> {
+        let windows: Vec<(i64, i64)> = spans.iter().map(|&(a, z)| (a as i64, z as i64)).collect();
+        let shape = spans.iter().map(|(a, z)| z - a).collect();
+        let dense = self
+            .loaded
+            .dense
+            .get()
+            .map(|d| dense_window(d, spans))
+            .transpose()?;
+        Ok(Data {
+            stored: self.stored.as_ref().map(|s| s.sliced(spans)),
+            ..self.remade(self.recipe.slice(&windows), shape, dense)
+        })
+    }
+
+    /// These samples, as no window of a stored array: where nothing says
+    /// they still are one (`Patch::with_data`).
+    pub(crate) fn unstored(self) -> Data {
+        Data {
+            stored: None,
+            ..self
+        }
+    }
+
+    /// The id of the window of a stored array these samples are, while they
+    /// are one: where a read made them, and only slices have been taken.
+    pub(crate) fn stored_id(&self) -> Option<String> {
+        self.stored.as_ref().map(Stored::id)
+    }
+
+    /// The samples each indexer takes along its axis: viewed again, as
+    /// `sliced` views them, where each takes one run in order; else the
+    /// part of the samples the positions lie in read, and the positions
+    /// gathered from it into an array of their own.
+    pub(crate) fn taken(&self, indexers: &[Indexer]) -> Result<Data> {
+        let runs: Option<Vec<(usize, usize)>> = (indexers.iter())
+            .map(|ix| ix.run().map(|r| (r.start, r.end)))
+            .collect();
+        if let Some(spans) = runs {
+            // positions in a run are a slice of the samples, but no window
+            // of the stored array, as dascore's source takes only slices
+            let spanned = indexers.iter().all(|ix| matches!(ix, Indexer::Span(_)));
+            let sliced = self.sliced(&spans)?;
+            return Ok(Data {
+                stored: sliced.stored.filter(|_| spanned),
+                ..sliced
+            });
+        }
+        let hull: Vec<(usize, usize)> = indexers.iter().map(hull_of).collect();
+        let part = self.sliced(&hull)?;
+        let picks: Vec<Vec<usize>> = (indexers.iter().zip(&hull))
+            .map(|(ix, &(low, _))| match ix {
+                Indexer::Span(span) => (span.start - low..span.end - low).collect(),
+                Indexer::Positions(p) => p.iter().map(|i| i - low).collect(),
+            })
+            .collect();
+        Data::of_dense(gathered(part.loaded()?, &picks)?, self.dtype().clone())
+    }
+
+    /// The samples with their axes in `order` (numpy's `transpose`): the
+    /// recipe's axes permuted, and the array in memory viewed again.
+    pub(crate) fn transposed(&self, order: &[usize]) -> Result<Data> {
+        let axes: Vec<i64> = order.iter().map(|&a| a as i64).collect();
+        let shape = order.iter().map(|&a| self.shape[a]).collect();
+        let dense = self.loaded.dense.get().map(|d| {
+            let shape = order.iter().map(|&a| d.shape()[a]).collect();
+            let strides = order.iter().map(|&a| d.strides()[a]).collect();
+            Dense::viewing(d.buffer().clone(), d.offset(), shape, strides, d.itemsize())
+                .ok_or_else(|| outside("A transpose"))
+        });
+        Ok(self.remade(self.recipe.transpose(&axes)?, shape, dense.transpose()?))
+    }
+
+    /// The samples of another recipe over these (a slice, a transpose),
+    /// read by the same readers; in memory where `dense` is.
+    fn remade(&self, recipe: Recipe, shape: Vec<usize>, dense: Option<Dense>) -> Data {
+        Data {
+            readers: self.readers.clone(),
+            ..Data::of(recipe, shape, dense)
+        }
+    }
+
+    fn loaded(&self) -> Result<&Dense> {
+        if let Some(dense) = self.loaded.dense.get() {
+            return Ok(dense);
+        }
+        // a fill asking for its own data on this thread would wait on
+        // itself for ever (`Region`)
+        let Some(_entered) = Filling::enter(&self.loaded) else {
+            let msg = "A fill asked for the data it fills, as a region's start may not.";
+            return Err(CoreError::text(Kind::Value, msg).into());
+        };
+        let _filling = locked(&self.loaded.filling);
+        if let Some(dense) = self.loaded.dense.get() {
+            return Ok(dense);
+        }
+        let dense = match &self.readers {
+            Some(natives) => crate::read::fill(&self.recipe, natives)?,
+            None => fill::prepare(&self.recipe)?.dense(&mut Unread, &NoReaders)?,
+        };
+        Ok(self.loaded.dense.get_or_init(|| dense))
+    }
+}
+
+/// A region's bytes as an Arrow buffer holding the region.
+fn buffer_of(region: Arc<dyn Region>) -> Buffer {
+    let size = region.size();
+    let Some(start) = NonNull::new(region.start().cast_mut()).filter(|_| size > 0) else {
+        return Buffer::from_vec(Vec::<u8>::new());
+    };
+    // SAFETY: the region keeps its `size` bytes from `start` allocated and
+    // in place while it lives, and the buffer holds it; nothing writes them
+    // while they are read (`Data::in_place`).
+    unsafe { Buffer::from_custom_allocation(start, size, Arc::new(AssertUnwindSafe(region))) }
+}
+
+/// Whether an array can be viewed as `T`s: aligned for them, its strides
+/// whole elements.
+fn viewable<T: Element>(dense: &Dense) -> bool {
+    let item = size_of::<T>() as isize;
+    let whole = |(&n, &s): (&usize, &isize)| n < 2 || s % item == 0;
+    let aligned = dense.ptr().cast::<T>().is_aligned();
+    dense.size() == 0 || (aligned && dense.shape().iter().zip(dense.strides()).all(whole))
+}
+
+/// An ndarray view of an array of `T`s, refused where ndarray refuses
+/// its shape.
+///
+/// # Safety
+///
+/// The array holds `T`s, is `viewable` as them, and nothing writes its
+/// bytes while the view lives.
+unsafe fn view_of<T: Element>(dense: &Dense) -> Result<ArrayViewD<'_, T>> {
+    if !addressable(dense.shape(), dense.strides(), size_of::<T>()) {
+        return Err(too_many(dense.shape()).into());
+    }
+    if dense.size() == 0 {
+        let view = ArrayViewD::from_shape(IxDyn(dense.shape()), &[]);
+        return view.map_err(|_| too_many(dense.shape()).into());
+    }
+    let item = size_of::<T>();
+    let mut first = dense.ptr();
+    let (mut strides, mut flipped) = (vec![], vec![]);
+    // ndarray takes positive strides from the lowest element: each axis
+    // walking down is turned around after
+    for (axis, (&n, &s)) in dense.shape().iter().zip(dense.strides()).enumerate() {
+        if n > 1 && s < 0 {
+            first = first.wrapping_offset((n as isize - 1) * s);
+            flipped.push(axis);
+        }
+        strides.push(if n > 1 { s.unsigned_abs() / item } else { 0 });
+    }
+    let shape = IxDyn(dense.shape()).strides(IxDyn(&strides));
+    // SAFETY: every element lies in the buffer, and the elements span
+    // less than `isize::MAX` bytes and number fewer (`Dense`'s checked
+    // layout); the buffer lives as long as `dense`; the caller's contract
+    // covers the rest.
+    let mut view = unsafe { ArrayViewD::from_shape_ptr(shape, first.cast::<T>()) };
+    for axis in flipped {
+        view.invert_axis(Axis(axis));
+    }
+    Ok(view)
+}
+
+/// The refusal of an array with more elements than can be addressed.
+fn too_many(shape: &[usize]) -> CoreError {
+    let msg = format!("An array of shape {shape:?} has more elements than can be addressed.");
+    CoreError::text(Kind::Value, msg)
+}
+
+/// The refusal of an array made over a buffer it does not lie in, which
+/// the arrays this crate makes never are.
+fn outside(what: &str) -> Error {
+    let msg = format!("{what} of an array in memory falls outside its buffer.");
+    CoreError::text(Kind::Value, msg).into()
+}
+
+/// The part of an array within `spans`, over the same buffer.
+fn dense_window(dense: &Dense, spans: &[(usize, usize)]) -> Result<Dense> {
+    let shape: Vec<usize> = spans.iter().map(|(a, z)| z - a).collect();
+    let mut offset = dense.offset() as isize;
+    if !shape.contains(&0) {
+        for (&(start, _), &stride) in spans.iter().zip(dense.strides()) {
+            offset += start as isize * stride;
+        }
+    }
+    let (buffer, strides) = (dense.buffer().clone(), dense.strides().to_vec());
+    Dense::viewing(buffer, offset as usize, shape, strides, dense.itemsize())
+        .ok_or_else(|| outside("A window"))
+}
+
+/// The samples an indexer's positions lie within, as a `start..stop`.
+fn hull_of(indexer: &Indexer) -> (usize, usize) {
+    match indexer {
+        Indexer::Span(span) => (span.start, span.end),
+        Indexer::Positions(p) => match (p.iter().min(), p.iter().max()) {
+            (Some(&low), Some(&high)) => (low, high + 1),
+            _ => (0, 0),
+        },
+    }
+}
+
+/// The elements at `picks` along each axis of an array, in C order, in a
+/// buffer of their own.
+fn gathered(dense: &Dense, picks: &[Vec<usize>]) -> Result<Dense> {
+    let inside = (picks.iter().zip(dense.shape())).all(|(p, &n)| p.iter().all(|&i| i < n));
+    if picks.len() != dense.ndim() || !inside {
+        return Err(outside("A gather"));
+    }
+    let item = dense.itemsize();
+    let shape: Vec<usize> = picks.iter().map(Vec::len).collect();
+    let count = match shape.contains(&0) {
+        true => Some(0),
+        false => (shape.iter()).try_fold(1usize, |all, &n| all.checked_mul(n)),
+    };
+    let len = count.and_then(|count| count.checked_mul(item));
+    let out = len.and_then(|len| MutableBuffer::try_from_len_zeroed(len).ok());
+    let (Some(count), Some(mut out)) = (count, out) else {
+        return Err(output::unallocated(len.unwrap_or(usize::MAX)).into());
+    };
+    if count > 0 {
+        let (from, to) = (dense.ptr(), out.as_mut_ptr());
+        // each pick as bytes from the first element
+        let steps: Vec<Vec<isize>> = (picks.iter().zip(dense.strides()))
+            .map(|(p, &stride)| p.iter().map(|&i| i as isize * stride).collect())
+            .collect();
+        let (outer, inner) = steps.split_at(steps.len() - 1);
+        let (mut at, mut written) = (vec![0usize; outer.len()], 0);
+        loop {
+            let row: isize = (outer.iter().zip(&at)).map(|(s, &k)| s[k]).sum();
+            for &step in &inner[0] {
+                // SAFETY: each pick is a position along its axis (checked
+                // above), so the element lies in the array and the array in
+                // its buffer (`Dense`); `out` holds `count` elements, this
+                // one of them. Copying through pointers makes no slice of
+                // the source, whose other bytes a region's holder may
+                // change (`Region`).
+                unsafe {
+                    let element = from.offset(row + step);
+                    std::ptr::copy_nonoverlapping(element, to.add(written * item), item);
+                }
+                written += 1;
+            }
+            // the next row, the last outer axis turning fastest
+            let Some(axis) = (0..at.len()).rev().find(|&a| at[a] + 1 < shape[a]) else {
+                break;
+            };
+            at[axis] += 1;
+            at[axis + 1..].fill(0);
+        }
+    }
+    Ok(Dense::contiguous(out.into(), shape, item))
+}
+
+/// The recipe of an array in memory: one member reading all of it.
+fn memory_recipe(memory: Memory) -> Recipe {
+    let shape: Vec<i64> = memory.shape().iter().map(|&n| n as i64).collect();
+    if shape.contains(&0) {
+        // no box fits an empty array
+        let dtype = memory.dtype().clone();
+        let sources = Arc::from(vec![Source::Memory(memory)]);
+        return Recipe::new(Block::empty(shape, dtype, sources, Arc::from(vec![])));
+    }
+    let starts = vec![0; shape.len()];
+    Recipe::of_source(Source::Memory(memory), shape.clone(), starts, shape)
+}
+
+/// A recipe of numbers stored byte-swapped, filled in native order instead.
+fn native_order(recipe: Recipe) -> Result<Recipe> {
+    let held = recipe.dtype();
+    let swapped = held.big_endian && held.dtype.itemsize() > 1 && Prim::of(&held.dtype).is_some();
+    if !swapped {
+        return Ok(recipe);
+    }
+    let mut block = recipe.block()?;
+    block.dtype = CoordDType::native(held.dtype.clone());
+    Ok(Recipe::shown(block, recipe.ndim()))
+}
+
+/// The host of a fill without an interpreter, which reads nothing itself.
+pub(crate) struct Unread;
+
+impl Host for Unread {
+    fn read(&mut self, _: &Task<'_>, _: &mut Place<'_>) -> std::result::Result<(), CoreError> {
+        let msg = "Part of this array is read by dascore, which is not here: a stored array no native reader reads, or a conversion only numpy makes.";
+        Err(CoreError::text(Kind::NotImplemented, msg))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use dasrust_core::lazy::source::Constant;
+    use dasrust_core::values::Num;
+
+    /// A view's elements in logical order.
+    fn listed<T: Copy>(view: ArrayViewD<'_, T>) -> Vec<T> {
+        view.iter().copied().collect()
+    }
+
+    #[test]
+    fn a_vec_is_viewed_where_it_lies() {
+        let values: Vec<f64> = (0..6).map(f64::from).collect();
+        let at = values.as_ptr();
+        let data = Data::from_vec(values, vec![2, 3]).unwrap();
+        let view = data.view::<f64>().unwrap();
+        assert_eq!(view.as_ptr(), at);
+        assert_eq!(view[[1, 2]], 5.0);
+        assert!(data.is_loaded());
+    }
+
+    #[test]
+    fn a_vec_of_another_length_is_refused() {
+        let out = Data::from_vec(vec![0f32; 5], vec![2, 3]);
+        assert!(matches!(out, Err(Error::Shape { .. })));
+    }
+
+    #[test]
+    fn a_view_as_another_type_is_refused() {
+        let data = Data::from_vec(vec![0f32; 4], vec![4]).unwrap();
+        let out = data.view::<f64>();
+        let Err(Error::DType { asked, held }) = out else {
+            panic!("a view as f64 of float32 data");
+        };
+        assert_eq!((asked.as_str(), held.as_str()), ("float64", "float32"));
+    }
+
+    #[test]
+    fn a_window_views_the_same_memory() {
+        let values: Vec<i32> = (0..12).collect();
+        let data = Data::from_vec(values, vec![3, 4]).unwrap();
+        let window = data.sliced(&[(1, 3), (2, 4)]).unwrap();
+        let view = window.view::<i32>().unwrap();
+        assert_eq!(view.shape(), [2, 2]);
+        assert_eq!(listed(view.view()), [6, 7, 10, 11]);
+        let whole = data.view::<i32>().unwrap();
+        assert_eq!(view.as_ptr(), &whole[[1, 2]] as *const i32);
+    }
+
+    #[test]
+    fn an_empty_window_views_nothing() {
+        let data = Data::from_vec(vec![1u8, 2, 3], vec![3]).unwrap();
+        let window = data.sliced(&[(3, 3)]).unwrap();
+        assert_eq!(window.view::<u8>().unwrap().len(), 0);
+    }
+
+    /// Bytes laid out as a test states them.
+    struct Bytes(Vec<u8>);
+
+    // SAFETY: the Vec is never written once shared.
+    unsafe impl Region for Bytes {
+        fn start(&self) -> *const u8 {
+            self.0.as_ptr()
+        }
+
+        fn size(&self) -> usize {
+            self.0.len()
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn memory_walked_backwards_is_viewed_in_place() {
+        let values: Vec<u8> = (0u16..4).flat_map(|v| v.to_ne_bytes()).collect();
+        let region = Arc::new(Bytes(values));
+        // SAFETY: nothing writes the bytes.
+        let data = unsafe { Data::in_place::<u16>(region, 6, vec![4], vec![-2]) }.unwrap();
+        let view = data.view::<u16>().unwrap();
+        assert_eq!(listed(view), [3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn unaligned_memory_is_copied_to_be_viewed() {
+        let mut values = vec![0u8];
+        values.extend((1u32..4).flat_map(|v| v.to_ne_bytes()));
+        let region = Arc::new(Bytes(values));
+        // SAFETY: nothing writes the bytes.
+        let data = unsafe { Data::in_place::<u32>(region, 1, vec![3], vec![4]) }.unwrap();
+        assert!(!data.is_loaded());
+        assert_eq!(listed(data.view::<u32>().unwrap()), [1, 2, 3]);
+    }
+
+    #[test]
+    fn memory_outside_its_region_is_refused() {
+        let region = Arc::new(Bytes(vec![0; 8]));
+        // SAFETY: nothing writes the bytes.
+        let out = unsafe { Data::in_place::<f32>(region, 4, vec![2], vec![4]) };
+        assert!(matches!(out, Err(Error::Core(_))));
+    }
+
+    #[test]
+    fn memory_past_what_can_be_addressed_is_refused() {
+        let s = isize::MAX - 3;
+        let layouts = [
+            (vec![usize::MAX, usize::MAX], vec![s, s]),
+            (vec![usize::MAX], vec![0]),
+            (vec![1 << 32, 1 << 31], vec![0, 0]),
+        ];
+        for (shape, strides) in layouts {
+            let region = Arc::new(Bytes(vec![0; 32]));
+            // SAFETY: nothing writes the bytes.
+            let out = unsafe { Data::in_place::<u8>(region, 0, shape.clone(), strides) };
+            assert!(matches!(out, Err(Error::Core(_))), "{shape:?}");
+        }
+        let empty = Data::from_vec(Vec::<f32>::new(), vec![0, usize::MAX]);
+        assert!(matches!(empty, Err(Error::Core(_))));
+        let wide = Data::from_vec(Vec::<u8>::new(), vec![0, isize::MAX as usize, 2]);
+        assert!(matches!(wide, Err(Error::Core(_))));
+        let fits = Data::from_vec(Vec::<u8>::new(), vec![0, isize::MAX as usize]);
+        assert_eq!(fits.unwrap().view::<u8>().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn numbers_stored_big_endian_load_native() {
+        let values: Vec<u8> = [1.5f32, -2.0]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let dtype = CoordDType {
+            dtype: DType::Float(FloatTy::F32),
+            big_endian: true,
+        };
+        let memory = Memory::new(
+            Arc::new(Bytes(values)),
+            0,
+            vec![2],
+            vec![4],
+            dtype,
+            "".into(),
+        );
+        let data = Data::lazy(memory_recipe(memory.unwrap())).unwrap();
+        assert_eq!(data.dtype(), &native::<f32>());
+        assert_eq!(listed(data.view::<f32>().unwrap()), [1.5, -2.0]);
+    }
+
+    #[test]
+    fn positions_are_gathered_on_every_axis() {
+        let data = Data::from_vec((0..24).collect::<Vec<i32>>(), vec![2, 3, 4]).unwrap();
+        let picks = [
+            Indexer::Positions(vec![1, 0]),
+            Indexer::Span(1..3),
+            Indexer::Positions(vec![3, 0, 3]),
+        ];
+        let out = data.taken(&picks).unwrap();
+        assert_eq!(out.shape(), [2, 2, 3]);
+        let mut expected = vec![];
+        for a in [1, 0] {
+            for b in [1, 2] {
+                expected.extend([3, 0, 3].map(|c| a * 12 + b * 4 + c));
+            }
+        }
+        assert_eq!(listed(out.view::<i32>().unwrap()), expected);
+    }
+
+    #[test]
+    fn memory_walked_backwards_is_gathered() {
+        let values: Vec<u8> = (0u16..4).flat_map(|v| v.to_ne_bytes()).collect();
+        // SAFETY: nothing writes the bytes.
+        let data = unsafe { Data::in_place::<u16>(Arc::new(Bytes(values)), 6, vec![4], vec![-2]) };
+        let out = data
+            .unwrap()
+            .taken(&[Indexer::Positions(vec![3, 0])])
+            .unwrap();
+        assert_eq!(listed(out.view::<u16>().unwrap()), [0, 3]);
+    }
+
+    #[test]
+    fn a_take_of_nothing_is_empty() {
+        let data = Data::from_vec(vec![1.0f64; 6], vec![2, 3]).unwrap();
+        let out = data.taken(&[Indexer::Positions(vec![]), Indexer::Positions(vec![2, 0])]);
+        assert_eq!(out.unwrap().shape(), [0, 2]);
+    }
+
+    #[test]
+    fn a_transpose_views_the_same_memory() {
+        let data = Data::from_vec((0..6).collect::<Vec<i64>>(), vec![2, 3]).unwrap();
+        let out = data.transposed(&[1, 0]).unwrap();
+        let view = out.view::<i64>().unwrap();
+        assert_eq!(view.shape(), [3, 2]);
+        assert_eq!(listed(view.view()), [0, 3, 1, 4, 2, 5]);
+        assert_eq!(view.as_ptr(), data.view::<i64>().unwrap().as_ptr());
+    }
+
+    /// Bytes whose every read waits a while, counting the reads.
+    struct Slow {
+        bytes: Vec<u8>,
+        reads: AtomicUsize,
+    }
+
+    // SAFETY: the Vec is never written once shared.
+    unsafe impl Region for Slow {
+        fn start(&self) -> *const u8 {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(5));
+            self.bytes.as_ptr()
+        }
+
+        fn size(&self) -> usize {
+            self.bytes.len()
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Bytes whose start loads the data made from them.
+    struct Loops {
+        bytes: Vec<u8>,
+        data: OnceLock<Data>,
+        inner: Mutex<Option<Result<()>>>,
+    }
+
+    // SAFETY: the Vec is never written once shared.
+    unsafe impl Region for Loops {
+        fn start(&self) -> *const u8 {
+            if let Some(data) = self.data.get() {
+                *self.inner.lock().unwrap() = Some(data.load());
+            }
+            self.bytes.as_ptr()
+        }
+
+        fn size(&self) -> usize {
+            self.bytes.len()
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn an_output_past_what_can_be_allocated_is_refused() {
+        // 2^60 float64s: their strides and span fit an isize, their bytes not
+        let constant = Source::Constant(Constant {
+            value: Num::PyFloat(0.5),
+            dtype: native::<f64>(),
+        });
+        let n = 1i64 << 60;
+        let data = Data::lazy(Recipe::of_source(constant, vec![n], vec![0], vec![n])).unwrap();
+        assert!(matches!(data.load(), Err(Error::Core(_))));
+        // numpy holds isize::MAX int8s, which Arrow's rounding to 64 bytes
+        // cannot allocate: refused as memory not given, not a panic
+        let zeros = Source::Constant(Constant {
+            value: Num::PyInt(0),
+            dtype: native::<i8>(),
+        });
+        let n = i64::MAX;
+        let data = Data::lazy(Recipe::of_source(zeros, vec![n], vec![0], vec![n])).unwrap();
+        let refused = data.load().unwrap_err();
+        assert_eq!(refused.kind(), Some(Kind::Memory), "{refused}");
+    }
+
+    #[test]
+    fn an_empty_shape_past_what_can_be_addressed_is_refused() {
+        // no element, but strides of the other axes past an isize
+        let dtype = native::<f64>();
+        for shape in [vec![0, i64::MAX], vec![0, 1 << 62, 4], vec![i64::MAX, 0, 2]] {
+            let block = Block::empty(shape.clone(), dtype.clone(), Arc::from([]), Arc::from([]));
+            let data = Data::lazy(Recipe::new(block)).unwrap();
+            assert!(matches!(data.load(), Err(Error::Core(_))), "{shape:?}");
+        }
+        let fits = Block::empty(vec![0, 1 << 40], dtype, Arc::from([]), Arc::from([]));
+        let data = Data::lazy(Recipe::new(fits)).unwrap();
+        assert_eq!(data.view::<f64>().unwrap().shape(), [0, 1 << 40]);
+    }
+
+    #[test]
+    fn a_fill_asking_for_its_own_data_is_refused() {
+        let region = Arc::new(Loops {
+            bytes: [2i32; 4].iter().flat_map(|v| v.to_ne_bytes()).collect(),
+            data: OnceLock::new(),
+            inner: Mutex::new(None),
+        });
+        let memory = Memory::new(
+            region.clone(),
+            0,
+            vec![4],
+            vec![4],
+            native::<i32>(),
+            "".into(),
+        );
+        let data = Data::lazy(memory_recipe(memory.unwrap())).unwrap();
+        assert!(region.data.set(data.clone()).is_ok());
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(data.view::<i32>().map(|v| v.sum())));
+        let outer = finished.recv_timeout(Duration::from_secs(30));
+        assert_eq!(outer.expect("the fill finishes").unwrap(), 8);
+        let inner = region
+            .inner
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the fill read the region");
+        assert!(matches!(inner, Err(Error::Core(e)) if e.kind() == Kind::Value));
+    }
+
+    #[test]
+    fn clones_viewing_at_once_fill_once() {
+        let reads_of = |threads: usize| {
+            let region = Arc::new(Slow {
+                bytes: [1.5f32; 8].iter().flat_map(|v| v.to_ne_bytes()).collect(),
+                reads: 0.into(),
+            });
+            let memory = Memory::new(
+                region.clone(),
+                0,
+                vec![8],
+                vec![4],
+                native::<f32>(),
+                "".into(),
+            );
+            let data = Data::lazy(memory_recipe(memory.unwrap())).unwrap();
+            let before = region.reads.load(Ordering::Relaxed);
+            let barrier = Barrier::new(threads);
+            std::thread::scope(|scope| {
+                for _ in 0..threads {
+                    let (data, barrier) = (data.clone(), &barrier);
+                    scope.spawn(move || {
+                        barrier.wait();
+                        assert_eq!(data.view::<f32>().unwrap().sum(), 12.0);
+                    });
+                }
+            });
+            assert!(data.is_loaded());
+            region.reads.load(Ordering::Relaxed) - before
+        };
+        assert_eq!(reads_of(8), reads_of(1));
+    }
+
+    #[test]
+    fn clones_share_one_fill() {
+        let constant = Source::Constant(Constant {
+            value: Num::PyFloat(0.5),
+            dtype: native::<f64>(),
+        });
+        let recipe = Recipe::of_source(constant, vec![3], vec![0], vec![3]);
+        let data = Data::lazy(recipe).unwrap();
+        let clone = data.clone();
+        data.load().unwrap();
+        assert!(clone.is_loaded());
+        let at = data.view::<f64>().unwrap().as_ptr();
+        assert_eq!(clone.view::<f64>().unwrap().as_ptr(), at);
+    }
+
+    #[test]
+    fn a_lazy_recipe_fills_once() {
+        let constant = Source::Constant(Constant {
+            value: Num::PyFloat(2.5),
+            dtype: native::<f64>(),
+        });
+        let recipe = Recipe::of_source(constant, vec![2, 2], vec![0, 0], vec![2, 2]);
+        let data = Data::lazy(recipe).unwrap();
+        assert!(!data.is_loaded());
+        let first = data.view::<f64>().unwrap().as_ptr();
+        assert!(data.is_loaded());
+        assert_eq!(data.view::<f64>().unwrap().as_ptr(), first);
+        assert_eq!(
+            data.sliced(&[(1, 2), (0, 2)])
+                .unwrap()
+                .view::<f64>()
+                .unwrap()
+                .sum(),
+            5.0
+        );
+    }
+}

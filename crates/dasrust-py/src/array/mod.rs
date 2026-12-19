@@ -22,7 +22,8 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 
 use arrow_buffer::Buffer;
-use dasrust_core::kernels::dense::{Dense, reach};
+use dasrust_core::kernels::dense::Dense;
+use dasrust_core::layout::reach;
 use numpy::npyffi::{NpyTypes, PY_ARRAY_API, get_type_object};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::PyTraverseError;
@@ -60,8 +61,8 @@ pub struct Laid {
 impl Laid {
     fn of(dense: Dense) -> Laid {
         Laid {
-            shape: dense.shape.iter().map(|&n| n as isize).collect(),
-            strides: dense.strides.clone(),
+            shape: dense.shape().iter().map(|&n| n as isize).collect(),
+            strides: dense.strides().to_vec(),
             dense,
         }
     }
@@ -104,7 +105,7 @@ fn format_of(descr: &Bound<'_, PyArrayDescr>) -> Option<&'static CStr> {
 impl Array {
     fn new(dense: Dense, descr: Bound<'_, PyArrayDescr>) -> Array {
         let laid = PyOnceLock::new();
-        let dims = dense.shape.clone();
+        let dims = dense.shape().to_vec();
         let _ = laid.set(descr.py(), Laid::of(dense));
         Array {
             laid,
@@ -175,7 +176,8 @@ impl Array {
             return Array::of_numpy(&copied);
         }
         let itemsize = descr.itemsize();
-        let (low, high) = reach(itemsize, &shape, &strides);
+        let (low, high) =
+            reach(itemsize, &shape, &strides).expect("numpy's elements span an isize");
         let first = (ptr as isize + low) as *mut u8;
         let (buffer, offset) = match NonNull::new(first).filter(|_| high > low) {
             None => (Buffer::from(arrow_buffer::MutableBuffer::new(0)), 0),
@@ -530,8 +532,8 @@ impl Array {
         unsafe {
             (*view).buf = laid.dense.ptr() as *mut c_void;
             (*view).obj = slf.clone().into_any().into_ptr();
-            (*view).len = (laid.dense.size() * laid.dense.itemsize) as isize;
-            (*view).itemsize = laid.dense.itemsize as isize;
+            (*view).len = (laid.dense.size() * laid.dense.itemsize()) as isize;
+            (*view).itemsize = laid.dense.itemsize() as isize;
             (*view).readonly = 1;
             (*view).ndim = ndim;
             (*view).format = match flags & PyBUF_FORMAT != 0 {

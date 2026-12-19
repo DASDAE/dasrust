@@ -5,7 +5,7 @@
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
-use dasrust_core::kernels::dense::reach;
+use dasrust_core::layout::reach;
 use dasrust_core::values::store::Buffer;
 use numpy::npyffi::{
     _PyArray_GET_ITEM_DATA, NPY_ARRAY_WRITEABLE, NpyTypes, PY_ARRAY_API, get_type_object,
@@ -52,9 +52,12 @@ pub fn view<'py>(
     strides: &[isize],
 ) -> PyResult<Bound<'py, PyAny>> {
     let bytes = buffer.bytes();
-    let (low, high) = reach(descr.itemsize(), shape, strides);
-    let inside = offset as isize + low >= 0 && offset as isize + high <= bytes.len() as isize;
-    if !inside && high != low {
+    let reached = reach(descr.itemsize(), shape, strides);
+    let inside = reached.is_some_and(|(low, high)| {
+        low == high
+            || (offset as isize + low >= 0 && offset as isize + high <= bytes.len() as isize)
+    });
+    if !inside {
         return Err(PyValueError::new_err(
             "an engine view reaches past its buffer",
         ));

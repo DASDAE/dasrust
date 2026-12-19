@@ -20,6 +20,7 @@ mod patch;
 mod pool;
 mod public;
 mod request;
+mod rust_api;
 mod spool;
 mod string;
 mod twin;
@@ -132,6 +133,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(view::run_fields, m)?)?;
     m.add_function(wrap_pyfunction!(view::check_fields, m)?)?;
     view::check_fields(m.py(), None)?;
+    rust_api::register(m)?;
     register(m.py())?;
     pool::note_worker(m.py())?;
     io::eligible::check_pin(m.py())?;

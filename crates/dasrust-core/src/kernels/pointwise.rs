@@ -276,10 +276,10 @@ impl Gains {
     /// is of one axis, so the first lays the result out alone.
     pub fn fits(&self, shape: &[usize]) -> bool {
         let broadcasts = |g: &Dense| {
-            g.shape.len() == shape.len()
-                && (g.shape.iter().zip(shape)).all(|(&k, &n)| k == 1 || k == n)
+            g.shape().len() == shape.len()
+                && (g.shape().iter().zip(shape)).all(|(&k, &n)| k == 1 || k == n)
         };
-        let one_axis = |g: &Dense| g.shape.iter().filter(|&&k| k > 1).count() <= 1;
+        let one_axis = |g: &Dense| g.shape().iter().filter(|&&k| k > 1).count() <= 1;
         let many = self.gains.len() > 1;
         let each = |g: &Dense| broadcasts(g) && (!many || one_axis(g));
         !self.gains.is_empty() && self.gains.iter().all(each)
@@ -287,7 +287,7 @@ impl Gains {
 
     /// Whether every gain is of one sample along `axis`.
     pub fn broadcast_along(&self, axis: usize) -> bool {
-        self.gains.iter().all(|g| g.shape[axis] == 1)
+        self.gains.iter().all(|g| g.shape()[axis] == 1)
     }
 
     /// The samples times each gain in turn, laid out as numpy's iterator

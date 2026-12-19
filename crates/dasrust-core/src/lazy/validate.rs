@@ -6,6 +6,7 @@
 use super::block::{Block, NEW_AXIS};
 use super::source::Source;
 use crate::error::{Error, Result};
+use crate::layout::c_layout;
 use crate::values::text::py_ints;
 
 pub fn validate(block: &Block) -> Result<()> {
@@ -55,10 +56,17 @@ pub fn validate(block: &Block) -> Result<()> {
         return fail("The members are not in canonical placement order.".into());
     }
     check_cover(block)?;
-    // the output's bytes are counted in a machine word
-    let item = block.dtype.dtype.itemsize() as i64;
-    let bytes = shape.iter().try_fold(item, |a, &n| a.checked_mul(n));
-    if bytes.is_none_or(|b| b > isize::MAX as i64) {
+    // the output is laid out in C order, which ndarray and a machine word
+    // must address, empty or not: an empty axis keeps the others' strides;
+    // and its bytes fit an isize, as numpy asks of an array; Arrow's
+    // rounding past that is the allocation's to refuse (`output::written`)
+    let item = block.dtype.dtype.itemsize();
+    let lengths: Option<Vec<usize>> = shape.iter().map(|&n| usize::try_from(n).ok()).collect();
+    let Some(lengths) = lengths.filter(|lengths| c_layout(lengths, item).is_some()) else {
+        return refused();
+    };
+    let bytes = (lengths.iter()).try_fold(item, |all, &n| all.checked_mul(n));
+    if bytes.is_none_or(|bytes| bytes > isize::MAX as usize) {
         return refused();
     }
     Ok(())

@@ -12,6 +12,7 @@ use arrow_buffer::MutableBuffer;
 use ndarray::{ArrayViewD, ArrayViewMutD, Axis, IxDyn, ShapeBuilder};
 
 use super::fill::{Dest, Prepared, Readers, prepare};
+use super::output;
 use super::recipe::Recipe;
 use crate::error::Error;
 use crate::kernels::chain;
@@ -225,7 +226,7 @@ pub fn run(
         Some((Step::Pad { widths, value }, before)) => (before, Some((widths, *value))),
         _ => (rest, None),
     };
-    let mut out = MutableBuffer::with_capacity(len);
+    let mut out = MutableBuffer::try_with_capacity(len).map_err(|_| output::unallocated(len))?;
     // SAFETY: the buffer's allocation holds `len` bytes.
     unsafe { advise_huge(out.as_ptr(), len) };
     let place = Out(out.as_mut_ptr());
@@ -252,7 +253,8 @@ pub fn run(
             let values = unsafe { std::slice::from_raw_parts_mut(to, bytes) };
             return Ok(chain::in_place(leading, values, &lengths, float));
         }
-        let mut held = MutableBuffer::with_capacity(bytes);
+        let mut held =
+            MutableBuffer::try_with_capacity(bytes).map_err(|_| output::unallocated(bytes))?;
         // SAFETY: the buffer holds `bytes` bytes, aligned, written only by
         // the fill until it returns.
         let dest = unsafe { Dest::new(held.as_mut_ptr(), bytes) };
@@ -344,6 +346,10 @@ unsafe fn padded(
         }
         let mut span = out_shape.to_vec();
         span[at] = x.len_of(Axis(at));
+        if span.contains(&0) {
+            // no sample to write, and no pointer to make
+            return;
+        }
         // SAFETY: the caller's contract; the span's samples, every stride
         // the output's own.
         let out = unsafe {
@@ -454,7 +460,7 @@ mod tests {
         }
         // an aligned copy: a Vec of bytes may lie at any address under Miri
         let dense = Dense::contiguous(Buffer::from_slice_ref(&bytes), shape.to_vec(), item);
-        let strides = crate::kernels::dense::c_strides(shape, item);
+        let strides = crate::layout::c_strides(shape, item);
         let dtype = crate::values::CoordDType::native(dtype);
         let memory = Memory::new(
             std::sync::Arc::new(bytes),
@@ -494,7 +500,7 @@ mod tests {
                 .expect("cut into jobs");
             let (done, want) = chain::run(&steps, whole.clone(), Float::F64);
             assert_eq!(done, steps.len());
-            assert_eq!(got.shape, want.shape);
+            assert_eq!(got.shape(), want.shape());
             assert_eq!(got.bytes(), want.bytes(), "{steps:?}");
         }
     }

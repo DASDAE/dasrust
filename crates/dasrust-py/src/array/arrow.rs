@@ -66,7 +66,7 @@ fn laid_out<'py>(slf: &Bound<'py, Array>) -> PyResult<Bound<'py, Array>> {
     let me = slf.get();
     let native = me.descr(py).byteorder() != b'>';
     let dense = me.dense(py)?;
-    let aligned = (dense.ptr() as usize).is_multiple_of(dense.itemsize.max(1));
+    let aligned = (dense.ptr() as usize).is_multiple_of(dense.itemsize().max(1));
     if native && aligned && dense.is_c_contiguous() {
         return Ok(slf.clone());
     }
@@ -93,8 +93,8 @@ pub fn export<'py>(slf: &Bound<'py, Array>) -> PyResult<Bound<'py, PyTuple>> {
     let dense = held.get().dense(py)?;
     let n = dense.size();
     let bytes = dense
-        .buffer
-        .slice_with_length(dense.offset, n * dense.itemsize);
+        .buffer()
+        .slice_with_length(dense.offset(), n * dense.itemsize());
     // NaT, numpy's missing time, is Arrow's null
     let times = matches!(kind, DataType::Timestamp(..) | DataType::Duration(_));
     let nulls = times
@@ -115,7 +115,7 @@ pub fn export<'py>(slf: &Bound<'py, Array>) -> PyResult<Bound<'py, PyTuple>> {
         .null_bit_buffer(nulls.map(BooleanBuffer::into_inner))
         .build()
         .map_err(arrow_error)?;
-    let shape = &dense.shape;
+    let shape = &dense.shape();
     let (field, data) = match shape.len() {
         0 | 1 => (Field::new("", kind, nullable), values),
         _ => {

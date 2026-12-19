@@ -17,7 +17,7 @@ pub mod join;
 pub mod laid;
 pub mod members;
 #[cfg(feature = "kernels")]
-mod output;
+pub mod output;
 pub mod recipe;
 pub mod rows;
 pub mod source;

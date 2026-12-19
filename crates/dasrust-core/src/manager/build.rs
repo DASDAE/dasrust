@@ -201,6 +201,35 @@ pub fn get_coord_manager(
     CoordManager::new(dims, entries, scalar)
 }
 
+/// `get_coord_manager` of coordinates each on the dimension named, or a
+/// dimension of its own name where none is (`{name: coord}` and `{name:
+/// (dim, coord)}`), the dims in order.
+pub fn of_coords(
+    coords: Vec<(&str, Option<&str>, Coord)>,
+    dims: &[impl AsRef<str>],
+    limit: usize,
+) -> Result<CoordManager> {
+    let inputs: Vec<Input> = coords
+        .into_iter()
+        .map(|(name, on, coord)| {
+            let form = match on {
+                None => Form::Simple,
+                Some(dim) => Form::Nested {
+                    dims: vec![dim.into()],
+                    shape: coord.shape().to_vec(),
+                },
+            };
+            Input {
+                name: name.into(),
+                form,
+                coord: Some(coord),
+            }
+        })
+        .collect();
+    let dims = dims.iter().map(|d| d.as_ref().to_string()).collect();
+    get_coord_manager(&inputs, Some(dims), None, &[], limit)
+}
+
 /// `get_coord_manager` of a manager: its dimensions renamed in order where
 /// others are given, and scalar set from `shape` where it has none.
 pub fn renamed(

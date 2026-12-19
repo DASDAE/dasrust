@@ -118,10 +118,11 @@ pub fn keyed_window(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::{Duration, SystemTime};
 
     use super::*;
-    use crate::io::kernels::{Natives, kernel};
+    use crate::io::kernels::{Failure, Natives, kernel};
     use crate::lazy::fill::Readers;
     use crate::lazy::source::{OnChange, Stored, identity_of_open, stat_of};
     use crate::values::DType;
@@ -179,6 +180,28 @@ mod tests {
         out.fill(0xbb);
         assert!(!readers.read(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out));
         assert_eq!(out, [0xbb; 4]);
+        // why, asked once
+        let path = Path::new(&*stored.path);
+        let why = "a file changed since it was read";
+        assert!(matches!(readers.failure(path), Some(Failure::Declined(w)) if w == why));
+        assert!(readers.failure(path).is_none());
+        // a file that is not there, whose error is kept
+        stored.path = format!("{}.missing", stored.path).into();
+        assert!(!readers.read(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out));
+        let missing = readers.failure(Path::new(&*stored.path));
+        assert!(
+            matches!(missing, Some(Failure::Io(e)) if e.kind() == std::io::ErrorKind::NotFound)
+        );
+    }
+
+    #[test]
+    fn a_file_held_replaces_one_held_at_its_path() {
+        let first = Arc::new(h5::layout_fixture());
+        let readers = Natives::default();
+        readers.hold(first.clone());
+        let second = Arc::new(File::open(&first.path).unwrap().unwrap());
+        readers.hold(second.clone());
+        assert!(Arc::ptr_eq(&second, &readers.file(&first.path).unwrap()));
     }
 
     #[test]

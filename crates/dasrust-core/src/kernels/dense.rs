@@ -3,26 +3,40 @@
 
 use arrow_buffer::Buffer;
 
+use crate::layout::{addressable, c_layout, reach};
+
 /// The bytes of an array, the place of its first element in them, and how
-/// its elements lie from there.
+/// its elements lie from there. Its layout is private and checked by each
+/// constructor, so every element lies inside the buffer: `bytes` and the
+/// unsafe readers of `ptr` rely on it. No layout is stated around them:
+///
+/// ```compile_fail
+/// let dense = dasrust_core::kernels::dense::Dense {
+///     buffer: arrow_buffer::Buffer::from_vec(vec![0u8]),
+///     offset: 0,
+///     shape: vec![8],
+///     strides: vec![1],
+///     itemsize: 1,
+/// };
+/// ```
 #[derive(Clone, Debug)]
 pub struct Dense {
-    pub buffer: Buffer,
+    buffer: Buffer,
     /// Bytes from the buffer's start to the first element.
-    pub offset: usize,
-    pub shape: Vec<usize>,
+    offset: usize,
+    shape: Vec<usize>,
     /// Bytes from one element to the next along each axis.
-    pub strides: Vec<isize>,
-    pub itemsize: usize,
+    strides: Vec<isize>,
+    itemsize: usize,
 }
 
 impl Dense {
     /// The array of `shape` whose C-ordered elements fill `buffer`.
     pub fn contiguous(buffer: Buffer, shape: Vec<usize>, itemsize: usize) -> Dense {
-        let strides = c_strides(&shape, itemsize);
+        let strides = c_layout(&shape, itemsize).expect("an array of addressable size");
         assert_eq!(
-            buffer.len(),
-            shape.iter().product::<usize>() * itemsize,
+            Some(buffer.len()),
+            count(&shape).checked_mul(itemsize),
             "a buffer of the array's bytes"
         );
         Dense {
@@ -35,7 +49,12 @@ impl Dense {
     }
 
     /// The array viewing `buffer` from `offset`, refused where an element
-    /// would lie outside it.
+    /// would lie outside it, or where ndarray could not address its layout
+    /// (`addressable`). An empty array has no element to place, so its
+    /// offset is taken as 0: its first element's address is the buffer's,
+    /// never a pointer outside it. An axis of length 0 or 1 moves to no
+    /// other element, so its stride is taken as 0, whatever it was given
+    /// (numpy's are arbitrary there), and no consumer turns it around.
     pub fn viewing(
         buffer: Buffer,
         offset: usize,
@@ -43,9 +62,20 @@ impl Dense {
         strides: Vec<isize>,
         itemsize: usize,
     ) -> Option<Dense> {
-        let (low, high) = reach(itemsize, &shape, &strides);
-        let inside = offset as isize + low >= 0 && offset as isize + high <= buffer.len() as isize;
-        (inside || low == high).then_some(Dense {
+        if shape.len() != strides.len() || !addressable(&shape, &strides, itemsize) {
+            return None;
+        }
+        let empty = shape.contains(&0);
+        let offset = if empty { 0 } else { offset };
+        let strides: Vec<isize> = (shape.iter().zip(strides))
+            .map(|(&n, s)| if n > 1 { s } else { 0 })
+            .collect();
+        let (low, high) = reach(itemsize, &shape, &strides)?;
+        let inside = empty
+            || (isize::try_from(offset).ok())
+                .and_then(|at| Some((at.checked_add(low)?, at.checked_add(high)?)))
+                .is_some_and(|(first, end)| first >= 0 && end as usize <= buffer.len());
+        inside.then_some(Dense {
             buffer,
             offset,
             shape,
@@ -54,12 +84,53 @@ impl Dense {
         })
     }
 
+    pub fn buffer(&self) -> &Buffer {
+        &self.buffer
+    }
+
+    /// Bytes from the buffer's start to the first element.
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    pub fn shape(&self) -> &[usize] {
+        &self.shape
+    }
+
+    /// Bytes from one element to the next along each axis.
+    pub fn strides(&self) -> &[isize] {
+        &self.strides
+    }
+
+    pub fn itemsize(&self) -> usize {
+        self.itemsize
+    }
+
+    /// The array with its axes past the first `ndim` dropped; refused
+    /// where that shows an element, as dropping an axis of length 0 can,
+    /// since an empty array's elements have no place.
+    pub fn truncated(self, ndim: usize) -> Option<Dense> {
+        let (mut shape, mut strides) = (self.shape, self.strides);
+        let (kept, dropped) = shape.split_at(ndim.min(shape.len()));
+        if dropped.contains(&0) && !kept.contains(&0) {
+            return None;
+        }
+        shape.truncate(ndim);
+        strides.truncate(ndim);
+        Dense::viewing(self.buffer, self.offset, shape, strides, self.itemsize)
+    }
+
+    /// The buffer, giving the array up.
+    pub fn into_buffer(self) -> Buffer {
+        self.buffer
+    }
+
     pub fn ndim(&self) -> usize {
         self.shape.len()
     }
 
     pub fn size(&self) -> usize {
-        self.shape.iter().product()
+        count(&self.shape)
     }
 
     /// The first element's address.
@@ -101,11 +172,18 @@ impl Dense {
 
     /// The bytes of a C-contiguous array, in order; None for any other.
     pub fn bytes(&self) -> Option<&[u8]> {
-        let len = self.size() * self.itemsize;
+        // a broadcast's count of bytes may pass a usize; a contiguous
+        // array's lie in its buffer
+        if !self.is_c_contiguous() {
+            return None;
+        }
+        let len = self.size().checked_mul(self.itemsize)?;
+        if len == 0 {
+            return Some(&[]);
+        }
         // SAFETY: a contiguous array's elements are its `len` bytes from
-        // the first, inside the buffer (`viewing`).
-        self.is_c_contiguous()
-            .then(|| unsafe { std::slice::from_raw_parts(self.ptr(), len) })
+        // the first, inside the buffer (`viewing`), so the pointer is in it.
+        Some(unsafe { std::slice::from_raw_parts(self.ptr(), len) })
     }
 
     /// The elements of a C-contiguous array of `T`, aligned for it.
@@ -154,15 +232,6 @@ pub unsafe fn advise_huge(ptr: *const u8, len: usize) {
     let _ = (ptr, len, HUGE);
 }
 
-/// The byte strides of a C-ordered array of `shape`.
-pub fn c_strides(shape: &[usize], itemsize: usize) -> Vec<isize> {
-    let mut strides = vec![itemsize as isize; shape.len()];
-    for a in (0..shape.len().saturating_sub(1)).rev() {
-        strides[a] = strides[a + 1] * shape[a + 1] as isize;
-    }
-    strides
-}
-
 /// Whether axes' lengths and strides, innermost first, lay them end to
 /// end; axes of length 1 may have any stride, as numpy's flags read them.
 fn contiguous_strides(axes: impl Iterator<Item = (usize, isize)>, itemsize: usize) -> bool {
@@ -176,19 +245,12 @@ fn contiguous_strides(axes: impl Iterator<Item = (usize, isize)>, itemsize: usiz
     true
 }
 
-/// The byte range an array's elements span from its first: the lowest
-/// start and the highest end.
-pub fn reach(item: usize, shape: &[usize], strides: &[isize]) -> (isize, isize) {
-    if shape.contains(&0) {
-        return (0, 0);
+/// The number of elements of an array of `shape`.
+fn count(shape: &[usize]) -> usize {
+    match shape.contains(&0) {
+        true => 0,
+        false => shape.iter().product(),
     }
-    let (mut low, mut high) = (0isize, item as isize);
-    for (&n, &s) in shape.iter().zip(strides) {
-        let span = (n as isize - 1) * s;
-        low += span.min(0);
-        high += span.max(0);
-    }
-    (low, high)
 }
 
 #[cfg(test)]
@@ -213,6 +275,75 @@ mod tests {
         assert!(Dense::viewing(buffer.clone(), 8, vec![2, 3], vec![24, 8], 8).is_none());
         // reversed, from the last element
         assert!(Dense::viewing(buffer, 40, vec![6], vec![-8], 8).is_some());
+    }
+
+    #[test]
+    fn a_layout_past_what_can_be_addressed_is_refused() {
+        let buffer = Buffer::from_vec(vec![0u8; 32]);
+        let s = isize::MAX - 3;
+        let wide = Dense::viewing(buffer.clone(), 0, vec![usize::MAX; 2], vec![s, s], 4);
+        assert!(wide.is_none());
+        let broadcast = Dense::viewing(buffer.clone(), 0, vec![usize::MAX], vec![0], 4);
+        assert!(broadcast.is_none());
+        let big = Dense::viewing(buffer.clone(), 0, vec![1 << 32, 1 << 31], vec![0, 0], 1);
+        assert!(big.is_none());
+        let empty = Dense::viewing(buffer.clone(), 0, vec![0, usize::MAX], vec![0, 0], 4);
+        assert!(empty.is_none());
+        assert!(Dense::viewing(buffer, usize::MAX, vec![1], vec![4], 4).is_none());
+    }
+
+    #[test]
+    fn an_empty_array_moves_no_further_than_ndarray_can_address() {
+        // empty, but moving 3 * (isize::MAX / 2) bytes along its second axis
+        let buffer = Buffer::from_vec(vec![0u8]);
+        let wide = Dense::viewing(buffer, 0, vec![0, 4], vec![1, isize::MAX / 2], 1);
+        assert!(wide.is_none());
+        // a broadcast of more f64 than bytes can be addressed
+        let many = 1usize << 61;
+        let one = Buffer::from_vec(vec![0f64]);
+        let broadcast = Dense::viewing(one, 0, vec![many], vec![0], 8).unwrap();
+        assert_eq!(broadcast.size(), many);
+        // its bytes, 2^64 of them, are not laid end to end
+        assert!(broadcast.bytes().is_none());
+        assert!(broadcast.values::<f64>().is_none());
+    }
+
+    #[test]
+    fn an_axis_of_one_element_moves_nowhere() {
+        let buffer = Buffer::from_vec(vec![7u8, 8, 9]);
+        let one = Dense::viewing(buffer.clone(), 0, vec![1], vec![isize::MIN], 1).unwrap();
+        assert_eq!(one.strides(), [0]);
+        let rows = Dense::viewing(
+            buffer,
+            2,
+            vec![1, 3, 0],
+            vec![isize::MIN, -1, isize::MAX],
+            1,
+        );
+        assert_eq!(rows.unwrap().strides(), [0, -1, 0]);
+        let view = crate::kernels::lanes::view::<u8>(&one).unwrap();
+        assert_eq!(view.iter().copied().collect::<Vec<_>>(), [7]);
+    }
+
+    #[test]
+    fn an_empty_array_points_into_its_buffer() {
+        // an offset that would place the first element at address 0
+        let buffer = Buffer::from_vec(vec![0u8]);
+        let offset = 0usize.wrapping_sub(buffer.as_ptr() as usize);
+        let empty = Dense::viewing(buffer.clone(), offset, vec![0], vec![1], 1).unwrap();
+        assert_eq!(empty.ptr(), buffer.as_ptr());
+        assert_eq!(empty.bytes(), Some(&[][..]));
+        let none = Dense::from_values(Vec::<f64>::new(), vec![0, 3]);
+        assert_eq!(none.values::<f64>(), Some(&[][..]));
+    }
+
+    #[test]
+    fn dropping_an_empty_axis_shows_no_element_outside() {
+        let buffer = Buffer::from_vec(vec![0u8; 4]);
+        let empty = Dense::viewing(buffer, 0, vec![3, 0], vec![1000, 1], 1).unwrap();
+        assert!(empty.truncated(1).is_none());
+        let kept = Dense::from_values(vec![0u8; 3], vec![3, 1]);
+        assert_eq!(kept.truncated(1).unwrap().shape(), [3]);
     }
 
     #[test]

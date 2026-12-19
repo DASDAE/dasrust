@@ -255,6 +255,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dasrust"
+version = "0.1.0"
+dependencies = [
+ "arrow-buffer",
+ "dasrust-core",
+ "ndarray",
+ "num-rational",
+]
+
+[[package]]
 name = "dasrust-core"
 version = "0.1.0"
 dependencies = [
@@ -286,6 +296,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-data",
  "arrow-schema",
+ "dasrust",
  "dasrust-core",
  "numpy",
  "pyo3",

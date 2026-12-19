@@ -93,6 +93,28 @@ impl StringCoord {
         Ok(StringCoord { store, values })
     }
 
+    /// Text labels as numpy holds a tuple of them: `<U{n}`, as wide as the
+    /// longest label and at least one character.
+    pub fn of_labels<S: AsRef<str>>(labels: &[S]) -> Result<StringCoord> {
+        let width = labels
+            .iter()
+            .map(|l| l.as_ref().chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let mut bytes = Vec::with_capacity(labels.len() * width * 4);
+        for label in labels {
+            let mut count = 0;
+            for c in label.as_ref().chars() {
+                bytes.extend_from_slice(&u32::from(c).to_le_bytes());
+                count += 1;
+            }
+            bytes.extend(std::iter::repeat_n(0u8, (width - count) * 4));
+        }
+        let store = Store::new(DType::Str(width), false, vec![labels.len()], bytes);
+        StringCoord::new(Arc::new(store))
+    }
+
     pub fn values(&self) -> &[Box<[u8]>] {
         &self.values
     }

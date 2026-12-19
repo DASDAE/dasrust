@@ -362,6 +362,7 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_regridded" = "dascore"
 "_repr_node" = "dascore"
 "_resolved_inventory" = "dascore"
+"_rust_api" = "dasrust"
 "_same_labels" = "dascore"
 "_samples_per_block" = "dascore"
 "_scan_with_client" = "dascore"
@@ -569,6 +570,7 @@ parity = [
 "crates/dasrust-core/src/coords/identity.rs:STRING_CLASS" = ["dascore.core.coords.CoordString"]
 "crates/dasrust-core/src/io/kernels/segy.rs:found" = ["dascore.io.segy.utils._get_time_from_header"]
 "crates/dasrust-py/src/io/eligible.rs:role" = ["dascore.io."]
+"crates/dasrust/src/read/ruled.rs:rules_out" = ["dascore."]
 
 [processor]
 names = ["_tapers", "analysis", "approximate", "cond", "constant_values", "cval", "db", "definite", "detrend", "ends", "fill", "filter_type", "function", "function_args", "function_kwargs", "include_inf", "interp_kind", "kind", "method", "mode", "norm", "normalize", "operation", "order", "other", "polyorder", "power", "recursive", "taper_window", "threshold", "truncate", "type", "value", "water_level", "window", "zerophase"]

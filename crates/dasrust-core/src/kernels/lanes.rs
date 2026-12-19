@@ -47,32 +47,42 @@ impl Sample for f64 {
 /// window), whose order numpy's kernels take from the copies they make.
 pub fn view<T: Plain>(dense: &Dense) -> Option<ArrayViewD<'_, T>> {
     let item = size_of::<T>() as isize;
-    if dense.itemsize != item as usize || !(dense.ptr() as usize).is_multiple_of(align_of::<T>()) {
+    if dense.itemsize() != item as usize || !(dense.ptr() as usize).is_multiple_of(align_of::<T>())
+    {
         return None;
     }
-    if dense.strides.iter().any(|s| s % item != 0) || !dense.is_distinct() {
+    if dense.strides().iter().any(|s| s % item != 0) || !dense.is_distinct() {
         return None;
+    }
+    if dense.size() == 0 {
+        // no element to place, so no pointer: ndarray's own empty view
+        return ArrayViewD::from_shape(IxDyn(dense.shape()), &[]).ok();
     }
     // from the lowest address, every stride positive, then the reversed
     // axes turned back
     let mut first = dense.ptr();
-    for (&n, &s) in dense.shape.iter().zip(&dense.strides) {
+    for (&n, &s) in dense.shape().iter().zip(dense.strides()) {
         if s < 0 && n > 0 {
             first = first.wrapping_offset(s * (n as isize - 1));
         }
     }
-    let steps: Vec<usize> = dense
-        .strides
-        .iter()
-        .map(|s| (s.unsigned_abs()) / item as usize)
+    // an axis of one element steps nowhere, and is never turned around
+    let steps: Vec<usize> = (dense.shape().iter().zip(dense.strides()))
+        .map(|(&n, s)| {
+            if n > 1 {
+                s.unsigned_abs() / item as usize
+            } else {
+                0
+            }
+        })
         .collect();
-    let shape = IxDyn(&dense.shape).strides(IxDyn(&steps));
-    // SAFETY: the elements lie in the buffer (`Dense::viewing`), aligned
-    // and of T's size, any bytes of which are a T (`Plain`), and the buffer
-    // is never written; an empty array reads none.
+    let shape = IxDyn(dense.shape()).strides(IxDyn(&steps));
+    // SAFETY: the elements lie in the buffer, and the layout is one ndarray
+    // can address (`Dense::viewing`), aligned and of T's size, any bytes of
+    // which are a T (`Plain`), and the buffer is never written.
     let mut out: ArrayViewD<'_, T> = unsafe { ArrayViewD::from_shape_ptr(shape, first.cast()) };
-    for (axis, &s) in dense.strides.iter().enumerate() {
-        if s < 0 {
+    for (axis, (&n, &s)) in dense.shape().iter().zip(dense.strides()).enumerate() {
+        if n > 1 && s < 0 {
             out.invert_axis(Axis(axis));
         }
     }
@@ -373,6 +383,17 @@ pub fn all_below<T: Sample>(array: &ArrayViewD<'_, T>, limit: T) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow_buffer::Buffer;
+
+    #[test]
+    fn an_empty_array_is_viewed_with_no_pointer() {
+        // empty, its second axis moving 2 * (isize::MAX / 2) bytes, which
+        // ndarray could not offset a pointer by from a one-byte buffer
+        let buffer = Buffer::from_vec(vec![0u8]);
+        let dense = Dense::viewing(buffer, 0, vec![0, 3], vec![1, isize::MAX / 2], 1).unwrap();
+        let out = view::<u8>(&dense).unwrap();
+        assert_eq!((out.shape(), out.len()), (&[0, 3][..], 0));
+    }
 
     #[test]
     fn blocks_are_told_their_first_lane() {
@@ -397,12 +418,12 @@ mod tests {
     fn views_keep_their_strides() {
         let dense = Dense::from_values((0..6).map(f64::from).collect(), vec![2, 3]);
         let transposed =
-            Dense::viewing(dense.buffer.clone(), 0, vec![3, 2], vec![8, 24], 8).unwrap();
+            Dense::viewing(dense.buffer().clone(), 0, vec![3, 2], vec![8, 24], 8).unwrap();
         let x = view::<f64>(&transposed).unwrap();
         assert_eq!(x.strides(), &[1, 3]);
         assert_eq!(x[[2, 1]], 5.0);
         assert!(view::<f32>(&dense).is_none());
-        let reversed = Dense::viewing(dense.buffer.clone(), 40, vec![6], vec![-8], 8).unwrap();
+        let reversed = Dense::viewing(dense.buffer().clone(), 40, vec![6], vec![-8], 8).unwrap();
         let turned = view::<f64>(&reversed).unwrap();
         assert_eq!(
             turned.iter().copied().collect::<Vec<_>>(),

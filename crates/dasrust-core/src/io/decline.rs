@@ -12,8 +12,9 @@ impl Decline {
 }
 
 impl From<crate::error::Error> for Decline {
+    /// The engine's refusal as its class and its message, filled.
     fn from(error: crate::error::Error) -> Decline {
-        Decline(error.to_string())
+        Decline(format!("{:?}: {}", error.kind, error.message()))
     }
 }
 
@@ -49,6 +50,15 @@ fn too_large() -> Decline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_engines_refusal_declines_with_its_message_filled() {
+        let error = crate::err!(Coord, "A grid of {} samples in {!r}.", 5usize, "time");
+        assert_eq!(
+            Decline::from(error).0,
+            "Coord: A grid of 5 samples in 'time'."
+        );
+    }
 
     #[test]
     fn sizes_past_the_address_space_decline() {

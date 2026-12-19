@@ -9,7 +9,7 @@ use dasrust_core::values::text::{py_repr, py_tuple};
 use super::along::{along, samples, whole};
 use super::amount::Amount;
 use super::call::{Arg, Call};
-use super::{PLACED, by_float, refused};
+use super::{PLACED, by_float, fits, refused};
 use crate::data::Data;
 use crate::error::Result;
 use crate::patch::Patch;
@@ -235,11 +235,8 @@ impl Patch {
             return Err(refused(Kind::Parameter, message));
         }
         // scipy makes a weight for each sample of a window
-        let fits = usize::try_from(count).map(|n| Vec::<f64>::new().try_reserve_exact(n));
-        if !matches!(fits, Ok(Ok(()))) {
-            let message = format!("A window of {count} samples does not fit in memory.");
-            return Err(refused(Kind::Memory, message));
-        }
+        let what = format!("The weights of a window of {count} samples");
+        fits(count.try_into().ok(), &what)?;
         match (count % 2 == 1, counted) {
             (true, _) => Ok(count as usize),
             (false, true) => {

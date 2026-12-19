@@ -94,10 +94,9 @@ fn arange_length(value: f64, float: bool) -> Result<usize, Refusal> {
     Ok(length as usize)
 }
 
-/// `np.arange(start, stop, step)`, of times where `time`, given and made
-/// as numbers of nanoseconds.
-pub fn between(start: Num, stop: Num, step: Num, time: bool) -> Result<Vec<Num>, Error> {
-    arange(start, stop, step, time, stop).map_err(Refusal::error)
+/// `np.arange(start, stop, step)` of numbers, rising or falling.
+pub fn between(start: Num, stop: Num, step: Num) -> Result<Vec<Num>, Error> {
+    arange(start, stop, step, false, Num::f64(f64::INFINITY)).map_err(Refusal::error)
 }
 
 /// `np.arange(start, stop, step)`, numpy's arithmetic included, up to

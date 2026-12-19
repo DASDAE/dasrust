@@ -173,6 +173,36 @@ A file storing its samples big-endian on a little-endian machine (a SAC file wri
 
 Test: `tests/rust_api/test_read.py::TestEdited::test_swapped_numbers_load_native`.
 
+### A number does not select a spool's times
+
+A spool's range of numbers on a coordinate some patch holds as times is refused as a `TypeError` (`Kind::Type`), as `Patch::select` refuses it, where dascore reads the numbers as seconds since 1970, or as seconds on durations. An `End::Time` or `End::Duration` states the times.
+
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_numbers_do_not_select_times`.
+
+### Text does not select a spool's time attrs
+
+A text query on an attr holding times compares as text, so no time matches it, where dascore reads the text as a time. The Rust API reads no text as a time; `Value::Time` and `End::Time` state one.
+
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_text_does_not_select_times`.
+
+### A spool's unit attrs compare as text
+
+A query on a `*_units` attr compares the text the attr holds, where dascore reads the query as units and matches any spelling of them (`meter/second` matches `m / s`). The Rust API has no units until L4.
+
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_units_compare_as_text`.
+
+### A memory spool's paths count its patches
+
+A Rust memory spool names its rows' sources `memorypatch://k`, `k` the patch's place among those given, where dascore names each by a random id. A `source_path` query on it selects by that place.
+
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_paths_count_the_patches`.
+
+### A spool's selectors are judged at select
+
+`Spool::select` refuses a selector dascore refuses, with its class and message, when it selects. dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
+
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_select`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
+
 ## Errors and warnings
 
 ### Incidental exceptions match by class of failure

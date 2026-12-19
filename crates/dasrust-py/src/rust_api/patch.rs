@@ -205,7 +205,7 @@ fn query_in(value: &Bound<'_, PyAny>) -> PyResult<Query> {
 
 /// One end of a range: open, a time or duration in nanoseconds, or a
 /// number.
-fn end_in(value: &Bound<'_, PyAny>) -> PyResult<End> {
+pub(super) fn end_in(value: &Bound<'_, PyAny>) -> PyResult<End> {
     let py = value.py();
     if value.is_none() || value.is(py.Ellipsis()) {
         return Ok(End::Open);
@@ -236,7 +236,7 @@ fn time_ns(value: &Bound<'_, PyAny>, kind: &str) -> PyResult<Option<i64>> {
 }
 
 /// Samples as dascore reads them: an int one sample, a tuple a range.
-fn samples_in(value: &Bound<'_, PyAny>) -> PyResult<Samples> {
+pub(super) fn samples_in(value: &Bound<'_, PyAny>) -> PyResult<Samples> {
     let end = |v: Bound<'_, PyAny>| -> PyResult<Option<i64>> {
         if v.is_none() || v.is(v.py().Ellipsis()) {
             return Ok(None);
@@ -251,7 +251,7 @@ fn samples_in(value: &Bound<'_, PyAny>) -> PyResult<Samples> {
 }
 
 /// An attr value the Rust API holds, None for one it does not.
-fn value_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
+pub(super) fn value_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
     if value.is_none() {
         return Ok(Some(Value::Null));
     }
@@ -296,7 +296,7 @@ pub(super) fn raised(py: Python<'_>, error: Error) -> PyErr {
 }
 
 /// A patch as plain Python.
-fn answer<'py>(py: Python<'py>, patch: &Patch) -> PyResult<Bound<'py, PyDict>> {
+pub(super) fn answer<'py>(py: Python<'py>, patch: &Patch) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("dims", PyTuple::new(py, patch.dims())?)?;
     out.set_item("data", data_out(py, patch)?)?;

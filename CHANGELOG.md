@@ -6,14 +6,16 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ### Python package
 
-- A spool's first read leaves a directory index that exists as it stands, whichever of the Python package and the Rust API built or added to it: it scans and writes nothing, and only `update()` does. A directory with no index still gets one on the first read.
+- A spool's first read leaves a directory index that exists as it stands, whichever of the Python package and the Rust API built or added to it: under the decode the index records, it scans and writes nothing, and only `update()` does. A directory with no index still gets one on the first read.
+- An index 0.0.1 wrote (version 3) is added to in place, as before, and its first update reads each file again, once, to record which reader read it. One that cannot be written is read as it stands, nothing added.
+- Over an index the Rust API built, `update(paths=...)` reads those paths alone, with no warning, and an update of a read-only archive with nothing changed succeeds, writing nothing.
 - An update of an index that cannot be written names it: `InvalidIndexError`, "Cannot write the index …/.dasrust_index.sqlite3: attempt to write a readonly database".
 
 ### Rust API
 
-- Directory spools, with the `index` feature (`features = ["index"]`, not a default): `Spool::open(dir)` and `open_with(dir, &Open)` open the index dasrust's Python keeps for the directory, in the same file, as it stands, and `Spool::update()` brings it up to date. They select, merge and load as memory spools do; `skipped()` lists the files that give no member, and why.
+- Directory spools, with the `index` feature (`features = ["index"]`, not a default): `Spool::open(dir)` and `open_with(dir, &Open)` open the index dasrust's Python keeps for the directory, in the same file, as it stands, or build one where there is none, and `Spool::update()` brings it up to date. An open writes nothing to an index that exists, whatever `Open` asks, and an update another update scanned again under another decode since the open is refused. They select, merge and load as memory spools do; `skipped()` lists the files that give no member, and why.
 - `Open`, `Decode`, `Skipped`, `Error::Decode`, `Kind::InvalidSpool` and `INDEX_VERSION`.
-- `iter` and `load_all` skip a member a selection left with no sample, as dascore's iteration does; `get` gives `Kind::MissingPatch` for it.
+- `iter` and `load_all` skip a missing member (`Kind::MissingPatch`), as dascore's iteration skips a `MissingPatchError`, but with no warning where dascore warns "Skipping patch at index k (see #583): …": one a selection left with no sample, and one whose file, rewritten since the index was updated, no longer holds its patch. `get` gives `Kind::MissingPatch` for it, and `Error::Io` naming the file where the file is gone.
 
 ## [0.0.1] - 2026-12-19
 

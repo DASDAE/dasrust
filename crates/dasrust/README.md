@@ -2,7 +2,7 @@
 
 Patches and spools of DAS and seismic data in Rust, with no Python: files read natively, data lazy or read in place from the caller's memory, coordinates labelled as [dascore](https://github.com/DASDAE/dascore) labels them, and selections and merges with dascore's answers. It is the Rust API of [DASRust](https://github.com/DASDAE/dasrust), whose Python package stands in for dascore's spools, coordinates and lazy arrays.
 
-It reads miniSEED, SAC, SEG-Y, TDMS and several HDF5 DAS formats; selects patches and spools by value, by sample, by attrs and by text codes; and merges a spool's members along a dimension. Spools are held in memory, or opened over a directory with the `index` feature: `Spool::open(dir)` reads the index dasrust's Python keeps in the same file, as it stands, and `update()` brings it up to date. Releases before 0.1 may change any part of the API; the [changelog](https://github.com/DASDAE/dasrust/blob/main/CHANGELOG.md) says what changed.
+It reads miniSEED, SAC, SEG-Y, TDMS and several HDF5 DAS formats; selects patches and spools by value, by sample, by attrs and by text codes; and merges a spool's members along a dimension. Spools are held in memory, or opened over a directory with the `index` feature: `Spool::open(dir)` reads the index dasrust's Python keeps in the same file, as it stands, or builds one where there is none, and `update()` brings it up to date. Releases before 0.1 may change any part of the API; the [changelog](https://github.com/DASDAE/dasrust/blob/main/CHANGELOG.md) says what changed.
 
 ## Usage
 

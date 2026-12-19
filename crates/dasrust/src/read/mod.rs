@@ -49,7 +49,8 @@ pub fn read(path: impl AsRef<Path>) -> Result<Vec<Patch>> {
 
 /// The patches of a file as `read` gives them, its file not held: their
 /// data is read from the file opened again if it is ever loaded, which a
-/// scan never does (`scan`).
+/// scan never does, and never from one an earlier read held at its path
+/// that has been replaced since (`scan`).
 pub fn scan(path: impl AsRef<Path>) -> Result<Vec<Patch>> {
     patches(path.as_ref(), false)
 }
@@ -112,8 +113,9 @@ fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
         why: why.0,
     })?;
     let natives = &*load::NATIVES;
-    if hold {
-        natives.hold(file.clone());
+    match hold {
+        true => natives.hold(file.clone()),
+        false => natives.forget_replaced(&file.path, file.stat),
     }
     let reader = (name, version.as_str());
     let count = found.patches.len();

@@ -253,6 +253,21 @@ impl Natives {
         locked(&self.held).put(&file.path, Arc::new(opened));
     }
 
+    /// Let go of what is held at a path that is not the file whose stat is
+    /// `stat`, the one there now: a file replaced since it was opened. The
+    /// next read of the path opens the file there.
+    pub fn forget_replaced(&self, path: &Path, stat: Stat) {
+        let mut held = locked(&self.held);
+        let Some((opened, _)) = held.files.get(path) else {
+            return;
+        };
+        let parsed = opened.parsed.get().map(|file| file.stat);
+        let plain = (opened.plain.get()).and_then(|plain| plain.as_ref().map(|(_, at, _)| *at));
+        if parsed.into_iter().chain(plain).any(|at| at != stat) {
+            held.files.remove(path);
+        }
+    }
+
     /// Why the last read of a stored array at a path failed, if it did and
     /// the file is still held; asked once.
     pub fn failure(&self, path: &Path) -> Option<Failure> {
@@ -382,6 +397,21 @@ mod tests {
         assert!(kernel("segy", "unsupported").is_none());
         assert!(kernel("unknown", "2.1").is_none());
         assert!(kernel("segy", "2.1 ").is_none());
+    }
+
+    #[test]
+    fn a_replaced_file_is_let_go() {
+        let dir = crate::tempdir::Dir::new("replaced");
+        let path = dir.path().join("rows.bin");
+        std::fs::write(&path, [1u8; 8]).unwrap();
+        let readers = Natives::default();
+        let first = readers.file(&path).unwrap();
+        readers.forget_replaced(&path, first.stat);
+        assert!(Arc::ptr_eq(&first, &readers.file(&path).unwrap()));
+        std::fs::write(&path, [2u8; 16]).unwrap();
+        let now = File::open(&path).unwrap().unwrap().stat;
+        readers.forget_replaced(&path, now);
+        assert_eq!(readers.file(&path).unwrap().stat, now);
     }
 
     #[test]

@@ -113,6 +113,23 @@ fn other_data_leaves_the_data_id_out() {
 }
 
 #[test]
+fn a_scan_of_a_replaced_file_loads_the_file_there_now() {
+    let path = written("replaced");
+    std::fs::copy(MSEED, &path).unwrap();
+    let before = read(&path).unwrap();
+    before[0].data().load().unwrap();
+    // another file at the path, read and loaded from: a scan's patches
+    // load from the file it scanned
+    sac(&path);
+    let after = scan(&path).unwrap();
+    let samples = after[0].data().view::<f32>().unwrap();
+    assert_eq!(
+        samples.iter().copied().collect::<Vec<_>>(),
+        [1.5, -2.0, 3.25, 0.0, 8.0]
+    );
+}
+
+#[test]
 fn a_scan_loads_no_data() {
     let patch = &scan(MSEED).unwrap()[0];
     assert!(!patch.is_loaded());

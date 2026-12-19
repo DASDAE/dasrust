@@ -356,7 +356,7 @@ impl Spool {
                 };
                 let def = match member.coords().entry(name).map(|e| &e.coord) {
                     Some(Coord::Numeric(c)) => Def::of_numeric(c, MAX_INDEX_RUNS)?,
-                    Some(Coord::Text(t)) => Def::of_text(t, &t.store.descr()),
+                    Some(Coord::Text(t)) => Def::of_text(t, &t.store().descr()),
                     None => continue,
                 };
                 snapped.insert((i, Arc::from(*name)), def);

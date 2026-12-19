@@ -166,7 +166,7 @@ pub fn relation(members: &[Member<'_>], limit: usize) -> Result<Relation> {
 type Labels<'a> = (usize, bool, &'a [usize], &'a [u8]);
 
 fn labelled(coord: &StringCoord) -> Labels<'_> {
-    let store = &coord.store;
+    let store = &coord.store();
     let width = match store.dtype {
         DType::Str(chars) => chars,
         _ => unreachable!("a string coordinate's store holds text"),
@@ -198,7 +198,7 @@ fn data_id<'c>(name: &str, coord: &'c Coord) -> Result<&'c str> {
 fn definition(coord: &Coord, limit: usize) -> Result<Def> {
     match coord {
         Coord::Numeric(c) => Def::of_numeric(c, limit),
-        Coord::Text(t) => Ok(Def::of_text(t, &t.store.descr())),
+        Coord::Text(t) => Ok(Def::of_text(t, &t.store().descr())),
     }
 }
 

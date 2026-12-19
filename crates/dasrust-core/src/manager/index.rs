@@ -212,7 +212,7 @@ pub fn index_coord(coord: &Coord, item: &Item, limit: usize) -> Result<Coord> {
 /// A string coordinate of the labels at these keys.
 fn text_taken(t: &Arc<StringCoord>, keys: &[Key]) -> Result<Coord> {
     let (flat, shape) = flat_positions(t.shape(), keys)?;
-    let store = store_taken(&t.store, &flat, shape);
+    let store = store_taken(t.store(), &flat, shape);
     Ok(Coord::Text(Arc::new(StringCoord::new(Arc::new(store))?)))
 }
 
@@ -311,7 +311,7 @@ fn rider(
         Coord::Numeric(c) => numeric_taken(c, keys)?,
         Coord::Text(t) => {
             let (flat, shape) = flat_positions(t.shape(), keys)?;
-            store_taken(&t.store, &flat, shape)
+            store_taken(t.store(), &flat, shape)
         }
     };
     read_again(coord, store, limit).map(Some)

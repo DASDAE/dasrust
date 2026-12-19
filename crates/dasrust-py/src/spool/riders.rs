@@ -71,7 +71,7 @@ pub fn spool_load_coords<'py>(
         for i in (0..rows.len()).filter(|&i| unknown[i]) {
             let def = match reads.coord(py, s.get(), &rows, i, name)? {
                 Some(Coord::Numeric(c)) => Def::of_numeric(&c, limit).raised(py)?,
-                Some(Coord::Text(t)) => Def::of_text(&t, &t.store.descr()),
+                Some(Coord::Text(t)) => Def::of_text(&t, &t.store().descr()),
                 None => continue,
             };
             snapped.insert((i, name.clone()), def);

@@ -9,9 +9,9 @@
 | `kernels` | `kernels`, the compute kernels; the lazy fill that runs them (`lazy::fill`, `jobs`, `chain_jobs`, `output`) | | `ndarray`, `realfft`, `rustfft`, `arrow-buffer` |
 | `readers` | `io`: detection, and the native kernels of the formats read as bytes (MiniSEED, SAC, SEG-Y, TDMS) | `kernels` | `libmseed` |
 | `hdf5` | `io::h5`, HDF5 read without the C library; the HDF5 formats' detectors and kernels (`io::detect::hdf5`, `io::kernels::hdf5`) | `readers` | `hdf5-reader` |
-| `parallel` | the pool's threads, and the kernels' parallel paths | | `rayon` (and ndarray's parallel iterators) |
+| `parallel` | the pool's threads, and the kernels' parallel paths | | `rayon`, off wasm (and ndarray's parallel iterators) |
 
-The build without features holds the data model: coordinates, managers, values, the pool, and lazy recipes, which compose without reading. Spools are `spool`'s: a crate that reads and computes on patches leaves Arrow out. The index needs the catalog's relation and the recipes' rows and sources, not the fill, so it implies `spool` alone.
+The build without features holds the data model: coordinates, managers, values, the pool, and lazy recipes, which compose without reading. Spools are `spool`'s: a crate that reads and computes on patches leaves Arrow out. The index needs the catalog's relation and the recipes' rows and sources, not the fill, so it implies `spool` alone. Only `readers` reads the dascore pin, from the repository's `pyproject.toml`, at build time; a build without it needs no file outside the crate.
 
 Globs (`values::glob`) are in every build, with the string coordinates' `glob` and the catalog's `AttrTest::Glob`: a matcher of SQLite's GLOB rules in Rust, so a build without SQLite matches labels and attrs as the index's SQL matches them, which keeps SQLite's own GLOB. Under `index` a seeded test holds the two to agree, over patterns and texts of `*?[]^-`, non-ASCII, lone surrogates and NUL. No crate matches by these rules: `glob`, `globset`, `glob-match`, `fast-glob` and `wax` read paths, with `[!...]`, braces, escapes or separators; `wildmatch` has no sets; `wildcard` escapes with `\`.
 

@@ -26,6 +26,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `array`, `times` and `durations`: the coordinate of an array's labels, evenly spaced ones of one dimension held as their grid (#35).
 - `same_coords`: whether two coordinate managers are equal, as dascore's `==` compares them (#35).
 - `set_threads`: the size of the engine's pool, set before it starts (#35).
+- `Data::in_place` asks only that nothing writes the samples while they are read: during a call on what is made of them, or while a view lives. It asked that nothing write them for as long as any patch made of them lived, which no holder of another library's array can promise.
 
 ## [0.0.1] - 2026-12-19
 

@@ -145,7 +145,7 @@ A MiniSEED trace names its station along `channel`, not in its tag, so traces of
 
 The merge needs only the `spool` feature. It plans with dascore's config defaults, `patch_kind_attrs`, `sampling_group_tolerance` and `max_shift` (the core's `values::tolerance::MAX_SHIFT`, which reads use too), pinned against `dascore.config` by `tests/rust_api/test_merge.py::TestConfig`.
 
-Cost (2026-12-19, release, best of 5): a spool of seis's day, 24 hour-long 100 Hz float32 traces at each of 50 stations (1,200 members, each with the five NSLC text coordinates, over one shared array), merges into 50 unread outputs in 12 ms, `Spool::new` before it (6 ms) not counted. The relation of the members takes 5 ms of it, as in `Spool::new`, the planner 2.5 ms, assembling the outputs 4 ms, and the spool of the outputs the rest. Loading the 50 outputs, 1.7 GB, takes about 100 ms.
+Cost (2026-12-19, release, best of 25, a shared 24-core machine): a spool of seis's day, 24 hour-long 100 Hz float32 traces at each of 50 stations (1,200 members, each with the five NSLC text coordinates, over one shared array), merges into a spool of 50 outputs in 4 ms, `Spool::new` before it (1.5 ms) not counted: it plans over the rows the view already holds, and assembles nothing. Reading every output by `iter`, each assembled with its data unread, takes 2.3 ms more, and `load_all`, 1.7 GB, 111 ms. Where the odd hours start a tenth of a sample late, so the grid moves a label of every output, the merge still takes 5 ms, but each output's regrid id hashes its 8.64 million labels as it is read: 140-180 ms an output, 7.1 s for `iter` over all 50, and 0.57 s for `load_all`, which assembles them on the pool.
 
 ## 3. What seis can pin
 

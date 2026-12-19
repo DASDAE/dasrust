@@ -5,7 +5,7 @@
 
 use super::lex::{Op, Token};
 use super::num::Num::{self, Int};
-use super::registry::{self, Unit};
+use super::registry::{self, Reads, Unit};
 use super::terms::Terms;
 
 /// The deepest pint nests operators (`_MAX_RECURSION_DEPTH`).
@@ -59,9 +59,9 @@ fn priority(op: Op) -> i8 {
 
 /// The quantity pint evaluates the tokens to; None where pint would raise,
 /// warn, or reach a value the core leaves to it.
-pub fn evaluate(tokens: &[Token]) -> Option<Quantity> {
+pub fn evaluate(tokens: &[Token], reads: &mut Reads) -> Option<Quantity> {
     let (tree, _) = build(tokens, 0, 0, Prev::Start)?;
-    match eval(&tree, tokens)? {
+    match eval(&tree, tokens, reads)? {
         Number(magnitude) => Some(Quantity {
             magnitude,
             units: Terms::default(),
@@ -148,13 +148,13 @@ fn quantity(magnitude: Num, units: Terms<Unit>) -> Value {
 }
 
 /// `EvalTreeNode.evaluate`, left before right.
-fn eval(node: &Node, tokens: &[Token]) -> Option<Value> {
+fn eval(node: &Node, tokens: &[Token], reads: &mut Reads) -> Option<Value> {
     match node {
-        Node::Leaf(i) => leaf(&tokens[*i]),
-        Node::Unary(Op::Minus, x) => mul(eval(x, tokens)?, Number(Int(-1))),
+        Node::Leaf(i) => leaf(&tokens[*i], reads),
+        Node::Unary(Op::Minus, x) => mul(eval(x, tokens, reads)?, Number(Int(-1))),
         Node::Unary(..) => None,
         Node::Binary(left, op, right) => {
-            let (a, b) = (eval(left, tokens)?, eval(right, tokens)?);
+            let (a, b) = (eval(left, tokens, reads)?, eval(right, tokens, reads)?);
             match op {
                 None => implicit(a, b),
                 Some(Op::Mul) => mul(a, b),
@@ -168,7 +168,7 @@ fn eval(node: &Node, tokens: &[Token]) -> Option<Value> {
 
 /// `_eval_token`: a name as a quantity of one of its unit, a number as
 /// Python's.
-fn leaf(token: &Token) -> Option<Value> {
+fn leaf(token: &Token, reads: &mut Reads) -> Option<Value> {
     match token {
         Token::Name(name) if name == "dimensionless" => Some(quantity(Int(1), Terms::default())),
         Token::Name(name) => {
@@ -176,7 +176,7 @@ fn leaf(token: &Token) -> Option<Value> {
             if ["inf", "infinity", "nan"].contains(&lower.as_str()) {
                 return None;
             }
-            Some(quantity(Int(1), Terms::one(registry::unit(name)?)))
+            Some(quantity(Int(1), Terms::one(registry::unit(name, reads)?)))
         }
         Token::Number(n) => Some(Number(*n)),
         _ => None,
@@ -230,7 +230,7 @@ mod tests {
     use super::*;
 
     fn read(text: &str) -> Option<(String, Vec<(String, String)>)> {
-        let q = evaluate(&tokens(text)?)?;
+        let q = evaluate(&tokens(text)?, &mut Reads::default())?;
         let units = q
             .units
             .0

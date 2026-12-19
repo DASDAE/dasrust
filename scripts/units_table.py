@@ -16,6 +16,7 @@ test that checks it):
     .venv/bin/python scripts/units_table.py
 """
 
+import hashlib
 import math
 import sys
 import tempfile
@@ -40,6 +41,11 @@ use super::registry::{{Def, Dim, Prefix, Ref}};
 pub const PINT: &str = "{pint}";
 /// The dascore release whose registry the table holds.
 pub const DASCORE: &str = "{dascore}";
+/// The digest of the registry's definitions (`fingerprint` in the
+/// generator), which a session's registry has where none has changed.
+pub const REGISTRY: &str = "{registry}";
+/// pint's default system, whose base units `BASE` lists.
+pub const SYSTEM: &str = "{system}";
 """
 
 
@@ -70,6 +76,28 @@ def check(ureg):
     assert ureg.case_sensitive and ureg.non_int_type is float
     assert ureg._suffixes == {"": "", "s": ""}
     assert "dimensionless" not in ureg._units and "" not in ureg._units
+
+
+def fingerprint(ureg, replaced: set[str]) -> str:
+    """The digest of what the core's answers rest on, as the engine takes
+    it again of the registry a session holds: each key of the units and its
+    definition's repr, but the prefixed units pint makes as it parses and
+    the names it can make one over (`Table.replaced`); each prefix,
+    dimension and suffix; the default system's base units; and the
+    preprocessors, then the sort, by their qualified names.
+    """
+    made = {id(p.converter) for p in ureg._prefixes.values()}
+    parts = [
+        f"{k}\0{d!r}\n"
+        for k, d in sorted(ureg._units.items())
+        if id(d.converter) not in made and k not in replaced
+    ]
+    for table in (ureg._prefixes, ureg._dimensions, ureg._suffixes):
+        parts += [f"{k}\0{v!r}\n" for k, v in sorted(table.items())]
+    parts.append(f"{ureg.get_system(ureg.default_system).base_units!r}\n")
+    for f in [*ureg.preprocessors, ureg.formatter.default_sort_func]:
+        parts.append(f"{f.__module__}.{f.__qualname__}\n")
+    return hashlib.blake2b("".join(parts).encode(), digest_size=16).hexdigest()
 
 
 def number(value) -> str:
@@ -181,7 +209,15 @@ class Table:
     def render(self) -> str:
         """The table's Rust source."""
         ureg = self.ureg
-        out = [HEADER.format(pint=pint.__version__, dascore=dascore.__version__)]
+        replaced = {d.name for d in self.defs if self.replaced(d)}
+        out = [
+            HEADER.format(
+                pint=pint.__version__,
+                dascore=dascore.__version__,
+                registry=fingerprint(ureg, replaced),
+                system=ureg.default_system,
+            )
+        ]
         out += static(
             "Each unit pint defines, in its order.", "DEFS: &[Def]", self.def_rows()
         )

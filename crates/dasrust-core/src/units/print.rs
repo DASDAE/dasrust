@@ -81,11 +81,12 @@ pub fn pint_str(units: &Terms<Unit>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::super::lex::tokens;
+    use super::super::registry::Reads;
     use super::super::tree::evaluate;
     use super::*;
 
     fn spell(text: &str) -> Option<String> {
-        spelled(&evaluate(&tokens(text)?)?.units)
+        spelled(&evaluate(&tokens(text)?, &mut Reads::default())?.units)
     }
 
     #[test]

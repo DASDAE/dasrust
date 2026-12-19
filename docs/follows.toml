@@ -47,6 +47,7 @@
 "crates/dasrust-py/src/spool/chunk" = ["dascore/core/spool.py", "dascore/io/_index/planned.py", "dascore/utils/patch.py", "dascore/utils/patch_assembly.py"]
 "crates/dasrust-py/src/string.rs" = ["dascore/core/coords.py"]
 "crates/dasrust-py/src/typed.rs" = ["dascore/io/_index/catalog.py", "dascore/io/_index/ingest.py", "dascore/io/_index/query.py"]
+"crates/dasrust-py/src/units" = ["dascore/units.py"]
 "crates/dasrust-py/src/units.rs" = ["dascore/units.py"]
 "crates/dasrust-py/src/viewed.rs" = ["dascore/core/patch.py", "dascore/utils/_display.py", "dascore/utils/array.py"]
 "crates/dasrust/src/ids.rs" = ["dascore/utils/identity.py"]

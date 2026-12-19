@@ -19,11 +19,19 @@ Each answer is None where the core leaves the string to dascore, and the caller 
 
 The other places that use units stay on pint for now: `edge::bound` and request values, whose input is a quantity; `edge::quantity` (the coordinate's `units` property); `typed.rs`; the readers' quantities; and the spool's `is_data_size`, `get_byte_count`, `is_percent` and report conversions. They take quantities, or return them, and come next (lane L5).
 
-## 2. The releases it follows
+## 2. The releases and the registry it follows
 
-The core's table is generated from pint 0.26.2, the latest release on PyPI on 2026-12-19, as dascore 1.0.0b1's `get_registry` builds the registry. The core also follows dascore's spelling rules, so it answers only while the installed pint is 0.26.2 **and** dascore is the pinned release. This is checked once at import, after the readers' pin check (`units::check` in `dasrust-py`). Under any other release every call goes to dascore, silently: the readers' warning about another dascore is the only one. pint is not pinned in `pyproject.toml`. When pint moves, regenerate the table under the new release (`scripts/units_table.py`), and the gate moves with it.
+The core's table is generated from pint 0.26.2, the latest release on PyPI on 2026-12-19, as dascore 1.0.0b1's `get_registry` builds the registry, and names both releases (`PINT`, `DASCORE`). The core also follows dascore's spelling rules, so it answers only while the installed pint is 0.26.2, dascore is the pinned release, and the pin is the table's dascore. This is checked once at import, after the readers' pin check (`units::check` in `dasrust-py`); a pint without a version is another release. Under any other release every call goes to dascore, silently: the readers' warning about another dascore is the only one. pint is pinned only in the `test` extra, so CI keeps comparing the core with dascore; users' pint is not pinned. When pint or the pin moves, regenerate the table under the new releases (`scripts/units_table.py`); the table guard fails until then.
 
-The core assumes the C locale for numbers, as dascore's `{:n}` exponents print there. It does not follow units defined at run time on dascore's registry: a string naming a new unit is unknown to the core and goes to pint, but a new prefix or alias that changes how a known string reads is not seen.
+dascore's registry is public and mutable, and pint's `define` neither rebuilds its caches nor marks a change. So the core also answers only while the registry is the one its table holds (`units/follow.rs` in `dasrust-py`):
+
+- Where the core first meets a registry, it takes the digest the generator took (`fingerprint` in `scripts/units_table.py`, `REGISTRY` in the table): each unit key and its definition's `repr`, but the prefixed units pint makes as it parses and the two names it can make one over (§3, step 4); then each prefix, dimension and suffix; then the default system's base units. It also checks the settings dascore makes: the `~` format sorted by unit names, the `mks` default system, no reducing of dimensions, names read case for case, pint's three preprocessors and dascore's, and no context redefining units. A change made before dasrust's import shows here.
+- On each answer the core checks the settings again, and that every unit pint has added since is a prefixed unit it made as it parsed. It then checks each entry of the registry the answer read: the unit and prefix keys its words looked up, the names of the units and prefixes reached through them, the dimensions, and the prefixed units pint makes. Each must hold the definition it held at first, and a prefixed unit must be absent or the one pint's `get_name` makes. This catches redefinitions such as `count = 2 * radian`, which change no size. The check costs 0.2 to 0.7 µs an answer (§8).
+- A registry dascore has not built yet is the table's: dascore builds it so, and it needs no check.
+
+Where anything differs, the core leaves the answer to dascore.
+
+The core assumes the C locale for numbers, as dascore's `{:n}` exponents print there.
 
 ## 3. How pint reads a string, and what the core does
 

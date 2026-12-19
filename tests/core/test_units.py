@@ -388,6 +388,118 @@ class TestPublic:
         assert "km/ms" in calls
 
 
+# a session that changes dascore's registry: dasrust's answer, then dascore's
+CHANGED = """
+import warnings; warnings.simplefilter("ignore")
+import numpy as np
+import dascore, dascore.units as du
+ureg = du.get_registry()
+{before}
+import dasrust
+coord = dasrust.get_coord(data=np.array([1.0]), units="km/s")
+coord.convert_units("m/s").simplify_units()
+{after}
+for dc in (dasrust, dascore):
+    try:
+        print(repr({expr}))
+    except Exception as error:
+        print(repr(error))
+"""
+NSTRAIN = 'dc.get_coord(data=np.array([1.0, 2.0]), units="nanostrain").unit_str'
+SPELLED = (
+    '[dc.get_coord(data=np.array([1.0]), units=u).unit_str for u in ("m/s", "m^2")]'
+)
+SIMPLEST = 'dc.get_coord(data=np.array([1.0, 2.0]), units="km").simplify_units()'
+REDUCED = 'dc.get_coord(data=np.array([1.0]), units="km/m").unit_str'
+COUNTED = 'dc.get_coord(data=np.arange(3.0), units="count").convert_units("rad")'
+CONTEXT = (
+    "import pint; c = pint.Context('c'); c.redefine('foot = 0.3 m');"
+    "ureg.add_context(c); ureg.enable_contexts('c')"
+)
+ALIASED = 'dc.get_coord(data=np.array([1.0, 2.0]), units="kilometers")'
+
+
+class TestRegistry:
+    """A session that changes dascore's registry, before dasrust's import
+    or after the core's first answers, gets dascore's answers: each change
+    in its own process.
+    """
+
+    @pytest.mark.parametrize(
+        ("before", "after", "expr"),
+        [
+            ("", 'ureg.define("nanostrain = 1e-9 * strain = nstrain")', NSTRAIN),
+            ("", 'ureg.formatter.default_format = "~P"', SPELLED),
+            ("", 'ureg.default_system = "cgs"', f"{SIMPLEST}.values.tolist()"),
+            ("", 'ureg.default_system = "cgs"', f"{SIMPLEST}.unit_str"),
+            ("", "ureg.auto_reduce_dimensions = True", REDUCED),
+            ("", 'ureg.define("count = 2 * radian")', f"{COUNTED}.values.tolist()"),
+            ("", 'ureg.define("@alias meter = kilometers")', f"{ALIASED}.unit_str"),
+            (
+                "",
+                'ureg.define("@alias meter = kilometers")',
+                f"{ALIASED}.convert_units('m').values.tolist()",
+            ),
+            ('ureg.define("count = 2 * radian")', "", f"{COUNTED}.values.tolist()"),
+            ('ureg.define("@alias meter = kilometers")', "", f"{ALIASED}.unit_str"),
+            ("", 'ureg.preprocessors.append(lambda s: s.replace("k", ""))', REDUCED),
+        ],
+    )
+    def test_a_change_is_followed(self, before, after, expr):
+        """The answer dasrust gives after the change is dascore's."""
+        script = CHANGED.format(before=before, after=after, expr=expr)
+        out = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, check=True
+        )
+        ours, theirs = out.stdout.splitlines()
+        assert ours == theirs
+
+    @pytest.mark.parametrize(
+        ("before", "after", "on"),
+        [
+            ("", "", True),
+            ("", 'ureg.define("count = 2 * radian")', True),
+            ("", 'ureg.formatter.default_format = "~P"', False),
+            ("", 'ureg.formatter.locale = "fr_FR"', False),
+            ("", 'ureg.default_system = "cgs"', False),
+            ("", "ureg.auto_reduce_dimensions = True", False),
+            ("", "ureg.autoconvert_to_preferred = True", False),
+            ("", "ureg.force_ndarray = True", False),
+            ("", "ureg.force_ndarray_like = True", False),
+            ("", "ureg.case_sensitive = False", False),
+            ("", "ureg.preprocessors.append(str.strip)", False),
+            ("", "ureg.preprocessors[3] = str.strip", False),
+            ("", "ureg.formatter.default_sort_func = None", False),
+            ("", CONTEXT, False),
+            ("", 'ureg.define("blip = 2 * m")', False),
+            ('ureg.define("count = 2 * radian")', "", False),
+            ('ureg.define("blip = 2 * m")', "", False),
+        ],
+    )
+    def test_a_change_turns_the_core_off(self, before, after, on):
+        """Any setting that is not dascore's, a context's redefinitions, or
+        a definition made before dasrust's import or one not as pint makes
+        it as it parses, leaves every answer to dascore; a redefinition
+        after leaves the answers that read it.
+        """
+        script = (
+            "import warnings; warnings.simplefilter('ignore')\n"
+            "import dascore.units as du; ureg = du.get_registry()\n"
+            f"{before}\n"
+            "from dasrust import _engine\n"
+            "_engine.units_core('spelled', 'km/s', gated=True)\n"
+            f"{after}\n"
+            "print(_engine.units_core('on'))\n"
+            "print(_engine.units_core('spelled', 'count', gated=True))\n"
+        )
+        out = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, check=True
+        )
+        status, counted = out.stdout.splitlines()
+        assert status == str((True, on))
+        assert counted == ("(True, 'count')" if on and not after else "(False, None)")
+
+
 class TestGate:
     """The core answers only under the releases its table is of."""
 

@@ -13,10 +13,10 @@ use crate::py::{none, obj, time_like};
 
 /// The unit string a units argument names, spelled as dascore spells it.
 pub fn units(value: &Bound<'_, PyAny>) -> PyResult<Option<Arc<str>>> {
-    if let Some(found) = crate::units::given(value).and_then(crate::units::spelled) {
+    let py = value.py();
+    if let Some(found) = crate::units::given(value).and_then(|t| crate::units::spelled(py, t)) {
         return Ok(found);
     }
-    let py = value.py();
     let quantity = python!(py, "dascore.units", "get_quantity")?.call1((value,))?;
     let text: Option<String> = python!(py, "dascore.units", "get_quantity_str")?
         .call1((quantity,))?
@@ -31,7 +31,7 @@ pub fn quantity<'py>(py: Python<'py>, unit_str: Option<&str>) -> PyResult<Bound<
 
 /// A unit string spelled as dascore spells it.
 pub fn units_text(py: Python<'_>, text: &str) -> PyResult<Option<Arc<str>>> {
-    match crate::units::spelled(Some(text)) {
+    match crate::units::spelled(py, Some(text)) {
         Some(found) => Ok(found),
         None => units(&PyString::new(py, text)),
     }
@@ -41,7 +41,7 @@ pub fn units_text(py: Python<'_>, text: &str) -> PyResult<Option<Arc<str>>> {
 pub fn units_match(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<bool> {
     let given = (crate::units::given(a), crate::units::given(b));
     if let (Some(x), Some(y)) = given
-        && let Some(matched) = crate::units::matched(x, y)
+        && let Some(matched) = crate::units::matched(a.py(), x, y)
     {
         return Ok(matched);
     }
@@ -58,7 +58,7 @@ pub fn own_units_match<'py>(
     units: &Bound<'py, PyAny>,
 ) -> PyResult<bool> {
     if let Some(text) = crate::units::given(units)
-        && let Some(matched) = crate::units::matched(own, text)
+        && let Some(matched) = crate::units::matched(units.py(), own, text)
     {
         return Ok(matched);
     }
@@ -106,7 +106,7 @@ pub fn simplest<'py>(
     own: Option<&str>,
     quantity: impl FnOnce() -> PyResult<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    if let Some(found) = crate::units::simplest(own) {
+    if let Some(found) = crate::units::simplest(py, own) {
         return Ok(found.map_or_else(|| none(py), |s| PyString::new(py, &s).into_any()));
     }
     let factored = python!(py, "dascore.units", "get_factor_and_unit")?;

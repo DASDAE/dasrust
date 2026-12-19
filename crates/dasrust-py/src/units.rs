@@ -1,13 +1,17 @@
 //! Unit strings answered in Rust: the units core reads them as dascore
 //! does through pint (`docs/design/units.md`) where the installed pint and
 //! dascore are the releases its table was made from, as found once at
-//! import. Under any other release, and for every value the core leaves
-//! alone, dascore's own helpers answer.
+//! import, and dascore's registry is still the one the table holds
+//! (`follow`). Under any other release or registry, and for every value
+//! the core leaves alone, dascore's own helpers answer.
+
+mod follow;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dasrust_core::io::readers;
+use dasrust_core::units::registry::Reads;
 use dasrust_core::units::{self as core, num::Num};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -40,6 +44,17 @@ fn on() -> bool {
     RELEASES.get().copied().unwrap_or(false) && ENABLED.load(Ordering::Relaxed)
 }
 
+/// The core's answer where it gives one and the registry dascore holds
+/// is the table's as far as the answer read it.
+fn answer<T>(py: Python<'_>, ask: impl FnOnce(&mut Reads) -> Option<T>) -> Option<T> {
+    if !on() {
+        return None;
+    }
+    let mut reads = Reads::default();
+    let found = ask(&mut reads)?;
+    follow::follows(py, &reads).then_some(found)
+}
+
 /// A units argument the core can read: `Some(None)` for None, the text of
 /// a `str`; None for any other value, which dascore reads.
 pub fn given<'a>(value: &'a Bound<'_, PyAny>) -> Option<Option<&'a str>> {
@@ -58,17 +73,17 @@ pub fn given<'a>(value: &'a Bound<'_, PyAny>) -> Option<Option<&'a str>> {
 }
 
 /// dascore's spelling of a unit string; None where the core leaves it.
-pub fn spelled(text: Option<&str>) -> Option<Option<Arc<str>>> {
+pub fn spelled(py: Python<'_>, text: Option<&str>) -> Option<Option<Arc<str>>> {
     let Some(text) = text else {
         return Some(None);
     };
-    let found = on().then(|| core::spelled(text))??;
+    let found = answer(py, |reads| core::spelled(text, reads))?;
     Some(found.map(Arc::from))
 }
 
 /// dascore's `units_match`; None where the core leaves it.
-pub fn matched(a: Option<&str>, b: Option<&str>) -> Option<bool> {
-    on().then(|| core::matched(a, b))?
+pub fn matched(py: Python<'_>, a: Option<&str>, b: Option<&str>) -> Option<bool> {
+    answer(py, |reads| core::matched(a, b, reads))
 }
 
 /// dascore's `conversion_factors(given, to)` as Python numbers, `Some(None)`
@@ -78,7 +93,7 @@ pub fn factors<'py>(
     given: Option<&str>,
     to: Option<&str>,
 ) -> PyResult<Option<Option<[Bound<'py, PyAny>; 3]>>> {
-    let Some(found) = on().then(|| core::factors(given, to)).flatten() else {
+    let Some(found) = answer(py, |reads| core::factors(given, to, reads)) else {
         return Ok(None);
     };
     let Some([a, b, c]) = found else {
@@ -88,8 +103,8 @@ pub fn factors<'py>(
 }
 
 /// dascore's simplest units of a unit string; None where the core leaves it.
-pub fn simplest(text: Option<&str>) -> Option<Option<String>> {
-    on().then(|| core::simplest(text))?
+pub fn simplest(py: Python<'_>, text: Option<&str>) -> Option<Option<String>> {
+    answer(py, |reads| core::simplest(text, reads))
 }
 
 /// A core number as the Python int or float pint gives.
@@ -101,38 +116,48 @@ fn number(py: Python<'_>, value: Num) -> PyResult<Bound<'_, PyAny>> {
 }
 
 /// For the tests: `(answered, answer)`, the core's own answer whatever the
-/// releases. `op` is `spelled`, `matched`, `factors` or `simplest`, of `a`
-/// (and `b`); `on` answers whether calls reach the core, `enable` or
-/// `disable` sends them there or to dascore, and `table` answers the pint
-/// and dascore releases the table is of.
+/// releases and the registry, or with `gated` the answer a call gets.
+/// `op` is `spelled`, `matched`, `factors` or `simplest`, of `a` (and
+/// `b`); `on` answers whether calls reach the core (the releases are the
+/// table's, and the registry as dascore built it), `enable` or `disable`
+/// sends them there or to dascore, and `table` answers the pint and
+/// dascore releases the table is of.
 #[pyfunction]
-#[pyo3(signature = (op, a=None, b=None))]
+#[pyo3(signature = (op, a=None, b=None, *, gated=false))]
 pub fn units_core<'py>(
     py: Python<'py>,
     op: &str,
     a: Option<&str>,
     b: Option<&str>,
+    gated: bool,
 ) -> PyResult<Bound<'py, PyTuple>> {
     let text = |s: Option<String>| s.map_or_else(|| Ok(none(py)), |s| obj(py, s));
+    let ask = |reads: &mut Reads| -> Option<PyResult<Bound<'py, PyAny>>> {
+        Some(match op {
+            "spelled" => text(core::spelled(a?, reads)?),
+            "matched" => obj(py, core::matched(a, b, reads)?),
+            "factors" => match core::factors(a, b, reads)? {
+                None => Ok(none(py)),
+                Some(f) => {
+                    let each = f.map(|n| number(py, n));
+                    each.into_iter()
+                        .collect::<PyResult<Vec<_>>>()
+                        .and_then(|f| PyTuple::new(py, f))
+                        .map(Bound::into_any)
+                }
+            },
+            _ => text(core::simplest(a, reads)?),
+        })
+    };
     let answer = match op {
-        "on" => Some(obj(py, on())?),
+        "on" => Some(obj(py, answer(py, |_| Some(())).is_some())?),
         "table" => Some(PyTuple::new(py, [core::PINT, core::DASCORE])?.into_any()),
         "enable" | "disable" => {
             ENABLED.store(op == "enable", Ordering::Relaxed);
             Some(obj(py, on())?)
         }
-        "spelled" => a.and_then(core::spelled).map(text).transpose()?,
-        "matched" => core::matched(a, b).map(|m| obj(py, m)).transpose()?,
-        "factors" => match core::factors(a, b) {
-            None => None,
-            Some(None) => Some(none(py)),
-            Some(Some(f)) => {
-                let f = f.map(|n| number(py, n));
-                let [x, y, z] = f;
-                Some(PyTuple::new(py, [x?, y?, z?])?.into_any())
-            }
-        },
-        "simplest" => core::simplest(a).map(text).transpose()?,
+        "spelled" | "matched" | "factors" | "simplest" if gated => answer(py, ask).transpose()?,
+        "spelled" | "matched" | "factors" | "simplest" => ask(&mut Reads::default()).transpose()?,
         _ => return Err(PyValueError::new_err(format!("no units op {op:?}"))),
     };
     let answered = obj(py, answer.is_some())?;

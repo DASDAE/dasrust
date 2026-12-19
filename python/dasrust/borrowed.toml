@@ -579,8 +579,11 @@ names = ["_tapers", "analysis", "approximate", "cond", "constant_values", "cval"
 names = ["add", "ahead", "axes", "axis", "before", "behind", "centres", "const", "coord", "curves", "cycles", "dft", "divisor", "energy", "env", "factor", "filters", "first", "fmt", "freqs", "gauge_length", "halo", "head", "idft", "index", "indexer", "inner", "keep", "length", "mask", "mult1", "mult2", "nffts", "num", "nwin", "order", "pad_width", "pair", "real", "samples", "scale", "shape", "shift", "size", "sizes", "slices", "sos", "source_axis", "spacing", "squeeze", "stack_axis", "starts", "step", "steps", "stride", "strides", "swap", "symmetric", "tail", "tiles", "total", "transform", "transform_axis", "valid", "weights", "window"]
 
 [foreign]
+"_dimensions" = "pint:PlainRegistry dimensions, which the units core follows"
 "_fields_set" = "pydantic:BaseModel.model_construct keyword"
 "_gaussian_kernel1d" = "scipy.ndimage._filters:_gaussian_kernel1d"
 "_getframe" = "sys:_getframe"
 "_implementation" = "NumPy array function dispatcher implementation"
 "_max_workers" = "concurrent.futures:Executor capacity, read as dascore's _scan_with_client reads it"
+"_prefixes" = "pint:PlainRegistry prefixes, which the units core follows"
+"_suffixes" = "pint:PlainRegistry suffixes, which the units core follows"

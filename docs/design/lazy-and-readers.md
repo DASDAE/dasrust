@@ -165,8 +165,10 @@ pub trait Kernel: Sync {
 | `febus` | febus 1, 2; febus_bsl_h5 1; febus_mtx_h5 1; febus_t1 1 | native |
 | `terra15` | TERRA15 4, 5, 6 | native |
 | `sac`, `tdms`, `segy` (D6b, on `io/bytes.rs`) | SAC 6, 7; TDMS 4713; segy 0.0, 0.100, 1.0, 2.0, 2.1 | native; layouts read by rules not reproduced decline |
-| byte detector only | MSEED 2, 3 | dascore's FiberIO |
+| `mseed` (on `libmseed`) | MSEED 2, 3 | native; files dascore's reader refuses, identifiers past ASCII, and text grouped with numbers decline |
 | detectors only | ai4eps, ap_sensing, asdf, dashdf5, dasvader, gdr, h5simple, neubrex_das, neubrex_rfs, nokia_h5, odh4, optodas 7–11, puniu, silixa_h5 1–3, uptech, xdas, netcdf_cf, netcdf_nocf (29 detectors in all) | dascore's FiberIO |
+
+MiniSEED crates (surveyed December 2026): `mseed`, `libmseed-sys` and `miniseed` bind the C libmseed; `crust-mseed`, `miniseed-rs` and `mseedio` are pure-Rust codecs of their own. `libmseed` 0.1.4 is EarthScope's pure-Rust port of the C library that pymseed, dascore's reader, binds, so its record parsing, Steim decoding and source identifiers follow the reader's. It covers miniSEED 2 and 3, Steim-1 and Steim-2, int16, int32, float32, float64 and text payloads, and version 3 CRCs. The kernel splits identifiers into codes itself, byte by byte as the C library does.
 
 OptoDAS, Sintela and Silixa H5 join later in D4, each with a full kernel. `docs/follows.toml` records the dascore source files each kernel follows. At a pin move, `scripts/pin_changes.py OLD NEW --repo /path/to/dascore` lists changes to those files and borrowed modules for inspection. The engine's build reads the dependency pin from `pyproject.toml`'s `[project].dependencies`, and fails on any requirement on dascore but `dascore==<release>`, the release a public version in PEP 440's canonical form without an epoch or a local part; native readers require that release installed, its version equal to the pin as PEP 440 compares them (a local part aside). A kernel's `PatchMeta` holds:
 
@@ -228,6 +230,7 @@ Declining is a normal, silent answer: the whole file goes to dascore's FiberIO, 
 | DASDAE | legacy patch groups (no `__attrs_coords_separate__`: every PyTables-written file and pickled attr); missing version; a dataset among patch groups; a group named like a node; undeclared coordinate nodes; a dangling soft link in an old-style group (dascore crashes there, so the native kernel declines to match, unlike P3b) |
 | PRODML | compound `GaugeLength` (both readers then fail alike) |
 | Febus | a zone dataset that is not 3-D; any zone that may hold power spectral density (a dataset name holding PSD, or `DataDomain` [4, 3, 13]), which dascore skips with a warning, or refuses where no time series remain |
+| MiniSEED | what dascore's reader refuses: a record cut short or bytes past the last, a failed CRC, a rate not positive and finite, a version 2 record without blockette 1000, an encoding mapped to no dtype, a start the C library refuses (a year before 1678 as the header states it, or exactly 1902-001T00:00:00, version 2's on its BTIME before any correction), on a record of no samples too; and identifiers past ASCII, text and numbers in one patch, two patches of one key |
 | per read | a window the kernel cannot place: that member is read by dascore inside the fill (§4.2) |
 
 ### 5.6 dascore objects into dasrust, without copying data
@@ -254,7 +257,7 @@ dasrust-core/src/lazy/   source.rs, block.rs (members made plain), columns.rs, c
                        jobs.rs, fill.rs, error.rs, prefetch.rs (to come)
 dasrust-core/src/io/     file.rs (a file opened natively, HDF5 or bytes), bytes.rs (typed headers and sample blocks),
                        h5/ (open.rs, tree.rs, values.rs, layout.rs, read.rs), detect/ (steps.rs, ruled_out.rs, binary.rs,
-                       one file per format), kernels/ (dasdae.rs, prodml.rs, febus.rs, terra15.rs, sac.rs, tdms.rs, segy.rs, ...)
+                       one file per format), kernels/ (dasdae.rs, prodml.rs, febus.rs, terra15.rs, sac.rs, mseed/, tdms.rs, segy.rs, ...)
 dasrust-py/src/          lazy/ (array.rs: LazyArray; memory.rs: borrowed sources; dascore.rs: dascore's recipes, sources and
                        lazy arrays read off their frames; host.rs: the fill's host), patch.rs (the data property, Lazily),
                        io.rs (Host bridge, payload validation cache)

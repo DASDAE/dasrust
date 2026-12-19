@@ -1,8 +1,11 @@
-//! A file the native readers read: its bytes and its stat when opened, and,
-//! where it is an HDF5 file, its structure as h5py shows it.
+//! A file the native readers read: its bytes and its stat when opened,
+//! where it is an HDF5 file its structure as h5py shows it, and what a
+//! kernel parsed of it, kept while the file is held.
 
+use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use hdf5_reader::Hdf5File;
@@ -15,7 +18,18 @@ use crate::lazy::source::{Identity, Stat, identity_of_open, stat_of};
 /// memory rather than by a read per object.
 const WHOLE_BYTES: u64 = 1 << 18;
 
-/// An open file, and the HDF5 objects parsed from it so far.
+/// What a kernel parsed of a file, of the type it parsed to.
+type Parsed = (TypeId, Result<Arc<dyn Any + Send + Sync>>);
+
+static PARSES: AtomicUsize = AtomicUsize::new(0);
+
+/// How many times kernels have parsed a file through `File::parsed`.
+pub fn parses() -> usize {
+    PARSES.load(Ordering::Relaxed)
+}
+
+/// An open file, the HDF5 objects parsed from it so far, and the one
+/// parse a kernel keeps of it.
 pub struct File {
     pub path: PathBuf,
     pub stat: Stat,
@@ -26,6 +40,7 @@ pub struct File {
     h5: Option<Hdf5File>,
     pub(crate) objs: Mutex<HashMap<String, Arc<Obj>>>,
     canonical: OnceLock<String>,
+    parsed: OnceLock<Parsed>,
 }
 
 impl File {
@@ -56,6 +71,7 @@ impl File {
             h5,
             objs: Mutex::new(HashMap::new()),
             canonical: OnceLock::new(),
+            parsed: OnceLock::new(),
         }))
     }
 
@@ -78,6 +94,35 @@ impl File {
     /// The parsed HDF5 file, declined for any other file.
     pub fn hdf5(&self) -> Result<&Hdf5File> {
         self.h5.as_ref().ok_or_else(|| Decline::new("not HDF5"))
+    }
+
+    /// What `parse` makes of the file, made once while the file is held
+    /// and shared by a kernel's scan and its reads, a decline kept too
+    /// (reads on other threads wait for it); made afresh each time where
+    /// the file holds what another parse made.
+    pub fn parsed<T: Any + Send + Sync>(
+        &self,
+        parse: impl FnOnce(&File) -> Result<T>,
+    ) -> Result<Arc<T>> {
+        let mut parse = Some(parse);
+        let mut run = |file: &File| {
+            PARSES.fetch_add(1, Ordering::Relaxed);
+            let parse = parse
+                .take()
+                .expect("run once: into the slot, or for another type");
+            parse(file)
+        };
+        let (kind, held) = self.parsed.get_or_init(|| {
+            let made = run(self).map(|t| Arc::new(t) as Arc<dyn Any + Send + Sync>);
+            (TypeId::of::<T>(), made)
+        });
+        if *kind != TypeId::of::<T>() {
+            return run(self).map(Arc::new);
+        }
+        match held {
+            Ok(any) => Ok(any.clone().downcast().expect("the type its id names")),
+            Err(e) => Err(e.clone()),
+        }
     }
 
     /// Read exactly `buf.len()` bytes at `offset`.
@@ -143,6 +188,59 @@ pub(crate) mod tests {
         MAX_READ_SIZE.with(|max| max.set(0));
         let result = read();
         (result, MAX_READ_SIZE.with(Cell::get))
+    }
+
+    #[test]
+    fn a_parse_is_made_once_and_kept() {
+        let dir = crate::tempdir::Dir::new("parsed-once");
+        let path = dir.path().join("bytes");
+        std::fs::write(&path, b"bytes").unwrap();
+        let opened = || File::open(&path).unwrap().unwrap();
+        let made = AtomicUsize::new(0);
+        let count = || made.fetch_add(1, Ordering::Relaxed);
+        // threads asking at once wait for the one parse, and share it
+        let file = opened();
+        let shared: Vec<Arc<u32>> = std::thread::scope(|s| {
+            let ask = || {
+                file.parsed(|_| {
+                    count();
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    Ok(7u32)
+                })
+            };
+            let asked: Vec<_> = (0..8).map(|_| s.spawn(ask)).collect();
+            asked
+                .into_iter()
+                .map(|a| a.join().unwrap().unwrap())
+                .collect()
+        });
+        assert_eq!(made.load(Ordering::Relaxed), 1);
+        assert!(
+            shared
+                .iter()
+                .all(|p| Arc::ptr_eq(p, &shared[0]) && **p == 7)
+        );
+        // another type is parsed afresh each time, and the kept one stays
+        for _ in 0..2 {
+            let other = file.parsed(|_| {
+                count();
+                Ok(String::from("other"))
+            });
+            assert_eq!(*other.unwrap(), "other");
+        }
+        assert_eq!(made.load(Ordering::Relaxed), 3);
+        let kept = file.parsed(|_| -> Result<u32> { unreachable!("kept") });
+        assert!(Arc::ptr_eq(&kept.unwrap(), &shared[0]));
+        // a decline is kept as a parse is
+        let file = opened();
+        for _ in 0..2 {
+            let declined = file.parsed(|_| -> Result<u32> {
+                count();
+                Err(Decline::new("refused"))
+            });
+            assert_eq!(declined.err().map(|d| d.0).as_deref(), Some("refused"));
+        }
+        assert_eq!(made.load(Ordering::Relaxed), 4);
     }
 
     #[test]

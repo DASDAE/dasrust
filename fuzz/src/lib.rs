@@ -16,7 +16,7 @@ use dasrust_core::lazy::fill::Readers;
 use dasrust_core::lazy::source::{OnChange, Stored};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::values::CoordDType;
-use dasrust_core::values::DType;
+use dasrust_core::values::{DType, Opaque};
 
 /// The most bytes one read of a window takes.
 const READ_BYTES: u64 = 1 << 20;
@@ -192,9 +192,19 @@ fn read_patch(
     }
 }
 
-/// The stored dtypes `str(dtype)` names, in either byte order.
+/// The stored dtypes `str(dtype)` names, in either byte order; one-byte
+/// text as MiniSEED's text records hold it.
 fn dtypes(name: &str) -> Vec<CoordDType> {
     let mut out: Vec<CoordDType> = vec![];
+    if name == "|S1" {
+        let text = Opaque {
+            descr: "|S1".into(),
+            name: "|S1".into(),
+            itemsize: 1,
+            kind: 'S',
+        };
+        out.push(CoordDType::native(DType::Opaque(text)));
+    }
     for kind in [
         "b1", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "f4", "f8",
     ] {
@@ -211,7 +221,8 @@ fn dtypes(name: &str) -> Vec<CoordDType> {
     out
 }
 
-/// A window at the start of an array and one at its end, each at most
+/// A window at the start of an array, one about its middle (past the
+/// first record or chunk of a long axis) and one at its end, each at most
 /// `AXIS` samples an axis and `READ_BYTES` in all.
 fn windows(shape: &[u64], item: u64) -> Vec<Vec<(u64, u64)>> {
     let mut lengths: Vec<u64> = shape.iter().map(|&n| n.min(AXIS)).collect();
@@ -226,12 +237,17 @@ fn windows(shape: &[u64], item: u64) -> Vec<Vec<(u64, u64)>> {
         *longest /= 2;
     }
     let head = lengths.iter().map(|&k| (0, k)).collect();
+    let middle = shape
+        .iter()
+        .zip(&lengths)
+        .map(|(&n, &k)| (n / 2 - k / 2, n / 2 - k / 2 + k))
+        .collect();
     let tail = shape
         .iter()
         .zip(&lengths)
         .map(|(&n, &k)| (n - k, n))
         .collect();
-    vec![head, tail]
+    vec![head, middle, tail]
 }
 
 fn bytes(windows: &[(u64, u64)], item: u64) -> usize {
@@ -244,8 +260,10 @@ fn units(text: &str) -> Result<Option<Arc<str>>> {
 }
 
 /// The names of a set dascore holds, as the kernels copy them.
-fn sets(set: NameSet<'_>) -> Result<Vec<String>> {
-    let NameSet::Held(name) = set;
+fn sets(set: NameSet) -> Result<Vec<String>> {
+    let name = match set {
+        NameSet::TdmsAttrs => "tdms.attr_names",
+    };
     let names = kernels::constants().find_map(|(n, c)| match c {
         Constant::Names(names) if *n == name => Some(*names),
         _ => None,

@@ -9,6 +9,7 @@ pub mod found;
 pub mod gdr;
 pub mod h5simple;
 pub mod header;
+pub mod mseed;
 pub mod neubrex;
 pub mod nokia;
 pub mod odh4;
@@ -252,6 +253,7 @@ pub const KERNELS: &[&dyn Kernel] = &[
     &silixa::SILIXA_CARINA,
     &silixa::SILIXA_IDAS2,
     &sac::SAC,
+    &mseed::MSEED,
     &tdms::TDMS,
     &segy::SEGY,
     &ap_sensing::AP_SENSING,

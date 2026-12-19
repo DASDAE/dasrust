@@ -11,8 +11,8 @@ cargo-fuzz = true
 dasrust-core = { path = "../crates/dasrust-core" }
 libfuzzer-sys = "0.4"
 
-# Not a member of the engine's workspace, so cargo test and check.sh never
-# build it.
+# Not a member of the engine's workspace, so cargo test never builds it;
+# check.sh checks that it compiles.
 [workspace]
 
 [profile.release]
@@ -77,6 +77,13 @@ bench = false
 [[bin]]
 name = "h5_tree"
 path = "fuzz_targets/h5_tree.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mseed"
+path = "fuzz_targets/mseed.rs"
 test = false
 doc = false
 bench = false

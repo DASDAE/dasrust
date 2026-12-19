@@ -159,6 +159,12 @@ A file a kernel reads gives the warnings dascore's reader would, held while it i
 
 Tests: `tests/io/test_segy.py::TestWarnings` (`test_where`, `test_snap_where`, `test_repeats`), `tests/core/test_thread_and_warning_fixes.py::test_a_module_filter_on_a_held_warning`.
 
+### A read of a file failing in two patches names the first patch's error
+
+dascore's read of a file decodes the patches it is asked for in one pass, in file order, and raises at the first record it cannot decode. dasrust's kernel reads them one patch at a time, and where a patch fails asks dascore's reader for that patch alone, which raises at that patch's record. Where two patches each hold a record that cannot be decoded, the read raises the same class and message in both, of a record of a different source: a MiniSEED file of two sources' records in turn, the second source's first record in the file undecodable and a later one of the first source, raises at the second source's record in dascore (`FDSN:XX_S1_00_H_S_F: Impossible Steim2 dnib=00 for nibble=10`) and at the first source's in dasrust (`XX_S0`). A file failing in one patch, and a spool's patch read alone, raise alike. Handing dascore every patch the read asked for, on a kernel's error, would raise where it does, for every kernel.
+
+Test: `tests/io/test_mseed.py::TestErrors::test_named_record`.
+
 ### A call dascore fails inside numpy or Python is answered or refused dasrust's way
 
 Some calls fail in dascore inside a Python or numpy operation on a value dascore does not check, with an error of another class than dasrust's; the comparator's incidental tier, which matches by class, does not cover them. dasrust answers them or refuses them with its own refusal:
@@ -415,6 +421,12 @@ Test: `tests/io/test_stamp.py::TestStamp::test_update_validates_once`.
 dascore reads with whatever methods a built-in reader holds, including ones a user replaced on its class or instance. dasrust reads natively wherever the reader's class is a dascore built-in (the class dascore's module defined at its name when dasrust first met it; rebinding the name later is not followed either) and the installed dascore is the pinned release, checked once at import from dascore's version; a replaced detector, metadata or array method is not run. The snap a read takes by default is dascore's, from the metadata method the class holds, so a replacement stating another snap is read under it; where the kernel does not read under that snap (DASDAE's under `True` or names), the reader's methods run, replacements included, as in dascore. A single-file spool's row dasrust reads takes the default in force at its read, where dascore's takes the one in force when the spool was made. `dasrust.native_readers(False)` reads through dascore's readers, replacements included. Off the pin, every format reads through dascore, with one `UserWarning` at import. A plugin's reader, or a subclass, is dascore's to run, as before.
 
 Tests: `tests/core/test_deviations.py::TestReaders`, `tests/io/test_kernels.py::TestBuiltin::test_replaced_not_followed`.
+
+### A native reader needs no optional package
+
+dascore reads MiniSEED through pymseed and SEG-Y through segyio, optional packages, and without them its read and scan of such a file raise `MissingOptionalDependencyError`, as does an update of a directory holding nothing else; where it holds a patch, dascore's update warns, counting the files skipped. dasrust's kernels read both formats without them, so its read, scan and update of the file find the patches dascore would with the package installed. A file a kernel declines falls back to dascore's reader, which still needs the package. Reading through dascore's readers (`dasrust.native_readers(False)`) needs it too.
+
+Test: `tests/core/test_deviations.py::TestReaders::test_no_optional_package`.
 
 ### A DASHDF5 manager's dim map iterates as its coordinates do
 

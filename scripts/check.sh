@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run the checks inside the venv from .agents/agents.md "Checks". A stage runs
 # alone; with none, all four run in order, and any options go to pytest:
-#   rust    Rust format, lints, the declared minimum Rust and tests
+#   rust    Rust format, lints, the declared minimum Rust, tests and a
+#           check of the fuzz targets
 #   engine  rebuild dasrust/_engine in place
 #   lint    Python lint, format and line cap
 #   tests   pytest, with the remaining arguments
@@ -27,6 +28,8 @@ rust() {
         [ -z "${CI:-}" ] || return 1
     fi
     cargo test
+    # the fuzz targets, their own workspace, still compiling
+    cargo check --manifest-path fuzz/Cargo.toml --bins --target-dir target --locked
 }
 
 engine() {

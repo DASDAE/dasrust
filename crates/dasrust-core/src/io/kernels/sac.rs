@@ -9,6 +9,7 @@ use crate::coords::build::{self, Step};
 use crate::coords::stored::{self, Ask, Decode, exact_fraction};
 use crate::io::bytes::{self, Header as Bytes, Order, Value};
 use crate::io::h5::{Decline, File, Result, declined};
+use crate::values::exact::decimal;
 use crate::values::{Column, CoordDType, DType, FloatTy, Frac, Num};
 
 const HEADER: usize = 632;
@@ -60,25 +61,6 @@ impl Stored {
         };
         decimal(&text).ok_or_else(|| Decline::new("a decimal past the fractions held"))
     }
-}
-
-/// The fraction a decimal in exponent form (`-1.25e-3`) states.
-fn decimal(text: &str) -> Option<Frac> {
-    let (mantissa, exp) = text.split_once('e')?;
-    let exp: i32 = exp.parse().ok()?;
-    let (sign, mantissa) = match mantissa.strip_prefix('-') {
-        Some(rest) => (-1, rest),
-        None => (1, mantissa),
-    };
-    let (whole, part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits: i128 = format!("{whole}{part}").parse().ok()?;
-    let exp = exp - part.len() as i32;
-    let ten = |n: i32| 10i128.checked_pow(n.unsigned_abs());
-    Some(if exp >= 0 {
-        Frac::int(sign * digits.checked_mul(ten(exp)?)?)
-    } else {
-        Frac::new(sign * digits, ten(exp)?)
-    })
 }
 
 /// The header fields the reader uses (`_Header`), undefined text empty.
@@ -389,10 +371,6 @@ mod tests {
 
     #[test]
     fn decimals_as_fractions() {
-        assert_eq!(decimal("5e-2"), Some(Frac::new(1, 20)));
-        assert_eq!(decimal("-1.25e1"), Some(Frac::new(-25, 2)));
-        assert_eq!(decimal("1e8"), Some(Frac::int(100_000_000)));
-        assert_eq!(decimal("1e-45"), None);
         // float32's shortest digits, not its binary value
         assert_eq!(Stored::Single(0.05).exact().unwrap(), Frac::new(1, 20));
         assert_eq!(Stored::Double(1.0 / 3.0).exact().unwrap(), Frac::new(1, 3));

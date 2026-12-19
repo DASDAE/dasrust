@@ -181,6 +181,33 @@ pub fn simplest_between(low: Frac, high: Frac) -> Option<Frac> {
     Frac::int(whole).checked_add(inner.recip())
 }
 
+/// The fraction decimal text states (`Fraction("-1.25e-3")`, `"0.1"`,
+/// `"1e+22"`); None past the fractions held.
+pub fn decimal(text: &str) -> Option<Frac> {
+    let (mantissa, exp) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exp)) => (mantissa, exp.parse::<i32>().ok()?),
+        None => (text, 0),
+    };
+    let (sign, mantissa) = match mantissa.strip_prefix('-') {
+        Some(rest) => (-1, rest),
+        None => (1, mantissa),
+    };
+    let (whole, part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits: i128 = format!("{whole}{part}").parse().ok()?;
+    let exp = exp - part.len() as i32;
+    let ten = |n: i32| 10i128.checked_pow(n.unsigned_abs());
+    Some(if exp >= 0 {
+        Frac::int(sign * digits.checked_mul(ten(exp)?)?)
+    } else {
+        Frac::new(sign * digits, ten(exp)?)
+    })
+}
+
+/// `Fraction(str(x))` of a finite float: the decimal Python writes it as.
+pub fn shortest_decimal(x: f64) -> Option<Frac> {
+    decimal(&super::text::py_float(x))
+}
+
 /// `n / d` as Python's int true division gives it: correctly rounded, ties
 /// to even.
 pub fn int_ratio_to_f64(n: i128, d: i128) -> f64 {
@@ -405,5 +432,22 @@ mod tests {
         assert_eq!(float_parts(0.5), (1, -1));
         assert_eq!(float_parts(-12.0), (-3, 2));
         assert_eq!(float_parts(f64::MIN_POSITIVE / 2.0), (1, -1023));
+    }
+
+    #[test]
+    fn decimals_as_fractions() {
+        assert_eq!(decimal("5e-2"), Some(Frac::new(1, 20)));
+        assert_eq!(decimal("-1.25e1"), Some(Frac::new(-25, 2)));
+        assert_eq!(decimal("1e8"), Some(Frac::int(100_000_000)));
+        assert_eq!(decimal("1e+22"), Some(Frac::int(10i128.pow(22))));
+        assert_eq!(decimal("0.1"), Some(Frac::new(1, 10)));
+        assert_eq!(decimal("100.0"), Some(Frac::int(100)));
+        assert_eq!(decimal("1e-45"), None);
+        // the digits Python writes, not the double's binary value
+        assert_eq!(shortest_decimal(0.1), Some(Frac::new(1, 10)));
+        assert_eq!(
+            shortest_decimal(1.0 / 3.0).map(|f| f.den),
+            Some(10i128.pow(16))
+        );
     }
 }

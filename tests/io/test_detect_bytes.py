@@ -221,7 +221,9 @@ class TestMiniSeed:
         _same(path)
 
     def test_registry_file_native(self):
-        """The registry's MiniSEED file is claimed natively; dascore reads it."""
+        """The registry's MiniSEED file is claimed natively; its scan and read
+        equal dascore's.
+        """
         path = fetch("etna_9n_3chan_10s.mseed")
         assert _engine.native_format(path) == ("MSEED", "2")
         both(lambda dc: dc.scan(path))

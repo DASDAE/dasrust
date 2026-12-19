@@ -27,6 +27,7 @@ NATIVE_FILES = (
     "PoroTomo_iDAS_1.h5",
     "sample_tdms_file_v4713.tdms",
     "small_channel_patch.sgy",
+    "etna_9n_3chan_10s.mseed",
 )
 
 
@@ -52,6 +53,20 @@ def reads(path):
     ]
 
 
+def channel_reads(path):
+    """Read forms of patches whose rows run along `channel` (MiniSEED's):
+    rows by sample, one row, rows by value and past the patch, and rows
+    with a time window.
+    """
+    return [
+        lambda dc: dc.read(path, channel=(1, 2), samples=True),
+        lambda dc: dc.read(path, channel=(0, 1), samples=True),
+        lambda dc: dc.read(path, channel=(1, 1)),
+        lambda dc: dc.read(path, channel=(5, 9)),
+        lambda dc: dc.read(path, channel=(1, 3), time=(10, 300), samples=True),
+    ]
+
+
 def scans(path):
     """The scan forms compared."""
     return [
@@ -70,11 +85,12 @@ def rows(path):
     ]
 
 
-def alike(path, native=True):
-    """Every form equal to dascore's; with `native`, each scan and read
-    decoded natively, and each read that holds data filled natively.
+def alike(path, native=True, more=()):
+    """Every form equal to dascore's, and the `more` read forms; with
+    `native`, each scan and read decoded natively, and each read that
+    holds data filled natively.
     """
-    for call in scans(path)[1:] + reads(path) + rows(path):
+    for call in scans(path)[1:] + reads(path) + list(more) + rows(path):
         found = []
         decoded, read = counted(lambda c=call: found.append(both(c)))
         assert decoded or not native, path

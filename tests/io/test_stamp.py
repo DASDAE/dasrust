@@ -24,7 +24,7 @@ from boundary import Outcome, assert_same, both, run
 from h5edits import edited, set_attr
 from parity import NATIVE_FILES
 
-FIBERIO = "etna_9n_3chan_10s.mseed"
+FIBERIO = "kolsass_dts_netcdf3.nc"
 NOKIA = "nokia_ofdr_downsampled_1.h5"
 
 
@@ -136,7 +136,7 @@ class TestStamp:
             return spool.get_contents(), _stamped(spool)
 
         contents, rows = both(seen).value
-        assert len(contents) == len(rows) == 24
+        assert len(contents) == len(rows) == 25
 
     def test_update_validates_once(self, folder):
         """Deviation: an update validates a file's attrs once, in its class's

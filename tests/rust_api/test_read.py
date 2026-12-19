@@ -1,0 +1,422 @@
+"""
+The Rust API's reads (`crates/dasrust`) equal dasrust's.
+
+Through the test hooks in `_engine._rust_api`, which give the Rust API's
+patches as plain Python: every registry file dasrust reads natively, the
+MiniSEED and SAC files `tests/io` writes, and copies of each under other
+names, whose formats must be dascore's. Data compare bitwise in native byte
+order, and coordinates by values, step and units. Attrs equal the validated
+ones where the Rust API says they are complete (MiniSEED, SAC and other
+formats of plain `PatchAttrs`); raw attrs equal them on every field the file
+states but those stated below, which the format's attrs class converts.
+"""
+
+import importlib.util
+from pathlib import Path
+
+import dascore as dc
+import numpy as np
+import pytest
+from dascore.io.core import FiberIO
+from dascore.units import get_quantity, get_quantity_str
+from dascore.utils.downloader import fetch, fetcher
+
+import dasrust
+from dasrust import _engine
+from dasrust._borrowed import _default_snap
+from h5edits import edited, replace
+from parity import counted
+
+API = _engine._rust_api
+
+
+def _module(name):
+    """A `tests/io` module, for the files it writes."""
+    path = Path(__file__).parents[1] / "io" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"rust_api_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+MSEED = _module("test_mseed").WRITTEN
+SAC = _module("test_sac").WRITTEN
+# H5Simple files of edited attrs and arrays that dasrust reads natively,
+# and those of them whose attrs are raw: units to parse, an array attr.
+H5SIMPLE = {k: v for k, v in _module("test_h5simple").EDITS.items() if v[2]}
+RAW_EDITS = {
+    "array_attr",
+    "data_units",
+    "units_beside_data_units",
+    "units_parse",
+    "units_prose",
+}
+
+# The registry files dasrust reads natively, by whether the Rust API's attrs
+# of them are complete.
+NATIVE = {
+    "PoroTomo_iDAS_1.h5": True,
+    "ap_sensing_1.hdf5": False,
+    "conoco_segy_1.sgy": True,
+    "decimated_optodas.hdf5": False,
+    "etna_9n_3chan_10s.mseed": True,
+    "febus-g1-spectra_C2_2026-06-03T17.28.13+0200.mtx.h5": False,
+    "febus_1.h5": False,
+    "febus_dts.h5": False,
+    "febus_dts_single_reading.h5": False,
+    "febusg1_C2_2026-06-03T17.18.13+0200.bsl.h5": False,
+    "gdr_1.h5": False,
+    "h5_simple_1.h5": True,
+    "h5_simple_2.h5": True,
+    "iDAS005_hdf5_example.626.h5": False,
+    "iDAS005_tdms_example.626.tdms": True,
+    "neubrex_das_1.h5": False,
+    "neubrex_dss_forge.h5": False,
+    "neubrex_dts_forge.h5": False,
+    "nokia_ofdr_downsampled_1.h5": False,
+    "opta_sense_quantx_v2.h5": False,
+    "optasense_odh4_1.h5": False,
+    "opto_das_1.hdf5": False,
+    "opto_das_v7_1.hdf5": False,
+    "prodml_2.0.h5": False,
+    "prodml_2.1.h5": False,
+    "prodml_fbe_1.h5": False,
+    "prodml_flat_1.h5": False,
+    "sample_tdms_file_v4713.tdms": True,
+    "silixa_h5_1.hdf5": False,
+    "silixa_h5_idas2_1.h5": False,
+    "silixa_h5_ingv_1.h5": False,
+    "small_channel_patch.sgy": True,
+    "terra15_das_1_trimmed.hdf5": False,
+    "terra15_das_unfinished.hdf5": False,
+    "terra15_v5_test_file.hdf5": False,
+    "terra15_v6_test_file.hdf5": False,
+    "valencia_febus_example.h5": False,
+}
+
+# Registry files detected natively that the Rust API does not read, with
+# what it raises: DASDAE's decoder is not run yet, a format with no
+# kernel, a file the kernel declines (as dasrust's does).
+NOT_READ = {
+    "UoU_lf_urban.hdf5": "Unsupported",
+    "ai4eps_1.h5": "Unsupported",
+    "deformation_rate_event_1.hdf5": "Unsupported",
+    "dispersion_event.h5": "Unsupported",
+    "dss_ug_mine_loose.h5": "Unsupported",
+    "dss_ug_mine_tight.h5": "Unsupported",
+    "example_dasdae_event_1.h5": "Unsupported",
+    "febus_2.h5": "Declined",
+    "uptech_as1000_1.hdf5": "Unsupported",
+}
+
+# The fields of raw attrs the format's attrs class converts: units parsed,
+# values converted to the units the class states, text made numbers.
+CONVERTED = {
+    "PRODML": {
+        "data_units",
+        "pulse_width",
+        "pulse_width_units",
+        "laser_wavelength",
+        "laser_wavelength_units",
+    },
+    "PRODML_FLAT": {"data_units"},
+    "febus": {"data_units"},
+    "febus_bsl_h5": {"data_units"},
+    "TERRA15": {"data_units"},
+    "OptoDAS": {"data_units"},
+    "NeubrexDAS": {"data_units"},
+    "NeubrexRFS": {"data_units"},
+    "ODH4": {"data_units"},
+    "GDR_DAS": {"gauge_length", "gauge_length_units"},
+    # and an array attr, which `PatchAttrs` drops
+    "H5Simple": {"data_units", "wiggles"},
+    # the class keeps only the names it takes
+    "Silixa_H5": {
+        "cpu_timestamp",
+        "fiber_length_multiplier",
+        "fiber_length_per_metre",
+        "gauge_length",
+        "gps_timestamp",
+        "measured_length",
+        "pulse_width",
+        "pulse_width_units",
+        "sample_rate",
+        "sampling_frequency",
+        "spatial_resolution",
+        "start_distance",
+        "start_position",
+        "start_time_us",
+        "stop_distance",
+    },
+}
+
+# Names a renamed copy of a file takes: no extension, the name upper-cased,
+# and an SDS archive's.
+RENAMED = ("renamed", None, "XX.STA.00.HHZ.D.2020.001")
+# Files a detector earlier in the order asks dascore about where their name
+# does not put their own reader first: netCDF wrote this one, so the netCDF
+# reader's detector cannot rule it out natively.
+UNDECIDED = {"silixa_h5_ingv_1.h5"}
+
+
+def _equal(a, b) -> bool:
+    """Values alike, NaN like NaN and a tuple like its items."""
+    if isinstance(a, tuple) or isinstance(b, tuple):
+        return isinstance(a, tuple) and isinstance(b, tuple) and a == b
+    return bool(a == b) or (a != a and b != b)
+
+
+def _same_values(a, b) -> bool:
+    """Attrs alike, name by name."""
+    return a.keys() == b.keys() and all(_equal(a[k], b[k]) for k in a)
+
+
+def _same_attrs(rust, patch, form, complete):
+    """Complete attrs are the validated ones, in order (TDMS's in any, as
+    its reader keeps them in set order); raw ones agree on every field but
+    those the class converts.
+    """
+    stated = patch.attrs.model_dump()
+    assert rust["complete"] == complete
+    if complete:
+        assert _same_values(rust["attrs"], stated)
+        if form != "TDMS":
+            assert list(rust["attrs"]) == list(stated)
+    converted = CONVERTED.get(form, set()) if not complete else set()
+    for name, value in rust["attrs"].items():
+        if name in converted:
+            continue
+        assert name in stated, name
+        assert _equal(value, stated[name]), (name, value, stated[name])
+
+
+def _same_units(rust, coord, complete):
+    """The units stated: dascore's spelling where complete, else the same
+    units however spelled (until units are read natively).
+    """
+    if complete or rust is None or coord.units is None:
+        assert rust == get_quantity_str(coord.units)
+    else:
+        assert get_quantity(rust) == coord.units
+
+
+def _same_coords(rust, patch, complete):
+    """Each coordinate's dims, values, step and units, in order."""
+    coords = patch.coords
+    assert list(rust["coords"]) == list(coords.coord_map)
+    for name, coord in coords.coord_map.items():
+        made = rust["coords"][name]
+        values = np.asarray(coord.values)
+        assert made["dims"] == coords.dim_map[name]
+        assert made["values"].dtype == values.dtype
+        nan = values.dtype.kind == "f"
+        assert np.array_equal(made["values"], values, equal_nan=nan)
+        assert _equal(made["step"], coord.step)
+        _same_units(made["units"], coord, complete)
+
+
+def _native(array):
+    """An array in native byte order, C-ordered."""
+    array = np.asarray(array)
+    return np.ascontiguousarray(array.astype(array.dtype.newbyteorder("=")))
+
+
+def _same_read(path, complete=True):
+    """The Rust API's read of a file is dasrust's, which reads it natively."""
+    found = []
+    decoded, _ = counted(lambda: found.extend(dasrust.read(path)))
+    assert decoded, "dasrust reads the file natively"
+    made = API.read(path)
+    form = dasrust.get_format(path)[0]
+    assert len(made) == len(found)
+    for rust, patch in zip(made, found, strict=True):
+        assert rust["dims"] == patch.dims
+        assert rust["shape"] == patch.shape
+        stated = _native(patch.data)
+        assert np.dtype(rust["dtype"]) == stated.dtype
+        if rust["data"] is None:
+            assert stated.dtype.kind == "S"
+        else:
+            assert rust["data"].tobytes() == stated.tobytes()
+        _same_coords(rust, patch, complete)
+        _same_attrs(rust, patch, form, complete)
+
+
+# Every extension a reader prefers.
+PREFERRED = sorted(
+    {e for io in FiberIO.manager.yield_fiberio() for e in io.preferred_extensions}
+)
+
+
+def _write_mseed(path, case):
+    path.write_bytes(MSEED[case]())
+    return path
+
+
+class TestTables:
+    """The tables reads follow are dascore's at the pin."""
+
+    def test_readers(self):
+        """Every reader, in detection order, with its preferred extensions
+        and default snap.
+        """
+        order = FiberIO.manager.yield_fiberio(input_type="file")
+        stated = [
+            (io.name, io.version, tuple(io.preferred_extensions), _default_snap(io))
+            for io in map(type, order)
+        ]
+        assert API.readers() == stated
+
+    @pytest.mark.parametrize("extension", [None, "xyz", "SAC", "H5", *PREFERRED])
+    def test_order(self, extension):
+        """The detection order of a file of each extension."""
+        order = FiberIO.manager.yield_fiberio(extension=extension, input_type="file")
+        assert API.order(extension) == [(io.name, io.version) for io in order]
+
+    def test_base_attrs(self):
+        """`PatchAttrs`' fields, in order, and their defaults."""
+        fields = dc.PatchAttrs.model_fields.items()
+        stated = {n: f.get_default(call_default_factory=True) for n, f in fields}
+        assert list(API.base_attrs().items()) == list(stated.items())
+
+    def test_defaults(self):
+        """The config reads take is dascore's default."""
+        config = dc.get_config()
+        stated = (config.max_shift, str(config.max_shift), config.max_index_runs)
+        assert API.defaults() == stated
+
+
+class TestRegistry:
+    """The registry files the Rust API reads, and those it does not."""
+
+    @pytest.mark.parametrize("name", sorted(NATIVE))
+    def test_read(self, name):
+        """Read as dasrust reads it natively."""
+        _same_read(fetch(name), NATIVE[name])
+
+    @pytest.mark.parametrize("name", sorted(NOT_READ))
+    def test_not_read(self, name):
+        """Refused, as dasrust's kernels refuse it or have none for it."""
+        with pytest.raises(ValueError) as raised:
+            API.read(fetch(name))
+        assert raised.value.args[0] == NOT_READ[name]
+
+    def test_every_native_file_is_listed(self):
+        """Every registry file detected natively is read or refused above."""
+        detected = [n for n in fetcher.registry if _engine.native_format(fetch(n))]
+        assert set(detected) == set(NATIVE) | set(NOT_READ)
+
+    @pytest.mark.parametrize("name", ["aragon_netcdf_1.h5", "xdas_netcdf.nc"])
+    def test_undecided(self, name):
+        """A file a detector cannot judge without dascore is undecided."""
+        with pytest.raises(ValueError) as raised:
+            API.get_format(fetch(name))
+        assert raised.value.args[0] == "Undecided"
+
+
+class TestScan:
+    """A scan gives a read's patches, reading no data."""
+
+    @pytest.mark.parametrize("name", sorted(NATIVE))
+    def test_scan(self, name):
+        """Each patch's coordinates and attrs as a read gives them, its
+        data never loaded; the attrs a dasrust scan summarizes.
+        """
+        path = fetch(name)
+        found = []
+        _, read = counted(lambda: found.extend(API.scan(path)))
+        assert not read
+        made = API.read(path)
+        assert len(found) == len(made)
+        summaries = dasrust.scan(path)
+        for scanned, rust, summary in zip(found, made, summaries, strict=True):
+            assert not scanned["loaded"]
+            assert _same_values(scanned["attrs"], rust["attrs"])
+            for coord_name, coord in scanned["coords"].items():
+                stated = rust["coords"][coord_name]
+                assert coord["dims"] == stated["dims"]
+                assert coord["values"].tobytes() == stated["values"].tobytes()
+            if rust["complete"]:
+                assert _same_values(scanned["attrs"], summary.attrs.model_dump())
+
+
+class TestWritten:
+    """The MiniSEED and SAC files `tests/io` writes, read as dasrust reads
+    them, with complete attrs.
+    """
+
+    @pytest.mark.parametrize("case", sorted(MSEED))
+    def test_mseed(self, tmp_path, case):
+        """Each written MiniSEED file."""
+        path = _write_mseed(tmp_path / f"{case}.mseed", case)
+        _same_read(path)
+
+    @pytest.mark.parametrize("case", sorted(SAC))
+    def test_sac(self, tmp_path, case):
+        """Each written SAC file."""
+        path = SAC[case](tmp_path / f"{case}.sac")
+        _same_read(path)
+
+
+class TestEdited:
+    """H5Simple files of edited attrs, complete where `PatchAttrs` holds
+    each as stated.
+    """
+
+    @pytest.mark.parametrize("case", sorted(H5SIMPLE))
+    def test_h5simple(self, tmp_path, case):
+        """Each edit dasrust reads natively."""
+        name, edits, _ = H5SIMPLE[case]
+        path = edited(tmp_path, name, *edits)
+        _same_read(path, case not in RAW_EDITS)
+
+    def test_swapped_numbers_load_native(self, tmp_path):
+        """Numbers stored big-endian load in native order, where dascore
+        keeps the file's (docs/deviations.md).
+        """
+        swapped = lambda h5: replace("data", h5["data"][()].astype(">f4"))(h5)  # noqa: E731
+        path = edited(tmp_path, "h5_simple_2.h5", swapped)
+        patch = dasrust.read(path)[0]
+        made = API.read(path)[0]
+        assert (patch.dtype, made["dtype"]) == (np.dtype(">f4"), "float32")
+        assert made["data"].tobytes() == _native(patch.data).tobytes()
+
+
+def _renamed(path, tmp_path, name):
+    """A link to a file under another name: its own upper-cased for None."""
+    link = tmp_path / (name or path.name.upper())
+    link.symlink_to(path)
+    return link
+
+
+class TestDetection:
+    """Files renamed as archives name them are found as dascore finds them."""
+
+    @pytest.mark.parametrize("name", RENAMED)
+    @pytest.mark.parametrize("fixture", sorted(NATIVE))
+    def test_registry(self, tmp_path, fixture, name):
+        """Each registry file read natively; undecided where a netCDF
+        detector asks first.
+        """
+        path = _renamed(Path(fetch(fixture)), tmp_path, name)
+        if fixture not in UNDECIDED:
+            assert API.get_format(path) == tuple(dc.get_format(path))
+            return
+        with pytest.raises(ValueError) as raised:
+            API.get_format(path)
+        assert raised.value.args[0] == "Undecided"
+
+    @pytest.mark.parametrize("name", RENAMED)
+    @pytest.mark.parametrize("case", sorted(MSEED))
+    def test_mseed(self, tmp_path, case, name):
+        """Each written MiniSEED file."""
+        path = _write_mseed(tmp_path / f"{case}.mseed", case)
+        path = _renamed(path, tmp_path, name)
+        assert API.get_format(path) == tuple(dc.get_format(path))
+
+    @pytest.mark.parametrize("name", RENAMED)
+    @pytest.mark.parametrize("case", sorted(SAC))
+    def test_sac(self, tmp_path, case, name):
+        """Each written SAC file."""
+        path = _renamed(SAC[case](tmp_path / f"{case}.sac"), tmp_path, name)
+        assert API.get_format(path) == tuple(dc.get_format(path))

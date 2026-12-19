@@ -160,7 +160,7 @@ impl Patch {
         let attrs = self.stacked_attrs(dim, &op)?;
         let data = spectra(self.data(), &op)?;
         let call = Call::new("stft", "2.2")
-            .given(dim, given.into())
+            .given(dim, given)
             .option("taper_window", options.taper.name(), "hann")
             .option("overlap", options.overlap.as_ref(), Some(&half()))
             .option("samples", options.samples, false)

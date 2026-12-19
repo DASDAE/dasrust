@@ -69,8 +69,8 @@ impl Patch {
             padded(self.shape()[self.coords().axis(dim)?], EDGE)?;
         }
         let data = notched(self.data(), &filters)?;
-        let call = Call::new("notch_filter", "1.1").given("q", q.into());
-        let call = (given.into_iter()).fold(call, |call, (dim, at)| call.given(dim, at.into()));
+        let call = Call::new("notch_filter", "1.1").given("q", q);
+        let call = (given.into_iter()).fold(call, |call, (dim, at)| call.given(dim, at));
         self.processed(self.attrs(), self.coords().clone(), data, &call)
     }
 

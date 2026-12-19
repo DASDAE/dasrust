@@ -121,7 +121,7 @@ impl Patch {
         });
         let data = Data::made(out, float)?;
         let call = Call::new("resample", "1.1")
-            .given(dim, to.into())
+            .given(dim, to)
             .option("interp_kind", "linear", "linear")
             .option("samples", options.samples, false);
         self.processed(self.attrs(), coords, data, &call)

@@ -7,6 +7,7 @@ use super::header::{datetime64, text_of, unpacked};
 use super::{dtype_of, layout_of};
 use crate::coords::build::{self, Step};
 use crate::coords::stored;
+use crate::error::Error;
 use crate::io::h5::{Decline, File, Obj, Result, Value, declined};
 use crate::io::kernels::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use crate::io::kernels::{Kernel, manager};
@@ -81,15 +82,14 @@ fn distance(file: &File, columns: u64, ctx: &mut Ctx<'_>) -> Result<crate::coord
         return declined("positions of other units");
     }
     let (first, last) = (number(unpacked(&start)?)?, number(unpacked(&stop)?)?);
-    let numpy = |e| Decline::new(format!("{e:?}"));
-    let span = (last - first).map_err(numpy)?;
+    let span = (last - first).map_err(Error::from)?;
     // numpy warns of an integer span that wraps, and raises under errstate
     if let (Some(a), Some(z), Some(d)) = (first.int_value(), last.int_value(), span.int_value())
         && d != z - a
     {
         return declined("positions whose span wraps");
     }
-    let step = (span / Num::PyInt(columns as i128)).map_err(numpy)?;
+    let step = (span / Num::PyInt(columns as i128)).map_err(Error::from)?;
     let units = (ctx.units)(&units)?;
     Ok(build::sampled(
         first,

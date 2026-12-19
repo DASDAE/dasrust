@@ -564,6 +564,27 @@ class TestEdited:
         assert made["data"].tobytes() == _native(patch.data).tobytes()
 
 
+class TestDeclined:
+    """A file its kernel declines over the engine's own refusal says why,
+    the message filled.
+    """
+
+    def test_positions_whose_span_overflows(self, tmp_path):
+        """AP Sensing positions in int16 whose span int16 cannot hold."""
+        edits = [
+            replace("DAQ/PositionStart", np.array([-30000], "i2")),
+            replace("DAQ/PositionEnd", np.array([30000], "i2")),
+        ]
+        path = edited(tmp_path, "ap_sensing_1.hdf5", *edits)
+        with pytest.raises(ValueError) as error:
+            API.read(path)
+        assert error.value.args == (
+            "Declined",
+            f"{path} was not read: Overflow: subtract overflows int16; "
+            "dasrust.integer_wrapping() wraps it as numpy does.",
+        )
+
+
 def _renamed(path, tmp_path, name):
     """A link to a file under another name: its own upper-cased for None."""
     link = tmp_path / (name or path.name.upper())

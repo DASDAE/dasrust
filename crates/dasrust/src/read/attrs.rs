@@ -113,7 +113,8 @@ impl Built {
     /// value the API cannot hold is left out, and the attrs then raw.
     fn fill(&mut self, fields: &Fields) {
         for (name, field) in &fields.0 {
-            match value(field) {
+            let own = base().iter().any(|(n, _)| n == name);
+            match value(field, own) {
                 Some((value, plain)) => {
                     self.plain &= plain;
                     self.set(name, value);
@@ -162,9 +163,9 @@ fn float(value: &Value) -> Option<f64> {
     }
 }
 
-/// A field's value, and whether `PatchAttrs` holds it as given; None where
-/// it is left out.
-fn value(field: &Field) -> Option<(Value, bool)> {
+/// A field's value, and whether `PatchAttrs` holds it as given, of one of
+/// its own fields or another; None where it is left out.
+fn value(field: &Field, own: bool) -> Option<(Value, bool)> {
     Some(match field {
         Field::Text(t) => (Value::from(t.as_str()), true),
         Field::Float(x) => (Value::Float(*x), true),
@@ -182,14 +183,15 @@ fn value(field: &Field) -> Option<(Value, bool)> {
             let found = text.or(other.as_ref()).filter(|t| !t.is_empty())?;
             (Value::from(found.as_str()), false)
         }
-        Field::Attr(stated, _) => attribute(stated)?,
+        // `PatchAttrs` unpacks an array of one element for names not its own
+        Field::Attr(stated, unpack) => attribute(stated, *unpack || !own)?,
     })
 }
 
 /// An attribute's value as h5py gives it, `unbyte`d: an array of one
-/// element as that element (as `PatchAttrs` unpacks one), any other as a
-/// list, which `PatchAttrs` refuses.
-fn attribute(stated: &H5Value) -> Option<(Value, bool)> {
+/// element as that element, held as given where it is unpacked; any other
+/// as a list, which `PatchAttrs` refuses.
+fn attribute(stated: &H5Value, unpacked: bool) -> Option<(Value, bool)> {
     if let Some(text) = stated.text() {
         return Some((Value::from(text), true));
     }
@@ -203,7 +205,7 @@ fn attribute(stated: &H5Value) -> Option<(Value, bool)> {
         _ => return None,
     };
     match <[Value; 1]>::try_from(items) {
-        Ok([one]) => Some((one, true)),
+        Ok([one]) => Some((one, unpacked)),
         Err(items) => Some((Value::List(items), false)),
     }
 }
@@ -433,14 +435,14 @@ mod tests {
     }
 
     #[test]
-    fn one_element_arrays_unpack() {
+    fn one_element_arrays_unpack_for_extras_and_where_the_reader_unpacks() {
         let one = H5Value::Strings {
             vlen: true,
             width: 0,
             items: vec![b"a".to_vec()],
             shape: vec![1],
         };
-        assert_eq!(attribute(&one), Some((Value::from("a"), true)));
+        assert_eq!(attribute(&one, true), Some((Value::from("a"), true)));
         let two = H5Value::Strings {
             vlen: true,
             width: 0,
@@ -448,6 +450,20 @@ mod tests {
             shape: vec![2],
         };
         let listed = Value::List(vec!["a".into(), "b".into()]);
-        assert_eq!(attribute(&two), Some((listed, false)));
+        assert_eq!(attribute(&two, true), Some((listed, false)));
+        let field = |unpack| {
+            payload(
+                "PatchAttrs",
+                vec![("tag", Field::Attr(one.clone(), unpack))],
+            )
+        };
+        let packed = built(&Fields::default(), &[], &field(false));
+        assert!(!packed.is_complete());
+        assert!(built(&Fields::default(), &[], &field(true)).is_complete());
+        let extra = payload(
+            "PatchAttrs",
+            vec![("gain", Field::Attr(one.clone(), false))],
+        );
+        assert!(built(&Fields::default(), &[], &extra).is_complete());
     }
 }

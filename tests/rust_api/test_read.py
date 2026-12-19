@@ -21,6 +21,7 @@ from dascore.exceptions import UnknownFiberFormatError
 from dascore.io.core import FiberIO
 from dascore.units import get_quantity, get_quantity_str
 from dascore.utils.downloader import fetch, fetcher
+from pydantic import ValidationError
 
 import dasrust
 from dasrust import _engine
@@ -71,6 +72,15 @@ STAMPED = {
     "stored_beside_origin": {"_stored_origin_id": "saved-origin", "origin_id": "o"},
     "stored_beside_old_id": {"_stored_origin_id": "saved-origin", "processing_id": "p"},
 }
+# `PatchAttrs`' own fields stated as arrays of one element, which it
+# validates as arrays, unpacking only other names': raw.
+PACKED = {
+    "tag": np.array([b"abc"]),
+    "data_type": np.array([b"velocity"]),
+    "data_category": np.array([b"DAS"]),
+    "acquisition_key": np.array([b""]),
+}
+
 # Of those, the ones whose data id dascore mints at random: a stored origin
 # id beside neither id, which the Rust API leaves out, its attrs raw.
 MINTED = {"stored_origin", "stored_and_snapped"}
@@ -410,6 +420,18 @@ class TestEdited:
         assert (made["complete"], made["attrs"]["data_id"]) == (False, "")
         rest = lambda attrs: {k: v for k, v in attrs.items() if k != "data_id"}  # noqa: E731
         assert _same_values(rest(made["attrs"]), rest(minted[0]))
+
+    @pytest.mark.parametrize("name", sorted(PACKED))
+    def test_own_field_of_an_array(self, tmp_path, name):
+        """Raw, where dasrust validates the array as it is, or refuses it."""
+        path = edited(tmp_path, "h5_simple_2.h5", set_attr("/", name, PACKED[name]))
+        made = API.read(path)[0]
+        assert not made["complete"]
+        try:
+            stated = dasrust.read(path)[0].attrs
+        except ValidationError:
+            return
+        assert stated.get(name) != made["attrs"].get(name)
 
     def test_swapped_numbers_load_native(self, tmp_path):
         """Numbers stored big-endian load in native order, where dascore

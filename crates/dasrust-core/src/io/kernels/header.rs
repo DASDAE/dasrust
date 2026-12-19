@@ -9,7 +9,6 @@ use super::found::{Field, Fields};
 use crate::io::detect::py;
 use crate::io::h5::{Attrs, Decline, Elem, Obj, Result, Value, declined, values};
 use crate::values::Num;
-pub use crate::values::calendar::days_from_civil;
 
 /// An attribute, declined where it is missing.
 pub fn need<'a>(attrs: &'a Attrs, name: &str) -> Result<&'a Value> {
@@ -99,12 +98,6 @@ pub fn value(field: &Field) -> Option<Value> {
         Field::Attr(v, false) => Some(v.clone()),
         _ => None,
     }
-}
-
-/// Whether Python's `str.isspace` holds for a character: Unicode's
-/// white space and the four information separators.
-pub fn py_space(c: char) -> bool {
-    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
 }
 
 /// `_maybe_unpack(dataset)` of a dataset of one element: the value h5py

@@ -13,8 +13,9 @@ use hdf5_reader::{Dataset, Datatype};
 use super::File;
 use super::chunks::Chunks;
 use super::layout::{self, Stored};
-use super::values::{self, Attrs, Elem};
+use super::values::{self, Elem};
 use super::{Decline, Result};
+use crate::io::value::{Attrs, Value};
 use crate::lazy::source::Layout;
 use crate::pool::locked;
 
@@ -219,7 +220,7 @@ impl File {
         members.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         let mut attrs = values::attrs(group.attributes()?);
         for name in values::unusual(group.raw_attributes()?) {
-            attrs.insert(name, values::Value::Unsupported);
+            attrs.insert(name, Value::Unsupported);
         }
         Ok(Obj {
             path,
@@ -240,7 +241,7 @@ impl File {
         let flags = flags(self, address)?;
         let mut attrs = values::attrs(ds.attributes());
         for name in values::unusual(ds.raw_attributes()?) {
-            attrs.insert(name, values::Value::Unsupported);
+            attrs.insert(name, Value::Unsupported);
         }
         let elem = match Elem::of(ds.dtype()) {
             Elem::Num(..) if !values::standard(&ds.raw_datatype()?) => Elem::Other,

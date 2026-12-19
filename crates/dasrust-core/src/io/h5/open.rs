@@ -6,26 +6,9 @@ use std::path::Path;
 use hdf5_reader::{Hdf5File, OpenOptions};
 
 use super::{Decline, File, INFLATE, Result};
-use crate::io::file::read_exact_at;
-
-/// The bytes every HDF5 file starts with, at offset 0 or past a userblock.
-pub const SIGNATURE: &[u8; 8] = b"\x89HDF\r\n\x1a\n";
 
 /// The most chunks a plain layout lists (`dascore.utils.hdf5.MAX_LAYOUT_CHUNKS`).
 pub const MAX_LAYOUT_CHUNKS: u64 = 1024;
-
-/// Where libhdf5 finds the signature in a file of `size` bytes: at offset
-/// 0, or at the first power of two from 512 on that holds it; None where
-/// no place does.
-pub fn signed_at(raw: &std::fs::File, size: u64) -> Option<u64> {
-    let places = std::iter::once(0).chain((9..64).map(|n| 1u64 << n));
-    places
-        .take_while(|at| at.saturating_add(SIGNATURE.len() as u64) <= size)
-        .find(|&at| {
-            let mut head = [0u8; 8];
-            read_exact_at(raw, &mut head, at).is_ok() && &head == SIGNATURE
-        })
-}
 
 /// The file parsed as HDF5, from its bytes where it was read whole, else
 /// from the file; declined where libhdf5 would refuse it or this cannot be
@@ -79,25 +62,6 @@ impl File {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn signatures_require_a_complete_signature_at_an_allowed_offset() {
-        let dir = crate::tempdir::Dir::new("h5-signature");
-        let path = dir.path().join("signature.h5");
-        for (offset, expected) in [
-            (0, Some(0)),
-            (512, Some(512)),
-            (768, None),
-            (1024, Some(1024)),
-        ] {
-            let mut bytes = vec![0; offset + SIGNATURE.len()];
-            bytes[offset..].copy_from_slice(SIGNATURE);
-            std::fs::write(&path, &bytes).unwrap();
-            let raw = std::fs::File::open(&path).unwrap();
-            assert_eq!(signed_at(&raw, bytes.len() as u64), expected);
-            assert_eq!(signed_at(&raw, bytes.len() as u64 - 1), None);
-        }
-    }
 
     #[test]
     fn complete_files_allow_trailing_bytes_but_decline_truncation() {

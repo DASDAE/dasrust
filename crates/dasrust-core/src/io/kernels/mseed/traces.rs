@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use super::records::{Header, Piece};
-use crate::io::h5::{Decline, Result};
+use crate::io::decline::{Decline, Result};
 use crate::values::Frac;
 use crate::values::exact::shortest_decimal;
 use crate::values::text::format_g;

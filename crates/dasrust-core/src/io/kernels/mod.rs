@@ -30,6 +30,7 @@ use crate::coords::Coord;
 use crate::coords::string::StringCoord;
 use crate::io::file::read_exact_at;
 use crate::io::h5::{self, Decline, Elem, File, Obj, Result, declined, read};
+use crate::io::plain;
 use crate::lazy::fill::Readers;
 use crate::lazy::source::{Identity, Layout, Stat, Stored, identity_of_open, stat_of_open};
 use crate::manager::CoordManager;
@@ -384,7 +385,7 @@ impl Natives {
         let item = stored.dtype.dtype.itemsize();
         let read_at = |buf: &mut [u8], at: u64| read_exact_at(raw, buf, at);
         same(Some(*found), *held_identity)
-            && read::by_offsets(read_at, layout, extent, windows, item, out).is_ok()
+            && plain::by_offsets(read_at, layout, extent, windows, item, out).is_ok()
             && same(stat_of_open(raw), identity_of_open(raw))
     }
 

@@ -1457,6 +1457,16 @@ class TestAsDascore:
         times = rust.value["coords"]["lag_time"]["values"]
         np.testing.assert_array_equal(times[::-1], lags.get_array("lag_time"))
 
+    def test_every_source_by_position(self):
+        """Every trace is a source however sources are given, where dascore
+        reads the labels as positions (docs/deviations.md).
+        """
+        got = RUST.correlate(NOISE, distance=None, samples=True)
+        expected = RUST.correlate(NOISE, distance=None)
+        np.testing.assert_array_equal(got["data"], expected["data"])
+        labels = got["coords"]["source_distance"]["values"]
+        np.testing.assert_array_equal(labels, NOISE.get_array("distance"))
+
     def test_a_source_past_an_index(self):
         """Refused as numpy's cast of it to an index is, whatever that
         gives.

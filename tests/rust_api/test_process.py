@@ -1870,9 +1870,10 @@ class TestAsDascore:
             for end in ("start", "stop")
         )
         first = np.array(got["coords"]["_tile_index_time"]["values"])
+        origin = patch.get_array("time").astype("int64")[0]
         for edge, at in ((starts, first), (stops, first + 64)):
             exact = [(2 * int(k) - 1) * 10**9 // (2 * rate) for k in at]
-            np.testing.assert_array_equal(edge, exact)
+            np.testing.assert_array_equal(edge - origin, exact)
         got = RUST.correlate(patch, distance=1, samples=True)
         same = numbers.correlate(distance=1, samples=True)
         _same_transform(got["data"], np.asarray(same.data))

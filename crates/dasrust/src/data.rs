@@ -271,10 +271,7 @@ impl Data {
         let windows: Vec<(i64, i64)> = spans.iter().map(|&(a, z)| (a as i64, z as i64)).collect();
         let shape = spans.iter().map(|(a, z)| z - a).collect();
         let dense = self.loaded.get().map(|d| dense_window(d, spans));
-        Data {
-            readers: self.readers.clone(),
-            ..Data::of(self.recipe.slice(&windows), shape, dense)
-        }
+        self.remade(self.recipe.slice(&windows), shape, dense)
     }
 
     /// The samples each indexer takes along its axis: viewed again, as
@@ -310,7 +307,16 @@ impl Data {
             Dense::viewing(d.buffer.clone(), d.offset, shape, strides, d.itemsize)
                 .expect("the same elements, in another order")
         });
-        Ok(Data::of(self.recipe.transpose(&axes)?, shape, dense))
+        Ok(self.remade(self.recipe.transpose(&axes)?, shape, dense))
+    }
+
+    /// The samples of another recipe over these (a slice, a transpose),
+    /// read by the same readers; in memory where `dense` is.
+    fn remade(&self, recipe: Recipe, shape: Vec<usize>, dense: Option<Dense>) -> Data {
+        Data {
+            readers: self.readers.clone(),
+            ..Data::of(recipe, shape, dense)
+        }
     }
 
     fn loaded(&self) -> Result<&Dense> {

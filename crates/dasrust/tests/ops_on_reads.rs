@@ -1,0 +1,52 @@
+//! Operations on the patches a read or a scan makes, before their data is
+//! loaded: what they give still loads through the read's native readers.
+
+use std::ops::Range;
+
+use dasrust::{Patch, Samples, read, scan};
+
+/// `tests/data/mseed_small.py` writes it: two stations of 300 samples.
+const MSEED: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/data/mseed_small.mseed"
+);
+
+/// Sample `k` of station `s`, as `mseed_small.py` writes it.
+fn sample(s: usize, k: usize) -> i32 {
+    let k = k as i32;
+    if s == 0 { -400 + 3 * k } else { 1000 - 7 * k }
+}
+
+/// The unloaded patch turned to `(time, channel)`, still unloaded, then
+/// viewed: the samples `times` of both stations.
+fn transposed(patch: &Patch, times: Range<usize>) {
+    assert!(!patch.is_loaded());
+    let out = patch.transpose(&["time", "channel"]).unwrap();
+    assert!(!out.is_loaded());
+    let view = out.view::<i32>().unwrap();
+    assert_eq!(view.shape(), [times.len(), 2]);
+    for (row, k) in times.enumerate() {
+        for s in 0..2 {
+            assert_eq!(view[[row, s]], sample(s, k), "sample {k} of station {s}");
+        }
+    }
+}
+
+#[test]
+fn a_read_patch_transposes_before_it_loads() {
+    transposed(&read(MSEED).unwrap()[0], 0..300);
+}
+
+#[test]
+fn a_scanned_patch_transposes_before_it_loads() {
+    transposed(&scan(MSEED).unwrap()[0], 0..300);
+}
+
+#[test]
+fn samples_of_a_read_patch_transpose_before_they_load() {
+    let patch = &read(MSEED).unwrap()[0];
+    let part = patch
+        .iselect(&[("time", Samples::Range(Some(10), Some(20)))])
+        .unwrap();
+    transposed(&part, 10..20);
+}

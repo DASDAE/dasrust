@@ -94,13 +94,16 @@ fn token() -> String {
 impl Spool {
     /// A spool of these patches, in this order, each once: a patch given
     /// again, or a clone of one given, is the member it already is, as
-    /// dascore's spool holds an instance once.
+    /// dascore's spool holds an instance once. Each row's path names its
+    /// patch's instance, the same in every spool.
     pub fn new(patches: impl IntoIterator<Item = Patch>) -> Result<Spool> {
         let mut seen = HashSet::new();
         let patches: Vec<Patch> = (patches.into_iter())
             .filter(|p| seen.insert(p.instance()))
             .collect();
-        let paths: Vec<String> = (0..patches.len()).map(|k| format!("{SCHEME}{k}")).collect();
+        let paths: Vec<String> = (patches.iter())
+            .map(|p| format!("{SCHEME}{}", p.instance()))
+            .collect();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
         let base = Memory::of(memory::relation(&patches, &paths)?);
         Ok(Spool(Arc::new(Inner {
@@ -302,5 +305,35 @@ impl Spool {
 impl std::fmt::Debug for Spool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Spool").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Attrs, Data, manager, range};
+
+    fn patch(start: i64) -> Patch {
+        let coords = manager(&["x"], vec![("x", None, range(start, 1, 3, None).unwrap())]);
+        let data = Data::from_vec(vec![0f32; 3], vec![3]).unwrap();
+        Patch::new(data, coords.unwrap(), Attrs::new()).unwrap()
+    }
+
+    fn paths(spool: &Spool) -> Vec<String> {
+        let rows = spool.realized().unwrap();
+        (rows.rows.source_path.iter())
+            .map(|p| p.unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_row_is_named_by_its_patch_in_every_spool() {
+        let (a, b) = (patch(0), patch(0));
+        let first = paths(&Spool::new([a.clone(), b.clone()]).unwrap());
+        let second = paths(&Spool::new([b.clone(), patch(5)]).unwrap());
+        assert_eq!(first[1], second[0]);
+        assert_ne!(first[0], first[1]);
+        assert_ne!(second[1], first[0]);
+        assert!(first.iter().all(|p| p.starts_with(SCHEME)));
     }
 }

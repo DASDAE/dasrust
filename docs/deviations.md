@@ -191,11 +191,11 @@ A query on a `*_units` attr compares the text the attr holds, where dascore read
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_units_compare_as_text`.
 
-### A memory spool's paths count its patches
+### A memory spool's paths count the process's patches
 
-A Rust memory spool names its rows' sources `memorypatch://k`, `k` the patch's place among those given, where dascore names each by a random id. A `source_path` query on it selects by that place.
+A Rust memory spool names its rows' sources `memorypatch://n`, `n` the patch's number among the patches the process has made, which its clones share, where dascore names each by a random id. A patch's path is the same in every spool that holds it, and no other patch's, as dascore's are.
 
-Test: `tests/rust_api/test_spool.py::TestDeviations::test_paths_count_the_patches`.
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_paths_count_the_process_patches`.
 
 ### A spool's selectors are judged at select
 

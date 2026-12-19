@@ -529,16 +529,16 @@ class TestDeviations:
         assert self._held(patches, {"data_units": "meter/second"}) == (1, 0)
         assert self._held(patches, {"data_units": "m / s"}) == (1, 1)
 
-    def test_paths_count_the_patches(self):
+    def test_paths_count_the_process_patches(self):
         """A memory spool's sources are named by a random id each in dascore;
-        in the Rust spool by each patch's place among those given.
+        in the Rust spool by each patch's number in the process.
         """
         patches = _traces(0, count=3)
         python = dasrust.spool(patches).get_contents()["source_path"]
         assert all(re.fullmatch("memorypatch://[0-9a-f]{32}", p) for p in python)
-        rust = RUST.spool(patches, [({"source_path": "memorypatch://1"}, False)])
-        assert rust[0] == 1
-        _assert_patch(Outcome(rust[1][0]), Outcome(patches[1]))
+        uuid = {"source_path": "memorypatch://" + "?" * 32}
+        assert self._held(patches, uuid) == (3, 0)
+        assert self._held(patches, {"source_path": "memorypatch://*"}) == (3, 3)
 
     def test_values_are_judged_at_select(self):
         """An attr's query is judged when the rows are first read in dascore;

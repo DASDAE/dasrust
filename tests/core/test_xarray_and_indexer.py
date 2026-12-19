@@ -720,6 +720,31 @@ class TestSpoolToXarray:
         assert isinstance(outcome.error, PatchConversionError)
         assert not outcome.warnings
 
+    def test_index_of_another_snap_is_not_asked(self, xarray, tmp_path):
+        """A spool converts after another scans its directory without a snap."""
+        shutil.copy(fetch("h5_simple_2.h5"), tmp_path)
+
+        def converted(dc):
+            spool = dc.spool(tmp_path).update(progress=None)
+            spool.get_contents()
+            len(dc.spool(tmp_path, snap=False))
+            return _leaves(spool.io.to_xarray())
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            assert both(converted).error is None
+
+    def test_changed_file_is_read(self, xarray, tmp_path):
+        """A file written again with even labels is judged by them."""
+        patch = dascore.get_example_patch(shape=(12, 40))
+        uneven = patch.update_coords(distance=np.arange(12.0) ** 2)
+        uneven.io.write(tmp_path / "a.h5", "DASDAE")
+        spool = dasrust.spool(tmp_path).update(progress=None)
+        assert spool.get_contents()["distance_step"].isna().all()
+        (tmp_path / "a.h5").unlink()
+        patch.io.write(tmp_path / "a.h5", "DASDAE")
+        assert spool.io.to_xarray().leaves
+
     def test_stepless_rider_converts(self, xarray):
         """Labels of no step off a patch's dimensions, one elsewhere, convert."""
         patch = dascore.get_example_patch(shape=(12, 40))

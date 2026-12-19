@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::error::Category;
 use crate::error::{Error, Kind, Result};
 use crate::index::base::{Directory, Standing};
+use crate::index::conn::Metadata;
 use crate::index::hive::Rules;
 use crate::index::host::{Host, Scan, detached};
 use crate::index::ingest::plan_units;
@@ -37,6 +38,13 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_nanos() as i64)
 }
 
+/// Whether an index's metadata say its files were scanned under the decode
+/// `dir` reads with.
+pub fn same_decode(dir: &Directory, meta: &Metadata) -> bool {
+    let (snap, shift) = &dir.decode;
+    meta.snap.as_deref() == Some(snap.as_str()) && meta.max_shift == Some(*shift)
+}
+
 /// Start the index again where its files were scanned under another
 /// decode, and note where it stands. Checked when opened and before each
 /// update, since another spool of the directory may have changed it.
@@ -44,7 +52,7 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
     let meta = detached(host, || dir.metadata())?;
     let mut marker = meta.last_indexed_ns;
     let (snap, shift) = &dir.decode;
-    let same = meta.snap.as_deref() == Some(snap.as_str()) && meta.max_shift == Some(*shift);
+    let same = same_decode(dir, &meta);
     // rows an interrupted first update wrote are as stale; it leaves them
     // under the mark 0, or -1 after a rebuild
     if !same && (marker > 0 || detached(host, || dir.read(sync::holds_sources))?) {

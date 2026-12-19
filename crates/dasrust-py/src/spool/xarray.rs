@@ -5,12 +5,14 @@
 
 use std::collections::HashSet;
 
+use dasrust_core::index::update::same_decode;
 use dasrust_core::relation::CoordCol;
 use dasrust_core::values::text::py_list;
 use pyo3::prelude::*;
 
+use super::indexed::changed;
 use super::{Source, state};
-use crate::errors::dascore;
+use crate::errors::{Raised, dascore};
 
 /// Refuse a spool with pending enrichment, or with a selection other than
 /// by samples on `dims`, the dimensions its rows name.
@@ -76,21 +78,21 @@ pub fn sized_output<'py>(
 /// Whether row `i` is one whole file of a directory, no selection on it,
 /// with one run of labels of no step in the index on one of `dims`. Of any
 /// other row, joined or selected or of several spools, the index does not
-/// say what its patch holds.
+/// say what its patch holds; nor of a file changed since, or one another
+/// spool of the directory scanned under a snap which is not this one's.
 fn file_of_no_step(chunked: &Bound<'_, PyAny>, i: usize, dims: &HashSet<String>) -> PyResult<bool> {
-    let s = state(chunked)?;
+    let (py, s) = (chunked.py(), state(chunked)?);
     let Source::Plan(planned) = &s.get().source else {
         return Ok(false);
     };
     let parent = planned.parent.get();
-    if !matches!(parent.source, Source::Directory(_))
-        || !parent.residuals.is_empty()
-        || !planned.outer.is_empty()
-        || planned.windows.is_some()
-    {
+    let Source::Directory(dir) = &parent.source else {
+        return Ok(false);
+    };
+    if !parent.residuals.is_empty() || !planned.outer.is_empty() || planned.windows.is_some() {
         return Ok(false);
     }
-    let outputs = s.get().engine(chunked.py(), |v| v.realized())?;
+    let outputs = s.get().engine(py, |v| v.realized())?;
     let output = (outputs.rows.patch_row.value(i) - 1) as usize;
     let (rows, members) = (&planned.plan.rows, &planned.plan.members[output]);
     let [member] = &members[..] else {
@@ -104,10 +106,14 @@ fn file_of_no_step(chunked: &Bound<'_, PyAny>, i: usize, dims: &HashSet<String>)
             !grid && def.min != def.max && def.run_count == Some(1)
         }
     };
-    Ok(!member.modified
-        && dims
+    if member.modified
+        || !dims
             .iter()
-            .any(|name| rows.coords_named(name).any(of_no_step)))
+            .any(|name| rows.coords_named(name).any(of_no_step))
+    {
+        return Ok(false);
+    }
+    Ok(same_decode(dir, &dir.metadata().raised(py)?) && !changed(py, planned, output)?)
 }
 
 /// Whether a patch holds one run of labels of no step on one of `dims`.

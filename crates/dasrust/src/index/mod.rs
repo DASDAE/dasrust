@@ -537,6 +537,23 @@ mod tests {
         );
     }
 
+    /// The read of a member whose file is gone names the file.
+    #[test]
+    fn a_member_whose_file_is_gone_names_it() {
+        let dir = folder("gone");
+        fs::copy(MSEED, dir.join("a.mseed")).unwrap();
+        let indexed = Indexed::open(&dir, None, None).unwrap();
+        let rows = rows(&indexed);
+        fs::remove_file(dir.join("a.mseed")).unwrap();
+        let Err(Error::Io(e)) = indexed.patch(&Held::of(&rows, 0)) else {
+            panic!("a member whose file is gone");
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+        assert!(
+            e.to_string()
+                .starts_with(&format!("{}: ", dir.join("a.mseed").display()))
+        );
+    }
     #[test]
     fn an_unchanged_directory_is_not_scanned_again() {
         let dir = folder("unchanged");

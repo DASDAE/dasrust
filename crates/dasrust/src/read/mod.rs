@@ -103,8 +103,12 @@ fn open(path: &Path) -> Result<File> {
     match File::open(&absolute).map_err(refused)? {
         Some(file) => Ok(file),
         None => {
-            // the file's own error, else an HDF5 file past a userblock
-            std::fs::File::open(&absolute)?;
+            // the file's own error, which names it, else an HDF5 file past a
+            // userblock
+            let named = |e: std::io::Error| {
+                std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+            };
+            std::fs::File::open(&absolute).map_err(named)?;
             let why = "an HDF5 file after a userblock".into();
             Err(unsupported(path, why))
         }

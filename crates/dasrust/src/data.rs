@@ -152,7 +152,11 @@ impl Data {
     /// # Safety
     ///
     /// Besides `Region`'s contract, nothing writes the bytes while a view of
-    /// them lives: `view` borrows them as a slice, which a fill never does.
+    /// them lives, or while a selection whose positions are not one run in
+    /// order gathers them: both borrow them as a slice, which a fill never
+    /// does. Between those calls the bytes may change, and later views see
+    /// the change, unless the samples were filled into a buffer of their
+    /// own to be viewed (memory not aligned for `T`).
     ///
     /// ```
     /// use std::sync::Arc;

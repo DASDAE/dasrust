@@ -2,6 +2,7 @@
 //! in place, by the patch and by its selections, never copied.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use dasrust::{Attrs, Data, End, Patch, Range, Region, exact_time, labels, manager, range};
 use num_rational::Ratio;
@@ -30,8 +31,8 @@ const STEP: i64 = 10_000_000;
 
 /// A `(channel, time)` patch of two rows of 100 Hz samples, named by NSLC
 /// codes, over the caller's memory.
-fn patch(samples: Arc<Samples>) -> Patch {
-    let n = samples.0.len() / 2;
+fn patch(samples: Arc<dyn Region>) -> Patch {
+    let n = samples.size() / 8;
     let coords = manager(
         &["channel", "time"],
         vec![
@@ -90,4 +91,36 @@ fn a_selection_reads_the_callers_memory() {
     assert_eq!(view[[0, 9]], 129.0);
     let station = out.coords().coord("station").unwrap();
     assert_eq!(station.shape(), [1]);
+}
+
+/// Samples the caller writes while the patch holds them, between views.
+struct Written(Vec<AtomicU32>);
+
+// SAFETY: the Vec is never resized, and the test writes it only while no
+// view of it lives.
+unsafe impl Region for Written {
+    fn start(&self) -> *const u8 {
+        self.0.as_ptr().cast()
+    }
+
+    fn size(&self) -> usize {
+        size_of_val(self.0.as_slice())
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+#[test]
+fn a_write_between_views_is_seen() {
+    let bits = (0..200).map(|v| AtomicU32::new((v as f32).to_bits()));
+    let samples = Arc::new(Written(bits.collect()));
+    let patch = patch(samples.clone());
+    let time = Range::times(T0 + 20 * STEP, T0 + 29 * STEP);
+    let part = patch.select(&[("time", time.into())]).unwrap();
+    assert_eq!(patch.view::<f32>().unwrap()[[1, 25]], 125.0);
+    samples.0[125].store(7.5f32.to_bits(), Ordering::Relaxed);
+    assert_eq!(patch.view::<f32>().unwrap()[[1, 25]], 7.5);
+    assert_eq!(part.view::<f32>().unwrap()[[1, 5]], 7.5);
 }

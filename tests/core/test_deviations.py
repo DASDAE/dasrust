@@ -273,10 +273,13 @@ class TestMissingDependencyCounts:
         monkeypatch.setattr(PickleIO, "scan", unavailable)
         source = tmp_path / "source"
         source.mkdir()
-        dascore.get_example_patch().io.write(source / "000.pkl", "PICKLE")
+        small = dascore.get_example_patch().select(
+            time=(None, 3), distance=(None, 2), samples=True
+        )
+        small.io.write(source / "000.pkl", "PICKLE")
         for k in range(1, 600):
             shutil.copy(source / "000.pkl", source / f"{k:03}.pkl")
-        dascore.get_example_patch().io.write(source / "patch.h5", "DASDAE")
+        small.io.write(source / "patch.h5", "DASDAE")
         counted = {}
         for dc in (dascore, dasrust):
             work = Path(shutil.copytree(source, tmp_path / dc.__name__))

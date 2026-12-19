@@ -1013,9 +1013,12 @@ def _negated(same):
 def _transform_met(held, coords):
     """What a transform holds is dascore's but for what docs/deviations.md
     gives: frequencies and lags about zero hold it, what rode a padded
-    dimension has no blanks after it, and the taper of the windows is the
-    same on both halves.
+    dimension has no blanks after it, the edges of its cells among them, and
+    the taper of the windows is the same on both halves.
     """
+    for name in set(held) - set(coords):
+        assert re.fullmatch(r"_(.+)_associated_\1_(start|stop)", name)
+        del held[name]
     for name, coord in coords.items():
         got, values = held[name], coord.values
         if got["data_id"] == coord.data_id:
@@ -1695,10 +1698,12 @@ class TestAsDascore:
             "name": np.array([f"s{i}" for i in range(97)]),
         }
         patch = NOISE.update_coords(**{k: ("time", v) for k, v in riders.items()})
+        edges = {"time_start": patch.get_array("time"), "time_stop": _time(98)[1:]}
+        patch = patch.update_coords(**{k: ("time", v) for k, v in edges.items()})
         spectrum = RUST.dft(patch, "time", real=real)
         assert spectrum["coords"]["time"]["values"].shape == (98,)
         back = RUST.idft(_taken_up(spectrum))["coords"]
-        for name in riders:
+        for name in (*riders, *edges):
             expected = patch.get_array(name)
             for got in (spectrum["coords"][f"_time_associated_{name}"], back[name]):
                 assert got["values"].dtype == expected.dtype

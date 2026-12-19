@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use dasrust_core::io::kernels::found::{Field, Fields, Payload, Then};
 use dasrust_core::io::value::Value as H5Value;
-use dasrust_core::values::Num;
 use dasrust_core::values::ids::read::Ids;
+use dasrust_core::values::{DType, Num};
 
 use crate::attrs::{Attrs, Value, base_attrs as base};
 
@@ -38,29 +38,41 @@ pub struct Stated {
     pub snapped: Option<String>,
 }
 
-/// Attrs being built: each value, and whether `PatchAttrs` holds it as
-/// given.
+/// The numpy dtypes of a patch's numbers, by name, as `dtype.str` names
+/// them (`np.asarray(value).dtype.str`).
+pub type Dtypes = Vec<(String, String)>;
+
+/// Attrs being built: each value, with a number's numpy dtype, and whether
+/// `PatchAttrs` holds them as given.
 #[derive(Default)]
 struct Built {
-    entries: Vec<(String, Value)>,
+    entries: Vec<(String, Value, Option<DType>)>,
     plain: bool,
 }
 
 impl Built {
     fn set(&mut self, name: &str, value: Value) {
-        match self.entries.iter_mut().find(|(n, _)| n == name) {
-            Some((_, held)) => *held = value,
-            None => self.entries.push((name.to_string(), value)),
+        self.set_typed(name, value, None);
+    }
+
+    fn set_typed(&mut self, name: &str, value: Value, dtype: Option<DType>) {
+        match self.entries.iter_mut().find(|(n, ..)| n == name) {
+            Some((_, held, typed)) => (*held, *typed) = (value, dtype),
+            None => self.entries.push((name.to_string(), value, dtype)),
         }
     }
 
     fn get(&self, name: &str) -> Option<&Value> {
-        self.entries.iter().find(|(n, _)| n == name).map(|(_, v)| v)
+        self.entries
+            .iter()
+            .find(|(n, ..)| n == name)
+            .map(|(_, v, _)| v)
     }
 
-    fn remove(&mut self, name: &str) -> Option<Value> {
-        let at = self.entries.iter().position(|(n, _)| n == name)?;
-        Some(self.entries.remove(at).1)
+    fn remove(&mut self, name: &str) -> Option<(Value, Option<DType>)> {
+        let at = self.entries.iter().position(|(n, ..)| n == name)?;
+        let (_, value, dtype) = self.entries.remove(at);
+        Some((value, dtype))
     }
 
     /// What the attrs state of their read: each name's text, empty where
@@ -101,7 +113,7 @@ impl Built {
             match value(field, own) {
                 Some((value, plain)) => {
                     self.plain &= plain;
-                    self.set(name, value);
+                    self.set_typed(name, value, dtype_of(field));
                 }
                 // units that do not read leave the attr out (`parse_units`)
                 None if matches!(field, Field::Units(..)) => {
@@ -119,7 +131,7 @@ impl Built {
     fn convert(&mut self, then: &Then) {
         let units_name = format!("{}_units", then.name);
         let units = match self.remove(&units_name) {
-            Some(Value::Str(s)) if !s.is_empty() => s.to_string(),
+            Some((Value::Str(s), _)) if !s.is_empty() => s.to_string(),
             _ => then.from.to_string(),
         };
         let stated = self.get(then.name).filter(|v| **v != Value::Null);
@@ -131,7 +143,7 @@ impl Built {
         }
         self.plain = false;
         match (units == then.to, float(&stated)) {
-            (true, Some(x)) => self.set(then.name, Value::Float(x)),
+            (true, Some(x)) => self.set_typed(then.name, Value::Float(x), Some(DType::F64)),
             _ => self.set(&units_name, Value::from(units)),
         }
     }
@@ -170,6 +182,22 @@ fn value(field: &Field, own: bool) -> Option<(Value, bool)> {
         // `PatchAttrs` unpacks an array of one element for names not its own
         Field::Attr(stated, unpack) => attribute(stated, *unpack || !own)?,
     })
+}
+
+/// The numpy dtype of a field's number, as `PatchAttrs` holds it: a Python
+/// int's or float's, or the numpy scalar's an attribute gives, an array of
+/// one element unpacked to its element; None for any other.
+fn dtype_of(field: &Field) -> Option<DType> {
+    let num = match field {
+        Field::Float(x) => Num::PyFloat(*x),
+        Field::Int(i) => Num::PyInt(*i),
+        Field::Attr(H5Value::Number(n), _) => *n,
+        Field::Attr(H5Value::Numbers(store), _) if store.len() == 1 => {
+            store.column()?.nums().next()?
+        }
+        _ => return None,
+    };
+    Some(num.dtype()).filter(|d| matches!(d, DType::Int(_) | DType::Float(_)))
 }
 
 /// An attribute's value as h5py gives it, `unbyte`d: an array of one
@@ -221,14 +249,15 @@ fn kept(name: &str, value: Value) -> (Value, bool) {
 
 /// A patch's attrs: the file's shared ones through `then`, the payload's
 /// fields over them, `PatchAttrs`' fields first with their defaults, and
-/// the ids `stamp` gives of what they state, with the ids. Refused, with
-/// why, where a name the ids are stamped from holds other than text.
+/// the ids `stamp` gives of what they state, with the ids and the dtypes
+/// of its numbers. Refused, with why, where a name the ids are stamped
+/// from holds other than text.
 pub fn attrs(
     shared: &Fields,
     then: &[Then],
     payload: &Payload,
     stamp: impl FnOnce(&Stated) -> Ids,
-) -> Result<(Attrs, Ids), String> {
+) -> Result<(Attrs, Ids, Dtypes), String> {
     // a payload of known names only keeps those its class takes
     let mut built = Built {
         plain: payload.class == "PatchAttrs" && !payload.known,
@@ -247,9 +276,10 @@ pub fn attrs(
         built.plain = false;
     }
     let mut entries: Vec<(Arc<str>, Value)> = vec![];
+    let mut dtypes: Dtypes = vec![];
     for (name, default) in base() {
         let value = match built.remove(name) {
-            Some(v) => {
+            Some((v, _)) => {
                 let (v, as_given) = kept(name, v);
                 built.plain &= as_given;
                 v
@@ -258,20 +288,24 @@ pub fn attrs(
         };
         entries.push((name.into(), value));
     }
-    for (name, value) in built.entries {
+    let big_endian = cfg!(target_endian = "big");
+    for (name, value, dtype) in built.entries {
         if TAKEN_OFF.contains(&name.as_str()) || [STORED_ORIGIN_ID, SNAPPED_DIMS].contains(&&*name)
         {
             continue;
         }
         // coordinates as attrs, which `PatchAttrs` refuses
         built.plain &= name != "coords";
+        if let Some(dtype) = dtype.filter(|_| matches!(value, Value::Int(_) | Value::Float(_))) {
+            dtypes.push((name.clone(), dtype.descr(big_endian)));
+        }
         entries.push((name.into(), value));
     }
     for (name, id) in [("origin_id", &ids.origin_id), ("data_id", &ids.data_id)] {
         let at = entries.iter().position(|(n, _)| &**n == name);
         entries[at.expect("a field of PatchAttrs")].1 = Value::from(id.as_str());
     }
-    Ok((Attrs::stated(entries, built.plain), ids))
+    Ok((Attrs::stated(entries, built.plain), ids, dtypes))
 }
 
 #[cfg(test)]
@@ -295,6 +329,40 @@ mod tests {
             data_id: "d".into(),
         };
         attrs(shared, then, payload, ids).unwrap().0
+    }
+
+    #[test]
+    fn numbers_keep_the_dtypes_numpy_gives_them() {
+        use dasrust_core::values::dtype::{FloatTy, IntTy};
+        let fields = vec![
+            (
+                "gain",
+                Field::Attr(H5Value::Number(Num::Float(1.25, FloatTy::F32)), false),
+            ),
+            (
+                "count",
+                Field::Attr(H5Value::Number(Num::Int(7, IntTy::I16)), false),
+            ),
+            ("rate", Field::Float(100.0)),
+            ("taps", Field::Int(3)),
+            ("name", Field::Text("x".into())),
+        ];
+        let ids = |_: &Stated| Ids {
+            origin_id: "o".into(),
+            data_id: "d".into(),
+        };
+        let fields = payload("PatchAttrs", fields);
+        let (_, _, dtypes) = attrs(&Fields::default(), &[], &fields, ids).unwrap();
+        let named: Vec<(&str, &str)> = dtypes.iter().map(|(n, d)| (&**n, &**d)).collect();
+        assert_eq!(
+            named,
+            [
+                ("gain", "<f4"),
+                ("count", "<i2"),
+                ("rate", "<f8"),
+                ("taps", "<i8")
+            ]
+        );
     }
 
     fn names(attrs: &Attrs) -> Vec<&str> {
@@ -341,7 +409,7 @@ mod tests {
             }
         };
         let fields = payload("PatchAttrs", fields);
-        let (made, _) = attrs(&Fields::default(), &[], &fields, stamp).unwrap();
+        let (made, ..) = attrs(&Fields::default(), &[], &fields, stamp).unwrap();
         let stated = ("saved".into(), Some("given".into()), Some("time".into()));
         assert_eq!(seen, Some(stated));
         assert_eq!(made.get("origin_id"), Some(&Value::from("saved")));
@@ -368,7 +436,7 @@ mod tests {
             origin_id: s.stored.clone(),
             data_id: s.stored.clone(),
         };
-        let (made, ids) = attrs(&Fields::default(), &[], &minted, stamp).unwrap();
+        let (made, ids, _) = attrs(&Fields::default(), &[], &minted, stamp).unwrap();
         assert_eq!(ids.data_id, "");
         assert_eq!(made.get("data_id"), Some(&Value::from("")));
         assert!(!made.is_complete());

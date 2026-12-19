@@ -1,0 +1,324 @@
+"""
+The Rust API's merge (`crates/dasrust/src/merge`) against
+`dasrust.spool(patches).chunk(<dim>=None)`, which the boundary suite keeps
+equal to dascore's, through `_engine._rust_api`: each output's data,
+coordinates, attrs and ids, the refusals, and the merges the Rust API
+declines (`docs/deviations.md`, "The Rust API").
+"""
+
+import warnings
+
+import numpy as np
+import pytest
+from dascore.exceptions import AttributeMergeError, CoordMergeError
+
+import dasrust
+from core.spool_cases import build_patch, spool_case
+from dasrust import _engine
+
+RUST = _engine._rust_api
+HISTORIES = pytest.mark.filterwarnings("ignore:Merging patches whose histories differ")
+COLLIDING = pytest.mark.filterwarnings("ignore:Attr.s. .* collide")
+START = np.datetime64("2024-01-02T00:00:00", "ns")
+DECLINED = "The patches were not merged"
+
+
+def _trace(start, count, *, dtype="f4", unit="ns", **attrs):
+    """A one-channel `(channel, time)` patch of 100 Hz samples from sample
+    `start`, valued by their sample numbers.
+    """
+    begin = (START + np.timedelta64(10 * start, "ms")).astype(f"M8[{unit}]")
+    step = np.timedelta64(10, "ms").astype(f"m8[{unit}]")
+    time = dasrust.get_coord(start=begin, step=step, shape=(count,))
+    data = np.arange(start, start + count).astype(dtype)[None]
+    coords = {"channel": np.arange(1), "time": time}
+    return dasrust.Patch(
+        data=data, coords=coords, dims=("channel", "time"), attrs=attrs
+    )
+
+
+def _seed(code, start, count, **attrs):
+    """A one-channel patch as the MiniSEED reader gives one trace: tagged
+    by its network, location and channel, its codes along `channel`.
+    """
+    net, sta, loc, cha = code.split(".")
+    patch = _trace(start, count, tag=f"{net}.{loc}.{cha}", **attrs)
+    source = f"FDSN:{net}_{sta}_{loc}_{cha[0]}_{cha[1]}_{cha[2]}"
+    names = ("source_id", "network", "station", "location", "seed_channel")
+    labels = (source, net, sta, loc, cha)
+    coords = {n: ("channel", np.array([x])) for n, x in zip(names, labels, strict=True)}
+    return patch.update_coords(**coords)
+
+
+def _along(start, count, units):
+    """A `(distance,)` patch a metre apart from `start`, in `units`."""
+    coords = {"distance": np.arange(start, start + count) * 1.0}
+    patch = dasrust.Patch(data=np.zeros(count, "f4"), coords=coords, dims=("distance",))
+    return patch.set_units(distance=units)
+
+
+def _floats(start, count, step=0.25):
+    """A `(channel, time)` patch of float times `step` apart."""
+    coords = {"channel": [0], "time": start + np.arange(count) * step}
+    data = np.ones((1, count), "f8")
+    return dasrust.Patch(data=data, coords=coords, dims=("channel", "time"))
+
+
+def _irregular(start, count):
+    """A `(channel, time)` patch of times 10 and 11 ms apart in turn."""
+    steps = np.full(count - 1, 10) + np.arange(1, count) % 2
+    time = START + np.cumsum(np.r_[start, steps]).astype("m8[ms]")
+    coords = {"channel": [0], "time": time}
+    return dasrust.Patch(
+        data=np.ones((1, count)), coords=coords, dims=("channel", "time")
+    )
+
+
+def _outcome(call):
+    """What a call gives, or the error it raises."""
+    try:
+        return call(), None
+    except Exception as error:
+        return None, error
+
+
+def _python(patches, dim="time"):
+    return list(dasrust.spool(patches).chunk(**{dim: None}))
+
+
+def _assert_same(got, patch):
+    """A Rust output matches a Python one: its data, each coordinate by
+    name (dascore orders a merge's by a set), and its attrs in order.
+    """
+    assert got["dims"] == patch.dims
+    data = np.asarray(patch.data)
+    assert got["data"].dtype == data.dtype
+    np.testing.assert_array_equal(got["data"], data)
+    assert set(got["coords"]) == set(patch.coords.coord_map)
+    for name, coord in patch.coords.coord_map.items():
+        held = got["coords"][name]
+        assert held["dims"] == patch.coords.dim_map[name], name
+        assert held["data_id"] == coord.data_id, name
+        assert held["values"].dtype == coord.values.dtype, name
+        np.testing.assert_array_equal(held["values"], coord.values, err_msg=name)
+        assert held["units"] == coord.units, name
+        assert repr(held["step"]) == repr(coord.step), name
+    dumped = patch.attrs.model_dump()
+    assert list(got["attrs"]) == list(dumped)
+    for key, value in got["attrs"].items():
+        held = dumped[key]
+        assert value == held or (value != value and held != held), key
+
+
+def _assert_merged(patches, dim="time"):
+    """Rust merges the patches into Python's outputs, in order."""
+    python = _python(patches, dim)
+    rust = RUST.merge(patches, dim)
+    assert len(rust) == len(python)
+    for got, patch in zip(rust, python, strict=True):
+        _assert_same(got, patch)
+    return rust
+
+
+def _assert_refused(patches, error, dim="time"):
+    """Both refuse the merge with `error` and the same message."""
+    with pytest.raises(error) as python:
+        _python(patches, dim)
+    with pytest.raises(error) as rust:
+        RUST.merge(patches, dim)
+    assert str(rust.value) == str(python.value)
+
+
+def _assert_declined(patches, why, dim="time"):
+    """Python merges the patches; Rust declines, saying why."""
+    assert _python(patches, dim)
+    with pytest.raises(ValueError, match=DECLINED) as rust:
+        RUST.merge(patches, dim)
+    assert why in str(rust.value)
+
+
+class TestMerged:
+    """Members joined along time as Python joins them."""
+
+    def test_contiguous_members_given_out_of_order(self):
+        """Members join in time order, whatever order they come in."""
+        patches = [_trace(100, 50), _trace(0, 100), _trace(150, 10)]
+        (out,) = _assert_merged(patches)
+        np.testing.assert_array_equal(out["data"][0], np.arange(160))
+
+    def test_a_gap_starts_another_output(self):
+        """Members a gap apart make two outputs."""
+        outs = _assert_merged([_trace(0, 100), _trace(105, 10)])
+        assert [o["data"].shape for o in outs] == [(1, 100), (1, 10)]
+
+    def test_an_overlap_is_kept_once(self):
+        """Overlapping samples are read once, from the earlier member."""
+        (out,) = _assert_merged([_trace(0, 100), _trace(90, 20), _trace(20, 5)])
+        np.testing.assert_array_equal(out["data"][0], np.arange(110))
+
+    def test_times_counted_in_microseconds(self):
+        """A grid of whole microseconds stays in microseconds."""
+        _assert_merged([_trace(0, 10, unit="us"), _trace(10, 10, unit="us")])
+
+    def test_float_times(self):
+        """Float times on one grid join on it."""
+        _assert_merged([_floats(2.5, 4), _floats(0.0, 10), _floats(3.5, 6)])
+
+    def test_labels_the_grid_moves_join_the_data_id(self):
+        """Times a tenth apart move onto the stretch's grid, which the id
+        records, as `_regridded` records it.
+        """
+        patches = [_floats(0.0, 10, 0.1), _floats(1.0, 7, 0.1), _floats(1.7, 3, 0.1)]
+        (out,) = _assert_merged(patches)
+        joined = np.concatenate([p.get_coord("time").values for p in patches])
+        assert not np.array_equal(out["coords"]["time"]["values"], joined)
+
+    def test_irregular_labels(self):
+        """Labels on no grid join where they touch, as one list."""
+        _assert_merged([_irregular(0, 10), _irregular(200, 10), _irregular(400, 3)])
+
+
+class TestNSLC:
+    """One-channel traces as MiniSEED reads them, over several stations."""
+
+    def test_each_station_and_channel_merges_apart(self):
+        """Traces of a station attr each give an output per channel."""
+        codes = [f"IU.S{k}.00.{c}" for k in range(3) for c in ("BHZ", "BHN")]
+        patches = [
+            _seed(code, start, 100, station=code.split(".")[1])
+            for start in (200, 0, 100)
+            for code in codes
+        ]
+        outs = _assert_merged(patches)
+        assert len(outs) == len(codes)
+        assert {o["data"].shape for o in outs} == {(1, 300)}
+
+    def test_stations_sharing_a_tag_are_refused_as_dascore_refuses_them(self):
+        """A trace names its station along `channel`, not in its tag, so
+        stations of one channel code meet in one merge and conflict.
+        """
+        patches = [_seed("IU.S0.00.BHZ", 0, 100), _seed("IU.S1.00.BHZ", 100, 100)]
+        _assert_refused(patches, CoordMergeError)
+
+
+class TestAttrs:
+    """Attrs combined as `combine_patch_attrs` combines them."""
+
+    def test_agreeing_attrs_are_kept_in_order(self):
+        """Agreeing attrs follow the fields, in the first member's order."""
+        patches = [
+            _trace(0, 10, gain=1.0, zeta="q", data_units="m/s"),
+            _trace(10, 10, zeta="q", gain=1.0, data_units="m / s"),
+        ]
+        (out,) = _assert_merged(patches)
+        assert list(out["attrs"])[-2:] == ["gain", "zeta"]
+
+    def test_differing_attrs_are_refused(self):
+        """The planner refuses attrs the members hold differently."""
+        patches = [_trace(0, 10, gain=1.0), _trace(10, 10, gain=2.0)]
+        _assert_refused(patches, CoordMergeError)
+
+    def test_an_attr_one_member_lacks_is_refused(self):
+        """An attr one member lacks conflicts with one stated."""
+        _assert_refused([_trace(0, 10, gain=1.0), _trace(10, 10)], CoordMergeError)
+
+    @COLLIDING
+    def test_attrs_the_plan_does_not_compare_are_refused_when_combined(self):
+        """An attr named like a coordinate's column conflicts when combined."""
+        patches = [_trace(0, 10, time_units="ms"), _trace(10, 10, time_units="s")]
+        _assert_refused(patches, AttributeMergeError)
+
+    def test_the_first_history_is_carried(self):
+        """Differing histories merge, the first one's kept."""
+        patches = [_trace(0, 10, history=("a",)), _trace(10, 10, history=("b",))]
+        with pytest.warns(UserWarning, match="histories differ"):
+            python = _python(patches)
+        (out,) = RUST.merge(patches, "time")
+        _assert_same(out, python[0])
+
+    def test_ids_derive_from_the_members_in_the_order_given(self):
+        """The ids follow the members and their order."""
+        forward = _assert_merged([_trace(0, 10), _trace(10, 10)])
+        backward = _assert_merged([_trace(10, 10), _trace(0, 10)])
+        for name in ("data_id", "origin_id"):
+            assert forward[0]["attrs"][name] != backward[0]["attrs"][name]
+
+    def test_one_member_keeps_its_ids(self):
+        """An output of one member is that member."""
+        patch = _trace(0, 10)
+        (out,) = _assert_merged([patch])
+        assert out["attrs"]["data_id"] == patch.attrs.data_id
+
+
+@pytest.mark.filterwarnings("ignore")
+class TestSeeded:
+    """Seeded spool cases merged along time and distance."""
+
+    @pytest.mark.parametrize("dim", ["time", "distance"])
+    @pytest.mark.parametrize("case", range(40))
+    def test_spool_cases(self, case, dim):
+        """As Python merges them, refused alike, or declined for units."""
+        patches = [build_patch(dasrust, spec) for spec in spool_case(case)["patches"]]
+        python, refused = _outcome(lambda: _python(patches, dim))
+        rust, declined = _outcome(lambda: RUST.merge(patches, dim))
+        if refused is not None:
+            assert declined is not None
+            assert DECLINED in str(declined) or isinstance(declined, type(refused))
+            return
+        if declined is not None:
+            assert "several units" in str(declined), declined
+            return
+        assert len(rust) == len(python)
+        for got, patch in zip(rust, python, strict=True):
+            _assert_same(got, patch)
+
+
+class TestDeviations:
+    """Merges dascore makes that the Rust API declines or makes otherwise,
+    each logged in `docs/deviations.md`.
+    """
+
+    @HISTORIES
+    def test_units_needing_conversion_are_declined(self):
+        """Metres beside feet are declined, which dascore converts."""
+        patches = [_along(0, 5, "m"), _along(5, 5, "ft")]
+        _assert_declined(patches, "several units", "distance")
+
+    def test_members_of_several_dtypes_are_declined(self):
+        """float32 beside float64 is declined, which dascore promotes."""
+        patches = [_trace(0, 10), _trace(10, 10, dtype="f8")]
+        _assert_declined(patches, "would be promoted")
+
+    @HISTORIES
+    def test_coordinates_riding_the_dimension_are_declined(self):
+        """A coordinate along time beside it is declined."""
+
+        def ridden(start):
+            label = ("time", np.arange(10.0) + start)
+            return _trace(start, 10).update_coords(label=label)
+
+        _assert_declined([ridden(0), ridden(10)], '"label" rides "time"')
+
+    def test_a_member_of_no_data_id_makes_none(self):
+        """A member naming no data leaves the output naming none."""
+        patches = [_trace(0, 10).update_attrs(data_id=""), _trace(10, 10)]
+        (python,) = _python(patches)
+        assert python.attrs.data_id
+        (out,) = RUST.merge(patches, "time")
+        assert out["attrs"]["data_id"] == ""
+
+    def test_differing_histories_merge_without_a_warning(self):
+        """Differing histories merge with no warning."""
+        patches = [_trace(0, 10, history=("a",)), _trace(10, 10, history=("b",))]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            RUST.merge(patches, "time")
+
+    @COLLIDING
+    def test_an_attr_named_for_a_coordinates_units_is_planned_with(self):
+        """`channel_units` held differently is refused when planning."""
+        patches = [_trace(0, 10, channel_units="a"), _trace(10, 10, channel_units="b")]
+        with pytest.raises(AttributeMergeError):
+            _python(patches)
+        with pytest.raises(CoordMergeError, match="channel_units holds conflicting"):
+            RUST.merge(patches, "time")

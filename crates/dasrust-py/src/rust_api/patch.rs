@@ -296,7 +296,7 @@ pub(super) fn raised(py: Python<'_>, error: Error) -> PyErr {
 }
 
 /// A patch as plain Python.
-fn answer<'py>(py: Python<'py>, patch: &Patch) -> PyResult<Bound<'py, PyDict>> {
+pub(super) fn answer<'py>(py: Python<'py>, patch: &Patch) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("dims", PyTuple::new(py, patch.dims())?)?;
     out.set_item("data", data_out(py, patch)?)?;

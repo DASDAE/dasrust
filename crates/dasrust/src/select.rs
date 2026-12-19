@@ -337,7 +337,7 @@ fn in_range(c: &Arc<NumericCoord>, range: Range) -> Result<(Coord, Picked)> {
 /// The text labels a query matches (`CoordString.select`), in the
 /// coordinate's order.
 fn matching(t: &Arc<StringCoord>, query: &Query) -> Result<(Coord, Picked)> {
-    let labels = Labels::of(query).expect("text asked of text");
+    let labels = Patterns::of(query).expect("text asked of text");
     let positions = picked_positions(&labels.mask(t));
     let key = Item::Tuple(vec![Key::Positions(positions.clone())]);
     let kept = index_coord(&Coord::Text(t.clone()), &key, MAX_INDEX_RUNS)?;
@@ -348,15 +348,15 @@ fn matching(t: &Arc<StringCoord>, query: &Query) -> Result<(Coord, Picked)> {
 /// text, and patterns, a label matching where any does. A string holding
 /// `*`, `?` or `[` is a pattern, any other its own text; `Equal` is its
 /// text whatever it holds.
-pub(crate) struct Labels {
+pub(crate) struct Patterns {
     texts: Vec<String>,
     patterns: Vec<Glob>,
 }
 
-impl Labels {
+impl Patterns {
     /// A text query's labels; None for a range or a value.
-    pub(crate) fn of(query: &Query) -> Option<Labels> {
-        let mut labels = Labels {
+    pub(crate) fn of(query: &Query) -> Option<Patterns> {
+        let mut labels = Patterns {
             texts: vec![],
             patterns: vec![],
         };
@@ -374,6 +374,12 @@ impl Labels {
             true => self.patterns.push(Glob::unix(text)),
             false => self.texts.push(text.to_string()),
         }
+    }
+
+    /// Whether a label matches.
+    #[cfg(feature = "spool")]
+    pub(crate) fn matches(&self, label: &str) -> bool {
+        self.texts.iter().any(|t| t == label) || self.patterns.iter().any(|p| p.matches(label))
     }
 
     /// Which of a coordinate's labels match.

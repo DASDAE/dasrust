@@ -22,13 +22,15 @@ use dasrust_core::values::{CoordDType, DType};
 use crate::attrs::Value;
 use crate::error::{Error, Result};
 use crate::patch::Patch;
-use crate::select::{End, Query, Range, Samples};
+use crate::select::{End, Patterns, Query, Range, Samples};
 
-/// What one selection adds to a spool: predicates, and the selection its
-/// log keeps with the step its members are made by.
+/// What one selection adds to a spool: predicates, the selection its
+/// log keeps with the step its members are made by, and text asked of its
+/// text coordinates.
 pub(super) struct Narrowing {
     pub preds: Vec<Pred>,
     pub logged: Option<(Selection, Step)>,
+    pub labels: Vec<(Arc<str>, Query)>,
 }
 
 /// One selection of a spool's coordinates, as its members apply it.
@@ -75,12 +77,16 @@ pub(super) fn values(meta: &Meta, held: &Meta, queries: &[(&str, Query)]) -> Res
         ..Names::of(meta)
     };
     let resolved = names.resolved(queries)?;
-    // coordinate selectors are shaped before any value is judged
-    let mut ranges: Vec<(&str, Range)> = vec![];
+    // coordinate selectors are shaped before any value is judged; text
+    // selects a text coordinate's labels (dascore#1833)
+    let (mut ranges, mut labels): (Vec<(&str, Range)>, _) = (vec![], vec![]);
     for (name, query, side) in &resolved {
-        if *side == Side::Coord
-            && let Some(range) = shaped(name, query)?
-        {
+        if *side != Side::Coord {
+            continue;
+        }
+        if names.text(name) && Patterns::of(query).is_some() {
+            labels.push((Arc::from(*name), (*query).clone()));
+        } else if let Some(range) = shaped(name, query)? {
             ranges.push((name, range));
         }
     }
@@ -97,6 +103,7 @@ pub(super) fn values(meta: &Meta, held: &Meta, queries: &[(&str, Query)]) -> Res
         return Ok(Narrowing {
             preds,
             logged: None,
+            labels,
         });
     }
     let (mut sel, mut step) = (vec![], vec![]);
@@ -119,6 +126,7 @@ pub(super) fn values(meta: &Meta, held: &Meta, queries: &[(&str, Query)]) -> Res
     Ok(Narrowing {
         preds,
         logged: Some((selection, Step::Values(step))),
+        labels,
     })
 }
 
@@ -161,6 +169,7 @@ pub(super) fn samples(meta: &Meta, queries: &[(&str, Samples)]) -> Result<Narrow
     Ok(Narrowing {
         preds: vec![],
         logged: Some((selection, Step::Samples(kept))),
+        labels: vec![],
     })
 }
 
@@ -264,6 +273,11 @@ impl<'a> Names<'a> {
             );
         }
         Err(refused(message))
+    }
+
+    /// Whether some row holds a coordinate of this name as text.
+    fn text(&self, name: &str) -> bool {
+        (self.meta.coords.iter()).any(|c| &*c.name == name && &*c.kind == Family::Str.kind())
     }
 
     /// The kinds an attr's values are held as; text alone for the path.

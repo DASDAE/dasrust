@@ -118,11 +118,12 @@ fn spool_query_in(value: &Bound<'_, PyAny>) -> PyResult<Query> {
     }
     let set = value.is_instance_of::<PySet>() || value.is_instance_of::<PyFrozenSet>();
     if value.is_instance_of::<PyList>() || set {
-        if let Ok(mut labels) = value.extract::<Vec<String>>() {
+        let items = value.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+        let texts = items.iter().map(|item| item.extract::<String>());
+        if let Ok(mut labels) = texts.collect::<PyResult<Vec<_>>>() {
             labels.sort();
             return Ok(Query::In(labels));
         }
-        let items = value.try_iter()?.collect::<PyResult<Vec<_>>>()?;
         let list = PyList::new(value.py(), items)?;
         return Ok(Query::Value(given_value(list.as_any())?));
     }

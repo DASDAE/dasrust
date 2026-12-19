@@ -252,6 +252,12 @@ Where the Rust API matches text, a string is a Unix-style glob pattern, one with
 
 Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`.
 
+### A spool selects its text coordinates by text
+
+Text on a spool's text coordinate keeps the members whose coordinate holds a label it matches, by the rule above, each member trimmed to those labels as `Patch::select` trims it, so a spool of miniSEED traces selects by `station="AB*"` as `Stream.select` does (DASDAE/dascore#1833). dascore refuses text on a spool's coordinate (`InvalidSpoolQueryError`, ranges only) and reads a list there as a range: two items select nothing of text, or raise `String coordinates do not support range selection.` once rows are read, and any other count raises `ParameterError`. Text on a coordinate no row holds as text is refused in both.
+
+Tests: `tests/rust_api/test_spool.py::TestDeviations::test_text_selects_a_spools_text_coordinates`, `tests/rust_api/test_spool.py::TestDeviations::test_rows_of_several_labels_are_trimmed`, `tests/rust_api/test_spool.py::TestDeviations::test_read_traces_select_by_their_codes`, and `crates/dasrust/tests/spool.rs::text_selects_text_coordinates_by_one_glob_rule`, `crates/dasrust/tests/spool.rs::rows_of_several_labels_are_trimmed_to_those_matching`.
+
 ## Errors and warnings
 
 ### Incidental exceptions match by class of failure

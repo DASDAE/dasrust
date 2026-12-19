@@ -233,6 +233,43 @@ def _assert_spool(
         _assert_patch(Outcome(got), Outcome(patch))
 
 
+def _matched(patch, name, query):
+    """The labels of a patch's text coordinate a text matches, as `fnmatch`
+    reads its patterns, `[^` as `[!`.
+    """
+    texts = [query] if isinstance(query, str) else list(query)
+    patterns = [t.replace("[^", "[!") for t in texts]
+    labels = [str(x) for x in np.asarray(patch.coords.get_array(name)).ravel()]
+    return [x for x in labels if any(fnmatchcase(x, p) for p in patterns)]
+
+
+def _same_members(rust, patches):
+    """The Rust spool's length and members are these patches, in order."""
+    count, members, _ = rust
+    assert count == len(patches)
+    for got, patch in zip(members, patches, strict=True):
+        _assert_patch(Outcome(got), Outcome(patch))
+
+
+def _stationed(stations, k):
+    """A `(channel, time)` patch, a station along each channel, starting
+    `k` minutes after START.
+    """
+    return dasrust.Patch(
+        data=np.arange(3.0 * len(stations)).reshape(len(stations), 3) + 100 * k,
+        coords={
+            "channel": np.arange(len(stations)),
+            "time": dasrust.get_coord(
+                start=START + np.timedelta64(60 * k, "s"),
+                step=np.timedelta64(1, "s"),
+                shape=(3,),
+            ),
+            "station": ("channel", np.array(stations)),
+        },
+        dims=("channel", "time"),
+    )
+
+
 def _expressible(value) -> bool:
     """Whether a selector is one the Rust API states."""
     if isinstance(value, str) or value is None:
@@ -657,8 +694,8 @@ class TestRefusals:
         "queries",
         [
             {"nope": 1},
-            {"source_id": "FDSN:*"},
-            {"location": "00"},
+            {"time": "0*"},
+            {"time": "00"},
             {"time": 5},
             {"time": START},
             {"time": True},
@@ -673,17 +710,17 @@ class TestRefusals:
         ],
     )
     def test_selectors(self, queries):
-        """Unknown names; a coordinate given other than a range, as seis's
-        codes are on read traces; ranges of no bound, of two kinds or
-        reversed; values the index cannot type.
+        """Unknown names; a coordinate of no text given other than a range;
+        ranges of no bound, of two kinds or reversed; values the index
+        cannot type.
         """
         _assert_spool(_traces(0), queries)
 
     def test_membership_on_a_coordinate(self):
-        """Labels a coordinate is one of, as a set states them: the Rust
-        API shows them as a list.
+        """Labels a coordinate of no text is one of, as a set states them:
+        the Rust API shows them as a list.
         """
-        _assert_spool(_traces(0), {"seed_channel": {"BHZ", "HHZ"}}, message=False)
+        _assert_spool(_traces(0), {"time": {"BHZ", "HHZ"}}, message=False)
 
     def test_unknown_names_hint_where_codes_moved(self):
         """The hint dascore gives for the attrs its 0.1 releases held."""
@@ -746,6 +783,75 @@ class TestDeviations:
         patches = [dasrust.get_example_patch().update_attrs(shot=START)]
         assert self._held(patches, {"shot": "2024-01-02"}) == (1, 0)
         assert self._held(patches, {"shot": START}) == (1, 1)
+
+    @pytest.mark.parametrize(
+        "queries",
+        [
+            {"source_id": "FDSN:*_S01*"},
+            {"seed_channel": "BHZ"},
+            {"seed_channel": {"BHZ", "HH*"}},
+            {"location": ["0?", "1*"]},
+            {"location": ["00", "1?", "x"]},
+            {"source_id": "FDSN:*_S0[!1]*"},
+            {"location": ""},
+            {"source_id": "FDSN:??_S0[^1]*", "seed_channel": "?HZ"},
+            {"seed_channel": "nope"},
+        ],
+    )
+    def test_text_selects_a_spools_text_coordinates(self, queries):
+        """Text on a text coordinate keeps the members holding a label it
+        matches (dascore#1833), as `fnmatch` reads it, and a later
+        selection narrows them. dascore refuses text there, and reads a
+        list as a range, which keeps none of these. The traces' network
+        and station are attrs too, which a name selects first.
+        """
+        patches = _traces(0, count=40)
+        names = queries.items()
+        kept = [p for p in patches if all(_matched(p, n, q) for n, q in names)]
+        python = run(lambda: list(dasrust.spool(patches).select(**queries)))
+        assert python.error is not None or (python.value == [] != kept)
+        _same_members(RUST.spool(patches, [(queries, False)]), kept)
+        later = {"time": (START + np.timedelta64(300, "s"), None)}
+        steps = [(queries, False), (later, False)]
+        narrowed = list(dasrust.spool(kept).select(**later)) if kept else []
+        _same_members(RUST.spool(patches, steps), narrowed)
+
+    @pytest.mark.parametrize(
+        "query", ["AB*", "CD01", "*[^1]", "?D0?", ["AB01", "CD02"]]
+    )
+    @pytest.mark.parametrize("members", ["iter", "load_all"])
+    def test_rows_of_several_labels_are_trimmed(self, query, members):
+        """A text keeps the members holding a label it matches, each
+        trimmed to those labels as its own select trims it (dascore#1833).
+        """
+        stations = [
+            ["AB01", "AB02", "CD01"],
+            ["CD01", "CD02"],
+            ["AB03"],
+            ["CD03", "AB04"],
+        ]
+        patches = [_stationed(s, k) for k, s in enumerate(stations)]
+        held = [p for p in patches if _matched(p, "station", query)]
+        trimmed = [p.select(station=query) for p in held]
+        steps = [({"station": query}, False)]
+        _same_members(RUST.spool(patches, steps, False, members), trimmed)
+        later = {"time": (START + np.timedelta64(61, "s"), None)}
+        rust = RUST.spool(patches, [*steps, (later, False)], True, members)
+        _same_members(rust, list(dasrust.spool(trimmed).select(**later)))
+
+    def test_read_traces_select_by_their_codes(self):
+        """Read traces select by their text coordinates, members lazy until
+        loaded (dascore#1833).
+        """
+        path = _read_path("etna_9n_3chan_10s.mseed")
+        patches = list(dasrust.read(path))
+        kept = [p for p in patches if _matched(p, "station", "0006[!7]")]
+        assert 0 < len(kept) < len(patches)
+        steps = [({"station": "0006[!7]"}, False)]
+        for members, lazy in [("iter", True), ("load_all", False)]:
+            rust = RUST.spool([], steps, False, members, path)
+            _same_members(rust, kept)
+            assert rust[2] is lazy
 
     @pytest.mark.parametrize(
         ("query", "kept"),

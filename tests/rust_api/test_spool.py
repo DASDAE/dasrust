@@ -214,7 +214,7 @@ def _assert_spool(
     whose patches dasrust's read gave as `patches`; its members are made by
     `members`, and each spool's members are read after it where `realize`.
     """
-    steps = [(q, False) if isinstance(q, dict) else q for q in steps]
+    steps = _stepped(steps)
     rust = run(RUST.spool, patches, steps, realize, members, path)
     python = _python(patches, steps, realize, members)
     if python.error is not None:
@@ -712,12 +712,17 @@ class TestRefusals:
             {"network": [np.nan]},
             {"network": [None]},
             {"time": (np.nan, None)},
+            {"channel": ["0"]},
+            {"channel": [0]},
+            {"channel": []},
+            {"time": ["0", "1", "2"]},
+            {"time": [0, 1, 2]},
         ],
     )
     def test_selectors(self, queries):
-        """Unknown names; a coordinate of no text given other than a range;
-        ranges of no bound, of two kinds or reversed; values the index
-        cannot type.
+        """Unknown names; a coordinate of no text given other than a range,
+        or a list of other than two items; ranges of no bound, of two kinds
+        or reversed; values the index cannot type.
         """
         _assert_spool(_traces(0), queries)
 
@@ -764,6 +769,26 @@ class TestDeviations:
         assert len(dasrust.spool(patches).select(time=(0, 2e9))) == 1
         with pytest.raises(TypeError, match="does not select labels of datetime64"):
             RUST.spool(patches, [({"time": (0, 2e9)}, False)])
+
+    @pytest.mark.parametrize("items", [["0", "1"], [0, 1]])
+    def test_two_items_on_a_coordinate_are_no_range(self, items):
+        """A list of two items on a coordinate of no text is its range's ends
+        to dascore; the Rust API refuses it as it refuses membership.
+        """
+        python = _python(_traces(0), [({"channel": items}, False)])
+        assert python.error is None
+        with pytest.raises(dasrust.exceptions.InvalidSpoolQueryError):
+            RUST.spool(_traces(0), [({"channel": items}, False)])
+
+    def test_a_set_on_a_coordinate_is_a_list(self):
+        """A set of labels on a coordinate of no text is membership, which
+        dascore refuses; the Rust API takes its labels as a list, which
+        dascore refuses where it holds other than two.
+        """
+        python = _python(_traces(0), [({"channel": {"0"}}, False)])
+        assert isinstance(python.error, dasrust.exceptions.InvalidSpoolQueryError)
+        with pytest.raises(dasrust.exceptions.ParameterError, match="length 2"):
+            RUST.spool(_traces(0), [({"channel": {"0"}}, False)])
 
     def test_numbers_select_times_no_member_left_holds(self):
         """The refusal is judged on the members a selection kept: where none

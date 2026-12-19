@@ -422,6 +422,18 @@ fn selectors_are_refused_at_select_as_dascore_refuses_them() {
     let (kind, message) = refusal(spool.select(&[("time", Query::Glob("HH*".into()))]));
     assert_eq!(kind, Kind::InvalidSpoolQuery);
     assert!(message.ends_with("Got 'HH*'."), "{message}");
+    // labels, which dascore takes as a list, a range's two ends
+    let (kind, message) = refusal(spool.select(&[("time", Query::In(vec!["0".into()]))]));
+    assert_eq!(kind, Kind::Parameter);
+    assert_eq!(
+        message,
+        "Coordinate range for 'time' must be a length 2 sequence."
+    );
+    let two = Query::In(vec!["0".into(), "1".into()]);
+    assert_eq!(
+        refusal(spool.select(&[("time", two)])).0,
+        Kind::InvalidSpoolQuery
+    );
     let open = Range::new(End::Open, End::Open);
     let (kind, message) = refusal(spool.select(&[("station", open.into())]));
     assert_eq!(kind, Kind::InvalidSpoolQuery);

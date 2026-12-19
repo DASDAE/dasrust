@@ -52,7 +52,9 @@ impl Dense {
 
     /// The array viewing `buffer` from `offset`, refused where an element
     /// would lie outside it, or where it has more elements than can be
-    /// addressed (`addressable`).
+    /// addressed (`addressable`). An empty array has no element to place,
+    /// so its offset is taken as 0: its first element's address is the
+    /// buffer's, never a pointer outside it.
     pub fn viewing(
         buffer: Buffer,
         offset: usize,
@@ -63,8 +65,10 @@ impl Dense {
         if shape.len() != strides.len() || !addressable(&shape, itemsize) {
             return None;
         }
+        let empty = shape.contains(&0);
+        let offset = if empty { 0 } else { offset };
         let (low, high) = reach(itemsize, &shape, &strides)?;
-        let inside = low == high
+        let inside = empty
             || (isize::try_from(offset).ok())
                 .and_then(|at| Some((at.checked_add(low)?, at.checked_add(high)?)))
                 .is_some_and(|(first, end)| first >= 0 && end as usize <= buffer.len());
@@ -100,10 +104,14 @@ impl Dense {
     }
 
     /// The array with its axes past the first `ndim` dropped; refused
-    /// where that shows an element outside the buffer, as dropping an axis
-    /// of length 0 can.
+    /// where that shows an element, as dropping an axis of length 0 can,
+    /// since an empty array's elements have no place.
     pub fn truncated(self, ndim: usize) -> Option<Dense> {
         let (mut shape, mut strides) = (self.shape, self.strides);
+        let (kept, dropped) = shape.split_at(ndim.min(shape.len()));
+        if dropped.contains(&0) && !kept.contains(&0) {
+            return None;
+        }
         shape.truncate(ndim);
         strides.truncate(ndim);
         Dense::viewing(self.buffer, self.offset, shape, strides, self.itemsize)
@@ -162,10 +170,15 @@ impl Dense {
     /// The bytes of a C-contiguous array, in order; None for any other.
     pub fn bytes(&self) -> Option<&[u8]> {
         let len = self.size() * self.itemsize;
+        if !self.is_c_contiguous() {
+            return None;
+        }
+        if len == 0 {
+            return Some(&[]);
+        }
         // SAFETY: a contiguous array's elements are its `len` bytes from
-        // the first, inside the buffer (`viewing`).
-        self.is_c_contiguous()
-            .then(|| unsafe { std::slice::from_raw_parts(self.ptr(), len) })
+        // the first, inside the buffer (`viewing`), so the pointer is in it.
+        Some(unsafe { std::slice::from_raw_parts(self.ptr(), len) })
     }
 
     /// The elements of a C-contiguous array of `T`, aligned for it.
@@ -308,6 +321,18 @@ mod tests {
         assert!(Dense::viewing(buffer, usize::MAX, vec![1], vec![4], 4).is_none());
         assert!(addressable(&[0, isize::MAX as usize], 1));
         assert!(!addressable(&[0, isize::MAX as usize, 2], 1));
+    }
+
+    #[test]
+    fn an_empty_array_points_into_its_buffer() {
+        // an offset that would place the first element at address 0
+        let buffer = Buffer::from_vec(vec![0u8]);
+        let offset = 0usize.wrapping_sub(buffer.as_ptr() as usize);
+        let empty = Dense::viewing(buffer.clone(), offset, vec![0], vec![1], 1).unwrap();
+        assert_eq!(empty.ptr(), buffer.as_ptr());
+        assert_eq!(empty.bytes(), Some(&[][..]));
+        let none = Dense::from_values(Vec::<f64>::new(), vec![0, 3]);
+        assert_eq!(none.values::<f64>(), Some(&[][..]));
     }
 
     #[test]

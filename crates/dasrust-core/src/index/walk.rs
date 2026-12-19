@@ -327,7 +327,7 @@ impl Walker<'_> {
                 Unit::Unmeasured => Item::Node(usize::MAX),
                 Unit::No => {
                     let canon = if p.link {
-                        match fs::canonicalize(&p.path) {
+                        match crate::path::canonical(&p.path) {
                             Ok(c) => Some(c),
                             Err(e) if gone(&e) => None,
                             Err(e) => {
@@ -452,7 +452,7 @@ pub fn walk(
                 _ => {}
             }
         }
-        let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let canon = crate::path::canonical(&path).unwrap_or_else(|_| path.clone());
         let at = walker.nodes.len();
         walker.nodes.push(Node {
             path,

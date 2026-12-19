@@ -229,8 +229,8 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
             .ok()
             .map(Path::to_path_buf)
             .or_else(|| {
-                let root = root.canonicalize().ok()?;
-                let map = map_dir.canonicalize().ok()?;
+                let root = crate::path::canonical(root).ok()?;
+                let map = crate::path::canonical(&map_dir).ok()?;
                 map.strip_prefix(root).ok().map(Path::to_path_buf)
             });
         if let Some(relative) = relative {

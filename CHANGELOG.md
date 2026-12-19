@@ -4,6 +4,10 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, a directory spool's patches and index rows carry the ids `read`, `scan` and dascore give the same file. The engine hashed each file's verbatim path (`\\?\C:\data\a.h5`) where dascore hashes the path Python resolves (`C:\data\a.h5`, and `\\server\share\a.h5` on a share or a network drive). The Rust API's `read` and `scan` give those ids too.
+
 ## [0.0.1] - 2026-12-19
 
 The first release.

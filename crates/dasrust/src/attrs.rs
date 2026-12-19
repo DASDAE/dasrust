@@ -104,6 +104,15 @@ impl Attrs {
     pub fn is_complete(&self) -> bool {
         self.complete
     }
+
+    /// Attributes a read built, in order, complete where they equal
+    /// dascore's validated ones.
+    pub(crate) fn stated(entries: Vec<(Arc<str>, Value)>, complete: bool) -> Attrs {
+        Attrs {
+            entries: Arc::new(entries),
+            complete,
+        }
+    }
 }
 
 impl<K: AsRef<str>, V: Into<Value>> FromIterator<(K, V)> for Attrs {

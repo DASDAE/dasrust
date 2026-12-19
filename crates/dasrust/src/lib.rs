@@ -11,6 +11,7 @@ mod coords;
 mod data;
 mod error;
 mod patch;
+mod read;
 mod select;
 
 pub use attrs::{Attrs, Value};
@@ -18,6 +19,8 @@ pub use coords::{MAX_INDEX_RUNS, Number, exact_time, labels, manager, range};
 pub use data::{Data, Element};
 pub use error::{Error, Result};
 pub use patch::Patch;
+pub use read::detect::{READERS, Reader, Snapped, order as detection_order};
+pub use read::{MAX_SHIFT, base_attrs, get_format, read, scan};
 pub use select::{End, Indexer, Range, select_indexers};
 
 pub use dasrust_core::coords::Coord;

@@ -12,8 +12,8 @@ use dasrust_core::values::text::py_repr;
 pub enum Error {
     /// A file that could not be opened or read.
     Io(std::io::Error),
-    /// A file no native reader reads.
-    Unsupported { path: PathBuf },
+    /// A file no native reader reads, and why.
+    Unsupported { path: PathBuf, why: String },
     /// A file a native reader refused, and why.
     Declined { path: PathBuf, why: String },
     /// A file whose format a detector cannot tell without asking dascore.
@@ -49,7 +49,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Io(e) => write!(f, "{e}"),
-            Error::Unsupported { path } => write!(f, "No reader reads {}.", path.display()),
+            Error::Unsupported { path, why } => {
+                write!(f, "No native reader reads {}: {why}.", path.display())
+            }
             Error::Declined { path, why } => write!(f, "{} was not read: {why}.", path.display()),
             Error::Undecided { path, why } => {
                 write!(f, "The format of {} is undecided: {why}.", path.display())

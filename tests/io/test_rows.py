@@ -112,7 +112,7 @@ class TestNativeRows:
             expected = _rows(spool, native=False)
             _natively(monkeypatch)
             actual = _rows(spool, native=True)
-        assert expected.error is None and len(expected.value) == 26
+        assert expected.error is None and len(expected.value) == 29
         assert_same(expected, actual)
 
     def test_file_spools(self, folder, monkeypatch):
@@ -352,7 +352,7 @@ class TestRowsMade:
         kept = {k: v for k, v in config.items() if k != "max_shift"}
         with dascore.config_context(**kept):
             decodes = self._compare(spool, monkeypatch, ids=not kept)
-        assert sum(map(len, decodes.values())) == 3 * 23
+        assert sum(map(len, decodes.values())) == 3 * 26
 
     def test_positions(self, runs, monkeypatch):
         """Every member handed out by position."""

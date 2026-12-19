@@ -27,6 +27,7 @@ NATIVE_FILES = (
     "PoroTomo_iDAS_1.h5",
     "sample_tdms_file_v4713.tdms",
     "small_channel_patch.sgy",
+    "etna_9n_3chan_10s.mseed",
 )
 
 

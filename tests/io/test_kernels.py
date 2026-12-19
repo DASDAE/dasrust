@@ -38,6 +38,7 @@ READERS = {
     ("Silixa_H5", "2"): "silixa_h5_ingv_1.h5",
     ("Silixa_H5", "3"): "silixa_h5_idas2_1.h5",
     ("TDMS", "4713"): "sample_tdms_file_v4713.tdms",
+    ("MSEED", "2"): "etna_9n_3chan_10s.mseed",
     ("segy", "1.0"): "conoco_segy_1.sgy",
     ("segy", "2.1"): "small_channel_patch.sgy",
     ("APSensing", "10"): "ap_sensing_1.hdf5",
@@ -189,6 +190,7 @@ class TestWindowReads:
             ("DASHDF5", "1.0"),
             ("Silixa_H5", "3"),
             ("TDMS", "4713"),
+            ("MSEED", "2"),
         ],
     )
     def test_time_window(self, reader):

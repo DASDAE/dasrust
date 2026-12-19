@@ -9,7 +9,7 @@ use dasrust_core::kernels::design;
 use dasrust_core::kernels::filter::Sections;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt};
+use pyo3::types::{PyDict, PyFloat, PyInt};
 
 use super::patch::{answer, patch_in, raised};
 use crate::errors::to_py;

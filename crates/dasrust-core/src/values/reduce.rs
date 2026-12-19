@@ -39,6 +39,16 @@ pub fn mean(a: &[f64]) -> f64 {
     pairwise_sum(a) / a.len() as f64
 }
 
+/// `np.mean` of int64 values, which numpy casts and sums a buffer at a time.
+pub fn mean_of_ints(a: &[i64]) -> f64 {
+    const BUFFER: usize = 8192;
+    let sum = a.chunks(BUFFER).fold(0.0, |sum, chunk| {
+        let cast: Vec<f64> = chunk.iter().map(|&x| x as f64).collect();
+        sum + pairwise_sum(&cast)
+    });
+    sum / a.len() as f64
+}
+
 /// `np.percentile(a, q)` with the linear method, of values without NaN;
 /// None for none.
 fn percentile(a: &[f64], q: f64) -> Option<f64> {
@@ -85,6 +95,7 @@ mod tests {
         assert_eq!(pairwise_sum(&[0.1; 1000]), 100.000_000_000_000_01);
         assert_eq!(pairwise_sum(&[1.0, 2.0, 3.0]), 6.0);
         assert_eq!(mean(&[1.0, 2.0, 3.0, 4.0]), 2.5);
+        assert_eq!(mean_of_ints(&[1, 2, 3, 4]), 2.5);
     }
 
     #[test]

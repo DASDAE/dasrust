@@ -1,0 +1,310 @@
+//! `Patch.differentiate` and `Patch.integrate`.
+
+use std::sync::Arc;
+
+use dasrust_core::coords::Coord;
+use dasrust_core::coords::build::{self, Snap};
+use dasrust_core::coords::index::stored;
+use dasrust_core::error::Kind;
+use dasrust_core::kernels::calculus::{self, Gaps, Spacing};
+use dasrust_core::kernels::lanes::{self, Sample};
+use dasrust_core::kernels::missing;
+use dasrust_core::kernels::ops::{Along, Float};
+use dasrust_core::kernels::sum;
+use dasrust_core::manager::CoordManager;
+use dasrust_core::manager::reshape::nested;
+use dasrust_core::manager::update::{Update, drop_associated, update};
+use dasrust_core::units::{self, registry::Reads};
+use dasrust_core::values::reduce;
+use dasrust_core::values::{Column, Num};
+use ndarray::ArrayD;
+
+use super::call::{Arg, Call};
+use super::rate::{Spaced, spaced, unsegmented};
+use super::refused;
+use crate::attrs::{Attrs, Value};
+use crate::coords::MAX_INDEX_RUNS;
+use crate::data::Data;
+use crate::error::{Error, Result};
+use crate::patch::Patch;
+
+/// The options of `Patch::differentiate`, dascore's defaults by `Default`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Differentiate {
+    /// How many samples apart those of each difference lie; 1 by default.
+    pub step: usize,
+}
+
+impl Default for Differentiate {
+    fn default() -> Differentiate {
+        Differentiate { step: 1 }
+    }
+}
+
+impl Differentiate {
+    pub fn step(mut self, step: usize) -> Differentiate {
+        self.step = step;
+        self
+    }
+}
+
+/// The options of `Patch::integrate`, dascore's defaults by `Default`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Integrate {
+    /// Whether to integrate from each trace's first sample to its last,
+    /// leaving one; the integral up to each sample by default.
+    pub definite: bool,
+}
+
+impl Integrate {
+    pub fn definite(mut self, definite: bool) -> Integrate {
+        self.definite = definite;
+        self
+    }
+}
+
+impl Patch {
+    /// The first derivative along a dimension, or along several in turn,
+    /// all of them where `dims` is empty (`Patch.differentiate`): central
+    /// differences by the labels' spacing, even or not, and second-order
+    /// one-sided ones at the ends. dascore's other orders of accuracy,
+    /// which findiff makes, are not offered. The data units are divided by
+    /// the dimensions', and `data_type` names the derivative where dascore
+    /// has a name for it.
+    ///
+    /// ```
+    /// # use dasrust::{Attrs, Data, Ratio, exact_time, manager};
+    /// use dasrust::{Differentiate, Patch};
+    /// # let time = exact_time(0, Ratio::from_integer(500_000_000), 4)?;
+    /// # let coords = manager(&["time"], vec![("time", None, time)])?;
+    /// # let data = Data::from_vec(vec![0.0, 1.0, 2.0, 3.0], vec![4])?;
+    /// # let patch = Patch::new(data, coords, Attrs::new())?;
+    ///
+    /// let rate = patch.differentiate(&["time"], &Differentiate::default())?;
+    /// # assert!(rate.view::<f64>()?.iter().all(|v| *v == 2.0));
+    /// # Ok::<(), dasrust::Error>(())
+    /// ```
+    pub fn differentiate(&self, dims: &[&str], options: &Differentiate) -> Result<Patch> {
+        let axes = self.axes(dims, "differentiate")?;
+        if options.step > 1 && axes.len() > 1 {
+            let message = "Step in patch.differentiate can only be used along one axis.";
+            return Err(refused(Kind::Parameter, message));
+        }
+        let step = options.step.max(1);
+        let attrs = self.calculated(&axes, true)?;
+        let shape = self.shape();
+        if axes.iter().any(|along| shape[along.axis] < 3 * step) {
+            let message = "Shape of array too small to calculate a numerical gradient, at least \
+                (edge_order + 1) elements are required.";
+            return Err(refused(Kind::Value, message));
+        }
+        let (mut dense, float) = self.data().floats()?;
+        for Along1 { axis, spaced, .. } in &axes {
+            let out = match (spaced, float) {
+                (&Spaced::Step(dx, wide), _) => {
+                    let spacing = Spacing { dx, wide };
+                    let op = Along::Differentiate { spacing, step };
+                    missing::along(&op, *axis, &dense, float)
+                }
+                (Spaced::Labels(labels), Float::F32) => lanes::view::<f32>(&dense)
+                    .map(|x| calculus::derivative_over(&x, *axis, labels, step))
+                    .map(lanes::dense_of),
+                (Spaced::Labels(labels), _) => lanes::view::<f64>(&dense)
+                    .map(|x| calculus::derivative_over(&x, *axis, labels, step))
+                    .map(lanes::dense_of),
+            };
+            dense = out.expect("floats the engine reads in place");
+        }
+        let data = Data::made(dense, float)?;
+        let call = Call::new("differentiate", "1.3")
+            .given("dim", named(dims))
+            .option("order", Arg::Int(2), Arg::Int(2))
+            .option("step", Arg::Int(options.step as i64), Arg::Int(1));
+        Ok(self.processed(&attrs, self.coords().clone(), data, &call))
+    }
+
+    /// The integral along a dimension, or along several in turn, all of
+    /// them where `dims` is empty, by the trapezoidal rule
+    /// (`Patch.integrate`): up to each sample, or a definite one, which
+    /// leaves the dimension one sample at the mean of its labels, their
+    /// extremes kept as `pre_integrate_{dim}_min` and `_max`. A NaN is a
+    /// missing sample: what lies beside it adds nothing, and it stays NaN.
+    /// The data units are multiplied by the dimensions', and `data_type`
+    /// names the integral where dascore has a name for it.
+    pub fn integrate(&self, dims: &[&str], options: &Integrate) -> Result<Patch> {
+        let axes = self.axes(dims, "integrate")?;
+        let coords = match options.definite {
+            true => collapsed(self.coords(), &axes)?,
+            false => self.coords().clone(),
+        };
+        let attrs = self.calculated(&axes, false)?;
+        let data = integrated(self.data(), &axes, options.definite)?;
+        let call = Call::new("integrate", "1.4")
+            .given("dim", named(dims))
+            .option("definite", Arg::Bool(options.definite), Arg::Bool(false));
+        Ok(self.processed(&attrs, coords, data, &call))
+    }
+
+    /// The dimensions a call names, every one where it names none.
+    fn axes(&self, dims: &[&str], caller: &str) -> Result<Vec<Along1>> {
+        let dims: Vec<String> = match dims {
+            [] => self.dims().to_vec(),
+            dims => dims.iter().map(|d| d.to_string()).collect(),
+        };
+        for dim in &dims {
+            unsegmented(self.coords(), dim, caller)?;
+        }
+        let along = |dim: String| {
+            let spaced = spaced(self.coords(), &dim)?;
+            let axis = self.coords().axis(&dim)?;
+            Ok(Along1 { dim, axis, spaced })
+        };
+        dims.into_iter().map(along).collect()
+    }
+
+    /// The attrs of a derivative or an integral over dimensions, its units
+    /// (`_get_data_units_from_dims`) and what it is
+    /// (`_get_data_type_from_dims`).
+    fn calculated(&self, axes: &[Along1], derivative: bool) -> Result<Attrs> {
+        let mut attrs = self.attrs().clone();
+        if let Some(Value::Str(held)) = attrs.get("data_units").filter(|u| **u != "".into()) {
+            let mut over = vec![];
+            for along in axes {
+                over.extend(self.coords().coord(&along.dim)?.units().cloned());
+            }
+            let over: Vec<&str> = over.iter().map(|units| &**units).collect();
+            if !over.is_empty() {
+                let joined = units::joined(held, derivative, &over, &mut Reads::default());
+                let units = joined.ok_or_else(|| Error::NeedsDascore {
+                    why: format!("the units of the data, {held}, are pint's to join"),
+                })?;
+                attrs = attrs.restated("data_units", units.into());
+            }
+        }
+        let kind = match attrs.get("data_type") {
+            Some(Value::Str(kind)) => axes.iter().try_fold(kind.to_string(), |kind, along| {
+                calculated_type(&kind, &along.dim, derivative)
+            }),
+            _ => None,
+        };
+        Ok(attrs.restated("data_type", kind.unwrap_or_default().into()))
+    }
+}
+
+/// A dimension calculated along.
+struct Along1 {
+    dim: String,
+    axis: usize,
+    spaced: Spaced,
+}
+
+/// The dimensions as dascore's `dim` names them.
+fn named(dims: &[&str]) -> Arg {
+    match dims {
+        [] => Arg::Null,
+        [dim] => (*dim).into(),
+        dims => Arg::Tuple(dims.iter().map(|dim| (*dim).into()).collect()),
+    }
+}
+
+/// What a derivative of data of `kind` along a dimension is, or an
+/// integral, where dascore has a name for it.
+fn calculated_type(kind: &str, dim: &str, derivative: bool) -> Option<String> {
+    // each a quantity and its derivative
+    const PAIRS: [(&str, &str, &str); 6] = [
+        ("time", "displacement", "velocity"),
+        ("time", "velocity", "acceleration"),
+        ("time", "strain", "strain_rate"),
+        ("time", "phase", "phase_rate"),
+        ("distance", "displacement", "strain"),
+        ("distance", "velocity", "strain_rate"),
+    ];
+    let found = PAIRS.iter().find_map(|&(along, of, made)| {
+        let (from, to) = if derivative { (of, made) } else { (made, of) };
+        (along == dim && from == kind).then_some(to)
+    });
+    found.map(str::to_string)
+}
+
+/// The data integrated along each axis in turn, summed in float64 and
+/// stored in the data's float once all are.
+fn integrated(data: &Data, axes: &[Along1], definite: bool) -> Result<Data> {
+    fn run<T: Sample>(x: ArrayD<T>, axes: &[Along1], definite: bool) -> ArrayD<T> {
+        let skip = x.iter().any(|v| v.is_nan());
+        axes.iter().fold(x, |x, along| {
+            let each: Vec<f64>;
+            let gaps = match &along.spaced {
+                Spaced::Step(dx, _) => Gaps::Even(*dx),
+                Spaced::Labels(labels) => {
+                    each = labels.windows(2).map(|w| w[1] - w[0]).collect();
+                    Gaps::Each(&each)
+                }
+            };
+            match definite {
+                true => calculus::definite(&x.view(), along.axis, gaps, skip),
+                false => calculus::indefinite(&x.view(), along.axis, gaps, skip),
+            }
+        })
+    }
+    const PLACED: &str = "floats the engine reads in place";
+    let (dense, float) = data.floats()?;
+    let out = match float {
+        Float::F32 => {
+            let x = lanes::view::<f32>(&dense).expect(PLACED);
+            lanes::narrowed::<f32>(run(x.mapv(f64::from), axes, definite))
+        }
+        _ => {
+            let x = lanes::view::<f64>(&dense).expect(PLACED);
+            lanes::dense_of(run(x.to_owned(), axes, definite))
+        }
+    };
+    Data::made(out, float)
+}
+
+/// The coordinates of a definite integral (`_get_definite_coords`).
+fn collapsed(coords: &CoordManager, axes: &[Along1]) -> Result<CoordManager> {
+    let mut held = Arc::new(coords.clone());
+    let mut adds = vec![];
+    for Along1 { dim, .. } in axes {
+        let coord = coords.coord(dim)?;
+        let numeric = coord.numeric().expect("a dimension of numbers");
+        if coord.length()? > 1 {
+            held = drop_associated(&held, dim, None)?;
+        }
+        let labels = numeric.labels()?;
+        let middle = match labels {
+            Column::Time(ticks, _) => {
+                let mean = reduce::mean_of_ints(&ticks.to_vec());
+                Num::Time(
+                    mean as i64,
+                    match labels.get_or_zero() {
+                        Num::Time(_, ty) => ty,
+                        _ => unreachable!("labels of times"),
+                    },
+                )
+            }
+            // numpy's mean of float32 labels is a float32 sum's
+            Column::F32(values) => {
+                let sum = sum::pairwise(&values.values());
+                Num::f64((f64::from(sum) / values.len() as f64) as f32 as f64)
+            }
+            labels => Num::f64(reduce::mean(&labels.f64_values())),
+        };
+        let one = |value: Num| -> Result<Coord> {
+            let column = Column::from_nums(&labels.dtype(), [value]).expect("a label's number");
+            let store = Arc::new(stored(&column, &numeric.dtype));
+            let units = numeric.units.clone();
+            let made = build::from_data(store, None, Snap::Exact, units, None, MAX_INDEX_RUNS)?;
+            Ok(Coord::Numeric(made))
+        };
+        adds.push(nested(dim, vec![dim.clone()], one(middle)?));
+        for (end, value) in [("min", numeric.min()?), ("max", numeric.max()?)] {
+            let name = format!("pre_integrate_{dim}_{end}");
+            adds.push(nested(&name, vec![dim.clone()], one(value)?));
+        }
+    }
+    let made = update(&held, Update::adding(adds), MAX_INDEX_RUNS)?;
+    Ok(CoordManager::clone(&made))
+}

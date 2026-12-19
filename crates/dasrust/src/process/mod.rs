@@ -4,18 +4,28 @@
 //! kernel: the arithmetic is all in `dasrust_core::kernels`. A patch not
 //! yet read is read first, and the result is in memory.
 
+mod along;
 mod amount;
+mod calculus;
 mod call;
 mod filter;
+mod level;
 mod notch;
 mod rate;
+mod taper;
 
 pub use amount::{Amount, Band};
+pub use calculus::{Differentiate, Integrate};
 pub use filter::PassFilter;
+pub use level::{Detrend, Norm, Normalize, Trend};
+pub use taper::{Edges, Taper};
+
+pub use dasrust_core::kernels::tapers::Window;
 
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::CoordManager;
 
+use crate::attrs::Attrs;
 use crate::data::Data;
 use crate::error::Error;
 use crate::ids;
@@ -24,9 +34,10 @@ use call::Call;
 
 impl Patch {
     /// The patch an operation made of this one (`PatchProcessor._record`):
-    /// the call's line added to the history, and the data id it derives.
-    fn processed(&self, coords: CoordManager, data: Data, call: &Call) -> Patch {
-        let attrs = self.attrs().recorded(call.line());
+    /// the attrs the operation leaves, the call's line added to their
+    /// history, and the data id it derives.
+    fn processed(&self, attrs: &Attrs, coords: CoordManager, data: Data, call: &Call) -> Patch {
+        let attrs = attrs.recorded(call.line());
         let attrs = ids::restamped(&attrs, |base| ids::derived(base, &call.operation()));
         self.made(coords, attrs, data)
     }

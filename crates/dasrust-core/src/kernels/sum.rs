@@ -92,6 +92,21 @@ pub fn mean<T: Sample>(lane: ArrayView1<'_, T>, order: Order) -> T {
     T::narrow(self::lane(lane, order).wide() / lane.len() as f64)
 }
 
+/// numpy's sum of `f` of each sample but NaN (`nansum`), which adds nothing.
+pub fn valid_of<T: Sample>(lane: ArrayView1<'_, T>, order: Order, f: impl Fn(T) -> T) -> T {
+    let or_zero = |x: T| if x.is_nan() { T::zero() } else { f(x) };
+    lane_of(lane, order, or_zero)
+}
+
+/// The mean and the population standard deviation of a lane's samples but
+/// NaN (`nanmean`, `nanstd`); NaN where it holds none.
+pub fn valid_moments<T: Sample>(lane: ArrayView1<'_, T>, order: Order) -> (T, T) {
+    let count = lane.iter().filter(|x| !x.is_nan()).count() as f64;
+    let m = T::narrow(valid_of(lane, order, |x| x).wide() / count);
+    let squares = valid_of(lane, order, |x| (x - m) * (x - m));
+    (m, T::narrow(squares.wide() / count).sqrt())
+}
+
 /// numpy's population standard deviation of a lane (`nanvar`, ddof 0):
 /// the squared deviations from the mean summed as the lane is.
 pub fn std<T: Sample>(lane: ArrayView1<'_, T>, order: Order) -> T {
@@ -112,6 +127,15 @@ mod tests {
         let ordered = values.iter().fold(0.0, |a, &x| a + x);
         assert_eq!(ordered, 1.0);
         assert!(pairwise(&values) > 1.0);
+    }
+
+    #[test]
+    fn missing_samples_are_left_out() {
+        let x = ndarray::arr1(&[1.0, f64::NAN, 3.0]);
+        let (mean, std) = valid_moments(x.view(), Order::Pairwise);
+        assert_eq!((mean, std), (2.0, 1.0));
+        let none = ndarray::arr1(&[f64::NAN]);
+        assert!(valid_moments(none.view(), Order::InOrder).0.is_nan());
     }
 
     #[test]

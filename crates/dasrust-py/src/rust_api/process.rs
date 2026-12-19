@@ -1,7 +1,10 @@
 //! Processing methods of the Rust API on a dasrust patch, called as dascore
 //! calls them and answered as `patch` answers.
 
-use dasrust::{Amount, Band, PassFilter};
+use dasrust::{
+    Amount, Band, Detrend, Differentiate, Edges, Integrate, Norm, Normalize, PassFilter, Patch,
+    Taper, Trend, Window,
+};
 use dasrust_core::kernels::design;
 use dasrust_core::kernels::filter::Sections;
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -15,6 +18,14 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pass_filter, m)?)?;
     m.add_function(wrap_pyfunction!(notch_filter, m)?)?;
     m.add_function(wrap_pyfunction!(notch, m)?)?;
+    m.add_function(wrap_pyfunction!(detrend, m)?)?;
+    m.add_function(wrap_pyfunction!(demean, m)?)?;
+    m.add_function(wrap_pyfunction!(standardize, m)?)?;
+    m.add_function(wrap_pyfunction!(normalize, m)?)?;
+    m.add_function(wrap_pyfunction!(taper, m)?)?;
+    m.add_function(wrap_pyfunction!(window, m)?)?;
+    m.add_function(wrap_pyfunction!(differentiate, m)?)?;
+    m.add_function(wrap_pyfunction!(integrate, m)?)?;
     m.add_function(wrap_pyfunction!(butterworth, m)?)
 }
 
@@ -59,7 +70,7 @@ fn pass_filter<'py>(
         (Some(low), Some(high)) => Band::from((low, high)),
         (Some(low), None) => Band::above(low),
         (None, Some(high)) => Band::below(high),
-        (None, None) => return Err(PyTypeError::new_err("a band the Rust API cannot state")),
+        (None, None) => return Err(unstated("a band")),
     };
     let mut options = PassFilter::default();
     if let Some(corners) = corners {
@@ -68,7 +79,15 @@ fn pass_filter<'py>(
     if let Some(zerophase) = zerophase {
         options = options.zerophase(zerophase);
     }
-    let out = patch_in(patch)?.pass_filter(&dim, band, &options);
+    run(patch, |patch| patch.pass_filter(&dim, band, &options))
+}
+
+/// What a method gives of the patch.
+fn run<'py>(
+    patch: &Bound<'py, PyAny>,
+    method: impl FnOnce(Patch) -> dasrust::Result<Patch>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = method(patch_in(patch)?);
     answer(patch.py(), &out.map_err(|e| raised(patch.py(), e))?)
 }
 
@@ -88,16 +107,161 @@ fn notch_filter<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let mut given: Vec<(String, Amount)> = vec![];
     for (dim, at) in notches.into_iter().flat_map(|notches| notches.iter()) {
-        let at = amount_in(&at)?.ok_or_else(|| PyTypeError::new_err("a notch has a place"))?;
+        let at = amount_in(&at)?.ok_or_else(|| unstated("a notch"))?;
         given.push((dim.extract()?, at));
     }
     let given: Vec<(&str, Amount)> = (given.iter().map(|(dim, at)| (&**dim, at.clone()))).collect();
-    let held = patch_in(patch)?;
-    let out = match q.is_instance_of::<PyInt>() {
-        true => held.notch_filter(&given, q.extract::<i64>()?),
-        false => held.notch_filter(&given, q.extract::<f64>()?),
+    let whole: Option<i64> = match q.is_instance_of::<PyInt>() {
+        true => Some(q.extract()?),
+        false => None,
     };
-    answer(patch.py(), &out.map_err(|e| raised(patch.py(), e))?)
+    let quality: f64 = q.extract()?;
+    run(patch, |patch| match whole {
+        Some(q) => patch.notch_filter(&given, q),
+        None => patch.notch_filter(&given, quality),
+    })
+}
+
+/// `patch.detrend(dim, type=type)`.
+#[pyfunction]
+#[pyo3(signature = (patch, dim, r#type=None))]
+fn detrend<'py>(
+    patch: &Bound<'py, PyAny>,
+    dim: &str,
+    r#type: Option<&str>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let options = match r#type {
+        None => Detrend::default(),
+        Some("linear") => Detrend::default().trend(Trend::Linear),
+        Some("constant") => Detrend::default().trend(Trend::Constant),
+        Some(_) => return Err(unstated("a trend")),
+    };
+    run(patch, |patch| patch.detrend(dim, &options))
+}
+
+#[pyfunction]
+fn demean<'py>(patch: &Bound<'py, PyAny>, dim: &str) -> PyResult<Bound<'py, PyDict>> {
+    run(patch, |patch| patch.demean(dim))
+}
+
+#[pyfunction]
+fn standardize<'py>(patch: &Bound<'py, PyAny>, dim: &str) -> PyResult<Bound<'py, PyDict>> {
+    run(patch, |patch| patch.standardize(dim))
+}
+
+/// `patch.normalize(dim, norm=norm, window=window, samples=samples)`.
+#[pyfunction]
+#[pyo3(signature = (patch, dim, norm=None, window=None, samples=None))]
+fn normalize<'py>(
+    patch: &Bound<'py, PyAny>,
+    dim: &str,
+    norm: Option<&str>,
+    window: Option<&Bound<'py, PyAny>>,
+    samples: Option<bool>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let mut options = Normalize::default();
+    if let Some(norm) = norm {
+        options = options.norm(match norm {
+            "l1" => Norm::L1,
+            "l2" => Norm::L2,
+            "max" => Norm::Max,
+            "bit" => Norm::Bit,
+            _ => return Err(unstated("a norm")),
+        });
+    }
+    if let Some(window) = window.map(amount_in).transpose()?.flatten() {
+        options = options.window(window);
+    }
+    if let Some(samples) = samples {
+        options = options.samples(samples);
+    }
+    run(patch, |patch| patch.normalize(dim, &options))
+}
+
+/// `patch.taper(window_type=window_type, **edges)`.
+#[pyfunction]
+#[pyo3(signature = (patch, window_type=None, **edges))]
+fn taper<'py>(
+    patch: &Bound<'py, PyAny>,
+    window_type: Option<&str>,
+    edges: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (dim, value) = along(edges)?;
+    let edges = match value.extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>)>() {
+        Err(_) => amount_in(&value)?.map(Edges::both),
+        Ok((start, stop)) => match (amount_in(&start)?, amount_in(&stop)?) {
+            (Some(start), Some(stop)) => Some(Edges::each(start, stop)),
+            (Some(start), None) => Some(Edges::start(start)),
+            (None, Some(stop)) => Some(Edges::stop(stop)),
+            (None, None) => None,
+        },
+    };
+    let edges = edges.ok_or_else(|| unstated("edges"))?;
+    let options = match window_type {
+        None => Taper::default(),
+        Some(name) => Taper::default().window(named(name)?),
+    };
+    run(patch, |patch| patch.taper(&dim, edges, &options))
+}
+
+/// The samples of a window, as `dascore.utils.signal.get_window` gives them.
+#[pyfunction]
+fn window(name: &str, size: usize) -> PyResult<Vec<f64>> {
+    Ok(named(name)?.samples(size))
+}
+
+/// `patch.differentiate(dim, step=step)`.
+#[pyfunction]
+#[pyo3(signature = (patch, dim, step=None))]
+fn differentiate<'py>(
+    patch: &Bound<'py, PyAny>,
+    dim: &Bound<'py, PyAny>,
+    step: Option<usize>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let mut options = Differentiate::default();
+    if let Some(step) = step {
+        options = options.step(step);
+    }
+    let dims = dims_in(dim)?;
+    let dims: Vec<&str> = dims.iter().map(String::as_str).collect();
+    run(patch, |patch| patch.differentiate(&dims, &options))
+}
+
+/// `patch.integrate(dim, definite=definite)`.
+#[pyfunction]
+#[pyo3(signature = (patch, dim, definite=None))]
+fn integrate<'py>(
+    patch: &Bound<'py, PyAny>,
+    dim: &Bound<'py, PyAny>,
+    definite: Option<bool>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let mut options = Integrate::default();
+    if let Some(definite) = definite {
+        options = options.definite(definite);
+    }
+    let dims = dims_in(dim)?;
+    let dims: Vec<&str> = dims.iter().map(String::as_str).collect();
+    run(patch, |patch| patch.integrate(&dims, &options))
+}
+
+/// The dimensions a `dim` argument names; None names them all.
+fn dims_in(dim: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
+    if dim.is_none() {
+        return Ok(vec![]);
+    }
+    dim.extract::<String>()
+        .map(|one| vec![one])
+        .or_else(|_| dim.extract())
+}
+
+fn named(name: &str) -> PyResult<Window> {
+    let found = Window::NAMED.iter().find(|(n, _)| *n == name);
+    found.map(|(_, w)| *w).ok_or_else(|| unstated("a window"))
+}
+
+/// What the tests ask that no Rust caller can.
+fn unstated(what: &str) -> PyErr {
+    PyTypeError::new_err(format!("{what} the Rust API cannot state"))
 }
 
 /// The one dimension a call names, and what it says of it.

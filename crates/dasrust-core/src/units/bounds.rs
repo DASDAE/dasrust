@@ -1,13 +1,15 @@
-//! A filter's bounds in the inverse of a coordinate's units, as dascore
-//! reads them (`get_filter_units`): frequencies as they are, and periods or
-//! wavelengths turned into them.
+//! Quantities a caller states, as numbers of a coordinate's units
+//! (`convert_units`), and a filter's bounds in the inverse of them, as
+//! dascore reads them (`get_filter_units`): frequencies as they are, and
+//! periods or wavelengths turned into them.
 
 use super::num::Num::{self, Int};
 use super::registry::{Reads, Unit};
+use super::root::{self, convert};
 use super::terms::Terms;
-use super::{lex, print, root, tree};
+use super::{lex, print, tree};
 use crate::err;
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// A quantity as a caller gives one: a number of these units.
 pub type Given<'a> = (Num, &'a str);
@@ -96,20 +98,50 @@ fn one((value, units): Read, to: &Terms<Unit>, reads: &mut Reads) -> Option<Resu
         true => (Int(1).div(value)?, Terms::default().div(&units)?),
         false => (value, units),
     };
-    let (from, into) = (root::dims(&units, reads)?, root::dims(&target, reads)?);
-    if !from.same(&into) {
-        let msg = "Cannot convert from '{}' ({}) to '{}' ({})";
-        let refused = err!(
-            Unit,
-            msg,
-            print::named(&units)?,
-            print::dimensions(&from)?,
-            print::named(&target)?,
-            print::dimensions(&into)?,
-        );
+    Some(match mismatch(&units, &target, reads)? {
+        Some(refused) => Err(refused),
+        None => Ok((convert(value, &units, &target, reads)?, flipped)),
+    })
+}
+
+/// pint's refusal of converting units of one dimensionality to another's.
+fn mismatch(units: &Terms<Unit>, to: &Terms<Unit>, reads: &mut Reads) -> Option<Option<Error>> {
+    let (from, into) = (root::dims(units, reads)?, root::dims(to, reads)?);
+    if from.same(&into) {
+        return Some(None);
+    }
+    let msg = "Cannot convert from '{}' ({}) to '{}' ({})";
+    Some(Some(err!(
+        Unit,
+        msg,
+        print::named(units)?,
+        print::dimensions(&from)?,
+        print::named(to)?,
+        print::dimensions(&into)?,
+    )))
+}
+
+/// A quantity as a number of the units `to` (`convert_units`); None where
+/// the core leaves a unit to pint, and dascore's refusals otherwise.
+pub fn converted(given: Given, to: Option<&str>, reads: &mut Reads) -> Option<Result<Num>> {
+    let (value, units) = read(Some(given), reads)??;
+    let Some(to) = to.filter(|to| !to.is_empty()) else {
+        let msg = "Cannot convert units to_units are not specified";
+        return Some(Err(err!(Unit, msg)));
+    };
+    let target = tree::evaluate(&lex::tokens(to)?, reads)?;
+    if !target.magnitude.same(Int(1)) {
+        return None;
+    }
+    if units.same(&target.units) {
+        return Some(Ok(value));
+    }
+    if let Some(refused) = mismatch(&units, &target.units, reads)? {
         return Some(Err(refused));
     }
-    Some(Ok((root::convert(value, &units, &target, reads)?, flipped)))
+    // dascore's last factor is a quotient, so a converted int is a float
+    let value = convert(value, &units, &target.units, reads)?;
+    Some(Ok(Num::Float(value.float())))
 }
 
 /// A bound of no units refused beside units shown as `to`.
@@ -155,6 +187,25 @@ mod tests {
         assert!(one((Int(5), "m"), "10 m").is_none());
         let bare = one((Int(5), "dimensionless"), "s").unwrap().unwrap_err();
         assert!(bare.message().ends_with("You passed (5, 1 s)"));
+    }
+
+    #[test]
+    fn a_quantity_is_converted_to_the_coordinates_units() {
+        let to = |n, units, to| converted((n, units), to, &mut Reads::default()).unwrap();
+        assert!(to(Int(15), "m", Some("m")).unwrap().identical(Int(15)));
+        assert!(
+            to(Int(2), "km", Some("m"))
+                .unwrap()
+                .identical(Float(2000.0))
+        );
+        assert!(to(Int(1), "ms", Some("s")).unwrap().identical(Float(0.001)));
+        let refused = |units, target| to(Int(1), units, target).unwrap_err().message();
+        assert_eq!(
+            refused("m", Some("s")),
+            "Cannot convert from 'meter' ([length]) to 'second' ([time])"
+        );
+        let unstated = "Cannot convert units to_units are not specified";
+        assert_eq!(refused("m", None), unstated);
     }
 
     #[test]

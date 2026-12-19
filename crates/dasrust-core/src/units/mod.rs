@@ -146,6 +146,29 @@ pub fn times(number: Num, text: &str, reads: &mut Reads) -> Option<(Num, String)
     Some((number.mul(q.magnitude)?, print::pint_str(&q.units)?))
 }
 
+/// Units times, or over, the product of others, spelled as dascore spells
+/// them; None where the core leaves any to pint, or the product has a
+/// number other than one.
+pub fn joined(text: &str, over: bool, others: &[&str], reads: &mut Reads) -> Option<String> {
+    let mut held = tree::evaluate(&lex::tokens(text)?, reads)?;
+    for other in others {
+        let other = tree::evaluate(&lex::tokens(other)?, reads)?;
+        let (number, units) = match over {
+            false => (
+                held.magnitude.mul(other.magnitude),
+                held.units.mul(&other.units),
+            ),
+            true => (
+                held.magnitude.div(other.magnitude),
+                held.units.div(&other.units),
+            ),
+        };
+        (held.magnitude, held.units) = (number?, units?);
+    }
+    let shown = print::spelled(&held.units)?;
+    held.magnitude.same(Int(1)).then_some(shown)
+}
+
 /// dascore's `units_match` of two unit strings, None or "" for no units.
 pub fn matched(a: Option<&str>, b: Option<&str>, reads: &mut Reads) -> Option<bool> {
     // pint reads both before comparing, and raises on either
@@ -216,6 +239,17 @@ mod tests {
 
     fn simplest(text: Option<&str>) -> Option<Option<String>> {
         super::simplest(text, &mut Reads::default())
+    }
+
+    #[test]
+    fn units_join_and_divide() {
+        let joined =
+            |text, over, others: &[&str]| joined(text, over, others, &mut Reads::default());
+        assert_eq!(joined("m/s", true, &["s"]).unwrap(), "m / s ** 2");
+        assert_eq!(joined("m/s", false, &["s", "km"]).unwrap(), "km * m");
+        assert_eq!(joined("m", true, &["m"]).unwrap(), "dimensionless");
+        assert_eq!(joined("10 m", true, &["m"]), None);
+        assert_eq!(joined("degC", false, &["m"]), None);
     }
 
     #[test]

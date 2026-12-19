@@ -39,7 +39,10 @@ pub use merge::{Conflict, Merge, Missing, Tolerance};
 #[doc(hidden)]
 pub use merge::{KINDS, SAMPLING_TOLERANCE};
 pub use patch::Patch;
-pub use process::{Amount, Band, PassFilter};
+pub use process::{
+    Amount, Band, Detrend, Differentiate, Edges, Integrate, Norm, Normalize, PassFilter, Taper,
+    Trend, Window,
+};
 #[cfg(feature = "readers")]
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};
 #[cfg(feature = "readers")]

@@ -11,7 +11,7 @@ in the last bits, and a filtered sample by `_close`'s bounds.
 import numpy as np
 import pytest
 from dascore.units import get_quantity as q
-from scipy.signal import iirfilter, iirnotch, sos2tf, sosfilt_zi
+from scipy.signal import get_window, iirfilter, iirnotch, sos2tf, sosfilt_zi
 
 import dasrust
 from dasrust import _engine
@@ -72,15 +72,20 @@ def _patch(shape=(3, 400), dtype="float64", seed=0, dims=("distance", "time")):
     return dasrust.Patch(data=data.astype(dtype), coords=coords, dims=dims)
 
 
+def _refused_alike(rust, python):
+    """A refusal has dascore's class and message."""
+    if python.error is not None:
+        assert type(rust.error) is type(python.error)
+        assert str(rust.error) == str(python.error)
+
+
 def _check(call, patch, bound=1e-12):
     """The Rust API gives what the Python patch gives, refusals by their
     class and message.
     """
     rust, python = _both(call, patch)
     _assert_same(rust, python, _close(bound))
-    if python.error is not None:
-        assert type(rust.error) is type(python.error)
-        assert str(rust.error) == str(python.error)
+    _refused_alike(rust, python)
 
 
 class TestDesign:
@@ -406,3 +411,361 @@ class TestNotchFilter:
         _check(
             _called("notch_filter", q=2.0, time=10.0), patch.update_coords(time=times)
         )
+
+
+def _with(patch, *samples):
+    """The patch with other values at some indices."""
+    data = np.array(patch.data)
+    for index, value in samples:
+        data[index] = value
+    return patch.new(data=data)
+
+
+def _holed(patch):
+    """The patch with NaN here and there, and a trace of NaN alone."""
+    nan = np.nan
+    return _with(patch, (np.s_[0, ::7], nan), (np.s_[1, -1], nan), (2, nan))
+
+
+def _transposed(patch):
+    """The patch transposed, its data copied in C order, as the test hook
+    copies them: the order numpy sums samples in is their order in memory.
+    """
+    patch = patch.transpose()
+    return patch.new(data=np.ascontiguousarray(patch.data))
+
+
+def _uneven(patch, dim="time"):
+    """The patch with labels along `dim` on no grid."""
+    labels = np.array(patch.get_array(dim))
+    later = np.arange(len(labels)) ** 2
+    if labels.dtype.kind == "M":
+        later = later * np.timedelta64(1, "ms")
+    return patch.update_coords(**{dim: labels + later})
+
+
+def _exact(call, patch):
+    """As `_check`, its data bit for bit."""
+    rust, python = _both(call, patch)
+    _assert_same(rust, python)
+    _refused_alike(rust, python)
+
+
+SHAPES = [
+    ((400,), ("time",)),
+    ((400, 3), ("time", "distance")),
+    ((2, 400, 3), ("shot", "time", "distance")),
+    ((0, 400), ("distance", "time")),
+    ((4, 1), ("distance", "time")),
+]
+
+
+class TestDetrend:
+    """`detrend`, a line within the engine's bound of scipy's fit."""
+
+    @staticmethod
+    def _check(call, patch):
+        """The line fitted in closed form (docs/deviations.md)."""
+
+        def same(got, expected):
+            bound = 16 * np.finfo(expected.dtype).eps * 1000
+            np.testing.assert_allclose(got, expected, rtol=0, atol=bound)
+
+        rust, python = _both(call, patch)
+        _assert_same(rust, python, same)
+        _refused_alike(rust, python)
+
+    @pytest.mark.parametrize("kind", ["linear", "constant"])
+    @pytest.mark.parametrize("dtype", (*FLOATS, *INTS))
+    def test_dtypes(self, dtype, kind):
+        """Each dtype, either axis."""
+        patch = _patch(dtype=dtype)
+        self._check(_called("detrend", "time", type=kind), patch)
+        self._check(_called("detrend", "distance", type=kind), patch)
+
+    @pytest.mark.parametrize("shape, dims", [s for s in SHAPES if 0 not in s[0]])
+    def test_shapes(self, shape, dims):
+        """The default trend, of any lane."""
+        self._check(_called("detrend", "time"), _patch(shape, dims=dims))
+
+    @pytest.mark.parametrize("kind", ["linear", "constant"])
+    @pytest.mark.parametrize("dtype", FLOATS)
+    def test_missing_samples(self, dtype, kind):
+        """NaN is left out of the fit."""
+        for patch in (_patch(dtype=dtype), _patch((4, 1), dtype), _patch((3, 2))):
+            self._check(_called("detrend", "time", type=kind), _holed(patch))
+
+    def test_infinity(self):
+        """A line has no fit to one, unless dascore fits the lanes itself."""
+        patch = _with(_patch(), ((1, 5), np.inf))
+        for kind in ("linear", "constant"):
+            self._check(_called("detrend", "time", type=kind), patch)
+        self._check(_called("detrend", "time"), _with(patch, ((0, 0), np.nan)))
+
+    @pytest.mark.parametrize("shape", [(0, 400), (3, 0)])
+    def test_no_samples(self, shape):
+        """Nothing is fitted to none, where scipy's solver may raise."""
+        out = RUST.detrend(_patch(shape), "time")
+        assert out["data"].shape == shape
+
+    def test_refusals(self):
+        """A dimension the patch has not."""
+        self._check(_called("detrend", "tim"), _patch())
+
+
+class TestLevels:
+    """`demean`, `standardize` and `normalize`, bit for bit."""
+
+    CALLS = (
+        _called("demean", "time"),
+        _called("demean", "distance"),
+        _called("standardize", "time"),
+        _called("standardize", "distance"),
+        _called("normalize", "time"),
+        _called("normalize", "distance", norm="l1"),
+        _called("normalize", "time", norm="max"),
+        _called("normalize", "time", norm="bit"),
+    )
+
+    @pytest.mark.parametrize("call", CALLS)
+    @pytest.mark.parametrize("dtype", (*FLOATS, "int16", "uint8"))
+    def test_dtypes(self, call, dtype):
+        """Each dtype, whole, with samples missing, and transposed."""
+        patch = _patch(dtype=dtype)
+        for held in (patch, _transposed(patch), _patch((2, 1), dtype)):
+            _exact(call, held.update_attrs(data_type="velocity"))
+        if dtype in FLOATS:
+            _exact(call, _holed(patch))
+            _exact(call, _transposed(_holed(patch)))
+
+    @pytest.mark.parametrize("call", CALLS)
+    def test_a_flat_or_infinite_trace(self, call):
+        """A norm or a deviation of zero, and one of infinity."""
+        _exact(call, _with(_patch(), (0, 0), ((1, 4), -np.inf)))
+
+    @pytest.mark.parametrize("norm", ["l1", "l2", "max"])
+    @pytest.mark.parametrize("dtype", (*FLOATS, "int32"))
+    @pytest.mark.parametrize(
+        "window", [0.5, 0.1 * q("s"), 20 * q("ms"), 10 * q("percent"), 3.99]
+    )
+    def test_windows(self, norm, dtype, window):
+        """Gain control over windows of a length."""
+        call = _called("normalize", "time", norm=norm, window=window)
+        _exact(call, _patch(dtype=dtype))
+        if dtype in FLOATS:
+            _exact(call, _holed(_patch(dtype=dtype)))
+
+    @pytest.mark.parametrize("window", [1, 5, 399, 401, 1201])
+    def test_windows_of_samples(self, window):
+        """Counted windows, longer than the trace too, on any labels."""
+        call = _called("normalize", "time", window=window, samples=True)
+        _exact(call, _patch())
+        _exact(call, _uneven(_patch()))
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"norm": "bit", "window": 3},
+            {"window": 4, "samples": True},
+            {"window": 0, "samples": True},
+            {"window": 0},
+            {"window": -1.0},
+            {"window": 10.0},
+            {"window": 4.0},
+            {"window": 1 * q("m")},
+            {"window": 5 * q("s"), "samples": True},
+        ],
+    )
+    def test_refusals(self, kwargs):
+        """Windows that are none, even, or too long."""
+        _exact(_called("normalize", "time", **kwargs), _patch())
+        _exact(_called("normalize", "distance", window=0), _patch())
+
+    def test_uneven_labels_span_no_window(self):
+        """A length is no count of samples there."""
+        _exact(_called("normalize", "time", window=0.5), _uneven(_patch()))
+
+    @pytest.mark.parametrize("name", ["demean", "standardize", "normalize"])
+    def test_an_unknown_dimension(self, name):
+        """Refused naming the dimensions."""
+        _exact(_called(name, "tim"), _patch())
+
+
+class TestTaper:
+    """`taper`, its windows within rounding of scipy's."""
+
+    # dascore's window types but `cos` and `ramp`, other names of two of these
+    WINDOWS = (
+        "barthann",
+        "bartlett",
+        "blackman",
+        "blackmanharris",
+        "bohman",
+        "boxcar",
+        "hamming",
+        "hann",
+        "nuttall",
+        "parzen",
+        "triang",
+    )
+
+    @pytest.mark.parametrize("name", WINDOWS)
+    def test_windows_are_scipys(self, name):
+        """Symmetric windows of a few samples and many."""
+        for size in (1, 2, 3, 4, 5, 10, 101, 1000):
+            got = np.array(RUST.window(name, size))
+            expected = get_window(name, size, fftbins=False)
+            np.testing.assert_allclose(got, expected, atol=3e-15, rtol=0)
+
+    @pytest.mark.parametrize("name", WINDOWS)
+    def test_window_types(self, name):
+        """Each window's edge at both ends."""
+        _check(_called("taper", window_type=name, time=0.1), _patch())
+
+    @pytest.mark.parametrize("dtype", (*FLOATS, "int16"))
+    @pytest.mark.parametrize(
+        "edges",
+        [
+            0.05,
+            0.0,
+            0.5,
+            (0.1, 0.25),
+            (0.1, None),
+            (None, 0.1),
+            1 * q("s"),
+            0.333 * q("s"),
+            (250 * q("ms"), 1.5 * q("s")),
+            (20 * q("percent"), 12 * q("percent")),
+            (0.1, 1 * q("s")),
+        ],
+    )
+    def test_edges(self, dtype, edges):
+        """Fractions, lengths and percents of the dimension."""
+        _check(_called("taper", time=edges), _patch(dtype=dtype))
+
+    def test_other_labels(self):
+        """Along distances, reversed ones, and labels on no grid."""
+        patch = _patch((60, 50))
+        call = _called("taper", distance=(0.1, 15 * q("m")))
+        for held in (patch, patch.transpose(), _uneven(patch, "distance")):
+            _check(call, held)
+        labels = np.asarray(patch.get_array("distance"))[::-1]
+        _check(call, patch.update_coords(distance=labels))
+
+    def test_missing_samples(self):
+        """NaN stays where it is."""
+        _check(_called("taper", time=0.2), _holed(_patch()))
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"tim": 0.1},
+            {"time": 1.5},
+            {"time": 0.7},
+            {"time": (0.6, 0.6)},
+            {"time": 30 * q("s")},
+            {"time": 3 * q("m")},
+            {"time": -0.1},
+            {"time": (float("nan"), 0.1)},
+        ],
+    )
+    def test_refusals(self, kwargs):
+        """Tapers too long, overlapping, or of another kind."""
+        _check(_called("taper", **kwargs), _patch())
+
+    def test_segments(self):
+        """A gap along the dimension is refused."""
+        times = np.array(_patch().get_array("time"))
+        times[200:] += np.timedelta64(1, "s")
+        _check(_called("taper", time=0.1), _patch().update_coords(time=times))
+
+
+class TestCalculus:
+    """`differentiate` and `integrate`, bit for bit."""
+
+    UNITS = ("m/s", "m", "strain", "rad", "1/s", None, "counts", "s")
+    KINDS = ("velocity", "strain_rate", "displacement", "acceleration", "", "phase")
+
+    @pytest.mark.parametrize("dim", ["time", "distance", ("time", "distance"), None])
+    @pytest.mark.parametrize("dtype", (*FLOATS, "int16"))
+    def test_dims(self, dim, dtype):
+        """Along either dimension and both, samples missing too."""
+        patch = _patch((5, 300), dtype)
+        calls = [
+            _called("differentiate", dim),
+            _called("integrate", dim),
+            _called("integrate", dim, definite=True),
+        ]
+        for call in calls:
+            for held in (patch, _transposed(patch), _uneven(patch)):
+                _exact(call, held)
+            _exact(call, _uneven(patch, "distance"))
+            if dtype in FLOATS:
+                _exact(call, _holed(patch))
+                _exact(call, _uneven(_holed(patch)))
+
+    @pytest.mark.parametrize("step", [0, 1, 2, 3, 7])
+    @pytest.mark.parametrize("dtype", FLOATS)
+    def test_steps(self, step, dtype):
+        """Differences of samples further apart."""
+        call = _called("differentiate", "time", step=step)
+        _exact(call, _patch((3, 50), dtype))
+        _exact(call, _uneven(_patch((3, 50), dtype)))
+
+    @pytest.mark.parametrize("units", UNITS)
+    @pytest.mark.parametrize("dim", ["time", "distance", None])
+    def test_units(self, units, dim):
+        """The data units over the dimension's, and times them."""
+        patch = _patch((4, 30)).update_attrs(data_units=units)
+        patch = patch.set_units(time="s")
+        _exact(_called("differentiate", dim), patch)
+        _exact(_called("integrate", dim), patch)
+
+    @pytest.mark.parametrize("kind", KINDS)
+    @pytest.mark.parametrize("dim", ["time", "distance", None])
+    def test_data_types(self, kind, dim):
+        """A derivative's or an integral's name, where it has one."""
+        patch = _patch((4, 30)).update_attrs(data_type=kind)
+        _exact(_called("differentiate", dim), patch)
+        _exact(_called("integrate", dim), patch)
+
+    @pytest.mark.parametrize("definite", [True, False])
+    def test_shapes(self, definite):
+        """Lanes of one sample, and none."""
+        for shape in ((4, 1), (4, 2), (0, 30), (4, 8193), (2, 70000)):
+            patch = _patch(shape)
+            _exact(_called("integrate", "time", definite=definite), patch)
+
+    def test_infinity(self):
+        """An infinity reaches what numpy makes of it."""
+        infinite = (((0, 5), np.inf), ((1, 7), np.inf), ((1, 8), -np.inf))
+        patch = _with(_patch(), *infinite)
+        for call in (_called("differentiate", "time"), _called("integrate", "time")):
+            _exact(call, patch)
+        _exact(_called("integrate", "time", definite=True), patch)
+
+    def test_riders(self):
+        """What rides a dimension integrated away goes with it."""
+        patch = _patch((4, 30))
+        patch = patch.update_coords(
+            quality=("time", np.arange(30)), depth=("distance", np.arange(4.0))
+        )
+        _exact(_called("integrate", "time", definite=True), patch)
+        _exact(_called("integrate", "time"), patch)
+
+    @pytest.mark.parametrize("name", ["differentiate", "integrate"])
+    def test_refusals(self, name):
+        """Gaps, labels in no order, unknown dimensions, too few samples."""
+        patch = _patch((4, 30))
+        times = np.array(patch.get_array("time"))
+        shuffled = patch.update_coords(time=np.random.default_rng(0).permutation(times))
+        _exact(_called(name, "time"), shuffled)
+        times[20:] += np.timedelta64(1, "s")
+        _exact(_called(name, "time"), patch.update_coords(time=times))
+        _exact(_called(name, "tim"), patch)
+        _exact(_called(name, "time"), _patch((4, 2)))
+
+    def test_step_refusals(self):
+        """A step along two dimensions, and one past the samples."""
+        _exact(_called("differentiate", None, step=2), _patch())
+        _exact(_called("differentiate", "time", step=20), _patch((4, 59)))

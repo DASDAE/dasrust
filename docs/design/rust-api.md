@@ -169,8 +169,16 @@ Cost (2026-12-19, release, best of 25, a shared 24-core machine): a spool of sei
 |---|---|---|
 | `pass_filter(dim, band, &PassFilter)` | `pass_filter(dim=(low, high), corners=4, zerophase=True)` | `kernels::design` for the sections, `kernels::filter` to run them |
 | `notch_filter(&[(dim, at), ...], q)` | `notch_filter(q, dim=at, ...)` | `kernels::design` for the section, `kernels::iir` to run it |
+| `detrend(dim, &Detrend)` | `detrend(dim, type="linear")` | `Along::Detrend`, `Along::Demean` |
+| `demean(dim)`, `standardize(dim)` | the same | `Along::Demean`, `Along::Standardize` |
+| `normalize(dim, &Normalize)` | `normalize(dim, norm="l2", window=None, samples=False)` | `Along::Normalize`; over windows `kernels::agc`, on `kernels::correlate` |
+| `taper(dim, edges, &Taper)` | `taper(window_type="hann", dim=edges)` | `kernels::tapers` for the window, `Along::Taper` |
+| `differentiate(dims, &Differentiate)` | `differentiate(dim, order=2, step=1)` | `Along::Differentiate`, and `kernels::calculus` by labels |
+| `integrate(dims, &Integrate)` | `integrate(dim, definite=False)` | `kernels::calculus` |
 
-`Band` is the range of `pass_filter`: `(low, high).into()`, `Band::above(low)` or `Band::below(high)`.
+`Band` is the range of `pass_filter`: `(low, high).into()`, `Band::above(low)` or `Band::below(high)`. `Edges` is how much of each end `taper` takes: an amount for both ends, `Edges::start`, `Edges::stop` or `Edges::each`; a plain number is a fraction of the dimension's span, and a number of units a length. `dims` of `differentiate` and `integrate` names several dimensions, and none for all of them.
+
+A whole-array step runs as `Step::Along` does for the bindings. What `Step::run` leaves to numpy there (an array holding NaN or an infinity, or no sample, and lanes whose fit leaves float64) `kernels::missing` computes, as dascore's numpy kernels do.
 
 `tests/rust_api/test_process.py` runs each method through the test hooks beside dasrust's Python patch: along each axis, for each dtype, option, unit and refusal, message included, and compares the design with scipy's sections over orders and corners.
 
@@ -196,7 +204,7 @@ seis takes a release from crates.io from 0.0.1 on (`docs/releasing.md`), or pins
 - **Re-exported from the core:** `Coord`, `CoordManager`, `CoordDType`, `DType`, `Region`. Their methods are the core's, which follows dascore's Python and may change; use them through this crate's functions, `Coordinate` for a coordinate's labels.
 - **Stable from P2a:** `Spool` (`new`, `len`, `is_empty`, `get`, `iter`, `select`, `iselect`, `load_all`, `Clone`) and `Query::Value`.
 - **Added by P2c, not yet stable:** `Spool::merge(dim)` and `merge_with(dim, &Merge)`; `Merge`, `#[non_exhaustive]`, built from `Default` by its builder methods, and `Tolerance`, `Conflict` and `Missing`, non-exhaustive; `Error::Unmerged { why, output }` and `Error::NeedsDascore { why }`, non-exhaustive.
-- **Added by processing, not yet stable:** `Patch::pass_filter`, `Patch::notch_filter`, `PassFilter`, `Band` and `Amount`.
+- **Added by processing, not yet stable:** `Patch::pass_filter`, `Patch::notch_filter`, `PassFilter`, `Band` and `Amount`; `detrend`, `demean`, `standardize`, `normalize`, `taper`, `differentiate` and `integrate`, with `Detrend`, `Trend`, `Normalize`, `Norm`, `Taper`, `Window`, `Edges`, `Differentiate` and `Integrate`.
 - **Not stable:** `Data::lazy` and `Recipe`, which readers use; `relation`, hidden, the relation a memory spool of Rust patches reads, for the parity tests; `KINDS` and `SAMPLING_TOLERANCE`, hidden, the config a merge plans with, for its guard test; `READERS`, `Reader`, `Snapped`, `detection_order`, `base_attrs` and `MAX_SHIFT`, the tables reads follow, published for the parity tests.
 
 ## 4. Two implementations until the bindings move

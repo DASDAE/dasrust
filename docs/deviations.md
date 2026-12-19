@@ -242,6 +242,12 @@ A merge by a `tolerance` in steps that joins a seam wider than 1.5 steps refits 
 
 Test: `tests/rust_api/test_merge.py::TestOptions::test_tolerance_in_steps`.
 
+### A merge's riders in units only pint reads compare as text
+
+A coordinate riding the merged dimension joins where its members' units are one quantity, as dascore compares them with pint's `==`: the Rust API compares them by the units core's conversion factor, so `Hz` beside `1/s` joins, and `m` beside `km` is refused, as in dascore. Units the core leaves to pint compare as their text, so `km` beside `1000 m`, `2 m` beside `2 meter` and `degC` beside `celsius`, which dascore joins, are refused with dascore's `CoordMergeError` and message.
+
+Test: `crates/dasrust/tests/merge.rs::riders_in_units_spelled_two_ways_join`.
+
 ### A float bound of -0.0 is 0.0
 
 The Rust API states a float bound or grid term of -0.0 as 0.0, as dascore's index gives it back once dascore writes -0.0 as 0.0 (DASDAE/dascore#1834), and as dascore 1.0.0b1's does on SQLite before 3.55.0, which stores an integral REAL as an integer. On SQLite 3.55.0 or later, 1.0.0b1's index keeps the sign, so a descending float distance whose first label is -0.0 merges there from -0.0, under another id. dasrust's Python follows the SQLite its Python links until the pin includes the fix.

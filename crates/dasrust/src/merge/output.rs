@@ -17,7 +17,6 @@ use dasrust_core::manager::build::{Input, get_coord_manager};
 use dasrust_core::manager::{CoordManager, Entry};
 use dasrust_core::plan::output::Member;
 use dasrust_core::relation::defs::Bound;
-use dasrust_core::units::num::Num;
 use dasrust_core::units::{self, registry::Reads};
 
 use super::grid::{self, Regrid};
@@ -106,19 +105,22 @@ fn trimmed(plan: &Planned, m: &Member, patch: &Patch) -> Result<Patch> {
     patch.select(&[(dim, range.into())])
 }
 
-/// Whether two unit strings read as one quantity, as dascore's `==`
-/// compares the quantities it holds: the same text, or the same magnitude
-/// and units as the core's table reads them.
+/// Whether two unit strings read as one quantity, as pint's `==` compares
+/// the quantities dascore holds: the same text, or units the core's table
+/// converts one to the other by a factor of one, with no offset, so `Hz`
+/// is `1/s` but `km` is not `m`. Units it leaves to pint, or of other
+/// dimensionalities, compare as text.
 fn one_quantity(a: &str, b: &str) -> bool {
-    let read = |text: &str| units::quantity(text, &mut Reads::default()).flatten();
     if a == b {
         return true;
     }
-    let (Some((m, units)), Some((n, others))) = (read(a), read(b)) else {
-        return false;
-    };
-    let held = |(name, power): &(_, Num)| others.iter().any(|(o, p)| o == name && p.same(*power));
-    m.same(n) && units.len() == others.len() && units.iter().all(held)
+    // the core reads units of magnitude one, so the factor alone decides;
+    // units it reads alike need none
+    match units::factors(Some(a), Some(b), &mut Reads::default()) {
+        Some(Some([mult, add, then])) => (mult.float() + add.float()) * then.float() == 1.0,
+        Some(None) => true,
+        None => false,
+    }
 }
 
 /// A window's end as a range end: a time or a duration for ticks, a float

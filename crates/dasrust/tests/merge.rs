@@ -239,8 +239,9 @@ fn a_merge_again_plans_over_the_first_merges_members() {
 }
 
 /// A coordinate riding time in units spelled two ways joins, as dascore
-/// compares the quantities; one stating no units stays apart from one
-/// stating them.
+/// compares the quantities, by their scale too: `Hz` beside `1/s`, but not
+/// `m` beside `km`; one stating no units stays apart from one stating
+/// them.
 #[test]
 fn riders_in_units_spelled_two_ways_join() {
     let ridden = |start: i64, units: Option<&str>| {
@@ -273,6 +274,39 @@ fn riders_in_units_spelled_two_ways_join() {
         matches!(&apart, Err(e) if e.kind() == Some(Kind::CoordMerge)),
         "{apart:?}"
     );
+    // as dascore 1.0.0b1 joins them, or refuses them; those the core leaves
+    // to pint (a magnitude, an offset) compare as text (`docs/deviations.md`)
+    let pairs = [
+        ("Hz", "1/s", true),
+        ("1/s", "Hz", true),
+        ("kHz", "1/ms", true),
+        ("m/m", "dimensionless", true),
+        ("radian", "dimensionless", true),
+        ("m/s", "meter/second", true),
+        ("ft", "foot", true),
+        ("m", "km", false),
+        ("m", "ft", false),
+        ("mHz", "Hz", false),
+        ("m", "s", false),
+        ("percent", "dimensionless", false),
+        ("km", "1000 m", false),
+        ("2 m", "2 meter", false),
+        ("degC", "celsius", false),
+        ("2 m", "2 m", true),
+    ];
+    let mut wrong = vec![];
+    for (a, b, joins) in pairs {
+        let out = merge(&[ridden(0, Some(a)), ridden(10, Some(b))], "time");
+        let joined = match &out {
+            Ok(out) => shapes(out) == [[1, 20]],
+            Err(e) if e.kind() == Some(Kind::CoordMerge) => false,
+            Err(e) => panic!("{a} beside {b}: {e}"),
+        };
+        if joined != joins {
+            wrong.push((a, b));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// A grid in units spelled out joins the id as dascore spells the

@@ -301,11 +301,20 @@ class TestMerged:
 
     @HISTORIES
     @pytest.mark.parametrize(
-        "units", [("m", "meter"), ("meter", "m"), ("m", "s"), ("m", None), (None, "m")]
+        "units",
+        [
+            ("m", "meter"),
+            ("meter", "m"),
+            ("Hz", "1/s"),
+            ("1/s", "Hz"),
+            ("m", "s"),
+            ("m", None),
+            (None, "m"),
+        ],
     )
     def test_units_no_member_converts(self, units):
-        """Units read as one quantity merge; units of other dimensionality,
-        or none, are other outputs.
+        """Units read as one quantity, by their scale too, merge; units of
+        other dimensionality, or none, are other outputs.
         """
         made = [_along(at, 5, u) for at, u in zip((0, 5), units)]
         _assert_merged(made, "distance")

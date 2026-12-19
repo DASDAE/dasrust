@@ -242,6 +242,25 @@ def _rider(x, y):
     return dasrust.Patch(data=data, coords=coords, dims=("x",))
 
 
+def _holed(runs, tag):
+    """A patch whose times are `runs` runs of ten samples a millisecond
+    apart, each a minute after the last.
+    """
+    ms = np.timedelta64(1, "ms")
+    starts = START + np.timedelta64(60, "s") * np.arange(runs)
+    parts = [dasrust.get_coord(start=t, step=ms, shape=(10,)) for t in starts]
+    times = dasrust.concat_coords(*parts)
+    coords = {"distance": np.arange(2.0), "time": times}
+    data = np.arange(2 * len(times), dtype=np.float64).reshape(2, -1)
+    dims, attrs = ("distance", "time"), {"tag": tag}
+    return dasrust.Patch(data=data, coords=coords, dims=dims, attrs=attrs)
+
+
+def _minute(minutes, ms=0):
+    """The time `minutes` minutes and `ms` milliseconds after START."""
+    return START + np.timedelta64(60 * minutes, "s") + np.timedelta64(ms, "ms")
+
+
 class TestSelect:
     """Selections of a Rust spool, member by member as dasrust's."""
 
@@ -290,6 +309,37 @@ class TestSelect:
         floats, regular and not, chained.
         """
         patches, steps = _rider_chain(chain, case)
+        _assert_spool(patches, *steps)
+
+    @pytest.mark.parametrize(
+        "steps",
+        [
+            [{"time": (_minute(5, 20), _minute(6, -1))}],
+            [{"time": (_minute(5, 5), _minute(6, 2))}],
+            [{"time": (_minute(270, 20), None)}],
+            [{"time": (_minute(299, 20), None)}],
+            [
+                {"time": (_minute(5, 20), _minute(6, 30))},
+                {"time": (_minute(6, 15), None)},
+            ],
+            [
+                {"time": (_minute(1, 20), _minute(259, 30))},
+                {"time": (_minute(259, 15), None)},
+            ],
+            [{"time": (None, _minute(0, 4))}, {"distance": (1.0, None)}],
+            [({"time": (5, -5)}, True), {"time": (_minute(100, 3), _minute(102))}],
+            [
+                {"time": (_minute(1, 20), _minute(259, 30))},
+                ({"time": (-3, None)}, True),
+            ],
+        ],
+    )
+    def test_more_runs_than_the_index_holds(self, steps):
+        """Times of more runs than `max_index_runs` beside fewer, ranges
+        in their holes, across them and past them: the runs a range clips
+        to read from the patches.
+        """
+        patches = [_holed(300, "a"), _holed(3, "b"), _holed(260, "c")]
         _assert_spool(patches, *steps)
 
     @pytest.mark.parametrize("step", [0.25, 0.1])

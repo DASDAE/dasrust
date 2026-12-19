@@ -3,11 +3,13 @@
 //! as a caller who only links the crate makes them.
 #![cfg(feature = "spool")]
 
+use dasrust::Coord;
 use dasrust::{
     Attrs, Data, End, Kind, Labels, Patch, Query, Range, Ratio, Samples, Spool, Value, exact_time,
     labels, manager, range,
 };
 use dasrust_core::coords::build;
+use dasrust_core::coords::concat::concat;
 use dasrust_core::values::column::Column;
 
 const T0: i64 = 1_700_000_000_000_000_000;
@@ -299,6 +301,68 @@ fn a_rider_cut_with_its_dimension_selects_by_its_labels() {
     assert_eq!(ys(&member), [3.0, 6.0]);
     // the spools selected from still apply their own selections
     assert_eq!(ys(&cut.get(0).unwrap()), [1.0, 3.0, 6.0]);
+}
+
+/// One patch along `x`, its labels `runs` runs of ten, each run 100 after
+/// the last.
+fn holed(runs: usize) -> Patch {
+    let parts: Vec<_> = (0..runs)
+        .map(|r| match range(r as f64 * 100.0, 1.0, 10, None).unwrap() {
+            Coord::Numeric(c) => c,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let x = Coord::from(concat(&parts).unwrap());
+    let n = runs * 10;
+    let coords = manager(&["x"], vec![("x", None, x)]).unwrap();
+    let data = Data::from_vec((0..n).map(|i| i as f64).collect(), vec![n]).unwrap();
+    Patch::new(data, coords, Attrs::new()).unwrap()
+}
+
+fn xs(patch: &Patch) -> Vec<f64> {
+    match patch.coordinate("x").unwrap().labels().unwrap() {
+        Some(Labels::Float(x)) => x,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn ranges_clip_to_more_runs_than_the_index_holds() {
+    let spool = Spool::new([holed(300), holed(3)]).unwrap();
+    let between = |lo: f64, hi: End| Query::from(Range::new(End::Float(lo), hi));
+    // across a hole: the samples either side of it
+    let across = spool
+        .select(&[("x", between(505.0, End::Float(602.0)))])
+        .unwrap();
+    let member = across.get(0).unwrap();
+    assert_eq!(
+        xs(&member),
+        [505.0, 506.0, 507.0, 508.0, 509.0, 600.0, 601.0, 602.0]
+    );
+    assert_eq!(member.view::<f64>().unwrap()[[5]], 60.0);
+    assert_eq!(across.len().unwrap(), 1);
+    // past every run but some of the first patch's
+    let late = spool
+        .select(&[("x", between(27_020.0, End::Open))])
+        .unwrap();
+    assert_eq!(late.len().unwrap(), 1);
+    assert_eq!(xs(&late.get(0).unwrap()).len(), 290);
+    // in a hole, and in the hole after the last run
+    let hole = spool
+        .select(&[("x", between(520.0, End::Float(599.0)))])
+        .unwrap();
+    assert!(hole.is_empty().unwrap());
+    let after = spool
+        .select(&[("x", between(29_920.0, End::Open))])
+        .unwrap();
+    assert!(after.is_empty().unwrap());
+    // a range ending in a hole ends the member at the run before it
+    let twice = spool
+        .select(&[("x", between(520.0, End::Float(650.0)))])
+        .unwrap()
+        .select(&[("x", between(615.0, End::Float(640.0)))])
+        .unwrap();
+    assert!(twice.is_empty().unwrap());
 }
 
 #[test]

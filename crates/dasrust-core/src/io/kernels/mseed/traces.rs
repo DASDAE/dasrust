@@ -22,6 +22,11 @@ use crate::values::tolerance::NS_PER_S;
 #[derive(Clone, Debug)]
 pub struct Segment {
     pub first: Header,
+    /// The rate its records state, in Hz.
+    pub hz: Frac,
+    /// How many nanoseconds off its end a record that continues it starts
+    /// at the most.
+    slack: i128,
     /// The records, in time order.
     pub records: Vec<Piece>,
     pub count: u64,
@@ -30,8 +35,7 @@ pub struct Segment {
 
 /// A record's rate in Hz: the one its factor and multiplier state, else
 /// the simple fraction its double stands for (1/3 for 0.3333333333333333),
-/// else the decimal Python writes it as, `Fraction(str(rate))`, which is
-/// all dascore takes.
+/// else the decimal Python writes it as.
 pub fn rate(of: &Header) -> Result<Frac> {
     let simple = || exact_fraction(of.rate).flatten().filter(|x| x.num > 0);
     (of.ratio.or_else(simple))
@@ -39,41 +43,47 @@ pub fn rate(of: &Header) -> Result<Frac> {
         .ok_or_else(|| Decline::new("a rate past the fractions held"))
 }
 
-/// The step in seconds of `count` samples at a record's rate. A grid's
-/// terms in nanoseconds, and its count times its denominator, are held in
-/// 64 bits: a step of more digits is the nearest fraction that leaves them
-/// the room, where that moves no sample by a nanosecond.
-pub fn step(of: &Header, count: u64) -> Result<Frac> {
-    let step = rate(of)?.recip();
-    let Some(ns) = Frac::int(NS_PER_S).checked_div(rate(of)?) else {
-        return Ok(step);
-    };
-    let room = i128::from(i64::MAX) / i128::from(count).max(ns.num / ns.den + 1);
-    let near = ns.limit_denominator(room).unwrap_or(ns);
-    // the nearest is less than one part in both denominators off
-    if ns.den > room && near.num > 0 && i128::from(count) < near.den * room {
-        return Ok(Frac::new(near.num, near.den * NS_PER_S));
+/// The step of a rate in nanoseconds; None past the fractions held.
+pub fn step_ns(hz: Frac) -> Option<Frac> {
+    Frac::int(NS_PER_S).checked_div(hz)
+}
+
+/// Whether two steps in nanoseconds place each of `count` samples within
+/// a nanosecond.
+pub fn agree(a: Frac, b: Frac, count: u64) -> bool {
+    let off = (a.checked_sub(b)).and_then(|x| x.abs().checked_mul(Frac::int(count.into())));
+    off.is_some_and(|x| x.num < x.den)
+}
+
+/// The step in seconds of `count` samples at a rate. A grid's terms in
+/// nanoseconds, and its count times its denominator, are held in 64 bits:
+/// for a step of more digits, a fraction near it that leaves them the
+/// room, where that moves no sample by a nanosecond.
+pub fn step(hz: Frac, count: u64) -> Frac {
+    let near = step_ns(hz).and_then(|ns| {
+        let room = i128::from(i64::MAX) / i128::from(count).max(ns.floor() + 1);
+        let near = ns.limit_denominator(room).filter(|x| x.num > 0)?;
+        agree(near, ns, count).then_some(near)
+    });
+    near.map_or(hz.recip(), |x| Frac::new(x.num, x.den * NS_PER_S))
+}
+
+impl Segment {
+    /// The segment a record starts.
+    pub fn of(first: Header) -> Result<Segment> {
+        // `_continues`: none where the step is a whole number of them,
+        // dascore counting it by the decimal, `Fraction(str(rate))`
+        let decimal = shortest_decimal(first.rate).and_then(step_ns);
+        let whole = decimal.is_some_and(Frac::is_int);
+        Ok(Segment {
+            hz: rate(&first)?,
+            slack: i128::from(!whole),
+            records: vec![first.piece()],
+            count: first.count,
+            length: first.length,
+            first,
+        })
     }
-    Ok(step)
-}
-
-/// `_duration_ns`: nanoseconds of `count` samples, half to even.
-fn duration_ns(rate: Frac, count: u64) -> Result<i128> {
-    Frac::int(i128::from(count) * 1_000_000_000)
-        .checked_div(rate)
-        .map(Frac::round)
-        .ok_or_else(|| Decline::new("a duration past the fractions held"))
-}
-
-/// `_continues`: a record starting at `start` continues a segment ending
-/// at `expected`, within a nanosecond where the step is not a whole
-/// number of them.
-fn continues(expected: i128, start: i64, rate: Frac) -> Result<bool> {
-    let step = Frac::int(1_000_000_000)
-        .checked_div(rate)
-        .ok_or_else(|| Decline::new("a step past the fractions held"))?;
-    let tolerance = if step.is_int() { 0 } else { 1 };
-    Ok((expected - i128::from(start)).abs() <= tolerance)
 }
 
 /// `_can_merge_summaries`: whether a record continues a segment.
@@ -82,13 +92,17 @@ pub fn merges(segment: &Segment, next: &Header) -> Result<bool> {
     let same = first.rate == next.rate
         && first.version == next.version
         && first.kind == next.kind
-        && first.encoding == next.encoding;
+        && first.encoding == next.encoding
+        && (first.ratio == next.ratio || segment.hz == rate(next)?);
     if !same {
         return Ok(false);
     }
-    let rate = rate(first)?;
-    let expected = i128::from(first.start_ns) + duration_ns(rate, segment.count)?;
-    continues(expected, next.start_ns, rate)
+    // `_duration_ns`: the nanoseconds of its samples, half to even
+    let lasts = (step_ns(segment.hz))
+        .and_then(|step| step.checked_mul(Frac::int(segment.count.into())))
+        .ok_or_else(|| Decline::new("a duration past the fractions held"))?;
+    let ends = i128::from(first.start_ns) + lasts.round();
+    Ok((ends - i128::from(next.start_ns)).abs() <= segment.slack)
 }
 
 /// `_coalesce_source_traces`: each source's records by start (in file
@@ -110,20 +124,16 @@ pub fn segments(mut headers: Vec<Header>) -> Result<Vec<Segment>> {
             last.length = last.length.max(next.length);
             continue;
         }
-        out.push(Segment {
-            records: vec![next.piece()],
-            count: next.count,
-            length: next.length,
-            first: next,
-        });
+        out.push(Segment::of(next)?);
     }
     Ok(out)
 }
 
-/// `_get_group_key`, compared field by field as its dataclass orders them.
+/// `_get_group_key`, compared field by field as its dataclass orders them,
+/// and the rate stated after its double.
 fn group_key(segment: &Segment) -> impl Ord + use<'_> {
     let h = &segment.first;
-    let rate = Rate(h.rate);
+    let rate = (Rate(h.rate), segment.hz.num, segment.hz.den);
     let codes = (&h.network, &h.location, &h.seed_channel);
     (h.version, codes, h.start_ns, rate, segment.count)
 }
@@ -235,12 +245,13 @@ mod tests {
         }
     }
 
-    fn hz(x: f64) -> Frac {
-        rate(&header("A_", 0, 1, x)).unwrap()
+    fn one(count: u64, rate: f64) -> Segment {
+        Segment::of(header("A_", 0, count, rate)).unwrap()
     }
 
     #[test]
     fn rates_are_the_fractions_stated() {
+        let hz = |rate| one(1, rate).hz;
         assert_eq!(hz(1.0 / 60.0), Frac::new(1, 60));
         assert_eq!(hz(1000.0 / 3.0), Frac::new(1000, 3));
         assert_eq!(hz(99.98), Frac::new(4999, 50));
@@ -253,36 +264,74 @@ mod tests {
 
     #[test]
     fn steps_leave_a_grid_its_room() {
-        let measured = header("A_", 0, 1, 99.999_234_567_890_12);
-        let exact = rate(&measured).unwrap().recip();
-        let short = header("A_", 0, 1, 33.3333);
-        assert_eq!(step(&short, 1 << 40).unwrap(), Frac::new(10_000, 333_333));
-        for count in [1u64, 10_000, 1_000_000_000] {
-            let held = step(&measured, count).unwrap();
-            let ns = Frac::new(held.num * NS_PER_S, held.den);
-            assert!(ns.den * i128::from(count) <= i64::MAX.into() && ns.num <= i64::MAX.into());
-            let last = |step: Frac| step.num * NS_PER_S * i128::from(count) / step.den;
-            assert!((last(held) - last(exact)).abs() <= 1, "{count}");
+        let short = Frac::new(333_333, 10_000);
+        assert_eq!(step(short, 1 << 40), short.recip());
+        for (rate, count) in [
+            (99.999_234_567_890_12, 1),
+            (99.999_234_567_890_12, 10_000),
+            (99.999_234_567_890_12, 1_000_000_000),
+            (1_732_611.229_455_019_3, 100),
+            // a whole number of nanoseconds, a fraction of one off in all
+            (1_000.000_000_000_000_1, 4_000_000_000),
+            (1.000_000_000_000_001e-9, 10),
+        ] {
+            let hz = one(count, rate).hz;
+            let exact = step_ns(hz).unwrap();
+            let held = step(hz, count).checked_mul(Frac::int(NS_PER_S)).unwrap();
+            assert!(held != exact && agree(held, exact, count), "{rate}");
+            let room = i128::from(i64::MAX);
+            assert!(
+                held.den * i128::from(count) <= room && held.num <= room,
+                "{rate}"
+            );
         }
+        // a rate no fraction near holds: the grid refuses its own step
+        let past = one(1, 99.999_234_567_890_12).hz;
+        assert_eq!(step(past, 1 << 62), past.recip());
+    }
+
+    /// Whether a record `start` nanoseconds after the first continues it.
+    fn follows(segment: &Segment, start: i64) -> bool {
+        let next = header("A_", start, 1, segment.first.rate);
+        merges(segment, &next).unwrap()
     }
 
     #[test]
     fn durations_round_half_to_even() {
         // 1009 samples at 1024 Hz end at .5 ns
-        let rate = hz(1024.0);
-        assert_eq!(duration_ns(rate, 1009).unwrap(), 985_351_562);
-        assert_eq!(duration_ns(rate, 3).unwrap(), 2_929_688);
-        assert_eq!(duration_ns(hz(0.1), 1).unwrap(), 10_000_000_000);
+        let half = one(1009, 1024.0);
+        assert!(follows(&half, 985_351_563) && !follows(&half, 985_351_564));
+        assert!(follows(&half, 985_351_561) && !follows(&half, 985_351_560));
     }
 
     #[test]
-    fn records_continue_within_a_nanosecond_off_the_grid() {
-        let off_grid = hz(1024.0);
-        assert!(continues(1000, 1001, off_grid).unwrap());
-        assert!(!continues(1000, 1002, off_grid).unwrap());
-        let on_grid = hz(1000.0);
-        assert!(continues(1000, 1000, on_grid).unwrap());
-        assert!(!continues(1000, 999, on_grid).unwrap());
+    fn records_continue_within_a_nanosecond_off_the_decimal_grid() {
+        let ms = 1_000_000;
+        // 3 ms of 1 kHz; 15 ms of 200/3 Hz, whose decimal's step is no
+        // whole number of nanoseconds
+        for (rate, ends, slack) in [(1000.0, 3 * ms, 0), (200.0 / 3.0, 45 * ms, 1)] {
+            let segment = one(3, rate);
+            for off in -2..=2i64 {
+                assert_eq!(follows(&segment, ends + off), off.abs() <= slack, "{off}");
+            }
+        }
+    }
+
+    #[test]
+    fn records_of_one_double_and_two_rates_stand_apart() {
+        // 1/3 Hz in single precision, with its factor and multiplier and
+        // with others
+        let single = f64::from(1.0f32 / 3.0);
+        let mut exact = header("A_", 0, 10, single);
+        exact.ratio = Some(Frac::new(1, 3));
+        let mut beside = header("B_", 0, 10, single);
+        let after = header("A_", 30 * NS_PER_S as i64, 10, single);
+        let apart = segments(vec![exact.clone(), after.clone()]).unwrap();
+        assert_eq!(apart.len(), 2);
+        let shared = |headers| groups(&segments(headers).unwrap()).len();
+        assert_eq!(shared(vec![exact.clone(), beside.clone()]), 2);
+        beside.ratio = exact.ratio;
+        assert_eq!(shared(vec![exact, beside]), 1);
     }
 
     #[test]

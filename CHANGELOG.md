@@ -30,7 +30,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `array`, `times` and `durations`: the coordinate of an array's labels, evenly spaced ones of one dimension held as their grid (#35).
 - `same_coords`: whether two coordinate managers are equal, as dascore's `==` compares them (#35).
 - `set_threads`: the size of the engine's pool, set before it starts (#35).
-- Fixed: `read`, `scan` and directory spools take MiniSEED's exact rates, and `write_mseed` writes them, as the Python package does (#30).
+- Fixed: `read`, `scan` and directory spools take MiniSEED's exact rates, as the Python package does, and `write_mseed` writes them (#30). It refuses a rate that would be read back moving a sample by a nanosecond or more, which a trace of one record was let by.
 
 ## [0.0.1] - 2026-12-19
 

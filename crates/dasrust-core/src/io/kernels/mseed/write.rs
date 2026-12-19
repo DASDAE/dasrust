@@ -21,6 +21,7 @@ use super::traces::{self, Segment};
 use crate::io::write::{Codes, Result, Times, Unwritten, check_read, refused, seconds};
 use crate::values::Frac;
 use crate::values::text::py_float;
+use crate::values::tolerance::NS_PER_S;
 
 /// How integers are encoded.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -316,10 +317,9 @@ impl Stretches {
             ))
         })?;
         for read in &parsed.segments {
-            let step = traces::step(&read.first, read.count);
             check_read(
                 read.first.start_ns,
-                step.map_err(|e| Unwritten::Refused(e.0))?,
+                traces::step(read.hz, read.count),
                 read.count as usize,
                 false,
             )
@@ -506,14 +506,36 @@ impl Packing<'_> {
         match self.read.last_mut() {
             Some(before) if follows => before.count += read.count,
             // the first, or where times are rounded one that stands apart
-            _ => self.read.push(Segment {
-                count: read.count,
-                length: read.length,
-                first: read,
-                records: vec![],
-            }),
+            _ => {
+                let made = Segment::of(read).map_err(|e| Unwritten::Refused(e.0))?;
+                if !self.layout.round_times {
+                    self.check_step(&made)?;
+                }
+                self.read.push(made);
+            }
         }
         Ok(())
+    }
+
+    /// Refuse a trace some sample of which would be read back a nanosecond
+    /// or more off, by the rate its records state.
+    fn check_step(&self, read: &Segment) -> Result<()> {
+        let times = self.trace.times;
+        let count = times.count as u64;
+        let ns = |step: Frac| step.checked_mul(Frac::int(NS_PER_S));
+        match (ns(traces::step(read.hz, count)), ns(times.step)) {
+            (Some(held), Some(step)) if traces::agree(held, step, count) => Ok(()),
+            _ => self.off(read.first.rate),
+        }
+    }
+
+    fn off(&self, rate: f64) -> Result<()> {
+        refused(format!(
+            "its rate would be read back as {} Hz, which moves its times by a nanosecond or more \
+             over its {} samples; round_times writes them so",
+            py_float(rate),
+            self.trace.times.count
+        ))
     }
 
     /// Refuse a record whose start or rate is not read back as it was, or
@@ -530,11 +552,7 @@ impl Packing<'_> {
             if follows {
                 return Ok(());
             }
-            return refused(format!(
-                "by its rate of {} Hz as the reader counts it, its samples from {from} on would \
-                 not be read back as one stretch with those before; round_times writes them so",
-                py_float(read.rate)
-            ));
+            return self.off(read.rate);
         }
         refused(format!(
             "its rate of {} Hz would be read back as {} Hz, and its times off the ones it has; {}",

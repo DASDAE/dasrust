@@ -1,12 +1,13 @@
 """
-The native MiniSEED kernel reads as dascore's reader does.
+The native MiniSEED kernel reads as dascore's reader does, but for the steps
+of rates dascore counts by a decimal (`TestRates`).
 
 The test data hold one MiniSEED file, so the files here are written: by
 pymseed, versions 2 and 3 in every encoding dascore maps to a dtype, the
 records of several sources that merge into one patch or do not; version 2
 little-endian by obspy; and header bytes edited for what neither writes
 (padded, blank and NUL-cut codes, time corrections, a record cut short, a
-bad CRC, seeded changes to any header byte). Each goes through
+bad CRC, seeded changes to header bytes). Each goes through
 `get_format`, `scan`, `scan_to_df`, `read` and spools, against dascore:
 native where the kernel reads the file, dascore's results where it declines.
 """
@@ -427,8 +428,10 @@ DECLINED = {
 # Rates in Hz as files state them: those whose double no short decimal
 # writes, which dascore's grids have no room for, and some they have.
 THIRDS = "1/3 1/7 1/15 1/30 1/60 1/300 2/3 50/3 200/3 1000/3"
-DECIMALS = "250 99.98 62.5 33.3 30 18.2 0.1 0.01 6.666666"
+DECIMALS = "250 99.98 62.5 33.3 30 18.2 0.1 0.01 6.666666 33.3333"
 THIRDS, DECIMALS = ([Fraction(x) for x in y.split()] for y in (THIRDS, DECIMALS))
+# what their factors and multipliers make, a ratio of 16-bit integers
+RATIOS = {Fraction("6.666666"): Fraction(20, 3), Fraction("33.3333"): Fraction(100, 3)}
 
 
 def write(path, raw):
@@ -506,18 +509,24 @@ class TestWritten:
 
 
 def stated(raw, factor, multiplier, actual=None):
-    """Version 2 records of these, and of this rate in a blockette 100 in
-    place of their blockette 1001.
+    """Version 2 records of these, and of this rate in a blockette 100 after
+    their others.
     """
     out = []
     for record in split(raw):
         record = bytearray(record)
         struct.pack_into(">hh", record, 32, factor, multiplier)
         if actual is not None:
-            (at,) = struct.unpack_from(">H", record, 50)
-            assert struct.unpack_from(">H", record, at) == (1001,)
-            struct.pack_into(">H", record, at, 100)
-            struct.pack_into(">f", record, at + 4, actual)
+            # it takes the 64 bytes the samples began at, and they the next,
+            # over a frame that holds none
+            assert struct.unpack_from(">HH", record, 44) == (64, 48)
+            assert struct.unpack_from(">HH", record, 56) == (1001, 0)
+            assert not any(record[-64:])
+            record[39] += 1
+            struct.pack_into(">H", record, 44, 128)
+            struct.pack_into(">H", record, 58, 64)
+            blockette = struct.pack(">HHfI", 100, 0, actual, 0).ljust(64, b"\0")
+            record[64:] = blockette + record[64:-64]
         out.append(bytes(record))
     return b"".join(out)
 
@@ -546,9 +555,9 @@ class TestRates:
         patches = []
         assert counted(lambda: patches.extend(dasrust.read(path)))[0]
         step, most = 1 / rate, 501 if version == 2 else 1
-        if (rate, version) == (Fraction("6.666666"), 2):
-            # its factor and multiplier make 20/3 Hz, which a record drifts by
-            step, most = Fraction(3, 20), 20_000
+        if version == 2 and rate in RATIOS:
+            # which the samples of a record drift by
+            step, most = 1 / RATIOS[rate], 100_000
         assert {p.get_coord("time").step_exact for p in patches} == {step}
         patches.sort(key=lambda p: p.coords.min("time"))
         data = np.concatenate([np.asarray(p.data)[0] for p in patches])
@@ -612,6 +621,20 @@ class TestRates:
         assert (len(spool), steps) == (2, {Fraction(1, 100), Fraction(60)})
         with pytest.raises(Exception, match="exceeds the datetime64"):
             dascore.read(path)
+
+    @pytest.mark.parametrize("off", range(-2, 3))
+    @pytest.mark.parametrize("rate", [1 / 3, 1 / 60, 200 / 3, 100.0])
+    def test_touching(self, tmp_path, rate, off):
+        """Records nanoseconds off each other's ends join where dascore
+        joins them.
+        """
+        ends = START + round(10 * 10**9 / Fraction(rate).limit_denominator(1000))
+        raw = station("A", count=10, rate=rate, version=3)
+        raw += station("A", count=10, rate=rate, version=3, start=ends + off)
+        path = write(tmp_path / "x.mseed", raw)
+        shapes = [[p.shape for p in lib.read(path)] for lib in (dasrust, dascore)]
+        assert shapes[0] == shapes[1]
+        assert len(shapes[0]) == (1 if abs(off) <= (rate != 100.0) else 2)
 
     def test_measured(self, tmp_path):
         """A rate of as many digits as a double has, over many samples: its

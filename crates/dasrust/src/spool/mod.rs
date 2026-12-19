@@ -50,6 +50,15 @@ struct Inner {
     rows: OnceLock<Vec<i64>>,
 }
 
+/// Whether a patch holds no sample along a dimension of a text asked.
+fn emptied(patch: &Patch, asked: &[(Arc<str>, Query)]) -> bool {
+    let along = |dim: &String| patch.dims().iter().position(|d| d == dim);
+    (asked.iter())
+        .filter_map(|(name, _)| patch.coords().entry(name))
+        .flat_map(|entry| entry.dims.iter().filter_map(along))
+        .any(|axis| patch.shape()[axis] == 0)
+}
+
 /// What a spool's rows stand for: the patch of each.
 trait Source: Send + Sync {
     /// The patch of a row, untrimmed.
@@ -281,14 +290,14 @@ impl Spool {
             }
             if fit != Fit::None {
                 trimmed |= fit == Fit::Some;
-                kept.push(i);
+                kept.push((i, fit));
                 members.push(member);
             }
         }
         if !trimmed {
             // the rows fixed anew, which `narrowed` would not refilter
             let mut spec = self.0.view.spec.clone();
-            spec.ids = Some(Arc::new(kept.iter().map(|&i| ids[i]).collect()));
+            spec.ids = Some(Arc::new(kept.iter().map(|&(i, _)| ids[i]).collect()));
             return Ok(Spool(Arc::new(Inner {
                 source: self.0.source.clone(),
                 view: self.0.view.with(spec),
@@ -300,12 +309,18 @@ impl Spool {
             .map(|(name, query)| (&**name, query.clone()))
             .collect();
         let (mut patches, mut paths) = (vec![], vec![]);
-        for (i, member) in kept.into_iter().zip(members) {
+        for ((i, fit), member) in kept.into_iter().zip(members) {
             let member = match member {
                 Some(made) => made,
                 None => self.member(ids[i])?,
             };
-            patches.push(member.select(&queries)?);
+            let patch = member.select(&queries)?;
+            // texts each matching some labels of one dimension, none alike,
+            // keep none, as they do one select after another
+            if fit == Fit::Some && emptied(&patch, asked) {
+                continue;
+            }
+            patches.push(patch);
             paths.push(rows.rows.source_path.value(i));
         }
         let base = Memory::of(memory::rows(&patches, &paths)?);

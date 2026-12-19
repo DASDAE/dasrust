@@ -5,6 +5,7 @@ pub mod frame;
 pub mod live;
 pub mod names;
 pub mod order;
+pub mod positions;
 pub mod pred;
 pub mod replay;
 pub mod residual;

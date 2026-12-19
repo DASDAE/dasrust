@@ -62,9 +62,12 @@ impl Amount {
         (self.number, self.units.as_deref())
     }
 
-    /// Whether the number is NaN, which dascore reads as none.
+    /// Whether the number is NaN once its units are read (an infinity of
+    /// "0 Hz" is), which dascore reads as none.
     pub(crate) fn is_nan(&self) -> bool {
-        matches!(self.parts().0, Num::Float(x) if x.is_nan())
+        let (number, units) = self.parts();
+        let read = units.and_then(|text| units::times(number, text, &mut Reads::default()));
+        read.map_or(number, |(number, _)| number).float().is_nan()
     }
 
     /// The amount as Python's `str` shows it; units the core does not read
@@ -135,6 +138,15 @@ impl<A: Into<Amount>, B: Into<Amount>> From<(A, B)> for Band {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_is_nan_once_its_units_are_read() {
+        let is_nan = |a: Amount| a.is_nan();
+        assert!(is_nan(f64::NAN.into()) && is_nan((f64::NAN, "s").into()));
+        assert!(is_nan((f64::INFINITY, "0 Hz").into()));
+        assert!(is_nan((f64::NAN, "not a unit").into()));
+        assert!(!is_nan((f64::INFINITY, "Hz").into()) && !is_nan(1.into()));
+    }
 
     #[test]
     fn amounts_show_as_python_shows_them() {

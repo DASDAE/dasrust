@@ -322,7 +322,7 @@ Test: `tests/rust_api/test_merge.py::TestDeviations::test_differing_histories_me
 
 ### Filters design their own sections
 
-dascore filters with sections scipy designs. The Rust API designs the same Butterworth sections itself (`kernels::design`), so their coefficients differ from scipy's in the last bits: each by less than 1e-13, the gain by 1e-11 of itself. Where a band lies evenly about the middle of the spectrum, the sections may also stand in another order, which scipy leaves to the last bits of its poles. The kernel then runs them as scipy does. A float64 sample then differs from dascore's, as a fraction of the data's largest, by at most 2e-13 where the corners lie between a hundredth and 99 hundredths of the Nyquist frequency (5e-12 at a thousandth, 3e-10 at a ten-thousandth, where the filter itself amplifies the rounding of its coefficients), over 728 filters of 1 to 10 corners. A float32 sample differs by at most 2e-7 of the data's largest, about one rounding of it to float32. Past the tested orders the recurrence itself amplifies rounding, in dascore as here: passing 1 to 10 Hz of 100 Hz data, the two agree to 3e-11 with 40 corners and 1e-5 with 80, and from about 100 neither answer holds. A band so narrow or so low that float64 does not hold its poles is refused, in other words than scipy's. `notch_filter` designs its section too, in scipy's order of operations, so it is scipy's bit for bit wherever the platform's `cos` and `tan` are those Python's `math` calls.
+dascore filters with sections scipy designs. The Rust API designs the same Butterworth sections itself (`kernels::design`), so their coefficients differ from scipy's in the last bits: each by less than 1e-13 (2e-12 for a band that reaches close to both ends of the spectrum), the gain by 1e-11 of itself. Where a band lies evenly about the middle of the spectrum, the sections may also stand in another order, which scipy leaves to the last bits of its poles. The kernel then runs them as scipy does. A float64 sample then differs from dascore's, as a fraction of the data's largest, by at most 2e-13 where the corners lie between a hundredth and 99 hundredths of the Nyquist frequency (5e-12 at a thousandth, 3e-10 at a ten-thousandth, where the filter itself amplifies the rounding of its coefficients), over 728 filters of 1 to 10 corners; a band that reaches close to both ends, as from 0.0002 to 0.9998 of it, differs by up to 1e-9. There the difference is scipy's rounding: against 40-digit arithmetic the engine's denominators are within 6e-16 and scipy's within 6e-13. A float32 sample differs by at most 2e-7 of the data's largest, about one rounding of it to float32. Past the tested orders the recurrence itself amplifies rounding, in dascore as here: passing 1 to 10 Hz of 100 Hz data, the two agree to 3e-11 with 40 corners and 1e-5 with 80, and from about 100 neither answer holds. A band so narrow or so low that float64 does not hold its poles is refused, in other words than scipy's. `notch_filter` designs its section too, in scipy's order of operations, so it is scipy's bit for bit wherever the platform's `cos` and `tan` are those Python's `math` calls.
 
 Tests: `tests/rust_api/test_process.py::TestDesign`; `tests/rust_api/test_process.py::TestPassFilter::test_options`; `tests/rust_api/test_process.py::TestPassFilter::test_corners_near_zero`; `tests/rust_api/test_process.py::TestPassFilter::test_a_band_below_the_floats`; `tests/rust_api/test_process.py::TestNotchFilter::test_scipys_section`.
 
@@ -467,6 +467,22 @@ Test: `tests/core/test_deviations.py::TestPlanSamples`.
 `select(x=(0.5, 2), samples=True)` raises `ParameterError` when a patch loads, in both. Followed by a relative selection of the same coordinate, dascore raises it already at `len` and `get_contents`, where its replay reselects the coordinate; dasrust raises it at load.
 
 Test: `tests/core/test_deviations.py::TestSpoolSelection::test_sample_selector_error_at_load`.
+
+### Positions are of the rows a selection keeps
+
+A value range after a sample range, or one landing in a hole between a coordinate's runs, drops rows the candidates keep, and both libraries' `len` and iteration leave them out. So does a range in units over rows holding its coordinate without units, which dascore counts as the next entry says. dascore 1.0.0b1's slices, integer arrays, boolean masks and `split` still count the dropped rows, taking positions from its index's candidates (`PatchCatalog.ordered_rows`): of patches A, B and C with B dropped, `s[1:2]` and `s[[1]]` hold none, `split(size=1)` gives an empty spool between A and C, and a mask of two raises IndexError (DASDAE/dascore#1832). dasrust's positions are of the rows `len` counts (decided 2026-12-19), so `s[1:2]` and `s[[1]]` hold C.
+
+A slice or `split` window also holds the dropped rows dascore's same window over its candidates holds, in the candidates' order. They replay to nothing, so where dascore's windows agree with its iteration, as `s[:]`, `split(count=1)`, `unselect` and windows of those do, dasrust's hold the same patches and the same contents. A window of no kept rows lists none where dascore's holds dropped rows and raises where dascore's holds none; one past the kept rows, where dascore's holds kept rows only, holds a dropped row and lists none, as its positions say.
+
+Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_positions_follow_the_selection`, `tests/core/test_spool_positions.py`.
+
+### A range in units counts rows without units by their samples
+
+A range in units keeps the candidates that hold its coordinate without units, and the replay compares their numbers with the range's. Where no row holds a coordinate in runs, dascore 1.0.0b1 counts those candidates until the spool is first read, as its count (`PatchCatalog.__len__`) replays only after a sample range, for runs, or for a range that may hold no sample; with runs anywhere in the base, it counts the kept rows from the start. Of patches A, B and C without units, `x` from 0, 20 and 25, `x=(20 * m, 29 * m)` drops A, and dascore counts 3, then 2; its suite pins that refinement (`tests/test_io/test_index/test_bounded.py::TestBoundedMetadata::test_unitless_quantity_filter`). dasrust replays to count, so `len` is 2 before and after reading (decided 2026-12-19).
+
+Positions follow each count. dascore's `s[0:1]` holds none, `s[[1]]` holds B, `split(size=1)` gives an empty spool before B and C, a mask of two raises ParameterError and one of three holds B and C. dasrust's `s[0:1]` holds B, `s[[1]]` holds C, `split(size=1)` gives B and C, a mask of two holds them and one of three raises ParameterError.
+
+Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_a_range_in_units_drops_rows_without_units`.
 
 ## Spools
 
@@ -664,6 +680,12 @@ Test: `tests/core/test_deviations.py::TestMissingDependencyCounts`.
 An update's scan bar counts every source, including native readers, across the whole update. Native scans report completion between pooled batches of at most 128 sources, where dascore advances its bar after each source. Creating and updating the Python display and dividing native work into batches add some cost: enabling standard progress added about 1–6 ms per update in local stand-ins of 400 DASDAE or 194 chunked PRODML files. `progress=None`, `progress=False` and debug mode retain bulk native scanning without that reporting work. A callback from each native worker into Python would add synchronization to every file; batching keeps that boundary outside the parallel scan.
 
 Tests: `tests/core/test_scan_progress.py::TestScanProgress::test_custom_bar`, `::test_output`, `::test_large_update`.
+
+### A scan that raises stops its bar
+
+dascore's scan leaves its tracker suspended in the frame that raises, so the progress bar it drew runs on until the error's frames are collected, and where that is at the interpreter's exit, the exit can hang (DASDAE/dascore#1836). dasrust's `scan` and `scan_to_df`, which run dascore's, clear that frame before the error reaches the caller, which closes the tracker and stops the bar, a caller's own running one included; a debugger finds the frame without its locals. The error raised is dascore's; one of drawing the bar a last time, as where its output cannot encode it, is reported as ignored, as dascore's is when the bar is collected. `Spool.update` closes a bar of its own. The scans dasrust hands on unchanged, `scan_payloads` and those of `dasrust.io`, are dascore's, bar included.
+
+Test: `tests/core/test_scan_progress.py::TestScanRaises`.
 
 ### An index another version rebuilt while open is refused
 

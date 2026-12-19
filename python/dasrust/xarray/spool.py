@@ -43,20 +43,6 @@ def _stepless(contents, dims) -> set:
     return out
 
 
-def _refuse_stepless(patch, stepless, low, high):
-    """Refuse an output of labels no row states a step for: none can size it."""
-    for name in stepless & set(patch.dims):
-        coord = patch.get_coord(name)
-        if coord.step is None and getattr(coord, "runs_count", 1) == 1:
-            msg = (
-                f"Cannot size a lazy array: a patch spanning {low} to "
-                f"{high} records no sampling step for one of its "
-                "dimensions, or no dtype, in the spool index; an index made "
-                "before dtypes were recorded needs spool.update()."
-            )
-            raise PatchConversionError(msg)
-
-
 def _dims(contents) -> set:
     """The dimensions the rows name."""
     return {d for text in contents["dims"].dropna() for d in str(text).split(",")}
@@ -166,8 +152,8 @@ def spool_to_xarray(
         tree[node] = xr.Dataset(attrs=stated)
         for num, row in enumerate(sub.sort_values(f"{dim}_min").index):
             name = f"dasrust-segment-{token}-{row}"
-            patch, ends = chunked[row], outputs.loc[row, [f"{dim}_min", f"{dim}_max"]]
-            _refuse_stepless(patch, stepless, *ends)
+            ends = outputs.loc[row, [f"{dim}_min", f"{dim}_max"]]
+            patch = _engine.sized_output(chunked, row, stepless, *ends)
             array = _segment(patch, dim, block_size, name, selected)
             tree[f"{node}/segment_{num}"] = xr.Dataset({"data": array})
     return xr.DataTree.from_dict(tree)

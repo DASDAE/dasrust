@@ -121,21 +121,27 @@ impl Directory {
     /// How many writes the index has had through this base, and commits
     /// through other connections seen since it opened (the file's
     /// `data_version` moving), so views of it know their rows may be out of
-    /// date either way.
+    /// date either way; the last one known while the connection is busy
+    /// (`verified_revision`).
     pub fn revision(&self) -> u64 {
-        // not waited for: a connection busy now is being read or written
-        // by another thread, which a later ask sees
+        self.verified_revision()
+            .unwrap_or_else(|| self.revision.load(Ordering::Relaxed))
+    }
+
+    /// The revision with the file's `data_version` read now, or None while
+    /// the connection is busy on another thread and a commit through
+    /// another connection may be unseen. Not waited for: the thread holding
+    /// it may be waiting for this one.
+    fn verified_revision(&self) -> Option<u64> {
         let version = match self.db.try_lock() {
-            Ok(guard) => guard.0.data_version().ok(),
-            Err(_) => None,
+            Ok(guard) => guard.0.data_version().ok()?,
+            Err(_) => return None,
         };
-        if let Some(version) = version {
-            let seen = self.seen.swap(version, Ordering::Relaxed);
-            if seen != version && seen != UNSEEN {
-                self.revision.fetch_add(1, Ordering::Relaxed);
-            }
+        let seen = self.seen.swap(version, Ordering::Relaxed);
+        if seen != version && seen != UNSEEN {
+            self.revision.fetch_add(1, Ordering::Relaxed);
         }
-        self.revision.load(Ordering::Relaxed)
+        Some(self.revision.load(Ordering::Relaxed))
     }
 
     pub fn standing(&self) -> Standing {
@@ -360,15 +366,12 @@ impl Base for Directory {
         }
     }
 
-    fn holds_runs(&self) -> Result<bool> {
-        self.with(|conn, _| {
-            let n: i64 = conn.conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM coord_defs WHERE run_count > 1)",
-                [],
-                |r| r.get(0),
-            )?;
-            Ok(n != 0)
-        })
+    fn holds_runs(&self, name: &str) -> Result<bool> {
+        self.with(|conn, meta| meta.runs(conn, name))
+    }
+
+    fn revision(&self) -> Option<u64> {
+        self.verified_revision()
     }
 }
 
@@ -500,6 +503,7 @@ mod tests {
         let before = dir.revision();
         let busy = locked(&dir.db);
         assert_eq!(dir.revision(), before);
+        assert_eq!(dir.verified_revision(), None);
         drop(busy);
         dir.write(|_| Ok(())).unwrap();
         assert_eq!(dir.revision(), before + 1);
@@ -595,7 +599,7 @@ mod tests {
     #[test]
     fn tables_dropped_under_an_open_index_are_refused() {
         let dir = directory(7, 1);
-        assert!(!dir.holds_runs().unwrap());
+        assert!(!dir.holds_runs("time").unwrap());
         dir.write(|c| {
             Ok(c.execute_batch(
                 "DROP TABLE patch_coords; DROP TABLE coord_runs; DROP TABLE coord_variants; \
@@ -605,7 +609,10 @@ mod tests {
         .unwrap();
         let message = |e: crate::error::Error| (e.kind, e.message());
         let gone = |table: &str| (Kind::InvalidIndex, format!("no such table: {table}"));
-        assert_eq!(message(dir.holds_runs().unwrap_err()), gone("coord_defs"));
+        assert_eq!(
+            message(dir.holds_runs("time").unwrap_err()),
+            gone("coord_defs")
+        );
         assert_eq!(message(dir.unread_sources().unwrap_err()), gone("sources"));
         assert_eq!(
             message(dir.coord_meta().unwrap_err()),

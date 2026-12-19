@@ -442,6 +442,20 @@ class TestSeeded:
             _assert_same(got, patch)
 
 
+class TestConfig:
+    """The config a merge plans with is dascore's default."""
+
+    def test_defaults(self):
+        """`patch_kind_attrs`, `sampling_group_tolerance` and `max_shift`."""
+        config = dasrust.get_config()
+        stated = (
+            list(config.patch_kind_attrs),
+            config.sampling_group_tolerance,
+            config.max_shift,
+        )
+        assert RUST.merge_defaults() == stated
+
+
 class TestDeviations:
     """Merges dascore makes that the Rust API declines or makes otherwise,
     each logged in `docs/deviations.md`.

@@ -13,6 +13,8 @@ mod labels;
 mod output;
 mod plan;
 
+pub use plan::{KINDS, SAMPLING_TOLERANCE};
+
 use crate::error::Result;
 use crate::patch::Patch;
 

@@ -131,7 +131,6 @@ impl Spool {
     /// `Error::Unmerged` (`docs/design/rust-api.md`, §2.7).
     /// Members a selection left no samples along `dim` are left out, as
     /// dascore drops the rows a selection empties.
-    #[cfg(feature = "readers")]
     pub fn merge(&self, dim: &str) -> Result<Spool> {
         let mut members = vec![];
         for &row in self.rows()? {
@@ -228,7 +227,6 @@ impl Spool {
 
 /// How many samples a patch holds along `dim`, None where it has no such
 /// dimension.
-#[cfg(feature = "readers")]
 fn along(patch: &Patch, dim: &str) -> Option<usize> {
     let axis = patch.dims().iter().position(|d| d == dim)?;
     Some(patch.shape()[axis])

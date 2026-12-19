@@ -140,7 +140,7 @@ A MiniSEED trace names its station along `channel`, not in its tag, so traces of
 
 `tests/rust_api/test_merge.py` checks each output against dasrust's Python merge through the spool hook: data, every coordinate's values, dtype, units, step and id, and attrs in order, over contiguous members given out of order, a selection's members, a patch given twice, gaps, overlaps, coarser time units, float and irregular times, miniSEED-shaped traces over several stations, agreeing and conflicting attrs, ids, and the seeded spool cases along time and distance, and each declined case. `crates/dasrust/tests/merge.rs` merges with no Python.
 
-The merge needs the `spool` and `readers` features, the latter for `PatchAttrs`' fields (`base_attrs`) and `MAX_SHIFT`, which live with the readers.
+The merge needs only the `spool` feature. It plans with dascore's config defaults, `patch_kind_attrs`, `sampling_group_tolerance` and `max_shift` (the core's `values::tolerance::MAX_SHIFT`, which reads use too), pinned against `dascore.config` by `tests/rust_api/test_merge.py::TestConfig`.
 
 Cost (2026-12-19, release, best of 5): a spool of seis's day, 24 hour-long 100 Hz float32 traces at each of 50 stations (1,200 members, each with the five NSLC text coordinates, over one shared array), merges into 50 unread outputs in 12 ms, `Spool::new` before it (6 ms) not counted. The relation of the members takes 5 ms of it, as in `Spool::new`, the planner 2.5 ms, assembling the outputs 4 ms, and the spool of the outputs the rest. Loading the 50 outputs, 1.7 GB, takes about 100 ms.
 
@@ -166,7 +166,7 @@ seis pins a commit of this repository; nothing goes to crates.io this week.
 - **Re-exported from the core:** `Coord`, `CoordManager`, `CoordDType`, `DType`, `Region`. Their methods are the core's, which follows dascore's Python and may change; use them through this crate's functions, `Coordinate` for a coordinate's labels.
 - **Stable from P2a:** `Spool` (`new`, `len`, `is_empty`, `get`, `iter`, `select`, `iselect`, `load_all`, `Clone`) and `Query::Value`.
 - **Added by P2c, not yet stable:** `Spool::merge(dim)` and `Error::Unmerged { why, output }`, non-exhaustive. Whether a merge takes dascore's options (`tolerance`, `conflict`, `max_shift`, `group`), and how, is open.
-- **Not stable:** `Data::lazy` and `Recipe`, which readers use; `relation`, hidden, the relation a memory spool of Rust patches reads, for the parity tests; `READERS`, `Reader`, `Snapped`, `detection_order`, `base_attrs` and `MAX_SHIFT`, the tables reads follow, published for the parity tests.
+- **Not stable:** `Data::lazy` and `Recipe`, which readers use; `relation`, hidden, the relation a memory spool of Rust patches reads, for the parity tests; `KINDS` and `SAMPLING_TOLERANCE`, hidden, the config a merge plans with, for its guard test; `READERS`, `Reader`, `Snapped`, `detection_order`, `base_attrs` and `MAX_SHIFT`, the tables reads follow, published for the parity tests.
 
 ## 4. Two implementations until the bindings move
 

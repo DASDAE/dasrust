@@ -13,5 +13,9 @@ pub const MIN_FRACTION_TICKS: f64 = 100.0;
 /// The share of a step a float read window widens by
 /// (`dascore.utils.chunk._READ_PAD`).
 pub const READ_PAD: f64 = 0.1;
+/// dascore's default `max_shift` (`dascore.config`), the share of a step a
+/// read or a merge moves labels by onto a grid, and its text, as warnings
+/// name it.
+pub const MAX_SHIFT: (f64, &str) = (0.2, "0.2");
 /// Nanoseconds in a second.
 pub const NS_PER_S: i128 = 1_000_000_000;

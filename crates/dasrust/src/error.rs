@@ -92,7 +92,7 @@ impl Error {
     }
 
     /// A merge this crate declines, and why.
-    #[cfg(all(feature = "spool", feature = "readers"))]
+    #[cfg(feature = "spool")]
     pub(crate) fn unmerged(why: impl Into<String>) -> Error {
         Error::Unmerged {
             why: why.into(),

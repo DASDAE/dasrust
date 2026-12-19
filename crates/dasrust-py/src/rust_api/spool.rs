@@ -20,7 +20,19 @@ use crate::spool::memory;
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(spool, m)?)?;
     m.add_function(wrap_pyfunction!(relation, m)?)?;
+    m.add_function(wrap_pyfunction!(merge_defaults, m)?)?;
     Ok(())
+}
+
+/// The config a merge plans with: `patch_kind_attrs`,
+/// `sampling_group_tolerance` and `max_shift`.
+#[pyfunction]
+fn merge_defaults() -> (Vec<&'static str>, f64, f64) {
+    (
+        dasrust::KINDS.to_vec(),
+        dasrust::SAMPLING_TOLERANCE,
+        dasrust::MAX_SHIFT.0,
+    )
 }
 
 /// A Rust spool of `patches`, a patch given twice given once, put through

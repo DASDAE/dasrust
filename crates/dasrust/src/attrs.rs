@@ -115,15 +115,31 @@ impl Attrs {
         out
     }
 
-    /// Attributes a read built, in order, complete where they equal
-    /// dascore's validated ones.
-    #[cfg(feature = "readers")]
+    /// Attributes a read or a merge built, in order, complete where they
+    /// equal dascore's validated ones.
+    #[cfg(any(feature = "spool", feature = "readers"))]
     pub(crate) fn stated(entries: Vec<(Arc<str>, Value)>, complete: bool) -> Attrs {
         Attrs {
             entries: Arc::new(entries),
             complete,
         }
     }
+}
+
+/// `PatchAttrs`' own fields, in order, with their defaults. Checked against
+/// the class by the tests.
+pub fn base_attrs() -> [(&'static str, Value); 8] {
+    let empty = || Value::from("");
+    [
+        ("data_type", empty()),
+        ("data_category", empty()),
+        ("data_units", Value::Null),
+        ("acquisition_key", empty()),
+        ("tag", empty()),
+        ("history", Value::List(vec![])),
+        ("origin_id", empty()),
+        ("data_id", empty()),
+    ]
 }
 
 impl<K: AsRef<str>, V: Into<Value>> FromIterator<(K, V)> for Attrs {

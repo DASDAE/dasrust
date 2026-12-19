@@ -19,6 +19,7 @@ use dasrust_core::io::kernels::{self, Kernel};
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{OnChange, Source, Stored};
 use dasrust_core::values::ids::read::{Ids, Origin, SnapNames, read_operation, stamp};
+use dasrust_core::values::tolerance::MAX_SHIFT;
 use dasrust_core::values::{CoordDType, DType, Opaque};
 
 use crate::coords::MAX_INDEX_RUNS;
@@ -27,16 +28,11 @@ use crate::error::{Error, Result};
 use crate::patch::Patch;
 use detect::{Snapped, detect, reader_of};
 
-pub use attrs::base as base_attrs;
 pub(crate) use load::fill;
 
 /// The DASDAE kernel's name: its files are read by their own decoder,
 /// which reads do not run yet.
 const DASDAE: &str = "dasdae";
-
-/// dascore's default `max_shift`, under which reads snap labels, and its
-/// text, as its warnings name it.
-pub const MAX_SHIFT: (f64, &str) = (0.2, "0.2");
 
 /// The patches of a file, their data lazy: read by its kernel when first
 /// viewed or loaded, from the file this holds open, so every patch of it

@@ -9,11 +9,10 @@ use std::sync::Arc;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::values::text::py_list;
 
-use crate::attrs::{Attrs, Value};
+use crate::attrs::{Attrs, Value, base_attrs};
 use crate::error::Result;
 use crate::ids;
 use crate::patch::{null, values_equal};
-use crate::read::base_attrs;
 
 /// The ids and the names they had before, which a merge stamps anew
 /// (`_DROPPED_IDS`).
@@ -27,28 +26,33 @@ const EXEMPT: [&str; 2] = ["history", "segy_text_header"];
 /// the result, as dascore's validated attrs lay them out; complete where
 /// every member's are, as nothing here validates the rest.
 pub(crate) fn combined(members: &[&Attrs], dim: &str, offsets: &[usize]) -> Result<Attrs> {
-    let first = members[0];
-    let compared = |attrs: &Attrs| -> Vec<(Arc<str>, Value)> {
-        let skipped =
-            |name: &str| name.starts_with('_') || IDS.contains(&name) || EXEMPT.contains(&name);
-        (attrs.iter())
-            .filter(|(name, _)| !skipped(name))
-            .map(|(name, value)| (Arc::from(name), value.clone()))
-            .collect()
-    };
-    let held: Vec<Vec<(Arc<str>, Value)>> = members.iter().map(|a| compared(a)).collect();
+    let base = base_attrs();
+    let default = |name: &str, value: &Value| base.iter().any(|(n, d)| *n == name && d == value);
+    let skipped =
+        |name: &str| name.starts_with('_') || IDS.contains(&name) || EXEMPT.contains(&name);
+    let held: Vec<Vec<(&str, &Value)>> = (members.iter())
+        .map(|a| a.iter().filter(|(name, _)| !skipped(name)).collect())
+        .collect();
     let value = |k: usize, name: &str| {
-        let found = held[k].iter().find(|(n, _)| &**n == name).map(|(_, v)| v);
+        let found = held[k].iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
         found.filter(|v| !missing(v))
     };
-    let mut kept: Vec<(Arc<str>, Value)> = vec![];
-    let mut conflicts: Vec<Arc<str>> = vec![];
-    for name in names(&held) {
-        let agreed = (1..members.len()).all(|k| match (value(0, &name), value(k, &name)) {
+    // the names in the order first met, a field holding its default left
+    // out, as `model_dump(exclude_defaults=True)` leaves it
+    let mut names: Vec<&str> = vec![];
+    for &(name, v) in held.iter().flatten() {
+        if !default(name, v) && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let mut kept: Vec<(&str, Value)> = vec![];
+    let mut conflicts: Vec<&str> = vec![];
+    for name in names {
+        let agreed = (1..members.len()).all(|k| match (value(0, name), value(k, name)) {
             (Some(a), Some(b)) => values_equal(a, b),
             (a, b) => a.is_none() && b.is_none(),
         });
-        match (agreed, value(0, &name)) {
+        match (agreed, value(0, name)) {
             (false, _) => conflicts.push(name),
             (true, Some(v)) => kept.push((name, v.clone())),
             (true, None) => {}
@@ -63,49 +67,31 @@ pub(crate) fn combined(members: &[&Attrs], dim: &str, offsets: &[usize]) -> Resu
         );
         return Err(CoreError::text(Kind::AttributeMerge, message).into());
     }
+    let first = members[0];
     for name in EXEMPT {
-        if let Some(v) = first.get(name).filter(|v| !is_default(name, v)) {
-            kept.push((Arc::from(name), v.clone()));
+        if let Some(v) = first.get(name).filter(|v| !default(name, v)) {
+            kept.push((name, v.clone()));
         }
     }
-    kept.push(("origin_id".into(), Value::from(origin(members))));
-    kept.push(("data_id".into(), Value::from(data(members, dim, offsets))));
+    kept.push(("origin_id", Value::from(origin(members))));
+    kept.push(("data_id", Value::from(data(members, dim, offsets))));
     let complete = members.iter().all(|a| a.is_complete());
-    Ok(Attrs::stated(validated(kept), complete))
-}
-
-/// The names the members compare, in the order first met, a field holding
-/// its default left out, as `model_dump(exclude_defaults=True)` leaves it.
-fn names(held: &[Vec<(Arc<str>, Value)>]) -> Vec<Arc<str>> {
-    let mut out: Vec<Arc<str>> = vec![];
-    for (name, value) in held.iter().flatten() {
-        if !is_default(name, value) && !out.contains(name) {
-            out.push(name.clone());
-        }
-    }
-    out
+    Ok(Attrs::stated(validated(&base, kept), complete))
 }
 
 /// `PatchAttrs(**kept)`: its own fields in order, each kept or its
 /// default, then the rest in the order kept.
-fn validated(kept: Vec<(Arc<str>, Value)>) -> Vec<(Arc<str>, Value)> {
-    let base = base_attrs();
+fn validated(base: &[(&str, Value)], kept: Vec<(&str, Value)>) -> Vec<(Arc<str>, Value)> {
     let own = |name: &str| base.iter().any(|(n, _)| *n == name);
     let mut out: Vec<(Arc<str>, Value)> = (base.iter())
         .map(|(name, default)| {
-            let value = kept.iter().find(|(n, _)| &**n == *name).map(|(_, v)| v);
+            let value = kept.iter().find(|(n, _)| n == name).map(|(_, v)| v);
             (Arc::from(*name), value.unwrap_or(default).clone())
         })
         .collect();
-    out.extend(kept.into_iter().filter(|(name, _)| !own(name)));
+    let rest = kept.into_iter().filter(|(name, _)| !own(name));
+    out.extend(rest.map(|(name, v)| (Arc::from(name), v)));
     out
-}
-
-/// Whether a value is one of `PatchAttrs`' defaults for its field.
-fn is_default(name: &str, value: &Value) -> bool {
-    base_attrs()
-        .iter()
-        .any(|(n, default)| *n == name && default == value)
 }
 
 /// An attr nobody recorded (`_is_missing`): null, NaN, NaT, or "".

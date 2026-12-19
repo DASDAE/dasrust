@@ -3,7 +3,7 @@
 //! whatever their order, a gap starting another output, an overlap kept
 //! once, one output per kind, a selection's members merged as selected;
 //! and the merges this crate declines, refused with why.
-#![cfg(all(feature = "spool", feature = "readers"))]
+#![cfg(feature = "spool")]
 
 use dasrust::{
     Attrs, Data, Error, Kind, Label, Labels, Patch, Query, Range, Ratio, Result, Samples, Spool,

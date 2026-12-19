@@ -18,7 +18,7 @@ use dasrust_core::layout::{addressable, c_layout};
 use dasrust_core::lazy::block::Block;
 use dasrust_core::lazy::fill::{self, Host, NoReaders, Place};
 use dasrust_core::lazy::jobs::Task;
-#[cfg(all(feature = "spool", feature = "readers"))]
+#[cfg(feature = "spool")]
 use dasrust_core::lazy::join;
 use dasrust_core::lazy::output;
 use dasrust_core::lazy::recipe::Recipe;
@@ -461,7 +461,7 @@ impl Data {
     /// (`lazy::join::concat`): each part's recipe, or the array it holds
     /// where a read's samples are already in memory. Read by the parts'
     /// readers, which every read shares.
-    #[cfg(all(feature = "spool", feature = "readers"))]
+    #[cfg(feature = "spool")]
     pub(crate) fn joined(parts: &[&Data], axis: usize) -> Result<Data> {
         let held = (parts.iter())
             .map(|d| d.held_recipe())
@@ -480,7 +480,7 @@ impl Data {
     /// A recipe over the array a read's samples make once they are in
     /// memory, so a join reads no file again; None where the samples'
     /// own recipe reads nothing.
-    #[cfg(all(feature = "spool", feature = "readers"))]
+    #[cfg(feature = "spool")]
     fn held_recipe(&self) -> Result<Option<Recipe>> {
         match (self.loaded.dense.get(), &self.readers) {
             (Some(dense), Some(_)) => dense_recipe(dense, self.dtype().clone()).map(Some),

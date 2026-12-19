@@ -5,7 +5,7 @@
 //! where dascore gives a random one. Marked to move into the core with
 //! select (`manager::query`).
 
-#[cfg(all(feature = "spool", feature = "readers"))]
+#[cfg(feature = "spool")]
 use dasrust_core::values::ids::hash_array;
 use dasrust_core::values::ids::read::derive;
 use dasrust_core::values::ids::{Json, h};
@@ -94,7 +94,7 @@ pub(crate) fn update_operation(params: &[(String, Value)]) -> String {
 /// The data id of a merge of the arrays `parents` names along `dim`, each
 /// from its offset in the result (`derive` of `merge_operation(
 /// merge_layout(dim, offsets))`).
-#[cfg(all(feature = "spool", feature = "readers"))]
+#[cfg(feature = "spool")]
 pub(crate) fn merged(parents: &[&str], dim: &str, offsets: &[usize]) -> String {
     let offsets = offsets.iter().map(|&n| Json::Int(n as i128)).collect();
     let params = vec![
@@ -106,7 +106,7 @@ pub(crate) fn merged(parents: &[&str], dim: &str, offsets: &[usize]) -> String {
 
 /// The id of putting `dim`'s labels on a grid (`_regridded`): its dtype,
 /// its units, and the labels themselves, as `label_block`s.
-#[cfg(all(feature = "spool", feature = "readers"))]
+#[cfg(feature = "spool")]
 pub(crate) fn regrid_operation(
     dim: &str,
     (dtype, units): (&str, Option<&str>),
@@ -124,7 +124,7 @@ pub(crate) fn regrid_operation(
 /// One block of a grid's labels, of dtype `descr` and `bytes`: an array
 /// `encode` spells by its hash, encoded again among the params, where its
 /// tag is a key, so spelled as a pair.
-#[cfg(all(feature = "spool", feature = "readers"))]
+#[cfg(feature = "spool")]
 pub(crate) fn label_block(descr: &str, n: usize, bytes: &[u8]) -> Json {
     let held = vec![
         ("dtype".to_string(), Json::str(descr)),
@@ -142,7 +142,7 @@ pub(crate) fn label_block(descr: &str, n: usize, bytes: &[u8]) -> Json {
 /// magnitude it starts with, else 1, then its symbols. The quantity is
 /// the string evaluated, so its magnitude is a float where it divides or
 /// takes a power no whole number gives, as Python's arithmetic makes one.
-#[cfg(all(feature = "spool", feature = "readers"))]
+#[cfg(feature = "spool")]
 fn quantity(units: &str) -> Json {
     let (stated, symbols) = match units.split_once(' ') {
         Some((head, rest)) if head.parse::<f64>().is_ok() => (Some(head), rest),
@@ -171,7 +171,7 @@ fn quantity(units: &str) -> Json {
 
 /// `fold_origin_ids`: the distinct origins in the order first met, one
 /// kept as it is, several hashed together, none empty.
-#[cfg(all(feature = "spool", feature = "readers"))]
+#[cfg(feature = "spool")]
 pub(crate) fn folded(origins: &[&str]) -> String {
     let mut seen: Vec<&str> = vec![];
     for &o in origins {

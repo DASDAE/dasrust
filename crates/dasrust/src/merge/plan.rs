@@ -19,15 +19,15 @@ use dasrust_core::plan::report::{LabelKind, Tolerances};
 use dasrust_core::plan::seams::Tolerance;
 use dasrust_core::relation::defs::{Def, RunRow};
 use dasrust_core::relation::{Relation, unread_runs};
+use dasrust_core::values::tolerance::MAX_SHIFT;
 
 use crate::error::{Error, Result};
 use crate::patch::Patch;
-use crate::read::MAX_SHIFT;
 use crate::spool::memory;
 
 /// dascore's `patch_kind_attrs`: attrs patches of one kind share, which a
 /// merge never joins across.
-const KINDS: [&str; 5] = [
+pub const KINDS: [&str; 5] = [
     "acquisition_key",
     "data_category",
     "tag",
@@ -37,7 +37,7 @@ const KINDS: [&str; 5] = [
 
 /// dascore's `sampling_group_tolerance`: steps further apart than this,
 /// relatively, are never merged.
-const SAMPLING_TOLERANCE: f64 = 0.05;
+pub const SAMPLING_TOLERANCE: f64 = 0.05;
 
 /// The plan merging `patches` along `dim`: its outputs, each one's members
 /// (rows of the relation, a row a patch in the order given) and its slice

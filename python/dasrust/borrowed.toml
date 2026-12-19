@@ -587,3 +587,4 @@ names = ["add", "ahead", "axes", "axis", "before", "behind", "centres", "const",
 "_max_workers" = "concurrent.futures:Executor capacity, read as dascore's _scan_with_client reads it"
 "_prefixes" = "pint:PlainRegistry prefixes, which the units core follows"
 "_suffixes" = "pint:PlainRegistry suffixes, which the units core follows"
+"_systems" = "pint:PlainRegistry systems, whose default the units core follows"

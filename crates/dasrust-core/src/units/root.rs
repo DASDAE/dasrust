@@ -186,6 +186,7 @@ pub fn convert(value: Num, src: &Terms<Unit>, dst: &Terms<Unit>, reads: &mut Rea
 /// pint refuses where a scale overflows a float (`g**-1000`).
 pub fn base(units: &Terms<Unit>, reads: &mut Reads) -> Option<(Num, Terms<Unit>)> {
     let root = root(units, reads)?;
+    reads.base();
     let mut out = Terms::default();
     for &(unit, exp) in &root.units.0 {
         let to = match BASE.iter().find(|(r, _)| unit == Unit::Def(*r)) {

@@ -501,6 +501,7 @@ NANOMETERS = (
     'dc.get_coord(data=np.array([1.0]), units="nanometers")'
     '.convert_units("m").values.tolist()'
 )
+CENTIMETERS = 'ureg.get_system("mks").base_units["meter"] = {"centimeter": 1}'
 ALIASED = 'dc.get_coord(data=np.array([1.0, 2.0]), units="kilometers")'
 
 
@@ -530,6 +531,8 @@ class TestRegistry:
             ("", 'ureg.preprocessors.append(lambda s: s.replace("k", ""))', REDUCED),
             ("", MADE_ALIAS, NANOMETERS),
             (MADE_ALIAS, "", NANOMETERS),
+            ("", CENTIMETERS, f"{SIMPLEST}.unit_str"),
+            ("", CENTIMETERS, f"{SIMPLEST}.values.tolist()"),
         ],
     )
     def test_a_change_is_followed(self, before, after, expr):

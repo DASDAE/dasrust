@@ -40,10 +40,78 @@ struct Live {
     /// Each prefix's converter, which the prefixed units pint makes share,
     /// and the prefix's name.
     converters: FxHashMap<usize, String>,
+    /// The default system's base units, each root unit's mapping, and its
+    /// items as found.
+    system: System,
     /// Each entry the table has, its key as a Python string, and what it held.
     held: FxHashMap<Read, (Py<PyAny>, Py<PyAny>)>,
     /// The prefixed units found as pint makes them, to look at once each.
     made: FxHashMap<(u8, u16), Py<PyAny>>,
+}
+
+/// The default system's base units as found: pint's mapping of each root
+/// unit to the units `_get_base_units` gives for it.
+struct System {
+    systems: Py<PyDict>,
+    system: Py<PyAny>,
+    base: Py<PyDict>,
+    /// Each root unit's key, its mapping, and the mapping's items.
+    each: Vec<Mapping>,
+}
+
+/// A root unit's key, pint's mapping of it, and the mapping's items.
+type Mapping = (Py<PyAny>, Py<PyAny>, Vec<(Py<PyAny>, Py<PyAny>)>);
+
+impl System {
+    fn found(ureg: &Bound<'_, PyAny>) -> PyResult<System> {
+        let systems = ureg.getattr("_systems")?.cast_into::<PyDict>()?;
+        let system = ureg.call_method1("get_system", (core::SYSTEM,))?;
+        let base = system.getattr("base_units")?.cast_into::<PyDict>()?;
+        let mut each = vec![];
+        for (key, mapping) in base.iter() {
+            let items = mapping.cast::<PyDict>()?.iter();
+            let items = items.map(|(k, v)| (k.unbind(), v.unbind())).collect();
+            each.push((key.unbind(), mapping.unbind(), items));
+        }
+        Ok(System {
+            systems: systems.unbind(),
+            system: system.unbind(),
+            base: base.unbind(),
+            each,
+        })
+    }
+
+    /// Whether the base units are still as found: the same system, mapping
+    /// and items, each the object found.
+    fn holds(&self, py: Python<'_>) -> PyResult<bool> {
+        let systems = self.systems.bind(py);
+        let system = self.system.bind(py);
+        let base = self.base.bind(py);
+        if !(systems
+            .get_item(core::SYSTEM)?
+            .is_some_and(|s| s.is(system))
+            && system.getattr(intern!(py, "base_units"))?.is(base)
+            && base.len() == self.each.len())
+        {
+            return Ok(false);
+        }
+        for (key, mapping, items) in &self.each {
+            let mapping = mapping.bind(py);
+            if !base.get_item(key)?.is_some_and(|m| m.is(mapping)) {
+                return Ok(false);
+            }
+            let mapping = mapping.cast::<PyDict>()?;
+            if mapping.len() != items.len() {
+                return Ok(false);
+            }
+            for (k, v) in items {
+                if !mapping.get_item(k)?.is_some_and(|x| x.is(v.bind(py))) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// Whether the answer that made these reads is pint's for the registry
@@ -69,6 +137,9 @@ fn look(py: Python<'_>, reads: &Reads) -> PyResult<bool> {
     }
     if !found.grown(py)? {
         *live = Some(None);
+        return Ok(false);
+    }
+    if reads.based() && !found.system.holds(py)? {
         return Ok(false);
     }
     for read in reads.iter() {
@@ -111,6 +182,7 @@ impl Live {
                 converters.insert(prefix.getattr("converter")?.as_ptr() as usize, name);
             }
         }
+        let system = System::found(ureg)?;
         let mut live = Live {
             ureg: ureg.clone().unbind(),
             layers: layers.unbind(),
@@ -121,6 +193,7 @@ impl Live {
             tables,
             sizes,
             converters,
+            system,
             held: FxHashMap::default(),
             made: FxHashMap::default(),
         };

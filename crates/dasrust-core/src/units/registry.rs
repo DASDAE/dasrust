@@ -62,15 +62,26 @@ impl Read {
     }
 }
 
-/// The entries an answer read, each once.
+/// The entries an answer read, each once, and whether it read the default
+/// system's base units.
 #[derive(Default, Debug)]
-pub struct Reads(Vec<Read>);
+pub struct Reads(Vec<Read>, bool);
 
 impl Reads {
     pub fn add(&mut self, read: Read) {
         if !self.0.contains(&read) {
             self.0.push(read);
         }
+    }
+
+    /// The default system's base units were read.
+    pub fn base(&mut self) {
+        self.1 = true;
+    }
+
+    /// Whether the default system's base units were read.
+    pub fn based(&self) -> bool {
+        self.1
     }
 
     /// A unit's entries: its definition, or the prefix, the unit and the

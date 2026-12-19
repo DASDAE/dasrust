@@ -8,6 +8,7 @@ pub mod error;
 pub mod index;
 #[cfg(feature = "readers")]
 pub mod io;
+#[cfg(feature = "kernels")]
 pub mod kernels;
 pub mod lazy;
 pub mod manager;

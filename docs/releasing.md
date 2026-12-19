@@ -17,7 +17,7 @@ DASRust releases three packages at one version: the crates `dasrust-core` and `d
    - updates both lock files: `cargo update --workspace`, then `cargo update --manifest-path fuzz/Cargo.toml -p dasrust-core`;
    - moves the changelog's `Unreleased` entries under a heading for the new version and the release date, and adds its compare link at the bottom.
 2. **Merge it** once CI passes. CI packages both crates and builds each from its package, as crates.io will.
-3. **The dry run** (below) on `main`: `gh workflow run release.yml --repo DASDAE/dasrust --ref main`. CI builds no Windows or macOS wheel, so this is their build before a release, and a release that fails before publishing has to be deleted and made again.
+3. **The dry run** (below) on `main`: `gh workflow run release.yml --repo DASDAE/dasrust --ref main`. CI tests Windows and macOS on builds of its own, not on the release's wheels, so this is their build before a release, and a release that fails before publishing has to be deleted and made again.
 4. **Publish a GitHub Release** for the commit the dry run passed on, with nothing merged since:
    - on GitHub: Releases → Draft a new release → choose a tag: type `vX.Y.Z` and create it on publish, target `main` → title `vX.Y.Z` → the changelog's section as the notes → Publish release;
    - or `gh release create vX.Y.Z --repo DASDAE/dasrust --target main --title vX.Y.Z --notes-file NOTES.md`.

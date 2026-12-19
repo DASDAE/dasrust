@@ -1,5 +1,7 @@
 # The stages of scripts/check.sh, one job each; the tests run in shards on
-# the engine wheel built once. Then the crates as crates.io would take them.
+# the engine wheel built once. On Windows and macOS, the Rust tests and the
+# tests of what differs by platform. Then the crates as crates.io would take
+# them.
 name: CI
 
 # Pull requests test the merge with main, so a merge needs no run of its own.
@@ -112,6 +114,88 @@ jobs:
       - run: scripts/check.sh tests -n logical --shard "$SHARD"
         env:
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # The core's and the Rust API's tests on Windows and macOS, compiler
+  # warnings refused, as the lints on Linux build none of their platform code.
+  rust-platforms:
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test -p dasrust-core -p dasrust --locked
+
+  # The engine built on Windows and macOS, and the tests of what differs by
+  # platform: paths, files and directories (the readers, the Rust API's
+  # reads, spools of directories and their indexes, and the ids a spool and
+  # a read give a file), and the guards, which read the sources.
+  tests-platforms:
+    name: tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: uv build --wheel --out-dir dist
+      - name: Install the engine wheel with the test dependencies
+        run: |
+          uv venv .venv
+          wheel=$(echo dist/*.whl)
+          uv pip install --python .venv "${wheel}[test]"
+      # dascore keeps its test data in the platform's cache directory
+      - name: Find dascore's test data
+        id: place
+        run: |
+          python=.venv/bin/python
+          [ -x "$python" ] || python=.venv/Scripts/python.exe
+          "$python" -c 'from dascore.utils.downloader import fetcher; print(f"path={fetcher.abspath}")' >> "$GITHUB_OUTPUT"
+      - name: Restore dascore's test data
+        id: data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.place.outputs.path }}
+          key: dascore-data-${{ runner.os }}-${{ hashFiles('.venv/**/dascore/data_registry.txt') }}
+      - name: Download dascore's test data
+        if: steps.data.outputs.cache-hit != 'true'
+        run: |
+          python=.venv/bin/python
+          [ -x "$python" ] || python=.venv/Scripts/python.exe
+          "$python" -c 'from dascore.utils.downloader import fetcher; [fetcher.fetch(name) for name in fetcher.registry]'
+      - run: scripts/check.sh tests -n logical -rs $TESTS
+        env:
+          TESTS: >-
+            tests/guards tests/io tests/lazy tests/rust_api
+            tests/core/test_spool_ids.py
+            tests/core/test_index_coexistence.py tests/core/test_index_missing.py
+            tests/core/test_index_native.py tests/core/test_update_batches.py
+            tests/core/test_concurrency.py tests/core/test_spool.py
+            tests/core/test_spool_backend_options.py tests/core/test_spool_corners.py
+            tests/core/test_spool_fixes.py tests/core/test_spool_gaps.py
+            tests/core/test_spool_selection.py tests/core/test_spool_stack.py
+            tests/core/test_spool_verb_fixes.py tests/core/test_spool_verbs.py
 
   package:
     runs-on: ubuntu-24.04

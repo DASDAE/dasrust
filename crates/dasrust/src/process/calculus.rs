@@ -22,7 +22,7 @@ use ndarray::ArrayD;
 use super::call::{Arg, Call};
 use super::dims::Dims;
 use super::rate::{Spaced, spaced, unsegmented};
-use super::refused;
+use super::{PLACED, refused};
 use crate::attrs::{Attrs, Value};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
@@ -125,14 +125,14 @@ impl Patch {
                     .map(|x| calculus::derivative_over(&x, *axis, labels, step))
                     .map(lanes::dense_of),
             };
-            dense = out.expect("floats the engine reads in place");
+            dense = out.expect(PLACED);
         }
         let data = Data::made(dense, float)?;
         let call = Call::new("differentiate", "1.3")
             .given("dim", dims.arg())
             .option("order", Arg::Int(2), Arg::Int(2))
             .option("step", Arg::Int(options.step as i64), Arg::Int(1));
-        Ok(self.processed(&attrs, self.coords().clone(), data, &call))
+        self.processed(&attrs, self.coords().clone(), data, &call)
     }
 
     /// The integral along a dimension, or along several in turn, by the
@@ -156,7 +156,7 @@ impl Patch {
         let call = Call::new("integrate", "1.4")
             .given("dim", dims.arg())
             .option("definite", Arg::Bool(options.definite), Arg::Bool(false));
-        Ok(self.processed(&attrs, coords, data, &call))
+        self.processed(&attrs, coords, data, &call)
     }
 
     /// The dimensions a call names.
@@ -248,7 +248,6 @@ fn integrated(data: &Data, axes: &[Along1], definite: bool) -> Result<Data> {
             }
         })
     }
-    const PLACED: &str = "floats the engine reads in place";
     let (dense, float) = data.floats()?;
     let out = match float {
         Float::F32 => {

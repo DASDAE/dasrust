@@ -299,7 +299,8 @@ Identity mode loads one member and applies the parent log by selecting on its co
 relation/   schema.rs (columns, families, kinds), defs.rs (the defs table), side.rs (load-only columns), batch.rs (builders), unify.rs (union of schemas and defs), present.rs (edge column plan), ipc.rs
 catalog/    view.rs (batches, keyset paging), names.rs, pred.rs (evaluation), replay.rs (classify, cut exact grids on columns, the rest through coords::select), order.rs (sort keys), resolve.rs (row and side table → load request)
 index/      conn.rs, raw.rs, schema.rs (DDL and triggers), meta.rs, query.rs (candidate SQL, exact or superset per predicate), fetch.rs (rows → batches, defs, side table), records.rs, ingest.rs, write.rs, order.rs, walk.rs, sync.rs, hive.rs
-plan/       seams.rs, cells.rs, grids.rs, intervals.rs, chunk.rs, concat.rs, police.rs, report.rs, derived.rs
+coords/     intervals.rs (windows of a range, which resample uses too)
+plan/       seams.rs, cells.rs, grids.rs, chunk.rs, concat.rs, police.rs, report.rs, derived.rs
 assemble/   mod.rs (the plan a spool keeps: members' windows, trims and order, its pickle), collapse.rs (the members a re-plan plans over)
 error.rs    kinds with message text; warnings collected per call
 ```
@@ -330,7 +331,7 @@ Host callbacks (directory-format checks, acquisition-key validation, Python-only
 | `hive.rs` (240) | keep | `index/hive.rs` | wrappers, key callback (18 refs) |
 | `idhash.rs` (103) | keep | D1 `values/ids/` | 1 ref |
 | `plan.rs` (1,775) | keep the kernels; inputs from the relation | `plan/seams.rs`, `cells.rs`, `grids.rs` | `PyResult` returns in kernels, five pyfunctions (135 refs) |
-| `chunk.rs` (2,747) | keep the planner (lines 1–2030); drop the 700 lines of dict-of-arrays glue | `plan/chunk.rs`, `intervals.rs`, `police.rs` | 155 refs |
+| `chunk.rs` (2,747) | keep the planner (lines 1–2030); drop the 700 lines of dict-of-arrays glue | `plan/chunk.rs`, `coords/intervals.rs`, `police.rs` | 155 refs |
 | `summary.rs` (3,192) | redesign as D1 `CoordSummary` and D2 `PatchSummary` over native runs; nothing Python-held | D1 `coords/summary.rs`, D2 | 394 refs |
 | `lib.rs` (76) | drop | `dasrust-py` | — |
 

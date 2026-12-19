@@ -4,15 +4,15 @@
 
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::query;
-use dasrust_core::coords::select::Bound;
+use dasrust_core::coords::select::{Bound, seconds};
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::missing;
 use dasrust_core::kernels::ops::Along;
-use dasrust_core::units::{self, bounds, num::Num as Number, registry::Reads};
+use dasrust_core::units::{self, bounds, registry::Reads};
 use dasrust_core::values::Num;
 
 use super::amount::Amount;
-use super::refused;
+use super::{PLACED, refused};
 use crate::data::Data;
 use crate::error::{Error, Result};
 
@@ -20,7 +20,7 @@ use crate::error::{Error, Result};
 pub(super) fn along(data: &Data, axis: usize, op: &Along) -> Result<Data> {
     let (dense, float) = data.floats()?;
     let out = missing::along(op, axis, &dense, float);
-    Data::made(out.expect("floats the engine reads in place"), float)
+    Data::made(out.expect(PLACED), float)
 }
 
 /// An amount along a coordinate as the engine reads one counted from its
@@ -39,19 +39,10 @@ pub(super) fn bound(coord: &NumericCoord, dim: &str, amount: &Amount) -> Result<
                 why: format!("the units of an amount along {dim} are pint's to read"),
             })??,
     };
-    let seconds = number.float();
-    Ok(match number {
-        _ if seconds.is_nan() => Bound::Open,
-        _ if coord.is_time() => {
-            let ns = (seconds * 1e9).round_ties_even();
-            if ns.abs() >= 2f64.powi(63) {
-                let message = format!("{} seconds is past int64 nanoseconds.", number.repr());
-                return Err(refused(Kind::Overflow, message));
-            }
-            Bound::Value(Num::ns(ns as i64, true))
-        }
-        Number::Int(n) => Bound::Value(Num::PyInt(n)),
-        Number::Float(x) => Bound::Value(Num::PyFloat(x)),
+    Ok(match Num::from(number) {
+        number if number.is_null() => Bound::Open,
+        number if coord.is_time() => Bound::Value(seconds(number)?),
+        number => Bound::Value(number),
     })
 }
 

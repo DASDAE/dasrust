@@ -21,6 +21,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `Patch::pass_filter`: dascore's Butterworth filter along a dimension, its limits plain numbers or numbers of units, its sections designed in Rust.
 - `Patch::notch_filter`: dascore's notch at a frequency along one or more dimensions.
 - `Patch::detrend`, `demean`, `standardize`, `normalize`, `taper`, `differentiate` and `integrate`: dascore's methods of those names, samples missing (NaN) included.
+- `Patch::decimate`, `interpolate` and `resample`: dascore's methods of those names, `interpolate` linear only, and `resample` with no window. They keep what dascore rounds: the fractions of a nanosecond of a step, the period asked for on long records, times past float64's precision, and float32 samples in the recursive filter (`docs/deviations.md`).
 - Fixed: `Error::Declined` reads as a sentence where a native reader declines a file over one of the engine's refusals (#31). The engine's message is filled, as for a miniSEED 3 file whose time grid passes the `datetime64[ns]` range; it showed the message's template and arguments. An AP Sensing file whose positions lie further apart than their integer type holds is declined for `positions whose span wraps`; it showed the refusal's Rust debug form.
 - `array`, `times` and `durations`: the coordinate of an array's labels, evenly spaced ones of one dimension held as their grid (#35).
 - `same_coords`: whether two coordinate managers are equal, as dascore's `==` compares them (#35).

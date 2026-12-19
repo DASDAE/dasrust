@@ -379,6 +379,21 @@ impl Past {
     }
 }
 
+/// `Spectral::Resample` whatever the samples hold: a lane holding NaN or an
+/// infinity comes out NaN throughout.
+pub fn resampled_any<T: Sample + FftNum>(
+    x: &ArrayViewD<'_, T>,
+    axis: usize,
+    num: usize,
+    then: Option<&Linear>,
+) -> Dense {
+    let made = resampled(x, axis, num);
+    match then {
+        Some(linear) => narrowed::<T>(linear.interpolated_any(&made.view())),
+        None => dense_of(made),
+    }
+}
+
 /// scipy's `resample` of each lane along `axis` to `num` samples, laid out
 /// as scipy's (the axis innermost, the others in order): the real FFT, the
 /// first `min(num, n) // 2 + 1` bins, the unpaired bin at `m // 2` doubled
@@ -411,6 +426,9 @@ fn resampled<T: Sample + FftNum>(x: &ArrayViewD<'_, T>, axis: usize, num: usize)
             full,
             scratch,
         } = b;
+        if !lane.iter().all(|v| v.is_finite()) {
+            return out.fill(T::nan());
+        }
         input[..n].copy_from_slice(lane);
         (forward.process_with_scratch(&mut input[..n], half, scratch)).expect("the lengths");
         full.fill(Complex::zero());

@@ -46,8 +46,8 @@ pub use merge::{Conflict, Merge, Missing, Tolerance};
 pub use merge::{KINDS, SAMPLING_TOLERANCE};
 pub use patch::Patch;
 pub use process::{
-    Amount, Band, Detrend, Differentiate, Dims, Edges, Integrate, Norm, Normalize, PassFilter,
-    Taper, Trend, Window,
+    Amount, Antialias, Band, Decimate, Detrend, Differentiate, Dims, Edges, Integrate, Norm,
+    Normalize, PassFilter, Resample, Taper, Trend, Window,
 };
 #[cfg(feature = "readers")]
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};

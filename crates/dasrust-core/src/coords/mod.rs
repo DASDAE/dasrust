@@ -9,6 +9,7 @@ pub mod exact_grid;
 pub mod float_grid;
 pub mod identity;
 pub mod index;
+pub mod intervals;
 pub mod lattice;
 pub mod numbers;
 pub mod numeric;

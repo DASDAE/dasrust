@@ -9,6 +9,7 @@ use crate::coords::index::{self, Slice};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::error::{Arg, Error, Kind, Result};
+use crate::values::text::py_float;
 use crate::values::{Column, DType, FloatTy, IntTy, NAT, Num, NumTy, TimeTy, calendar};
 
 pub const BLANK_QUERY: &str = "A coordinate without labels selects only by samples.";
@@ -131,10 +132,17 @@ fn relative_value(coord: &NumericCoord, value: Num, from_end: bool) -> Result<Nu
     Ok((anchor + value)?)
 }
 
-/// A number of seconds as a duration in nanoseconds (`to_timedelta64`).
-fn seconds(value: Num) -> Result<Num> {
-    let ns = (value.cast(NumTy::PyFloat).as_f64() * 1e9).round();
-    Ok(Num::ns(ns as i64, true))
+/// A number of seconds as a duration in nanoseconds (`to_timedelta64`): NaT
+/// where it is not finite, and refused where nanoseconds do not hold it.
+pub fn seconds(value: Num) -> Result<Num> {
+    let number = value.cast(NumTy::PyFloat).as_f64();
+    let ns = (number * 1e9).round_ties_even();
+    if number.is_finite() && ns.abs() >= 2f64.powi(63) {
+        let shown = format!("{} seconds", py_float(number));
+        return Err(crate::coords::exact_grid::past_ns(shown));
+    }
+    let ticks = if number.is_finite() { ns as i64 } else { NAT };
+    Ok(Num::Time(ticks, TimeTy::ns(true)))
 }
 
 /// A time as dascore's `to_datetime64`/`to_timedelta64` hold it: nanoseconds.

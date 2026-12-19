@@ -13,6 +13,15 @@ pub enum Num {
 
 use Num::{Float, Int};
 
+impl From<Num> for crate::values::Num {
+    fn from(number: Num) -> crate::values::Num {
+        match number {
+            Int(i) => crate::values::Num::PyInt(i),
+            Float(f) => crate::values::Num::PyFloat(f),
+        }
+    }
+}
+
 /// The integers a float holds exactly, and so the ones mixed arithmetic
 /// converts as Python does without rounding twice.
 const EXACT: i128 = 1 << 53;

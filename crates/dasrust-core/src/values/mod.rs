@@ -7,6 +7,7 @@ pub mod dtype;
 pub mod exact;
 pub mod glob;
 pub mod ids;
+pub mod listed;
 pub mod num;
 pub mod reduce;
 pub mod store;

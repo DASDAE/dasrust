@@ -14,10 +14,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dasrust_core::io::h5::{Decline, File, Value};
-use dasrust_core::io::kernels::dasdae::{self, DASDAE};
 use dasrust_core::io::kernels::found::{
     self, Ctx, Field, Fields, Make, NameSet, Named, SetOrder, Snap, Then, Units,
 };
+use dasrust_core::io::kernels::hdf5::dasdae::{self, DASDAE};
 use dasrust_core::io::kernels::{self, Kernel};
 use dasrust_core::manager::CoordManager;
 use pyo3::prelude::*;

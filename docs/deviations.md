@@ -173,6 +173,42 @@ A file storing its samples big-endian on a little-endian machine (a SAC file wri
 
 Test: `tests/rust_api/test_read.py::TestEdited::test_swapped_numbers_load_native`.
 
+### A merge declines units it would convert
+
+`merge` converts no units until L5, and holds them as text. Where members state their merge dimension in units that differ as text, as metres beside feet, or `m` beside `meter`, it is refused as `Error::Unmerged`, where dascore converts the others to the first's units and merges.
+
+Tests: `tests/rust_api/test_merge.py::TestDeviations::test_units_needing_conversion_are_declined`, `crates/dasrust/tests/merge.rs::units_differing_as_text_are_declined`.
+
+### A merge declines members of several dtypes
+
+Members holding data of several dtypes are refused as `Error::Unmerged`, where dascore promotes them to a common one (float32 beside float64 gives float64). The Rust API reads and joins data lazily in the members' own dtype.
+
+Test: `tests/rust_api/test_merge.py::TestDeviations::test_members_of_several_dtypes_are_declined`.
+
+### A merge declines coordinates riding its dimension
+
+A coordinate other than the merge dimension's along it (a `label` along `time`) is refused as `Error::Unmerged`, where dascore joins its members' values beside the dimension's.
+
+Test: `tests/rust_api/test_merge.py::TestDeviations::test_coordinates_riding_the_dimension_are_declined`.
+
+### A merge of a member of no data id makes none
+
+Where a member's attrs hold no `data_id`, the merged patch holds none, where dascore gives it a random one, as for select (above).
+
+Test: `tests/rust_api/test_merge.py::TestDeviations::test_a_member_of_no_data_id_makes_none`.
+
+### A merge of differing histories does not warn
+
+Members whose histories differ merge with the first's history, as in dascore, which also warns that they differ. The Rust API issues no warnings.
+
+Test: `tests/rust_api/test_merge.py::TestDeviations::test_differing_histories_merge_without_a_warning`.
+
+### An attr named for a coordinate's units is planned with
+
+An attr named `<coord>_units` for a coordinate other than time and distance, which dasrust's Python spool frames leave out of the rows they plan with, is in the rows the Rust API plans with. Members holding it differently are refused with `CoordMergeError` when planning, where dascore refuses them with `AttributeMergeError` when it combines their attrs.
+
+Test: `tests/rust_api/test_merge.py::TestDeviations::test_an_attr_named_for_a_coordinates_units_is_planned_with`.
+
 ## Errors and warnings
 
 ### Incidental exceptions match by class of failure

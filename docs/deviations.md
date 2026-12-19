@@ -101,6 +101,8 @@ Tests: `tests/core/test_deviations.py::TestPast64Bits`.
 
 ## Units
 
+Both come from caches pint and dascore keep. Writing to those caches directly (pint's `_cache` and `_base_units_cache`, dascore's `lru_cache`s) is unsupported: the units core never reads them.
+
 ### A conversion's factors are its own
 
 Converting a coordinate takes the factors pint gives a session's first call for those units (`docs/design/units.md` §6). dascore caches factors by value: its `_get_conversion_factors` by the two quantities, which compare by value, so any earlier conversion between quantities equal by value answers a later one. That includes units in another order, or another magnitude and unit of the same size. pint caches root units by the quotient of the two units, a container that ignores order. The earlier factors can differ in the last place, or in type:

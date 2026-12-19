@@ -330,7 +330,11 @@ fn lagged(
 /// (`CorrelateShift`): along times whose step is no whole number of ticks,
 /// on the grid of that step.
 fn lags(coord: &NumericCoord, length: usize) -> Result<Coord> {
-    let step = coord.step.expect("the step of an even dimension");
+    let step = match coord.step.expect("the step of an even dimension") {
+        // the lags are in float64, as dascore's are, and no float32 of them
+        Num::Float(step, FloatTy::F32) => Num::Float(step, FloatTy::F64),
+        step => step,
+    };
     let zero = (Num::Float(0.0, FloatTy::F64) * step)?;
     let step = match fractional(coord) {
         None => Step::Num(step),

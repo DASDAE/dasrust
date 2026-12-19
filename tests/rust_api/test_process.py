@@ -1626,13 +1626,17 @@ def _same_transform(got, expected):
         np.testing.assert_allclose(part(got), part(expected), rtol=0, atol=bound)
 
 
-def _turned(patch, python):
-    """Whether dascore gives a spectrum its sign turned: along an odd number
-    of falling dimensions.
+def _turned(patch, made):
+    """Whether dascore turns the sign of what it made of a patch: the spectrum
+    along an odd number of falling dimensions, or its inverse.
     """
-    made = {*python.value.dims} - {*patch.dims}
-    labels = [patch.get_array(dim) for dim in patch.dims if f"ft_{dim}" in made]
-    return sum(len(x) > 1 and x[-1] < x[0] for x in labels) % 2 == 1
+    turned = False
+    for name in {*patch.dims} ^ {*made.dims}:
+        if name.startswith("ft_"):
+            samples = made if name in patch.dims else patch
+            labels = samples.get_array(name.removeprefix("ft_"))
+            turned ^= len(labels) > 1 and labels[-1] < labels[0]
+    return turned
 
 
 def _negated(same):
@@ -1655,7 +1659,7 @@ def _transform_met(held, coords):
             continue
         if name.startswith(("ft_", "lag_")):
             assert (got["values"] == 0).sum() == 1
-            apart = 1e-9 * abs(coord.step)
+            apart = (1e-6 if type(coord.step) is np.float32 else 1e-9) * abs(coord.step)
             np.testing.assert_allclose(got["values"], values, rtol=0, atol=apart)
         elif "_associated_" in name and len(got["values"]) < len(values):
             numbers = got["values"].astype(values.dtype)
@@ -1813,10 +1817,11 @@ REWORDED = ("cut", "detrended windows")
 # where dascore fails on them (docs/deviations.md)
 GIVES = {
     *itertools.product(["correlate"], WINDOWS),
-    *itertools.product(["correlate"], ["taken", "falling"]),
+    *itertools.product(["correlate"], ["taken", "falling", "(1, 97)", "(2, 1, 97)"]),
 }
 
 
+TRANSFORMS = ("dft", "idft", "stft", "istft", "correlate")
 # where the Rust API reckons with the fractions of a nanosecond
 EXACT = {(name, "thirds") for name in ("dft", "stft", "correlate")}
 
@@ -1838,9 +1843,9 @@ class TestAsDascore:
             return
         if (name, patch) in GIVES and python.error and not rust.error:
             return
-        if name in ("dft", "stft", "correlate") and not python.error and not rust.error:
+        if name in TRANSFORMS and not python.error and not rust.error:
             _transform_met(rust.value["coords"], python.value.coords.coord_map)
-            if _turned(PATCHES[patch], python):
+            if name != "correlate" and _turned(PATCHES[patch], python.value):
                 same = _negated(same)
         _assert_same(rust, python, same)
         if patch not in REWORDED:

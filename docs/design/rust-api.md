@@ -4,10 +4,10 @@
 
 ## 1. What it is, and what it is not
 
-- **It is** the surface a Rust crate pins: four types (`Patch`, `Data`, `Attrs`, `Error`), constructors for the coordinates a caller states, and selection by value. It has no pyo3 and depends on the core with its default features; it forwards the core's features once A2 lands them.
-- **Its logic is the core's.** Python-free orchestration that the core lacks (select across a manager, reads, building spools) is written in the core, and the facade calls it. For P0, select's orchestration lives in the facade (`select.rs`), marked to move to the core's `manager::query` after A2 merges. The label and manager builders moved into the core proper (`StringCoord::of_labels`, `manager::build::of_coords`), and the readers' builders call them.
+- **It is** the surface a Rust crate pins: four types (`Patch`, `Data`, `Attrs`, `Error`), constructors for the coordinates a caller states, selection by value and by sample, transposes and attrs updates. It has no pyo3 and depends on the core with its default features; it forwards the core's features once A2 lands them.
+- **Its logic is the core's.** Python-free orchestration that the core lacks (select across a manager, reads, building spools) is written in the core, and the facade calls it. Until A2 merges, select's orchestration and the ids it stamps live in the facade (`select.rs`, `ids.rs`), marked to move to the core's `manager::query`. The label and manager builders moved into the core proper (`StringCoord::of_labels`, `manager::build::of_coords`), and the readers' builders call them.
 - **It is not** a Python API, and it does not replace the bindings (section 4).
-- **Not yet:** reads (P1b), spools (P2), select on text coordinates, `iselect` and `transpose` (P1a), writers, units (strings until L4), processing.
+- **Not yet:** reads (P1b), spools (P2), masks, value arrays and relative selects, writers, units (strings until L4), processing.
 
 ## 2. The types
 
@@ -17,9 +17,11 @@
 | `Data` | a `lazy::Recipe`, and once in memory a `Dense` (an Arrow buffer, offset, shape and byte strides) cached in a `OnceLock` | the core's own data model: one recipe reads stored arrays, constants and caller memory alike, and slices without reading; a `Dense` is viewed in place |
 | `Element` | `f32`, `f64`, `i8`–`i64`, `u8`–`u64` | the types `view::<T>()` gives an `ndarray::ArrayViewD` of, in native byte order |
 | `Attrs`, `Value` | names in order to `Null`, `Bool`, `Int`, `Float`, `Str`, `Time` (ns), `Duration` (ns) or `List`; marked complete or raw | complete attrs equal dascore's validated ones, defaults and ids included (miniSEED and SAC reads, P1b); raw ones hold only what was stated; any change makes them raw |
-| `Range`, `End` | a range of values: each end open, a time, a duration, an int or a float | dascore's `select(name=(start, stop))`, both ends kept |
-| `Indexer` | per axis, a span of samples or their positions | `select_indexers` gives them so a caller can index its own array |
-| `Error` | `Io`, `Unsupported`, `Declined`, `Undecided`, `Select`, `Shape`, `DType`, `Core`; non-exhaustive | `Core` carries the engine's error, whose message is dascore's |
+| `Query` | `Range`, `Equal` (a label), `In` (labels) or `Glob` (a pattern) | dascore's `select(name=(start, stop))`, `name="label"`, `name=["a", "b"]` and `name="a*"` |
+| `Range`, `End` | a range of values: each end open, a time, a duration, an int or a float | both ends kept; a `Range` converts into a `Query` |
+| `Samples` | `Range(start, stop)` of sample positions, or `At(index)` | dascore's `select(name=(start, stop), samples=True)` and `select(name=index, samples=True)` |
+| `Indexer` | per axis, a span of samples or their positions | `select_indexers` and `iselect_indexers` give them so a caller can index its own array |
+| `Error` | `Io`, `Unsupported`, `Declined`, `Undecided`, `Select`, `Shape`, `DType`, `Core`; non-exhaustive | `Core` carries the engine's error, whose message is dascore's; `Select { kind, message }` is a refusal of select or transpose, `kind` naming dascore's exception (`Coord`, `Parameter`) or Python's `TypeError` (`Type`) |
 
 ### 2.1 No copies
 
@@ -27,20 +29,41 @@
   - It is `unsafe`. Besides `Region`'s contract (the bytes stay allocated and in place), nothing may write them while a view lives: a view borrows them as a slice, which a fill never does.
   - Memory not aligned for `T`, or with strides that are not whole elements, is filled into a buffer of its own when first viewed.
 - **A `Vec`:** `Data::from_vec` takes it into an Arrow buffer without copying.
-- **Selection:** `Patch::select` slices the recipe (`Recipe::slice`) and views the `Dense` again over the same buffer. A selection of caller memory still points into it, and a lazy patch stays lazy.
+- **Selection:** `Patch::select` slices the recipe (`Recipe::slice`) and views the `Dense` again over the same buffer. A selection of caller memory still points into it, and a lazy patch stays lazy. Positions in one run (a text match of neighbouring channels) are a slice too. Positions apart are gathered into a buffer of their own, C-ordered, reading only the span they lie in.
+- **Transpose:** `Patch::transpose` transposes the recipe (`Recipe::transpose`) and views the `Dense` with its shape and strides permuted; the bytes are not moved, and a lazy patch stays lazy.
 - **Lazy data** is filled once, on the first `view` or `load`, by the core's fill.
   - Numbers stored byte-swapped are filled in native order: the recipe's dtype is made native, and the fill swaps. `Data::dtype` of such data is native, where dascore's array keeps the file's byte order.
   - In P0 the fill has no native readers, so a stored member is refused. P1b passes the kernels' `Natives`, shared per read.
 
 ### 2.2 Selection
 
-`select_indexers(&CoordManager, &[(name, Range)])` follows `CoordManager.select_indexers`: each queried coordinate's own selection (`coords::select::select_range`), the queries grouped so each dimension is asked once a round (`manager::select::groups`), each round applied to the coordinates riding the dimension (`manager::select::apply`), and the positions composed on the original grid. Its rules:
+`select_indexers(&CoordManager, &[(name, Query)])` follows `CoordManager.select_indexers`, and `iselect_indexers(&CoordManager, &[(name, Samples)])` the same with `samples=True`: each queried coordinate's own selection, the queries grouped so each dimension is asked once a round (`manager::select::groups`), each round applied to the coordinates riding the dimension (`manager::select::apply`), and the positions composed on the original grid. `Patch::select` and `Patch::iselect` run them and take the data; `iselect` is `select(..., samples=True)`, not dascore's `isel`. Their rules:
 
-- A name no coordinate has is ignored, as dascore ignores it; a name given twice takes its last range.
-- An end's kind is the coordinate's: `Time` for datetimes, `Duration` for timedeltas, `Int` or `Float` for numbers (a Python int or float, so it takes the labels' dtype). Anything else is `Error::Select`.
-- Text coordinates are refused until P1a, which adds equality, membership and glob.
-- An unsorted coordinate gives positions. `select_indexers` returns them, and `Patch::select` refuses them until P1a takes them.
-- Attrs are kept as they are: dascore's attrs no longer hold coordinates.
+- A name no coordinate has is ignored by `select_indexers`, as dascore's manager ignores it, and refused by `Patch::select` with `UnknownCoordinateError`'s message (`Kind::Parameter`), as `Patch.select` checks names first. A name given twice takes its last query.
+- A coordinate of other than one dimension is refused before it is read, with dascore's message (`Kind::Coord`).
+- A range's end has the coordinate's kind: `Time` for datetimes, `Duration` for timedeltas, `Int` or `Float` for numbers (a Python int or float, so it takes the labels' dtype). Anything else is `Kind::Type`.
+- Text coordinates take `Equal`, `In` and `Glob`. `In` keeps the coordinate's order, not the list's. `Glob` reads a pattern as SQLite's GLOB does (`docs/deviations.md`), with the core's `values::glob`; when A2 puts that behind its `index` feature, this crate turns the feature on. A range on text is refused as dascore refuses it (`Kind::Coord`), and text asked of numbers as dascore refuses a range that is not two values (`Kind::Parameter`), or two labels that do not compare (`Kind::Type`).
+- Samples count as a Python slice: an open end, a negative end from the end, an end past the coordinate clipped; `At(-1)` is the last sample. Two coordinates of one dimension asked by samples are refused with dascore's message (`Kind::Coord`).
+- A text match or an unsorted coordinate gives positions; `Patch::select` gathers them (2.1).
+- Attrs are kept as they are, but the data id (2.3): dascore's attrs no longer hold coordinates.
+
+`Patch::transpose(&[dims])` takes dascore's `transpose(*dims)`: none reverses, `"..."` stands for the dimensions not named, and a missing or unknown dimension is refused with dascore's message (`Kind::Parameter`). `Patch::update_attrs` sets attrs by name, as given.
+
+### 2.3 Ids
+
+dascore stamps a new `data_id` on the patch each of these makes, and keeps `origin_id` and `history`. The Rust API stamps the same ids (`ids.rs`, from the core's `values::ids`):
+
+- **Select:** coordinates equal to the patch's (the core's `reshape::equals`, dascore's `coords == meta.coords`) give the patch itself. Otherwise each axis keeping a span, with no coordinate outside the dimensions changed, gives `window_data_id(base, windows, extent)`; anything else, positions in one run included, is derived from select's operation id. Its params are the queries as a Python caller spells them: a range a list, an open end None, a time `{"$datetime64": ns}`, a duration `{"$timedelta64": ns}`; with samples, a range a list, one sample an int, and `"samples": {"$bool": true}`.
+- **A window of a window** is counted from the patch it was taken of, as dascore counts an in-memory window.
+- **Transpose:** the same order gives the patch itself; another is derived from transpose's operation id, `...` spelled `{"$ellipsis": true}`.
+- **update_attrs:** a change of any value but `origin_id`, `data_id` and `history` is derived from update_attrs's operation id over those values; a `data_id` given is taken as it is.
+- **No data id:** attrs holding none are left without one, where dascore gives a random one.
+
+Differences from dascore, which the parity tests leave out:
+
+- `update_attrs` takes values unvalidated (an `acquisition_key` of the wrong shape is kept), and its id follows the values given rather than the validated ones. It does not warn of names that are coordinates'.
+- A range end of another kind than the coordinate's is refused (2.2), where dascore converts some (a time on integers).
+- A Python slice of samples, and `...` as an open end, give ids of their own in dascore; the Rust API spells them as a range and None.
 
 ## 3. What seis can pin
 
@@ -53,12 +76,13 @@ seis pins a commit of this repository; nothing goes to crates.io this week.
   - `exact_time`, `range`, `labels`, `manager`, `MAX_INDEX_RUNS`;
   - `Range`, `End`, `Indexer`, `select_indexers`;
   - `Error`, to which variants may be added.
+- **Stable from P1a:** `Patch::iselect`, `transpose` and `update_attrs`; `Query`, `Samples` and `iselect_indexers`. `select` takes a `Query`, which a `Range` converts into, and `Error::Select` carries a `kind`; both changed P0's signatures.
 - **Re-exported from the core:** `Coord`, `CoordManager`, `CoordDType`, `DType`, `Region`. Their methods are the core's, which follows dascore's Python and may change; use them through this crate's functions.
-- **Not stable:** `Data::lazy` and `Recipe`, which readers use (P1b); the query type of `select`, which P1a widens past ranges, a `Range` converting into it.
+- **Not stable:** `Data::lazy` and `Recipe`, which readers use (P1b).
 
 ## 4. Two implementations until the bindings move
 
-The bindings (`dasrust-py`) orchestrate select, reads and spools over dascore's objects, calling dascore's helpers (`positional_indexer`, `compose_indexers`) and its pydantic models. The Rust API orchestrates the same steps in Rust, on the same core pieces. Until the bindings move onto the core's orchestration (P4), there are two implementations: the boundary suite keeps the Python one equal to dascore, and P1a's parity tests, through test-only bindings, keep the Rust one equal to the Python one.
+The bindings (`dasrust-py`) orchestrate select, reads and spools over dascore's objects, calling dascore's helpers (`positional_indexer`, `compose_indexers`) and its pydantic models. The Rust API orchestrates the same steps in Rust, on the same core pieces. Until the bindings move onto the core's orchestration (P4), there are two implementations: the boundary suite keeps the Python one equal to dascore, and P1a's parity tests keep the Rust one equal to the Python one. They run through `_engine._rust_api` (`crates/dasrust-py/src/rust_api/`), hooks that take a Python patch's coordinates, data and attrs, build the Rust patch, run the operation and give back plain Python, compared in `tests/rust_api/` with the same operation on the Python patch, over the boundary suite's manager cases and a `(channel, time)` patch with miniSEED's text coordinates.
 
 ## 5. Phases
 
@@ -75,7 +99,7 @@ The bindings (`dasrust-py`) orchestrate select, reads and spools over dascore's 
 
 ## 6. Cost
 
-seis's targets are 10 µs to create a patch and 40 µs to select from one. `cargo run --release -p dasrust --example cost` measures an hour of 100 Hz float32 samples (360,000) over caller memory, selecting five minutes. The `(1, n)` patch has the coordinates the miniSEED reader gives a trace: `channel`, `time`, and the text coordinates `source_id`, `network`, `station`, `location` and `seed_channel` along `channel`. Each time is per call, the best and median of 41 batches of 500 calls (2026-12-19, 24-core machine shared with other builds):
+seis's targets are 10 µs to create a patch and 40 µs to select from one. The table predates P1a, whose select also hashes a window id; it is to be measured again. `cargo run --release -p dasrust --example cost` measures an hour of 100 Hz float32 samples (360,000) over caller memory, selecting five minutes. The `(1, n)` patch has the coordinates the miniSEED reader gives a trace: `channel`, `time`, and the text coordinates `source_id`, `network`, `station`, `location` and `seed_channel` along `channel`. Each time is per call, the best and median of 41 batches of 500 calls (2026-12-19, 24-core machine shared with other builds):
 
 | case | best µs | median µs | target µs |
 |---|---:|---:|---:|

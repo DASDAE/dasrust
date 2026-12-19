@@ -234,6 +234,10 @@ WRITTEN = {
     # a version 2 time correction, applied by the reader or flagged done
     "time_correction": lambda: corrected(station("A"), 12_345, applied=False),
     "time_corrected": lambda: corrected(station("A"), 12_345, applied=True),
+    # starts next to those the C library refuses
+    "year_1678": lambda: dated(station("A", version=3), 1678, 1),
+    "after_nsterror_v2": lambda: dated(station("A"), 1902, 1, fraction=1),
+    "after_nsterror_v3": lambda: dated(station("A", version=3), 1902, 1, fraction=1),
     "publications": lambda: b"".join(
         records(samples("int32", 50, seed=i), start=START + ms(500 * i), pubversion=i)
         for i in range(1, 4)
@@ -266,6 +270,51 @@ WRITTEN = {
 }
 
 
+def _crc_table():
+    """CRC-32C's table, reflected."""
+    out = []
+    for byte in range(256):
+        crc = byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0x82F63B78 if crc & 1 else crc >> 1
+        out.append(crc)
+    return out
+
+
+CRC_TABLE = _crc_table()
+
+
+def resealed(record):
+    """A version 3 record with its CRC made for its bytes again."""
+    record = bytearray(record)
+    record[28:32] = bytes(4)
+    crc = 0xFFFFFFFF
+    for byte in record:
+        crc = CRC_TABLE[(crc ^ byte) & 0xFF] ^ (crc >> 8)
+    record[28:32] = struct.pack("<I", crc ^ 0xFFFFFFFF)
+    return bytes(record)
+
+
+def dated(raw, year, day, hour=0, minute=0, second=0, fraction=0):
+    """Records with their start set in the fixed header: version 2's BTIME
+    (`fraction` in 0.1 ms), or version 3's fields (in ns), resealed.
+    """
+    out = []
+    for record in split(raw):
+        record = bytearray(record)
+        if record[:2] == b"MS":
+            struct.pack_into(
+                "<IHHBBB", record, 4, fraction, year, day, hour, minute, second
+            )
+            record = resealed(record)
+        else:
+            struct.pack_into(
+                ">HHBBBxH", record, 20, year, day, hour, minute, second, fraction
+            )
+        out.append(bytes(record))
+    return b"".join(out)
+
+
 def cut(raw, by):
     """Records with their last `by` bytes cut off."""
     return raw[:-by]
@@ -289,6 +338,15 @@ DECLINED = {
     "unmapped_encoding": lambda: flipped(station("A", encoding="int32"), 52),
     # one patch of text and numbers, its dtype "S11"
     "text_with_numbers": lambda: station("A") + station("B", encoding="text"),
+    # starts the C library refuses (years before 1678, and its error value
+    # of a time, 1902-001T00:00:00), on records of no samples too
+    "year_1677_v2": lambda: (
+        station("A") + dated(station("OLD"), 1677, 300, 1, 2, 3, 1234)
+    ),
+    "year_1677_v3": lambda: dated(station("A", version=3), 1677, 264, 0, 12, 44),
+    "nsterror_v2": lambda: dated(station("A", count=100), 1902, 1),
+    "nsterror_v3": lambda: dated(station("A", count=100, version=3), 1902, 1),
+    "empty_of_1677": lambda: station("A", version=3) + dated(EMPTY, 1677, 300),
     # codes past ASCII, which the reader dascore binds splits by byte
     "non_ascii_station": lambda: later_codes(station("A"), station=b"A\xc3\xa9  "),
     "non_ascii_id": lambda: (
@@ -426,31 +484,6 @@ class TestRandom:
         """Each seed's file through every scan and read form."""
         path = write(tmp_path / f"random_{drawn}.mseed", random_file(drawn))
         alike(path)
-
-
-def _crc_table():
-    """CRC-32C's table, reflected."""
-    out = []
-    for byte in range(256):
-        crc = byte
-        for _ in range(8):
-            crc = (crc >> 1) ^ 0x82F63B78 if crc & 1 else crc >> 1
-        out.append(crc)
-    return out
-
-
-CRC_TABLE = _crc_table()
-
-
-def resealed(record):
-    """A version 3 record with its CRC made for its bytes again."""
-    record = bytearray(record)
-    record[28:32] = bytes(4)
-    crc = 0xFFFFFFFF
-    for byte in record:
-        crc = CRC_TABLE[(crc ^ byte) & 0xFF] ^ (crc >> 8)
-    record[28:32] = struct.pack("<I", crc ^ 0xFFFFFFFF)
-    return bytes(record)
 
 
 def mutated(seed):

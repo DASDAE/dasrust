@@ -7,7 +7,7 @@
 
 use std::io::Read;
 
-use libmseed::{Encoding, FormatVersion, MsReader, ParseFlags, Record, Samples};
+use libmseed::{ByteOrder, Encoding, FormatVersion, MsReader, NsTime, ParseFlags, Record, Samples};
 
 use crate::io::bytes;
 use crate::io::h5::{Decline, File, Result, declined};
@@ -163,6 +163,14 @@ fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
     let Some(encoding) = record.encoding else {
         return declined("a version 2 record without a blockette 1000");
     };
+    // the C library refuses these starts, on records of no samples too
+    let stamped = match version {
+        2 => btime(raw, record.header_byte_order())?,
+        _ => record.start_time.as_nanos(),
+    };
+    if stamped < FIRST_START || stamped == NSTERROR {
+        return declined("a start the C library refuses");
+    }
     if record.sample_count == 0 {
         return Ok(None);
     }
@@ -200,6 +208,32 @@ fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
         length,
         offset,
     }))
+}
+
+/// 1678-01-01T00:00:00: the C library's years start with 1678, the port's
+/// with 1677.
+const FIRST_START: i64 = -9_214_560_000_000_000_000;
+
+/// 1902-001T00:00:00, the C library's error value of a time (`NSTERROR`),
+/// which it refuses as a record's start.
+const NSTERROR: i64 = -2_145_916_800_000_000_000;
+
+/// A version 2 record's start as its fixed header states it, before any
+/// time correction or blockette 1001 (where the C library checks it).
+fn btime(raw: &[u8], order: ByteOrder) -> Result<i64> {
+    let b = raw
+        .get(20..30)
+        .ok_or_else(|| Decline::new("a record cut short"))?;
+    let u16_at = |at: usize| match order {
+        ByteOrder::Big => u16::from_be_bytes([b[at], b[at + 1]]),
+        ByteOrder::Little => u16::from_le_bytes([b[at], b[at + 1]]),
+    };
+    let fract = u32::from(u16_at(8)) * 100_000;
+    let (year, day) = (u16_at(0).into(), u16_at(2).into());
+    let (hour, minute, second) = (b[4].into(), b[5].into(), b[6].into());
+    NsTime::from_ordinal(year, day, hour, minute, second, fract)
+        .map(NsTime::as_nanos)
+        .map_err(|_| Decline::new("a start of no time"))
 }
 
 /// The longest code `pymseed.sourceid2nslc` returns, its buffers' size

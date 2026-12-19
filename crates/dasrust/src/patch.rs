@@ -104,6 +104,13 @@ impl Patch {
         self.0.data.is_loaded()
     }
 
+    /// The patch's identity, which its clones share: dascore's spool holds
+    /// one member an instance.
+    #[cfg(feature = "spool")]
+    pub(crate) fn instance(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     /// The patch these queries select (`Patch.select`): the coordinates
     /// selected, and the data sliced, lazily where it is lazy and viewed
     /// again where it is in memory. Positions that are not one run in
@@ -614,6 +621,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "readers")]
     fn other_data_are_no_window_of_a_read() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),

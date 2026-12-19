@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use arrow_buffer::{ArrowNativeType, Buffer, MutableBuffer};
 use dasrust_core::error::{Error as CoreError, Kind};
-use dasrust_core::io::kernels::Natives;
 use dasrust_core::kernels::dense::Dense;
 use dasrust_core::layout::{addressable, c_layout};
 use dasrust_core::lazy::block::Block;
@@ -68,6 +67,13 @@ fn native<T: Element>() -> CoordDType {
     CoordDType::native(T::dtype())
 }
 
+/// The native readers a read's data fills through: none without readers.
+#[cfg(feature = "readers")]
+type Readers = Arc<dasrust_core::io::kernels::Natives>;
+#[cfg(not(feature = "readers"))]
+#[derive(Clone)]
+enum Readers {}
+
 /// A patch's samples, lazy or in memory.
 pub struct Data {
     recipe: Recipe,
@@ -76,7 +82,7 @@ pub struct Data {
     loaded: Arc<Cache>,
     /// The native readers of the files a read's recipe names, shared by
     /// the patches of one read.
-    readers: Option<Arc<Natives>>,
+    readers: Option<Readers>,
     /// The window of the array a read stored these samples still are, set
     /// by a read, narrowed by a slice, lost by a transpose or a take of
     /// positions.
@@ -96,6 +102,7 @@ struct Stored {
 impl Stored {
     /// The window a read's recipe reads, where it reads one stored array
     /// in order: as `Recipe::of_source` makes it.
+    #[cfg(feature = "readers")]
     fn of(recipe: &Recipe) -> Result<Option<Stored>> {
         let block = recipe.block()?;
         let ndim = block.shape.len() as i64;
@@ -313,7 +320,8 @@ impl Data {
 
     /// Samples of files a read found, read when first viewed or loaded by
     /// the native readers given.
-    pub(crate) fn read_by(recipe: Recipe, readers: Arc<Natives>) -> Result<Data> {
+    #[cfg(feature = "readers")]
+    pub(crate) fn read_by(recipe: Recipe, readers: Readers) -> Result<Data> {
         let stored = Stored::of(&recipe)?;
         let data = Data::lazy(recipe)?;
         Ok(Data {
@@ -501,7 +509,10 @@ impl Data {
             return Ok(dense);
         }
         let dense = match &self.readers {
+            #[cfg(feature = "readers")]
             Some(natives) => crate::read::fill(&self.recipe, natives)?,
+            #[cfg(not(feature = "readers"))]
+            Some(none) => match *none {},
             None => fill::prepare(&self.recipe)?.dense(&mut Unread, &NoReaders)?,
         };
         Ok(self.loaded.dense.get_or_init(|| dense))

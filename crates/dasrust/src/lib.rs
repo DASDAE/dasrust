@@ -13,8 +13,10 @@ mod error;
 mod ids;
 mod merge;
 mod patch;
+#[cfg(feature = "readers")]
 mod read;
 mod select;
+#[cfg(feature = "spool")]
 mod spool;
 
 pub use attrs::{Attrs, Value};
@@ -26,11 +28,16 @@ pub use data::{Data, Element};
 pub use error::{EngineError, Error, Result};
 pub use merge::merge;
 pub use patch::Patch;
+#[cfg(feature = "readers")]
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};
+#[cfg(feature = "readers")]
 pub use read::{MAX_SHIFT, base_attrs, get_format, read, scan};
 pub use select::{End, Indexer, Query, Range, Samples, iselect_indexers, select_indexers};
+#[cfg(feature = "spool")]
+pub use spool::Spool;
 /// The relation a memory spool of these patches reads, its rows named by
 /// `paths`: for the bindings' parity tests, not part of the stable surface.
+#[cfg(feature = "spool")]
 #[doc(hidden)]
 pub use spool::memory::relation;
 

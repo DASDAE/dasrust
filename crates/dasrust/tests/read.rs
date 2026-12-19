@@ -1,5 +1,6 @@
 //! Files read with no Python: a miniSEED file of the test data, and a SAC
 //! file this test writes, as a caller who only links the crate reads them.
+#![cfg(feature = "readers")]
 
 use std::path::{Path, PathBuf};
 

@@ -117,6 +117,7 @@ impl Attrs {
 
     /// Attributes a read built, in order, complete where they equal
     /// dascore's validated ones.
+    #[cfg(feature = "readers")]
     pub(crate) fn stated(entries: Vec<(Arc<str>, Value)>, complete: bool) -> Attrs {
         Attrs {
             entries: Arc::new(entries),

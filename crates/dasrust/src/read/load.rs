@@ -6,8 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use dasrust_core::error::Error as CoreError;
-use dasrust_core::io::kernels::hdf5::dasdae::DASDAE;
-use dasrust_core::io::kernels::{Failure, KERNELS, Kernel, Natives};
+use dasrust_core::io::kernels::{Failure, KERNELS, Natives};
 use dasrust_core::kernels::dense::Dense;
 use dasrust_core::lazy::fill::{self, Host, Place};
 use dasrust_core::lazy::jobs::Task;
@@ -22,7 +21,7 @@ use crate::error::{Error, Result};
 /// patches keep open however many there are.
 pub static NATIVES: LazyLock<Arc<Natives>> = LazyLock::new(|| {
     let formats = (KERNELS.iter())
-        .filter(|k| k.name() != DASDAE.name())
+        .filter(|k| k.name() != super::DASDAE)
         .flat_map(|k| k.stands_for())
         .map(|(format, version)| (format.to_uppercase(), version.to_string()))
         .collect();

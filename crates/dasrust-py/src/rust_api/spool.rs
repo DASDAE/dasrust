@@ -1,21 +1,105 @@
 //! Spools of the Rust API on dasrust patches: each patch rebuilt as P1a's
-//! hooks rebuild one, and the relation a memory spool of them reads
-//! given back column by column, beside the bindings' own of the same
-//! patches.
+//! hooks rebuild one, a spool of them selected and its members given back
+//! as those hooks give a patch; and the relation a memory spool of them
+//! reads given back column by column, beside the bindings' own of the
+//! same patches.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use arrow_array::{BooleanArray, Int64Array, StringArray};
-use dasrust::Patch;
+use dasrust::{Patch, Query, Range, Spool, Value};
 use dasrust_core::relation::{AttrValues, Bounds, Relation};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
 
-use super::patch::{patch_in, raised};
+use super::patch::{answer, end_in, patch_in, raised, samples_in, value_in};
 use crate::spool::memory;
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(spool, m)?)?;
     m.add_function(wrap_pyfunction!(relation, m)?)?;
     Ok(())
+}
+
+/// A Rust spool of `patches`, a patch given twice given once, put through
+/// `steps` in turn, each `(queries, samples)`: its length, and its members
+/// as the patch hooks give a patch, made by `iter`. A query reads as the
+/// patch hooks read one; a list of other than text, a set, a number, a
+/// time, a bool or None as a `Query::Value`. A refusal is raised.
+#[pyfunction]
+fn spool<'py>(
+    py: Python<'py>,
+    patches: &Bound<'py, PyList>,
+    steps: &Bound<'py, PyList>,
+) -> PyResult<(usize, Vec<Bound<'py, PyDict>>)> {
+    let mut made: HashMap<usize, Patch> = HashMap::new();
+    let mut given = vec![];
+    for patch in patches.iter() {
+        let made = match made.entry(patch.as_ptr() as usize) {
+            Entry::Occupied(seen) => seen.into_mut(),
+            Entry::Vacant(new) => new.insert(patch_in(&patch)?),
+        };
+        given.push(made.clone());
+    }
+    let mut spool = Spool::new(given).map_err(|e| raised(py, e))?;
+    for step in steps.iter() {
+        let (queries, samples): (Bound<'py, PyDict>, bool) = step.extract()?;
+        let names: Vec<String> = queries.keys().extract()?;
+        let value = |n: &String| queries.as_any().get_item(n);
+        spool = if samples {
+            let asked = (names.iter())
+                .map(|n| Ok((n.as_str(), samples_in(&value(n)?)?)))
+                .collect::<PyResult<Vec<_>>>()?;
+            spool.iselect(&asked)
+        } else {
+            let asked = (names.iter())
+                .map(|n| Ok((n.as_str(), spool_query_in(&value(n)?)?)))
+                .collect::<PyResult<Vec<_>>>()?;
+            spool.select(&asked)
+        }
+        .map_err(|e| raised(py, e))?;
+    }
+    let len = spool.len().map_err(|e| raised(py, e))?;
+    let members = (spool.iter())
+        .map(|member| answer(py, &member.map_err(|e| raised(py, e))?))
+        .collect::<PyResult<_>>()?;
+    Ok((len, members))
+}
+
+/// A spool selector as a Rust query: a str a glob where it holds `*`, `?`
+/// or `[`, else a label; text in a list or set labels; a pair a range; any
+/// other value an attr's.
+fn spool_query_in(value: &Bound<'_, PyAny>) -> PyResult<Query> {
+    if let Ok(text) = value.cast::<PyString>() {
+        let text = text.to_str()?.to_string();
+        return Ok(match text.contains(['*', '?', '[']) {
+            true => Query::Glob(text),
+            false => Query::Equal(text),
+        });
+    }
+    let set = value.is_instance_of::<PySet>() || value.is_instance_of::<PyFrozenSet>();
+    if value.is_instance_of::<PyList>() || set {
+        if let Ok(mut labels) = value.extract::<Vec<String>>() {
+            labels.sort();
+            return Ok(Query::In(labels));
+        }
+        let items = value.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+        let list = PyList::new(value.py(), items)?;
+        return Ok(Query::Value(given_value(list.as_any())?));
+    }
+    if let Ok(pair) = value.cast::<PyTuple>()
+        && pair.len() == 2
+    {
+        let (start, stop) = (pair.get_item(0)?, pair.get_item(1)?);
+        return Ok(Query::Range(Range::new(end_in(&start)?, end_in(&stop)?)));
+    }
+    Ok(Query::Value(given_value(value)?))
+}
+
+fn given_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
+    value_in(value)?.ok_or_else(|| PyTypeError::new_err(format!("no Rust value of {value}")))
 }
 
 /// The relation the bindings' memory spool of `patches` reads, and the

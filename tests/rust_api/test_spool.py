@@ -2,19 +2,39 @@
 The Rust API's memory spool (`crates/dasrust`) against `dasrust.spool`,
 which the boundary suite keeps equal to dascore's, through
 `_engine._rust_api`: the relation a spool of patches reads, column by
-column beside the bindings' own.
+column beside the bindings' own; and its selections, each member as the
+patch tests compare one, or the refusal's class and message.
+
+Each selector is one the Rust API states: text, a glob, labels, a value,
+a range of numbers, times or durations, or samples; not a pattern, a
+quantity, a text range or a relative one.
 """
+
+import re
+import types
 
 import numpy as np
 import pytest
 
 import dasrust
-from core.spool_cases import build_patch, spool_case
+from boundary import Outcome, run
+from core.spool_cases import (
+    build_patch,
+    s_select_attr,
+    s_select_distance,
+    s_select_samples,
+    s_select_time,
+    spool_case,
+)
+from core.test_spool_selection import KINDS, _at, _narrowing, _stations
 from dasrust import _engine
+from rust_api.test_patch import _assert_same as _assert_patch
 
 RUST = _engine._rust_api
 START = np.datetime64("2024-01-02T00:00:00", "ns")
 NSLC = ("source_id", "network", "station", "location", "seed_channel")
+# `_stations` builds its spool with this, which keeps the patches
+GATHER = types.SimpleNamespace(Patch=dasrust.Patch, spool=list)
 
 
 def _case_patches(seed):
@@ -101,3 +121,356 @@ class TestRelation:
     def test_attrs_of_every_kind(self):
         """Numbers, flags, times, durations, text; nulls, NaN, NaT and lists out."""
         self._assert_same(_assorted())
+
+
+def _python(patches, steps):
+    """The spool dasrust makes of the patches, selected by each step in
+    turn: its length and members, or its refusal.
+    """
+
+    def call():
+        spool = dasrust.spool(patches)
+        for queries, samples in steps:
+            spool = spool.select(samples=samples, **queries)
+        return len(spool), list(spool)
+
+    return run(call)
+
+
+def _assert_spool(patches, *steps, message=True):
+    """The Rust spool's length and members equal dasrust's, member by member
+    in order, or it refuses as dasrust does: the same class, and where
+    `message`, the same message.
+    """
+    steps = [(q, False) if isinstance(q, dict) else q for q in steps]
+    rust, python = run(RUST.spool, patches, steps), _python(patches, steps)
+    if python.error is not None:
+        assert rust.error is not None, (
+            f"Rust selects where dasrust raises {python.error!r}"
+        )
+        assert type(rust.error) is type(python.error), (rust.error, python.error)
+        if message:
+            assert str(rust.error) == str(python.error)
+        return
+    assert rust.error is None, f"Rust raises {rust.error!r}"
+    (count, members), (length, held) = rust.value, python.value
+    assert count == len(members) == length == len(held)
+    for got, patch in zip(members, held, strict=True):
+        _assert_patch(Outcome(got), Outcome(patch))
+
+
+def _expressible(value) -> bool:
+    """Whether a selector is one the Rust API states."""
+    if isinstance(value, str) or value is None:
+        return True
+    if isinstance(value, tuple) and len(value) == 2:
+        return all(_end(x) for x in value)
+    if isinstance(value, list | tuple | set):
+        return all(_expressible(x) and not isinstance(x, tuple) for x in value)
+    return isinstance(value, int | float | np.datetime64 | np.timedelta64)
+
+
+def _end(value) -> bool:
+    """Whether a range end is one the Rust API states."""
+    ends = (int, float, np.integer, np.floating, np.datetime64, np.timedelta64)
+    return value is None or value is ... or isinstance(value, ends)
+
+
+def _numbers_on_times(patches, queries) -> bool:
+    """Whether a range of numbers meets a patch's time held as times, which
+    dascore reads as seconds and the Rust API refuses.
+    """
+    for name, value in queries.items():
+        if not (isinstance(value, tuple) and len(value) == 2):
+            continue
+        numbers = [x for x in value if x is not None and x is not ...]
+        if not numbers or not all(isinstance(x, int | float) for x in numbers):
+            continue
+        for patch in patches:
+            coord = patch.coords.coord_map.get(name)
+            if coord is not None and np.asarray(coord.values).dtype.kind in "mM":
+                return True
+    return False
+
+
+class TestSelect:
+    """Selections of a Rust spool, member by member as dasrust's."""
+
+    DRAWS = (s_select_attr, s_select_time, s_select_distance, s_select_samples)
+
+    @pytest.mark.parametrize("case", range(80))
+    def test_spool_cases(self, case):
+        """The seeded cases' selections of every attr form, ranges on time
+        and distance, and samples, alone and chained; each draw the Rust API
+        cannot state, a pattern, a quantity or a text bound, left out.
+        """
+        rng = np.random.default_rng([case, 11])
+        spec = spool_case(case)
+        patches = _case_patches(case)
+        steps = []
+        for _ in range(int(rng.integers(1, 4))):
+            _, queries, options = self.DRAWS[int(rng.integers(len(self.DRAWS)))](
+                rng, spec
+            )
+            if not all(_expressible(v) for v in queries.values()):
+                continue
+            samples = options.get("samples", False)
+            if not samples and _numbers_on_times(patches, queries):
+                continue
+            steps.append((queries, samples))
+        _assert_spool(patches, *steps)
+
+    @pytest.mark.parametrize("step", [0.25, 0.1])
+    @pytest.mark.parametrize("depth", [1, 5, 10, 20])
+    def test_ranges_inside_the_last(self, depth, step):
+        """Ranges on time and distance in turn, each inside the last, its
+        ends between samples: members cut at every depth.
+        """
+        steps = [_narrowing(k) for k in range(depth)]
+        _assert_spool(_stations(GATHER, step), *steps)
+
+    @pytest.mark.parametrize("depth", [1, 5, 10, 20])
+    def test_every_kind_in_turn(self, depth):
+        """Ranges, labels, globs, ranges wider than the last and open ones."""
+        kinds = [k for i, k in enumerate(KINDS) if i != 4]
+        steps = [kinds[k % len(kinds)](k) for k in range(depth)]
+        _assert_spool(_stations(GATHER), *steps)
+
+    @pytest.mark.parametrize(
+        "queries",
+        [
+            {"time": (_at(3.5), None)},
+            {"time": (None, _at(-1))},
+            {
+                "time": (
+                    _at(-5),
+                    _at(50),
+                )
+            },
+            {
+                "time": (
+                    _at(9.5),
+                    _at(10.5),
+                )
+            },
+            {
+                "time": (
+                    _at(9.2),
+                    _at(9.8),
+                )
+            },
+            {"distance": (1.0, 1.0)},
+            {"distance": (100.0, None)},
+            {"distance": (None, 0.3), "time": (_at(20), None)},
+        ],
+    )
+    def test_ranges_cut_drop_or_keep(self, queries):
+        """A range cutting members, dropping them, keeping them whole, or
+        falling between two samples of each.
+        """
+        _assert_spool(_stations(GATHER), queries)
+
+    @pytest.mark.parametrize(
+        "queries",
+        [
+            {"station": "S1"},
+            {"station": ["S0", "S2"]},
+            {"tag": "*v*"},
+            {"tag": "od?"},
+            {"station": "S9"},
+            {"station": "S0", "tag": "even"},
+            {"station": None},
+            {"time": (None, None)},
+        ],
+    )
+    def test_attrs(self, queries):
+        """Labels, membership, globs, both at once, none matched, no-ops."""
+        _assert_spool(_stations(GATHER), queries)
+
+    @pytest.mark.parametrize(
+        "samples",
+        [
+            {"time": (2, 5)},
+            {"time": (None, -3)},
+            {"time": (-2, None)},
+            {"time": (20, None)},
+            {"distance": (1, 3), "time": (0, 1)},
+            {"time": (None, None)},
+        ],
+    )
+    def test_samples(self, samples):
+        """Samples of each member, after a range and before one."""
+        before = {"time": (_at(4.5), _at(27.5))}
+        _assert_spool(_stations(GATHER), (samples, True))
+        _assert_spool(
+            _stations(GATHER), before, (samples, True), {"distance": (0.3, 4.0)}
+        )
+
+    def test_chains_to_nothing(self):
+        """A chain emptying the spool, and selections of it after."""
+        steps = [{"station": "S0"}, {"tag": "nope"}, {"time": (None, START)}]
+        _assert_spool(_stations(GATHER), *steps)
+
+    def test_a_patch_given_twice_is_one_member(self):
+        """A spool holds an instance once, as dascore's does; another of equal
+        content is another member.
+        """
+        patch = dasrust.get_example_patch()
+        _assert_spool([patch, patch, patch.update_attrs(tag="x"), patch])
+
+    @pytest.mark.parametrize(
+        "queries",
+        [
+            {"gain": 2.5},
+            {"gain": (2.0, None)},
+            {"count": [3, 7]},
+            {"code": 7},
+            {"code": [7, "x"]},
+            {"code": "x"},
+            {"code": ("a", "b")},
+            {"flag": True},
+            {"flag": False},
+            {"shot": START},
+            {"shot": (START, None)},
+            {"span": np.timedelta64(5, "s")},
+            {"span": (None, np.timedelta64(1, "s"))},
+            {"tag": ""},
+            {"data_id": ""},
+            {"gain": None},
+            {"gain": "2.5"},
+            {"count": np.timedelta64(1, "s")},
+        ],
+    )
+    def test_values_of_every_kind(self, queries):
+        """Numbers, flags, times and durations equal or in a range; text
+        and values of a kind an attr holds none of matching nothing.
+        """
+        if not all(_expressible(v) for v in queries.values()):
+            pytest.skip("a text range, which the Rust API does not state")
+        _assert_spool(_assorted(), queries)
+
+    @pytest.mark.parametrize("case", range(4))
+    def test_traces(self, case):
+        """One-channel traces by their code attrs: globs, labels, both; and
+        by time, each trace cut to it.
+        """
+        patches = _traces(case, count=30)
+        t0 = START + np.timedelta64(200, "s")
+        for queries in [
+            {"station": "S0[0-1]*"},
+            {"network": ["IU", "XX"], "tag": "t1"},
+            {"network": "UW", "time": (t0, t0 + np.timedelta64(300, "s"))},
+            {"station": "S00?", "network": "IU"},
+        ]:
+            _assert_spool(patches, queries)
+
+
+class TestRefusals:
+    """Selectors refused as dasrust refuses them, class and message."""
+
+    @pytest.mark.parametrize(
+        "queries",
+        [
+            {"nope": 1},
+            {"source_id": "FDSN:*"},
+            {"location": "00"},
+            {"time": 5},
+            {"time": START},
+            {"time": True},
+            {"tag": (None, None)},
+            {"tag": (1, START)},
+            {"time": (1, START)},
+            {"time": (START, START - np.timedelta64(1, "s"))},
+            {"network": np.nan},
+            {"network": [np.nan]},
+            {"network": [None]},
+            {"time": (np.nan, None)},
+        ],
+    )
+    def test_selectors(self, queries):
+        """Unknown names; a coordinate given other than a range, as seis's
+        codes are on read traces; ranges of no bound, of two kinds or
+        reversed; values the index cannot type.
+        """
+        _assert_spool(_traces(0), queries)
+
+    def test_membership_on_a_coordinate(self):
+        """Labels a coordinate is one of, as a set states them: the Rust
+        API shows them as a list.
+        """
+        _assert_spool(_traces(0), {"seed_channel": {"BHZ", "HHZ"}}, message=False)
+
+    def test_unknown_names_hint_where_codes_moved(self):
+        """The hint dascore gives for the attrs its 0.1 releases held."""
+        patch = dasrust.get_example_patch()
+        _assert_spool([patch], {"station": "A"})
+        _assert_spool([patch], {"instrument_id": "A"})
+
+    @pytest.mark.parametrize(
+        "samples", [{"time": 3}, {"tag": (0, 2)}, {"tag": (0, 2), "time": (0, 1)}]
+    )
+    def test_samples(self, samples):
+        """An index of samples, and samples of attrs."""
+        _assert_spool(_traces(0), (samples, True))
+
+    def test_reversed_numbers(self):
+        """A reversed range of numbers on an attr and on a coordinate."""
+        _assert_spool(_stations(GATHER), {"distance": (4.0, 1.0)})
+        _assert_spool(_assorted(), {"gain": (2000, 1000)})
+
+
+class TestDeviations:
+    """Where the Rust spool selects otherwise than dascore, each logged in
+    `docs/deviations.md` under "The Rust API".
+    """
+
+    def _held(self, patches, queries):
+        """How many members dasrust's spool and the Rust one hold."""
+        python = len(dasrust.spool(patches).select(**queries))
+        return python, RUST.spool(patches, [(queries, False)])[0]
+
+    def test_numbers_do_not_select_times(self):
+        """A number on a datetime is seconds since 1970 to dascore; the Rust
+        spool refuses it, as the Rust patch does.
+        """
+        patches = [dasrust.get_example_patch()]
+        assert len(dasrust.spool(patches).select(time=(0, 2e9))) == 1
+        with pytest.raises(TypeError, match="does not select labels of datetime64"):
+            RUST.spool(patches, [({"time": (0, 2e9)}, False)])
+
+    def test_text_does_not_select_times(self):
+        """Text on an attr of times is a time to dascore; the Rust spool
+        compares text with text, which no time equals.
+        """
+        patches = [dasrust.get_example_patch().update_attrs(shot=START)]
+        assert self._held(patches, {"shot": "2024-01-02"}) == (1, 0)
+        assert self._held(patches, {"shot": START}) == (1, 1)
+
+    def test_units_compare_as_text(self):
+        """A `*_units` attr's query is units to dascore, any spelling of them;
+        the Rust spool compares the text the attr holds.
+        """
+        patches = [dasrust.get_example_patch().update_attrs(data_units="m/s")]
+        assert self._held(patches, {"data_units": "meter/second"}) == (1, 0)
+        assert self._held(patches, {"data_units": "m / s"}) == (1, 1)
+
+    def test_paths_count_the_patches(self):
+        """A memory spool's sources are named by a random id each in dascore;
+        in the Rust spool by each patch's place among those given.
+        """
+        patches = _traces(0, count=3)
+        python = dasrust.spool(patches).get_contents()["source_path"]
+        assert all(re.fullmatch("memorypatch://[0-9a-f]{32}", p) for p in python)
+        rust = RUST.spool(patches, [({"source_path": "memorypatch://1"}, False)])
+        assert rust[0] == 1
+        _assert_patch(Outcome(rust[1][0]), Outcome(patches[1]))
+
+    def test_values_are_judged_at_select(self):
+        """An attr's query is judged when the rows are first read in dascore;
+        the Rust spool judges it when it selects.
+        """
+        spool = dasrust.spool(_traces(0)).select(tag=(None, None))
+        with pytest.raises(dasrust.exceptions.InvalidSpoolQueryError):
+            len(spool)
+        rust = run(RUST.spool, _traces(0), [({"tag": (None, None)}, False)])
+        assert isinstance(rust.error, dasrust.exceptions.InvalidSpoolQueryError)

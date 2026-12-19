@@ -169,15 +169,15 @@ impl Patch {
             self.named(&padded.collect::<Vec<_>>())?;
         }
         let (mut dense, mut float) = self.data().numbers()?;
-        if real.is_some() && float.is_complex() {
-            return Err(refused(Kind::Type, "x must be a real sequence"));
-        }
         let pads = match options.pad {
             true => extra(held, &dims)?,
             false => vec![0; dims.len()],
         };
         let padded = extended(held, &dims, &pads)?;
         let steps = steps(&padded, &dims)?;
+        if real.is_some() && float.is_complex() {
+            return Err(refused(Kind::Type, "x must be a real sequence"));
+        }
         let coords = spectral(
             &padded,
             &dims,

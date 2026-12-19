@@ -76,15 +76,20 @@ impl Range {
 pub enum Query {
     /// Numbers or times within a range.
     Range(Range),
-    /// Text labels equal to this one.
+    /// Text labels equal to this one, `*`, `?` and `[` as themselves.
     Equal(String),
-    /// Text labels equal to any of these, kept in the coordinate's order.
+    /// Text labels any of these match, each a pattern as `Glob` reads one,
+    /// kept in the coordinate's order.
     In(Vec<String>),
-    /// Text labels the glob matches, as SQLite's GLOB matches them
-    /// (`docs/deviations.md`, "Globs read labels as SQLite's GLOB does").
+    /// Text labels a Unix-style pattern matches: `*` any run, `?` any one
+    /// character, `[...]` one of a set, and `[!...]` or `[^...]` one outside
+    /// it, matched as SQLite's GLOB matches (`docs/deviations.md`, "Globs
+    /// read labels as SQLite's GLOB does"). A pattern without `*`, `?` or
+    /// `[` matches its own text.
     Glob(String),
     /// A spool's attrs equal to this value, of any kind, or to one of a
-    /// list's; null selects every patch. A patch's coordinates refuse it.
+    /// list's, its text as `In` reads it; null selects every patch. A
+    /// patch's coordinates refuse it.
     Value(Value),
 }
 
@@ -332,19 +337,60 @@ fn in_range(c: &Arc<NumericCoord>, range: Range) -> Result<(Coord, Picked)> {
 /// The text labels a query matches (`CoordString.select`), in the
 /// coordinate's order.
 fn matching(t: &Arc<StringCoord>, query: &Query) -> Result<(Coord, Picked)> {
-    let mask = match query {
-        Query::Equal(label) => t.isin(&[label.as_bytes().to_vec()]),
-        Query::In(labels) => {
-            let probes: Vec<Vec<u8>> = labels.iter().map(|l| l.as_bytes().to_vec()).collect();
-            t.isin(&probes)
-        }
-        Query::Glob(glob) => t.glob(&Glob::parse(glob)),
-        Query::Range(_) | Query::Value(_) => unreachable!("refused on text"),
-    };
-    let positions = picked_positions(&mask);
+    let labels = Labels::of(query).expect("text asked of text");
+    let positions = picked_positions(&labels.mask(t));
     let key = Item::Tuple(vec![Key::Positions(positions.clone())]);
     let kept = index_coord(&Coord::Text(t.clone()), &key, MAX_INDEX_RUNS)?;
     Ok((kept, Picked::Positions(positions)))
+}
+
+/// What a text query matches labels by (dascore#1833): labels equal to its
+/// text, and patterns, a label matching where any does. A string holding
+/// `*`, `?` or `[` is a pattern, any other its own text; `Equal` is its
+/// text whatever it holds.
+pub(crate) struct Labels {
+    texts: Vec<String>,
+    patterns: Vec<Glob>,
+}
+
+impl Labels {
+    /// A text query's labels; None for a range or a value.
+    pub(crate) fn of(query: &Query) -> Option<Labels> {
+        let mut labels = Labels {
+            texts: vec![],
+            patterns: vec![],
+        };
+        match query {
+            Query::Equal(text) => labels.texts.push(text.clone()),
+            Query::Glob(text) => labels.add(text),
+            Query::In(items) => items.iter().for_each(|text| labels.add(text)),
+            Query::Range(_) | Query::Value(_) => return None,
+        }
+        Some(labels)
+    }
+
+    fn add(&mut self, text: &str) {
+        match is_pattern(text) {
+            true => self.patterns.push(Glob::unix(text)),
+            false => self.texts.push(text.to_string()),
+        }
+    }
+
+    /// Which of a coordinate's labels match.
+    pub(crate) fn mask(&self, t: &StringCoord) -> Vec<bool> {
+        let probes: Vec<Vec<u8>> = self.texts.iter().map(|l| l.as_bytes().to_vec()).collect();
+        let mut mask = t.isin(&probes);
+        for pattern in &self.patterns {
+            let matched = t.glob(pattern);
+            mask.iter_mut().zip(matched).for_each(|(m, p)| *m |= p);
+        }
+        mask
+    }
+}
+
+/// Whether text is a pattern: it holds one of the characters a glob reads.
+fn is_pattern(text: &str) -> bool {
+    text.contains(['*', '?', '['])
 }
 
 /// The samples of a coordinate a slice takes, a text coordinate's too.
@@ -642,6 +688,28 @@ mod tests {
         assert_eq!(glob("S?P"), Indexer::Positions(vec![1, 3]));
         assert_eq!(glob("[A]*"), Indexer::Positions(vec![0, 2]));
         assert_eq!(glob("an*"), Indexer::Positions(vec![]));
+        // a set opened by `!` is one outside it, as by `^`
+        assert_eq!(glob("[!A]*"), Indexer::Positions(vec![1, 3]));
+        assert_eq!(glob("[^A]*"), Indexer::Positions(vec![1, 3]));
+    }
+
+    #[test]
+    fn membership_matches_by_patterns() {
+        let cm = stations();
+        let any = |items: &[&str]| {
+            let items = items.iter().map(|s| s.to_string()).collect();
+            indexers(&cm, &[("station", Query::In(items))])[0].clone()
+        };
+        // ANMO SEP ANTO SEP: any item matching keeps a channel
+        assert_eq!(any(&["ANMO", "S*"]), Indexer::Positions(vec![0, 1, 3]));
+        assert_eq!(any(&["AN*"]), Indexer::Positions(vec![0, 2]));
+        assert_eq!(any(&["[!A]*", "ANTO"]), Indexer::Positions(vec![1, 2, 3]));
+        // text without a pattern's characters is itself; Equal is always
+        let equal = Query::Equal("AN*".into());
+        assert_eq!(
+            indexers(&cm, &[("station", equal)])[0],
+            Indexer::Positions(vec![])
+        );
     }
 
     #[test]

@@ -19,48 +19,10 @@ pub mod terra15;
 
 use std::sync::Arc;
 
-use super::Kernel;
-use super::found::Constant;
 use crate::io::h5::{self, Decline, Elem, File, Obj, Result, declined, read};
 use crate::lazy::source::Layout;
 use crate::manager::CoordManager;
 use crate::values::{CoordDType, Store};
-
-/// The HDF5 formats' kernels.
-pub const KERNELS: &[&dyn Kernel] = &[
-    &dasdae::DASDAE,
-    &prodml::PRODML,
-    &prodml::PRODML_FLAT,
-    &febus::FEBUS,
-    &febus::FEBUS_BSL,
-    &febus::FEBUS_MTX,
-    &febus::FEBUS_T1,
-    &terra15::TERRA15,
-    &optodas::OPTODAS,
-    &silixa::SILIXA_H5,
-    &silixa::SILIXA_CARINA,
-    &silixa::SILIXA_IDAS2,
-    &ap_sensing::AP_SENSING,
-    &neubrex::NEUBREX_DAS,
-    &neubrex::NEUBREX_RFS,
-    &gdr::GDR,
-    &odh4::ODH4,
-    &nokia::NOKIA_H5,
-    &h5simple::H5SIMPLE,
-    &dashdf5::DASHDF5,
-];
-
-/// Every dascore constant the HDF5 formats' kernels hold copies of.
-pub fn constants() -> impl Iterator<Item = &'static (&'static str, Constant)> {
-    prodml::CONSTANTS
-        .iter()
-        .chain(febus::CONSTANTS)
-        .chain(silixa::CONSTANTS)
-        .chain(gdr::CONSTANTS)
-        .chain(odh4::CONSTANTS)
-        .chain(h5simple::CONSTANTS)
-        .chain(dashdf5::CONSTANTS)
-}
 
 /// Where plain reads find a dataset's rows, with its shape, as
 /// `_dataset_source` states them.

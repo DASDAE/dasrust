@@ -4,18 +4,6 @@
 pub mod found;
 #[cfg(feature = "hdf5")]
 pub mod hdf5;
-/// A build without the `hdf5` feature has no HDF5 formats' kernels.
-#[cfg(not(feature = "hdf5"))]
-mod hdf5 {
-    use super::Kernel;
-    use super::found::Constant;
-
-    pub const KERNELS: &[&dyn Kernel] = &[];
-
-    pub fn constants() -> std::iter::Empty<&'static (&'static str, Constant)> {
-        std::iter::empty()
-    }
-}
 pub mod mseed;
 pub mod sac;
 pub mod segy;
@@ -138,24 +126,80 @@ pub fn text_coord(labels: &[String]) -> Result<Coord> {
     Ok(Coord::Text(Arc::new(StringCoord::new(Arc::new(store))?)))
 }
 
-/// The kernels of the formats read as bytes.
-const BYTES: &[&dyn Kernel] = &[&sac::SAC, &mseed::MSEED, &tdms::TDMS, &segy::SEGY];
-
 /// Every kernel.
-pub fn kernels() -> impl Iterator<Item = &'static dyn Kernel> {
-    hdf5::KERNELS.iter().chain(BYTES).copied()
-}
+pub const KERNELS: &[&dyn Kernel] = &[
+    #[cfg(feature = "hdf5")]
+    &hdf5::dasdae::DASDAE,
+    #[cfg(feature = "hdf5")]
+    &hdf5::prodml::PRODML,
+    #[cfg(feature = "hdf5")]
+    &hdf5::prodml::PRODML_FLAT,
+    #[cfg(feature = "hdf5")]
+    &hdf5::febus::FEBUS,
+    #[cfg(feature = "hdf5")]
+    &hdf5::febus::FEBUS_BSL,
+    #[cfg(feature = "hdf5")]
+    &hdf5::febus::FEBUS_MTX,
+    #[cfg(feature = "hdf5")]
+    &hdf5::febus::FEBUS_T1,
+    #[cfg(feature = "hdf5")]
+    &hdf5::terra15::TERRA15,
+    #[cfg(feature = "hdf5")]
+    &hdf5::optodas::OPTODAS,
+    #[cfg(feature = "hdf5")]
+    &hdf5::silixa::SILIXA_H5,
+    #[cfg(feature = "hdf5")]
+    &hdf5::silixa::SILIXA_CARINA,
+    #[cfg(feature = "hdf5")]
+    &hdf5::silixa::SILIXA_IDAS2,
+    &sac::SAC,
+    &mseed::MSEED,
+    &tdms::TDMS,
+    &segy::SEGY,
+    #[cfg(feature = "hdf5")]
+    &hdf5::ap_sensing::AP_SENSING,
+    #[cfg(feature = "hdf5")]
+    &hdf5::neubrex::NEUBREX_DAS,
+    #[cfg(feature = "hdf5")]
+    &hdf5::neubrex::NEUBREX_RFS,
+    #[cfg(feature = "hdf5")]
+    &hdf5::gdr::GDR,
+    #[cfg(feature = "hdf5")]
+    &hdf5::odh4::ODH4,
+    #[cfg(feature = "hdf5")]
+    &hdf5::nokia::NOKIA_H5,
+    #[cfg(feature = "hdf5")]
+    &hdf5::h5simple::H5SIMPLE,
+    #[cfg(feature = "hdf5")]
+    &hdf5::dashdf5::DASHDF5,
+];
 
 /// Every dascore constant the kernels hold copies of.
 pub fn constants() -> impl Iterator<Item = &'static (&'static str, found::Constant)> {
-    hdf5::constants()
-        .chain(tdms::CONSTANTS)
-        .chain(segy::CONSTANTS)
+    const BY_KERNEL: &[&[(&str, found::Constant)]] = &[
+        #[cfg(feature = "hdf5")]
+        hdf5::prodml::CONSTANTS,
+        #[cfg(feature = "hdf5")]
+        hdf5::febus::CONSTANTS,
+        #[cfg(feature = "hdf5")]
+        hdf5::silixa::CONSTANTS,
+        tdms::CONSTANTS,
+        segy::CONSTANTS,
+        #[cfg(feature = "hdf5")]
+        hdf5::gdr::CONSTANTS,
+        #[cfg(feature = "hdf5")]
+        hdf5::odh4::CONSTANTS,
+        #[cfg(feature = "hdf5")]
+        hdf5::h5simple::CONSTANTS,
+        #[cfg(feature = "hdf5")]
+        hdf5::dashdf5::CONSTANTS,
+    ];
+    BY_KERNEL.iter().flat_map(|c| c.iter())
 }
 
 /// The kernel standing for a dascore format and version.
 pub fn kernel(format: &str, version: &str) -> Option<&'static dyn Kernel> {
-    kernels().find(|k| {
+    KERNELS.iter().copied().find(|k| {
         k.stands_for()
             .iter()
             .any(|(f, v)| f.eq_ignore_ascii_case(format) && *v == version)
@@ -331,6 +375,51 @@ mod tests {
         assert!(kernel("segy", "unsupported").is_none());
         assert!(kernel("unknown", "2.1").is_none());
         assert!(kernel("segy", "2.1 ").is_none());
+    }
+
+    #[test]
+    fn kernels_keep_their_order() {
+        const BYTES: [&str; 4] = ["sac", "mseed", "tdms", "segy"];
+        let present = |name: &&str| cfg!(feature = "hdf5") || BYTES.contains(name);
+        let kernels = [
+            "dasdae",
+            "prodml",
+            "prodml_flat",
+            "febus",
+            "febus_bsl_h5",
+            "febus_mtx_h5",
+            "febus_t1",
+            "terra15",
+            "optodas",
+            "silixa_h5",
+            "silixa_carina",
+            "silixa_idas2",
+            "sac",
+            "mseed",
+            "tdms",
+            "segy",
+            "ap_sensing",
+            "neubrex_das",
+            "neubrex_rfs",
+            "gdr",
+            "odh4",
+            "nokia_h5",
+            "h5simple",
+            "dashdf5",
+        ];
+        let listed: Vec<_> = KERNELS.iter().map(|k| k.name()).collect();
+        assert_eq!(
+            listed,
+            kernels.into_iter().filter(present).collect::<Vec<_>>()
+        );
+        let groups = [
+            "prodml", "febus", "silixa", "tdms", "segy", "gdr", "odh4", "h5simple", "dashdf5",
+        ];
+        let mut held: Vec<_> = constants()
+            .map(|(name, _)| name.split('.').next().unwrap())
+            .collect();
+        held.dedup();
+        assert_eq!(held, groups.into_iter().filter(present).collect::<Vec<_>>());
     }
 
     #[test]

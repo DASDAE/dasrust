@@ -85,7 +85,10 @@ pub fn walk(data: &[u8]) {
 /// windows of each read by its kernel and by the offsets it states.
 pub fn scan(data: &[u8], names: &[&str]) {
     let Some(file) = open(data) else { return };
-    for kernel in kernels::kernels().filter(|k| names.contains(&k.name())) {
+    for kernel in kernels::KERNELS
+        .iter()
+        .filter(|k| names.contains(&k.name()))
+    {
         if kernel.name() == dasdae::DASDAE.name() {
             scan_dasdae(&file);
             continue;
@@ -104,7 +107,7 @@ pub fn scan(data: &[u8], names: &[&str]) {
                 warned: vec![],
                 held: false,
             };
-            let Ok(found) = kernels::found(kernel, &file, &mut ctx) else {
+            let Ok(found) = kernels::found(*kernel, &file, &mut ctx) else {
                 continue;
             };
             for patch in &found.patches {
@@ -113,7 +116,7 @@ pub fn scan(data: &[u8], names: &[&str]) {
                     _ => None,
                 };
                 let key = patch.source.key();
-                read_patch(kernel, &file, key, &patch.coords, &patch.dtype, plain);
+                read_patch(*kernel, &file, key, &patch.coords, &patch.dtype, plain);
             }
         }
     }

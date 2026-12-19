@@ -710,9 +710,9 @@ fn fed_of(
     m: &Member,
     modified: bool,
     ranged: Option<&[bool]>,
-) -> crate::plan::aux::Fed {
+) -> crate::plan::auxiliary::Fed {
     let ranged = ranged.is_some_and(|r| r[m.row]) && rel.rows.modified.value(m.row);
-    crate::plan::aux::Fed {
+    crate::plan::auxiliary::Fed {
         row: m.row,
         window: (m.modified || ranged).then(|| (m.lo.clone(), m.hi.clone())),
         units: m.units.clone(),
@@ -725,7 +725,7 @@ fn fed_of(
 /// their dimensions.
 struct Joined<'a> {
     /// Each output's members.
-    fed: Vec<Vec<crate::plan::aux::Fed>>,
+    fed: Vec<Vec<crate::plan::auxiliary::Fed>>,
     concat: bool,
     conflict: Conflict,
     /// Each output's data units, where the plan restates them.
@@ -868,12 +868,12 @@ fn restate(
             put((c.name.clone(), c.family), j, code, Arc::from(cdims), dtype);
         }
     }
-    let outputs: Vec<(Option<Arc<str>>, Vec<crate::plan::aux::Fed>)> = rows
+    let outputs: Vec<(Option<Arc<str>>, Vec<crate::plan::auxiliary::Fed>)> = rows
         .iter()
         .map(|o| o.dims.clone())
         .zip(joined.fed)
         .collect();
-    let (held, refused) = crate::plan::aux::aux(
+    let (held, refused) = crate::plan::auxiliary::aux(
         rel,
         &outputs,
         name,

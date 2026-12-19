@@ -23,6 +23,11 @@ arrow-buffer = "60.1"
 ndarray = "0.17"
 num-rational = { version = "0.4.2", default-features = false, features = ["std"] }
 
+[dev-dependencies]
+# miniSEED records the read tests write, packed as the core's kernel reads
+# them.
+libmseed = "0.1.4"
+
 # Every feature but `index`, which nothing in the API uses until directory
 # spools, is on by default; each forwards the core's of its name
 # (docs/design/features.md). A WebAssembly build turns the defaults off and

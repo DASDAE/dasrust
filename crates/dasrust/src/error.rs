@@ -133,7 +133,11 @@ impl fmt::Display for Error {
             Error::Unsupported { path, why } => {
                 write!(f, "No native reader reads {}: {why}.", path.display())
             }
-            Error::Declined { path, why } => write!(f, "{} was not read: {why}.", path.display()),
+            Error::Declined { path, why } => {
+                // an engine's message may end in its own full stop, or a space
+                let why = why.trim_end_matches(['.', ' ']);
+                write!(f, "{} was not read: {why}.", path.display())
+            }
             Error::Undecided { path, why } => {
                 write!(f, "The format of {} is undecided: {why}.", path.display())
             }
@@ -186,6 +190,17 @@ mod tests {
             shown,
             "Coord: No coordinate named depth in {the} manager; 'time' is."
         );
+    }
+
+    #[test]
+    fn a_reason_ends_its_sentence_once() {
+        let declined = |why: &str| Error::Declined {
+            path: "a.mseed".into(),
+            why: why.into(),
+        };
+        for why in ["no rows", "no rows.", "no rows "] {
+            assert_eq!(declined(why).to_string(), "a.mseed was not read: no rows.");
+        }
     }
 
     #[test]

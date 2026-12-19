@@ -16,11 +16,11 @@ arrow-select = "60.1"
 blake2 = "0.10.6"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 # HDF5 read without the C library: lock-free, read-only.
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-hdf5-reader = { version = "0.13.0", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+hdf5-reader = { version = "0.13.0", default-features = false, optional = true }
 # MiniSEED 2 and 3 records: EarthScope's pure-Rust port of libmseed, the
 # library dascore's reader binds.
-libmseed = "=0.1.4"
+libmseed = { version = "=0.1.4", optional = true }
 ndarray = "0.17"
 num-integer = "0.1.47"
 num-rational = { version = "0.4.2", default-features = false, features = ["std"] }
@@ -45,10 +45,13 @@ serde_json = { version = "1", features = ["arbitrary_precision"] }
 # Every feature is on by default; `--no-default-features` leaves the data
 # model, and each feature adds its part. docs/design/features.md lists them.
 [features]
-default = ["index", "parallel"]
+default = ["index", "parallel", "readers"]
 # The index of a directory's patches, in SQLite, and SQLite's GLOB, which
 # string coordinates and the catalog's attr selections match by.
 index = ["dep:rusqlite"]
+# The native readers: the formats' detectors and kernels, and HDF5 read
+# without the C library.
+readers = ["dep:flate2", "dep:hdf5-reader", "dep:libmseed"]
 # The pool's threads, on rayon. Without it, or on wasm, which has no
 # threads, the pool is the calling thread, with the same results; a wasm
 # build leaves it off so as not to build rayon.

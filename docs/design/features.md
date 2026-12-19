@@ -5,6 +5,7 @@
 | feature | what it holds | implies | dependencies |
 |---|---|---|---|
 | `index` | `index`, a directory's index in SQLite; `values::glob`, SQLite's GLOB, with the string coordinates' `glob` and the catalog's `AttrTest::Glob` | | `rusqlite`, SQLite bundled (C) |
+| `readers` | `io`: the formats' detectors and native kernels, and HDF5 read without the C library | | `libmseed`, `hdf5-reader`, `flate2` |
 | `parallel` | the pool's threads, and the kernels' parallel paths | | `rayon` (and ndarray's parallel iterators) |
 
 The pool's threads are the build script's `threaded` cfg: `parallel` on, for a target that has threads. A kernel splits its lanes, rows or blocks across them past `PARALLEL` items, each written by one task as the calling thread writes it alone; its reductions over the parts are of booleans, or of extremes in a fixed order. So a build without the threads gives the same results, and `cargo test --no-default-features` checks the kernels on the calling thread.

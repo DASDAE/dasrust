@@ -6,6 +6,7 @@ pub mod coords;
 pub mod error;
 #[cfg(feature = "index")]
 pub mod index;
+#[cfg(feature = "readers")]
 pub mod io;
 pub mod kernels;
 pub mod lazy;
@@ -13,7 +14,7 @@ pub mod manager;
 pub mod plan;
 pub mod pool;
 pub mod relation;
-#[cfg(test)]
+#[cfg(all(test, any(feature = "index", feature = "readers")))]
 mod tempdir;
 pub mod values;
 pub mod version;

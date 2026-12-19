@@ -4,8 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use dasrust::{Attrs, Data, End, Patch, Range, Region, exact_time, labels, manager, range};
-use num_rational::Ratio;
+use dasrust::{Attrs, Data, End, Patch, Range, Ratio, Region, exact_time, labels, manager, range};
 
 /// Samples the caller owns and shares with the patch.
 struct Samples(Vec<f32>);

@@ -11,10 +11,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use dasrust::{
-    Attrs, Coord, CoordManager, Data, Patch, Query, Range, Region, exact_time, labels, manager,
-    range,
+    Attrs, Coord, CoordManager, Data, Patch, Query, Range, Ratio, Region, exact_time, labels,
+    manager, range,
 };
-use num_rational::Ratio;
 
 const SAMPLES: usize = 360_000;
 const STEP_NS: i64 = 10_000_000;

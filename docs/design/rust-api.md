@@ -87,7 +87,7 @@ seis pins a commit of this repository; nothing goes to crates.io this week.
   - `Patch`: `new`, `with_data`, `dims`, `shape`, `dtype`, `coords`, `attrs`, `data`, `view`, `load`, `is_loaded`, `select`;
   - `Data`: `from_vec`, `in_place`, `shape`, `dtype`, `view`, `load`, `is_loaded`;
   - `Attrs`, `Value`, `Element`;
-  - `exact_time`, `range`, `labels`, `manager`, `MAX_INDEX_RUNS`;
+  - `exact_time`, `range`, `labels`, `manager`, `MAX_INDEX_RUNS`, and `Ratio` (num-rational's, re-exported), the step `exact_time` takes;
   - `read`, `scan`, `get_format`;
   - `Range`, `End`, `Indexer`, `select_indexers`;
   - `Error`, to which variants may be added.

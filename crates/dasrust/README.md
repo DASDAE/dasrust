@@ -2,7 +2,7 @@
 
 Patches and spools of DAS and seismic data in Rust, with no Python: files read natively, data lazy or read in place from the caller's memory, coordinates labelled as [dascore](https://github.com/DASDAE/dascore) labels them, and selections and merges with dascore's answers. It is the Rust API of [DASRust](https://github.com/DASDAE/dasrust), whose Python package stands in for dascore's spools, coordinates and lazy arrays.
 
-It reads miniSEED, SAC, SEG-Y, TDMS and several HDF5 DAS formats; selects patches and spools by value, by sample, by attrs and by text codes; and merges a spool's members along a dimension. Spools are held in memory: directory spools, backed by an index, are not here yet. Releases before 0.1 may change any part of the API; the [changelog](https://github.com/DASDAE/dasrust/blob/main/CHANGELOG.md) says what changed.
+It reads miniSEED, SAC, SEG-Y, TDMS and several HDF5 DAS formats; writes miniSEED and SAC; selects patches and spools by value, by sample, by attrs and by text codes; and merges a spool's members along a dimension. Spools are held in memory: directory spools, backed by an index, are not here yet. Releases before 0.1 may change any part of the API; the [changelog](https://github.com/DASDAE/dasrust/blob/main/CHANGELOG.md) says what changed.
 
 ## Usage
 
@@ -38,6 +38,20 @@ fn main() -> dasrust::Result<()> {
 }
 ```
 
+Write a patch, or a spool to one miniSEED file. What a format cannot hold is refused, saying what would hold it:
+
+```rust,no_run
+use dasrust::{Mseed, Sac};
+
+fn main() -> dasrust::Result<()> {
+    let patch = &dasrust::read("in.mseed")?[0];
+    patch.write_mseed("out.mseed", &Mseed::default().record_length(512))?;
+    // One file a channel, samples past float32 rounded.
+    patch.write_sac_files("sac", &Sac::default().round_samples(true))?;
+    Ok(())
+}
+```
+
 ## Features
 
 Every feature but `index` is on by default:
@@ -46,7 +60,7 @@ Every feature but `index` is on by default:
 |---|---|
 | `spool` | memory spools, their selections and merges |
 | `index` | the index of a directory's patches, which directory spools will read; nothing in this API uses it yet, and it builds SQLite from C |
-| `readers` | reading files: detection and the native kernels of the formats read as bytes |
+| `readers` | reading files: detection and the native kernels of the formats read as bytes; writing miniSEED and SAC |
 | `hdf5` | the HDF5 formats, read without the C library |
 | `parallel` | the engine's pool on threads |
 

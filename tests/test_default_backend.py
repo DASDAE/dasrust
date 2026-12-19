@@ -186,6 +186,23 @@ BUILT = {
     "set lazy": lambda dc, stored: _of_recipe(dc, stored).set_backend("lazy"),
     "in a spool": lambda dc, stored: dc.spool([_of_recipe(dc, stored)])[0],
 }
+# Patches read or spooled in memory, as each is taken.
+ELSEWHERE = {
+    "read": lambda dc, paths: dc.read(paths[0])[0],
+    "in memory": lambda dc, paths: dc.spool([dc.read(x)[0] for x in paths])[0],
+    "merged in memory": lambda dc, paths: dc.spool(
+        [dc.read(x)[0] for x in paths]
+    ).chunk(time=None)[0],
+}
+# Data of other dtypes, made from an example's floats.
+DTYPES = {
+    "text": lambda data: data.astype(str),
+    "float32": lambda data: data.astype(np.float32),
+    "int16": lambda data: (data * 1000).astype(np.int16),
+    "uint8": lambda data: (data * 255).astype(np.uint8),
+    "complex64": lambda data: (data + 1j * data[::-1]).astype(np.complex64),
+    "bool": lambda data: data > 0.5,
+}
 # summarised past 100 values to three places, then in full to five
 DISPLAY = {
     "default": {},
@@ -201,9 +218,10 @@ class TestDisplay:
 
     @staticmethod
     def shown(patch, settings):
-        """The patch's text, repr and HTML at the display settings."""
+        """The patch's text, repr, HTML and rich styles at the display settings."""
         with config_context(**settings):
-            return str(patch), repr(patch), patch._repr_html_()
+            spans = repr(patch.__rich__().spans)
+            return str(patch), repr(patch), patch._repr_html_(), spans
 
     @pytest.mark.parametrize("settings", DISPLAY.values(), ids=DISPLAY)
     @pytest.mark.parametrize("take", TAKEN.values(), ids=TAKEN)
@@ -211,33 +229,44 @@ class TestDisplay:
         """Numbers, read or not, at the default and at changed settings."""
         both(lambda dc: self.shown(take(written(dc, tmp_path / dc.__name__)), settings))
 
+    @pytest.mark.parametrize("take", ELSEWHERE.values(), ids=ELSEWHERE)
+    def test_read_or_in_memory(self, tmp_path, take):
+        """A patch read, or of a spool in memory, merged or not."""
+
+        def shown(dc):
+            directory = tmp_path / dc.__name__
+            written(dc, directory)
+            return self.shown(take(dc, sorted(directory.glob("*.h5"))), {})
+
+        both(shown)
+
     @pytest.mark.parametrize("settings", DISPLAY.values(), ids=DISPLAY)
     @pytest.mark.parametrize("take", ["unread", "of no backend", "lazy"])
-    def test_text(self, tmp_path, take, settings):
-        """Text, read or not."""
+    @pytest.mark.parametrize("dtype", DTYPES.values(), ids=DTYPES)
+    def test_dtypes(self, tmp_path, dtype, take, settings):
+        """Text, integers, complex numbers and bools, read or not."""
 
         def shown(dc):
             patch = dc.get_example_patch("random_das", shape=(6, 40))
             directory = tmp_path / dc.__name__
             directory.mkdir()
-            dc.write(
-                patch.new(data=patch.data.astype(str)), directory / "a.h5", "dasdae"
-            )
+            dc.write(patch.new(data=dtype(patch.data)), directory / "a.h5", "dasdae")
             return self.shown(TAKEN[take](dc.spool(directory).update()), settings)
 
         both(shown)
 
     @pytest.mark.parametrize("build", BUILT.values(), ids=BUILT)
     def test_built_lazily(self, tmp_path, build):
-        """A patch built from a recipe or a source is described unread, but for
-        the operations pending, which only dascore's own lazy array states.
+        """A patch built from a recipe or a source is described unread, its text
+        as dascore's but for the operations pending, which only dascore's own
+        lazy array states (so its styles fall at other places).
         """
         path = tmp_path / "a.h5"
         dascore.write(dascore.get_example_patch(), path, "DASDAE")
         stored = dascore.read(path)[0]
 
         def shown(dc):
-            text = self.shown(build(dc, stored), {})
+            text = self.shown(build(dc, stored), {})[:3]
             return [x.replace("; 0 operations pending", "") for x in text]
 
         assert "reads" not in counted(lambda: shown(dasrust))[1]

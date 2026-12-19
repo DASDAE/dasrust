@@ -535,6 +535,36 @@ class TestFill:
         assert read
 
 
+class TestParsedOnce:
+    """A read parses the file once, however many patches or fill bands it
+    reads.
+    """
+
+    def _parses(self, path):
+        """The kernel reads and parses of a read of every patch's data,
+        equal to dascore's.
+        """
+        before = _engine.kernel_parses()
+        _, read = counted(
+            lambda: both(lambda dc: [np.asarray(p.data) for p in dc.read(path)])
+        )
+        return read, _engine.kernel_parses() - before
+
+    def test_many_patches(self, tmp_path):
+        """Forty stations a millisecond apart, a patch each."""
+        raw = interleaved(
+            *(station(f"S{i}", start=START + ms(i), seed=i) for i in range(40))
+        )
+        assert self._parses(write(tmp_path / "many.mseed", raw)) == (40, 1)
+
+    def test_bands(self, tmp_path):
+        """One patch past a fill band (4 MiB) of samples."""
+        raw = interleaved(*(station(f"S{i}", count=600_000) for i in range(2)))
+        read, parses = self._parses(write(tmp_path / "bands.mseed", raw))
+        assert read > 1
+        assert parses == 1
+
+
 class TestSwitch:
     """With native readers off, the MiniSEED readers are dascore's (a
     reader's replaced methods are tested of the registry's file, in

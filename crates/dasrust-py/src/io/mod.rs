@@ -88,6 +88,13 @@ pub fn native_counts() -> (usize, usize) {
     (kernels::decoded(), kernels::reads())
 }
 
+/// For the tests: how many times kernels have parsed a file they read, so
+/// far, where they parse it once while it is held.
+#[pyfunction]
+pub fn kernel_parses() -> usize {
+    dasrust_core::io::file::parses()
+}
+
 /// For the tests: each dascore constant the kernels hold a copy of, by its
 /// qualified name: a dict's items in order, or a sequence's members.
 #[pyfunction]

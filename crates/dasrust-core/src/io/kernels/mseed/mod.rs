@@ -8,6 +8,7 @@ mod records;
 mod traces;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::{Kernel, manager, text_coord};
@@ -20,22 +21,29 @@ use records::{Header, Kind};
 use traces::{Group, Segment};
 
 /// A file's records with samples, their segments, and the segments'
-/// groups, in group order.
+/// groups, in group order, with each group's key.
 struct Parsed {
     headers: Vec<Header>,
     segments: Vec<Segment>,
     groups: Vec<Group>,
+    keys: Vec<String>,
 }
 
 impl Parsed {
-    fn of(file: &File) -> Result<Parsed> {
-        let headers = records::scan(file)?;
-        let segments = traces::segments(&headers)?;
-        let groups = traces::groups(&headers, &segments);
-        Ok(Parsed {
-            headers,
-            segments,
-            groups,
+    /// The file's records parsed once while it is held, for its scan and
+    /// every read of it.
+    fn of(file: &File) -> Result<Arc<Parsed>> {
+        file.parsed(|file| {
+            let headers = records::scan(file)?;
+            let segments = traces::segments(&headers)?;
+            let groups = traces::groups(&headers, &segments);
+            let keys = keys(&headers, &segments, &groups)?;
+            Ok(Parsed {
+                headers,
+                segments,
+                groups,
+                keys,
+            })
         })
     }
 
@@ -49,20 +57,16 @@ impl Parsed {
     fn count(&self, group: &Group) -> u64 {
         self.segments[group.rows[0]].count
     }
+}
 
-    /// Each group's key, declined where two share one: dascore keeps the
-    /// last of them for both.
-    fn keys(&self) -> Result<Vec<String>> {
-        let keys: Vec<String> = self
-            .groups
-            .iter()
-            .map(|g| g.key(&self.headers, &self.segments))
-            .collect();
-        if keys.iter().collect::<HashSet<_>>().len() != keys.len() {
-            return declined("groups of one key");
-        }
-        Ok(keys)
+/// Each group's key, declined where two share one: dascore keeps the last
+/// of them for both.
+fn keys(headers: &[Header], segments: &[Segment], groups: &[Group]) -> Result<Vec<String>> {
+    let keys: Vec<String> = groups.iter().map(|g| g.key(headers, segments)).collect();
+    if keys.iter().collect::<HashSet<_>>().len() != keys.len() {
+        return declined("groups of one key");
     }
+    Ok(keys)
 }
 
 /// `np.result_type` of a group's rows; declined for text with numbers.
@@ -160,8 +164,8 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let parsed = Parsed::of(file)?;
     let channels = traces::channels(&parsed.headers, &parsed.segments);
     let mut patches = vec![];
-    for (group, key) in parsed.groups.iter().zip(parsed.keys()?) {
-        patches.push(patch(&parsed, group, key, &channels, ctx)?);
+    for (group, key) in parsed.groups.iter().zip(&parsed.keys) {
+        patches.push(patch(&parsed, group, key.clone(), &channels, ctx)?);
     }
     patches.sort_by_key(|(channel, _)| *channel);
     Ok(Found {
@@ -209,7 +213,7 @@ fn place(samples: &Samples, (from, to): (usize, usize), kind: Kind, out: &mut [u
 /// `resolve_keyed_source` of the groups by key: the one keyed, or the only
 /// one for no key.
 fn keyed<'a>(parsed: &'a Parsed, key: &str) -> Result<&'a Group> {
-    let keys = parsed.keys()?;
+    let keys = &parsed.keys;
     let at = match key {
         "" if keys.len() == 1 => Some(0),
         "" => None,

@@ -1,19 +1,31 @@
 //! A file the native readers read: its bytes and its stat when opened, and,
 //! where it is an HDF5 file, its structure as h5py shows it.
 
+use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use hdf5_reader::Hdf5File;
 
 use super::h5::tree::Obj;
-use super::h5::{Decline, Result, open};
+use super::h5::{Decline, Result, declined, open};
 use crate::lazy::source::{Identity, Stat, identity_of_open, stat_of};
 
 /// The largest HDF5 file read whole when opened, its structure parsed from
 /// memory rather than by a read per object.
 const WHOLE_BYTES: u64 = 1 << 18;
+
+/// What a kernel parsed of a file, of the type it parsed to.
+type Parsed = (TypeId, Result<Arc<dyn Any + Send + Sync>>);
+
+static PARSES: AtomicUsize = AtomicUsize::new(0);
+
+/// How many times kernels have parsed a file through `File::parsed`.
+pub fn parses() -> usize {
+    PARSES.load(Ordering::Relaxed)
+}
 
 /// An open file, and the HDF5 objects parsed from it so far.
 pub struct File {
@@ -26,6 +38,7 @@ pub struct File {
     h5: Option<Hdf5File>,
     pub(crate) objs: Mutex<HashMap<String, Arc<Obj>>>,
     canonical: OnceLock<String>,
+    parsed: OnceLock<Parsed>,
 }
 
 impl File {
@@ -56,6 +69,7 @@ impl File {
             h5,
             objs: Mutex::new(HashMap::new()),
             canonical: OnceLock::new(),
+            parsed: OnceLock::new(),
         }))
     }
 
@@ -78,6 +92,37 @@ impl File {
     /// The parsed HDF5 file, declined for any other file.
     pub fn hdf5(&self) -> Result<&Hdf5File> {
         self.h5.as_ref().ok_or_else(|| Decline::new("not HDF5"))
+    }
+
+    /// What `parse` makes of the file, made once while the file is held
+    /// and shared by a kernel's scan and its reads, a decline kept too
+    /// (reads on other threads wait for it); made afresh each time where
+    /// the file holds what another parse made.
+    pub fn parsed<T: Any + Send + Sync>(
+        &self,
+        parse: impl FnOnce(&File) -> Result<T>,
+    ) -> Result<Arc<T>> {
+        let mut parse = Some(parse);
+        let mut run = |file: &File| {
+            PARSES.fetch_add(1, Ordering::Relaxed);
+            parse
+                .take()
+                .map_or_else(|| declined("parsed twice"), |p| p(file))
+        };
+        let (kind, held) = self.parsed.get_or_init(|| {
+            let made = run(self).map(|t| Arc::new(t) as Arc<dyn Any + Send + Sync>);
+            (TypeId::of::<T>(), made)
+        });
+        if *kind != TypeId::of::<T>() {
+            return run(self).map(Arc::new);
+        }
+        match held {
+            Ok(any) => any
+                .clone()
+                .downcast()
+                .map_err(|_| Decline::new("parsed otherwise")),
+            Err(e) => Err(e.clone()),
+        }
     }
 
     /// Read exactly `buf.len()` bytes at `offset`.

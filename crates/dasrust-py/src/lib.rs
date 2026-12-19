@@ -121,6 +121,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(io::format::get_format, m)?)?;
     m.add_function(wrap_pyfunction!(io::read::read, m)?)?;
     m.add_function(wrap_pyfunction!(io::native_counts, m)?)?;
+    m.add_function(wrap_pyfunction!(io::kernel_parses, m)?)?;
     m.add_function(wrap_pyfunction!(io::scan::scan, m)?)?;
     m.add_function(wrap_pyfunction!(io::scan::scan_to_df, m)?)?;
     m.add_function(wrap_pyfunction!(io::format::native_format, m)?)?;

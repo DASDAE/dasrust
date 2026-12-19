@@ -6,7 +6,9 @@
 
 use super::num::Num::{self, Int};
 use super::registry::{Read, Reads, Ref, Unit};
-use super::table::{BASE, DIMS, STALE};
+use std::sync::OnceLock;
+
+use super::table::{BASE, DEFS, DIMS, PREFIXES, STALE};
 use super::terms::Terms;
 
 /// The index of the dimensionless dimension, `[]`, which pint drops.
@@ -202,6 +204,120 @@ pub fn base(units: &Terms<Unit>, reads: &mut Reads) -> Option<(Num, Terms<Unit>)
         reads.unit(unit);
     }
     Some((convert(root.factor, &root.units, &out, reads)?, out))
+}
+
+/// A unit's weight, for `hashes`: a bound on the decimal exponents of the
+/// scales pint raises to powers as it takes the unit, to the power one, to
+/// its root units (`root`), and how many of those it comes to, each to the
+/// power one; and the units down its references, whose scales those rest on.
+struct Weight {
+    root: f64,
+    roots: f64,
+    under: Vec<Unit>,
+}
+
+/// Each unit's weight by its index, and a bound on the decimal exponents
+/// of the scales a root unit's base units in the default system raise.
+struct Weights {
+    each: Vec<Weight>,
+    base: f64,
+}
+
+fn weights() -> &'static Weights {
+    static WEIGHTS: OnceLock<Weights> = OnceLock::new();
+    WEIGHTS.get_or_init(|| {
+        let mut found: Vec<Option<Weight>> = (0..DEFS.len()).map(|_| None).collect();
+        for u in 0..DEFS.len() {
+            weigh(u as u16, &mut found);
+        }
+        let each: Vec<Weight> = found.into_iter().map(|w| w.expect("weighed")).collect();
+        let base = BASE
+            .iter()
+            .map(|(_, dest)| {
+                let terms = dest.iter().filter_map(|&(r, e)| Some((r.unit()?, e)));
+                terms
+                    .map(|(u, e)| e.float().abs() * of(&each, u).0)
+                    .sum::<f64>()
+            })
+            .fold(0.0, f64::max);
+        Weights { each, base }
+    })
+}
+
+/// The decimal exponent of a scale, however small or large.
+fn decades(scale: Num) -> f64 {
+    let d = scale.float().abs().log10().abs();
+    if d.is_finite() { d } else { f64::INFINITY }
+}
+
+/// A unit's root weight, its root units, and the units down its references.
+fn of(each: &[Weight], unit: Unit) -> (f64, f64, &[Unit]) {
+    let (prefix, u) = match unit {
+        Unit::Def(u) => (0.0, u),
+        Unit::Prefixed(p, u) => (decades(PREFIXES[p as usize].scale), u),
+    };
+    let w = &each[u as usize];
+    (prefix + w.root, w.roots, &w.under)
+}
+
+fn weigh(u: u16, found: &mut [Option<Weight>]) {
+    if found[u as usize].is_some() {
+        return;
+    }
+    let def = &DEFS[u as usize];
+    let mut w = Weight {
+        root: 0.0,
+        roots: if def.base { 1.0 } else { 0.0 },
+        under: vec![],
+    };
+    if !def.base {
+        w.root = decades(def.scale);
+        for &(r, e) in def.reference {
+            let Some(unit) = r.unit() else { continue };
+            let (Unit::Def(v) | Unit::Prefixed(_, v)) = unit;
+            weigh(v, found);
+            let below = found[v as usize].as_ref().expect("weighed");
+            let prefix = match unit {
+                Unit::Prefixed(p, _) => decades(PREFIXES[p as usize].scale),
+                Unit::Def(_) => 0.0,
+            };
+            let e = e.float().abs();
+            w.root += e * (prefix + below.root);
+            w.roots += e * below.roots;
+            w.under.push(unit);
+            w.under.extend(below.under.iter().copied());
+        }
+    }
+    found[u as usize] = Some(w);
+}
+
+/// Whether pint hashes a quantity without a float overflowing: hashing
+/// converts it to base units (`to_base_units`), then asks whether those
+/// are dimensionless by converting them to root units. Each scale either
+/// raises to a power is of a unit down the quantity's references or of a
+/// base unit, so where their weights bound the decimal exponents of the
+/// powers well within a float's, none overflows; else the conversions are
+/// replayed.
+pub fn hashes(magnitude: Num, units: &Terms<Unit>, reads: &mut Reads) -> bool {
+    let weights = weights();
+    let mut bound = 0.0;
+    for &(unit, exp) in &units.0 {
+        let (root, roots, under) = of(&weights.each, unit);
+        bound += exp.float().abs() * (root + weights.base * roots);
+        for &u in under {
+            reads.unit(u);
+        }
+    }
+    if bound < 300.0 {
+        return true;
+    }
+    let mut based = || {
+        let (_, base) = base(units, reads)?;
+        let magnitude = convert(magnitude, units, &base, reads)?;
+        let root = root(&base, reads)?;
+        convert(magnitude, &base, &root.units, reads)
+    };
+    based().is_some()
 }
 
 #[cfg(test)]

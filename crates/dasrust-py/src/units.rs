@@ -76,12 +76,12 @@ pub fn given<'a>(value: &'a Bound<'_, PyAny>) -> Option<Option<&'a str>> {
         .map(Some)
 }
 
-/// dascore's spelling of a unit string, and whether it reads back as the
-/// units the string reads as (`core::spelling`); None where the core
-/// leaves it.
-pub fn spelled(py: Python<'_>, text: &str) -> Option<Option<(Arc<str>, bool)>> {
+/// dascore's spelling of a unit string, whether it reads back as the
+/// units the string reads as, and whether pint hashes their quantity
+/// (`core::Spelling`); None where the core leaves it.
+pub fn spelled(py: Python<'_>, text: &str) -> Option<Option<(Arc<str>, bool, bool)>> {
     let found = answer(py, |reads| core::spelling(text, reads))?;
-    Some(found.map(|(shown, back)| (Arc::from(shown), back)))
+    Some(found.map(|s| (Arc::from(s.shown), s.back, s.hashes)))
 }
 
 /// Whether calls reach the core: the releases are the table's, and the

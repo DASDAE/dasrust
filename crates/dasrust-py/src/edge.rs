@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pyo3::exceptions::{PyException, PyValueError};
+use pyo3::exceptions::{PyException, PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
@@ -27,7 +27,11 @@ pub fn units(value: &Bound<'_, PyAny>) -> PyResult<Option<Arc<str>>> {
 /// A unit string spelled as dascore spells it, held as `units` holds it.
 pub fn units_text(py: Python<'_>, text: &str) -> PyResult<Option<Arc<str>>> {
     match crate::units::spelled(py, text) {
-        Some(Some((spelled, back))) => {
+        Some(Some((spelled, back, hashes))) => {
+            if !hashes {
+                let quantity = python!(py, "dascore.units", "get_quantity")?.call1((text,))?;
+                hashed(&quantity)?;
+            }
             if !back {
                 crate::units::hold(py, &spelled, Held::Text(Arc::from(text)));
             }
@@ -43,6 +47,7 @@ pub fn units_text(py: Python<'_>, text: &str) -> PyResult<Option<Arc<str>>> {
 fn pint_units(value: &Bound<'_, PyAny>) -> PyResult<Option<Arc<str>>> {
     let py = value.py();
     let quantity = python!(py, "dascore.units", "get_quantity")?.call1((value,))?;
+    hashed(&quantity)?;
     let spelled: Option<String> = python!(py, "dascore.units", "get_quantity_str")?
         .call1((&quantity,))?
         .extract()?;
@@ -51,6 +56,16 @@ fn pint_units(value: &Bound<'_, PyAny>) -> PyResult<Option<Arc<str>>> {
     };
     crate::units::hold(py, &spelled, Held::Quantity(quantity.unbind()));
     Ok(Some(spelled))
+}
+
+/// dascore's model hashes the quantity of units given, converting it to
+/// base units (`_to_unit_quantity`): its error where a float overflows.
+/// Its other refusals are left to where the engine makes them.
+fn hashed(quantity: &Bound<'_, PyAny>) -> PyResult<()> {
+    match quantity.hash() {
+        Err(e) if e.is_instance_of::<PyOverflowError>(quantity.py()) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Hold a unit string's units as `units` does, given what it was spelled

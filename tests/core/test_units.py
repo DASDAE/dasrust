@@ -570,6 +570,53 @@ class TestKept:
             assert ours == theirs
 
 
+class TestOverflow:
+    """Units whose base units overflow a float raise dascore's error as a
+    coordinate is made in them, in its own process.
+    """
+
+    @pytest.mark.parametrize(
+        "units",
+        [
+            "kg**-200",
+            "kg**-103",
+            "Qm**11",
+            "g**200",
+            "10 kg**-200",
+            "kg**-102",
+            "Qm**10",
+        ],
+    )
+    def test_made(self, units):
+        """The model of dascore hashes the quantity, converting it to base units."""
+        ours, theirs = apart(use=f"{coord_of(units)}.unit_str")
+        assert ours == theirs
+
+    def test_each_power(self):
+        """Each unit of the pool to powers about where a float overflows."""
+
+        def made(dc, units):
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    return dc.get_coord(data=np.array([1.0]), units=units).unit_str
+            except (OverflowError, ValueError, TypeError) as error:
+                return repr(error)
+
+        powers = (-310, -200, -103, -102, -50, 50, 102, 103, 200, 310)
+        for units in [f"{u}**{e}" for u in POOL for e in powers]:
+            assert made(dasrust, units) == made(dascore, units), units
+
+    def test_set_and_converted(self):
+        """Set over others, and as a conversion's target."""
+        for use in [
+            f"{coord_of('m')}.set_units('kg**-200').unit_str",
+            f"{coord_of('kg**-100')}.convert_units('kg**-200').unit_str",
+        ]:
+            ours, theirs = apart(use=use)
+            assert ours == theirs
+
+
 def same_quantity(a, b) -> bool:
     """The same magnitude and units, of one type each and in one order."""
 

@@ -60,16 +60,30 @@ pub type Named = (Num, Vec<(Cow<'static, str>, Num)>);
 /// dascore's `get_quantity_str(get_quantity(text))`: the unit string as
 /// dascore spells it, `Some(None)` for the empty string.
 pub fn spelled(text: &str, reads: &mut Reads) -> Option<Option<String>> {
-    Some(spelling(text, reads)?.map(|(shown, _)| shown))
+    Some(spelling(text, reads)?.map(|s| s.shown))
 }
 
-/// `spelled`, and whether the spelling reads back as the quantity `text`
-/// reads as: the same magnitude, int or float, and the same units with the
-/// same exponents in the same order. `nmile` (nanomile) is spelled `nmi`,
-/// which reads as nautical mile, and `m/m` (magnitude 1.0) is spelled
-/// `dimensionless` (magnitude 1). A spelling of the same tokens, such as
-/// `kHz / mV` of `kHz/mV`, reads back so without a second reading.
-pub fn spelling(text: &str, reads: &mut Reads) -> Option<Option<(String, bool)>> {
+/// A unit string as dascore spells it (`spelling`).
+#[derive(Debug, PartialEq)]
+pub struct Spelling {
+    pub shown: String,
+    /// Whether the spelling reads back as the quantity the string reads as:
+    /// the same magnitude, int or float, and the same units with the same
+    /// exponents in the same order. `nmile` (nanomile) is spelled `nmi`,
+    /// which reads as nautical mile, and `m/m` (magnitude 1.0) is spelled
+    /// `dimensionless` (magnitude 1). A spelling of the same tokens, such
+    /// as `kHz / mV` of `kHz/mV`, reads back so without a second reading.
+    pub back: bool,
+    /// Whether pint hashes the quantity, as dascore's model does to units
+    /// given (`_to_unit_quantity`), converting it to base units and those
+    /// to root units (`root::hashes`): not where a scale overflows a float
+    /// (`kg**-200`, `g**200`), nor where the core leaves either to pint.
+    pub hashes: bool,
+}
+
+/// `spelled`, with whether it reads back and whether pint hashes the
+/// quantity (`Spelling`).
+pub fn spelling(text: &str, reads: &mut Reads) -> Option<Option<Spelling>> {
     if text.is_empty() {
         return Some(None);
     }
@@ -84,7 +98,12 @@ pub fn spelling(text: &str, reads: &mut Reads) -> Option<Option<(String, bool)>>
             || tree::evaluate(&again, reads)
                 .is_some_and(|b| b.magnitude.identical(q.magnitude) && b.units.identical(&q.units))
     });
-    Some(Some((shown, back)))
+    let hashes = root::hashes(q.magnitude, &q.units, reads);
+    Some(Some(Spelling {
+        shown,
+        back,
+        hashes,
+    }))
 }
 
 /// dascore's `units_match` of two unit strings, None or "" for no units.
@@ -161,13 +180,35 @@ mod tests {
 
     #[test]
     fn spellings_that_read_back_otherwise() {
-        let back = |text| spelling(text, &mut Reads::default()).unwrap().unwrap();
+        let back = |text| {
+            let s = spelling(text, &mut Reads::default()).unwrap().unwrap();
+            (s.shown, s.back)
+        };
         assert_eq!(back("m"), ("m".into(), true));
         assert_eq!(back("meters/second"), ("m / s".into(), true));
         assert_eq!(back("nmile"), ("nmi".into(), false));
         assert_eq!(back("mm*km"), ("km * mm".into(), false));
         assert_eq!(back("m/m"), ("dimensionless".into(), false));
         assert_eq!(back("m**2.0"), ("m ** 2".into(), false));
+    }
+
+    #[test]
+    fn spellings_pint_cannot_hash() {
+        let hashes = |text| {
+            let found = spelling(text, &mut Reads::default());
+            found.unwrap().unwrap().hashes
+        };
+        // within the bound, and past it but replayed (`root::hashes`)
+        for text in [
+            "m", "strain", "km/ms", "Qm**9", "Qm**10", "kg**-102", "g**102",
+        ] {
+            assert!(hashes(text), "{text}");
+        }
+        for text in [
+            "kg**-200", "kg**-103", "Qm**11", "g**200", "g**103", "ms**-200",
+        ] {
+            assert!(!hashes(text), "{text}");
+        }
     }
 
     #[test]

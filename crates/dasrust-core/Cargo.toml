@@ -1,0 +1,84 @@
+[package]
+name = "dasrust-core"
+description = "The engine behind the dasrust crate, with no stable API of its own: use dasrust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/dasrust-core"
+readme = "README.md"
+keywords = ["das", "seismology", "geophysics", "miniseed", "dascore"]
+categories = ["science::geo"]
+include = ["/src/**/*.rs", "/build.rs", "/README.md", "/LICENSE"]
+
+[lints]
+workspace = true
+
+[dependencies]
+arrow-array = { version = "60.1", optional = true }
+arrow-buffer = { version = "60.1", optional = true }
+arrow-select = { version = "60.1", optional = true }
+blake2 = "0.10.6"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+# HDF5 read without the C library: lock-free, read-only, inflating with
+# flate2's Rust backend.
+hdf5-reader = { version = "0.13.0", default-features = false, optional = true }
+# MiniSEED 2 and 3 records: EarthScope's pure-Rust port of libmseed, the
+# library dascore's reader binds.
+libmseed = { version = "0.1.4", optional = true }
+ndarray = { version = "0.17", optional = true }
+num-integer = "0.1.47"
+num-rational = { version = "0.4.2", default-features = false, features = ["std"] }
+num-traits = "0.2.19"
+# FFTs for the spectral kernels: realfft's real transforms over rustfft's.
+realfft = { version = "3.5.1", optional = true }
+# The index is SQLite, bundled, so the engine never shares the process's
+# other SQLite library and its locks.
+rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }
+# A faster hasher for the replay's per-row maps.
+rustc-hash = { version = "2.1", optional = true }
+rustfft = { version = "6.4.1", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+# The engine's pool, and ndarray's parallel iterators on it: not built for
+# wasm, which has no threads.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rayon = { version = "1.12.0", optional = true }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+
+# The pool's tests fork.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+# Every feature is on by default; `--no-default-features` leaves the data
+# model, and each feature adds its part. docs/design/features.md lists them.
+[features]
+default = ["spool", "index", "kernels", "readers", "hdf5", "parallel"]
+# Spools' patches as a relation in Arrow: the catalog and its selections,
+# the planner, and assembly.
+spool = ["dep:arrow-array", "dep:arrow-select", "dep:rustc-hash"]
+# The index of a directory's patches, in SQLite, which holds the catalog's
+# relation.
+index = ["spool", "dep:libc", "dep:rusqlite"]
+# The compute kernels, and the lazy fill, which runs them: the recipes
+# themselves need neither.
+kernels = ["dep:arrow-buffer", "dep:libc", "dep:ndarray", "dep:realfft", "dep:rustfft"]
+# The native readers: the formats' detectors and kernels, which fill
+# through the lazy fill. Without `hdf5`, these are the formats read as bytes.
+readers = ["kernels", "dep:libmseed"]
+# HDF5 read without the C library, and the HDF5 formats' detectors and
+# kernels on it.
+hdf5 = ["readers", "dep:hdf5-reader"]
+# The pool's threads, on rayon. Without it, or on wasm, which has no
+# threads, the pool is the calling thread, with the same results. rayon is
+# no dependency on wasm, but ndarray's parallel iterators would build it
+# there, so a wasm build leaves this off, as the bindings do.
+parallel = ["dep:rayon", "ndarray?/rayon"]
+
+[package.metadata.docs.rs]
+all-features = true

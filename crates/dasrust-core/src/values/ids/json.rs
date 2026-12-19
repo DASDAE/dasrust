@@ -1,0 +1,161 @@
+//! The subset of Python's `json.dumps` identity payloads use: null,
+//! booleans, ints, finite floats, strings, lists and objects (written with
+//! sorted keys), with `ensure_ascii` escaping.
+
+use crate::values::text::py_float;
+
+/// One JSON value of an identity payload.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Json {
+    Null,
+    Bool(bool),
+    Int(i128),
+    /// A finite float, written as Python's `repr` writes it.
+    Float(f64),
+    Str(String),
+    List(Vec<Json>),
+    /// An object; `json.dumps(sort_keys=True)` writes its keys in order.
+    Dict(Vec<(String, Json)>),
+}
+
+impl Json {
+    pub fn str(value: impl Into<String>) -> Json {
+        Json::Str(value.into())
+    }
+
+    /// `json.dumps(x, separators=(",", ":"), ensure_ascii=True)`.
+    pub fn compact(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out, ",");
+        out
+    }
+
+    /// `json.dumps(x)`, with its default `", "` separator.
+    pub fn spaced(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out, ", ");
+        out
+    }
+
+    fn write(&self, out: &mut String, separator: &str) {
+        match self {
+            Json::Null => out.push_str("null"),
+            Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Json::Int(x) => out.push_str(&x.to_string()),
+            Json::Float(x) => {
+                assert!(x.is_finite(), "JSON spells finite floats only");
+                out.push_str(&py_float(*x))
+            }
+            Json::Str(s) => write_str(out, s),
+            Json::Dict(items) => {
+                let mut items: Vec<&(String, Json)> = items.iter().collect();
+                items.sort_by(|a, b| a.0.cmp(&b.0));
+                let colon = if separator == "," { ":" } else { ": " };
+                out.push('{');
+                for (num, (key, value)) in items.into_iter().enumerate() {
+                    if num > 0 {
+                        out.push_str(separator);
+                    }
+                    write_str(out, key);
+                    out.push_str(colon);
+                    value.write(out, separator);
+                }
+                out.push('}');
+            }
+            Json::List(items) => {
+                out.push('[');
+                for (num, item) in items.iter().enumerate() {
+                    if num > 0 {
+                        out.push_str(separator);
+                    }
+                    item.write(out, separator);
+                }
+                out.push(']');
+            }
+        }
+    }
+}
+
+/// A string as `json.dumps(ensure_ascii=True)` writes it: everything outside
+/// printable ASCII is a `\uXXXX` escape, in UTF-16 units.
+fn write_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            ' '..='~' => out.push(ch),
+            _ => {
+                let mut buf = [0u16; 2];
+                for unit in ch.encode_utf16(&mut buf) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_like_python() {
+        let text = Json::str("a\"b\\c\n\t\u{7f}°😀").compact();
+        let expected = ["\"a\\\"b\\\\c\\n\\t", "u007f", "u00b0", "ud83d", "ude00\""].join("\\");
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn floats_read_as_python_writes_them() {
+        let cases = [
+            (0.1, "0.1"),
+            (1.0, "1.0"),
+            (-0.0, "-0.0"),
+            (1e-5, "1e-05"),
+            (0.0001, "0.0001"),
+            (1e16, "1e+16"),
+            (1e15, "1000000000000000.0"),
+            (123.456, "123.456"),
+            (-2.5e-310, "-2.5e-310"),
+            (1.7976931348623157e308, "1.7976931348623157e+308"),
+            (0.1f32 as f64, "0.10000000149011612"),
+            // 17 digits, where more than one spelling reads back
+            (2065594985630696.2, "2065594985630696.2"),
+            (-243915020125850.12, "-243915020125850.12"),
+        ];
+        for (x, text) in cases {
+            assert_eq!(py_float(x), text);
+        }
+    }
+
+    #[test]
+    fn objects_sort_their_keys() {
+        let value = Json::Dict(vec![
+            ("value".into(), Json::Float(1.5)),
+            ("dtype".into(), Json::str("<f8")),
+            ("$bool".into(), Json::Bool(true)),
+        ]);
+        assert_eq!(
+            value.compact(),
+            r#"{"$bool":true,"dtype":"<f8","value":1.5}"#
+        );
+    }
+
+    #[test]
+    fn separators() {
+        let value = Json::List(vec![
+            Json::str("<f8"),
+            Json::List(vec![Json::Int(3), Json::Int(2)]),
+            Json::Null,
+        ]);
+        assert_eq!(value.compact(), r#"["<f8",[3,2],null]"#);
+        assert_eq!(value.spaced(), r#"["<f8", [3, 2], null]"#);
+    }
+}

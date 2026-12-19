@@ -1,0 +1,176 @@
+//! How a merge plans: the arguments dascore's `Spool.chunk(<dim>=None,
+//! ...)` takes for a merge, each at dascore's default until set. Those this
+//! crate merges by are checked as dascore checks them; one set to what only
+//! dascore merges by is refused with `Error::NeedsDascore`, naming it
+//! (`docs/design/rust-api.md`, §2.7).
+
+use dasrust_core::error::{Error as CoreError, Kind, Result as CoreResult};
+use dasrust_core::plan::seams::Tolerance as Seams;
+use dasrust_core::values::text::{py_float, py_repr};
+use dasrust_core::values::tolerance::MAX_SHIFT;
+
+use crate::error::{Error, Result};
+
+/// The options of `Spool::merge_with`, dascore's defaults by `Default`, each
+/// set by its builder method:
+///
+/// ```
+/// use dasrust::{Merge, Missing};
+///
+/// let options = Merge::default().group(["tag"]).on_missing_dim(Missing::Drop);
+/// ```
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct Merge {
+    /// The widest seam joined, past those `max_shift` joins; None, the
+    /// default, joins none.
+    pub tolerance: Option<Tolerance>,
+    /// What an attr or coordinate the members disagree on does.
+    pub conflict: Conflict,
+    /// The attrs whose values part members into separate outputs; None
+    /// for dascore's `patch_kind_attrs`. A name given must be some
+    /// member's attr.
+    pub group: Option<Vec<String>>,
+    /// What a member lacking the dimension does.
+    pub on_missing_dim: Missing,
+    /// How far, as a fraction of a step, a seam may be from one step and
+    /// join; None for dascore's `max_shift` (`MAX_SHIFT`).
+    pub max_shift: Option<f64>,
+}
+
+/// A merge's `tolerance`.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Tolerance {
+    /// Seams up to this many steps wide join, each stretch's grid refit
+    /// across them (`tolerance=1.5`).
+    Steps(f64),
+    /// Seams up to this wide join, a quantity in dascore's spelling
+    /// (`tolerance=dascore.get_quantity("2 s")`).
+    Quantity(String),
+}
+
+/// A merge's `conflict`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Conflict {
+    /// Members that disagree are refused (`"raise"`).
+    #[default]
+    Raise,
+    /// What members disagree on is dropped (`"drop"`).
+    Drop,
+    /// The first member's is kept (`"keep_first"`).
+    KeepFirst,
+}
+
+/// A merge's `on_missing_dim`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Missing {
+    /// A member lacking the dimension is refused (`"raise"`).
+    #[default]
+    Raise,
+    /// It is left out (`"drop"`).
+    Drop,
+}
+
+impl Merge {
+    pub fn tolerance(mut self, tolerance: Tolerance) -> Merge {
+        self.tolerance = Some(tolerance);
+        self
+    }
+
+    pub fn conflict(mut self, conflict: Conflict) -> Merge {
+        self.conflict = conflict;
+        self
+    }
+
+    pub fn group<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Merge {
+        self.group = Some(names.into_iter().map(Into::into).collect());
+        self
+    }
+
+    pub fn on_missing_dim(mut self, missing: Missing) -> Merge {
+        self.on_missing_dim = missing;
+        self
+    }
+
+    pub fn max_shift(mut self, max_shift: f64) -> Merge {
+        self.max_shift = Some(max_shift);
+        self
+    }
+
+    /// The options as the planner takes them, refused where only dascore
+    /// merges by them. What dascore refuses of them is refused as its
+    /// planner reads them (`checked`).
+    pub(crate) fn resolved(&self) -> Result<Resolved> {
+        if self.conflict != Conflict::Raise {
+            return Err(needs("a conflict other than \"raise\""));
+        }
+        let steps = match &self.tolerance {
+            None => None,
+            Some(Tolerance::Steps(steps)) => Some(*steps),
+            Some(Tolerance::Quantity(_)) => return Err(needs("a tolerance that is a quantity")),
+        };
+        Ok(Resolved {
+            steps,
+            max_shift: self.max_shift,
+            group: self.group.clone(),
+            raise_missing: self.on_missing_dim == Missing::Raise,
+        })
+    }
+}
+
+/// The options a merge plans by.
+pub(crate) struct Resolved {
+    steps: Option<f64>,
+    max_shift: Option<f64>,
+    pub group: Option<Vec<String>>,
+    pub raise_missing: bool,
+}
+
+impl Resolved {
+    /// The tolerance and `max_shift`, refused where dascore refuses them
+    /// (`GapTolerance.from_user`, `resolve_max_shift`), tolerance first.
+    pub fn checked(&self, dim: &str) -> CoreResult<(Option<Seams>, f64)> {
+        let tolerance = self.steps.map(|steps| steps_wide(steps, dim)).transpose()?;
+        let max_shift = self.max_shift.unwrap_or(MAX_SHIFT.0);
+        if !(0.0..0.5).contains(&max_shift) {
+            let message = format!(
+                "max_shift must be a plain number of steps with 0 <= max_shift < 0.5, got {}.",
+                py_float(max_shift)
+            );
+            return Err(CoreError::text(Kind::Parameter, message));
+        }
+        Ok((tolerance, max_shift))
+    }
+}
+
+/// A tolerance of `steps`: a seam's whole width, in steps, neither NaN nor
+/// negative.
+fn steps_wide(steps: f64, dim: &str) -> CoreResult<Seams> {
+    let refused = |why: &str| {
+        let (name, shown) = (py_repr(dim), py_float(steps));
+        let message = format!("The tolerance for {name} must {why}, got {shown}.");
+        Err(CoreError::text(Kind::Parameter, message))
+    };
+    if steps.is_nan() {
+        return refused("be finite");
+    }
+    if steps < 0.0 {
+        return refused("not be negative");
+    }
+    Ok(Seams {
+        count: Some(steps),
+        excess: 0.0,
+        seam: true,
+        nearest: false,
+    })
+}
+
+/// An option only dascore merges by.
+fn needs(option: &str) -> Error {
+    Error::NeedsDascore {
+        why: format!("a merge with {option} is made only by dascore"),
+    }
+}

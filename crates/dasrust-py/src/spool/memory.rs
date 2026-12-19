@@ -1,0 +1,444 @@
+//! A memory spool's base: the relation of its patches, built from dasrust's
+//! coordinates and the attrs each patch holds, and the registry that holds
+//! the patches by instance.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::Arc;
+
+use arrow_array::types::UInt8Type;
+use arrow_array::{BooleanArray, Float64Array, Int64Array, PrimitiveArray};
+use dasrust_core::catalog::names::{RESERVED, SKIPPED, sanitize};
+use dasrust_core::catalog::view::{Deferred, Memory};
+use dasrust_core::coords::Coord;
+use dasrust_core::index::ingest;
+use dasrust_core::index::records::{Attr, Value};
+use dasrust_core::relation::defs::{Def, Defs, keep_negative_zero};
+use dasrust_core::relation::side::Side;
+use dasrust_core::relation::{
+    AttrCol, AttrValues, CoordCol, Family, Kind, Relation, Resolver, Rows, ints, strings,
+};
+use pyo3::PyTraverseError;
+use pyo3::gc::PyVisit;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyString};
+
+use crate::errors::Raised;
+use crate::manager::Manager;
+use crate::typed::{Typed, typed_value};
+
+/// Live patches by path.
+pub type Patches = HashMap<Arc<str>, Py<PyAny>, rustc_hash::FxBuildHasher>;
+
+/// The patches a memory spool holds, by `memorypatch://` path, and, for
+/// one built from patches, their paths in the order given and its base,
+/// built on first use.
+#[pyclass(frozen, module = "dasrust._engine")]
+pub struct Live {
+    pub patches: Patches,
+    pub given: Vec<Arc<str>>,
+    pub deferred: Option<Arc<Deferred>>,
+}
+
+#[pymethods]
+impl Live {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.patches.values().try_for_each(|p| visit.call(p))
+    }
+}
+
+impl Live {
+    /// The registry of patches whose base is built elsewhere.
+    pub fn held(patches: Patches) -> Live {
+        Live {
+            patches,
+            given: vec![],
+            deferred: None,
+        }
+    }
+
+    /// The patches as given, while the base is not built (`_cold_live_values`).
+    pub fn cold(&self) -> Option<&[Arc<str>]> {
+        let deferred = self.deferred.as_ref()?;
+        (!deferred.is_built()).then_some(&self.given[..])
+    }
+
+    /// The base built, where it is deferred.
+    pub fn build(&self, py: Python<'_>) -> PyResult<()> {
+        if let Some(deferred) = &self.deferred {
+            deferred.get_or_build(|| relation(py, self))?;
+        }
+        Ok(())
+    }
+}
+
+/// Tell the core whether dascore's index, the SQLite this Python links,
+/// gives -0.0 back from a REAL column as -0.0, so a relation states its
+/// float bounds as the index does. dascore 1.0.0b1 writes -0.0 as it is;
+/// its fix of DASDAE/dascore#1834 writes 0.0, and once the pin includes it
+/// this probe goes and the core's default stands.
+pub fn note_negative_zero(py: Python<'_>) -> PyResult<()> {
+    let index = python!(py, "sqlite3", "connect")?.call1((":memory:",))?;
+    index.call_method1("execute", ("CREATE TABLE t (x REAL)",))?;
+    index.call_method1("execute", ("INSERT INTO t VALUES (?)", (-0.0f64,)))?;
+    let read = index.call_method1("execute", ("SELECT x FROM t",))?;
+    let back: f64 = read.call_method0("fetchone")?.get_item(0)?.extract()?;
+    index.call_method0("close")?;
+    keep_negative_zero(back.is_sign_negative());
+    Ok(())
+}
+
+/// One attr value typed, None where the index leaves it out; an empty
+/// `data_id` stays.
+fn typed(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Option<Typed>> {
+    if name == "data_id"
+        && let Ok(s) = value.cast::<PyString>()
+    {
+        return Ok(Some(Typed::text(s.to_str()?)));
+    }
+    typed_value(value)
+}
+
+/// Each patch's attrs dumped (`model_dump`), a class's at a time.
+fn dumps<'py>(patches: &[&Bound<'py, PyAny>]) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    let attrs: Vec<Bound<'py, PyAny>> = patches
+        .iter()
+        .map(|p| p.getattr("attrs"))
+        .collect::<PyResult<_>>()?;
+    let mut out: Vec<Option<Bound<'py, PyDict>>> = vec![None; attrs.len()];
+    let mut classes: Vec<(Bound<'py, PyAny>, Vec<usize>)> = vec![];
+    for (i, a) in attrs.iter().enumerate() {
+        let cls = a.get_type().into_any();
+        match classes.iter_mut().find(|(c, _)| c.is(&cls)) {
+            Some((_, at)) => at.push(i),
+            None => classes.push((cls, vec![i])),
+        }
+    }
+    for (cls, at) in classes {
+        let items: Vec<_> = at.iter().map(|&i| attrs[i].clone()).collect();
+        for (i, d) in at.iter().zip(crate::io::attrs::dumps(&cls, &items)?) {
+            out[*i] = Some(d);
+        }
+    }
+    Ok(out.into_iter().map(|d| d.expect("dumped")).collect())
+}
+
+/// A patch's indexable attrs, in the order its attrs hold them, warning
+/// for a name a structural column owns.
+fn attrs_of(py: Python<'_>, dump: &Bound<'_, PyDict>) -> PyResult<Vec<(String, Typed)>> {
+    let mut out = vec![];
+    for (key, value) in dump.iter() {
+        let name: String = key.extract()?;
+        if SKIPPED.contains(&name.as_str()) || name.starts_with('_') {
+            continue;
+        }
+        if RESERVED.contains(&sanitize(&name).as_str()) {
+            let msg = format!(
+                "Skipping reserved attr name '{name}'; it collides with a structural index \
+                 column. The attr stays on the patch but is not queryable through the spool."
+            );
+            let category = py.get_type::<pyo3::exceptions::PyUserWarning>();
+            PyErr::warn(py, &category, &std::ffi::CString::new(msg)?, 2)?;
+            continue;
+        }
+        if let Some(t) = typed(&name, &value)? {
+            out.push((name, t));
+        }
+    }
+    Ok(out)
+}
+
+/// A coordinate column being filled.
+struct Fill {
+    def: Vec<Option<u32>>,
+    dims: Vec<Option<Arc<str>>>,
+    dtype: Vec<Option<Arc<str>>>,
+}
+
+/// The scheme of a live patch's path (`_patch_path`).
+const PATCH_SCHEME: &str = "memorypatch://";
+
+/// The registry of a memory spool's patches, each distinct instance once,
+/// in the order given, its base built on first use; None where an item is
+/// no patch. One pass over the patches, which at a spool's sizes are mostly
+/// out of cache.
+pub fn registry<'py>(py: Python<'py>, patches: &Bound<'py, PyAny>) -> PyResult<Option<Live>> {
+    let dasrust_patch = python!(py, "dasrust.core.patch", "Patch")?;
+    let dascore_patch = python!(py, "dascore", "Patch")?;
+    let size = patches.len()?;
+    let mut live = Patches::with_capacity_and_hasher(size, Default::default());
+    let mut given: Vec<Arc<str>> = Vec::with_capacity(size);
+    let mut path = String::new();
+    // each instance once, a dascore patch converted once however often given
+    let mut converted: HashMap<String, Bound<'_, PyAny>> = HashMap::new();
+    let instance = pyo3::intern!(py, "_instance_id");
+    let mut checked = false;
+    for i in 0..size {
+        let p = patches.get_item(i)?;
+        let p = if p.get_type().is(dasrust_patch) {
+            p
+        } else {
+            // every item is known to be a patch before any is converted
+            if !checked {
+                for k in i..size {
+                    if !patches
+                        .get_item(k)?
+                        .is_instance(dascore_patch)
+                        .unwrap_or(false)
+                    {
+                        return Ok(None);
+                    }
+                }
+                checked = true;
+            }
+            if p.is_instance(dasrust_patch)? {
+                p
+            } else {
+                let own: String = p.getattr(instance)?.extract()?;
+                match converted.get(&own) {
+                    Some(done) => done.clone(),
+                    None => {
+                        let out = crate::patch::from_dascore(&p)?;
+                        converted.insert(own, out.clone());
+                        out
+                    }
+                }
+            }
+        };
+        let id = p.getattr(instance)?.cast_into::<PyString>()?;
+        let id = id.to_str()?;
+        path.clear();
+        path.push_str(PATCH_SCHEME);
+        path.push_str(id);
+        match live.entry(Arc::from(&*path)) {
+            Entry::Vacant(slot) => {
+                given.push(slot.key().clone());
+                slot.insert(p.unbind());
+            }
+            // a later copy of an instance stands for it, in its first place
+            Entry::Occupied(mut slot) => {
+                slot.insert(p.unbind());
+            }
+        }
+    }
+    Ok(Some(Live {
+        patches: live,
+        given,
+        deferred: Some(Arc::new(Deferred::default())),
+    }))
+}
+
+/// The base of a memory spool's patches: a row for each, in the order given.
+/// A patch's samples as its row states them: refused past an i64, as
+/// dascore's index refuses to store more.
+fn data_size(shape: &[usize]) -> PyResult<i64> {
+    let size = match shape.contains(&0) {
+        true => Some(0),
+        false => shape.iter().try_fold(1usize, |a, &n| a.checked_mul(n)),
+    };
+    size.and_then(|n| i64::try_from(n).ok()).ok_or_else(|| {
+        pyo3::exceptions::PyOverflowError::new_err(
+            "Python int too large to convert to SQLite INTEGER",
+        )
+    })
+}
+
+pub(crate) fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
+    let order: Vec<(&Arc<str>, Bound<'_, PyAny>)> = live
+        .given
+        .iter()
+        .map(|path| (path, live.patches[path].bind(py).clone()))
+        .collect();
+    let n = order.len();
+    let limit = crate::py::max_index_runs(py)?;
+    let mut defs = Defs::default();
+    let mut coords: HashMap<(Arc<str>, Family), Fill> = HashMap::new();
+    let mut attr_order: Vec<(String, Kind)> = vec![];
+    let mut attr_values: HashMap<(String, Kind), Vec<Option<Typed>>> = HashMap::new();
+    let mut planned: Vec<Attr> = vec![];
+    let mut fill = (vec![], vec![], vec![], vec![], vec![]);
+    // patches mostly share a few dtype objects, each named once
+    let mut dtype_names: Vec<(Bound<'_, PyAny>, String)> = vec![];
+    let dumped = dumps(&order.iter().map(|(_, p)| p).collect::<Vec<_>>())?;
+    for (row, ((path, p), dump)) in order.iter().zip(&dumped).enumerate() {
+        let source = p.getattr("_source")?;
+        let key: String = if source.is_none() {
+            String::new()
+        } else {
+            let key = source.getattr("key")?;
+            match key.cast::<PyString>() {
+                Ok(text) => text.to_string(),
+                Err(_) => python!(py, "dasrust._borrowed", "normalize_source_patch_key")?
+                    .call1((key,))?
+                    .extract()?,
+            }
+        };
+        let manager = p.getattr("coords")?;
+        let manager = manager.cast::<Manager>()?;
+        let inner = &manager.get().inner;
+        let dims = &inner.dims;
+        let shape = inner.shape().raised(py)?;
+        let given = p.getattr("dtype")?;
+        let dtype = match dtype_names.iter().find(|(d, _)| d.is(&given)) {
+            Some((_, name)) => name.clone(),
+            None => {
+                let name: String = python!(py, "builtins", "str")?
+                    .call1((crate::helpers::as_numpy_dtype(&given)?,))?
+                    .extract()?;
+                dtype_names.push((given, name.clone()));
+                name
+            }
+        };
+        fill.0.push(Some(path.to_string()));
+        fill.1.push(Some(key));
+        fill.2.push(Some(dims.join(",")));
+        fill.3.push(Some(dtype));
+        fill.4.push(Some(data_size(&shape)?));
+        for entry in &inner.entries {
+            let (def, family) = match &entry.coord {
+                Coord::Numeric(c) if c.num_dtype().kind() == 'O' => {
+                    let coord = manager.call_method1("get_coord", (&entry.name,))?;
+                    let summary = coord.call_method0("to_summary")?;
+                    let record = python!(py, "dasrust._borrowed", "_coord_record")?
+                        .call1((&entry.name, summary))?;
+                    let def = super::host::coord(&record)?.def;
+                    let family = def.family;
+                    (def, family)
+                }
+                Coord::Numeric(c) => {
+                    let def = Def::of_numeric(c, limit).raised(py)?;
+                    let family = def.family;
+                    (def, family)
+                }
+                Coord::Text(t) => {
+                    let dtype = t.store().descr();
+                    (Def::of_text(t, &dtype), Family::Str)
+                }
+            };
+            let dtype = def.dtype.clone();
+            let code = defs.code(def);
+            let col = coords
+                .entry((Arc::from(entry.name.as_str()), family))
+                .or_insert_with(|| Fill {
+                    def: vec![None; n],
+                    dims: vec![None; n],
+                    dtype: vec![None; n],
+                });
+            col.def[row] = Some(code);
+            col.dims[row] = Some(Arc::from(entry.dims.join(",")));
+            col.dtype[row] = dtype;
+        }
+        for (name, t) in attrs_of(py, dump)? {
+            let k = (name, t.kind);
+            if !attr_values.contains_key(&k) {
+                attr_order.push(k.clone());
+                attr_values.insert(k.clone(), (0..n).map(|_| None).collect());
+            }
+            if t.kind == Kind::Num {
+                planned.push(Attr {
+                    name: k.0.clone(),
+                    kind: Kind::Num,
+                    value: t.value.clone(),
+                    units: t.units.clone(),
+                });
+            }
+            attr_values.get_mut(&k).expect("made above")[row] = Some(t);
+        }
+    }
+    // values whose units do not convert to their column's stay out of it
+    let mut host = super::host::PyHost::new(py, 0.0);
+    let plan = ingest::plan_units(&planned, &HashMap::new(), &mut host).raised(py)?;
+    for (k, values) in attr_values.iter_mut() {
+        for v in values.iter_mut() {
+            if let Some(Typed { units: Some(u), .. }) = v
+                && plan.skip.contains(&(k.0.clone(), k.1, u.clone()))
+            {
+                *v = None;
+            }
+        }
+    }
+    let units = |k: &(String, Kind)| plan.canonical.get(k).cloned().flatten();
+    let mut keys: Vec<(Arc<str>, Family)> = coords.keys().cloned().collect();
+    keys.sort();
+    let coord_cols: Vec<CoordCol> = keys
+        .iter()
+        .map(|k| {
+            let f = coords.remove(k).expect("filled");
+            CoordCol::of_defs(k.0.clone(), k.1, f.def, f.dims, f.dtype, &defs)
+        })
+        .collect();
+    let attr_cols = attr_order
+        .into_iter()
+        .map(|k| {
+            let values = attr_values.remove(&k).expect("filled");
+            let values = match k.1 {
+                Kind::Num => {
+                    AttrValues::Num(Float64Array::from_iter(values.iter().map(|v| match v {
+                        Some(Typed {
+                            value: Value::Num(x),
+                            ..
+                        }) => Some(*x),
+                        _ => None,
+                    })))
+                }
+                Kind::Str => AttrValues::Str(strings(values.iter().map(|v| match v {
+                    Some(Typed {
+                        value: Value::Str(s),
+                        ..
+                    }) => Some(s.as_str()),
+                    _ => None,
+                }))),
+                Kind::Bool => {
+                    AttrValues::Bool(BooleanArray::from_iter(values.iter().map(|v| match v {
+                        Some(Typed {
+                            value: Value::Bool(b),
+                            ..
+                        }) => Some(*b),
+                        _ => None,
+                    })))
+                }
+                Kind::Time | Kind::Dur => {
+                    AttrValues::Ticks(Int64Array::from_iter(values.iter().map(|v| match v {
+                        Some(Typed {
+                            value: Value::Ticks(t),
+                            ..
+                        }) => Some(*t),
+                        _ => None,
+                    })))
+                }
+            };
+            AttrCol {
+                units: units(&k).map(Arc::from),
+                name: Arc::from(k.0.as_str()),
+                kind: k.1,
+                values,
+            }
+        })
+        .collect();
+    let rows = Rows {
+        patch_row: Int64Array::from_iter_values(1..=n as i64),
+        resolver: PrimitiveArray::<UInt8Type>::from(vec![Resolver::Live as u8; n]),
+        ordinal: Int64Array::from_iter_values(0..n as i64),
+        source_path: strings(fill.0),
+        source_format: strings(vec![Some("memory"); n]),
+        source_version: strings(vec![Some(""); n]),
+        source_patch_key: strings(fill.1),
+        mtime_ns: ints(vec![None; n]),
+        size_bytes: ints(vec![None; n]),
+        dims: strings(fill.2),
+        dtype: strings(fill.3),
+        data_size: ints(fill.4),
+        modified: BooleanArray::from(vec![false; n]),
+        forgot: BooleanArray::from(vec![false; n]),
+        emptied: BooleanArray::from(vec![false; n]),
+        attrs_complete: BooleanArray::from(vec![true; n]),
+    };
+    let relation = Relation {
+        rows,
+        coords: coord_cols,
+        attrs: attr_cols,
+        defs: Arc::new(defs),
+        side: Arc::new(Side::default()),
+    };
+    Ok(Memory::of(relation))
+}

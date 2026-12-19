@@ -1,0 +1,159 @@
+[package]
+name = "dasrust-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+dasrust-core = { path = "../crates/dasrust-core" }
+libfuzzer-sys = "0.4"
+
+# Not a member of the engine's workspace, so cargo test never builds it;
+# check.sh checks that it compiles.
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "ap_sensing"
+path = "fuzz_targets/ap_sensing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "binary"
+path = "fuzz_targets/binary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dasdae"
+path = "fuzz_targets/dasdae.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dashdf5"
+path = "fuzz_targets/dashdf5.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "detect"
+path = "fuzz_targets/detect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "febus"
+path = "fuzz_targets/febus.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gdr"
+path = "fuzz_targets/gdr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "h5simple"
+path = "fuzz_targets/h5simple.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "h5_tree"
+path = "fuzz_targets/h5_tree.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mseed"
+path = "fuzz_targets/mseed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "neubrex"
+path = "fuzz_targets/neubrex.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nokia"
+path = "fuzz_targets/nokia.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "odh4"
+path = "fuzz_targets/odh4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "optodas"
+path = "fuzz_targets/optodas.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "prodml"
+path = "fuzz_targets/prodml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sac"
+path = "fuzz_targets/sac.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "segy"
+path = "fuzz_targets/segy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "silixa"
+path = "fuzz_targets/silixa.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tdms"
+path = "fuzz_targets/tdms.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "terra15"
+path = "fuzz_targets/terra15.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,91 @@
+//! A spool's members merged along a dimension, as dascore's
+//! `spool.chunk(dim=None)` merges them: members that touch or overlap
+//! along it, of one kind and with equal other coordinates, become one
+//! patch; a gap starts another. The core's planner decides what each
+//! output reads and in what order; each output is assembled here when a
+//! read of the merged spool reaches it, its data joined lazily, so its
+//! samples are read only when viewed or loaded. What this crate does not
+//! merge yet is refused with `Error::Unmerged` (`docs/design/rust-api.md`,
+//! §2.7).
+
+mod attrs;
+mod grid;
+mod labels;
+mod options;
+mod output;
+mod plan;
+
+pub use options::{Conflict, Merge, Missing, Tolerance};
+pub use plan::{KINDS, SAMPLING_TOLERANCE};
+
+use dasrust_core::assemble::Planned;
+use dasrust_core::catalog::residual::Residuals;
+use dasrust_core::error::Kind;
+use dasrust_core::relation::Relation;
+
+use crate::error::{Error, Result};
+use crate::patch::Patch;
+use crate::spool::{Source, Spool};
+
+/// A merged spool's outputs, each assembled from its members, the parent
+/// spool's, when a read reaches it, as dascore assembles a chunk's: an
+/// output that cannot merge is refused only where it is read.
+pub(crate) struct Merged {
+    plan: Planned,
+    /// The spool whose members the plan's rows are, made with every
+    /// selection they take.
+    parent: Spool,
+    /// The selections a collapsed plan's members take after their first
+    /// merge's parent's, as a later collapse replays them; none otherwise.
+    outer: Residuals,
+    /// Each output's regrid operation, worked out once when an assembly's
+    /// attrs are first read.
+    regrids: Vec<grid::Regrid>,
+}
+
+impl Merged {
+    pub(crate) fn plan(&self) -> &Planned {
+        &self.plan
+    }
+
+    pub(crate) fn parent(&self) -> &Spool {
+        &self.parent
+    }
+
+    pub(crate) fn outer(&self) -> &Residuals {
+        &self.outer
+    }
+}
+
+impl Source for Merged {
+    fn patch(&self, row: i64) -> Result<Patch> {
+        let output = (row.checked_sub(1).and_then(|k| usize::try_from(k).ok()))
+            .filter(|&k| k < self.plan.members.len())
+            .ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))?;
+        let member = |at: usize| (self.parent).member(self.plan.rows.rows.patch_row.value(at));
+        output::assembled(&self.plan, (output, &self.regrids[output]), member)
+    }
+
+    fn merged(&self) -> Option<&Merged> {
+        Some(self)
+    }
+}
+
+/// The spool's members merged along `dim` by these options: the outputs,
+/// an output a stretch of members that touch or overlap, and their rows,
+/// in the planner's order. Planning refuses what dascore's planning
+/// refuses.
+pub(crate) fn merged(spool: &Spool, dim: &str, options: &Merge) -> Result<(Merged, Relation)> {
+    let options = options.resolved()?;
+    let planning = spool.planning(dim)?;
+    let (parent, outer) = (planning.parent.clone(), planning.over.outer.clone());
+    let (plan, rows) = plan::planned(planning, dim, &options)?;
+    let regrids = plan.members.iter().map(|_| Default::default()).collect();
+    let merged = Merged {
+        plan,
+        parent,
+        outer,
+        regrids,
+    };
+    Ok((merged, rows))
+}

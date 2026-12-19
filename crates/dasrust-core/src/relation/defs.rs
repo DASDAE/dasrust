@@ -1,0 +1,439 @@
+//! The defs table: one row per distinct coordinate definition a relation's
+//! rows reference, as the index's `coord_defs` and `coord_runs` hold them.
+//! A trim overrides a row's envelope and keeps its definition, so the
+//! untrimmed envelope is the definition's.
+
+use std::cmp::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as Atomic};
+
+use rustc_hash::FxHashMap;
+
+use super::coords::Family;
+use crate::coords::exact_grid::ExactGrid;
+use crate::coords::float_grid::{FloatGrid, FloatTerms};
+use crate::values::{DType, FloatTy, Num, TimeTy};
+
+/// An envelope end or step, in its family's storage.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Bound {
+    Num(f64),
+    Ticks(i64),
+    Str(Arc<str>),
+}
+
+impl Bound {
+    /// The bound as a number of a coordinate's family: ticks as
+    /// nanoseconds, a number cast to the stored numeric dtype given.
+    pub fn number(&self, family: Family, dtype: Option<&DType>, step: bool) -> Option<Num> {
+        Some(match (self, family) {
+            (Bound::Ticks(t), Family::Time | Family::Dur) => {
+                Num::Time(*t, TimeTy::ns(step || family == Family::Dur))
+            }
+            (Bound::Num(x), Family::Num) => match dtype {
+                Some(DType::Int(ty)) => Num::Int(*x as i128, *ty),
+                Some(DType::Float(FloatTy::F32)) => {
+                    Num::Float(FloatTy::F32.round(*x), FloatTy::F32)
+                }
+                _ => Num::f64(*x),
+            },
+            _ => return None,
+        })
+    }
+}
+
+impl PartialOrd for Bound {
+    /// Bounds of one family by value; none for two families, or a NaN.
+    fn partial_cmp(&self, other: &Bound) -> Option<Ordering> {
+        match (self, other) {
+            (Bound::Num(x), Bound::Num(y)) => x.partial_cmp(y),
+            (Bound::Ticks(x), Bound::Ticks(y)) => Some(x.cmp(y)),
+            (Bound::Str(x), Bound::Str(y)) => Some(x.cmp(y)),
+            _ => None,
+        }
+    }
+}
+
+impl Bound {
+    /// The greater bound; this one where they do not compare.
+    pub fn max(self, other: Bound) -> Bound {
+        if self < other { other } else { self }
+    }
+
+    /// The lesser bound; this one where they do not compare.
+    pub fn min(self, other: Bound) -> Bound {
+        if self > other { other } else { self }
+    }
+}
+
+/// One run of a definition of several.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunRow {
+    pub count: i64,
+    pub min: Option<Bound>,
+    pub max: Option<Bound>,
+    pub step: Option<Bound>,
+}
+
+/// One coordinate definition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Def {
+    /// `fp:<data_id>` for value identity, `sum:<hash>` for a summary.
+    pub key: Arc<str>,
+    pub family: Family,
+    pub dtype: Option<Arc<str>>,
+    pub len: Option<i64>,
+    pub units: Option<Arc<str>>,
+    pub exact: bool,
+    pub min: Option<Bound>,
+    pub max: Option<Bound>,
+    pub step: Option<Bound>,
+    /// Step numerator, denominator and origin offset of an exact tick grid.
+    pub terms: Option<(i64, i64, i64)>,
+    /// A float grid's own terms, which rebuild its labels bit for bit.
+    pub float: Option<FloatTerms>,
+    pub run_count: Option<i64>,
+    /// Ordering of labels without a grid step: -1, 0, or 1.
+    pub direction: Option<i64>,
+    pub runs: Vec<RunRow>,
+}
+
+/// An exact grid's terms as the index states them, its origin left to
+/// the envelope: label `k` is `origin + (phase + k * num) // den`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Terms {
+    pub num: i64,
+    pub den: i64,
+    /// The index's `origin_offset`.
+    pub phase: i64,
+    pub count: i64,
+}
+
+impl Terms {
+    /// The terms, where an envelope's ends and step cannot state them.
+    pub fn stated(num: i64, den: i64, phase: i64, count: i64) -> Option<Terms> {
+        (den != 1 || phase != 0 || num < 0).then_some(Terms {
+            num,
+            den,
+            phase,
+            count,
+        })
+    }
+
+    /// The phase of the grid's first label, which descending is its last
+    /// position's; in i128, where the product can pass an i64 though the
+    /// labels do not.
+    pub fn first_phase(&self) -> i64 {
+        let last = i128::from(self.num.min(0)) * i128::from(self.count - 1);
+        (last + i128::from(self.phase)).rem_euclid(i128::from(self.den)) as i64
+    }
+
+    /// The terms of a grid, its count given.
+    pub fn of(grid: &ExactGrid, count: i64) -> Terms {
+        let narrow = |x: i128| x as i64;
+        Terms {
+            num: narrow(grid.num),
+            den: narrow(grid.den),
+            phase: narrow(grid.phase),
+            count,
+        }
+    }
+}
+
+impl Def {
+    /// The exact grid the definition states where its envelope cannot.
+    pub fn grid(&self) -> Option<Terms> {
+        let (num, den, phase) = self.terms?;
+        Terms::stated(num, den, phase, self.len?)
+    }
+
+    /// The float grid the definition records for its labels.
+    pub fn float_grid(&self) -> Option<FloatGrid> {
+        let dtype = DType::named(self.dtype.as_deref()?)?;
+        self.float?.grid(self.len?, &dtype)
+    }
+
+    /// The coordinate's data id, where the key names its values.
+    pub fn data_id(&self) -> Option<&str> {
+        self.key.strip_prefix("fp:")
+    }
+}
+
+/// The definitions, with their codes by key.
+#[derive(Clone, Debug, Default)]
+pub struct Defs {
+    pub items: Vec<Def>,
+    codes: FxHashMap<Arc<str>, u32>,
+}
+
+impl Defs {
+    /// The code of a definition, adding it where new.
+    pub fn code(&mut self, def: Def) -> u32 {
+        if let Some(&code) = self.codes.get(&def.key) {
+            return code;
+        }
+        let code = self.items.len() as u32;
+        self.codes.insert(def.key.clone(), code);
+        self.items.push(def);
+        code
+    }
+
+    pub fn get(&self, code: u32) -> &Def {
+        &self.items[code as usize]
+    }
+
+    /// Whether any definition holds several runs.
+    pub fn holds_runs(&self) -> bool {
+        self.items.iter().any(|d| d.run_count.unwrap_or(0) > 1)
+    }
+}
+
+/// Whether the index's REAL columns give -0.0 back as -0.0. SQLite's do
+/// from 3.55.0; before, they store an integral REAL as an integer, and
+/// -0.0 comes back as 0.0. dascore writes -0.0 as 0.0 once its fix of
+/// DASDAE/dascore#1834 is in, so every SQLite gives 0.0 back, and the Rust
+/// API states it so; the bindings say what the SQLite their Python links
+/// does, as dascore 1.0.0b1's index gives it.
+static NEGATIVE_ZERO_KEPT: AtomicBool = AtomicBool::new(false);
+
+/// Say whether the index's REAL columns give -0.0 back as -0.0, for the
+/// process.
+pub fn keep_negative_zero(kept: bool) {
+    NEGATIVE_ZERO_KEPT.store(kept, Atomic::Relaxed);
+}
+
+mod of_coords {
+    use super::*;
+    use crate::coords::float_grid::{FloatTerms, Linspace};
+    use crate::coords::numeric::NumericCoord;
+    use crate::coords::string::StringCoord;
+    use crate::coords::summary::summary;
+    use crate::error::Result;
+    use crate::values::num::convert_ticks;
+    use crate::values::{DType, Num, TimeTy};
+
+    /// A number as its stored bound: nanoseconds for a time, a float
+    /// otherwise, none for NaN, which SQLite stores as NULL.
+    fn stored(value: Num) -> Option<Bound> {
+        match value {
+            Num::Time(t, ty) => convert_ticks(t, ty, TimeTy::ns(ty.delta)).map(Bound::Ticks),
+            v => {
+                let x = v.as_f64();
+                (!x.is_nan()).then_some(Bound::Num(real(x)))
+            }
+        }
+    }
+
+    /// A float as the index's REAL columns give it back: -0.0 as 0.0
+    /// where they store it as the integer 0.
+    fn real(x: f64) -> f64 {
+        match NEGATIVE_ZERO_KEPT.load(Atomic::Relaxed) {
+            true => x,
+            false => x + 0.0,
+        }
+    }
+
+    /// A float grid's terms as the index stores them, in REAL columns.
+    fn stored_terms(terms: FloatTerms) -> FloatTerms {
+        let grid = Linspace {
+            origin: real(terms.grid.origin),
+            step: real(terms.grid.step),
+            ..terms.grid
+        };
+        FloatTerms { grid, ..terms }
+    }
+
+    impl Def {
+        /// The definition a numeric coordinate states, as dascore's
+        /// index records it; runs kept up to `limit`.
+        pub fn of_numeric(coord: &NumericCoord, limit: usize) -> Result<Def> {
+            let s = summary(coord, limit)?;
+            // dascore's summary holds times in nanoseconds (`to_datetime64`)
+            if let Some(past) = [s.min, s.max]
+                .into_iter()
+                .find(|x| x.is_time() && x.ns_ticks().is_none())
+            {
+                return Err(crate::coords::exact_grid::past_ns(past));
+            }
+            let dtype = coord.dtype.name();
+            let family = match coord.num_dtype() {
+                DType::Time(t) if t.delta => Family::Dur,
+                DType::Time(_) => Family::Time,
+                _ => Family::Num,
+            };
+            let numeric = !matches!(coord.num_dtype(), DType::Bool);
+            let bound = |v: Num| if numeric { stored(v) } else { None };
+            let runs = s
+                .runs
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(count, lo, hi, step)| RunRow {
+                    count: count as i64,
+                    min: bound(lo),
+                    max: bound(hi),
+                    step: step.and_then(bound),
+                })
+                .collect();
+            let step = s.step.and_then(bound);
+            // the index stores terms as SQLite integers, which refuse more
+            let int = |x: i128| {
+                i64::try_from(x).map_err(|_| {
+                    crate::error::Error::overflow(
+                        "Python int too large to convert to SQLite INTEGER",
+                    )
+                })
+            };
+            let terms = s
+                .terms
+                .map(|(n, d, p)| -> Result<_> { Ok((int(n)?, int(d)?, int(p)?)) });
+            Ok(Def {
+                key: Arc::from(format!("fp:{}", s.data_id)),
+                family,
+                dtype: Some(Arc::from(dtype)),
+                len: Some(s.len as i64),
+                units: coord.units.clone(),
+                exact: s.step.is_some(),
+                min: bound(s.min),
+                max: bound(s.max),
+                step,
+                terms: terms.transpose()?,
+                float: s.float.map(stored_terms),
+                run_count: Some(s.run_count as i64),
+                direction: s.direction,
+                runs,
+            })
+        }
+
+        /// The definition a text coordinate states.
+        pub fn of_text(coord: &StringCoord, dtype: &str) -> Def {
+            Def {
+                key: Arc::from(format!("fp:{}", coord.data_id())),
+                family: Family::Str,
+                dtype: Some(Arc::from(dtype)),
+                len: Some(coord.shape().first().copied().unwrap_or(1) as i64),
+                units: None,
+                exact: false,
+                min: coord.min().map(|i| Bound::Str(Arc::from(coord.text(i)))),
+                max: coord.max().map(|i| Bound::Str(Arc::from(coord.text(i)))),
+                step: None,
+                terms: None,
+                float: None,
+                run_count: None,
+                direction: None,
+                runs: vec![],
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_of_two_families_do_not_compare() {
+        let (num, ticks) = (Bound::Num(1.0), Bound::Ticks(5));
+        assert_eq!(num.partial_cmp(&ticks), None);
+        // the greater or lesser is this one where they do not compare
+        assert_eq!(num.clone().max(ticks.clone()), num);
+        assert_eq!(ticks.clone().min(num.clone()), ticks);
+        assert_eq!(Bound::Num(2.0).max(Bound::Num(3.0)), Bound::Num(3.0));
+        assert!(
+            Bound::Str(Arc::from("a"))
+                .number(Family::Str, None, false)
+                .is_none()
+        );
+        assert!(ticks.number(Family::Num, None, false).is_none());
+    }
+
+    #[test]
+    fn numbers_take_the_stored_dtype() {
+        let int = DType::Int(crate::values::IntTy::I32);
+        let got = Bound::Num(3.0).number(Family::Num, Some(&int), false);
+        assert!(matches!(got, Some(Num::Int(3, t)) if t == crate::values::IntTy::I32));
+        let f32 = DType::Float(FloatTy::F32);
+        let got = Bound::Num(0.1).number(Family::Num, Some(&f32), false);
+        assert!(matches!(got, Some(Num::Float(x, FloatTy::F32)) if x == f64::from(0.1f32)));
+        let got = Bound::Ticks(5).number(Family::Dur, None, false);
+        assert!(matches!(got, Some(Num::Time(5, t)) if t.delta));
+        // an instant's step is a duration
+        let got = Bound::Ticks(5).number(Family::Time, None, true);
+        assert!(matches!(got, Some(Num::Time(5, t)) if t.delta));
+    }
+
+    #[test]
+    fn equal_bounds_keep_this_one() {
+        // which of two equal zeros is kept shows in its sign
+        let (zero, negative) = (Bound::Num(0.0), Bound::Num(-0.0));
+        assert!(
+            matches!(zero.clone().max(negative.clone()), Bound::Num(x) if x.is_sign_positive())
+        );
+        assert!(matches!(zero.min(negative), Bound::Num(x) if x.is_sign_positive()));
+    }
+
+    #[test]
+    fn terms_stated_only_where_an_envelope_cannot_state_them() {
+        let stated = |num, den, phase| Terms::stated(num, den, phase, 3).is_some();
+        assert!(!stated(1, 1, 0));
+        assert!(!stated(0, 1, 0));
+        assert!(stated(1, 2, 0));
+        assert!(stated(1, 1, 1));
+        assert!(stated(-1, 1, 0));
+    }
+
+    #[test]
+    fn a_definition_states_its_grids_and_id() {
+        let def = Def {
+            key: Arc::from("fp:abc"),
+            family: Family::Num,
+            dtype: Some(Arc::from("float64")),
+            len: Some(4),
+            units: None,
+            exact: true,
+            min: None,
+            max: None,
+            step: None,
+            terms: Some((1, 3, 2)),
+            float: None,
+            run_count: None,
+            direction: None,
+            runs: vec![],
+        };
+        assert_eq!(def.data_id(), Some("abc"));
+        let grid = def.grid().expect("stated terms");
+        assert_eq!((grid.num, grid.den, grid.phase, grid.count), (1, 3, 2, 4));
+        assert!(def.float_grid().is_none());
+        let floats = Def {
+            float: Some(FloatTerms {
+                grid: crate::coords::float_grid::Linspace {
+                    origin: 0.5,
+                    step: 0.25,
+                    count: 4,
+                },
+                first: 0,
+                stride: 1,
+            }),
+            ..def.clone()
+        };
+        let grid = floats.float_grid().expect("float terms");
+        assert_eq!(
+            (grid.count, grid.origin.as_f64(), grid.step.as_f64()),
+            (4, 0.5, 0.25)
+        );
+        let summary = Def {
+            key: Arc::from("sum:abc"),
+            terms: Some((1, 1, 0)),
+            ..def
+        };
+        assert_eq!((summary.data_id(), summary.grid()), (None, None));
+    }
+
+    #[test]
+    fn a_descending_first_phase_past_an_i64() {
+        // -(5e18 + 1) * 2 passes an i64; its remainder by 1000 does not
+        let terms = Terms::stated(-5_000_000_000_000_000_001, 1_000, 0, 3).expect("stated");
+        assert_eq!(terms.first_phase(), 998);
+        let ascending = Terms::stated(7, 3, 2, 5).expect("stated");
+        assert_eq!(ascending.first_phase(), 2);
+    }
+}

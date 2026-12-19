@@ -1,0 +1,306 @@
+//! A plan's outputs along a dimension and the members feeding them, as
+//! `chunk` and `concatenate` plan them and assembly reads them.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::along::Origin;
+use super::seams;
+use crate::coords::exact_grid::ExactGrid;
+use crate::coords::float_grid::Linspace;
+use crate::error::Warning;
+use crate::relation::Family;
+use crate::relation::defs::{Bound, RunRow, Terms};
+
+/// How conflicting attrs within an output are settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conflict {
+    Raise,
+    Drop,
+    KeepFirst,
+}
+
+impl Conflict {
+    /// A policy by dascore's name for it; any other raises.
+    pub fn named(name: &str) -> Conflict {
+        match name {
+            "drop" => Conflict::Drop,
+            "keep_first" => Conflict::KeepFirst,
+            _ => Conflict::Raise,
+        }
+    }
+
+    /// The policy's name as dascore spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Conflict::Raise => "raise",
+            Conflict::Drop => "drop",
+            Conflict::KeepFirst => "keep_first",
+        }
+    }
+}
+
+/// How a plan's outputs are assembled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Members laid end to end, labelled on their stretch's grid.
+    #[default]
+    Chunk,
+    /// Members joined as dascore's `concatenate_planned` joins them.
+    Concat,
+}
+
+/// An output's slice of its stretch's grid, as assembly relabels with it:
+/// the grid's terms, the slice's first position and size, and the dtype
+/// its labels are stated in.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stretch {
+    /// The stretch has no grid; the output keeps the labels as recorded.
+    Labels,
+    Exact {
+        grid: ExactGrid,
+        first: i64,
+        size: i64,
+        dtype: Arc<str>,
+    },
+    Float {
+        grid: Linspace,
+        first: i64,
+        size: i64,
+        dtype: Arc<str>,
+    },
+}
+
+/// One output of a plan.
+#[derive(Clone, Debug)]
+pub struct Output {
+    pub id: i64,
+    /// The family its rows hold the dimension in.
+    pub family: Family,
+    /// The relation row its carried columns are read from: the member it
+    /// loads first, else its partition's first.
+    pub first: usize,
+    /// Its envelope; none where its members state no values along the
+    /// dimension, which only a concatenation plans.
+    pub lo: Option<Bound>,
+    pub hi: Option<Bound>,
+    pub step: Option<Bound>,
+    /// An exact grid's `(num, den, phase, len)` the envelope cannot state.
+    pub grid: Option<Terms>,
+    pub stretch: Option<Stretch>,
+    pub dtype: Arc<str>,
+    /// The stated numeric dtype of the dimension, where every row states one.
+    pub coord_dtype: Option<Arc<str>>,
+    pub units: Option<Arc<str>>,
+    /// Which policed columns it carries.
+    pub carried: Vec<bool>,
+    /// Its one whole member's size.
+    pub size: Option<i64>,
+    /// A concatenation's: the dimension is one its members lack.
+    pub new_dim: bool,
+    /// A concatenation's: the joined coordinate's segments, where it has
+    /// more than one.
+    pub runs: Vec<RunRow>,
+    /// A concatenation's: the identity of a dimension its members hold
+    /// without values, a lone member's own or a digest of those it joins.
+    pub key: Option<Arc<str>>,
+}
+
+/// One member: a slice of a relation row feeding an output.
+#[derive(Clone, Debug)]
+pub struct Member {
+    pub output: i64,
+    pub row: usize,
+    pub lo: Bound,
+    pub hi: Bound,
+    pub step: Option<Bound>,
+    pub modified: bool,
+    pub units: Option<Arc<str>>,
+    /// Where planning cut its row at the row's runs, where its segment's
+    /// samples count from (`_{dim}_source_envelope`).
+    pub segment: Option<Origin>,
+    /// What a chunk's plan records of it; other plans' members have none.
+    pub record: Option<Record>,
+}
+
+/// What a chunk plan says of a member (`_describe_pieces`): why it starts
+/// where it does, how far its stretch's grid moved its labels at most, in
+/// steps, and how many of its samples an earlier row's overlap dropped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Record {
+    pub reason: Reason,
+    pub shift: f64,
+    pub dropped: i64,
+}
+
+/// Why a member starts where it does: where its row's kept samples do, as
+/// its row met the row before it, or where a window starts inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Stretch,
+    Gap,
+    Seam,
+    Tolerance,
+    Window,
+}
+
+impl Reason {
+    /// The reason as dascore's plan names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Reason::Stretch => "stretch",
+            Reason::Gap => "gap",
+            Reason::Seam => "seam",
+            Reason::Tolerance => "tolerance",
+            Reason::Window => "window",
+        }
+    }
+
+    /// The reason of a row's first kept sample, from how the seam test
+    /// joined it.
+    pub(super) fn joined(code: u8) -> Reason {
+        match code {
+            seams::STRETCH => Reason::Stretch,
+            seams::SEAM => Reason::Seam,
+            seams::TOLERANCE => Reason::Tolerance,
+            _ => Reason::Gap,
+        }
+    }
+}
+
+/// A data size resolved into a length over one partition, as dascore's
+/// plan records it (`params["size"]["partitions"]`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Size {
+    /// The id of the partition's first output.
+    pub first_output: i64,
+    pub dtype: Arc<str>,
+    pub itemsize: i64,
+    /// Samples in one slab across the dimension.
+    pub slab: i64,
+    /// Samples along it the size holds, at least one.
+    pub samples: i64,
+    pub packing: f64,
+    /// One sample already exceeds the size.
+    pub clamped: bool,
+}
+
+/// A plan of outputs along a dimension, as `chunk` and `concatenate` make one.
+#[derive(Clone, Debug, Default)]
+pub struct Plan {
+    pub mode: Mode,
+    /// The frame columns policed per partition, in frame order.
+    pub policed: Vec<String>,
+    /// The group attrs it partitions by.
+    pub group: Vec<String>,
+    pub outputs: Vec<Output>,
+    /// Where the outputs of each kind but the first begin, where kinds
+    /// plan apart.
+    pub kinds: Vec<usize>,
+    pub members: Vec<Member>,
+    pub warnings: Vec<Warning>,
+    /// A seam only `tolerance` joins is wider than 1.5 steps.
+    pub tolerance_spread: bool,
+    /// Each partition's resolved data size, for a length given as one.
+    pub sizes: Vec<Size>,
+    /// A fill's plan, whose outputs hold samples no member does.
+    pub fill: bool,
+}
+
+impl Plan {
+    /// The plan with each output's consecutive members cut from one row's
+    /// runs read as one member spanning them (`coalesce_runs`).
+    pub fn coalesced(mut self) -> Plan {
+        let mut out: Vec<Member> = Vec::with_capacity(self.members.len());
+        for m in self.members.drain(..) {
+            match out.last_mut() {
+                Some(last) if last.output == m.output && last.row == m.row => {
+                    last.lo = super::concat::min_bound(&last.lo, &m.lo);
+                    last.hi = super::concat::max_bound(&last.hi, &m.hi);
+                }
+                _ => out.push(m),
+            }
+        }
+        self.members = out;
+        self
+    }
+
+    /// Each output's members, outputs and members in plan order.
+    pub fn grouped(&self) -> Vec<Vec<&Member>> {
+        let at: HashMap<i64, usize> = self
+            .outputs
+            .iter()
+            .enumerate()
+            .map(|(j, o)| (o.id, j))
+            .collect();
+        let mut out = vec![vec![]; self.outputs.len()];
+        for m in &self.members {
+            out[at[&m.output]].push(m);
+        }
+        out
+    }
+
+    /// `grouped`, the members copied, as assembly holds them.
+    pub fn members_by_output(&self) -> Vec<Vec<Member>> {
+        let copied = |g: Vec<&Member>| g.into_iter().cloned().collect();
+        self.grouped().into_iter().map(copied).collect()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn member(output: i64, row: usize) -> Member {
+        Member {
+            output,
+            row,
+            lo: Bound::Num(0.0),
+            hi: Bound::Num(1.0),
+            step: None,
+            modified: false,
+            units: None,
+            segment: None,
+            record: None,
+        }
+    }
+
+    pub(crate) fn output(id: i64, first: usize) -> Output {
+        Output {
+            id,
+            family: Family::Num,
+            first,
+            lo: None,
+            hi: None,
+            step: None,
+            grid: None,
+            stretch: None,
+            dtype: Arc::from("float64"),
+            coord_dtype: None,
+            units: None,
+            carried: vec![],
+            size: None,
+            new_dim: false,
+            runs: vec![],
+            key: None,
+        }
+    }
+
+    #[test]
+    fn members_group_by_output_in_plan_order() {
+        // outputs not in id order, their members interleaved
+        let plan = Plan {
+            outputs: vec![output(3, 0), output(1, 0)],
+            members: vec![member(1, 0), member(3, 1), member(1, 2)],
+            ..Default::default()
+        };
+        let rows = |g: &[Vec<Member>]| -> Vec<Vec<usize>> {
+            g.iter()
+                .map(|ms| ms.iter().map(|m| m.row).collect())
+                .collect()
+        };
+        assert_eq!(rows(&plan.members_by_output()), [vec![1], vec![0, 2]]);
+        let borrowed: Vec<usize> = plan.grouped()[1].iter().map(|m| m.row).collect();
+        assert_eq!(borrowed, [0, 2]);
+    }
+}

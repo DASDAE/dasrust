@@ -1,0 +1,92 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "dasrust"
+dynamic = ["version"]
+description = "Rust implementations of dascore's spool, catalog, coordinates and lazy arrays"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.13"
+keywords = ["DAS", "distributed acoustic sensing", "seismology", "geophysics", "dascore"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+dependencies = [
+    "dascore==1.0.0b1",
+    # compares the installed dascore with the pin as PEP 440 versions
+    "packaging",
+]
+
+[project.optional-dependencies]
+test = [
+    # dascore's optional readers, so the tests can read every test file.
+    "dascore[extras]==1.0.0b1",
+    # the release the units core's table is of, so the tests compare it
+    "pint==0.26.2",
+    "pytest",
+    "pytest-xdist",
+]
+dev = ["maturin>=1.9.4,<2", "ruff"]
+
+[project.urls]
+Homepage = "https://github.com/DASDAE/dasrust"
+Repository = "https://github.com/DASDAE/dasrust"
+Changelog = "https://github.com/DASDAE/dasrust/blob/main/CHANGELOG.md"
+Issues = "https://github.com/DASDAE/dasrust/issues"
+
+[project.entry-points."dascore.kernels"]
+# dascore imports the backend the first time a patch or spool names it.
+dasrust = "dasrust.backend"
+
+[tool.maturin]
+python-source = "python"
+module-name = "dasrust._engine"
+manifest-path = "crates/dasrust-py/Cargo.toml"
+# The engine reads the dependency pin from this file at build time.
+include = [
+    { path = "docs/follows.toml", format = "sdist" },
+    { path = "python/dasrust/borrowed.toml", format = ["sdist", "wheel"] },
+]
+
+[tool.pytest.ini_options]
+addopts = "--import-mode=importlib"
+pythonpath = ["tests"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+src = ["python", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "UP", "RUF", "I", "D", "N", "NPY", "PLC0415", "T20", "C901"]
+ignore = ["D105", "D107", "D200", "D205", "D400", "D401"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+# A wrapper is argument conversion plus one engine call, so the cap is low.
+# Functions over it are waived one by one with `# noqa: C901`; there are none.
+[tool.ruff.lint.mccabe]
+max-complexity = 5
+
+[tool.ruff.lint.per-file-ignores]
+"bench/*" = ["T20", "C901"]
+"tests/*" = ["C901"]
+"scripts/*" = ["C901"]
+
+[tool.ruff.format]
+line-ending = "lf"

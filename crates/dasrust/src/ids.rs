@@ -131,6 +131,11 @@ fn query_json(query: &Query) -> Json {
     };
     match query {
         Query::Range(r) => Json::List(vec![end(r.start), end(r.stop)]),
+        // a label a Python caller could not pass as a str, which would be
+        // read as a glob, is passed as a list of it
+        Query::Equal(label) if label.contains(['*', '?', '[']) => {
+            Json::List(vec![Json::str(label.as_str())])
+        }
         Query::Equal(label) | Query::Glob(label) => Json::str(label.as_str()),
         Query::In(labels) => Json::List(labels.iter().map(|l| Json::str(l.as_str())).collect()),
     }
@@ -185,6 +190,15 @@ mod tests {
         assert_eq!(select_operation(&twice), select_operation(&twice[1..]));
         let twice = [("time", Samples::At(0)), ("time", Samples::At(1))];
         assert_eq!(iselect_operation(&twice), iselect_operation(&twice[1..]));
+    }
+
+    #[test]
+    fn a_label_spelled_as_a_glob_is_a_list_of_it() {
+        let id = |query: Query| select_operation(&[("station", query)]);
+        let label = || Query::Equal("A*".into());
+        assert_eq!(id(label()), id(Query::In(vec!["A*".into()])));
+        assert_ne!(id(label()), id(Query::Glob("A*".into())));
+        assert_eq!(id(Query::Equal("A".into())), id(Query::Glob("A".into())));
     }
 
     #[test]

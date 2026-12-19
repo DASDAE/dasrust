@@ -269,6 +269,32 @@ impl Directory {
         locked(&self.db).0.path.clone()
     }
 
+    /// Whether the index can be written: opened for writing, its schema
+    /// this version's, and its file and folder writable, the folder
+    /// probed with a file made and removed, as dasrust's Python probes one.
+    pub fn writable(&self) -> Result<bool> {
+        let guard = locked(&self.db);
+        let conn = &guard.0;
+        if conn.read_only || conn.refusal.is_some() || conn.conn.is_readonly(rusqlite::MAIN_DB)? {
+            return Ok(false);
+        }
+        let folder = conn.path.parent().unwrap_or(Path::new("."));
+        let nanos = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+            .map_or(0, |d| d.as_nanos());
+        let probe = folder.join(format!(
+            "._dasrust_write_test_{}_{nanos}",
+            std::process::id()
+        ));
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe);
+        if made.is_ok() {
+            let _ = std::fs::remove_file(&probe);
+        }
+        Ok(made.is_ok())
+    }
+
     /// Close the index file; every view of the base then refuses its reads.
     pub fn close(&self) -> Result<()> {
         locked(&self.db).0.close()
@@ -718,7 +744,7 @@ mod tests {
     };
 
     #[test]
-    fn a_read_only_index_of_the_last_version_is_refused_not_rebuilt() {
+    fn a_read_only_index_of_the_last_version_is_read_as_it_stands() {
         let dir = crate::tempdir::Dir::new("base");
         let path = dir.path().join("index.sqlite3");
         drop(Directory::open(dir.path(), &path, false, &FRESH).unwrap());
@@ -728,10 +754,9 @@ mod tests {
             .execute_batch("UPDATE meta_data SET index_version = index_version - 1")
             .unwrap();
         let held: i64 = older.query_row(version, [], |r| r.get(0)).unwrap();
-        let Err(e) = Directory::open(dir.path(), &path, true, &FRESH) else {
-            panic!("a read-only index of the last version opened");
-        };
-        assert_eq!(e.kind, Kind::InvalidIndexVersion);
+        let read = Directory::open(dir.path(), &path, true, &FRESH).unwrap();
+        assert_eq!(read.metadata().unwrap().patch_count, 0);
+        assert!(!read.writable().unwrap());
         let after: i64 = older.query_row(version, [], |r| r.get(0)).unwrap();
         assert_eq!(after, held, "the file was left as it was");
     }

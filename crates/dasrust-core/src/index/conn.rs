@@ -1,7 +1,8 @@
 //! One connection to an index file: opened by dascore's rules against the
 //! compiled `INDEX_VERSION`, with the schema created where the file is new,
-//! an older index added to in place where its version allows it, and a
-//! newer one read where it records this version among its readers.
+//! an older index added to in place where its version allows it, or read
+//! as it stands where the file cannot be written, and a newer one read
+//! where it records this version among its readers.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -32,8 +33,13 @@ pub struct Conn {
     /// Set by `close`: the file is released, and nothing more is asked of it.
     pub closed: bool,
     /// The index version the file held when opened, after any migration:
-    /// this engine's, or a newer one that this engine reads.
+    /// this engine's, a newer one that this engine reads, or an older one
+    /// read as it stands (`refusal`).
     pub version: i64,
+    /// Where an older index is read as it stands, through views that give
+    /// its tables the columns this version added, as NULL: why the file
+    /// could not be added to, which every write is refused with.
+    pub refusal: Option<String>,
 }
 
 /// SQLite's messages for a write the file refuses: read-only, not to be
@@ -82,6 +88,7 @@ impl Conn {
             writes: 0,
             closed: false,
             version: INDEX_VERSION,
+            refusal: None,
         })
     }
 
@@ -151,8 +158,9 @@ impl Conn {
     }
 
     /// The schema checked, made where the file holds none, or added to
-    /// where it is older; the version it is read at.
-    fn ensure_schema(&self, fresh: &Fresh<'_>) -> Result<i64> {
+    /// where it is older, or read as it stands where the older file cannot
+    /// be written; the version it is read at.
+    fn ensure_schema(&mut self, fresh: &Fresh<'_>) -> Result<i64> {
         // the tables and their checks read one commit, as another connection
         // may rebuild the file between them
         self.conn.execute_batch("BEGIN")?;
@@ -165,10 +173,10 @@ impl Conn {
         end?;
         match checked {
             Some(Fit::Read(version)) => return Ok(version),
-            Some(Fit::Migrate(version)) if self.read_only => return Err(older(version)),
+            Some(Fit::Migrate(version)) if self.read_only => return self.shadow(version, None),
             _ => {}
         }
-        self.locked(|c| {
+        let made = self.run_locked(|c| {
             // another connection may have made or migrated it while this one
             // waited
             let tables = c.tables()?;
@@ -177,7 +185,56 @@ impl Conn {
             }
             c.create(fresh)?;
             Ok(INDEX_VERSION)
-        })
+        });
+        match (made, checked) {
+            (Err(e), Some(Fit::Migrate(version))) if refusal(&e) => {
+                self.shadow(version, Some(e.message()))
+            }
+            (made, _) => made.map_err(|e| self.refused(e)),
+        }
+    }
+
+    /// Read an older index as it stands, nothing written to its file: each
+    /// table lacking columns this version has is read through a TEMP view
+    /// of it that gives them as NULL, which an unqualified name finds
+    /// first. `why` the file could not be added to, which every write is
+    /// then refused with; none where the connection is read-only.
+    fn shadow(&mut self, version: i64, why: Option<String>) -> Result<i64> {
+        // the TEMP schema is written to, which `query_only` refuses
+        if self.read_only {
+            self.conn.execute_batch("PRAGMA query_only = OFF")?;
+        }
+        let made = (|| -> Result<()> {
+            for table in TABLES {
+                let have = self.columns(table.name)?;
+                let absent: Vec<String> = (table.columns.iter())
+                    .filter(|(c, _)| !have.iter().any(|h| h == c))
+                    .map(|(c, _)| format!("NULL AS {}", schema::quote(c)))
+                    .collect();
+                if absent.is_empty() {
+                    continue;
+                }
+                let name = schema::quote(table.name);
+                // its rows' order, which a read may ask for
+                let rowid = if table.without_rowid {
+                    ""
+                } else {
+                    "rowid AS rowid, "
+                };
+                let sql = format!(
+                    "CREATE TEMP VIEW {name} AS SELECT {rowid}*, {} FROM main.{name}",
+                    absent.join(", ")
+                );
+                self.conn.execute_batch(&sql)?;
+            }
+            Ok(())
+        })();
+        if self.read_only {
+            self.conn.execute_batch("PRAGMA query_only = ON")?;
+        }
+        made?;
+        self.refusal = why;
+        Ok(version)
     }
 
     /// The version an index that fits is read at, migrated first where it
@@ -221,6 +278,15 @@ impl Conn {
     /// One write transaction, as `transaction` runs, `f` given this `Conn`;
     /// a write the file refuses names the index.
     fn locked<T>(&self, f: impl FnOnce(&Conn) -> Result<T>) -> Result<T> {
+        self.run_locked(f).map_err(|e| self.refused(e))
+    }
+
+    /// `locked`, its errors as SQLite gives them; an older index read as it
+    /// stands refuses it as its file refused the migration.
+    fn run_locked<T>(&self, f: impl FnOnce(&Conn) -> Result<T>) -> Result<T> {
+        if let Some(why) = &self.refusal {
+            return Err(Error::text(Kind::InvalidIndex, why.clone()));
+        }
         let run = || {
             self.conn.execute_batch("BEGIN IMMEDIATE")?;
             f(self).and_then(|out| Ok(self.conn.execute_batch("COMMIT").map(|_| out)?))
@@ -230,17 +296,17 @@ impl Conn {
         if out.is_err() && !self.conn.is_autocommit() {
             let _ = self.conn.execute_batch("ROLLBACK");
         }
-        out.map_err(|e| self.refused(e))
+        out
     }
 
     /// An error of a write, the path of the index first where it is SQLite's
     /// refusal of the write (`REFUSED`), so a caller knows which file could
     /// not be written.
     fn refused(&self, e: Error) -> Error {
-        let message = e.message();
-        if e.kind != Kind::InvalidIndex || !REFUSED.contains(&message.as_str()) {
+        if !refusal(&e) {
             return e;
         }
+        let message = e.message();
         let path = self.path.display();
         Error::text(
             Kind::InvalidIndex,
@@ -533,6 +599,11 @@ impl Conn {
     }
 }
 
+/// Whether an error is SQLite's refusal of a write (`REFUSED`).
+fn refusal(e: &Error) -> bool {
+    e.kind == Kind::InvalidIndex && REFUSED.contains(&e.message().as_str())
+}
+
 /// An index too old to add to in place, which is built again.
 fn older(version: i64) -> Error {
     Error::text(
@@ -640,6 +711,43 @@ mod tests {
         .unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_index_of_version_3_that_cannot_be_written_is_read_as_it_stands() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::tempdir::Dir::new("conn");
+        let path = dir.path().join("index.sqlite3");
+        version_3(&path);
+        let fresh = Fresh {
+            snap: "null",
+            max_shift: 0.5,
+        };
+        let before = std::fs::read(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let mut conn = Conn::open(&path, false, &fresh).unwrap();
+        assert_eq!(conn.version, 3);
+        assert_eq!(
+            one_int(
+                &conn.conn,
+                "SELECT count(*) FROM sources WHERE native IS NULL"
+            ),
+            1
+        );
+        assert_eq!(conn.metadata().unwrap().native_indexed_ns, 0);
+        // a write is refused as the migration was, naming the index
+        let Err(e) = conn.transaction(|_| Ok(())) else {
+            panic!("a write to an index read as it stands");
+        };
+        let named = format!(
+            "Cannot write the index {}: attempt to write a readonly database",
+            path.display()
+        );
+        assert_eq!((e.kind, e.message()), (Kind::InvalidIndex, named));
+        drop(conn);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
     #[test]
     fn an_index_of_version_3_is_added_to_in_place() {
         let dir = crate::tempdir::Dir::new("conn");
@@ -655,10 +763,19 @@ mod tests {
             snap: "null",
             max_shift: 0.5,
         };
-        let e = Conn::open(&path, true, &fresh)
-            .err()
-            .expect("a read-only index is left");
-        assert_eq!(e.kind, Kind::InvalidIndexVersion);
+        // read as it stands where it is not to be written, the columns 4
+        // added read as NULL, nothing added to the file
+        let read = Conn::open(&path, true, &fresh).unwrap();
+        assert_eq!(read.version, 3);
+        let sql = "SELECT provisional IS NULL AND native IS NULL FROM sources";
+        assert_eq!(one_int(&read.conn, sql), 1);
+        drop(read);
+        assert!(
+            !Connection::open(&path)
+                .unwrap()
+                .prepare("SELECT provisional FROM sources")
+                .is_ok()
+        );
         let conn = Conn::open(&path, false, &fresh).unwrap();
         assert_eq!(conn.version, INDEX_VERSION);
         let c = &conn.conn;

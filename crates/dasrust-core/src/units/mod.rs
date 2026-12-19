@@ -12,6 +12,7 @@
 //! table's definitions only where nothing has changed them since dascore
 //! built it.
 
+pub mod bounds;
 mod lex;
 pub mod num;
 mod print;
@@ -115,6 +116,34 @@ pub fn encoded(text: &str, reads: &mut Reads) -> Option<Option<(Num, String)>> {
         return Some(None);
     };
     Some(Some((magnitude, print::pint_str(&units)?)))
+}
+
+/// A number of units as `str` shows the quantity dascore makes of them
+/// (`number * get_quantity(text)`); None where the core leaves the string
+/// to pint.
+pub fn shown(number: Num, text: &str, reads: &mut Reads) -> Option<String> {
+    let (number, units) = times(number, text, reads)?;
+    Some(print::quantity(number, &units))
+}
+
+/// `repr` of a number of units, as dascore's messages show one inside a
+/// tuple or a dict: `Quantity(1, "hertz")`.
+pub fn repr(number: Num, text: &str, reads: &mut Reads) -> Option<String> {
+    let q = tree::evaluate(&lex::tokens(text)?, reads)?;
+    let (number, units) = (number.mul(q.magnitude)?, print::named(&q.units)?);
+    let units = if units.is_empty() {
+        "dimensionless"
+    } else {
+        &units
+    };
+    Some(format!("Quantity({}, \"{units}\")", number.repr()))
+}
+
+/// A number of units as the quantity dascore makes of them: its magnitude,
+/// and its units as its ids encode them (`encoded`).
+pub fn times(number: Num, text: &str, reads: &mut Reads) -> Option<(Num, String)> {
+    let q = tree::evaluate(&lex::tokens(text)?, reads)?;
+    Some((number.mul(q.magnitude)?, print::pint_str(&q.units)?))
 }
 
 /// dascore's `units_match` of two unit strings, None or "" for no units.

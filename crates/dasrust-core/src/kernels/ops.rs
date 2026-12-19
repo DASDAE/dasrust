@@ -17,7 +17,7 @@ use super::despike::Hampel;
 use super::detect::{Kurtosis, Stalta};
 use super::energy::Energy;
 use super::filter::Sections;
-use super::iir::Filtfilt;
+use super::iir::{self, Filtfilt};
 use super::interpolate::Linear;
 use super::lags::Lags;
 use super::lanes::{
@@ -433,14 +433,7 @@ impl Step {
                 correlate::correlated(passes, &view::<T>(input)?).map(dense_of)
             }
             Step::Hampel(hampel) => hampel.despiked(&view::<T>(input)?).map(dense_of),
-            Step::Notch(filters) => {
-                let (first, rest) = filters.split_first()?;
-                let mut held = first.filtered(&view::<T>(input)?)?;
-                for filter in rest {
-                    held = filter.filtered(&held.view())?;
-                }
-                Some(narrowed::<T>(held))
-            }
+            Step::Notch(filters) => iir::in_turn(filters, &view::<T>(input)?, false),
             Step::Interpolate(linear) => {
                 let x = view::<T>(input).filter(|x| !x.is_empty())?;
                 linear.interpolated(&x).map(narrowed::<T>)

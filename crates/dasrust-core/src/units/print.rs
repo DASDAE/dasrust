@@ -4,6 +4,7 @@
 
 use super::num::Num::{self, Float, Int};
 use super::registry::Unit;
+use super::table::DIMS;
 use super::terms::Terms;
 
 /// dascore's `_unit_to_str`: pint's spelling, "dimensionless" for none,
@@ -51,25 +52,51 @@ pub fn pint_str(units: &Terms<Unit>) -> Option<String> {
     for &(unit, exp) in &units.0 {
         items.push((unit.symbol()?, exp, unit.name()));
     }
-    let (mut down, mut up): (Vec<_>, Vec<_>) = items.into_iter().partition(|t| t.1.negative());
-    up.sort_by(|a, b| a.2.cmp(&b.2));
-    down.sort_by(|a, b| a.2.cmp(&b.2));
-    let term = |(symbol, exp, _): &(_, Num, _), one: Num| match exp.same(one) {
-        true => Some(format!("{symbol}")),
-        false => Some(format!("{symbol} ** {}", exp.abs()?.general())),
+    items.sort_by(|a, b| a.2.cmp(&b.2));
+    layout(items.iter().map(|(symbol, exp, _)| (&**symbol, *exp)))
+}
+
+/// pint's `str` of a unit under its long format: as `pint_str`, by name.
+pub fn named(units: &Terms<Unit>) -> Option<String> {
+    let mut items: Vec<_> = units.0.iter().map(|&(u, e)| (u.name(), e)).collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    layout(items.iter().map(|(name, exp)| (&**name, *exp)))
+}
+
+/// pint's `str` of a dimensionality, in its own order.
+pub fn dimensions(dims: &Terms<u8>) -> Option<String> {
+    if dims.0.is_empty() {
+        return Some("dimensionless".into());
+    }
+    layout(dims.0.iter().map(|&(d, e)| (DIMS[d as usize].name, e)))
+}
+
+/// pint's `str` of a quantity under the `~` format: the magnitude, then
+/// the units, a leading `1 /` as `/`.
+pub fn quantity(magnitude: Num, units: &str) -> String {
+    let number = magnitude.repr();
+    match units {
+        "" => number,
+        _ => format!("{number} {}", units.strip_prefix("1 ").unwrap_or(units)),
+    }
+}
+
+/// Terms with exponents as pint writes them: the positive powers, then
+/// each negative one divided out.
+fn layout<'a>(items: impl Iterator<Item = (&'a str, Num)>) -> Option<String> {
+    let (down, up): (Vec<_>, Vec<_>) = items.partition(|(_, exp)| exp.negative());
+    let term = |&(text, exp): &(&str, Num), one: Num| match exp.same(one) {
+        true => Some(text.to_string()),
+        false => Some(format!("{text} ** {}", exp.abs()?.general())),
     };
     let up: Vec<String> = up.iter().map(|t| term(t, Int(1))).collect::<Option<_>>()?;
-    let down: Vec<String> = down
-        .iter()
+    let down: Vec<String> = (down.iter())
         .map(|t| term(t, Int(-1)))
         .collect::<Option<_>>()?;
-    if up.is_empty() && down.is_empty() {
-        return Some(String::new());
-    }
-    let mut out = if up.is_empty() {
-        "1".to_string()
-    } else {
-        up.join(" * ")
+    let mut out = match (up.is_empty(), down.is_empty()) {
+        (true, true) => return Some(String::new()),
+        (true, false) => "1".to_string(),
+        _ => up.join(" * "),
     };
     for d in down {
         out.push_str(" / ");

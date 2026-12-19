@@ -25,6 +25,9 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `Patch::write_sac` and `write_sac_files`: SAC 6 or 7, a file a channel.
 - `Error::Unwritable`: samples, times and codes a format does not hold are refused, never dropped or rounded unless asked (`round_times`, `round_samples`). Other coordinates, units and attrs are not written.
 - Fixed: `Error::Declined` reads as a sentence where a native reader declines a file over one of the engine's refusals (#31). The engine's message is filled, as for a miniSEED 3 file whose time grid passes the `datetime64[ns]` range; it showed the message's template and arguments. An AP Sensing file whose positions lie further apart than their integer type holds is declined for `positions whose span wraps`; it showed the refusal's Rust debug form.
+- `array`, `times` and `durations`: the coordinate of an array's labels, evenly spaced ones of one dimension held as their grid (#35).
+- `same_coords`: whether two coordinate managers are equal, as dascore's `==` compares them (#35).
+- `set_threads`: the size of the engine's pool, set before it starts (#35).
 
 ## [0.0.1] - 2026-12-19
 

@@ -14,7 +14,8 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// A file written whole, not yet in its place; dropped before it is, it
 /// is removed, and what was in its place stays.
 pub struct Pending {
-    written: PathBuf,
+    /// None once it is in its place.
+    written: Option<PathBuf>,
     place: PathBuf,
 }
 
@@ -25,7 +26,18 @@ impl Pending {
         let place = place(path).map_err(named)?;
         let (file, written) = beside(&place).map_err(named)?;
         // from here on, removed if anything fails
-        let pending = Pending { written, place };
+        let pending = Pending {
+            written: Some(written),
+            place,
+        };
+        if let Ok(there) = fs::metadata(&pending.place) {
+            let kept = there.permissions();
+            if kept.readonly() {
+                let why = io::Error::new(ErrorKind::PermissionDenied, "a read-only file is there");
+                return Err(named(why));
+            }
+            file.set_permissions(kept).map_err(named)?;
+        }
         let mut out = BufWriter::with_capacity(1 << 16, file);
         fill(&mut out)?;
         out.flush().map_err(named)?;
@@ -33,15 +45,25 @@ impl Pending {
     }
 
     /// The file moved to its place, over what was there.
-    pub fn commit(self) -> Result<()> {
-        fs::rename(&self.written, &self.place).map_err(|e| at(&self.place, e))
+    pub fn commit(mut self) -> Result<()> {
+        if let Some(written) = &self.written {
+            fs::rename(written, &self.place).map_err(|e| at(&self.place, e))?;
+        }
+        self.written = None;
+        Ok(())
+    }
+
+    /// Where it goes, links followed.
+    pub fn place(&self) -> &Path {
+        &self.place
     }
 }
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        // gone once moved
-        let _ = fs::remove_file(&self.written);
+        if let Some(written) = &self.written {
+            let _ = fs::remove_file(written);
+        }
     }
 }
 
@@ -51,12 +73,15 @@ fn at(path: &Path, error: io::Error) -> Error {
     Error::Io(io::Error::new(error.kind(), why))
 }
 
-/// Where a path leads: the file a link names, not the link; refused where
-/// something else than a file is there.
+/// Where a path leads: the file a link names, there or not, not the link;
+/// refused where something else than a file is there.
 fn place(path: &Path) -> io::Result<PathBuf> {
     let place = match fs::canonicalize(path) {
         Ok(place) => place,
-        Err(e) if e.kind() == ErrorKind::NotFound => path.to_path_buf(),
+        Err(e) if e.kind() == ErrorKind::NotFound => match fs::read_link(path) {
+            Ok(to) => return place(&path.with_file_name("").join(to)),
+            Err(_) => path.to_path_buf(),
+        },
         Err(e) => return Err(e),
     };
     let taken = fs::metadata(&place).is_ok_and(|found| !found.is_file());

@@ -6,16 +6,19 @@
 //! Each record is packed on its own, its start the patch's label of its
 //! first sample. The port's packer would count a record's start from the
 //! first one's and take off the leap seconds between them, which the
-//! reader does not put back.
+//! reader does not put back. A record that runs through a leap second is
+//! left whole, as a recorder's is: cut there, one read would be written as
+//! another.
 
 use std::borrow::Cow;
 use std::io::Write;
 
 use libmseed::{Encoding, FormatVersion, NsTime, PackOptions, ParseFlags, Record, Samples};
 
+use super::Parsed;
 use super::records::{self, Header};
 use super::traces::{self, Segment};
-use crate::io::write::{Codes, Result, Times, Unwritten, refused, seconds};
+use crate::io::write::{Codes, Result, Times, Unwritten, check_read, refused, seconds};
 use crate::values::Frac;
 use crate::values::text::py_float;
 
@@ -275,10 +278,53 @@ impl Numbers<'_> {
     }
 }
 
-/// A trace's records written in order; refused where the version does not
-/// hold its codes, its publication version, its samples as encoded, or its
-/// times unless they are rounded.
-pub fn write(trace: &Trace<'_>, layout: &Layout, out: &mut dyn Write) -> Result<()> {
+/// The stretches of records a file was written of, each as the header of
+/// its first record, with the samples of them all.
+#[derive(Default)]
+pub struct Stretches(Vec<Header>);
+
+impl Stretches {
+    /// Refuse a file that would not be read: the reader joins the stretches
+    /// of a source that continue each other, whichever trace they came of,
+    /// and needs a grid for the times of each joined, and a key of codes
+    /// for each patch.
+    pub fn check(self) -> Result<()> {
+        let parsed = Parsed::from(self.0).map_err(|e| {
+            Unwritten::Refused(format!(
+                "its file would not be read back: {}; its network, location and seed_channel \
+                 codes, joined by dots, do not tell its sources apart",
+                e.0
+            ))
+        })?;
+        for read in &parsed.segments {
+            let rate = traces::rate(read.first.rate).map_err(|e| Unwritten::Refused(e.0))?;
+            check_read(
+                read.first.start_ns,
+                rate.recip(),
+                read.count as usize,
+                false,
+            )
+            .map_err(|e| match e {
+                Unwritten::Refused(why) => {
+                    Unwritten::Refused(format!("{}: {why}", read.first.source_id))
+                }
+                io => io,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// A trace's records written in order, its stretches added to the file's;
+/// refused where the version does not hold its codes, its publication
+/// version, its samples as encoded, or its times unless they are rounded.
+pub fn write(
+    trace: &Trace<'_>,
+    layout: &Layout,
+    file: &mut Stretches,
+    out: &mut dyn Write,
+) -> Result<()> {
+    layout.check()?;
     layout.publication(trace.publication)?;
     let (samples, times) = (trace.samples, trace.times);
     if times.relative {
@@ -300,7 +346,7 @@ pub fn write(trace: &Trace<'_>, layout: &Layout, out: &mut dyn Write) -> Result<
         trace,
         layout,
         rate: times.step.recip().to_f64(),
-        read: None,
+        read: vec![],
     };
     let mut at = 0;
     while at < times.count {
@@ -317,6 +363,14 @@ pub fn write(trace: &Trace<'_>, layout: &Layout, out: &mut dyn Write) -> Result<
         out.write_all(&raw)?;
         at += took;
     }
+    for stretch in packing.read {
+        file.0.push(Header {
+            count: stretch.count,
+            // the order of those that start together
+            offset: file.0.len() as u64,
+            ..stretch.first
+        });
+    }
     Ok(())
 }
 
@@ -327,7 +381,7 @@ struct Packing<'a> {
     /// The rate in Hz, the nearest double to the step's.
     rate: f64,
     /// The records so far as the reader joins them.
-    read: Option<Segment>,
+    read: Vec<Segment>,
 }
 
 impl Packing<'_> {
@@ -349,8 +403,14 @@ impl Packing<'_> {
             flush: true,
             ..PackOptions::default()
         };
-        let mut packer = record.packer(&options)?;
-        match packer.next_record()? {
+        let refuse = |e| match e {
+            libmseed::Error::Pack(why) if self.layout.version == 2 => {
+                Unwritten::Refused(format!("version 2 does not hold it, where 3 may: {why}"))
+            }
+            e => e.into(),
+        };
+        let mut packer = record.packer(&options).map_err(refuse)?;
+        match packer.next_record().map_err(refuse)? {
             Some(raw) => Ok((raw, packer.packed_samples())),
             None => refused("a record has no room for a sample; set a longer record_length"),
         }
@@ -389,7 +449,7 @@ impl Packing<'_> {
         if !same {
             return refused("a record would be read back as another");
         }
-        let follows = match &self.read {
+        let follows = match self.read.last() {
             Some(before) => traces::merges(before, &read).map_err(|e| Unwritten::Refused(e.0))?,
             None => true,
         };
@@ -398,29 +458,17 @@ impl Packing<'_> {
         } else {
             self.check_exact(&read, (from, start), follows)?;
         }
-        let count = read.count;
-        match &mut self.read {
-            Some(before) if follows => before.count += count,
+        match self.read.last_mut() {
+            Some(before) if follows => before.count += read.count,
             // the first, or where times are rounded one that stands apart
-            joined => {
-                *joined = Some(Segment {
-                    count,
-                    length: read.length,
-                    first: read,
-                    records: vec![],
-                });
-            }
+            _ => self.read.push(Segment {
+                count: read.count,
+                length: read.length,
+                first: read,
+                records: vec![],
+            }),
         }
-        self.check_grid()
-    }
-
-    /// Refuse the records so far where no times would be read of them.
-    fn check_grid(&self) -> Result<()> {
-        let Some(read) = &self.read else {
-            return Ok(());
-        };
-        let rate = traces::rate(read.first.rate).map_err(|e| Unwritten::Refused(e.0))?;
-        (self.trace.times).check_read(read.first.start_ns, rate.recip(), read.count as usize)
+        Ok(())
     }
 
     /// Refuse a record whose start or rate is not read back as it was, or
@@ -495,7 +543,10 @@ mod tests {
             samples: &samples,
         };
         let mut raw = vec![];
-        write(&trace, layout, &mut raw).unwrap();
+        let mut file = Stretches::default();
+        write(&trace, layout, &mut file, &mut raw).unwrap();
+        assert_eq!(file.0.len(), 1);
+        file.check().unwrap();
         let mut at = 0;
         std::iter::from_fn(|| {
             let record = (at < raw.len()).then(|| {

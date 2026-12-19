@@ -16,8 +16,9 @@ use super::{IFTYPE, NPTS, NVHDR, STRINGS, Stored, UNDEFINED, source_id, start};
 use crate::io::bytes::Order;
 use crate::io::decline::Decline;
 use crate::io::kernels::mseed;
-use crate::io::write::{Codes, Result, Times, Unwritten, refused, seconds};
+use crate::io::write::{Codes, Result, Times, Unwritten, check_read, refused, seconds};
 use crate::values::Frac;
+use crate::values::text::py_float;
 
 /// How a file is laid out.
 #[derive(Clone, Debug)]
@@ -79,17 +80,14 @@ pub fn write(
         out.write_all(&bytes)?;
     }
     if layout.version == 7 {
-        out.write_all(&held.footer(samples.len()))?;
+        out.write_all(&held.footer())?;
     }
     Ok(())
 }
 
-/// What a file's header states of a trace.
-struct Held {
-    read: Header,
-    delta: f64,
-    begin: f64,
-}
+/// What a file states of a trace, its step and begin time as its version
+/// holds them.
+struct Held(Header);
 
 impl Held {
     /// The header of a trace, checked by what its reader makes of it.
@@ -106,41 +104,35 @@ impl Held {
             true => ([UNDEFINED; 6], first),
             false => reference(first)?,
         };
-        let (delta, begin) = (
-            times.step.to_f64(),
-            Frac::new(begin.into(), 1_000_000_000).to_f64(),
-        );
-        let stored = |x: f64| match layout.version {
-            7 => Stored::Double(x),
-            _ => Stored::Single(x as f32),
+        let stored = |x: Frac| match layout.version {
+            7 => Stored::Double(x.to_f64()),
+            _ => Stored::Single(x.to_f64() as f32),
         };
+        let begin = Frac::new(begin.into(), 1_000_000_000);
         let [network, station, location, seed_channel] = held_codes(codes)?;
-        let held = Held {
-            read: Header {
-                order: Order::Little,
-                version: layout.version.into(),
-                npts: npts as usize,
-                delta: stored(delta),
-                begin: stored(begin),
-                reference,
-                iftype: ITIME,
-                leven: 1,
-                network,
-                station,
-                location,
-                seed_channel,
-            },
-            delta,
-            begin,
-        };
+        let held = Held(Header {
+            order: Order::Little,
+            version: layout.version.into(),
+            npts: npts as usize,
+            delta: stored(times.step),
+            begin: stored(begin),
+            reference,
+            iftype: ITIME,
+            leven: 1,
+            network,
+            station,
+            location,
+            seed_channel,
+        });
         held.check_id(codes)?;
+        held.check_begin(begin, times)?;
         held.check_times(times, first, layout)?;
         Ok(held)
     }
 
     /// Refuse a source id other than the one the reader makes of the codes.
     fn check_id(&self, codes: &Codes) -> Result<()> {
-        let read = source_id(&self.read);
+        let read = source_id(&self.0);
         match &codes.source_id {
             Some(sid) if *sid != read => refused(format!(
                 "its source id {sid:?} would be read back as {read:?}: SAC holds the codes alone"
@@ -149,21 +141,43 @@ impl Held {
         }
     }
 
+    /// Refuse a begin time SAC marks an unknown one with, or that single
+    /// precision moves by more than half a step: the reader takes the
+    /// decimal it was stored from, other programs the number stored.
+    fn check_begin(&self, begin: Frac, times: &Times<'_>) -> Result<()> {
+        let (begin, stored) = (begin.to_f64(), self.0.begin.value());
+        if stored == f64::from(UNDEFINED) {
+            return refused(format!(
+                "its first sample is {UNDEFINED} s from its reference, SAC's mark for a time not \
+                 known"
+            ));
+        }
+        if (stored - begin).abs() * 2.0 > times.step.to_f64() {
+            return refused(format!(
+                "its first sample is {} s from its reference, {} s as single precision holds it, \
+                 more than half a step off; version 7 holds it",
+                py_float(begin),
+                py_float(stored)
+            ));
+        }
+        Ok(())
+    }
+
     /// Refuse times the reader would not make again, or, where they are
     /// rounded, would move by more than half a step.
     fn check_times(&self, times: &Times<'_>, first: i64, layout: &Layout) -> Result<()> {
         let held = |e: Decline| Unwritten::Refused(e.0);
-        let delta = self.read.delta.value();
+        let delta = self.0.delta.value();
         if !(delta > 0.0 && delta.is_finite()) {
             return refused(format!(
                 "its step of {} s is one SAC does not hold",
                 seconds(times.step)
             ));
         }
-        let step = self.read.delta.exact().map_err(held)?;
-        let read = start(&self.read).map_err(held)?.ns_ticks();
+        let step = self.0.delta.exact().map_err(held)?;
+        let read = start(&self.0).map_err(held)?.ns_ticks();
         let moved = read.map_or(u64::MAX, |ns| ns.abs_diff(first));
-        let near = match self.read.delta {
+        let near = match self.0.delta {
             Stored::Single(_) => step == times.step,
             // as near as a double comes to it
             Stored::Double(_) => true,
@@ -172,9 +186,9 @@ impl Held {
         if let Some(read) = read
             && (moved == 0 && near || layout.round_times && rounds)
         {
-            return times.check_read(read, step, times.count);
+            return check_read(read, step, times.count, times.relative);
         }
-        let other = match (self.read.version, layout.round_times) {
+        let other = match (self.0.version, layout.round_times) {
             (6, false) => "version 7 holds it in double precision, or round_times rounds it",
             (_, false) => "round_times rounds it",
             (6, true) => {
@@ -199,17 +213,17 @@ impl Held {
 
     fn header(&self, samples: &[f32]) -> Vec<u8> {
         let mut floats = [UNDEFINED as f32; 70];
-        floats[DELTA] = self.delta as f32;
-        floats[B] = self.begin as f32;
-        floats[E] = self.end(samples.len()) as f32;
+        floats[DELTA] = self.0.delta.value() as f32;
+        floats[B] = self.0.begin.value() as f32;
+        floats[E] = self.end() as f32;
         if let Some([low, high, mean]) = extremes(samples) {
             (floats[DEPMIN], floats[DEPMAX], floats[DEPMEN]) = (low, high, mean);
         }
         let mut ints = [UNDEFINED; 40];
-        ints[..6].copy_from_slice(&self.read.reference);
+        ints[..6].copy_from_slice(&self.0.reference);
         for (at, value) in [
-            (NVHDR, self.read.version),
-            (NPTS, self.read.npts as i32),
+            (NVHDR, self.0.version),
+            (NPTS, self.0.npts as i32),
             (IFTYPE, ITIME),
             (LEVEN, 1),
             (LPSPOL, 0),
@@ -218,16 +232,16 @@ impl Held {
         ] {
             ints[at] = value;
         }
-        if !self.read.reference.contains(&UNDEFINED) {
+        if !self.0.reference.contains(&UNDEFINED) {
             ints[IZTYPE] = IB;
         }
         let mut texts = [*b"-12345  "; 24];
         texts[KEVNM2] = [b' '; CODE];
         for (at, code) in [
-            (KNETWK, &self.read.network),
-            (KSTNM, &self.read.station),
-            (KHOLE, &self.read.location),
-            (KCMPNM, &self.read.seed_channel),
+            (KNETWK, &self.0.network),
+            (KSTNM, &self.0.station),
+            (KHOLE, &self.0.location),
+            (KCMPNM, &self.0.seed_channel),
         ] {
             if !code.is_empty() {
                 texts[at] = [b' '; CODE];
@@ -246,15 +260,17 @@ impl Held {
 
     /// Version 7's doubles after the samples: DELTA, B and E, the rest
     /// undefined.
-    fn footer(&self, count: usize) -> Vec<u8> {
+    fn footer(&self) -> Vec<u8> {
         let mut doubles = [f64::from(UNDEFINED); (FOOTER / 8) as usize];
-        doubles[..3].copy_from_slice(&[self.delta, self.begin, self.end(count)]);
+        let (delta, begin) = (self.0.delta.value(), self.0.begin.value());
+        doubles[..3].copy_from_slice(&[delta, begin, self.end()]);
         doubles.iter().flat_map(|x| x.to_le_bytes()).collect()
     }
 
-    /// The last sample's time after the reference.
-    fn end(&self, count: usize) -> f64 {
-        self.begin + self.delta * (count - 1) as f64
+    /// The last sample's time after the reference, by the step and begin
+    /// time as they are stored.
+    fn end(&self) -> f64 {
+        self.0.begin.value() + self.0.delta.value() * (self.0.npts - 1) as f64
     }
 }
 
@@ -360,8 +376,11 @@ mod tests {
     fn a_header_states_the_trace() {
         let file = file(&[1.0, -3.0, 8.0], 6, false);
         assert_eq!(file.len(), HEADER + 12);
-        let floats = [DELTA, DEPMIN, DEPMAX, DEPMEN, B, E].map(|at| float(&file, at));
-        assert_eq!(floats, [0.01, -3.0, 8.0, 2.0, 0.0005, 0.0205]);
+        let floats = [DELTA, DEPMIN, DEPMAX, DEPMEN, B].map(|at| float(&file, at));
+        assert_eq!(floats, [0.01, -3.0, 8.0, 2.0, 0.0005]);
+        // of the step and begin time as single precision holds them
+        let end = f64::from(0.0005f32) + 2.0 * f64::from(0.01f32);
+        assert_eq!(float(&file, E), end as f32);
         let ints: Vec<i32> = (0..=NPTS).map(|at| int(&file, at)).collect();
         assert_eq!(ints, [2023, 365, 23, 59, 59, 1, 6, UNDEFINED, UNDEFINED, 3]);
         assert_eq!((int(&file, IZTYPE), int(&file, LEVEN)), (IB, 1));

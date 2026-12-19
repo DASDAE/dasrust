@@ -266,7 +266,9 @@ fn btime(raw: &[u8], order: ByteOrder) -> Result<(u16, i64)> {
 /// `_source_id_to_nslc`: a source id's network, station, location and
 /// channel codes, one that is no FDSN id its station.
 pub fn codes(sid: &str) -> [String; 4] {
-    nslc(sid).unwrap_or_else(|| {
+    // no id outside ASCII is one, and codes are cut by the byte
+    let fdsn = sid.is_ascii().then(|| nslc(sid)).flatten();
+    fdsn.unwrap_or_else(|| {
         let none = String::new;
         [none(), sid.to_string(), none(), none()]
     })

@@ -2,7 +2,6 @@
 //! nothing, or where the caller has them rounded.
 
 use std::borrow::Cow;
-use std::fmt::Display;
 
 use dasrust_core::io::kernels::mseed::write::Numbers;
 use dasrust_core::io::write::{Result, refused};
@@ -20,21 +19,22 @@ pub trait Sample: Element {
 }
 
 /// Each integer in 32 bits, refused at the first that does not fit.
-fn int32<T: Copy + Display>(samples: &[T]) -> Result<Vec<i32>>
-where
-    i32: TryFrom<T>,
-{
-    let fitted: Option<Vec<i32>> = samples.iter().map(|&x| i32::try_from(x).ok()).collect();
-    if let Some(fitted) = fitted {
-        return Ok(fitted);
+fn int32<T: Copy + Into<i128>>(samples: &[T]) -> Result<Vec<i32>> {
+    let mut out = Vec::with_capacity(samples.len());
+    for (at, &x) in samples.iter().enumerate() {
+        let x: i128 = x.into();
+        let Ok(fitted) = i32::try_from(x) else {
+            let way = match x.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS {
+                true => "; float64, which it holds too, keeps integers up to 2^53",
+                false => ", and past those of float64",
+            };
+            return refused(format!(
+                "its sample {at} is {x}, past the 32-bit integers miniSEED holds{way}"
+            ));
+        };
+        out.push(fitted);
     }
-    let past = samples.iter().position(|&x| i32::try_from(x).is_err());
-    let at = past.unwrap_or_default();
-    refused(format!(
-        "its sample {at} is {}, past the 32-bit integers miniSEED holds; converted to float64, \
-         which holds integers up to 2^53, it can be written",
-        samples[at]
-    ))
+    Ok(out)
 }
 
 macro_rules! integers {

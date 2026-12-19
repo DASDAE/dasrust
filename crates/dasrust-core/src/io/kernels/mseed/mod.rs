@@ -35,15 +35,18 @@ impl Parsed {
     /// The file's records parsed once while it is held, for its scan and
     /// every read of it.
     fn of(file: &File) -> Result<Arc<Parsed>> {
-        file.parsed(|file| {
-            let segments = traces::segments(records::scan(file)?)?;
-            let groups = traces::groups(&segments);
-            let keys = keys(&segments, &groups)?;
-            Ok(Parsed {
-                segments,
-                groups,
-                keys,
-            })
+        file.parsed(|file| Parsed::from(records::scan(file)?))
+    }
+
+    /// What a file of these records is read as.
+    fn from(headers: Vec<Header>) -> Result<Parsed> {
+        let segments = traces::segments(headers)?;
+        let groups = traces::groups(&segments);
+        let keys = keys(&segments, &groups)?;
+        Ok(Parsed {
+            segments,
+            groups,
+            keys,
         })
     }
 

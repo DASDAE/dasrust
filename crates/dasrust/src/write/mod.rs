@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use dasrust_core::io::kernels::mseed::write::{self as mseed, Trace};
+use dasrust_core::io::kernels::mseed::write::{self as mseed, Stretches, Trace};
 use dasrust_core::io::kernels::sac::write as sac;
 use dasrust_core::io::write::{Unwritten, refused};
 use dasrust_core::values::{DType, FloatTy, IntTy};
@@ -133,6 +133,13 @@ impl Patch {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let mut places = HashMap::new();
+        for (trace, file) in written.iter().enumerate() {
+            if let Some(before) = places.insert(file.place(), trace) {
+                let why = format!("its file is a link to that of channel {before}");
+                return refused(why).map_err(|e| format.unwritten_at(trace, "", e));
+            }
+        }
         written.into_iter().try_for_each(Pending::commit)?;
         Ok(paths)
     }
@@ -229,27 +236,29 @@ fn not_numbers<T>(data: &Data) -> std::result::Result<T, Unwritten> {
 #[cfg(feature = "spool")]
 fn mseed_spool(spool: &Spool, options: &Mseed, out: &mut dyn Write) -> Result<()> {
     let mut format = Format::mseed(options)?;
+    let mut file = Stretches::default();
     for (member, patch) in spool.iter().enumerate() {
         format.member = Some(member);
-        mseed_member(&patch?, options, &format, out)?;
+        mseed_member(&patch?, options, &format, (&mut file, out))?;
     }
-    match format.member {
-        Some(_) => Ok(()),
-        None => refused("the spool has no members").map_err(|e| format.unwritten(e)),
+    if format.member.take().is_none() {
+        return refused("the spool has no members").map_err(|e| format.unwritten(e));
     }
+    file.check().map_err(|e| format.unwritten(e))
 }
 
 fn mseed_patch(patch: &Patch, options: &Mseed, out: &mut dyn Write) -> Result<()> {
-    mseed_member(patch, options, &Format::mseed(options)?, out)
+    let format = Format::mseed(options)?;
+    let mut file = Stretches::default();
+    mseed_member(patch, options, &format, (&mut file, out))?;
+    file.check().map_err(|e| format.unwritten(e))
 }
 
+/// What a miniSEED file is written to, with what is in it so far.
+type Sink<'a> = (&'a mut Stretches, &'a mut dyn Write);
+
 /// One patch's records, channel after channel.
-fn mseed_member(
-    patch: &Patch,
-    options: &Mseed,
-    format: &Format,
-    out: &mut dyn Write,
-) -> Result<()> {
+fn mseed_member(patch: &Patch, options: &Mseed, format: &Format, out: Sink<'_>) -> Result<()> {
     let refuse = |why| format.unwritten(why);
     let traces = Traces::of(patch).map_err(refuse)?;
     let ids = source_ids(&traces, options.version, format)?;
@@ -299,7 +308,7 @@ fn mseed_traces<T: Sample>(
     (ids, publication): (&[String], u8),
     options: &Mseed,
     format: &Format,
-    out: &mut dyn Write,
+    (file, out): Sink<'_>,
 ) -> Result<()> {
     let all = data.view::<T>()?;
     for (trace, source_id) in ids.iter().enumerate() {
@@ -311,7 +320,7 @@ fn mseed_traces<T: Sample>(
                     times: &traces.times,
                     samples: &samples,
                 };
-                mseed::write(&one, &options.layout(), out)
+                mseed::write(&one, &options.layout(), file, out)
             })
             .map_err(|e| format.unwritten_at(trace, source_id, e))?;
     }

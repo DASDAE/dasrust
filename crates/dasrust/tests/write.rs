@@ -6,9 +6,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dasrust::{
-    Attrs, Coord, Data, Element, Error, Label, Labels, Mseed, MseedEncoding, Patch, Ratio, Sac,
-    Value, exact_time, labels, manager, range, read,
+    Attrs, Coord, Data, Element, Error, Label, Labels, Mseed, MseedEncoding, Num, Patch, Ratio,
+    Sac, Samples, Value, exact_time, labels, manager, range, read,
 };
+use dasrust_core::coords::build;
+use dasrust_core::values::{Column, Frac, TimeTy, TimeUnit};
 
 /// 2024-01-02T03:04:05.5.
 const START: i64 = 1_704_164_645_500_000_000;
@@ -276,6 +278,13 @@ fn times_version_two_does_not_hold_are_refused_or_rounded() {
     let refused = why(patch.write_mseed_to(&mut out, &Mseed::default()));
     assert!(refused.contains("its rate of 99.99923456 Hz would be read back as"));
     round_trip::<i32>(&patch, &Mseed::default().version(3));
+    let fast = traces(walk(90), &[A], START, Ratio::new(2_000_000_000, 100_001));
+    let refused = why(fast.write_mseed_to(&mut out, &round));
+    assert!(
+        refused.contains("version 2 does not hold it, where 3 may: "),
+        "{refused}"
+    );
+    round_trip::<i32>(&fast, &Mseed::default().version(3));
     patch.write_mseed(&path, &round).unwrap();
     let pieces = read(&path).unwrap();
     let total: usize = pieces.iter().map(|p| p.shape()[1]).sum();
@@ -295,8 +304,12 @@ fn integers_go_to_32_bits_where_they_fit() {
     assert_eq!(values::<i32>(&lone(&path)), [0, 255, 3]);
     let past = trace(vec![1u32, 3_000_000_000], A, START, hz(100));
     let refused = why(past.write_mseed(&path, &Mseed::default()));
+    let said = "its sample 1 is 3000000000, past the 32-bit integers miniSEED holds; float64, ";
+    assert!(refused.contains(said), "{refused}");
+    let wider = trace(vec![(1i64 << 53) + 1], A, START, hz(100));
+    let refused = why(wider.write_mseed(&path, &Mseed::default()));
     assert!(
-        refused.contains("its sample 1 is 3000000000, past the 32-bit integers"),
+        refused.ends_with("holds, and past those of float64"),
         "{refused}"
     );
 }
@@ -376,6 +389,14 @@ fn codes_not_read_back_are_refused() {
         why(twice.write_mseed_to(&mut vec![], &Mseed::default())),
         "channels 0 and 1 are both FDSN:XX_STA_00_H_H_Z"
     );
+    // two ids whose codes a reader joins alike
+    let dotted = [["A", "STA", ".B", "HHZ"], ["A.", "STB", "B", "HHZ"]];
+    let dotted = traces(vec![1i32, 2], &dotted, START, hz(100));
+    let refused = why(dotted.write_mseed_to(&mut vec![], &Mseed::default()));
+    assert!(
+        refused.contains("do not tell its sources apart"),
+        "{refused}"
+    );
     let mut attrs = trace(vec![1i32], A, START, hz(1)).attrs().clone();
     attrs.insert("source_id", "FDSN:XX_OTHER_00_H_H_Z");
     let patch = trace(vec![1i32], A, START, hz(1));
@@ -405,6 +426,21 @@ fn patches_that_are_no_traces_are_refused() {
     assert!(why(numbers.write_mseed_to(&mut vec![], &default)).contains("its time holds int64"),);
     let back = traces(vec![1i32, 2], &[A], START, -hz(100));
     assert!(why(back.write_mseed_to(&mut vec![], &default)).contains("does not run forward"));
+    // labels cut to the millisecond, off the grid of 3 Hz they came of
+    let unit = TimeTy {
+        delta: false,
+        unit: TimeUnit::Ms,
+        ..TimeTy::ns(false)
+    };
+    let ms = Column::times(vec![0, 333, 666, 1000, 1333, 1666], unit);
+    let cut = timed(
+        vec![1i32; 6],
+        &[A],
+        build::labelled(&ms, None, 256).unwrap(),
+    );
+    assert!(
+        why(cut.write_mseed_to(&mut vec![], &default)).contains("its time is not evenly sampled"),
+    );
     let none = traces(Vec::<i32>::new(), &[A], START, hz(100));
     assert!(why(none.write_mseed_to(&mut vec![], &default)).contains("holds no samples"));
     for (options, said) in [
@@ -447,6 +483,61 @@ fn a_refused_write_leaves_the_file_there() {
     assert!(error.to_string().contains("out.mseed"), "{error}");
 }
 
+#[cfg(unix)]
+#[test]
+fn links_and_permissions_stay() {
+    use std::fs::{metadata, read_link, set_permissions};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = Dir::new();
+    let patch = trace(vec![1.0f32, 2.0], A, START, hz(100));
+    // one link to a file there, one to none yet
+    let (there, link) = (dir.file("there"), dir.file("link"));
+    std::fs::write(&there, b"old").unwrap();
+    set_permissions(&there, PermissionsExt::from_mode(0o600)).unwrap();
+    symlink("there", &link).unwrap();
+    patch.write_sac(&link, &Sac::default()).unwrap();
+    assert_eq!(
+        metadata(&there).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let (absent, dangling) = (dir.file("absent"), dir.file("dangling"));
+    symlink("absent", &dangling).unwrap();
+    patch.write_sac(&dangling, &Sac::default()).unwrap();
+    for (link, to) in [(&link, &there), (&dangling, &absent)] {
+        assert!(read_link(link).is_ok());
+        assert_eq!(values::<f32>(&lone(to)), [1.0, 2.0]);
+    }
+    // a file kept from writes is not replaced
+    set_permissions(&there, PermissionsExt::from_mode(0o400)).unwrap();
+    let error = patch.write_sac(&there, &Sac::default()).unwrap_err();
+    assert!(error.to_string().contains("read-only"), "{error}");
+    assert_eq!(dir.names(), ["absent", "dangling", "link", "there"]);
+    // two channels' files that are one
+    let both = Dir::new();
+    for name in ["XX.STA.00.HHZ.sac", "XX.STB.00.HHZ.sac"] {
+        symlink("one", both.file(name)).unwrap();
+    }
+    let patch = traces(vec![1.0f32, 2.0, 3.0, 4.0], &[A, B], START, hz(100));
+    let Err(Error::Unwritable { why, .. }) = patch.write_sac_files(&both.0, &Sac::default()) else {
+        panic!("written");
+    };
+    assert_eq!(why, "channel 1: its file is a link to that of channel 0");
+    assert!(!both.file("one").exists());
+}
+
+#[test]
+fn a_file_is_kept_whatever_its_name() {
+    let dir = Dir::new();
+    let patch = trace(vec![1.0f32, 2.0], A, START, hz(100));
+    for n in 0..100 {
+        // the names files are written under before they are in place
+        patch
+            .write_sac(dir.file(&format!(".dasrust-{n}.tmp")), &Sac::default())
+            .unwrap();
+    }
+    assert_eq!(dir.names().len(), 100);
+}
+
 #[test]
 fn a_lazy_patch_is_written_over_its_own_file() {
     let dir = Dir::new();
@@ -481,6 +572,11 @@ fn a_spool_is_written_to_one_file() {
         .map(|p| (text(p, "station"), times(p)[0], p.shape()[1]))
         .collect();
     back.sort();
+    let touching = (read(&path).unwrap().into_iter()).find(|p| p.shape()[1] == 1400);
+    let joined = touching.unwrap();
+    assert_eq!(values::<i32>(&joined), [walk(700), walk(700)].concat());
+    let grid = traces(walk(1400), &[A], START, hz(100));
+    assert_eq!(times(&joined), times(&grid));
     // the two that touch are one stretch
     let sta = |s: &str| vec![s.to_string()];
     assert_eq!(
@@ -498,6 +594,18 @@ fn a_spool_is_written_to_one_file() {
     let bad = Spool::new([later(START, A), later(START + 5, B)]).unwrap();
     let refused = why(bad.write_mseed(&path, &Mseed::default()));
     assert!(refused.starts_with("member 1: channel 0, "), "{refused}");
+    // each is read alone, and the two joined are more than a grid of the
+    // rate, 3.3333333333333335 Hz, counts
+    let slow = |start| trace(walk(1_000), A, start, Ratio::from(300_000_000));
+    slow(START)
+        .write_mseed_to(&mut vec![], &Mseed::default())
+        .unwrap();
+    let joined = Spool::new([slow(START), slow(START + 300 * SECOND)]).unwrap();
+    let refused = why(joined.write_mseed(&path, &Mseed::default()));
+    assert!(
+        refused.starts_with("FDSN:XX_STA_00_H_H_Z: its 2000 samples 0.3 s apart from"),
+        "{refused}"
+    );
     assert_eq!(read(&path).unwrap().len(), 4);
 }
 
@@ -552,6 +660,36 @@ fn a_step_float32_does_not_hold_goes_to_version_seven() {
     let (back, given) = (times(&lone(&path)), times(&patch));
     assert_eq!(back[0], given[0]);
     assert!(back.iter().zip(&given).all(|(a, b)| a.abs_diff(*b) < 100));
+}
+
+#[test]
+fn a_begin_time_float32_moves_goes_to_version_seven() {
+    let relative = |start: i64, step: i64, count: usize| {
+        let step = build::Step::Frac(Frac::new(step.into(), SECOND.into()));
+        let time = build::sampled(Num::ns(start, true), step, count, None).unwrap();
+        let coords = manager(&["time"], vec![("time", None, time)]).unwrap();
+        let data = Data::from_vec(vec![0.5f32; count], vec![count]).unwrap();
+        Patch::new(data, coords, Attrs::new()).unwrap()
+    };
+    let dir = Dir::new();
+    let path = dir.file("out.sac");
+    let (milli, v7) = (SECOND / 1000, Sac::default().version(7));
+    let late = relative(86_400 * SECOND + 10 * milli, milli, 100);
+    for options in [Sac::default(), Sac::default().round_times(true)] {
+        assert_eq!(
+            why(late.write_sac(&path, &options)),
+            "channel 0: its first sample is 86400.01 s from its reference, 86400.0078125 s as \
+             single precision holds it, more than half a step off; version 7 holds it"
+        );
+    }
+    late.write_sac(&path, &v7).unwrap();
+    assert_eq!(times(&lone(&path)), times(&late));
+    let undefined = relative(-12_345 * SECOND, 10 * milli, 100);
+    let refused = why(undefined.write_sac(&path, &v7));
+    assert!(
+        refused.contains("SAC's mark for a time not known"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -673,7 +811,11 @@ fn any(rng: &mut Rng) -> Patch {
         .map(|_| (rng.next() as i32) >> (31 - bits))
         .collect();
     let codes = rng.one(&[A, B, ["N", "X", "", "BH1"], ["N", "S", "--", "ABC"]]);
-    trace(samples, codes, start, step)
+    let patch = trace(samples, codes, start, step);
+    // a window of it, whose first label may be past its grid's point
+    let from = rng.below(count.min(9));
+    let window = Samples::Range(Some(from as i64), None);
+    patch.iselect(&[("time", window)]).unwrap()
 }
 
 /// What one patch of one trace holds, written and read: the samples of its

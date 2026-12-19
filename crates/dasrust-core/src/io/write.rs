@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::values::num::NAT;
 use crate::values::text::{pd_time, py_float};
 use crate::values::tolerance::NS_PER_S;
-use crate::values::{Column, DType, Frac, Num};
+use crate::values::{Column, DType, Frac, Num, TimeTy};
 
 /// Why a trace was not written.
 #[derive(Debug)]
@@ -85,7 +85,11 @@ impl<'a> Times<'a> {
         if coord.is_blank() {
             return refused("its times are not known");
         }
-        let stated = coord.evenly_sampled().then(|| coord.step_exact()).flatten();
+        let dtype = coord.num_dtype();
+        // labels of a coarser unit are cut to it, off the grid they state
+        let fine = matches!(dtype, DType::Time(ty) if *ty == TimeTy::ns(ty.delta));
+        let even = fine && coord.evenly_sampled();
+        let stated = even.then(|| coord.step_exact()).flatten();
         let step = match stated {
             Some(step) => step,
             None => spacing(&nanoseconds(coord.labels()?)?)?,
@@ -94,7 +98,7 @@ impl<'a> Times<'a> {
             coord,
             step,
             count: coord.size(),
-            relative: matches!(coord.num_dtype(), DType::Time(ty) if ty.delta),
+            relative: matches!(dtype, DType::Time(ty) if ty.delta),
         };
         if step.num <= 0 {
             return refused(match times.count {
@@ -116,22 +120,6 @@ impl<'a> Times<'a> {
         Ok(self.labels(sample, sample + 1)?[0])
     }
 
-    /// Refuse times a reader would not give: of `count` samples `step`
-    /// apart from `start`, where the grid counting them has no room.
-    pub fn check_read(&self, start: i64, step: Frac, count: usize) -> Result<()> {
-        let first = Num::ns(start, self.relative);
-        match sampled(first, Step::Frac(step), count, None) {
-            Ok(_) => Ok(()),
-            Err(_) => refused(format!(
-                "its {count} samples {} s apart from {} would not be read back: they run past \
-                 the times held, or the step has too many digits to count so many exactly; \
-                 shorter stretches, each in a file of its own, may",
-                seconds(step),
-                self.shown(start)
-            )),
-        }
-    }
-
     /// A label as a message shows it.
     pub fn shown(&self, ns: i64) -> String {
         pd_time(ns, self.relative)
@@ -142,6 +130,21 @@ impl<'a> Times<'a> {
     pub fn keeps_place(&self, step: Frac, count: usize, off: u64) -> bool {
         let drift = (step.to_f64() - self.step.to_f64()).abs() * (count - 1) as f64;
         (off as f64 * 1e-9 + drift) * 2.0 <= self.step.to_f64()
+    }
+}
+
+/// Refuse times a reader would not give: of `count` samples `step` seconds
+/// apart from `start`, where the grid counting them has no room.
+pub fn check_read(start: i64, step: Frac, count: usize, relative: bool) -> Result<()> {
+    match sampled(Num::ns(start, relative), Step::Frac(step), count, None) {
+        Ok(_) => Ok(()),
+        Err(_) => refused(format!(
+            "its {count} samples {} s apart from {} would not be read back: they run past the \
+             times held, or the step has too many digits to count so many exactly; shorter \
+             stretches, each in a file of its own, may",
+            seconds(step),
+            pd_time(start, relative)
+        )),
     }
 }
 
@@ -182,7 +185,6 @@ pub fn seconds(value: Frac) -> String {
 mod tests {
     use super::*;
     use crate::coords::build::labelled;
-    use crate::values::TimeTy;
 
     fn why<T>(out: Result<T>) -> String {
         match out {

@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use dasrust::{Mseed, MseedEncoding, Patch, Sac, Spool};
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -22,8 +22,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 fn given(source: &Bound<'_, PyAny>) -> PyResult<Patch> {
     match source.extract::<PathBuf>() {
         Ok(path) => {
-            let mut patches = dasrust::read(path).map_err(|e| raised(source.py(), e))?;
-            Ok(patches.swap_remove(0))
+            let patches = dasrust::read(path).map_err(|e| raised(source.py(), e))?;
+            let first = patches.into_iter().next();
+            first.ok_or_else(|| PyValueError::new_err("a file of no patch"))
         }
         Err(_) => patch_in(source),
     }

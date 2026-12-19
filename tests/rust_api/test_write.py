@@ -22,6 +22,8 @@ from dasrust import _engine
 
 API = _engine._rust_api
 START = np.datetime64("2024-01-02T03:04:05.500", "ns")
+# The second after the leap second that ended 2016.
+LEAP = np.datetime64("2017-01-01", "ns").astype("int64")
 CODES = ("network", "station", "location", "seed_channel")
 
 
@@ -108,7 +110,9 @@ def refused(write, source, path, name, version, case):
 
 def readers(path):
     """The one patch of a file, as dasrust and as dascore read it."""
-    return [lib.read(path)[0] for lib in (dasrust, dc)]
+    read = [lib.read(path) for lib in (dasrust, dc)]
+    assert [len(spool) for spool in read] == [1, 1]
+    return [spool[0] for spool in read]
 
 
 class TestMseed:
@@ -129,7 +133,6 @@ class TestMseed:
     def test_records(self, tmp_path, version):
         """The C library reads each record as the patch labels it."""
         path = tmp_path / "out.mseed"
-        # across the leap second that ended 2016
         start = np.datetime64("2016-12-31T23:59:50", "ns")
         patch = traces(samples("int32", 9_000), start=start)
         API.write_mseed(
@@ -142,6 +145,9 @@ class TestMseed:
             assert (record.starttime, record.samprate) == (times[at], 100.0)
             ends = at + record.numsamples
             np.testing.assert_array_equal(record.np_datasamples, patch.data[0, at:ends])
+            # the library counts the leap second a record runs through
+            leap = int(times[at] < LEAP <= times[ends - 1])
+            assert record.endtime == times[ends - 1] - leap * 10**9
             assert record.reclen <= 512
             at = ends
         assert at == len(times)

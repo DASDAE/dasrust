@@ -121,21 +121,27 @@ impl Directory {
     /// How many writes the index has had through this base, and commits
     /// through other connections seen since it opened (the file's
     /// `data_version` moving), so views of it know their rows may be out of
-    /// date either way.
+    /// date either way; the last one known while the connection is busy
+    /// (`verified_revision`).
     pub fn revision(&self) -> u64 {
-        // not waited for: a connection busy now is being read or written
-        // by another thread, which a later ask sees
+        self.verified_revision()
+            .unwrap_or_else(|| self.revision.load(Ordering::Relaxed))
+    }
+
+    /// The revision with the file's `data_version` read now, or None while
+    /// the connection is busy on another thread and a commit through
+    /// another connection may be unseen. Not waited for: the thread holding
+    /// it may be waiting for this one.
+    fn verified_revision(&self) -> Option<u64> {
         let version = match self.db.try_lock() {
-            Ok(guard) => guard.0.data_version().ok(),
-            Err(_) => None,
+            Ok(guard) => guard.0.data_version().ok()?,
+            Err(_) => return None,
         };
-        if let Some(version) = version {
-            let seen = self.seen.swap(version, Ordering::Relaxed);
-            if seen != version && seen != UNSEEN {
-                self.revision.fetch_add(1, Ordering::Relaxed);
-            }
+        let seen = self.seen.swap(version, Ordering::Relaxed);
+        if seen != version && seen != UNSEEN {
+            self.revision.fetch_add(1, Ordering::Relaxed);
         }
-        self.revision.load(Ordering::Relaxed)
+        Some(self.revision.load(Ordering::Relaxed))
     }
 
     pub fn standing(&self) -> Standing {
@@ -364,8 +370,8 @@ impl Base for Directory {
         self.with(|conn, meta| meta.runs(conn, name))
     }
 
-    fn revision(&self) -> u64 {
-        Directory::revision(self)
+    fn revision(&self) -> Option<u64> {
+        self.verified_revision()
     }
 }
 
@@ -497,6 +503,7 @@ mod tests {
         let before = dir.revision();
         let busy = locked(&dir.db);
         assert_eq!(dir.revision(), before);
+        assert_eq!(dir.verified_revision(), None);
         drop(busy);
         dir.write(|_| Ok(())).unwrap();
         assert_eq!(dir.revision(), before + 1);

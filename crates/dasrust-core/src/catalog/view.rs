@@ -96,8 +96,10 @@ pub trait Base: Send + Sync {
     }
     /// A count every change to the base's rows moves, so what a view found
     /// of them is found again; a base whose rows never change keeps 0.
-    fn revision(&self) -> u64 {
-        0
+    /// None where the base cannot tell now whether its rows changed, so
+    /// nothing found of them before is trusted.
+    fn revision(&self) -> Option<u64> {
+        Some(0)
     }
 }
 
@@ -214,12 +216,15 @@ pub struct View {
 
 /// What a view found of its selections against its base, kept while the
 /// base's revision stands: what its rows hold may change under a view.
+/// Where the base cannot tell its revision now, it is found again.
 #[derive(Default)]
 struct Flag(Mutex<Option<(u64, bool)>>);
 
 impl Flag {
     fn get(&self, base: &dyn Base, find: impl FnOnce() -> Result<bool>) -> Result<bool> {
-        let revision = base.revision();
+        let Some(revision) = base.revision() else {
+            return find();
+        };
         if let Some((at, found)) = *locked(&self.0)
             && at == revision
         {
@@ -1276,6 +1281,8 @@ mod tests {
         use crate::index::base::Directory;
         use crate::index::records::{Coord, Patch, Source};
         use crate::relation::defs::Def;
+        use std::path::Path;
+        use std::sync::mpsc::{Sender, channel};
 
         /// `x` from 0 to 12 by `step`, in each of the runs given.
         fn labels(step: f64, runs: &[(f64, f64)]) -> Def {
@@ -1343,40 +1350,127 @@ mod tests {
                 .unwrap();
         }
 
-        /// A directory of one patch, its `x` as `def` states it.
-        fn indexed(def: Def) -> Arc<Directory> {
+        /// A connection to the index at `path`.
+        fn opened(path: &Path) -> Directory {
             let fresh = crate::index::conn::Fresh {
                 snap: "null",
                 max_shift: 0.5,
             };
-            let path = std::path::Path::new(":memory:");
-            let dir = Directory::open(std::path::Path::new("."), path, false, &fresh).unwrap();
+            Directory::open(Path::new("."), path, false, &fresh).unwrap()
+        }
+
+        /// A directory of one patch, its `x` as `def` states it.
+        fn indexed(def: Def) -> Arc<Directory> {
+            let dir = opened(Path::new(":memory:"));
             rewrite(&dir, def);
             Arc::new(dir)
         }
 
+        /// A view of the rows with `x` from `lo` to `hi`.
+        fn on(base: Arc<dyn Base>, lo: f64, hi: f64) -> View {
+            let spec = Spec {
+                log: vec![select("x", range(lo, hi), false, false)],
+                ..Spec::default()
+            };
+            View::new(base, spec)
+        }
+
+        /// A directory that says when a view has asked its revision, once
+        /// it is given where to.
+        struct Asking {
+            dir: Arc<Directory>,
+            asked: Mutex<Option<Sender<()>>>,
+        }
+
+        impl Base for Asking {
+            fn meta(&self) -> Result<Meta> {
+                self.dir.meta()
+            }
+            fn candidates(&self, preds: &[Pred], ids: Option<&[i64]>) -> Result<Relation> {
+                self.dir.candidates(preds, ids)
+            }
+            fn count(&self, preds: &[Pred], ids: Option<&[i64]>) -> Result<usize> {
+                self.dir.count(preds, ids)
+            }
+            fn variants(&self) -> Result<Variants> {
+                self.dir.variants()
+            }
+            fn default_order(&self) -> Option<Order> {
+                self.dir.default_order()
+            }
+            fn holds_runs(&self, name: &str) -> Result<bool> {
+                self.dir.holds_runs(name)
+            }
+            fn by_time(&self, preds: &[Pred]) -> Result<Option<Vec<i64>>> {
+                self.dir.by_time(preds)
+            }
+            fn by_time_at(&self, at: usize) -> Result<Option<Option<i64>>> {
+                self.dir.by_time_at(at)
+            }
+            fn widest_steps(&self, name: &str) -> Result<Vec<Widest>> {
+                self.dir.widest_steps(name)
+            }
+            fn associated(&self) -> Result<Vec<Arc<str>>> {
+                self.dir.associated()
+            }
+            fn revision(&self) -> Option<u64> {
+                let revision = Base::revision(&*self.dir);
+                if let Some(asked) = locked(&self.asked).take() {
+                    asked.send(()).unwrap();
+                }
+                revision
+            }
+        }
+
         #[test]
         fn a_view_kept_across_a_write_asks_again_whether_it_drops_rows() {
-            let on = |dir: &Arc<Directory>, lo, hi| {
-                let spec = Spec {
-                    log: vec![select("x", range(lo, hi), false, false)],
-                    ..Spec::default()
-                };
-                View::new(dir.clone(), spec)
-            };
             // held in two runs, a hole about the range
             let dir = indexed(labels(1.0, &[(0.0, 12.0)]));
-            let hole = on(&dir, 4.0, 6.0);
+            let hole = on(dir.clone(), 4.0, 6.0);
             assert_eq!(hole.len().unwrap(), 1);
             rewrite(&dir, labels(1.0, &[(0.0, 2.0), (10.0, 12.0)]));
             assert_eq!(hole.len().unwrap(), 0);
             assert!(hole.ordered_ids().unwrap().is_empty());
             // a step grown past the range
             let dir = indexed(labels(0.1, &[(0.0, 12.0)]));
-            let narrow = on(&dir, 4.2, 4.8);
+            let narrow = on(dir.clone(), 4.2, 4.8);
             assert_eq!(narrow.len().unwrap(), 1);
             rewrite(&dir, labels(1.0, &[(0.0, 12.0)]));
             assert_eq!(narrow.len().unwrap(), 0);
+        }
+
+        #[test]
+        fn a_view_asked_while_its_directory_is_busy_finds_again_whether_it_drops_rows() {
+            let tmp = crate::tempdir::Dir::new("view");
+            let path = tmp.path().join("index.sqlite3");
+            let dir = Arc::new(opened(&path));
+            rewrite(&dir, labels(1.0, &[(0.0, 12.0)]));
+            let asking = Arc::new(Asking {
+                dir: dir.clone(),
+                asked: Mutex::default(),
+            });
+            let hole = on(asking.clone(), 4.0, 6.0);
+            assert_eq!(hole.len().unwrap(), 1);
+            // written through another connection, unseen until the next read
+            rewrite(&opened(&path), labels(1.0, &[(0.0, 2.0), (10.0, 12.0)]));
+            let (ask, asked) = channel();
+            *locked(&asking.asked) = Some(ask);
+            let (hold, held) = channel();
+            let reader = &dir;
+            std::thread::scope(|s| {
+                // a read holds the connection until the view has asked
+                s.spawn(move || {
+                    reader
+                        .read(|_| {
+                            hold.send(()).unwrap();
+                            asked.recv().unwrap();
+                            Ok(())
+                        })
+                        .unwrap()
+                });
+                held.recv().unwrap();
+                assert_eq!(hole.len().unwrap(), 0);
+            });
         }
     }
 

@@ -176,7 +176,7 @@ fn along_times(coord: &NumericCoord, length: usize, asked: Asked, lanes: usize) 
             terms: Some((grid.num, grid.den, grid.phase)),
             ..Range::default()
         };
-        grid_coord(range, None, None).map(Arc::new)
+        Ok(Arc::new(grid_coord(range, None, None)?))
     };
     Ok(Sampled {
         num,

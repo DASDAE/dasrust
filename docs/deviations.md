@@ -484,9 +484,9 @@ Test: `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
 ### Steps and rates keep the fractions of a nanosecond
 
-The Rust API's methods reckon with the exact step of a dimension of times, 976562.5 ns at 1024 Hz. dascore takes the step its coordinate shows, rounded to whole nanoseconds: a relative error of 5e-7 at 1024 Hz and 4e-5 at 204.8 kHz. `dft`'s frequencies are off by as much in dascore, the highest of an hour at 1024 Hz by one of its bins, and so are its scale, the derivatives and integrals of `differentiate` and `integrate`, and the corners of `pass_filter` and `notch_filter`.
+The Rust API's methods reckon with the exact step of a dimension of times, 976562.5 ns at 1024 Hz. dascore takes the step its coordinate shows, rounded to whole nanoseconds: a relative error of 5e-7 at 1024 Hz and 4e-5 at 204.8 kHz. `dft`'s frequencies are off by as much in dascore, the highest of an hour at 1024 Hz by one of its bins, and so are its scale, the derivatives and integrals of `differentiate` and `integrate`, and the corners of `pass_filter` and `notch_filter`. A filtered sample of noise differs by at most 3e-7 of the largest at 300 Hz, 1.4e-6 at 1024 Hz and 1e-4 at 204.8 kHz. Steps of whole nanoseconds give dascore's answers.
 
-Test: `tests/rust_api/test_process.py::TestAsDascore::test_steps_of_no_whole_nanosecond`.
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_rates_of_no_whole_nanosecond`; `tests/rust_api/test_process.py::TestAsDascore::test_spectra_of_no_whole_nanosecond`.
 
 ### `idft` says what is wrong with a spectrum it cannot invert
 

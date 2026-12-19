@@ -26,18 +26,29 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// A Rust spool of `patches`, an instance given twice given once, put
-/// through `steps` in turn, each `(queries, samples)`: its length, and its
-/// members as the patch hooks give a patch, made by `iter`. A query reads as the
-/// patch hooks read one; a list of other than text, a set, a number, a
-/// time, a bool or None as a `Query::Value`. A refusal is raised.
+/// A Rust spool of `patches`, an instance given twice given once, or of
+/// the patches the Rust API reads at `path`, put through `steps` in turn,
+/// each `(queries, samples)`, each spool's members read after it is made
+/// where `realize`: its length, its members as the patch hooks give a
+/// patch, made by `members` (`"iter"`, `"get"` or `"load_all"`), and
+/// whether every member was lazy as made. A query reads as the patch hooks
+/// read one; a list of other than text, a set, a number, a time, a bool
+/// or None as a `Query::Value`. A refusal is raised.
 #[pyfunction]
+#[pyo3(signature = (patches, steps, realize=false, members="iter", path=None))]
 fn spool<'py>(
     py: Python<'py>,
     patches: &Bound<'py, PyList>,
     steps: &Bound<'py, PyList>,
-) -> PyResult<(usize, Vec<Bound<'py, PyDict>>)> {
-    let mut spool = Spool::new(instances(patches)?).map_err(|e| raised(py, e))?;
+    realize: bool,
+    members: &str,
+    path: Option<PathBuf>,
+) -> PyResult<(usize, Vec<Bound<'py, PyDict>>, bool)> {
+    let given = match path {
+        Some(path) => dasrust::read(&path).map_err(|e| raised(py, e))?,
+        None => instances(patches)?,
+    };
+    let mut spool = Spool::new(given).map_err(|e| raised(py, e))?;
     for step in steps.iter() {
         let (queries, samples): (Bound<'py, PyDict>, bool) = step.extract()?;
         let names: Vec<String> = queries.keys().extract()?;
@@ -54,12 +65,25 @@ fn spool<'py>(
             spool.select(&asked)
         }
         .map_err(|e| raised(py, e))?;
+        if realize {
+            let read: dasrust::Result<Vec<Patch>> = spool.iter().collect();
+            read.map_err(|e| raised(py, e))?;
+        }
     }
     let len = spool.len().map_err(|e| raised(py, e))?;
-    let members = (spool.iter())
-        .map(|member| answer(py, &member.map_err(|e| raised(py, e))?))
+    let made: dasrust::Result<Vec<Patch>> = match members {
+        "iter" => spool.iter().collect(),
+        "get" => (0..len).map(|i| spool.get(i)).collect(),
+        "load_all" => spool.load_all(),
+        other => return Err(PyTypeError::new_err(format!("no members by {other:?}"))),
+    };
+    let made = made.map_err(|e| raised(py, e))?;
+    let lazy = made.iter().all(|p| !p.is_loaded());
+    let answers = made
+        .iter()
+        .map(|p| answer(py, p))
         .collect::<PyResult<_>>()?;
-    Ok((len, members))
+    Ok((len, answers, lazy))
 }
 
 /// Dasrust patches as Rust ones, each instance once: those dascore's

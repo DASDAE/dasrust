@@ -14,6 +14,7 @@ import copy
 import re
 import types
 import warnings
+from numbers import Real
 from pathlib import Path
 
 import numpy as np
@@ -183,27 +184,38 @@ class TestRelation:
             assert all(key.startswith("v2:") for key in rust["source_patch_key"])
 
 
-def _python(patches, steps):
+def _python(patches, steps, realize=False, members="iter"):
     """The spool dasrust makes of the patches, selected by each step in
-    turn: its length and members, or its refusal.
+    turn, each spool's members read where `realize`: its length and
+    members, by position where `members` is "get", or its refusal.
     """
 
     def call():
         spool = dasrust.spool(patches)
         for queries, samples in steps:
             spool = spool.select(samples=samples, **queries)
-        return len(spool), list(spool)
+            if realize:
+                list(spool)
+        length = len(spool)
+        if members == "get":
+            return length, [spool[i] for i in range(length)]
+        return length, list(spool)
 
     return run(call)
 
 
-def _assert_spool(patches, *steps, message=True):
+def _assert_spool(
+    patches, *steps, message=True, realize=False, members="iter", path=None
+):
     """The Rust spool's length and members equal dasrust's, member by member
     in order, or it refuses as dasrust does: the same class, and where
-    `message`, the same message.
+    `message`, the same message. The Rust spool reads `path` where given,
+    whose patches dasrust's read gave as `patches`; its members are made by
+    `members`, and each spool's members are read after it where `realize`.
     """
     steps = [(q, False) if isinstance(q, dict) else q for q in steps]
-    rust, python = run(RUST.spool, patches, steps), _python(patches, steps)
+    rust = run(RUST.spool, patches, steps, realize, members, path)
+    python = _python(patches, steps, realize, members)
     if python.error is not None:
         assert rust.error is not None, (
             f"Rust selects where dasrust raises {python.error!r}"
@@ -213,7 +225,7 @@ def _assert_spool(patches, *steps, message=True):
             assert str(rust.error) == str(python.error)
         return
     assert rust.error is None, f"Rust raises {rust.error!r}"
-    (count, members), (length, held) = rust.value, python.value
+    (count, members, _), (length, held) = rust.value, python.value
     # a member emptied is counted until the members are read, as in dascore
     assert (count, len(members)) == (length, len(held))
     for got, patch in zip(members, held, strict=True):
@@ -245,7 +257,10 @@ def _numbers_on_times(patches, queries) -> bool:
         if not (isinstance(value, tuple) and len(value) == 2):
             continue
         numbers = [x for x in value if x is not None and x is not ...]
-        if not numbers or not all(isinstance(x, int | float) for x in numbers):
+        real = (
+            isinstance(x, Real) and not isinstance(x, bool | np.bool_) for x in numbers
+        )
+        if not numbers or not all(real):
             continue
         for patch in patches:
             coord = patch.coords.coord_map.get(name)
@@ -321,13 +336,57 @@ def _minute(minutes, ms=0):
 class TestSelect:
     """Selections of a Rust spool, member by member as dasrust's."""
 
-    @pytest.mark.parametrize("case", [*range(80), 92, 143, 342, 348, 387, 442])
+    @pytest.mark.parametrize(
+        "case", [*range(80), 92, 143, 342, 348, 387, 442, 287, 486, 534]
+    )
     def test_spool_cases(self, case):
-        """The seeded cases' selections, the later seeds each a rider
-        bounded after a cut.
+        """The seeded cases' selections; of the later seeds, each a rider
+        bounded after a cut, or numpy numbers on times.
         """
         patches, steps = _drawn(case)
         _assert_spool(patches, *steps)
+
+    @pytest.mark.parametrize("case", [*range(0, 80, 5), 143, 342])
+    def test_members_read_between_selections(self, case):
+        """Each spool's members read before the next selection, which then
+        starts from the rows read.
+        """
+        patches, steps = _drawn(case)
+        _assert_spool(patches, *steps, realize=True)
+
+    @pytest.mark.parametrize(
+        "chain", [rider_cases.range_chain, rider_cases.rider_chain]
+    )
+    @pytest.mark.parametrize("case", [106, 245, 316, 386])
+    def test_rider_chains_read_between_selections(self, chain, case):
+        """Rider chains, each spool's members read before the next."""
+        patches, steps = _rider_chain(chain, case)
+        _assert_spool(patches, *steps, realize=True)
+
+    @pytest.mark.parametrize("members", ["get", "load_all"])
+    @pytest.mark.parametrize("case", range(0, 80, 8))
+    def test_members_by_position_and_loaded(self, case, members):
+        """Members made by `get` and by `load_all` are those `iter` makes."""
+        patches, steps = _drawn(case)
+        _assert_spool(patches, *steps, members=members)
+
+    @pytest.mark.parametrize("name", ["mseed_small", "etna_9n_3chan_10s.mseed"])
+    def test_read_patches_stay_lazy(self, name):
+        """Patches the Rust API reads, selected: members lazy as `iter` makes
+        them and loaded by `load_all`, each as dasrust's of its read.
+        """
+        path = _read_path(name)
+        patches = list(dasrust.read(path))
+        start = min(p.coords.min("time") for p in patches)
+        steps = [
+            {"time": (start + np.timedelta64(1, "s"), None)},
+            ({"time": (2, -2)}, True),
+        ]
+        for members, lazy in [("iter", True), ("load_all", False)]:
+            _assert_spool(patches, *steps, members=members, path=path)
+            rust = RUST.spool([], [(q, False) for q in steps[:1]], False, members, path)
+            assert rust[0] == len(patches)
+            assert rust[2] is lazy
 
     @pytest.mark.parametrize(
         "steps",

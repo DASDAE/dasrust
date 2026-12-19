@@ -1,12 +1,13 @@
-//! A merge's attrs, as `combine_patch_attrs` combines its members' under
-//! `conflict="raise"`: every attr but the ids, history and private ones
-//! must hold one value across the members, an empty one (null, NaN, NaT,
-//! "") equal only to another; the first member's history is carried; the
-//! ids are the merge's own.
+//! A merge's attrs, as `combine_patch_attrs` combines its members': an
+//! attr that holds one value across them is carried, an empty one (null,
+//! NaN, NaT, "") equal only to another, and `conflict` settles one that
+//! does not. The ids, history and private ones are not compared: the first
+//! member's history is carried, and the ids are the merge's own.
 
 use std::sync::Arc;
 
 use dasrust_core::error::{Error as CoreError, Kind};
+use dasrust_core::plan::output::Conflict;
 use dasrust_core::values::text::py_list;
 
 use crate::attrs::{Attrs, Value, base_attrs};
@@ -25,7 +26,12 @@ const EXEMPT: [&str; 2] = ["history", "segy_text_header"];
 /// The attrs of members merged along `dim`, each laid from its offset in
 /// the result, as dascore's validated attrs lay them out; complete where
 /// every member's are, as nothing here validates the rest.
-pub(crate) fn combined(members: &[&Attrs], dim: &str, offsets: &[usize]) -> Result<Attrs> {
+pub(crate) fn combined(
+    members: &[&Attrs],
+    dim: &str,
+    offsets: &[usize],
+    conflict: Conflict,
+) -> Result<Attrs> {
     let base = base_attrs();
     let default = |name: &str, value: &Value| base.iter().any(|(n, d)| *n == name && d == value);
     let skipped =
@@ -52,13 +58,13 @@ pub(crate) fn combined(members: &[&Attrs], dim: &str, offsets: &[usize]) -> Resu
             (Some(a), Some(b)) => values_equal(a, b),
             (a, b) => a.is_none() && b.is_none(),
         });
-        match (agreed, value(0, name)) {
+        match (agreed || conflict == Conflict::KeepFirst, value(0, name)) {
             (false, _) => conflicts.push(name),
             (true, Some(v)) => kept.push((name, v.clone())),
             (true, None) => {}
         }
     }
-    if !conflicts.is_empty() {
+    if !conflicts.is_empty() && conflict == Conflict::Raise {
         let message = format!(
             "Cannot merge models, the following non-dim attrs hold conflicting values: {}. \
              Consider setting the `conflict` argument for more flexibility in merging unequal \
@@ -74,7 +80,10 @@ pub(crate) fn combined(members: &[&Attrs], dim: &str, offsets: &[usize]) -> Resu
         }
     }
     kept.push(("origin_id", Value::from(origin(members))));
-    kept.push(("data_id", Value::from(data(members, dim, offsets))));
+    kept.push((
+        "data_id",
+        Value::from(data(members, dim, offsets, conflict)),
+    ));
     let complete = members.iter().all(|a| a.is_complete());
     Ok(Attrs::stated(validated(&base, kept), complete))
 }
@@ -94,6 +103,11 @@ fn validated(base: &[(&str, Value)], kept: Vec<(&str, Value)>) -> Vec<(Arc<str>,
     out
 }
 
+/// Whether the attrs state a value of `name`.
+pub(crate) fn states(attrs: &Attrs, name: &str) -> bool {
+    attrs.get(name).is_some_and(|v| !missing(v))
+}
+
 /// An attr nobody recorded (`_is_missing`): null, NaN, NaT, or "".
 fn missing(value: &Value) -> bool {
     null(value) || matches!(value, Value::Str(s) if s.is_empty())
@@ -107,12 +121,12 @@ fn origin(members: &[&Attrs]) -> String {
 
 /// The merge's data id, derived from each member's (`result_ids`); empty
 /// where a member names no data, which dascore gives a random one.
-fn data(members: &[&Attrs], dim: &str, offsets: &[usize]) -> String {
+fn data(members: &[&Attrs], dim: &str, offsets: &[usize], conflict: Conflict) -> String {
     let parents: Vec<&str> = members.iter().map(|a| text(a, "data_id")).collect();
     if parents.iter().any(|p| p.is_empty()) {
         return String::new();
     }
-    ids::merged(&parents, dim, offsets)
+    ids::merged(&parents, dim, offsets, conflict)
 }
 
 /// An attr's text, empty where it holds none.
@@ -135,7 +149,7 @@ mod tests {
     fn empty_values_agree_and_are_left_out() {
         let a = attrs(&[("tag", "".into()), ("gain", Value::Float(f64::NAN))]);
         let b = attrs(&[("tag", Value::Null), ("gain", Value::Null)]);
-        let out = combined(&[&a, &b], "time", &[0, 3]).unwrap();
+        let out = combined(&[&a, &b], "time", &[0, 3], Conflict::Raise).unwrap();
         let names: Vec<&str> = out.iter().map(|(n, _)| n).collect();
         let fields: Vec<&str> = base_attrs().iter().map(|(n, _)| *n).collect();
         assert_eq!(names, fields);
@@ -145,7 +159,8 @@ mod tests {
     fn conflicts_are_named_in_the_order_met() {
         let a = attrs(&[("station", "A".into()), ("tag", "x".into())]);
         let b = attrs(&[("tag", "y".into()), ("station", "B".into())]);
-        let Err(crate::Error::Core(e)) = combined(&[&a, &b], "time", &[0, 3]) else {
+        let merged = |conflict| combined(&[&a, &b], "time", &[0, 3], conflict);
+        let Err(crate::Error::Core(e)) = merged(Conflict::Raise) else {
             panic!("a conflict");
         };
         assert_eq!(e.kind(), Kind::AttributeMerge);
@@ -153,6 +168,16 @@ mod tests {
             e.message().contains("['station', 'tag']"),
             "{}",
             e.message()
+        );
+        let dropped = merged(Conflict::Drop).unwrap();
+        assert_eq!(
+            (dropped.get("station"), dropped.get("tag")),
+            (None, Some(&"".into()))
+        );
+        let first = merged(Conflict::KeepFirst).unwrap();
+        assert_eq!(
+            (first.get("station"), first.get("tag")),
+            (a.get("station"), a.get("tag"))
         );
     }
 
@@ -168,10 +193,10 @@ mod tests {
             ("data_id", "2".into()),
             ("origin_id", "o".into()),
         ]);
-        let out = combined(&[&a, &b], "time", &[0, 3]).unwrap();
+        let out = combined(&[&a, &b], "time", &[0, 3], Conflict::Raise).unwrap();
         assert_eq!(out.get("history"), a.get("history"));
         assert_eq!(out.get("origin_id"), Some(&Value::from("o")));
-        let swapped = combined(&[&b, &a], "time", &[0, 3]).unwrap();
+        let swapped = combined(&[&b, &a], "time", &[0, 3], Conflict::Raise).unwrap();
         assert_ne!(out.get("data_id"), swapped.get("data_id"));
         assert!(!out.is_complete());
     }
@@ -180,7 +205,7 @@ mod tests {
     fn a_member_naming_no_data_leaves_the_merge_none() {
         let a = attrs(&[("data_id", "1".into())]);
         let b = attrs(&[("data_id", "".into())]);
-        let out = combined(&[&a, &b], "time", &[0, 3]).unwrap();
+        let out = combined(&[&a, &b], "time", &[0, 3], Conflict::Raise).unwrap();
         assert_eq!(out.get("data_id"), Some(&Value::from("")));
     }
 }

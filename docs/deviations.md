@@ -332,6 +332,12 @@ dascore's planner places the rows of a dimension stated in units of one dimensio
 
 Tests: `tests/rust_api/test_merge.py::TestDeviations::test_units_needing_conversion_are_declined`, `tests/rust_api/test_merge.py::TestDeviations::test_units_the_core_leaves_to_pint_are_declined`, `tests/rust_api/test_merge.py::TestMerged::test_units_no_member_converts`, `crates/dasrust/tests/merge.rs::only_an_output_whose_members_would_be_converted_is_declined`, `crates/dasrust/tests/merge.rs::a_grid_in_units_only_pint_reads_is_declined_where_its_id_needs_them`.
 
+### A merge declines data in several units
+
+Under `conflict="drop"` and `"keep_first"` dascore converts the data of members stated in other units to the first one's. The Rust API converts no data until L5, so it declines the merge when planning. It also declines, when it is read, an output some of whose members state no data units, which dascore gives the first units stated.
+
+Test: `tests/rust_api/test_merge.py::TestConflict::test_units_of_the_data`.
+
 ### A merge declines members of several dtypes
 
 Members holding data of several dtypes are refused as `Error::Unmerged`, where dascore promotes them to a common one (float32 beside float64 gives float64). The Rust API reads and joins data lazily in the members' own dtype.
@@ -355,6 +361,12 @@ Test: `tests/rust_api/test_merge.py::TestDeviations::test_coordinates_keep_the_f
 Where a member's attrs hold no `data_id`, the merged patch holds none, where dascore gives it a random one, as for select (above).
 
 Test: `tests/rust_api/test_merge.py::TestDeviations::test_a_member_of_no_data_id_makes_none`.
+
+### A merge does not warn of the coordinates its policy settles
+
+Under `conflict="drop"` and `"keep_first"` dascore warns which coordinates it left out or kept the first patch's of. The Rust API issues no warnings.
+
+Test: `tests/rust_api/test_merge.py::TestDeviations::test_settled_coordinates_do_not_warn`.
 
 ### A merge of differing histories does not warn
 

@@ -42,9 +42,15 @@ impl Patch {
         })))
     }
 
-    /// This patch with other data of its shape.
+    /// This patch with other data of its shape. Nothing says the data are
+    /// the ones the attrs' data id names, so it is left out and the attrs
+    /// raw, where dascore gives a random one.
     pub fn with_data(&self, data: Data) -> Result<Patch> {
-        Patch::new(data, self.0.coords.clone(), self.0.attrs.clone())
+        let mut attrs = self.0.attrs.clone();
+        if attrs.get("data_id").is_some() {
+            attrs.insert("data_id", "");
+        }
+        Patch::new(data, self.0.coords.clone(), attrs)
     }
 
     pub fn dims(&self) -> &[String] {

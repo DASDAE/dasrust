@@ -57,6 +57,7 @@ dascore stamps a new `data_id` on the patch each of these makes, and keeps `orig
 - **A window of a window** is counted from the patch it was taken of, as dascore counts an in-memory window.
 - **Transpose:** the same order gives the patch itself; another is derived from transpose's operation id, `...` spelled `{"$ellipsis": true}`.
 - **update_attrs:** a change of any value but `origin_id`, `data_id` and `history` is derived from update_attrs's operation id over those values; a `data_id` given is taken as it is.
+- **with_data:** nothing says other data are the ones the attrs' data id names, so `Patch::with_data` empties it and leaves the attrs raw, where dascore's `update(data=...)` gives a random one.
 - **No data id:** attrs holding none are left without one, where dascore gives a random one.
 
 Differences from dascore, which the parity tests leave out:

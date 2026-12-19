@@ -4,6 +4,12 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ## [Unreleased]
 
+### Rust API
+
+- `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given.
+- `Patch::write_sac` and `write_sac_files`: SAC 6 or 7, a file a channel.
+- `Error::Unwritable`: what a format does not hold is refused, never dropped or rounded unless asked (`round_times`, `round_samples`).
+
 ## [0.0.1] - 2026-12-19
 
 The first release.

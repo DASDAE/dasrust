@@ -7,7 +7,7 @@
 - **It is** the surface a Rust crate pins: five types (`Patch`, `Data`, `Attrs`, `Spool`, `Error`), constructors for the coordinates a caller states, selection by value and by sample, transposes and attrs updates, and memory spools. It has no pyo3; it builds on the core's data model and kernels and forwards the core's other features under their names (`docs/design/features.md`).
 - **Its logic is the core's.** Python-free orchestration that the core lacks (select across a manager, reads, building spools) is written in the core, and the facade calls it. Until A2 merges, select's orchestration and the ids it stamps live in the facade (`select.rs`, `ids.rs`), marked to move to the core's `manager::query`. The label and manager builders moved into the core proper (`StringCoord::of_labels`, `manager::build::of_coords`), and the readers' builders call them.
 - **It is not** a Python API, and it does not replace the bindings (section 4).
-- **Not yet:** directory spools (P2b), masks, value arrays and relative selects, DASDAE reads, writers, units beyond reading a `*_units` query (patches' units are strings), processing.
+- **Not yet:** directory spools (P2b), masks, value arrays and relative selects, DASDAE reads, writers other than miniSEED's and SAC's, units beyond reading a `*_units` query (patches' units are strings), processing.
 
 ## 2. The types
 
@@ -157,6 +157,34 @@ The merge needs only the `spool` feature. It plans with dascore's config default
 
 Cost (2026-12-19, release, best of 25, a shared 24-core machine): a spool of seis's day, 24 hour-long 100 Hz float32 traces at each of 50 stations (1,200 members, each with the five NSLC text coordinates, over one shared array), merges into a spool of 50 outputs in 4 ms, `Spool::new` before it (1.5 ms) not counted: it plans over the rows the view already holds, and assembles nothing. Reading every output by `iter`, each assembled with its data unread, takes 2.3 ms more, and `load_all`, 1.7 GB, 111 ms. Where the odd hours start a tenth of a sample late, so the grid moves a label of every output, the merge takes as long, and reading the outputs costs what it does on the grid (3 runs each at a load of 8-10): `get` 52-60 µs, `iter` 2.6-3.1 ms, `load_all` 94-116 ms, where on the grid they took 56-83 µs, 2.9-3.7 ms and 99-246 ms. The regrid id, which hashes an output's 8.64 million labels, is worked out when its attrs are first read: 16-23 ms with its blocks on the pool, and 0.13 ms for that output read again.
 
+### 2.9 Writes
+
+`Patch::write_mseed(path, &Mseed)` and `Spool::write_mseed` write a miniSEED file, `Patch::write_sac(path, &Sac)` a SAC file of one channel, and `Patch::write_sac_files(dir, &Sac)` one a channel, named `NET.STA.LOC.CHA.sac`. Each of the first three has a form taking any `io::Write` (`write_mseed_to`, `write_sac_to`). They are the inverse of the readers: what `read` made of a file is written back as it was, and any other patch is written where the format holds it. What it does not hold is refused with `Error::Unwritable { format, why }`, never dropped or rounded: `why` names the channel, the first sample or time that does not fit, and the version or option that takes it.
+
+The formats are the core's, beside their readers (`io::kernels::mseed::write`, `io::kernels::sac::write`), and each checks what it made with the reader's own code before it goes out: the header of every miniSEED record, and whether it continues the ones before; the times, the source id and the grid of a SAC header. The facade (`write/`) takes a patch apart into traces and puts the file in its place. A file is written whole under a name of its own in the same folder and then moved over the path, so a refusal or a failure leaves what was there; a symbolic link is followed. A spool's members are read one at a time, and a lazy patch stays unread.
+
+**What is written of a patch.**
+
+- **Dimensions** are `channel` and `time`, in either order, or `time` alone. Times are evenly spaced and run forward; SAC also takes times from a reference unknown (durations).
+- **Codes** come from the text coordinates along `channel` that a read makes (`source_id`, `network`, `station`, `location`, `seed_channel`), or where there is none from the attr of the name. A source id need not be stated; stated, it must be the one the codes make, or in version 3 one they are read from. miniSEED needs a channel code. Version 2 holds 2, 5, 2 and 3 characters of them, version 3 source ids of 63; SAC holds 8 of each code, and may lack them all.
+- **Samples.** miniSEED holds int32, float32 and float64. Narrower integers are written as int32, and wider ones where every value fits. SAC holds float32. Integers are written where float32 holds every one exactly, as it does up to 2^24; others, and float64, where `Sac::round_samples` is set.
+
+**What is not read back.** The samples, times and codes are read as they were, but for these:
+
+- channel numbers and their order: a read numbers a file's sources from 0 by station and source id;
+- grouping: miniSEED is read into a patch for each network, location and channel code, with a row a station; a source's contiguous members are read as one stretch where they share a step, an encoding and a type; members that overlap are read in pieces, every sample there;
+- integer types, read as int32 in miniSEED and as float32 in SAC;
+- every other coordinate and attr, the units, history and ids among them, and the order of the dimensions;
+- some labels, read a nanosecond off where no decimal rate makes the step: miniSEED states the rate, and one sample every 0.3 s is 3.3333333333333335 Hz.
+
+**Times.** Version 2 of miniSEED states a record's start to the microsecond, and the rate as a ratio of integers up to 32,767 or in single precision. Records are cut where the next starts a whole number of microseconds after the first, so a rate such as 1024 Hz needs no rounding. Version 6 of SAC states the step in single precision, and is read back exactly for a step of 0.01 s but not of 1/30 s. Version 3 and version 7 hold double precision. `round_times(true)` writes what the version does not hold rounded: in version 2 each record's start to the nearest microsecond, so a file may be read back in pieces, a record each, off by half a microsecond and by what the rate is rounded by over a record; in version 6 the step by up to 6 parts in 10^8. A sample that would come nearer its neighbour's time is refused still.
+
+**Versions.** The defaults are the ones every program reads, version 2 and version 6. obspy 1.5.2 reads neither of the others: it finds no format in a miniSEED 3 file, fails on its first record when told `format="MSEED"`, and refuses a SAC 7 file for its size, with the footer. `tests/rust_api/test_write.py` holds this, so a later obspy that reads them shows there.
+
+**Not read by `read` yet.** A version 2 file whose first record has a blank network or station code, or a lower-case one, is not recognised as miniSEED by dascore's detection, which `read` follows (#29); it is written, as other programs read it. A trace whose rate has so many digits that its grid cannot be counted is refused, as neither reads one (#30).
+
+`crates/dasrust/tests/write.rs` checks round trips, options, refusals and their messages, files, and seeded patches of any rate, start, length and size of sample, each of which is read back as it was or refused. `tests/rust_api/test_write.py` reads the files with dasrust, dascore, obspy and the C library, and writes again each file the readers' tests make.
+
 ## 3. What seis can pin
 
 seis takes a release from crates.io from 0.0.1 on (`docs/releasing.md`), or pins a commit of this repository. Releases before 0.1 may change any of this; `CHANGELOG.md` lists each change.
@@ -179,6 +207,7 @@ seis takes a release from crates.io from 0.0.1 on (`docs/releasing.md`), or pins
 - **Re-exported from the core:** `Coord`, `CoordManager`, `CoordDType`, `DType`, `Region`. Their methods are the core's, which follows dascore's Python and may change; use them through this crate's functions, `Coordinate` for a coordinate's labels.
 - **Stable from P2a:** `Spool` (`new`, `len`, `is_empty`, `get`, `iter`, `select`, `iselect`, `load_all`, `Clone`) and `Query::Value`.
 - **Added by P2c, not yet stable:** `Spool::merge(dim)` and `merge_with(dim, &Merge)`; `Merge`, `#[non_exhaustive]`, built from `Default` by its builder methods, and `Tolerance`, `Conflict` and `Missing`, non-exhaustive; `Error::Unmerged { why, output }` and `Error::NeedsDascore { why }`, non-exhaustive.
+- **Added by writes, not yet stable:** `Patch::write_mseed`, `write_mseed_to`, `write_sac`, `write_sac_to` and `write_sac_files`; `Spool::write_mseed` and `write_mseed_to`; `Mseed` and `Sac`, `#[non_exhaustive]`, built from `Default` by their builder methods, and `MseedEncoding`, non-exhaustive; `Error::Unwritable { format, why }`, non-exhaustive.
 - **Not stable:** `Data::lazy` and `Recipe`, which readers use; `relation`, hidden, the relation a memory spool of Rust patches reads, for the parity tests; `KINDS` and `SAMPLING_TOLERANCE`, hidden, the config a merge plans with, for its guard test; `READERS`, `Reader`, `Snapped`, `detection_order`, `base_attrs` and `MAX_SHIFT`, the tables reads follow, published for the parity tests.
 
 ## 4. Two implementations until the bindings move

@@ -11,12 +11,11 @@ workspace = true
 [dependencies]
 arrow-array = { version = "60.1", optional = true }
 arrow-buffer = { version = "60.1", optional = true }
-arrow-schema = "60.1"
 arrow-select = { version = "60.1", optional = true }
 blake2 = "0.10.6"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
-# HDF5 read without the C library: lock-free, read-only.
-flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+# HDF5 read without the C library: lock-free, read-only, inflating with
+# flate2's Rust backend.
 hdf5-reader = { version = "0.13.0", default-features = false, optional = true }
 # MiniSEED 2 and 3 records: EarthScope's pure-Rust port of libmseed, the
 # library dascore's reader binds.
@@ -64,7 +63,7 @@ kernels = ["dep:arrow-buffer", "dep:libc", "dep:ndarray", "dep:realfft", "dep:ru
 readers = ["kernels", "dep:libmseed"]
 # HDF5 read without the C library, and the HDF5 formats' detectors and
 # kernels on it.
-hdf5 = ["readers", "dep:flate2", "dep:hdf5-reader"]
+hdf5 = ["readers", "dep:hdf5-reader"]
 # The pool's threads, on rayon. Without it, or on wasm, which has no
 # threads, the pool is the calling thread, with the same results; a wasm
 # build leaves it off so as not to build rayon.

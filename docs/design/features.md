@@ -8,7 +8,7 @@
 | `index` | `index`, a directory's index in SQLite, holding the catalog's relation | `spool` | `rusqlite`, SQLite bundled (C) |
 | `kernels` | `kernels`, the compute kernels; the lazy fill that runs them (`lazy::fill`, `jobs`, `chain_jobs`, `output`) | | `ndarray`, `realfft`, `rustfft`, `arrow-buffer` |
 | `readers` | `io`: detection, and the native kernels of the formats read as bytes (MiniSEED, SAC, SEG-Y, TDMS) | `kernels` | `libmseed` |
-| `hdf5` | `io::h5`, HDF5 read without the C library; the HDF5 formats' detectors and kernels (`io::detect::hdf5`, `io::kernels::hdf5`) | `readers` | `hdf5-reader`, `flate2` |
+| `hdf5` | `io::h5`, HDF5 read without the C library; the HDF5 formats' detectors and kernels (`io::detect::hdf5`, `io::kernels::hdf5`) | `readers` | `hdf5-reader` |
 | `parallel` | the pool's threads, and the kernels' parallel paths | | `rayon` (and ndarray's parallel iterators) |
 
 The build without features holds the data model: coordinates, managers, values, the pool, and lazy recipes, which compose without reading. Spools are `spool`'s: a crate that reads and computes on patches leaves Arrow out. The index needs the catalog's relation and the recipes' rows and sources, not the fill, so it implies `spool` alone.

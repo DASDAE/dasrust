@@ -67,6 +67,20 @@ pub(crate) fn iselect_operation(queries: &[(&str, Samples)]) -> String {
     operation("select", params)
 }
 
+/// The id of `transpose(*dims)`, `...` standing for the dimensions not
+/// named; none given is its default.
+pub(crate) fn transpose_operation(dims: &[&str]) -> String {
+    let dim = |d: &&str| match *d {
+        "..." => tagged("$ellipsis", Json::Bool(true)),
+        name => Json::str(name),
+    };
+    let params = match dims {
+        [] => vec![],
+        dims => vec![("dims".into(), Json::List(dims.iter().map(dim).collect()))],
+    };
+    operation("transpose", params)
+}
+
 /// `operation_id(name, params)`.
 fn operation(name: &str, params: Vec<(String, Json)>) -> String {
     let payload = vec![

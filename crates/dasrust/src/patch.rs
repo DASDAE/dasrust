@@ -106,6 +106,51 @@ impl Patch {
         self.narrowed(coords, indexers, || ids::iselect_operation(queries))
     }
 
+    /// The patch with its dimensions in this order (`Patch.transpose`),
+    /// `"..."` standing for those not named and none given reversing them;
+    /// the data's axes are permuted, not copied.
+    pub fn transpose(&self, dims: &[&str]) -> Result<Patch> {
+        let mut unknown: Vec<&str> = (dims.iter().copied())
+            .filter(|d| *d != "..." && !self.dims().iter().any(|x| x == d))
+            .collect();
+        if !unknown.is_empty() {
+            unknown.sort();
+            unknown.dedup();
+            let mut held = self.dims().to_vec();
+            held.sort();
+            let message = format!(
+                "Dimension(s) {} not found in Patch dimensions: {}",
+                py_list(&unknown),
+                py_list(&held)
+            );
+            return Err(Error::select(Kind::Parameter, message));
+        }
+        let given: Vec<Option<String>> = (dims.iter())
+            .map(|d| (*d != "...").then(|| d.to_string()))
+            .collect();
+        let before = Arc::new(self.0.coords.clone());
+        let after = reshape::transpose(&before, &given)?;
+        if Arc::ptr_eq(&before, &after) {
+            return Ok(self.clone());
+        }
+        let order: Vec<usize> = (after.dims.iter())
+            .map(|d| {
+                self.dims()
+                    .iter()
+                    .position(|x| x == d)
+                    .expect("a dimension")
+            })
+            .collect();
+        let data = self.0.data.transposed(&order)?;
+        let operation = ids::transpose_operation(dims);
+        let attrs = ids::restamped(&self.0.attrs, |base| ids::derived(base, &operation));
+        Ok(Patch(Arc::new(Inner {
+            coords: Arc::unwrap_or_clone(after),
+            attrs,
+            data,
+        })))
+    }
+
     /// Refuse names no coordinate has (`_check_coord_names`).
     fn known<'a>(&self, names: impl Iterator<Item = &'a str>) -> Result<()> {
         let mut unknown: Vec<&str> = names.filter(|n| self.0.coords.entry(n).is_none()).collect();
@@ -385,6 +430,48 @@ mod tests {
         let out = patch.select(&queries).unwrap();
         let expected = ids::derived("base", &ids::select_operation(&queries));
         assert_eq!(data_id(&out), Some(&Value::from(expected)));
+    }
+
+    #[test]
+    fn a_transpose_permutes_the_axes_in_place() {
+        let patch = identified();
+        let out = patch.transpose(&[]).unwrap();
+        assert_eq!(out.dims(), ["time", "channel"]);
+        assert_eq!(out.shape(), [4, 3]);
+        let view = out.view::<f32>().unwrap();
+        assert_eq!(view[[1, 2]], 9.0);
+        assert_eq!(view.as_ptr(), patch.view::<f32>().unwrap().as_ptr());
+        assert_eq!(out.coords().coord("station").unwrap().shape(), [3]);
+        let expected = ids::derived("base", &ids::transpose_operation(&[]));
+        assert_eq!(data_id(&out), Some(&Value::from(expected)));
+        let last = patch.transpose(&["...", "channel"]).unwrap();
+        assert_eq!(last.dims(), ["time", "channel"]);
+        let unmoved = patch.transpose(&["channel", "..."]).unwrap();
+        assert!(Arc::ptr_eq(&unmoved.0, &patch.0));
+    }
+
+    #[test]
+    fn a_lazy_transpose_stays_lazy() {
+        let constant = Source::Constant(Constant {
+            value: Num::PyFloat(1.5),
+            dtype: CoordDType::native(f64::dtype()),
+        });
+        let recipe = Recipe::of_source(constant, vec![3, 4], vec![0, 0], vec![3, 4]);
+        let patch = Patch::new(Data::lazy(recipe).unwrap(), coords(), Attrs::new()).unwrap();
+        let out = patch.transpose(&["time", "channel"]).unwrap();
+        assert!(!out.is_loaded());
+        assert_eq!(out.view::<f64>().unwrap().shape(), [4, 3]);
+    }
+
+    #[test]
+    fn a_transpose_of_unknown_or_missing_dimensions_is_refused() {
+        let patch = counted(Attrs::new());
+        assert_eq!(
+            refused(patch.transpose(&["depth", "time"])),
+            Kind::Parameter
+        );
+        assert_eq!(refused(patch.transpose(&["time"])), Kind::Parameter);
+        assert_eq!(refused(patch.transpose(&["time", "time"])), Kind::Parameter);
     }
 
     #[test]

@@ -280,6 +280,20 @@ impl Data {
         Data::of_dense(gathered(part.loaded()?, &picks), self.dtype().clone())
     }
 
+    /// The samples with their axes in `order` (numpy's `transpose`): the
+    /// recipe's axes permuted, and the array in memory viewed again.
+    pub(crate) fn transposed(&self, order: &[usize]) -> Result<Data> {
+        let axes: Vec<i64> = order.iter().map(|&a| a as i64).collect();
+        let shape = order.iter().map(|&a| self.shape[a]).collect();
+        let dense = self.loaded.get().map(|d| {
+            let shape = order.iter().map(|&a| d.shape[a]).collect();
+            let strides = order.iter().map(|&a| d.strides[a]).collect();
+            Dense::viewing(d.buffer.clone(), d.offset, shape, strides, d.itemsize)
+                .expect("the same elements, in another order")
+        });
+        Ok(Data::of(self.recipe.transpose(&axes)?, shape, dense))
+    }
+
     fn loaded(&self) -> Result<&Dense> {
         if let Some(dense) = self.loaded.get() {
             return Ok(dense);
@@ -603,6 +617,16 @@ mod tests {
         let data = Data::from_vec(vec![1.0f64; 6], vec![2, 3]).unwrap();
         let out = data.taken(&[Indexer::Positions(vec![]), Indexer::Positions(vec![2, 0])]);
         assert_eq!(out.unwrap().shape(), [0, 2]);
+    }
+
+    #[test]
+    fn a_transpose_views_the_same_memory() {
+        let data = Data::from_vec((0..6).collect::<Vec<i64>>(), vec![2, 3]).unwrap();
+        let out = data.transposed(&[1, 0]).unwrap();
+        let view = out.view::<i64>().unwrap();
+        assert_eq!(view.shape(), [3, 2]);
+        assert_eq!(listed(view.view()), [0, 3, 1, 4, 2, 5]);
+        assert_eq!(view.as_ptr(), data.view::<i64>().unwrap().as_ptr());
     }
 
     #[test]

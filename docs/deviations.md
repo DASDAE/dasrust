@@ -341,6 +341,12 @@ dascore's `LazyArray` cannot be pickled (its recipe table holds a `mappingproxy`
 
 Test: `tests/lazy/test_deviations.py::TestPickling::test_pickles_where_dascore_refuses`.
 
+### A lazy rechunk's piece of one member states its window pending
+
+Under dascore's lazy backend, a chunk's output that is a window of one member (a piece of a file, `spool.set_backend("lazy").chunk(time=1)[1]`) holds dascore's lazy array of the member with the window as one step pending: `len(patch.data.chain)` is 1, and the patch prints `1 operation pending`. dascore's holds a recipe of the window, with none pending. dasrust reads such a member as a patch and cuts it; an output of several members it lays out from their rows as one recipe, as dascore does. Their values are the same.
+
+Test: `tests/lazy/test_deviations.py::TestLazyRechunk`.
+
 ### A merge whose index rows an update replaced refuses the read
 
 A chunk's output merged from one index's rows holds, for each member, only its row of that index, and its fill reads the rows its window touches. A row an update took away since (its file removed, or changed and indexed again under a new row) makes the fill raise `PatchError`, saying the index no longer holds it, where dascore's merge, holding each member's path, reads the file as it is then (and fails as its reader fails on a file that is gone). A file rewritten without an update reads its new samples in both, by its row. A file an update recorded as moved keeps its row, so the member reads it where it now is, where dascore's reads whatever is at the old path.

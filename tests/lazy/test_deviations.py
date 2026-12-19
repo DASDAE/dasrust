@@ -100,6 +100,28 @@ class TestRowsReadLazily:
             np.asarray(patch.data)
 
 
+class TestLazyRechunk:
+    """A lazy rechunk's piece of one member states its window as pending."""
+
+    def test_window_pending(self, tmp_path):
+        """The piece holds its member's lazy array with the window as one step
+        pending, where dascore's holds a recipe of the window with none; their
+        values are the same.
+        """
+        pieces = []
+        for dc in (dasrust, dascore):
+            folder = tmp_path / dc.__name__
+            folder.mkdir()
+            dascore.write(dascore.get_example_patch(), folder / "a.h5", "DASDAE")
+            spool = dc.spool(folder).update(progress=None).set_backend("lazy")
+            pieces.append(spool.chunk(time=1)[1])
+        ours, theirs = pieces
+        assert len(ours.data.chain) == 1 and len(theirs.data.chain) == 0
+        assert "1 operation pending" in str(ours)
+        assert "0 operations pending" in str(theirs)
+        np.testing.assert_array_equal(ours.load().data, theirs.load().data)
+
+
 class TestZeroWidthText:
     """A recipe of a text dtype of no width."""
 

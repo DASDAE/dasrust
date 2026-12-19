@@ -161,12 +161,14 @@ impl Spool {
     /// when asked for; a file changed since it was indexed gives the error
     /// its read gives now (`Error::Io` where it is gone,
     /// `Error::Unsupported`, `Error::Undecided` or `Error::Declined` where no
-    /// kernel reads it), or `Kind::MissingPatch` where it is read but no
-    /// longer holds the member's patch. `skipped` lists the files that give
-    /// no member. Its files are read under the decode the index records, or
-    /// dascore's defaults where there is none, and the index map is
-    /// dascore's default: `open_with(dir, &Open::default())`. Needs the
-    /// `index` feature, which is not a default (`features = ["index"]`).
+    /// kernel reads it), `Error::Declined` too where it is of another format
+    /// now or holds several patches for the member's one, or
+    /// `Kind::MissingPatch` where it no longer holds the member's patch.
+    /// `skipped` lists the files that give no member. Its files are read
+    /// under the decode the index records, or dascore's defaults where there
+    /// is none, and the index map is dascore's default:
+    /// `open_with(dir, &Open::default())`. Needs the `index` feature, which
+    /// is not a default (`features = ["index"]`).
     pub fn open(dir: impl AsRef<Path>) -> Result<Spool> {
         Spool::open_with(dir, &Open::default())
     }

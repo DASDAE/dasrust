@@ -324,8 +324,9 @@ impl Spool {
     /// `Kind::MissingPatch` where none is: with dascore's message where a
     /// selection left it no sample its row could not tell of (a file of
     /// times of no step whose gap the selection falls in), as dascore's
-    /// `spool[i]` raises, and naming the file and the patch where its file
-    /// no longer holds it, as one rewritten since its index was updated.
+    /// `spool[i]` raises, and naming the file and the patch where its file,
+    /// rewritten in its format since its index was updated, no longer holds
+    /// it. A file of another format now is `Error::Declined`.
     pub fn get(&self, index: usize) -> Result<Patch> {
         let rows = self.realized()?;
         if index >= rows.len() {

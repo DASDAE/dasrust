@@ -77,6 +77,18 @@ pub fn key(source: &Named, ordinal: usize, count: usize) -> String {
     }
 }
 
+/// The places among a read's patches of those a row's `key` names, as
+/// dascore's reads keep them: each patch under its own key, else its
+/// position; every one under no key, which a file's one patch records.
+pub fn keyed(found: &[Found], key: &str) -> Vec<usize> {
+    let named = |k: &usize| match found[*k].source.key() {
+        "" => k.to_string() == key,
+        own => own == key,
+    };
+    let each = 0..found.len();
+    each.filter(|k| key.is_empty() || named(k)).collect()
+}
+
 /// One patch's record (`patch_record`).
 fn patch(found: &Found, ordinal: usize, count: usize) -> Result<Patch> {
     let coords = found.patch.coords();

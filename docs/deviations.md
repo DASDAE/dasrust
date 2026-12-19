@@ -322,9 +322,9 @@ Test: `tests/rust_api/test_index.py::TestSkipped::test_unreadable_folder`.
 
 ### A missing member is skipped with no warning
 
-dascore's iteration of a spool skips each member whose read raises `MissingPatchError`, warning "Skipping patch at index k (see #583): …": one a selection left with no sample, and one whose file, rewritten in its format since the index was updated, no longer holds the patch its row names, which dascore's `spool[k]` gives as "No patch remained after applying load filters; the requested range may have trimmed it to nothing." The Rust API's `iter` and `load_all` skip the same members, with no warning. Its `get` gives `Kind::MissingPatch`: dascore's message for the first, and for the second the file and the patch it no longer holds, saying to update the spool.
+dascore's iteration of a spool skips each member whose read raises `MissingPatchError`, warning "Skipping patch at index k (see #583): …": one a selection left with no sample, and one whose file, rewritten in its format since the index was updated, no longer holds the patch its row names, which dascore's `spool[k]` gives as "No patch remained after applying load filters; the requested range may have trimmed it to nothing." The Rust API's `iter` and `load_all` skip the same members, with no warning. Its `get` gives `Kind::MissingPatch`: dascore's message for the first, and for the second the file and the patch it no longer holds, saying to update the spool. A file of another format now, or one of several patches where the index recorded its one, is missing in neither library: dascore raises, its reader of the recorded format refusing the file or "Patch could not be uniquely resolved after applying load filters.", and the Rust API gives `Error::Declined`, saying what the file holds and what its index recorded.
 
-Tests: `tests/rust_api/test_index.py::TestSelect::test_a_member_a_selection_empties` and `::test_a_member_its_file_no_longer_holds`.
+Tests: `tests/rust_api/test_index.py::TestSelect::test_a_member_a_selection_empties`, `::test_a_member_its_file_no_longer_holds`, `::test_a_member_of_a_rewritten_file` and `::test_a_member_whose_file_is_of_another_format`.
 
 ### A merge declines an output whose members it would convert
 

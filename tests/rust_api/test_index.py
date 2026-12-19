@@ -317,6 +317,34 @@ def _selected(spool, selects):
     return spool
 
 
+def _channels(names):
+    """A MiniSEED file of a source of each channel, by its last letter: in
+    version 2, or 3 where it is lower case, each of a length of its own.
+    """
+    return b"".join(
+        MSEED.trace(
+            sid=f"FDSN:XX_ANMO_00_H_H_{name.upper()}",
+            count=100 * ord(name.upper()),
+            version=3 if name.islower() else 2,
+        )
+        for name in names
+    )
+
+
+# A file's channels as indexed and as rewritten since, and what each of its
+# members, the indexed channels in order, is then.
+REWRITTEN = {
+    "another for its one": ("A", "C", ["C"]),
+    "another version": ("A", "a", ["A"]),
+    "an earlier version": ("a", "A", ["A"]),
+    "several for its one": ("A", "AB", ["error"]),
+    "one of several left": ("AB", "B", ["missing", "B"]),
+    "another for several": ("AB", "C", ["missing", "missing"]),
+    "another for one of several": ("AB", "CB", ["missing", "B"]),
+    "several swapped": ("AB", "BA", ["A", "B"]),
+}
+
+
 class TestSelect:
     """A directory spool's selects keep and cut the members dasrust's do."""
 
@@ -429,6 +457,76 @@ class TestSelect:
             assert len(rust) == len(iterated)
             for got, patch in zip(rust, iterated, strict=True):
                 MERGE._assert_same(got, patch)
+
+    def test_a_member_whose_file_is_of_another_format(self, tmp_path):
+        """A file replaced by one of another format since the index was
+        updated is no missing member: dascore hands it to the recorded
+        format's reader, which raises, and its iteration does not skip it,
+        nor dasrust's. The Rust API declines it, naming both formats, and
+        its iteration and load of every member give the error.
+        """
+        root = tmp_path / "replaced"
+        root.mkdir()
+        _trace(root / "a.mseed", "ANMO", "HHZ", 0)
+        _trace(root / "b.mseed", "ANMO", "BHN", 0)
+        _python(root)
+        dc.spool(root).update(progress=None)
+        SAC.write(root / "a.mseed")
+        for library in (dc, dasrust):
+            spool = library.spool(root)
+            at = list(spool.get_contents()["source_path"]).index("a.mseed")
+            for read in (lambda spool=spool, at=at: spool[at], lambda s=spool: list(s)):
+                with pytest.raises(Exception, match="No miniSEED data") as raised:
+                    read()
+                assert not isinstance(raised.value, MissingPatchError)
+        maps = dc.get_config().directory_index_map_dir
+        each = RUST.open_spool(root, [], False, maps, None, "each")["answers"]
+        refused = [p for p in each if isinstance(p, Exception)]
+        assert len(each) == 2
+        assert [type(e) for e in refused] == [ValueError]
+        assert str(refused[0]) == (
+            f"{root / 'a.mseed'} was not read: it is SAC 6 now, where its index "
+            "recorded MSEED 2; update the spool to index it again."
+        )
+        for by in ("iter", "load_all"):
+            with pytest.raises(ValueError, match="it is SAC 6 now"):
+                RUST.open_spool(root, [], False, maps, None, by)
+
+    @pytest.mark.parametrize("case", REWRITTEN)
+    def test_a_member_of_a_rewritten_file(self, tmp_path, case):
+        """Each member of a file rewritten in its format since the index was
+        updated is what dascore's spool makes of it: the patch its row's key
+        names, read as the version recorded, its data id among its attrs; a
+        missing patch where none is left; an error where the row records the
+        file's one patch and the file now holds several.
+        """
+        before, after, outcomes = REWRITTEN[case]
+        root = tmp_path / "rewritten"
+        root.mkdir()
+        path = root / "a.mseed"
+        path.write_bytes(_channels(before))
+        _python(root)
+        dc.spool(root).update(progress=None)
+        path.write_bytes(_channels(after))
+        maps = dc.get_config().directory_index_map_dir
+        rust = RUST.open_spool(root, [], False, maps, None, "each")["answers"]
+        found = []
+        for library in (dc, dasrust):
+            spool = library.spool(root)
+            assert len(rust) == len(spool)
+            for k, got in enumerate(rust):
+                try:
+                    patch = spool[k]
+                except Exception as error:
+                    missing = isinstance(error, MissingPatchError)
+                    assert isinstance(got, Exception)
+                    assert isinstance(got, MissingPatchError) == missing
+                    found.append("missing" if missing else "error")
+                    continue
+                np.testing.assert_array_equal(got["data"], np.asarray(patch.data))
+                assert got["attrs"]["data_id"] == patch.attrs.data_id
+                found.append(patch.attrs.tag[-1])
+        assert found == outcomes * 2
 
     def test_counted_without_members(self, traces):
         """A select counts the rows it keeps, no member made."""

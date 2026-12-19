@@ -287,11 +287,17 @@ impl Indexed {
     /// this read made. A row of an index that records no reader of its
     /// source, as one of version 3 before an update, whose file no kernel
     /// reads, is dascore's reader's, and missing here (`Kind::MissingPatch`),
-    /// as an update that records the reader leaves it out.
+    /// as an update that records the reader leaves it out. A file of another
+    /// format now is declined, as dascore's reader of the recorded format,
+    /// which it hands the file to, refuses it, and so is one that holds
+    /// several patches where the row records one, which dascore's resolver
+    /// refuses. One that states another version of its format is read as the
+    /// version recorded, as there.
     pub fn patch(&self, held: &Held) -> Result<Patch> {
         let path = self.dir.file_path(held.path);
         let shift = self.shift.clone().unwrap_or_default();
-        let read = match read::file(&path, true, &shift) {
+        let recorded = Some((held.format, held.version));
+        let read = match read::file_as(&path, true, &shift, recorded) {
             Err(e @ (Error::Declined { .. } | Error::Unsupported { .. }))
                 if self.dir.read(|c| sync::reader_unknown(c, held.path))? =>
             {
@@ -304,23 +310,36 @@ impl Indexed {
             }
             read => read?,
         };
-        let count = read.found.len();
-        let recorded = (held.format, held.version);
-        let same = (read.format, read.version.as_str()) == recorded;
-        let found = (read.found.into_iter().enumerate())
-            .find(|(k, f)| same && records::key(&f.source, *k, count) == held.key);
-        let Some((_, found)) = found else {
-            let msg = format!(
-                "{} no longer holds the {} {} patch {:?} its index recorded; update the \
-                 spool to index it again.",
-                path.display(),
-                held.format,
-                held.version,
-                held.key,
+        if read.format != held.format {
+            let why = format!(
+                "it is {} {} now, where its index recorded {} {}; update the spool to index \
+                 it again",
+                read.format, read.version, held.format, held.version,
             );
-            return Err(CoreError::text(Kind::MissingPatch, msg).into());
-        };
-        Ok(found.patch)
+            return Err(Error::Declined { path, why });
+        }
+        match records::keyed(&read.found, held.key)[..] {
+            [k] => Ok(read.found.into_iter().nth(k).expect("a patch read").patch),
+            [] => {
+                let msg = format!(
+                    "{} no longer holds the {} {} patch {:?} its index recorded; update the \
+                     spool to index it again.",
+                    path.display(),
+                    held.format,
+                    held.version,
+                    held.key,
+                );
+                Err(CoreError::text(Kind::MissingPatch, msg).into())
+            }
+            ref several => {
+                let why = format!(
+                    "it holds {} patches now, where its index recorded one; update the spool to \
+                     index it again",
+                    several.len()
+                );
+                Err(Error::Declined { path, why })
+            }
+        }
     }
 
     /// A row's member, once selected: the hive pairs its path states over

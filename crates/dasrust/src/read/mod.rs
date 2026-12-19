@@ -175,6 +175,18 @@ pub(crate) fn unbuilt_hdf5(name: &str, version: &str) -> bool {
 /// A file read under each format's default snap and `shift`, its file held
 /// for its patches' reads or not.
 pub(crate) fn file(path: &Path, hold: bool, shift: &Shift) -> Result<Read> {
+    file_as(path, hold, shift, None)
+}
+
+/// `file`, a file of the format `recorded` names read by its reader of the
+/// version beside it, whatever version it states now, as dascore reads a
+/// file under the format and version its index recorded.
+pub(crate) fn file_as(
+    path: &Path,
+    hold: bool,
+    shift: &Shift,
+    recorded: Option<(&str, &str)>,
+) -> Result<Read> {
     let file = Arc::new(open(path)?);
     // a stored array names its file in text, which loads open
     if file.path.to_str().is_none() {
@@ -182,6 +194,10 @@ pub(crate) fn file(path: &Path, hold: bool, shift: &Shift) -> Result<Read> {
     }
     let Some((name, version)) = detect(&file, path)? else {
         return Err(unsupported(path, "no reader claims it".into()));
+    };
+    let version = match recorded {
+        Some((format, version)) if format == name => version.to_string(),
+        _ => version,
     };
     let kernel = kernels::kernel(name, &version)
         .ok_or_else(|| unsupported(path, format!("{name} {version} has no native reader")))?;

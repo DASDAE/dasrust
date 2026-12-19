@@ -16,7 +16,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 - Directory spools, with the `index` feature (`features = ["index"]`, not a default): `Spool::open(dir)` and `open_with(dir, &Open)` open the index dasrust's Python keeps for the directory, in the same file, as it stands, or build one where there is none, and `Spool::update()` brings it up to date. An open writes nothing to an index that exists, whatever `Open` asks, and an update another update scanned again under another decode since the open is refused. They select, merge and load as memory spools do; `skipped()` lists the files that give no member, and why.
 - `Open`, `Decode`, `Skipped`, `Error::Decode`, `Kind::InvalidSpool` and `INDEX_VERSION`.
-- `iter` and `load_all` skip a missing member (`Kind::MissingPatch`), as dascore's iteration skips a `MissingPatchError`, but with no warning where dascore warns "Skipping patch at index k (see #583): …": one a selection left with no sample, and one whose file, rewritten since the index was updated, no longer holds its patch. `get` gives `Kind::MissingPatch` for it, and `Error::Io` naming the file where the file is gone.
+- `iter` and `load_all` skip a missing member (`Kind::MissingPatch`), as dascore's iteration skips a `MissingPatchError`, but with no warning where dascore warns "Skipping patch at index k (see #583): …": one a selection left with no sample, and one whose file, rewritten since the index was updated, no longer holds its patch. `get` gives `Kind::MissingPatch` for it. A file that is gone (`Error::Io`, naming it), is of another format now, or holds several patches where the index recorded one (`Error::Declined`, saying so) is an error they do not skip.
 
 ## [0.0.1] - 2026-12-19
 

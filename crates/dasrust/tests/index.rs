@@ -279,19 +279,79 @@ fn a_select_keeps_and_trims_members() {
     assert_eq!(late.get(0).unwrap().shape(), [2, 200]);
 }
 
+/// `MSEED`'s two records, their channels `first` and `second`: one patch
+/// of both stations where they are one channel, else one of each.
+fn channels(path: &Path, first: &[u8; 3], second: &[u8; 3]) {
+    let mut raw = fs::read(MSEED).unwrap();
+    raw[15..18].copy_from_slice(first);
+    raw[512 + 15..512 + 18].copy_from_slice(second);
+    fs::write(path, raw).unwrap();
+}
+
+/// A member whose file, rewritten in its format, holds no patch of its key
+/// is missing, and iteration skips it.
 #[test]
-fn a_member_whose_file_changed_since_the_open_is_missing() {
+fn a_member_its_file_no_longer_holds_is_missing() {
     let dir = directory("missing");
+    let file = dir.join("small.mseed");
+    channels(&file, b"HHZ", b"BHN");
     let spool = Spool::open(&dir).unwrap();
-    sac(&dir.join("small.mseed"), b"MSD     ", 0);
-    let Err(Error::Core(e)) = spool.get(2) else {
-        panic!("a file rewritten as another format holds no such patch");
+    assert_eq!(spool.len().unwrap(), 4);
+    channels(&file, b"HHZ", b"EHE");
+    let missing: Vec<String> = (0..4)
+        .filter_map(|k| match spool.get(k) {
+            Ok(_) => None,
+            Err(Error::Core(e)) if e.kind() == Kind::MissingPatch => Some(e.message()),
+            Err(e) => panic!("{e}"),
+        })
+        .collect();
+    let [why] = missing.as_slice() else {
+        panic!("one member is gone: {missing:?}");
     };
-    assert_eq!(e.kind(), Kind::MissingPatch);
+    assert!(why.contains("XX.00.BHN"), "{why}");
     assert!(
-        e.message().contains("update the spool to index it again"),
-        "{}",
-        e.message()
+        why.ends_with("update the spool to index it again."),
+        "{why}"
+    );
+    assert_eq!(tags(&spool).len(), 3);
+    assert_eq!(spool.load_all().unwrap().len(), 3);
+    // the one patch a file is left with is found by its key
+    channels(&file, b"BHN", b"BHN");
+    fs::write(&file, &fs::read(&file).unwrap()[..512]).unwrap();
+    assert_eq!(tags(&spool)[2..], ["XX.00.BHN"]);
+}
+
+/// A member whose file is of another format now, or holds several patches
+/// where it held the one, is not missing: which patch is its own cannot be
+/// told, and iteration gives the error, not skipping it.
+#[test]
+fn a_member_whose_file_holds_what_its_row_cannot_name_is_declined() {
+    let dir = directory("declined");
+    let file = dir.join("small.mseed");
+    let spool = Spool::open(&dir).unwrap();
+    let declined = |why: &str| {
+        let found = [
+            spool.get(2).err(),
+            spool.iter().find_map(|p| p.err()),
+            spool.load_all().err(),
+        ];
+        for error in found {
+            let Some(Error::Declined {
+                path, why: told, ..
+            }) = error
+            else {
+                panic!("a member read from another's file: {error:?}");
+            };
+            assert_eq!((&path, told.as_str()), (&file, why));
+        }
+    };
+    sac(&file, b"MSD     ", 0);
+    declined(
+        "it is SAC 6 now, where its index recorded MSEED 2; update the spool to index it again",
+    );
+    channels(&file, b"HHZ", b"BHN");
+    declined(
+        "it holds 2 patches now, where its index recorded one; update the spool to index it again",
     );
 }
 

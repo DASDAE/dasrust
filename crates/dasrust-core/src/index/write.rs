@@ -252,6 +252,13 @@ pub fn delete(conn: &Connection, paths: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// The decode the index records its files were read under: the snap, as
+/// JSON, and the `max_shift`.
+pub fn decode(conn: &Connection) -> Result<(Option<String>, Option<f64>)> {
+    let sql = "SELECT snap, max_shift FROM meta_data";
+    Ok(conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+}
+
 /// Whether some attr only provisional rows have brought.
 pub fn holds_provisional_attrs(conn: &Connection) -> Result<bool> {
     let sql = "SELECT EXISTS (SELECT 1 FROM attr_meta WHERE provisional = 1)";

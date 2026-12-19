@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::error::Category;
 use crate::error::{Error, Kind, Result};
 use crate::index::base::{Directory, Standing};
+use crate::index::conn::Metadata;
 use crate::index::hive::Rules;
 use crate::index::host::{Host, Scan, detached};
 use crate::index::ingest::plan_units;
@@ -37,42 +38,65 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_nanos() as i64)
 }
 
-/// Start the index again where its files were scanned under another
-/// decode, and note where it stands. Checked when opened and before each
-/// update, since another spool of the directory may have changed it.
-pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
-    let meta = detached(host, || dir.metadata())?;
-    let mut marker = meta.last_indexed_ns;
-    let mut native = meta.native_indexed_ns;
-    let (snap, shift) = &dir.decode;
+/// Where an index stands for a host that reads its files under `decode`,
+/// by its metadata `meta` alone, and whether it records that decode.
+pub fn standing_of(meta: &Metadata, decode: &(String, f64), native_only: bool) -> (Standing, bool) {
+    let (snap, shift) = decode;
     let same = meta.snap.as_deref() == Some(snap.as_str()) && meta.max_shift == Some(*shift);
+    let (marker, native) = (meta.last_indexed_ns, meta.native_indexed_ns);
+    // a native-only host's first update is its own, which a full host's
+    // first scans again whole
+    let done = marker > 0 || (native_only && native > 0);
+    let standing = Standing {
+        initial_done: done && same,
+        reset: marker < 0,
+        native_built: native > 0 && marker <= 0,
+    };
+    (standing, same)
+}
+
+/// Start the index again where its files were scanned under another
+/// decode, and note where it stands. Checked before each update, since
+/// another spool of the directory may have changed it. A native-only host
+/// reads under the decode the index recorded when it was opened, so one
+/// changed since, in an index an update finished, is refused, not cleared.
+pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
+    let mut meta = detached(host, || dir.metadata())?;
+    let (snap, shift) = &dir.decode;
+    let (_, same) = standing_of(&meta, &dir.decode, host.native_only());
+    let recorded = format!(
+        "snap={} and max_shift={}",
+        meta.snap.as_deref().unwrap_or("None"),
+        meta.max_shift.map_or("None".to_string(), py_float),
+    );
     // rows an interrupted first update wrote are as stale; it leaves them
     // under the mark 0, or -1 after a rebuild
-    let marked = marker > 0 || native > 0;
+    let marked = meta.last_indexed_ns > 0 || meta.native_indexed_ns > 0;
+    if !same && marked && host.native_only() {
+        let msg = format!(
+            "The index {} was scanned again with {recorded} since it was opened to be read \
+             with snap={snap} and max_shift={}; open it again.",
+            dir.path().display(),
+            py_float(*shift)
+        );
+        return Err(Error::text(Kind::InvalidIndex, msg));
+    }
     if !same && (marked || detached(host, || dir.read(sync::holds_sources))?) {
         let msg = format!(
-            "The index of {} was scanned with snap={} and max_shift={}; rescanning its \
-             files with snap={snap} and max_shift={}.",
+            "The index of {} was scanned with {recorded}; rescanning its files with \
+             snap={snap} and max_shift={}.",
             dir.root.display(),
-            meta.snap.as_deref().unwrap_or("None"),
-            meta.max_shift.map_or("None".to_string(), py_float),
             py_float(*shift)
         );
         host.warn(Category::User, &msg)?;
         detached(host, || dir.write(write::clear))?;
-        (marker, native) = (-1, 0);
+        (meta.last_indexed_ns, meta.native_indexed_ns) = (-1, 0);
     }
     if !same {
         detached(host, || dir.write(|c| write::set_decode(c, snap, *shift)))?;
+        (meta.snap, meta.max_shift) = (Some(snap.clone()), Some(*shift));
     }
-    // a native-only host's first update is its own, which a full host's
-    // first scans again whole
-    let done = marker > 0 || (host.native_only() && native > 0);
-    dir.set_standing(Standing {
-        initial_done: done && same,
-        reset: marker < 0,
-        native_built: native > 0 && marker <= 0,
-    });
+    dir.set_standing(standing_of(&meta, &dir.decode, host.native_only()).0);
     Ok(())
 }
 
@@ -165,6 +189,9 @@ fn write_records(
     host: &mut dyn Host,
     keep_order: bool,
 ) -> Result<()> {
+    // a native-only host's records are of the decode it opened the index
+    // under, which another update may have changed since
+    let native = host.native_only();
     loop {
         let stored = detached(host, || dir.read(write::stored_units))?;
         let attrs = records
@@ -174,6 +201,14 @@ fn write_records(
         let plan = plan_units(attrs, &stored, host)?;
         let wrote = detached(host, || {
             dir.write(|c| {
+                if native && write::decode(c)? != (Some(dir.decode.0.clone()), Some(dir.decode.1)) {
+                    let msg = format!(
+                        "The index {} was scanned again under another decode while this \
+                         update read its files; open it again.",
+                        dir.path().display()
+                    );
+                    return Err(Error::text(Kind::InvalidIndex, msg));
+                }
                 let wrote = write::write(c, records, &plan)?;
                 // another update may have finished the first since this one began
                 if wrote == Wrote::Done && (keep_order || write::is_done(c)?) {

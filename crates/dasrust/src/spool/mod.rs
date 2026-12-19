@@ -22,12 +22,12 @@ use dasrust_core::coords::Coord;
 use dasrust_core::error::Kind;
 use dasrust_core::plan::derived::identity;
 use dasrust_core::pool;
-use dasrust_core::relation::{Def, Relation};
+use dasrust_core::relation::{Bounds, CoordCol, Def, Family, Relation};
 
 use crate::coords::MAX_INDEX_RUNS;
 use crate::error::{Error, Result};
 use crate::patch::Patch;
-use crate::select::{Query, Samples};
+use crate::select::{Patterns, Query, Samples};
 
 pub(crate) mod memory;
 mod planning;
@@ -86,6 +86,51 @@ impl Source for Restated {
         let row =
             found.ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))?;
         self.spool.member(*row)
+    }
+}
+
+/// How many of a row's labels a text matches, fewest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    None,
+    Some,
+    All,
+}
+
+impl Fit {
+    fn of(matched: &[bool]) -> Fit {
+        match (matched.iter().any(|&m| m), matched.iter().all(|&m| m)) {
+            (false, _) => Fit::None,
+            (true, true) => Fit::All,
+            (true, false) => Fit::Some,
+        }
+    }
+}
+
+/// What a row states of a text coordinate's labels: none held, one label
+/// they all are, or labels only its member tells.
+enum Stated<'r> {
+    None,
+    One(&'r str),
+    Unknown,
+}
+
+/// What row `i` of a coordinate's text columns states; one label only
+/// where its text is the label's, not U+FFFD for a code point text cannot
+/// hold.
+fn stated<'r>(cols: &[&'r CoordCol], i: usize) -> Stated<'r> {
+    let Some(col) = cols.iter().find(|c| c.held(i)) else {
+        return Stated::None;
+    };
+    match (&col.lo, &col.hi) {
+        (Bounds::Str(lo), Bounds::Str(hi)) if !col.lo.is_null(i) && !col.hi.is_null(i) => {
+            let label = lo.value(i);
+            match label == hi.value(i) && !label.contains(char::REPLACEMENT_CHARACTER) {
+                true => Stated::One(label),
+                false => Stated::Unknown,
+            }
+        }
+        _ => Stated::Unknown,
     }
 }
 
@@ -194,21 +239,97 @@ impl Spool {
     /// name an attr of some patch selects its values, else a coordinate's
     /// selects its range, as dascore resolves bare names. Attrs take text
     /// (equal, one of, a glob), a value of any kind, or a range of numbers
-    /// or times; coordinates take a range, which trims each member to it.
+    /// or times; coordinates take a range, which trims each member to it,
+    /// and text coordinates text, which keeps the members holding a label
+    /// it matches, each trimmed to those labels (dascore#1833).
     pub fn select(&self, queries: &[(&str, Query)]) -> Result<Spool> {
         let meta = self.0.view.base.meta()?;
         let spool = self.resolving(&query::bounded(&meta, queries, query::bounds))?;
         let meta = spool.0.view.base.meta()?;
         let held = spool.held()?;
-        let narrowing = query::values(&meta, held.as_ref().unwrap_or(&meta), queries)?;
-        Ok(spool.narrowed(narrowing))
+        let mut narrowing = query::values(&meta, held.as_ref().unwrap_or(&meta), queries)?;
+        let labels = std::mem::take(&mut narrowing.labels);
+        let spool = spool.narrowed(narrowing);
+        match labels.is_empty() {
+            true => Ok(spool),
+            false => spool.labelled(&labels),
+        }
+    }
+
+    /// This spool's members holding a label each text asked of a text
+    /// coordinate matches, in order: where every label a row holds
+    /// matches, its row kept; where some do, every member made and trimmed
+    /// to them, a spool of the members as they are. A row whose labels its
+    /// envelope states as one (one label, or several alike) is judged by
+    /// it, another by its member's labels, so the length is exact.
+    fn labelled(&self, asked: &[(Arc<str>, Query)]) -> Result<Spool> {
+        let rows = self.realized()?;
+        let ids = rows.rows.patch_row.values();
+        // each text's labels, and the text columns of its coordinate
+        let tests: Vec<(&str, Patterns, Vec<&CoordCol>)> = (asked.iter())
+            .map(|(name, query)| {
+                let labels = Patterns::of(query).expect("text was asked");
+                let cols = rows.coords_named(name).filter(|c| c.family == Family::Str);
+                (&**name, labels, cols.collect())
+            })
+            .collect();
+        let (mut kept, mut members, mut trimmed) = (vec![], vec![], false);
+        for i in 0..rows.len() {
+            let (mut member, mut fit) = (None, Fit::All);
+            for (name, labels, cols) in &tests {
+                let this = match stated(cols, i) {
+                    Stated::None => Fit::None,
+                    Stated::One(label) => Fit::of(&[labels.matches(label)]),
+                    Stated::Unknown => {
+                        let made = match &mut member {
+                            Some(made) => made,
+                            None => member.insert(self.member(ids[i])?),
+                        };
+                        match made.coords().entry(name).map(|e| &e.coord) {
+                            Some(Coord::Text(t)) => Fit::of(&labels.mask(t)),
+                            _ => Fit::None,
+                        }
+                    }
+                };
+                fit = fit.min(this);
+            }
+            if fit != Fit::None {
+                trimmed |= fit == Fit::Some;
+                kept.push(i);
+                members.push(member);
+            }
+        }
+        if !trimmed {
+            let mut spec = self.0.view.spec.clone();
+            spec.ids = Some(Arc::new(kept.iter().map(|&i| ids[i]).collect()));
+            return Ok(Spool(Arc::new(Inner {
+                source: self.0.source.clone(),
+                view: self.0.view.narrowed(spec),
+                steps: self.0.steps.clone(),
+                rows: OnceLock::new(),
+            })));
+        }
+        let queries: Vec<(&str, Query)> = (asked.iter())
+            .map(|(name, query)| (&**name, query.clone()))
+            .collect();
+        let (mut patches, mut paths) = (vec![], vec![]);
+        for (i, member) in kept.into_iter().zip(members) {
+            let member = match member {
+                Some(made) => made,
+                None => self.member(ids[i])?,
+            };
+            patches.push(member.select(&queries)?);
+            paths.push(rows.rows.source_path.value(i));
+        }
+        let rows = memory::rows(&patches, &paths)?;
+        Ok(Spool::based(Arc::new(Patches(patches)), rows))
     }
 
     /// The coordinate variants the rows a selection kept hold, where one
     /// has narrowed the base.
     fn held(&self) -> Result<Option<Meta>> {
         let spec = &self.0.view.spec;
-        if spec.preds.is_empty() && spec.log.is_empty() {
+        if spec.preds.is_empty() && spec.log.is_empty() && spec.ids.is_none() {
             return Ok(None);
         }
         Ok(Some(meta_of(&*self.0.view.ordered()?)))

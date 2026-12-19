@@ -242,6 +242,22 @@ Test: `tests/rust_api/test_spool.py::TestDeviations::test_reserved_names_are_lef
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_select`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
+### Text follows one glob rule
+
+Where the Rust API matches text, a string is a Unix-style glob pattern, one without `*`, `?` or `[` matching its own text, and a set or list of strings matches where any of its patterns does (DASDAE/dascore#1833). dascore 1.0.0b1 reads text otherwise, and dasrust's Python keeps its reading until dascore changes:
+
+- A set selects no label of a patch's text coordinate: `station={"AB01"}` keeps no channel there, where `["AB01"]` keeps it, and the Rust patch keeps it for both.
+- A set's or a list's items are text, not patterns: `station=["AB*"]` keeps no channel of a patch there, and `["AB01", "CD*"]` keeps only `AB01`'s; on a spool's attrs, `station={"AB01", "CD*"}` selects only `AB01`.
+- `[!...]` is a set holding `!`, where the Rust API reads it as one character outside the set, as `[^...]` reads in both: `AB0[!1]` matches `AB01` there and `AB02` here.
+
+Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`.
+
+### A spool selects its text coordinates by text
+
+Text on a spool's text coordinate keeps the members whose coordinate holds a label it matches, by the rule above, each member trimmed to those labels as `Patch::select` trims it, so a spool of miniSEED traces selects by `station="AB*"` as `Stream.select` does (DASDAE/dascore#1833). dascore refuses text on a spool's coordinate (`InvalidSpoolQueryError`, ranges only) and reads a list there as a range: two items select nothing of text, or raise `String coordinates do not support range selection.` once rows are read, and any other count raises `ParameterError`. Text on a coordinate no row holds as text is refused in both.
+
+Tests: `tests/rust_api/test_spool.py::TestDeviations::test_text_selects_a_spools_text_coordinates`, `tests/rust_api/test_spool.py::TestDeviations::test_rows_of_several_labels_are_trimmed`, `tests/rust_api/test_spool.py::TestDeviations::test_read_traces_select_by_their_codes`, and `crates/dasrust/tests/spool.rs::text_selects_text_coordinates_by_one_glob_rule`, `crates/dasrust/tests/spool.rs::rows_of_several_labels_are_trimmed_to_those_matching`.
+
 ### A merge declines units it would convert
 
 `Spool::merge` converts no units until L5, and holds them as text. Where members state their merge dimension in units that differ as text, as metres beside feet, or `m` beside `meter`, it is refused as `Error::Unmerged`, where dascore converts the others to the first's units and merges.

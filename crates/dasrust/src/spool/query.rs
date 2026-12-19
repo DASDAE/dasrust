@@ -14,7 +14,7 @@ use dasrust_core::error::{Arg, Kind};
 use dasrust_core::relation::defs::Bound;
 use dasrust_core::relation::{Family, Kind as Of};
 use dasrust_core::units::{self, registry::Reads};
-use dasrust_core::values::glob::Glob;
+use dasrust_core::values::glob::{self, Glob};
 use dasrust_core::values::num::{NAT, Num};
 use dasrust_core::values::text::{py_float, py_list, py_repr};
 use dasrust_core::values::{CoordDType, DType};
@@ -22,13 +22,15 @@ use dasrust_core::values::{CoordDType, DType};
 use crate::attrs::Value;
 use crate::error::{Error, Result};
 use crate::patch::Patch;
-use crate::select::{End, Query, Range, Samples};
+use crate::select::{End, Patterns, Query, Range, Samples};
 
-/// What one selection adds to a spool: predicates, and the selection its
-/// log keeps with the step its members are made by.
+/// What one selection adds to a spool: predicates, the selection its
+/// log keeps with the step its members are made by, and text asked of its
+/// text coordinates.
 pub(super) struct Narrowing {
     pub preds: Vec<Pred>,
     pub logged: Option<(Selection, Step)>,
+    pub labels: Vec<(Arc<str>, Query)>,
 }
 
 /// One selection of a spool's coordinates, as its members apply it.
@@ -75,12 +77,16 @@ pub(super) fn values(meta: &Meta, held: &Meta, queries: &[(&str, Query)]) -> Res
         ..Names::of(meta)
     };
     let resolved = names.resolved(queries)?;
-    // coordinate selectors are shaped before any value is judged
-    let mut ranges: Vec<(&str, Range)> = vec![];
+    // coordinate selectors are shaped before any value is judged; text
+    // selects a text coordinate's labels (dascore#1833)
+    let (mut ranges, mut labels): (Vec<(&str, Range)>, _) = (vec![], vec![]);
     for (name, query, side) in &resolved {
-        if *side == Side::Coord
-            && let Some(range) = shaped(name, query)?
-        {
+        if *side != Side::Coord {
+            continue;
+        }
+        if names.text(name) && Patterns::of(query).is_some() {
+            labels.push((Arc::from(*name), (*query).clone()));
+        } else if let Some(range) = shaped(name, query)? {
             ranges.push((name, range));
         }
     }
@@ -97,6 +103,7 @@ pub(super) fn values(meta: &Meta, held: &Meta, queries: &[(&str, Query)]) -> Res
         return Ok(Narrowing {
             preds,
             logged: None,
+            labels,
         });
     }
     let (mut sel, mut step) = (vec![], vec![]);
@@ -119,6 +126,7 @@ pub(super) fn values(meta: &Meta, held: &Meta, queries: &[(&str, Query)]) -> Res
     Ok(Narrowing {
         preds,
         logged: Some((selection, Step::Values(step))),
+        labels,
     })
 }
 
@@ -161,6 +169,7 @@ pub(super) fn samples(meta: &Meta, queries: &[(&str, Samples)]) -> Result<Narrow
     Ok(Narrowing {
         preds: vec![],
         logged: Some((selection, Step::Samples(kept))),
+        labels: vec![],
     })
 }
 
@@ -266,6 +275,11 @@ impl<'a> Names<'a> {
         Err(refused(message))
     }
 
+    /// Whether some row holds a coordinate of this name as text.
+    fn text(&self, name: &str) -> bool {
+        (self.meta.coords.iter()).any(|c| &*c.name == name && &*c.kind == Family::Str.kind())
+    }
+
     /// The kinds an attr's values are held as; text alone for the path.
     fn attr_kinds(&self, name: &str) -> Vec<Of> {
         if name == "source_path" {
@@ -285,33 +299,22 @@ impl<'a> Names<'a> {
     /// a value of a kind the attr holds none of matches nothing; None for
     /// a null, which selects every patch.
     fn attr_test(&self, name: &str, query: &Query) -> Result<Option<AttrTest>> {
-        let read = name
-            .ends_with("_units")
-            .then(|| units_read(query))
-            .flatten();
-        let query = read.as_ref().unwrap_or(query);
         let kinds = self.attr_kinds(name);
-        let text = |s: &str| Value::Str(Arc::from(s));
-        Ok(Some(match query {
+        let (mut alts, listed) = match query {
             Query::Value(Value::Null) => return Ok(None),
-            Query::Glob(pattern) if pattern.contains(['*', '?', '[']) => {
-                match kinds.contains(&Of::Str) {
-                    true => AttrTest::Glob(Arc::from(pattern.as_str()), Glob::parse(pattern)),
-                    false => AttrTest::Nothing,
-                }
-            }
-            Query::Equal(label) | Query::Glob(label) => equal(&text(label), &kinds)?,
-            Query::In(labels) => one_of(labels.iter().map(|l| text(l)), &kinds)?,
-            Query::Value(Value::List(items)) => one_of(items.iter().cloned(), &kinds)?,
-            Query::Value(value) => equal(value, &kinds)?,
             Query::Range(range) => {
                 let ends = Ends::of(range)?;
-                match kinds.contains(&ends.kind) {
+                return Ok(Some(match kinds.contains(&ends.kind) {
                     true => ends.checked(range)?.test(),
                     false => AttrTest::Nothing,
-                }
+                }));
             }
-        }))
+            _ => alternatives(query),
+        };
+        if name.ends_with("_units") {
+            alts = units_read(alts);
+        }
+        any_of(alts, listed, &kinds).map(Some)
     }
 
     /// A coordinate range's bounds as its rows' envelopes compare them.
@@ -458,26 +461,83 @@ fn end_typed(end: End) -> Result<Option<Typed>> {
     typed(&value, &[]).map(Some)
 }
 
-/// A `*_units` attr's query read as units, as dascore reads it
-/// (`_read_unit_selector`): text the units core reads as units selects
-/// both its own spelling and the one attrs store, exactly, not as a glob;
-/// a list each of its items so. None where nothing is read so: other
-/// text, and text the core leaves to pint, selects as given.
-fn units_read(query: &Query) -> Option<Query> {
-    let text = |t: &str| spellings(t).unwrap_or_else(|| vec![t.to_string()]);
-    let item = |v: &Value| match v {
-        Value::Str(t) => text(t).into_iter().map(|s| Value::Str(s.into())).collect(),
-        other => vec![other.clone()],
+/// What a text query, or a value or list of values, matches an attr by,
+/// each alternative matching (dascore#1833): a value it equals, and text
+/// as a pattern where it holds `*`, `?` or `[`, its own text otherwise.
+/// `Equal` is its text whatever it holds. With whether they came as a
+/// list. A range is no alternative.
+fn alternatives(query: &Query) -> (Vec<Alt>, bool) {
+    let text = |t: &str| match t.contains(['*', '?', '[']) {
+        true => Alt::Pattern(t.to_string()),
+        false => Alt::Value(Value::Str(t.into())),
     };
-    Some(match query {
-        Query::Equal(t) | Query::Glob(t) => Query::In(spellings(t)?),
-        Query::Value(Value::Str(t)) => Query::In(spellings(t)?),
-        Query::In(labels) => Query::In(labels.iter().flat_map(|l| text(l)).collect()),
-        Query::Value(Value::List(items)) => {
-            Query::Value(Value::List(items.iter().flat_map(item).collect()))
+    let item = |v: &Value| match v {
+        Value::Str(t) => text(t),
+        other => Alt::Value(other.clone()),
+    };
+    match query {
+        Query::Equal(t) => (vec![Alt::Value(Value::Str(t.as_str().into()))], false),
+        Query::Glob(t) => (vec![text(t)], false),
+        Query::In(items) => (items.iter().map(|t| text(t)).collect(), true),
+        Query::Value(Value::List(items)) => (items.iter().map(item).collect(), true),
+        Query::Value(value) => (vec![item(value)], false),
+        Query::Range(_) => unreachable!("a range is tested as one"),
+    }
+}
+
+/// One alternative an attr's value may match.
+enum Alt {
+    Value(Value),
+    Pattern(String),
+}
+
+/// An attr matching any of these: its values as one test, as `equal`
+/// tests one not listed and `one_of` a list's, then each pattern; nothing
+/// where none can match the kinds the attr holds.
+fn any_of(alts: Vec<Alt>, listed: bool, kinds: &[Of]) -> Result<AttrTest> {
+    let (mut values, mut tests) = (vec![], vec![]);
+    for alt in alts {
+        match alt {
+            Alt::Value(value) => values.push(value),
+            Alt::Pattern(p) if kinds.contains(&Of::Str) => {
+                let sqlite = Arc::from(&*glob::sqlite(&p));
+                tests.push(AttrTest::Glob(sqlite, Glob::unix(&p)));
+            }
+            Alt::Pattern(_) => {}
         }
-        _ => return None,
+    }
+    let valued = match (listed, values.as_slice()) {
+        (false, [value]) => equal(value, kinds)?,
+        _ => one_of(values.into_iter(), kinds)?,
+    };
+    if !matches!(valued, AttrTest::Nothing) {
+        tests.insert(0, valued);
+    }
+    Ok(match tests.len() {
+        0 => AttrTest::Nothing,
+        1 => tests.pop().expect("one test"),
+        _ => AttrTest::Any(tests),
     })
+}
+
+/// A `*_units` attr's alternatives read as units, as dascore reads them
+/// (`_read_unit_selector`): text the units core reads as units matches
+/// its own text and the spelling attrs store, each exactly, not as a
+/// pattern. Other text, and text the core leaves to pint, is kept.
+fn units_read(alts: Vec<Alt>) -> Vec<Alt> {
+    let spelled = |alt: &Alt| match alt {
+        Alt::Value(Value::Str(t)) => spellings(t),
+        Alt::Pattern(t) => spellings(t),
+        Alt::Value(_) => None,
+    };
+    let read = alts.into_iter().map(|alt| match spelled(&alt) {
+        Some(both) => both
+            .into_iter()
+            .map(|s| Alt::Value(Value::Str(s.into())))
+            .collect(),
+        None => vec![alt],
+    });
+    read.flatten().collect()
 }
 
 /// A unit string's spellings as given and as attrs store it

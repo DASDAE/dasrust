@@ -13,7 +13,7 @@ use dasrust_core::values::{DType, FloatTy, IntTy};
 use numpy::{PyArray, PyArrayDyn, PyArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple};
 
 use crate::errors::to_py;
 use crate::manager::Manager;
@@ -187,7 +187,8 @@ fn data_in(array: &Bound<'_, PyAny>) -> PyResult<Data> {
     ))
 }
 
-/// A query as dascore reads a select argument.
+/// A query as dascore reads a select argument, a set as a list of its
+/// labels in order.
 fn query_in(value: &Bound<'_, PyAny>) -> PyResult<Query> {
     if let Ok(text) = value.cast::<PyString>() {
         let text = text.to_str()?.to_string();
@@ -196,8 +197,14 @@ fn query_in(value: &Bound<'_, PyAny>) -> PyResult<Query> {
         }
         return Ok(Query::Equal(text));
     }
-    if value.is_instance_of::<PyList>() {
-        return Ok(Query::In(value.extract()?));
+    let set = value.is_instance_of::<PySet>() || value.is_instance_of::<PyFrozenSet>();
+    if value.is_instance_of::<PyList>() || set {
+        let items = value.try_iter()?.map(|item| item?.extract());
+        let mut labels = items.collect::<PyResult<Vec<String>>>()?;
+        if set {
+            labels.sort();
+        }
+        return Ok(Query::In(labels));
     }
     let (start, stop): (Bound<'_, PyAny>, Bound<'_, PyAny>) = value.extract()?;
     Ok(Range::new(end_in(&start)?, end_in(&stop)?).into())

@@ -144,6 +144,129 @@ fn attrs_select_by_label_glob_membership_and_value() {
 }
 
 #[test]
+fn attrs_match_any_pattern_of_a_list() {
+    let spool = Spool::new(traces()).unwrap();
+    let selected = |query: Query| stations(&spool.select(&[("station", query)]).unwrap());
+    let items = |items: &[&str]| Query::In(items.iter().map(|s| s.to_string()).collect());
+    // ANMO COLA SEP ANTO AN01 B01
+    assert_eq!(selected(items(&["SEP", "AN0*"])), ["SEP", "AN01"]);
+    assert_eq!(selected(items(&["[!A]*"])), ["COLA", "SEP", "B01"]);
+    assert_eq!(selected(Query::Glob("AN[!M]?".into())), ["ANTO", "AN01"]);
+    let mixed = Value::List(vec![Value::from("B*"), Value::Int(3), Value::from("SEP")]);
+    assert_eq!(selected(Query::Value(mixed)), ["SEP", "B01"]);
+    // `Equal` is its text, and a value its text where it holds no pattern
+    assert!(selected(Query::Equal("AN*".into())).is_empty());
+    assert_eq!(selected(Query::Value(Value::from("SE?"))), ["SEP"]);
+}
+
+/// A `(channel, time)` patch of three samples a second apart from
+/// `start_s`, a station along each channel, its samples counting from
+/// `first` across channels.
+fn stationed(stations: &[&str], start_s: i64, first: f32) -> Patch {
+    let channels = stations.len();
+    let coords = manager(
+        &["channel", "time"],
+        vec![
+            ("channel", None, range(0i64, 1, channels, None).unwrap()),
+            (
+                "time",
+                None,
+                exact_time(T0 + start_s * SECOND, Ratio::from(SECOND as i128), 3).unwrap(),
+            ),
+            ("station", Some("channel"), labels(stations).unwrap()),
+        ],
+    )
+    .unwrap();
+    let samples: Vec<f32> = (0..channels * 3).map(|k| first + k as f32).collect();
+    let data = Data::from_vec(samples, vec![channels, 3]).unwrap();
+    Patch::new(data, coords, Attrs::new()).unwrap()
+}
+
+/// Each member's stations, as its coordinate holds them.
+fn coded(spool: &Spool) -> Vec<Vec<String>> {
+    let station = |p: &Patch| match p.coordinate("station").unwrap().labels().unwrap() {
+        Some(Labels::Text(labels)) => labels,
+        other => panic!("{other:?}"),
+    };
+    spool.iter().map(|p| station(&p.unwrap())).collect()
+}
+
+#[test]
+fn text_selects_text_coordinates_by_one_glob_rule() {
+    // one-channel traces, as MiniSEED's are
+    let traces: Vec<Patch> = (["AB01", "AB02", "CD01", "AB01"].iter().enumerate())
+        .map(|(k, s)| stationed(&[s], 60 * k as i64, 0.0))
+        .collect();
+    let spool = Spool::new(traces).unwrap();
+    let selected = |query: Query| {
+        let out = spool.select(&[("station", query)]).unwrap();
+        let stations: Vec<String> = coded(&out).into_iter().flatten().collect();
+        assert_eq!(out.len().unwrap(), stations.len());
+        stations
+    };
+    let items = |items: &[&str]| Query::In(items.iter().map(|s| s.to_string()).collect());
+    assert_eq!(
+        selected(Query::Glob("AB*".into())),
+        ["AB01", "AB02", "AB01"]
+    );
+    assert_eq!(selected(Query::Equal("AB01".into())), ["AB01", "AB01"]);
+    assert_eq!(selected(items(&["AB01", "CD*"])), ["AB01", "CD01", "AB01"]);
+    assert_eq!(selected(Query::Glob("AB0[!1]".into())), ["AB02"]);
+    assert!(selected(Query::Equal("AB*".into())).is_empty());
+    // a later selection narrows the members kept
+    let later = spool.select(&[("station", items(&["AB*"]))]).unwrap();
+    let start = Range::new(End::Time(T0 + 60 * SECOND), End::Open);
+    let later = later.select(&[("time", start.into())]).unwrap();
+    assert_eq!(coded(&later), [["AB02"], ["AB01"]]);
+}
+
+#[test]
+fn rows_of_several_labels_are_trimmed_to_those_matching() {
+    let given = vec![
+        stationed(&["AB01", "AB02", "CD01"], 0, 0.0),
+        stationed(&["CD01", "CD02"], 60, 100.0),
+        stationed(&["AB03"], 120, 200.0),
+        stationed(&["CD03", "AB04"], 180, 300.0),
+    ];
+    let spool = Spool::new(given).unwrap();
+    let ab = spool
+        .select(&[("station", Query::Glob("AB*".into()))])
+        .unwrap();
+    assert_eq!(ab.len().unwrap(), 3);
+    assert_eq!(
+        coded(&ab),
+        [vec!["AB01", "AB02"], vec!["AB03"], vec!["AB04"]]
+    );
+    // trimmed on load as a patch's own select trims it
+    let samples = |p: &Patch| p.view::<f32>().unwrap().iter().copied().collect::<Vec<_>>();
+    let first = ab.get(0).unwrap();
+    assert_eq!(first.shape(), [2, 3]);
+    let own = spool.get(0).unwrap();
+    let own = own
+        .select(&[("station", Query::Glob("AB*".into()))])
+        .unwrap();
+    assert_eq!(samples(&first), samples(&own));
+    let loaded = ab.load_all().unwrap();
+    assert_eq!(samples(&loaded[2]), [303.0, 304.0, 305.0]);
+    // selections chain past the trim, a range then text again
+    let later = Range::new(End::Time(T0 + 60 * SECOND), End::Open);
+    let later = ab.select(&[("time", later.into())]).unwrap();
+    assert_eq!(coded(&later), [vec!["AB03"], vec!["AB04"]]);
+    let again = ab
+        .select(&[("station", Query::Glob("*[^2]".into()))])
+        .unwrap();
+    assert_eq!(coded(&again), [vec!["AB01"], vec!["AB03"], vec!["AB04"]]);
+    // rows whose labels all match keep their patch whole
+    let cd = spool
+        .select(&[("station", Query::Glob("CD*".into()))])
+        .unwrap();
+    assert_eq!(
+        coded(&cd),
+        [vec!["CD01"], vec!["CD01", "CD02"], vec!["CD03"]]
+    );
+}
+
+#[test]
 fn units_attrs_select_by_their_units() {
     // as dascore states them, and an extra attr's own text
     let stated = [("m / s", "meter/second"), ("ϵ", "m*s"), ("°C", "m")];
@@ -275,8 +398,8 @@ fn selectors_are_refused_at_select_as_dascore_refuses_them() {
     let (kind, message) = refusal(spool.select(&[("nope", Query::Equal("x".into()))]));
     assert_eq!(kind, Kind::InvalidSpoolQuery);
     assert!(message.starts_with("'nope' is neither an attribute nor a coordinate"));
-    // a coordinate takes a range only, as seis's codes on read traces are
-    let (kind, message) = refusal(spool.select(&[("seed_channel", Query::Glob("HH*".into()))]));
+    // a coordinate of no text takes a range only
+    let (kind, message) = refusal(spool.select(&[("time", Query::Glob("HH*".into()))]));
     assert_eq!(kind, Kind::InvalidSpoolQuery);
     assert!(message.ends_with("Got 'HH*'."), "{message}");
     let open = Range::new(End::Open, End::Open);

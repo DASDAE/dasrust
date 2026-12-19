@@ -335,6 +335,19 @@ def dated(raw, year, day, hour=0, minute=0, second=0, fraction=0):
     return b"".join(out)
 
 
+def unblocked(raw):
+    """Version 2 records with no blockettes: no blockette 1000, so no
+    encoding or length stated.
+    """
+    out = []
+    for record in split(raw):
+        record = bytearray(record)
+        record[39] = 0
+        record[46:48] = bytes(2)
+        out.append(bytes(record))
+    return b"".join(out)
+
+
 def cut(raw, by):
     """Records with their last `by` bytes cut off."""
     return raw[:-by]
@@ -356,6 +369,12 @@ DECLINED = {
     "zero_rate": lambda: station("A", rate=0.0, version=3, encoding="int32"),
     # a version 2 record whose blockette 1000 states another encoding
     "unmapped_encoding": lambda: flipped(station("A", encoding="int32"), 52),
+    "no_blockette_1000": lambda: unblocked(station("A", encoding="int32")),
+    # two groups of one key, of which dascore keeps the last for both
+    "keyed_alike": lambda: (
+        trace(sid="FDSN:A_S1_B.C_H_S_F", version=3)
+        + trace(sid="FDSN:A.B_S2_C_H_S_F", version=3, seed=1)
+    ),
     # one patch of text and numbers, its dtype "S11"
     "text_with_numbers": lambda: station("A") + station("B", encoding="text"),
     # starts the C library refuses (years before 1678, and its error value
@@ -456,7 +475,10 @@ class TestWritten:
         made = tmp_path / "made"
         made.mkdir()
         paths = [write(made / f"{c}.mseed", WRITTEN[c]()) for c in sorted(WRITTEN)]
-        paths += [write(made / f"{c}.mseed", DECLINED[c]()) for c in sorted(DECLINED)]
+        # but patches of one key, which fail to index under another
+        # exception class than dascore's (the index's, a follow-up)
+        declined = sorted(set(DECLINED) - {"keyed_alike"})
+        paths += [write(made / f"{c}.mseed", DECLINED[c]()) for c in declined]
         others = ("etna_9n_3chan_10s.mseed", "small_channel_patch.sgy")
         paths += [fetch(name) for name in (*others, "kolsass_dts_netcdf3.nc")]
         decoded, read = directory(tmp_path, paths)

@@ -83,7 +83,7 @@ fn notch(py: Python<'_>, at: f64, quality: f64) -> PyResult<[f64; 5]> {
 #[pyo3(signature = (patch, q, **notches))]
 fn notch_filter<'py>(
     patch: &Bound<'py, PyAny>,
-    q: f64,
+    q: &Bound<'py, PyAny>,
     notches: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let mut given: Vec<(String, Amount)> = vec![];
@@ -92,7 +92,11 @@ fn notch_filter<'py>(
         given.push((dim.extract()?, at));
     }
     let given: Vec<(&str, Amount)> = (given.iter().map(|(dim, at)| (&**dim, at.clone()))).collect();
-    let out = patch_in(patch)?.notch_filter(&given, q);
+    let held = patch_in(patch)?;
+    let out = match q.is_instance_of::<PyInt>() {
+        true => held.notch_filter(&given, q.extract::<i64>()?),
+        false => held.notch_filter(&given, q.extract::<f64>()?),
+    };
     answer(patch.py(), &out.map_err(|e| raised(patch.py(), e))?)
 }
 

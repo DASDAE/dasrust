@@ -77,6 +77,14 @@ impl Amount {
             (Num::Float(x), None) => py_float(x),
         }
     }
+
+    /// The amount as Python's `repr` shows it, in a message.
+    pub(crate) fn repr(&self) -> String {
+        let (number, units) = self.parts();
+        units
+            .and_then(|text| units::repr(number, text, &mut Reads::default()))
+            .unwrap_or_else(|| self.shown())
+    }
 }
 
 /// The band a filter passes along a dimension: between two limits, or from
@@ -136,5 +144,13 @@ mod tests {
         assert_eq!(shown((10, "Hz").into()), "10 Hz");
         assert_eq!(shown((0.5, "1/m").into()), "0.5 / m");
         assert_eq!(shown((2.0, "not a unit").into()), "2.0 not a unit");
+        let repr = |a: Amount| a.repr();
+        assert_eq!(repr(1.0.into()), "1.0");
+        assert_eq!(repr((1, "Hz").into()), "Quantity(1, \"hertz\")");
+        assert_eq!(
+            repr((2.0, "m/s^2").into()),
+            "Quantity(2.0, \"meter / second ** 2\")"
+        );
+        assert_eq!(repr((2.0, "not a unit").into()), "2.0 not a unit");
     }
 }

@@ -267,7 +267,8 @@ impl Data {
                     DType::Float(FloatTy::F64) => Ok((self.distinct::<f64>()?, Float::F64)),
                     DType::Bool => {
                         let held = lanes::view::<u8>(self.loaded()?);
-                        let out = held.map(|x| lanes::dense_of(x.mapv(f64::from)));
+                        // any byte but zero is true
+                        let out = held.map(|x| lanes::dense_of(x.mapv(|b| (b != 0) as u8 as f64)));
                         Ok((out.ok_or_else(|| outside("Samples"))?, Float::F64))
                     }
                     $($dtype => {
@@ -799,6 +800,16 @@ mod tests {
         assert_eq!(view.as_ptr(), at);
         assert_eq!(view[[1, 2]], 5.0);
         assert!(data.is_loaded());
+    }
+
+    #[test]
+    fn any_byte_but_zero_is_true() {
+        let bytes = Buffer::from_vec(vec![0u8, 1, 255]);
+        let dense = Dense::viewing(bytes, 0, vec![3], vec![1], 1).unwrap();
+        let data = Data::of_dense(dense, CoordDType::native(DType::Bool)).unwrap();
+        let (dense, _) = data.floats().unwrap();
+        let floats = lanes::view::<f64>(&dense).unwrap();
+        assert_eq!(listed(floats), [0.0, 1.0, 1.0]);
     }
 
     #[test]

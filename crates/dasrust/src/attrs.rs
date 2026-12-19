@@ -120,6 +120,8 @@ impl Attrs {
     pub(crate) fn recorded(&self, line: String) -> Attrs {
         let mut lines = match self.get("history") {
             Some(Value::List(lines)) => lines.clone(),
+            // one string is the sequence of its characters, as in dascore
+            Some(Value::Str(text)) => text.chars().map(|c| c.to_string().into()).collect(),
             _ => vec![],
         };
         lines.push(line.into());

@@ -29,7 +29,8 @@ use crate::patch::Patch;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PassFilter {
-    /// The filter's order; 4 by default.
+    /// The filter's order; 4 by default. Rounding grows with it, as with
+    /// scipy: from about 100 the answer does not hold.
     pub corners: usize,
     /// Whether the filter runs forward and back, so it shifts no phase, as
     /// it does by default.
@@ -100,9 +101,9 @@ impl Patch {
         options: &PassFilter,
     ) -> Result<Patch> {
         let band = band.into();
-        let ends = [&band.low, &band.high].map(|end| end.as_ref().filter(|a| !a.is_nan()));
-        if ends == [None, None] {
-            let shown = |end: &Option<Amount>| end.as_ref().map_or("None".into(), Amount::shown);
+        let ends = [&band.low, &band.high].map(Option::as_ref);
+        if ends.iter().flatten().all(|end| end.is_nan()) {
+            let shown = |end: &Option<Amount>| end.as_ref().map_or("None".into(), Amount::repr);
             let (low, high) = (shown(&band.low), shown(&band.high));
             let message = format!(
                 "pass filter requires at least one filter limit, you passed ({low}, {high})"
@@ -110,7 +111,9 @@ impl Patch {
             return Err(refused(Kind::FilterValue, message));
         }
         let axis = self.coords().axis(dim)?;
+        // a limit of NaN is none, once its units are read
         let limits = self.limits(dim, ends)?;
+        let limits = limits.map(|limit| limit.filter(|x| !x.float().is_nan()));
         let rate = sampling_rate(self.coords(), dim, "pass_filter")?;
         let sections = designed(rate, limits, options)?;
         let data = filtered(self.data(), axis, &sections)?;

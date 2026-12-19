@@ -11,9 +11,23 @@
 
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis};
 
+use super::dense::Dense;
 use super::design::steady;
-use super::lanes::{Sample, in_blocks, laid};
+use super::lanes::{Sample, in_blocks, laid, narrowed};
 use super::ops::finite;
+
+/// The samples through each filter in turn, in float64 between them and
+/// stored in their own float at the end. None where there is no filter, or
+/// where a lane is not finite, unless `any` may be: such a sample is one to
+/// the recurrence as it is to scipy's.
+pub fn in_turn<T: Sample>(filters: &[Filtfilt], x: &ArrayViewD<'_, T>, any: bool) -> Option<Dense> {
+    let (first, rest) = filters.split_first()?;
+    let mut held = first.made(x, any)?;
+    for filter in rest {
+        held = filter.made(&held.view(), any)?;
+    }
+    Some(narrowed::<T>(held))
+}
 
 /// A filter's coefficients and start states.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,12 +79,6 @@ impl Filtfilt {
     /// so each step of the recurrence is one vector operation over them.
     pub fn filtered<T: Sample>(&self, x: &ArrayViewD<'_, T>) -> Option<ArrayD<f64>> {
         self.made(x, false)
-    }
-
-    /// As `filtered`, whatever the lanes hold: a sample not finite is one to
-    /// the recurrence as it is to scipy's.
-    pub fn filtered_any<T: Sample>(&self, x: &ArrayViewD<'_, T>) -> Option<ArrayD<f64>> {
-        self.made(x, true)
     }
 
     fn made<T: Sample>(&self, x: &ArrayViewD<'_, T>, any: bool) -> Option<ArrayD<f64>> {
@@ -194,7 +202,7 @@ mod tests {
         x[[0, 3]] = f64::NAN;
         assert!(filter.filtered(&x.view()).is_none());
         let out = filter
-            .filtered_any(&x.view())
+            .made(&x.view(), true)
             .expect("lanes past its extension");
         let lane = |i| out.index_axis(Axis(0), i);
         assert!(lane(0).iter().all(|v| v.is_nan()));

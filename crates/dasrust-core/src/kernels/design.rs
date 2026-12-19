@@ -37,8 +37,8 @@ struct Roots {
 
 /// The sections of a Butterworth filter of this order passing a band, each
 /// its b0, b1, b2, a1 and a2 with a0 one. Refused where a corner is not
-/// between 0 and the Nyquist frequency, and where the order is past what
-/// float64 holds on these corners.
+/// between 0 and the Nyquist frequency, where a band's corners do not
+/// ascend, and where the order is past what float64 holds on these corners.
 pub fn butterworth(order: usize, band: Band) -> Result<Vec<[f64; 5]>> {
     let corners = match band {
         Band::Below(high) => [high, high],
@@ -53,6 +53,9 @@ pub fn butterworth(order: usize, band: Band) -> Result<Vec<[f64; 5]>> {
         let msg = "Digital filter critical frequencies must be 0 < Wn < 1";
         return Err(err!(Value, msg));
     }
+    if matches!(band, Band::Between(low, high) if low >= high) {
+        return Err(err!(Value, "Wn[0] must be less than Wn[1]"));
+    }
     if order == 0 {
         // no pole and no zero: the samples as they are
         return Ok(vec![[1.0, 0.0, 0.0, 0.0, 0.0]]);
@@ -65,6 +68,9 @@ pub fn butterworth(order: usize, band: Band) -> Result<Vec<[f64; 5]>> {
         return Err(past());
     }
     let mut roots = roots(order, band);
+    if !roots.paired() {
+        return Err(past());
+    }
     let gain = roots.gain;
     let mut sections = roots.sections();
     for b in &mut sections[0][..3] {
@@ -144,6 +150,15 @@ impl Roots {
             true => self.reals.push(z.re),
             false => self.pairs.push(z),
         }
+    }
+
+    /// Whether float64 held the roots: each finite, and as many poles as
+    /// zeros (a pair whose imaginary part underflows is one pole).
+    fn paired(&self) -> bool {
+        let poles = 2 * self.pairs.len() + self.reals.len();
+        poles == self.zeros.len()
+            && self.pairs.iter().all(|p| p.is_finite())
+            && self.reals.iter().all(|p| p.is_finite())
     }
 
     /// The sections, gain left out, using the roots up.
@@ -349,8 +364,14 @@ mod tests {
         assert!(refused(4, Band::Above(0.0)).contains("greater than 0"));
         assert!(refused(4, Band::Between(0.5, 1.0)).contains("0 < Wn < 1"));
         assert!(refused(4, Band::Below(f64::NAN)).contains("0 < Wn < 1"));
+        assert!(refused(2, Band::Between(0.6, 0.2)).contains("must be less than"));
+        assert!(refused(2, Band::Between(0.3, 0.3)).contains("must be less than"));
         assert!(refused(1001, Band::Below(0.5)).contains("1001 corners"));
         assert!(refused(900, Band::Below(1e-3)).contains("900 corners"));
+        // the product of the corners underflows, and the poles with it
+        for order in 1..5 {
+            assert!(refused(order, Band::Between(1e-200, 2e-200)).contains("corners"));
+        }
         let refused = |at, quality| notch(at, quality).unwrap_err().message();
         assert!(refused(-0.1, 2.0).contains("0 < w0 < 1"));
         assert!(refused(1.1, 2.0).contains("0 < w0 < 1"));

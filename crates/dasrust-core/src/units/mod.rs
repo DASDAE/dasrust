@@ -126,6 +126,19 @@ pub fn shown(number: Num, text: &str, reads: &mut Reads) -> Option<String> {
     Some(print::quantity(number, &units))
 }
 
+/// `repr` of a number of units, as dascore's messages show one inside a
+/// tuple or a dict: `Quantity(1, "hertz")`.
+pub fn repr(number: Num, text: &str, reads: &mut Reads) -> Option<String> {
+    let q = tree::evaluate(&lex::tokens(text)?, reads)?;
+    let (number, units) = (number.mul(q.magnitude)?, print::named(&q.units)?);
+    let units = if units.is_empty() {
+        "dimensionless"
+    } else {
+        &units
+    };
+    Some(format!("Quantity({}, \"{units}\")", number.repr()))
+}
+
 /// A number of units as the quantity dascore makes of them: its magnitude,
 /// and its units as its ids encode them (`encoded`).
 pub fn times(number: Num, text: &str, reads: &mut Reads) -> Option<(Num, String)> {

@@ -11,7 +11,7 @@ in the last bits, and a filtered sample by `_close`'s bounds.
 import numpy as np
 import pytest
 from dascore.units import get_quantity as q
-from scipy.signal import iirfilter, iirnotch, sosfilt_zi
+from scipy.signal import iirfilter, iirnotch, sos2tf, sosfilt_zi
 
 import dasrust
 from dasrust import _engine
@@ -23,7 +23,9 @@ INTS = ("int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"
 
 
 def _close(bound):
-    """Compare data to within `bound` of the largest input sample, 1000."""
+    """Compare data to within `bound` of the largest input sample, 1000, and
+    float32 data to within 2e-7 of it more: one rounding of it to float32.
+    """
 
     def same(got, expected):
         rounding = 2e-4 if expected.dtype == np.float32 else 0
@@ -77,6 +79,7 @@ def _check(call, patch, bound=1e-12):
     rust, python = _both(call, patch)
     _assert_same(rust, python, _close(bound))
     if python.error is not None:
+        assert type(rust.error) is type(python.error)
         assert str(rust.error) == str(python.error)
 
 
@@ -117,6 +120,17 @@ class TestDesign:
         np.testing.assert_allclose(start, sosfilt_zi(got), rtol=1e-12, atol=1e-13)
         lacking = min((expected[:, 2] == 0).sum(), (expected[:, 5] == 0).sum())
         assert edge == 3 * (2 * len(expected) + 1 - lacking)
+
+    @pytest.mark.parametrize("corners", [1, 2, 3, 4, 5])
+    def test_a_band_about_the_middle(self, corners):
+        """Its poles lie in pairs as far from the unit circle, which scipy
+        orders by their last bits: the same filter in sections of another
+        order.
+        """
+        expected = iirfilter(corners, [0.2, 0.8], btype="band", output="ba")
+        sections = np.insert(np.array(RUST.butterworth(corners, 0.2, 0.8)[0]), 3, 1, 1)
+        for got, whole in zip(sos2tf(sections), expected, strict=True):
+            np.testing.assert_allclose(got, whole, rtol=0, atol=1e-13)
 
 
 class TestPassFilter:
@@ -216,7 +230,10 @@ class TestPassFilter:
 
     def test_a_nan_limit_is_open(self):
         """As dascore reads it, but in the history and id as given."""
-        _check(_called("pass_filter", time=(float("nan"), 10.0)), _patch())
+        nan = float("nan")
+        _check(_called("pass_filter", time=(nan, 10.0)), _patch())
+        band = (10 * q("Hz"), nan * q("Hz"))
+        _check(_called("pass_filter", time=band), _patch())
 
     def test_the_shortest_lane(self):
         """One sample past the extension runs, and the extension is refused."""
@@ -248,6 +265,9 @@ class TestPassFilter:
             {"time": (1, float("inf"))},
             {"time": (1 * q("Hz"), 10 * q("kHz"))},
             {"time": (1 * q("Hz"), 10)},
+            {"time": (float("nan"), 10 * q("Hz"))},
+            {"time": (float("nan") * q("Hz"), 10)},
+            {"time": (float("nan") * q("Hz"), None)},
             {"time": (1 * q("m"), None)},
             {"time": (q("1.0"), None)},
             {"time": (0 * q("s"), 1 * q("s"))},
@@ -279,10 +299,22 @@ class TestPassFilter:
         assert np.isnan(np.asarray(python.value.data)).all()
         assert isinstance(rust.error, ValueError)
 
+    def test_a_band_below_the_floats(self):
+        """Corners whose product underflows are refused, as dascore refuses
+        them in other words.
+        """
+        call = _called("pass_filter", corners=1, time=(1e-200, 2e-200))
+        rust, python = _both(call, _patch((1, 400)))
+        assert type(rust.error) is type(python.error) is ValueError
+
     def test_history_is_added_to(self):
-        """A second call's line and id follow the first's."""
+        """A second call's line and id follow the first's, and one line held
+        as a string is its characters, as dascore takes it.
+        """
         patch = _patch().pass_filter(time=(None, 20))
-        _check(_called("pass_filter", corners=2, time=(1, None)), patch)
+        call = _called("pass_filter", corners=2, time=(1, None))
+        _check(call, patch)
+        _check(call, patch.update_attrs(history="read"))
 
 
 class TestNotchFilter:
@@ -297,7 +329,7 @@ class TestNotchFilter:
             np.testing.assert_allclose(got, [*b, *a[1:]], rtol=0, atol=5e-16)
 
     @pytest.mark.parametrize("dtype", FLOATS)
-    @pytest.mark.parametrize("quality", [0.5, 2.0, 30.0])
+    @pytest.mark.parametrize("quality", [0.5, 2, 30.0])
     def test_dtypes(self, dtype, quality):
         """Along either axis and both, the second on the first's float64."""
         patch = _patch((60, 400), dtype)
@@ -334,6 +366,7 @@ class TestNotchFilter:
     def test_shapes(self, shape):
         """The shortest lane, one too short, and no lanes."""
         _check(_called("notch_filter", q=2.0, time=20.0), _patch(shape))
+        _check(_called("notch_filter", q=2.0, time=0), _patch(shape))
 
     @pytest.mark.parametrize("dtype", FLOATS)
     def test_not_finite(self, dtype):
@@ -348,6 +381,7 @@ class TestNotchFilter:
         [
             {},
             {"tim": 10.0},
+            {"tim": 1 * q("Hz")},
             {"tim": 10.0, "time": 10.0},
             {"time": 50.0},
             {"time": 50.1},

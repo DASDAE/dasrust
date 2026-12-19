@@ -17,7 +17,9 @@ Each answer is None where the core leaves the string to dascore, and the caller 
 
 `convert_units` now asks for the factors once, from the core or from `dascore.units.conversion_factors`, and applies them as dascore's `convert_units` does, `(x * mult1 + add) * mult2`, with Python's operators on the values it converts. The factors keep pint's types, so an int stays an int.
 
-The other places that use units stay on pint for now: `edge::bound` and request values, whose input is a quantity; `edge::quantity` (the coordinate's `units` property); `typed.rs`; the readers' quantities; and the spool's `is_data_size`, `get_byte_count`, `is_percent` and report conversions. They take quantities, or return them, and come next (lane L5).
+A coordinate keeps the spelling as its unit string, and dascore keeps the quantity the units argument reads as. Most spellings read back as that quantity, but some do not: `nmile` (nanomile) is spelled `nmi` (nautical mile), `mm*km` reads back as `km*mm`, and `m/m` (magnitude 1.0) as `dimensionless` (magnitude 1). The core says which (`spelling`), and dascore's helpers say it for what the core leaves. For those, `edge::units` holds the argument beside the spelling (`units/held.rs` in `dasrust-py`), keyed by the spelling's allocation, which every coordinate made from it shares. The coordinate's `units`, and the units `set_units`, `convert_units` and `simplify_units` convert from, are read from what is held: the text again, or the quantity. A pickle and a dascore coordinate converted keep it.
+
+The other places that use units stay on pint for now: `edge::bound` and request values, whose input is a quantity; `typed.rs`; the readers' quantities; and the spool's `is_data_size`, `get_byte_count`, `is_percent` and report conversions. They take quantities, or return them, and come next (lane L5).
 
 ## 2. The releases and the registry it follows
 
@@ -25,9 +27,8 @@ The core's table is generated from pint 0.26.2, the latest release on PyPI on 20
 
 dascore's registry is public and mutable, and pint's `define` neither rebuilds its caches nor marks a change. So the core also answers only while the registry is the one its table holds (`units/follow.rs` in `dasrust-py`):
 
-- Where the core first meets a registry, it takes the digest the generator took (`fingerprint` in `scripts/units_table.py`, `REGISTRY` in the table): each unit key and its definition's `repr`, but the prefixed units pint makes as it parses and the two names it can make one over (§3, step 4); then each prefix, dimension and suffix; then the default system's base units. It also checks the settings dascore makes: the `~` format sorted by unit names, the `mks` default system, no reducing of dimensions, names read case for case, pint's three preprocessors and dascore's, and no context redefining units. A change made before dasrust's import shows here.
-- On each answer the core checks the settings again, and that every unit pint has added since is a prefixed unit it made as it parsed. It then checks each entry of the registry the answer read: the unit and prefix keys its words looked up, the names of the units and prefixes reached through them, the dimensions, and the prefixed units pint makes. Each must hold the definition it held at first, and a prefixed unit must be absent or the one pint's `get_name` makes. This catches redefinitions such as `count = 2 * radian`, which change no size. The check costs 0.2 to 0.7 µs an answer (§8).
-- A registry dascore has not built yet is the table's: dascore builds it so, and it needs no check.
+- Before its first answer the core asks dascore for its registry (`get_registry`, which builds it once) and takes the digest the generator took (`fingerprint` in `scripts/units_table.py`, `REGISTRY` in the table). The digest covers each unit key and its definition's `repr`, but not the prefixed units pint makes as it parses or the two names it can make one over (§3, step 4). It also covers each prefix, dimension and suffix, the default system's base units, and the preprocessors and the sort by their qualified names. The core also checks the settings dascore makes: the `~` format sorted by unit names and in no locale, the `mks` default system, no reducing of dimensions or converting to preferred units, plain numbers as magnitudes, names read case for case, and no context redefining units. A change made before dasrust's import shows here, and the core then leaves every answer to dascore for the session.
+- On each answer the core checks the settings again, the preprocessors (the same list, holding the same functions), the sizes of the prefixes, dimensions and suffixes, and that every unit pint has added since is a prefixed unit it made as it parsed; a unit defined since leaves every later answer to dascore. It then checks each entry of the registry the answer read: the unit and prefix keys its words looked up, the names of the units and prefixes reached through them, the dimensions, and the prefixed units pint makes. Each must hold the definition it held at first, and a prefixed unit must be absent or the one pint's `get_name` makes. This catches redefinitions such as `count = 2 * radian`, which change no size, and leaves to dascore only the answers that read them. The check costs 0.25 to 0.6 µs an answer (§8).
 
 Where anything differs, the core leaves the answer to dascore.
 
@@ -40,11 +41,11 @@ The core is a port of pint's pipeline over a declared subset, and it declines ev
 1. **Preprocessing.** pint's registry preprocessors run first, in order: `×`→`*`, `‰`→` permille `, `%`→` percent `, then dascore's temperature rewrite. Then come pint's string rewrites: `,` deleted, ` per `→`/`, the `squared`/`cubed`/`square`/`sq` words, a number touching a name, superscript exponents → `**(n)`, `·`/`⋅`→`*`, `^`→`**`. The core applies the rewrites it can do exactly (` per `, superscripts, `·`, `^`). It declines any string with a comma, one of the power words, a number touching a name or a `.`, superscript decimals or fractions, or text the temperature rewrite could match (`°` anywhere, or `deg`/`Deg` followed by `C` or `F`). It also declines a bracketed number (`"m (1e-9)"`), which dascore warns about once per string.
 2. **Tokens.** These are Python's `tokenize` tokens. The core reads names (ASCII letters, digits and `_`, plus the non-ASCII letters the registry's names use), numbers (`[0-9]+(\.[0-9]+)?`, no leading zero), `* / ** - ( )` and spaces. It declines `+`, `//`, tabs and other characters, strings over 256 bytes, and a number followed by `(`. The last makes pint's two tokenizers, with and without `uncertainties`, agree on everything the core reads.
 3. **Tree.** This is pint's `build_eval_tree`, priorities and quirks included. For example, a `(` after an operand multiplies without a priority check, so `m/s (Hz)` is `m/(s·Hz)` while `m/s Hz` is `(m/s)·Hz`.
-4. **Names.** This is pint's `get_name`: the key, else every prefix × unit × suffix reading. The core declines a word with no reading, a word with more than one (pint logs a warning), a reading that makes a new prefixed unit under a name pint defines already, and a reading whose prefixed symbol pint would look up twice.
+4. **Names.** This is pint's `get_name`: the key, else every prefix × unit × suffix reading. The core declines a word with no reading, a word with more than one (pint logs a warning), a reading that makes a new prefixed unit under a name pint defines already, and a reading whose prefixed symbol pint would look up twice. It also leaves to pint the two units whose names are a prefix's and another unit's, `milliarcsecond` and `kilometer_per_second`, and the units defined through them: pint's parse of the prefixed word (`milliarcseconds`) writes its own prefixed unit over the definition for the rest of the session, which changes how `mas` and `kps` spell.
 5. **Arithmetic.** This is Quantity arithmetic with Python's numbers, which keep pint's int and float types (`m/s` has magnitude `1.0`, `m` has `1`), and ordered unit containers that drop a term only on a product or quotient.
 6. **Spelling.** This is pint's `~` format: symbols; the numerator, then each denominator term divided out, each part sorted by canonical name; exponents by `{:n}`; `""` for no units, which dascore makes `"dimensionless"`. dascore's exact form is used where `{:n}` would round an exponent: container order, `symbol ** exponent` with Python's `repr`, joined with ` * `. `num.rs` prints floats as Python does.
 7. **Factors.** First the dimensionality check, which declines fractional dimension exponents rather than port `_clean_exponent`. Then pint's `_get_root_units` of `from / to`: each scale is gathered into a numerator or denominator keyed by Python equality, pint's cancelling loop runs, and the product is taken in pint's order with Python's `**`. The table keeps each definition's scale and reference as pint holds them, so a chain such as foot → yard/3 → 0.9144 m replays exactly: `ft` → `m` is `0.30479999999999996`.
-8. **Simplest units.** Root units, then the default system's base units (`gram` → `kilogram`). The result is read back as dascore reads it, and the core declines where it cannot.
+8. **Simplest units.** Root units, then the default system's base units (`gram` → `kilogram`), with pint's conversion of the root factor and of the magnitude to them: the core declines where either overflows a float (`g**-1000`, `kg**-200`), where pint raises. The result is read back as dascore reads it, and the core declines where it cannot. It also declines the root units a registry built from an empty disk cache holds stale (`STALE`): pint caches strain's root units as none while dascore builds the registry, so a session that started without the disk cache simplifies `strain` to `dimensionless`, and one that started with it to `ϵ`. pint answers as the session holds them.
 
 ## 4. The table
 
@@ -57,7 +58,9 @@ The core is a port of pint's pipeline over a declared subset, and it declines ev
 - the mks base units;
 - the non-ASCII name letters.
 
-The generator first checks that the registry is built as the core reads one: the preprocessors, the `~` format, the sort, case sensitivity, float numbers and the suffixes. It refuses otherwise. A prefixed unit that a parse added to the registry is left out, recognised by its converter being a prefix's. `tests/guards/test_units_table.py` regenerates the table in its own process and compares it with the checked-in one, skipped unless pint and dascore are the releases it names.
+It also holds the pint and dascore releases (`PINT`, `DASCORE`), the digest of the registry (`REGISTRY`, §2), the default system (`SYSTEM`), and the root units a registry built from an empty disk cache holds stale (`STALE`), found by comparing pint's cache after the build with root units computed afresh.
+
+The generator builds the registry as dascore does, with pint's disk cache in an empty folder of its own, so the table does not depend on the machine's cache. It first checks that the registry is built as the core reads one: the preprocessors, the `~` format, the sort, case sensitivity, float numbers and the suffixes. It refuses otherwise. A prefixed unit that a parse added to the registry is left out, recognised by its converter being a prefix's. `tests/guards/test_units_table.py` fails where the table's releases are not the pins of the `test` extra, and regenerates the table in its own process and compares it with the checked-in one where pint and dascore are those releases.
 
 ## 5. Crate survey
 
@@ -75,12 +78,14 @@ The lexer, tree, evaluator, printer and factor chain are therefore written here,
 
 dascore caches two of these answers in ways that depend on what the session asked before, and so does pint. The core gives each call the answer dascore gives on a session's first call (`docs/deviations.md`, "Units"):
 
-- Conversion factors come from caches keyed by value. dascore's `_get_conversion_factors` is keyed by quantities, which compare by value. pint's root-unit and conversion caches are keyed by unit containers, which ignore order, and the quotient `from / to` of two conversions can be one container. A conversion can therefore get the factors of an earlier conversion of equal units, which may differ in the last place, or be an int where a float would come.
-- Exact spellings come from a cache keyed by unit. `_unit_to_str` is keyed by unit, which ignores container order, so for units with a rounded exponent (printed in container order) the first order a session spells wins.
+- Conversion factors come from caches keyed by value. dascore's `_get_conversion_factors` is keyed by the two quantities, which compare by value, so an earlier conversion between quantities equal by value, in another order or of another magnitude and unit (`("m", "12 inch")` for `("m", "ft")`), answers a later one. pint's root-unit and conversion caches are keyed by unit containers, which ignore order, and the quotient `from / to` of two conversions can be one container. A conversion can therefore get the factors of an earlier one, which may differ in the last place, be scaled otherwise, or be floats where ints would come.
+- Exact spellings come from caches keyed by unit, which ignore container order: dascore's `_unit_to_str` for each spelling, and pint's `_base_units_cache` for the base units a simplification spells. For units with a rounded exponent (printed in container order) the first order a session meets wins.
+
+Where the core leaves a string to dascore, these caches answer as they do in dascore.
 
 ## 7. Tests
 
-- `tests/core/test_units.py` compares each answer the core gives, through the engine's `units_core` hook, with dascore's first call (caches emptied). The call must neither warn nor log, and factors are compared bit for bit, with ints kept apart from floats. Its cases:
+- `tests/core/test_units.py` compares each answer the core gives, through the engine's `units_core` hook, with dascore's first call. That call is made in two processes of their own (`tests/core/units_oracle.py`), one that built the registry with an empty pint disk cache and one that built it from the cache the first left, each restoring the registry and every cache as built before each question. The call must neither warn nor log, and factors are compared bit for bit, with ints kept apart from floats. Its cases:
   - every unit key, bare, plural and under every prefix;
   - the strings files and users give, all of which the core must answer;
   - seeded random products, quotients and powers, for all four answers;
@@ -88,10 +93,15 @@ dascore caches two of these answers in ways that depend on what the session aske
   - temperatures, percent, data sizes, the empty string and dimensionless units;
   - malformed strings, which the core leaves and which raise dascore's errors;
   - bracketed factors, which warn as in dascore;
+  - units a parse replaces (`mas` after `milliarcseconds`), strain's stale root units, and conversions that overflow, which the core leaves;
   - the public calls, through `both`;
-  - the gate, under the pins and under another pint or dascore, each in its own process.
+  - units whose spelling reads back otherwise, through `both`, given as text, as a quantity, pickled, and from a dascore coordinate;
+  - changes to dascore's registry, each in its own process: settings, preprocessors, a context, definitions before dasrust's import and after the core's first answers, compared with dascore's answers and with the core's switch;
+  - the gate: on under the pins in the test process, and off under another pint, a pint with no version, or another dascore, each in its own process.
 - Each test also requires a share of the cases to be answered, so a core that declined everything would fail.
-- `crates/dasrust-core/src/units/*` unit tests cover Python's number formats, pint's precedence and the factor chain.
+- `tests/core/test_deviations.py::TestUnits` asserts the two cache deviations where the core answers, and dascore's own answers where it does not. `tests/core/test_units.py` also runs it under another pint.
+- The units tests pass with an empty `XDG_CACHE_HOME`, where pint builds the registry without its disk cache.
+- `crates/dasrust-core/src/units/*` unit tests cover Python's number formats, pint's precedence, the factor chain, overflow, the stale root units, the reads an answer keeps, and spellings that read back otherwise.
 
 ## 8. Speed
 
@@ -104,3 +114,23 @@ These were measured on the shared box under the load of other agents' builds and
 | `simplify_units` of coordinates in such units | 415 ms | 25.5 ms |
 
 The ledger rows that build or read coordinates with units barely move, at the default threads and at one. These rows are `get_example_patch`, `CoordManager.update`, `Patch(data, coords={3 arrays}, dims)`, `select(time=...)` on the example patch, and the scan and read rows of DASDAE, PRODML, Febus, Terra15, OptoDAS, TDMS, SEG-Y and SAC. A reader parses each distinct string once a file, and dascore's caches already answered repeats quickly. In one paired run, dasrust's ratio to dascore stayed within 0.02 of before on every row but one. The exception is PRODML's read at one thread, 0.35x before and 0.38x after, where dascore's own time fell 12%. dasrust's absolute times stayed within 1.05x of before on every row but Febus's scan at the default threads, at 1.06x, where dascore's own time rose 4%. Rerunning the noisiest rows at a load of 10 moved them by up to 15% either way, so neither difference is a measured slowdown.
+
+The registry check (§2) adds 0.25 to 0.6 µs to each answer: about 0.25 µs for `m`, 0.4 to 0.5 µs for `km/s`, and 0.6 µs for `kg*m/s**2`, against 0.5 to 7 µs for the answers themselves (best of five runs of 200,000 calls through the test hook, with the check and without, `OMP_NUM_THREADS=1`, at a load of about 1).
+
+With it, the read-back of each spelling (§1) and the replayed base-unit conversions (§3, step 8), the rows above cost more than at the core's first version. Measured back to back with that version's build, best of five runs, at a load of about 2:
+
+| call, 1,000 times | first version | now |
+|---|---|---|
+| `set_units` with unit strings the session has not seen (`kHz/mV`, ...) | 5.1 ms | 7.3 ms |
+| `set_units` with five strings already seen | 1.15 ms | 1.9 ms |
+| `simplify_units` of coordinates in such units (`kHz/mV*rad`, ...) | 23.5 ms | 32 ms |
+
+The replays are about 2 µs of a `simplify_units`; the rest is the registry check, once for each answer a call asks for, and a second reading where a spelling does not have the given string's tokens (`kHz * rad / mV` of `kHz/mV*rad`).
+
+## 9. Left for lane L5
+
+These differ from dascore on main already, with the core on or off:
+
+- `get_coord(..., units="kg**-200")` builds a coordinate, where dascore's model raises `OverflowError` from hashing the quantity, which converts it to base units.
+- `get_coord(..., units="m/")` raises pint's `DefinitionSyntaxError`, where dascore's model wraps it in a `ValidationError`.
+- Unit strings that pass through the spool's index or catalog, or units the engine makes from others, carry only the spelling, so `nmile` read back from them is nautical mile. The held units of §1 cover coordinates made from a units argument, a file's units, a pickle and a dascore coordinate.

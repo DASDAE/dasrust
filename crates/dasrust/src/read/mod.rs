@@ -289,4 +289,46 @@ mod tests {
         assert!(stated_names("tdms.attr_names").contains(&"data_type".to_string()));
         assert!(stated_names("no such constant").is_empty());
     }
+
+    /// A miniSEED 2 record of 512 bytes holding text, one sample a byte,
+    /// at 1 Hz from 2024-001.
+    fn text_record(text: &[u8]) -> Vec<u8> {
+        let mut record = vec![0u8; 512];
+        record[..20].copy_from_slice(b"000001D STA  00LOGXX");
+        record[20..22].copy_from_slice(&2024u16.to_be_bytes());
+        record[22..24].copy_from_slice(&1u16.to_be_bytes());
+        record[30..32].copy_from_slice(&(text.len() as u16).to_be_bytes());
+        record[32..36].copy_from_slice(&[0, 1, 0, 1]);
+        record[39] = 1;
+        record[44..48].copy_from_slice(&[0, 64, 0, 48]);
+        // blockette 1000: text, big-endian, records of 2^9 bytes
+        record[48..56].copy_from_slice(&[0x03, 0xe8, 0, 0, 0, 1, 9, 0]);
+        record[64..64 + text.len()].copy_from_slice(text);
+        record
+    }
+
+    #[test]
+    fn text_samples_load_as_the_bytes_stored() {
+        let dir = std::env::temp_dir().join(format!("dasrust-text-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.mseed");
+        let text = b"a log line, then another";
+        std::fs::write(&path, text_record(text)).unwrap();
+        let read = &patches(&path, false).unwrap()[0];
+        assert_eq!(
+            (read.data().dtype().name(), read.data().shape()),
+            ("|S1".into(), &[1, 24][..])
+        );
+        // the samples a read's data loads, which no `Element` views
+        let file = open(&path).unwrap();
+        let (name, version) = detect(&file, &path).unwrap().unwrap();
+        let kernel = kernels::kernel(name, &version).unwrap();
+        let snap = reader_of(name, &version).unwrap().snap;
+        let found = found_in(kernel, &file, snap).unwrap();
+        let patch = &found.patches[0];
+        let stored = stored(&file, (name, &version), patch, (0, 1), "").unwrap();
+        let dense = fill(&recipe(stored, patch).unwrap(), &load::NATIVES).unwrap();
+        assert_eq!(dense.bytes(), Some(&text[..]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

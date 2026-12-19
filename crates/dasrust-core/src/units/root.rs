@@ -309,6 +309,17 @@ pub fn hashes(magnitude: Num, units: &Terms<Unit>, reads: &mut Reads) -> bool {
         }
     }
     if bound < 300.0 {
+        // the bound rests on the default system's base units, as a replay
+        // reads them
+        reads.base();
+        for (_, dest) in BASE {
+            for unit in dest.iter().filter_map(|&(r, _)| r.unit()) {
+                reads.unit(unit);
+                for &u in of(&weights.each, unit).2 {
+                    reads.unit(u);
+                }
+            }
+        }
         return true;
     }
     let mut based = || {

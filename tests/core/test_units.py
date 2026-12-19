@@ -624,6 +624,15 @@ class TestOverflow:
         for units in [f"{u}**{e}" for u in POOL for e in powers]:
             assert made(dasrust, units) == made(dascore, units), units
 
+    def test_made_after_a_base_unit_change(self):
+        """Within the bound, the base units it rests on are followed."""
+        change = (
+            'ureg.get_name("qm"); '
+            'ureg.get_system("mks").base_units["meter"] = {"quectometer": 1}'
+        )
+        ours, theirs = apart(change=change, use=f"{coord_of('m**11')}.unit_str")
+        assert ours == theirs
+
     def test_set_and_converted(self):
         """Set over others, and as a conversion's target."""
         for use in [

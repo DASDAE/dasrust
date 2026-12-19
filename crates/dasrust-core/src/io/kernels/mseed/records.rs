@@ -164,7 +164,7 @@ pub fn scan(file: &File) -> Result<Vec<Header>> {
 /// it otherwise than the C library: a source id not plain ASCII, a
 /// version 2 record without a blockette 1000 (its length then found by
 /// probing, its encoding unstated).
-fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
+pub fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
     let version = match record.format_version {
         Some(FormatVersion::V2) => 2,
         Some(FormatVersion::V3) => 3,
@@ -217,10 +217,7 @@ fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
     let length = record
         .reclen
         .ok_or_else(|| Decline::new("a record of no length"))?;
-    let [network, station, location, seed_channel] = nslc(&record.sid).unwrap_or_else(|| {
-        let none = String::new;
-        [none(), record.sid.clone(), none(), none()]
-    });
+    let [network, station, location, seed_channel] = codes(&record.sid);
     Ok(Some(Header {
         source_id: record.sid.clone(),
         network,
@@ -264,6 +261,28 @@ fn btime(raw: &[u8], order: ByteOrder) -> Result<(u16, i64)> {
     NsTime::from_ordinal(year.into(), day, hour, minute, second, fract)
         .map(|time| (year, time.as_nanos()))
         .map_err(|_| Decline::new("a start of no time"))
+}
+
+/// `_source_id_to_nslc`: a source id's network, station, location and
+/// channel codes, one that is no FDSN id its station.
+pub fn codes(sid: &str) -> [String; 4] {
+    // no id outside ASCII is one, and codes are cut by the byte
+    let fdsn = sid.is_ascii().then(|| nslc(sid)).flatten();
+    fdsn.unwrap_or_else(|| {
+        let none = String::new;
+        [none(), sid.to_string(), none(), none()]
+    })
+}
+
+/// The FDSN source id of a network, station, location and channel code, a
+/// channel of three characters its band, source and subsource.
+pub fn source_id([network, station, location, channel]: [&str; 4]) -> String {
+    let mut parts = channel.chars();
+    let channel = match [parts.next(), parts.next(), parts.next(), parts.next()] {
+        [Some(band), Some(source), Some(sub), None] => format!("{band}_{source}_{sub}"),
+        _ => channel.to_string(),
+    };
+    format!("FDSN:{network}_{station}_{location}_{channel}")
 }
 
 /// The longest code `pymseed.sourceid2nslc` returns, its buffers' size

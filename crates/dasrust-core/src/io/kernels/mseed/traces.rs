@@ -51,7 +51,7 @@ fn continues(expected: i128, start: i64, rate: Frac) -> Result<bool> {
 }
 
 /// `_can_merge_summaries`: whether a record continues a segment.
-fn merges(segment: &Segment, next: &Header) -> Result<bool> {
+pub fn merges(segment: &Segment, next: &Header) -> Result<bool> {
     let first = &segment.first;
     let same = first.rate == next.rate
         && first.version == next.version

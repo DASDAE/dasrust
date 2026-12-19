@@ -11,6 +11,7 @@ mod coords;
 mod data;
 mod error;
 mod ids;
+mod merge;
 mod patch;
 mod read;
 mod select;
@@ -23,6 +24,7 @@ pub use coords::{
 };
 pub use data::{Data, Element};
 pub use error::{EngineError, Error, Result};
+pub use merge::merge;
 pub use patch::Patch;
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};
 pub use read::{MAX_SHIFT, base_attrs, get_format, read, scan};

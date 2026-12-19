@@ -287,7 +287,7 @@ fn equal(a: Option<&Value>, b: Option<&Value>) -> bool {
 /// `values_equal`: lists item by item, numbers as Python compares them
 /// (`1 == 1.0`, `True == 1`), and any null (None, NaN, NaT) equal to any
 /// other.
-fn values_equal(a: &Value, b: &Value) -> bool {
+pub(crate) fn values_equal(a: &Value, b: &Value) -> bool {
     use Value::{Bool, Duration, Float, Int, List, Str, Time};
     match (a, b) {
         _ if null(a) || null(b) => null(a) && null(b),
@@ -318,7 +318,7 @@ fn integer(value: &Value) -> i64 {
 
 /// Whether a value is a null as pandas reads one: None, NaN, or NaT, the
 /// least time numpy holds.
-fn null(value: &Value) -> bool {
+pub(crate) fn null(value: &Value) -> bool {
     match value {
         Value::Null => true,
         Value::Float(x) => x.is_nan(),

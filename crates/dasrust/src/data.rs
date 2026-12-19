@@ -19,6 +19,7 @@ use dasrust_core::layout::{addressable, c_layout};
 use dasrust_core::lazy::block::Block;
 use dasrust_core::lazy::fill::{self, Host, NoReaders, Place};
 use dasrust_core::lazy::jobs::Task;
+use dasrust_core::lazy::join;
 use dasrust_core::lazy::output;
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{Memory, Region, Source};
@@ -230,17 +231,9 @@ impl Data {
 
     /// Samples in an array of their own, read where they lie.
     fn of_dense(dense: Dense, dtype: CoordDType) -> Result<Data> {
-        let region = Arc::new(Held(dense.buffer().clone()));
-        let (shape, strides) = (dense.shape().to_vec(), dense.strides().to_vec());
-        let memory = Memory::new(
-            region,
-            dense.offset(),
-            shape.clone(),
-            strides,
-            dtype,
-            "".into(),
-        )?;
-        Ok(Data::of(memory_recipe(memory), shape, Some(dense)))
+        let recipe = dense_recipe(&dense, dtype)?;
+        let shape = dense.shape().to_vec();
+        Ok(Data::of(recipe, shape, Some(dense)))
     }
 
     /// Samples in memory the caller holds, read in place: the element at
@@ -455,6 +448,35 @@ impl Data {
         Ok(self.remade(self.recipe.transpose(&axes)?, shape, dense.transpose()?))
     }
 
+    /// Samples of one dtype laid end to end along `axis`, reading none
+    /// (`lazy::join::concat`): each part's recipe, or the array it holds
+    /// where a read's samples are already in memory. Read by the parts'
+    /// readers, which every read shares.
+    pub(crate) fn joined(parts: &[&Data], axis: usize) -> Result<Data> {
+        let held = (parts.iter())
+            .map(|d| d.held_recipe())
+            .collect::<Result<Vec<_>>>()?;
+        let recipes: Vec<&Recipe> = (parts.iter().zip(&held))
+            .map(|(d, held)| held.as_ref().unwrap_or(&d.recipe))
+            .collect();
+        let recipe = join::concat(&recipes, axis as i64, None)?;
+        let shape = recipe.shape().iter().map(|&n| n as usize).collect();
+        Ok(Data {
+            readers: parts.iter().find_map(|d| d.readers.clone()),
+            ..Data::of(recipe, shape, None)
+        })
+    }
+
+    /// A recipe over the array a read's samples make once they are in
+    /// memory, so a join reads no file again; None where the samples'
+    /// own recipe reads nothing.
+    fn held_recipe(&self) -> Result<Option<Recipe>> {
+        match (self.loaded.dense.get(), &self.readers) {
+            (Some(dense), Some(_)) => dense_recipe(dense, self.dtype().clone()).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     /// The samples of another recipe over these (a slice, a transpose),
     /// read by the same readers; in memory where `dense` is.
     fn remade(&self, recipe: Recipe, shape: Vec<usize>, dense: Option<Dense>) -> Data {
@@ -634,6 +656,15 @@ fn gathered(dense: &Dense, picks: &[Vec<usize>]) -> Result<Dense> {
         }
     }
     Ok(Dense::contiguous(out.into(), shape, item))
+}
+
+/// The recipe of an array of `dtype` in a buffer of its own, read where it
+/// lies.
+fn dense_recipe(dense: &Dense, dtype: CoordDType) -> Result<Recipe> {
+    let region = Arc::new(Held(dense.buffer().clone()));
+    let (shape, strides) = (dense.shape().to_vec(), dense.strides().to_vec());
+    let memory = Memory::new(region, dense.offset(), shape, strides, dtype, "".into())?;
+    Ok(memory_recipe(memory))
 }
 
 /// The recipe of an array in memory: one member reading all of it.

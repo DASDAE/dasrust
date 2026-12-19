@@ -6,7 +6,7 @@
 //! select (`manager::query`).
 
 use dasrust_core::values::ids::read::derive;
-use dasrust_core::values::ids::{Json, h};
+use dasrust_core::values::ids::{Json, h, hash_array};
 
 use crate::attrs::{Attrs, Value};
 use crate::select::{End, Query, Samples};
@@ -87,6 +87,69 @@ pub(crate) fn update_operation(params: &[(String, Value)]) -> String {
         .map(|(name, v)| (name.clone(), value_json(v)))
         .collect();
     operation("update_attrs", params)
+}
+
+/// The data id of a merge of the arrays `parents` names along `dim`, each
+/// from its offset in the result (`derive` of `merge_operation(
+/// merge_layout(dim, offsets))`).
+pub(crate) fn merged(parents: &[&str], dim: &str, offsets: &[usize]) -> String {
+    let offsets = offsets.iter().map(|&n| Json::Int(n as i128)).collect();
+    let params = vec![
+        ("dim".to_string(), Json::str(dim)),
+        ("offsets".to_string(), Json::List(offsets)),
+    ];
+    derive(parents, &operation("Merge", params))
+}
+
+/// The id of putting `dim`'s labels on a grid (`_regridded`): its dtype,
+/// its units, and the labels themselves, a block at a time. Each block is
+/// an array `encode` spells by its hash, encoded again among the params,
+/// where its tag is a key, so spelled as a pair.
+pub(crate) fn regrid_operation(
+    dim: &str,
+    (dtype, units): (&str, Option<&str>),
+    blocks: impl Iterator<Item = (String, usize, Vec<u8>)>,
+) -> String {
+    let labels = blocks
+        .map(|(descr, n, bytes)| {
+            let held = vec![
+                ("dtype".to_string(), Json::str(descr.as_str())),
+                ("shape".to_string(), Json::List(vec![Json::Int(n as i128)])),
+                (
+                    "hash".to_string(),
+                    Json::str(hash_array(Json::str(descr), &[n], &bytes)),
+                ),
+            ];
+            let pair = Json::List(vec![Json::str("$array"), Json::Dict(held)]);
+            tagged("$dict", Json::List(vec![pair]))
+        })
+        .collect();
+    let params = vec![
+        ("dim".to_string(), Json::str(dim)),
+        ("dtype".to_string(), Json::str(dtype)),
+        ("units".to_string(), units.map_or(Json::Null, Json::str)),
+        ("labels".to_string(), Json::List(labels)),
+    ];
+    operation("Regrid", params)
+}
+
+/// `fold_origin_ids`: the distinct origins in the order first met, one
+/// kept as it is, several hashed together, none empty.
+pub(crate) fn folded(origins: &[&str]) -> String {
+    let mut seen: Vec<&str> = vec![];
+    for &o in origins {
+        if !o.is_empty() && !seen.contains(&o) {
+            seen.push(o);
+        }
+    }
+    match seen[..] {
+        [] => String::new(),
+        [one] => one.to_string(),
+        _ => h(
+            "origin-fold",
+            Json::List(seen.into_iter().map(Json::str).collect()),
+        ),
+    }
 }
 
 /// `operation_id(name, params)`, the params a dict: a name given twice

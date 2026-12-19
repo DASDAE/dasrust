@@ -34,6 +34,10 @@ pub enum Error {
     /// Data viewed as a type other than the one it is held in.
     #[non_exhaustive]
     DType { asked: String, held: String },
+    /// Patches dascore would merge that this crate does not merge yet,
+    /// and why (`docs/design/rust-api.md`, §2.6).
+    #[non_exhaustive]
+    Unmerged { why: String },
     /// The engine's refusal, as dascore would raise it.
     Core(EngineError),
 }
@@ -85,6 +89,11 @@ impl Error {
         }
     }
 
+    /// A merge this crate declines, and why.
+    pub(crate) fn unmerged(why: impl Into<String>) -> Error {
+        Error::Unmerged { why: why.into() }
+    }
+
     /// A selection or transpose refused, raised as `kind`.
     pub(crate) fn select(kind: Kind, message: impl Into<String>) -> Error {
         Error::Select {
@@ -122,6 +131,7 @@ impl fmt::Display for Error {
                 write!(f, "Data of shape {found:?} where {expected:?} is expected.")
             }
             Error::DType { asked, held } => write!(f, "Data of {held} viewed as {asked}."),
+            Error::Unmerged { why } => write!(f, "The patches were not merged: {why}."),
             Error::Core(e) => write!(f, "{e}"),
         }
     }

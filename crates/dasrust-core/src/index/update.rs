@@ -143,8 +143,9 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
         }
         let started = detached(host, || {
             dir.write(|c| {
-                // an update finished since, which a native-only host leaves
-                if native && write::is_done(c)? {
+                // another's rows are there since, under the decode it
+                // records, or it finished, which a native-only host leaves
+                if (native && write::is_done(c)?) || (!stale && sync::holds_sources(c)?) {
                     return Ok(false);
                 }
                 if stale {
@@ -1204,6 +1205,90 @@ mod tests {
                 vec![]
             };
             assert_eq!(host.0, want, "{case}");
+        }
+    }
+
+    /// A host of either kind that lets another update, under a `max_shift`
+    /// of its own, write a batch and stop once this one has looked at the
+    /// index and found it empty.
+    struct Joined {
+        noting: Noting,
+        native: bool,
+        index: PathBuf,
+        max_shift: f64,
+        looks: usize,
+    }
+
+    impl Host for Joined {
+        fn native_only(&self) -> bool {
+            self.native
+        }
+        fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
+            self.noting.units(dirs)
+        }
+        fn key_problem(&mut self, key: &str) -> Result<Option<String>> {
+            self.noting.key_problem(key)
+        }
+        fn units_compatible(&mut self, to: &str, from: &str) -> Result<bool> {
+            self.noting.units_compatible(to, from)
+        }
+        fn scan(&mut self, root: &Path, units: &[Scan]) -> Result<Vec<Source>> {
+            self.noting.scan(root, units)
+        }
+        fn warn(&mut self, category: Category, message: &str) -> Result<()> {
+            self.noting.warn(category, message)
+        }
+        fn report(&mut self, problem: &Problem, path: &Path) -> Result<()> {
+            self.noting.report(problem, path)
+        }
+        fn interrupted(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn detached(&mut self, work: &mut (dyn FnMut() -> Result<()> + Send)) -> Result<()> {
+            work()?;
+            self.looks += 1;
+            // the metadata, then whether it holds a source
+            if self.looks == 2 {
+                Connection::open(&self.index)?.execute_batch(&format!(
+                    "INSERT INTO sources (source_row, base_uri, source_path) \
+                     VALUES (1, '', 'a'); UPDATE meta_data SET max_shift = {}",
+                    self.max_shift
+                ))?;
+            }
+            Ok(())
+        }
+    }
+
+    /// Rows another update writes as this one starts an empty index under
+    /// its own decode are told apart by theirs: the same is kept, another
+    /// is scanned again, never left under a decode they were not read by.
+    #[test]
+    fn rows_that_come_as_an_index_is_started_keep_to_their_decode() {
+        for (native, theirs, kept) in [
+            (true, 0.3, false),
+            (false, 0.3, false),
+            (true, 0.2, true),
+            (false, 0.2, true),
+        ] {
+            let (_dir, base) = indexed(0);
+            let fresh = Fresh {
+                snap: "null",
+                max_shift: 0.2,
+            };
+            let other = Directory::open(&base.root, &base.path(), false, &fresh).unwrap();
+            let mut host = Joined {
+                noting: Noting::default(),
+                native,
+                index: base.path(),
+                max_shift: theirs,
+                looks: 0,
+            };
+            check_decode(&other, &mut host).unwrap();
+            let case = format!("native {native}, theirs {theirs}");
+            assert!(host.looks > 2, "{case}");
+            assert_eq!(other.metadata().unwrap().max_shift, Some(0.2), "{case}");
+            assert_eq!(paths(&other).len(), usize::from(kept), "{case}");
+            assert_eq!(host.noting.0.len(), usize::from(!kept), "{case}");
         }
     }
 

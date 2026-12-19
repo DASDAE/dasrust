@@ -559,10 +559,11 @@ pub(crate) fn exact_of(x: Num) -> Option<Frac> {
     }
     let (mantissa, exp) = crate::values::exact::float_parts(f);
     let m = mantissa as i128;
+    let power = 1i128.checked_shl(exp.unsigned_abs()).filter(|p| *p > 0)?;
     Some(if exp >= 0 {
-        Frac::int(m.checked_mul(1i128.checked_shl(exp as u32)?)?)
+        Frac::int(m.checked_mul(power)?)
     } else {
-        Frac::new(m, 1i128.checked_shl((-exp) as u32)?)
+        Frac::new(m, power)
     })
 }
 
@@ -644,7 +645,9 @@ mod tests {
         }
         // one worked out twice, so two of its last places off
         assert_eq!(simplest_fraction(0.1 + 0.2), Some(Frac::new(3, 10)));
-        for x in [f64::NAN, f64::INFINITY, f64::MIN_POSITIVE, 1e300] {
+        // one in 2**127ths, whose sign an i128 loses
+        let fine = (2f64.powi(52) + 1.0) * 2f64.powi(-127);
+        for x in [f64::NAN, f64::INFINITY, f64::MIN_POSITIVE, fine, 1e300] {
             assert_eq!(simplest_fraction(x), None);
         }
     }

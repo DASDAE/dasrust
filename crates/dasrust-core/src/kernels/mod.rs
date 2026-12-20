@@ -20,7 +20,7 @@ pub mod iir;
 pub mod interpolate;
 pub mod lags;
 pub mod lanes;
-mod level;
+pub mod level;
 pub mod missing;
 pub mod ops;
 pub mod pointwise;

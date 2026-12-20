@@ -1211,20 +1211,29 @@ pub(super) fn along<T: Sample>(
 /// lane's middle sample.
 fn detrend<T: Sample>(x: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, T>) {
     let n = x.len();
-    let values: Vec<f64> = x.iter().map(|v| v.wide()).collect();
-    let mean = sum::pairwise(&values) / n as f64;
+    let held: Vec<T>;
+    let values = match x.to_slice() {
+        Some(values) => values,
+        // a lane across memory is read once
+        None => {
+            held = x.to_vec();
+            &held
+        }
+    };
+    let mean = sum::pairwise_of(0..n, &|i| values[i].wide()) / n as f64;
     let middle = (n as f64 - 1.0) / 2.0;
     // the sum of squared offsets from the middle, n(n² - 1)/12
     let spread = n as f64 * (n as f64 * n as f64 - 1.0) / 12.0;
-    let covariance: Vec<f64> = (values.iter().enumerate())
-        .map(|(i, v)| (i as f64 - middle) * (v - mean))
-        .collect();
+    let product = |i: usize| (i as f64 - middle) * (values[i].wide() - mean);
     let slope = match n {
         0 | 1 => 0.0,
-        _ => sum::pairwise(&covariance) / spread,
+        _ => sum::pairwise_of(0..n, &product) / spread,
     };
-    for (i, (o, v)) in out.iter_mut().zip(&values).enumerate() {
-        *o = T::narrow(v - (mean + slope * (i as f64 - middle)));
+    let fitted = |(i, v): (usize, &T)| T::narrow(v.wide() - (mean + slope * (i as f64 - middle)));
+    let fitted = values.iter().enumerate().map(fitted);
+    match out.as_slice_mut() {
+        Some(out) => out.iter_mut().zip(fitted).for_each(|(o, v)| *o = v),
+        None => out.iter_mut().zip(fitted).for_each(|(o, v)| *o = v),
     }
 }
 

@@ -182,6 +182,12 @@ The `dasrust` crate (`docs/design/rust-api.md`) gives dascore's answers to a Rus
 
 Tests: `tests/rust_api/test_patch.py::TestDeviations::test_update_attrs_takes_values_unvalidated`, `test_units_spelled_otherwise_stamp_update_attrs` and `test_units_left_to_pint_change_as_text`.
 
+### `update_coords` takes coordinates, and no limits
+
+`Patch::update_coords` takes a coordinate where dascore takes one or what makes one, and its id names the coordinate, as dascore's does. The history shows an array of its labels, as dascore's does where it is given the array (`update_coords(distance='[0. 2. 4.]')`), not the coordinate's own text; a coordinate of text, of no labels, or of other than one axis it shows as `CoordString...` or `NumericCoord...`, as dascore shows an argument whose text is long. The names that move a limit of a dimension (`time_min`, `time_max`, `time_step`) are refused; dascore moves the labels by them. Any other name that ends in `_min`, `_max` or `_step`, or holds one, is a coordinate's like the rest: dascore takes `x_cal_min` for the limit of a dimension `x_cal` and fails for want of it.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `crates/dasrust/src/process/coords.rs::tests::limits_of_a_dimension_are_refused_by_name`.
+
 ### A range end of another kind is refused
 
 A range end whose kind is not the coordinate's (a time on numbers, a number on times) is refused as a `TypeError` (`Kind::Type`), where dascore converts some and selects. An `End` says its kind, so a caller states what it means.

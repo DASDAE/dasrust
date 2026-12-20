@@ -77,6 +77,29 @@ impl Correlation {
         !self.weights.is_empty() && self.cval.is_finite() && n > 0 && ends
     }
 
+    /// `out` made the correlation of `x`, or of what it holds; false where a
+    /// sample is not finite.
+    pub(super) fn run<T: Sample>(
+        &self,
+        x: Option<&ArrayViewD<'_, T>>,
+        out: &mut ArrayViewMutD<'_, T>,
+    ) -> bool {
+        // a stretch of columns is one thread's work; lanes shorter than the
+        // weights would each be extended by more than they hold
+        let (n, taps) = (out.len_of(Axis(self.axis)), self.weights.len());
+        let wide = out.ndim() == 2 && (out.len_of(Axis(1)) > STRETCH || taps > n);
+        if !wide || self.axis != 0 || self.ends.is_some() {
+            return self.lanes(x, out);
+        }
+        match x {
+            Some(x) => self.rows(x, out),
+            None => {
+                let held = out.to_owned();
+                self.rows(&held.view(), out)
+            }
+        }
+    }
+
     /// Each lane of `out` along the axis made the correlation of `x`'s
     /// lane beside it (or its own); false where a lane is not finite.
     fn lanes<T: Sample>(
@@ -370,28 +393,15 @@ pub fn correlated<T: Sample>(passes: &[Correlation], x: &ArrayViewD<'_, T>) -> O
     }
     let order: Vec<usize> = (0..x.ndim()).collect();
     let mut out = laid(x.shape(), &order);
-    for (k, pass) in passes.iter().enumerate() {
-        let by_rows = x.ndim() == 2 && pass.axis == 0 && pass.ends.is_none();
-        let done = match (k, by_rows) {
-            (0, true) => pass.rows(x, &mut out.view_mut()),
-            (_, true) => {
-                let held = out.clone();
-                pass.rows(&held.view(), &mut out.view_mut())
-            }
-            (0, false) => pass.lanes(Some(x), &mut out.view_mut()),
-            (_, false) => pass.lanes(None, &mut out.view_mut()),
-        };
-        if !done {
-            return None;
-        }
-    }
-    Some(out)
+    let mut from = Some(x);
+    let done = (passes.iter()).all(|pass| pass.run(from.take(), &mut out.view_mut()));
+    done.then_some(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::IxDyn;
+    use ndarray::{Array2, IxDyn};
 
     fn along(
         shape: &[usize],
@@ -434,6 +444,26 @@ mod tests {
             6.25, 2.0, 5.5, 9.5, 2.5, 6.5, 2.25, 3.5,
         ];
         assert_eq!(along(&[4, 3, 2], 0, w, reflect, x), expected);
+    }
+
+    #[test]
+    fn columns_by_rows_are_the_columns_by_lanes() {
+        let pass = |taps: usize| Correlation {
+            axis: 0,
+            weights: (0..taps).map(|k| (k as f64 * 0.3).cos()).collect(),
+            mode: Mode::Reflect,
+            cval: 0.0,
+            ends: None,
+        };
+        let value = |(i, j): (usize, usize)| ((i * 31 + j * 17) as f64 * 0.7).sin();
+        // weights longer than a lane, and more columns than a stretch
+        for (n, columns, taps) in [(5, 3, 9), (40, STRETCH + 1, 9)] {
+            let x = Array2::from_shape_fn((n, columns), value).into_dyn();
+            let (mut rows, mut lanes) = (x.clone(), x.clone());
+            assert!(pass(taps).run(None, &mut rows.view_mut()));
+            assert!(pass(taps).lanes(None, &mut lanes.view_mut()));
+            assert_eq!(rows, lanes);
+        }
     }
 
     #[test]

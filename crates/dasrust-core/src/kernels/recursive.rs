@@ -14,7 +14,7 @@ use super::lanes::{Sample, in_blocks, width};
 pub(super) const LANES: usize = 8;
 
 /// Rows, a sample of each lane, filtered at a time.
-const ROWS: usize = 256;
+const ROWS: usize = 64;
 
 /// A recursive filter computed in `C`.
 pub(super) trait Recurrence<C>: Sync {
@@ -124,14 +124,18 @@ fn passes<I: Sample, C: Sample, O: Sample, F: Recurrence<C>, const W: usize>(
     };
 
     let mut state = filter.state(head.first().copied().unwrap_or([C::zero(); W]));
-    head.iter_mut().for_each(|row| filter.step(&mut state, row));
+    for row in &mut head {
+        filter.step(&mut state, row);
+    }
     for at in chunks() {
         let rows = &mut line[rows(at)];
         match ins {
             Some(ins) => gather(ins, at, rows),
             None => gather(outs, at, rows),
         }
-        rows.iter_mut().for_each(|row| filter.step(&mut state, row));
+        for row in rows.iter_mut() {
+            filter.step(&mut state, row);
+        }
         if back.is_none() && !finite(rows) {
             return false;
         }
@@ -142,7 +146,9 @@ fn passes<I: Sample, C: Sample, O: Sample, F: Recurrence<C>, const W: usize>(
     let Some(last) = tail.len().checked_sub(1) else {
         return true;
     };
-    tail.iter_mut().for_each(|row| filter.step(&mut state, row));
+    for row in &mut tail {
+        filter.step(&mut state, row);
+    }
     state = filter.state(tail[last]);
     for row in tail.iter_mut().rev() {
         filter.step(&mut state, row);

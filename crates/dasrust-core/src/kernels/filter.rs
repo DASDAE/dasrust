@@ -145,15 +145,18 @@ impl<C: Sample> Recurrence<C> for Cascade<C> {
     /// direct form II), each operation in scipy's order.
     #[inline(always)]
     fn step<const W: usize>(&self, state: &mut Self::State<W>, row: &mut [C; W]) {
-        for (c, [z0, z1]) in self.sections.iter().zip(state) {
+        let mut current = *row;
+        // coefficients by value: no write to a state can change them
+        for (&c, [z0, z1]) in self.sections.iter().zip(state) {
             let mut made = [C::zero(); W];
             for g in 0..W {
-                made[g] = c[0] * row[g] + z0[g];
-                z0[g] = c[1] * row[g] - c[3] * made[g] + z1[g];
-                z1[g] = c[2] * row[g] - c[4] * made[g];
+                made[g] = c[0] * current[g] + z0[g];
+                z0[g] = c[1] * current[g] - c[3] * made[g] + z1[g];
+                z1[g] = c[2] * current[g] - c[4] * made[g];
             }
-            *row = made;
+            current = made;
         }
+        *row = current;
     }
 }
 

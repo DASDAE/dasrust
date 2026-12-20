@@ -19,7 +19,6 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: on Windows, paths are spelled as dascore spells them: the `get_contents` of spools added together states each file's path with `/` (`C:/data/a.h5`), and a warning about a file names it with `\`. A `file:///C:/...` source is checked against its file; its read was refused as changed. `update(paths=...)` takes a path under the spool's folder whatever its case.
 - Fixed: spools added together list a spool of one file by the path it was given, as dascore does, and `select(source_path=...)` finds it by that. The file's folder was put before it (`sub/sub/a.h5` for `sub/a.h5`).
 - Fixed: a MiniSEED channel code of one or two letters, or none, is read as the file holds it, `HZ`, `Z` or empty, in `seed_channel`, the `tag` and an index, where dascore has `H_Z_`, `Z__` and `__`. `source_id` is as before.
-- Fixed: a window of patches of one sample each, cut from a stretch whose labels run down, holds its samples in the order of its labels (#88). They were in the opposite order, as in dascore.
 
 ### Rust API
 

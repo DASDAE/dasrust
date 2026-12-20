@@ -30,8 +30,10 @@ pub struct Mseed {
     /// Whether times the version does not hold are rounded, rather than
     /// refused as by default: in version 2 each record's start to the
     /// microsecond, and the rate to what a ratio of two integers up to
-    /// 32,767, or a float32, holds. A sample that would move by half a
-    /// step is refused still, over the whole of a trace.
+    /// 32,767, or a float32, holds; and, in both, members of a spool that
+    /// touch to half a step, read back as one recording. A sample that
+    /// would move by half a step is refused still, over the whole of a
+    /// trace.
     pub round_times: bool,
 }
 

@@ -33,6 +33,11 @@ pub trait Kernel: Sync {
     fn name(&self) -> &'static str;
     /// The dascore (format, version) pairs the kernel stands for.
     fn stands_for(&self) -> &'static [(&'static str, &'static str)];
+    /// Whether its patches have keys of its own, as it makes other patches
+    /// of a file than dascore's reader, which finds none of them by those.
+    fn own_keys(&self) -> bool {
+        false
+    }
     /// The patches of a file, as the reader's `get_metadata` describes them;
     /// DASDAE's own groups are decoded by `dasdae::metadata`.
     fn found(&self, _file: &File, _ctx: &mut Ctx<'_>) -> Result<Found> {
@@ -168,6 +173,12 @@ pub fn kernel(format: &str, version: &str) -> Option<&'static dyn Kernel> {
             .iter()
             .any(|(f, v)| f.eq_ignore_ascii_case(format) && *v == version)
     })
+}
+
+/// Whether the kernel of a dascore format and version gives patches keys of
+/// its own (`Kernel::own_keys`).
+pub fn own_keys(format: &str, version: &str) -> bool {
+    kernel(format, version).is_some_and(|k| k.own_keys())
 }
 
 /// A file a fill reads, opened at most once each way while it is held: as

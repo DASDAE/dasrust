@@ -156,7 +156,7 @@ impl Spool {
     /// reads, as `dascore.spool(dir)` gives them: the directory's index,
     /// which dascore keeps in `dir` or under its index map, as it stands, no
     /// file read and the directory not walked. One of an older version is
-    /// brought up to `INDEX_VERSION` first, where it can be written. Where no
+    /// built again first, or where `dir` cannot be written is as none. Where no
     /// update has finished building the index, as where there is none yet,
     /// it is built first, every file scanned, in the map where `dir` cannot
     /// be written, as dasrust's Python builds it when a spool's rows are
@@ -178,13 +178,22 @@ impl Spool {
     }
 
     /// `open`, as `how` says: the decode its files are read under, which an
-    /// index made under another refuses (`Error::Decode`), and the folder
-    /// of dascore's index map (its `directory_index_map_dir`), which
-    /// dasrust's Python shares where its config names the same folder.
+    /// index made under another refuses (`Error::Decode`); the folder of
+    /// dascore's index map (its `directory_index_map_dir`), which dasrust's
+    /// Python shares where its config names the same folder; and the index's
+    /// own file, as for a shared archive that cannot be written:
+    ///
+    /// ```no_run
+    /// use dasrust::{Open, Spool};
+    ///
+    /// let how = Open::default().index_path("archive.sqlite3");
+    /// let spool = Spool::open_with("/data/archive", &how)?;
+    /// # Ok::<(), dasrust::Error>(())
+    /// ```
     pub fn open_with(dir: impl AsRef<Path>, how: &Open) -> Result<Spool> {
-        let map_dir = how.map_dir.clone().or_else(default_map_dir);
-        let indexed = Indexed::open(dir.as_ref(), map_dir.as_deref(), how.decode.as_ref())?;
-        Ok(Spool::indexed(indexed))
+        let mut how = how.clone();
+        how.map_dir = how.map_dir.or_else(default_map_dir);
+        Ok(Spool::indexed(Indexed::open(dir.as_ref(), &how)?))
     }
 
     /// The root spool of an index's rows.

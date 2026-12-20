@@ -21,22 +21,25 @@ use crate::relation::Relation;
 /// Where a directory's index stands against the files: whether its first
 /// update finished under the decode it is opened with, for the host that
 /// opened it, and whether it was rebuilt or cleared, so it must be walked
-/// whole; and whether a native-only host's first update built it, which a
-/// full host's first update scans again whole.
+/// whole; whether a native-only host's first update built it, which a full
+/// host's first update scans again whole; and whether another reader than
+/// the host's made its miniSEED rows, whose keys the host's does not find.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Standing {
     pub initial_done: bool,
     pub reset: bool,
     pub native_built: bool,
+    pub rekeyed: bool,
 }
 
 impl Standing {
     /// Whether the index exists: its first update finished under the decode
     /// it is opened with, by either host, a full host's or the native-only
-    /// host's. Opening and reading one leave it as it stands, its
-    /// provisional sources too, until an update.
+    /// host's, and its rows have the keys the host reads by. Opening and
+    /// reading one leave it as it stands, its provisional sources too, until
+    /// an update.
     pub fn exists(&self) -> bool {
-        self.initial_done || self.native_built
+        (self.initial_done || self.native_built) && !self.rekeyed
     }
 }
 
@@ -737,24 +740,6 @@ mod tests {
         snap: "null",
         max_shift: 0.5,
     };
-
-    #[test]
-    fn a_read_only_index_of_the_last_version_is_read_as_it_stands() {
-        let dir = crate::tempdir::Dir::new("base");
-        let path = dir.path().join("index.sqlite3");
-        drop(Directory::open(dir.path(), &path, false, &FRESH).unwrap());
-        let version = "SELECT index_version FROM meta_data";
-        let older = rusqlite::Connection::open(&path).unwrap();
-        older
-            .execute_batch("UPDATE meta_data SET index_version = index_version - 1")
-            .unwrap();
-        let held: i64 = older.query_row(version, [], |r| r.get(0)).unwrap();
-        let read = Directory::open(dir.path(), &path, true, &FRESH).unwrap();
-        assert_eq!(read.metadata().unwrap().patch_count, 0);
-        assert!(!read.writable().unwrap());
-        let after: i64 = older.query_row(version, [], |r| r.get(0)).unwrap();
-        assert_eq!(after, held, "the file was left as it was");
-    }
 
     #[test]
     fn a_commit_through_another_connection_moves_the_revision_once() {

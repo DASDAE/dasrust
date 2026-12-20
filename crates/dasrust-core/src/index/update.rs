@@ -52,8 +52,13 @@ fn recorded(meta: &Metadata, (snap, shift): &(String, f64)) -> bool {
 }
 
 /// Where an index stands for a host that reads its files under `decode`,
-/// by its metadata `meta` alone, and whether it records that decode.
-pub fn standing_of(meta: &Metadata, decode: &(String, f64), native_only: bool) -> (Standing, bool) {
+/// by its metadata `meta` alone, and whether it records that decode. The
+/// host is native-only, or reads miniSEED by its kernel (`Host::own_keys`).
+pub fn standing_of(
+    meta: &Metadata,
+    decode: &(String, f64),
+    (native_only, own_keys): (bool, bool),
+) -> (Standing, bool) {
     let same = recorded(meta, decode);
     let (marker, native) = (meta.last_indexed_ns, meta.native_indexed_ns);
     // a native-only host's first update is its own, which a full host's
@@ -63,6 +68,7 @@ pub fn standing_of(meta: &Metadata, decode: &(String, f64), native_only: bool) -
         initial_done: done && same,
         reset: marker < 0,
         native_built: native > 0 && marker <= 0,
+        rekeyed: meta.own_keys.is_some_and(|made| made != own_keys),
     };
     (standing, same)
 }
@@ -122,7 +128,8 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
     let mut meta = detached(host, || dir.metadata())?;
     let (snap, shift) = &dir.decode;
     let native = host.native_only();
-    let (_, same) = standing_of(&meta, &dir.decode, native);
+    let reads = (native, host.own_keys()?);
+    let (_, same) = standing_of(&meta, &dir.decode, reads);
     if !same {
         let recorded = stated(meta.snap.as_deref(), meta.max_shift);
         // rows an interrupted first update wrote are as stale; it leaves
@@ -160,10 +167,11 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
         }
         if stale {
             (meta.last_indexed_ns, meta.native_indexed_ns) = (-1, 0);
+            meta.own_keys = None;
         }
         (meta.snap, meta.max_shift) = (Some(snap.clone()), Some(*shift));
     }
-    dir.set_standing(standing_of(&meta, &dir.decode, native).0);
+    dir.set_standing(standing_of(&meta, &dir.decode, reads).0);
     Ok(())
 }
 
@@ -292,7 +300,10 @@ pub fn update(dir: &Directory, opts: &Update, host: &mut dyn Host) -> Result<()>
 fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) -> Result<()> {
     check_decode(dir, host)?;
     let standing = dir.standing();
-    let stored = detached(host, || dir.read(sync::stored))?;
+    let own_keys = host.own_keys()?;
+    let (stored, recorded) = detached(host, || {
+        dir.read(|c| Ok((sync::stored(c)?, sync::own_keys(c)?)))
+    })?;
     // a full host's update of some paths, over an index a native-only host
     // built, scans those alone, and leaves the whole to its first update of
     // every path
@@ -359,6 +370,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
             provisional: !host.native_only(),
             all: rebuilt,
             unknown: true,
+            own_keys: (recorded != Some(own_keys)).then_some(own_keys),
         },
         &mut rules,
         host,
@@ -372,6 +384,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     let only_again =
         plan.stale.is_empty() && plan.moves.is_empty() && plan.changed.iter().all(restated);
     let settles = rebuilt
+        || standing.rekeyed
         || !plan.changed.is_empty()
         || !standing.initial_done
         || (!host.native_only() && detached(host, || dir.read(write::holds_provisional_attrs))?);
@@ -490,6 +503,20 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     if !host.native_only() && detached(host, || dir.read(write::holds_provisional_attrs))? {
         written(dir, host, write::prune_provisional_attrs)?;
     }
+    // every miniSEED row is now of the host's reader, but where paths were
+    // updated alone over the other's
+    if scoped.is_none() || !standing.rekeyed {
+        let holds = detached(host, || dir.read(sync::holds_own_keys))?;
+        let made = holds.then_some(own_keys);
+        if made != recorded {
+            written(dir, host, |c| write::set_own_keys(c, made))?;
+        }
+        let rekeyed = false;
+        dir.set_standing(Standing {
+            rekeyed,
+            ..standing
+        });
+    }
     if !standing.initial_done && !scoped_over_native {
         // ordered with the mark, so a batch another update writes before it
         // is ordered by it, and one written after sees the index done
@@ -501,7 +528,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
         dir.set_standing(Standing {
             initial_done: true,
             reset: standing.reset,
-            native_built: false,
+            ..Standing::default()
         });
     }
     Ok(())
@@ -957,8 +984,8 @@ mod tests {
         update_in(&base, &Update::default(), &mut host, 2).unwrap();
         // its decode, its stored sources, the one level walked, a read and a
         // write for each of three batches, the look for attrs only
-        // provisional rows brought, and the mark
-        assert_eq!(host.0, 1 + 1 + 1 + 3 * 2 + 1 + 1);
+        // provisional rows brought, that for miniSEED rows, and the mark
+        assert_eq!(host.0, 1 + 1 + 1 + 3 * 2 + 1 + 1 + 1);
     }
 
     #[test]
@@ -970,6 +997,7 @@ mod tests {
             unread: false,
             provisional: false,
             unknown: false,
+            own_keys: None,
         }];
         let given = |p: &str| (p.to_string(), p.to_string());
         let paths = [given("a/b"), given("/data/spool/c/../d"), given(".")];
@@ -997,6 +1025,7 @@ mod tests {
             unread: false,
             provisional: false,
             unknown: false,
+            own_keys: None,
         }];
         assert_eq!(scopes(root, &[given(".")], &unit).unwrap(), ["."]);
         let Err(e) = scopes(root, &[given("x")], &unit) else {

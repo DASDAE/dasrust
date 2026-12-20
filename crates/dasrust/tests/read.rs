@@ -167,10 +167,8 @@ fn a_file_not_opened_to_load_is_named() {
     assert!(e.to_string().starts_with(path.to_str().unwrap()), "{e}");
 }
 
-/// Writes miniSEED 2 at 99.98 Hz, whose records start between microseconds,
-/// so each reads as a patch of its own; the second's samples have a code
-/// Steim-2 lacks.
-#[cfg(feature = "spool")]
+/// Writes miniSEED 2 at 99.98 Hz, whose records start between microseconds;
+/// the second's samples have a code Steim-2 lacks.
 fn damaged(path: &Path) {
     let mut record = Record::new("FDSN:XX_STA_00_H_H_Z", NsTime::from_nanos(MSEED_START));
     record.sample_rate = 99.98;
@@ -189,32 +187,37 @@ fn damaged(path: &Path) {
     std::fs::write(path, raw.concat()).unwrap();
 }
 
-#[cfg(feature = "spool")]
 #[test]
-fn a_damaged_record_in_a_joined_patch_is_named() {
+fn a_damaged_record_is_named_and_windows_beside_it_read() {
     let path = written("damaged.mseed");
     damaged(&path);
+    // records off one grid by parts of a microsecond, and yet one recording
     let patches = read(&path).unwrap();
-    assert!(patches.len() > 2, "{}", patches.len());
-    let alone = patches[1].load().unwrap_err().to_string();
-    let named = format!("{} was not read: invalid Steim data", path.display());
-    assert!(alone.starts_with(&named), "{alone}");
-    let first = patches[0].clone();
-    let merged = dasrust::Spool::new(patches).unwrap().merge("time").unwrap();
-    let joined: Vec<Patch> = merged.iter().collect::<Result<_, _>>().unwrap();
-    let [joined] = &joined[..] else {
-        panic!("{} patches", joined.len());
+    let [whole] = &patches[..] else {
+        panic!("{} patches", patches.len());
     };
-    assert_eq!(joined.load().unwrap_err().to_string(), alone);
-    // a window that does not reach it reads
-    let n = first.shape()[1] as i64;
-    let before = joined
-        .iselect(&[("time", dasrust::Samples::Range(None, Some(n)))])
-        .unwrap();
-    assert_eq!(
-        before.data().view::<i32>().unwrap(),
-        first.data().view::<i32>().unwrap()
+    assert_eq!(whole.shape(), [1, 5_001]);
+    let alone = whole.load().unwrap_err().to_string();
+    let named = format!("{} was not read: the record of 20", path.display());
+    assert!(alone.starts_with(&named), "{alone}");
+    assert!(
+        alone.contains(" at byte 512: invalid Steim data"),
+        "{alone}"
     );
+    let window = |from, to| {
+        let range = dasrust::Samples::Range(from, to);
+        whole.iselect(&[("time", range)]).unwrap()
+    };
+    let last = window(Some(5_000), None);
+    assert_eq!(last.view::<i32>().unwrap()[[0, 0]], 0);
+    #[cfg(feature = "spool")]
+    {
+        let parts = [window(None, Some(100)), window(Some(100), None)];
+        let merged = dasrust::Spool::new(parts).unwrap().merge("time").unwrap();
+        let joined = merged.get(0).unwrap();
+        assert_eq!(merged.len().unwrap(), 1);
+        assert_eq!(joined.load().unwrap_err().to_string(), alone);
+    }
 }
 
 #[cfg(feature = "spool")]
@@ -224,12 +227,9 @@ fn a_spool_of_files_keeps_no_samples() {
     let path = written("kept.mseed");
     damaged(&path);
     let mut patches = read(MSEED).unwrap();
-    patches.push(
-        patches[0]
-            .iselect(&[("time", Samples::Range(None, Some(50)))])
-            .unwrap(),
-    );
-    patches.push(read(&path).unwrap().remove(0));
+    let other = read(&path).unwrap().remove(0);
+    let window = [("time", Samples::Range(None, Some(50)))];
+    patches.extend([&patches[0], &other].map(|p| p.iselect(&window).unwrap()));
     let spool = Spool::new(patches).unwrap();
     let count = spool.len().unwrap();
     let none_loaded =

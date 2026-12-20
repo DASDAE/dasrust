@@ -11,17 +11,20 @@
 // version 4 marks the sources a native-only scan left provisional, and the
 // attrs only their rows brought, records which sources a native kernel read,
 // when a native-only first update finished, and the oldest version that
-// reads the index.
-pub const INDEX_VERSION: i64 = 4;
+// reads the index;
+// version 5 drops the rows of MiniSEED files, which earlier versions
+// indexed as a patch for each stretch of records on one grid, under keys
+// the kernel no longer gives.
+pub const INDEX_VERSION: i64 = 5;
 /// The oldest index version whose engine reads and writes an index this
 /// one makes, as `meta_data.min_reader_version` records it: an engine
 /// reads an index of a newer version that records one no newer than its
 /// own, whose changes since are columns and indexes it leaves be.
-pub const MIN_READER_VERSION: i64 = 4;
+pub const MIN_READER_VERSION: i64 = 5;
 /// The oldest index version this one adds to in place: an index of it or
 /// later gains the columns and indexes made since, its rows kept; an
 /// older one is built again.
-pub const MIGRATES_FROM: i64 = 3;
+pub const MIGRATES_FROM: i64 = 5;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "dasrust_spool_index";
 /// The index file's name inside a data directory.
@@ -71,6 +74,9 @@ pub const TABLES: &[Table] = &[
             // when a native-only host's first update finished: the mark
             // that host reads, where a full host reads `last_indexed_ns`
             ("native_indexed_ns", Int),
+            // whether the kernel made the miniSEED rows or dascore's
+            // reader, whose keys differ; NULL where it holds none
+            ("own_keys", Bool),
         ],
         constraints: &[
             "PRIMARY KEY (what_is_this)",
@@ -502,7 +508,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute_batch(
-            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 1, 0);\
+            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 1, 0, NULL);\
              INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a')",
         )
         .unwrap();

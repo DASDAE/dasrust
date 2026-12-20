@@ -4,13 +4,16 @@
 
 pub mod write;
 
-use super::Kernel;
 use super::found::{Ctx, Fields, Found, Make, Named, Patch, Payload};
+use super::{Kernel, SWAPPED};
+use crate::coords::Coord;
 use crate::coords::build::{self, Step};
 use crate::io::bytes::{self, Header as Bytes, Order, Stored, Value, py_space};
 use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
 use crate::io::kernels::mseed;
+use crate::io::write::Codes;
+use crate::manager::CoordManager;
 use crate::values::calendar::days_from_civil;
 use crate::values::{CoordDType, DType, FloatTy, Frac, Num};
 
@@ -225,11 +228,21 @@ impl Kernel for Sac {
         found(file, ctx)
     }
 
+    /// Its codes, joined by dots.
+    fn told_by(&self, coords: &CoordManager) -> Option<String> {
+        let label = |name: &str| match &coords.entry(name)?.coord {
+            Coord::Text(label) => Some(label.text(0)),
+            Coord::Numeric(_) => None,
+        };
+        let labels: Option<Vec<String>> = Codes::NAMES.into_iter().map(label).collect();
+        Some(labels?.join("."))
+    }
+
     /// A window of the trace (`_read_samples`), its samples made native.
     fn read(
         &self,
         file: &File,
-        _key: &str,
+        codes_then: &str,
         windows: &[(u64, u64)],
         dtype: &CoordDType,
         out: &mut [u8],
@@ -238,6 +251,12 @@ impl Kernel for Sac {
             return declined("data of another dtype");
         }
         let header = trace_header(file)?;
+        let held = codes(&header).join(".");
+        if !codes_then.is_empty() && codes_then != held {
+            return declined(format!(
+                "it holds the trace {held}, not {codes_then} as when it was indexed, {SWAPPED}"
+            ));
+        }
         let &[(c0, c1), (t0, t1)] = windows else {
             return declined("windows of another rank");
         };

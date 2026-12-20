@@ -1,250 +1,85 @@
 //! A file row's patch made from what its index row states, as its file's
-//! read makes it, opening nothing. The row states the values: attrs,
-//! coordinates, ids, the data's dtype and layout. What it does not state
-//! (the attrs class, the coordinates' order and steps' types, a one-patch
-//! file's key, each attr's Python type) the reader's code path sets, so it
-//! is taken from the first row of a run read from its file: a run is the
-//! rows of a base alike in all that picks a path. The run's second row read
-//! from its file is made from its row too, and the two compared; a run
-//! whose rows differ, or whose first read warned or dropped attrs its class
-//! does not hold, reads every row from its file. A later row is made where its
-//! file's stat is still the row's, its coordinates rebuild from their defs,
-//! and the run's key hashed with its place gives the row's ids.
+//! read makes it, opening nothing (the core's `catalog::made`). What the
+//! rows of a run do not state (the attrs class, a one-patch file's key and
+//! each attr's Python type, beside the coordinates' order) is taken from its
+//! first row's read. A run whose first read warned or dropped attrs its
+//! class does not hold reads every row from its file. A later row is made
+//! where its file's stat is still the row's, and the run's key hashed with
+//! its place gives the row's ids.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use arrow_array::Array;
-use dasrust_core::catalog::replay::row_coord;
+use dasrust_core::catalog::made::{self, Laid};
 use dasrust_core::coords::Coord;
-use dasrust_core::coords::run::Run;
 use dasrust_core::io::kernels::found::Named;
-use dasrust_core::lazy::source::{Layout, Stat};
-use dasrust_core::manager::{CoordManager, Entry};
-use dasrust_core::pool::locked;
-use dasrust_core::relation::side::SideRow;
+use dasrust_core::lazy::source::Layout;
+use dasrust_core::manager::CoordManager;
 use dasrust_core::relation::{AttrValues, Kind, Relation};
 use dasrust_core::values::ids::read::Ids;
-use dasrust_core::values::{Num, NumTy};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyTuple};
 
 use crate::io::{row, stamp};
 use crate::manager::Manager;
 
-/// The runs of a base, by key.
-#[derive(Default)]
-pub struct Runs(Mutex<HashMap<String, Made>>);
-
-/// What a run's rows are made with.
-#[derive(Clone)]
-enum Made {
-    /// A template from the first row's read (that row's id), which another
-    /// row's read checks.
-    Learned(Arc<Template>, i64),
-    /// A template the second row's read confirmed: its rows are made.
-    Kept(Arc<Template>),
-    /// Its rows read their files.
-    File,
-}
+/// The runs of a base.
+pub type Runs = made::Runs<Template>;
 
 /// What a run's rows do not state, as its first row's read gave it.
 pub struct Template {
     class: Py<PyAny>,
-    /// Each coordinate in the read's order, the dims it lies on, and its
-    /// step's type as the read holds it.
-    coords: Vec<(String, Vec<String>, Option<NumTy>)>,
+    laid: Laid,
     /// The read's key, where the rows store none.
     key: String,
     /// Each attr's type in the read.
     types: HashMap<String, Py<PyAny>>,
 }
 
-/// The formats whose reads say what their rows cannot: DASDAE's class,
-/// history, ids and key are its file's; TDMS, GDR and SEG-Y warn of a file's
-/// header disagreeing with itself on every read.
-const FROM_FILES: [&str; 4] = ["DASDAE", "TDMS", "GDR_DAS", "segy"];
-
-/// What an index row states of its file's patch, for a run.
+/// What an index row states of its file's patch, its file at `path`, read
+/// under the decode's `max_shift`.
 pub struct Row<'a> {
-    rel: &'a Relation,
-    i: usize,
+    of: made::Row<'a>,
     path: PathBuf,
     shown: String,
-    reader: (&'a str, &'a str),
-    key: &'a str,
-    stat: Stat,
-    side: SideRow,
-    /// The decode's `max_shift`.
     max_shift: f64,
-    /// The attr columns the row states, by position.
-    attrs: Vec<usize>,
-    run: String,
 }
 
 impl<'a> Row<'a> {
-    /// Row `i` of a base's relation, the file at `path` read as `reader`
-    /// with `key`; None where a read of it is never made from its row:
-    /// `FROM_FILES`', hive folders' (their attrs stand over the file's), or
-    /// attrs the row leaves out.
+    /// Row `i` of a base's relation; None where a read of it is never made
+    /// from its row.
     pub fn of(
-        py: Python<'_>,
         rel: &'a Relation,
         i: usize,
         (path, shown): (PathBuf, String),
-        reader: (&'a str, &'a str),
-        key: &'a str,
         max_shift: f64,
-    ) -> PyResult<Option<Row<'a>>> {
-        let r = &rel.rows;
-        let side = rel.side.get(r.patch_row.value(i));
-        let complete = !r.attrs_complete.is_valid(i) || r.attrs_complete.value(i);
-        let stated = r.mtime_ns.is_valid(i) && r.size_bytes.is_valid(i);
-        let hive = side.path_attrs.as_deref().is_some_and(|a| !a.is_empty());
-        let file_only = FROM_FILES.iter().any(|f| reader.0.eq_ignore_ascii_case(f));
-        if file_only || !complete || !stated || hive {
-            return Ok(None);
-        }
-        let stat = Stat {
-            mtime_ns: r.mtime_ns.value(i),
-            size: r.size_bytes.value(i) as u64,
-        };
-        let attrs: Vec<usize> = attr_columns(py, rel)?
-            .into_iter()
-            .filter(|&k| rel.attrs[k].values.is_valid(i))
-            .collect();
-        let text = |a| text_at(a, i);
-        let positional = !key.is_empty() && key.chars().all(|c| c.is_ascii_digit());
-        let mut run = String::new();
-        let _ = write!(
-            run,
-            "{}\0{}\0{}\0{}\0{:?}\0{:?}\0{}\0{}",
-            reader.0,
-            reader.1,
-            text(&r.dims),
-            text(&r.dtype),
-            side.attr_dtypes,
-            side.attr_defaults,
-            if key.is_empty() {
-                0
-            } else {
-                1 + positional as u8
-            },
-            side.data_offsets.is_some(),
-        );
-        // a step, which can pick a reader's path (a sparse channel map)
-        for c in rel.coords.iter().filter(|c| c.held(i)) {
-            let exact = c.exact.is_valid(i) && c.exact.value(i);
-            let (dims, dtype, units) = (text(&c.dims), text(&c.dtype), text(&c.units));
-            let step = &rel.defs.get(c.def.value(i)).step;
-            let _ = write!(
-                run,
-                "\0{}|{dims}|{:?}|{dtype}|{units}|{exact}|{step:?}",
-                c.name, c.family
-            );
-        }
-        for &k in &attrs {
-            let _ = write!(run, "\0{}|{:?}", rel.attrs[k].name, rel.attrs[k].kind);
-        }
-        Ok(Some(Row {
-            rel,
-            i,
+    ) -> Option<Row<'a>> {
+        Some(Row {
+            of: made::Row::of(rel, i)?,
             path,
             shown,
-            reader,
-            key,
-            stat,
-            side,
             max_shift,
-            attrs,
-            run,
-        }))
+        })
     }
 
     /// Whether the row's file is still what its row measured (the stat
     /// check, as the fill makes it).
     pub fn unchanged(&self, py: Python<'_>) -> PyResult<bool> {
-        let (mtime_ns, size) = (self.stat.mtime_ns, self.stat.size as i64);
-        super::indexed::unchanged(py, &self.path, mtime_ns, size)
-    }
-
-    /// The row's id in its base.
-    fn id(&self) -> i64 {
-        self.rel.rows.patch_row.value(self.i)
-    }
-
-    /// The row's text attr `name`, where it states one.
-    fn text(&self, name: &str) -> Option<&'a str> {
-        let (rel, i): (&'a Relation, usize) = (self.rel, self.i);
-        let named = rel.attrs.iter().filter(|a| &*a.name == name);
-        named.into_iter().find_map(|a| match &a.values {
-            AttrValues::Str(v) if v.is_valid(i) && !v.value(i).is_empty() => Some(v.value(i)),
-            _ => None,
-        })
-    }
-}
-
-/// Row `i`'s text, empty where null.
-fn text_at(a: &arrow_array::StringArray, i: usize) -> &str {
-    if a.is_valid(i) { a.value(i) } else { "" }
-}
-
-/// The attr columns a row's patch holds: not envelopes, sources or
-/// structure (`_attrs_from_row`).
-pub(super) fn attr_columns(py: Python<'_>, rel: &Relation) -> PyResult<Vec<usize>> {
-    static SKIPPED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    let skipped = match SKIPPED.get() {
-        Some(s) => s,
-        None => {
-            let mut names = vec![];
-            for set in [
-                python!(py, "dasrust._borrowed", "_SOURCE_COLUMNS")?,
-                python!(py, "dasrust._borrowed", "RESERVED_ATTR_COLUMNS")?,
-            ] {
-                for name in set.try_iter()? {
-                    names.push(name?.extract()?);
-                }
-            }
-            SKIPPED.get_or_init(|| names)
-        }
-    };
-    let envelope = |name: &str| {
-        ["_min", "_max", "_step", "_units"].iter().any(|end| {
-            name.strip_suffix(end)
-                .is_some_and(|c| rel.coords.iter().any(|x| &*x.name == c))
-        })
-    };
-    Ok((0..rel.attrs.len())
-        .filter(|&k| {
-            let name = &*rel.attrs[k].name;
-            !name.starts_with('_') && !envelope(name) && !skipped.iter().any(|s| s == name)
-        })
-        .collect())
-}
-
-impl Runs {
-    fn get(&self, run: &str) -> Option<Made> {
-        locked(&self.0).get(run).cloned()
-    }
-
-    fn set(&self, run: &str, to: Made) {
-        locked(&self.0).insert(run.to_string(), to);
+        let stat = self.of.stat;
+        super::indexed::unchanged(py, &self.path, stat.mtime_ns, stat.size as i64)
     }
 }
 
 /// Whether a row's run is decided: its rows made, or read from their files.
 pub fn decided(runs: &Runs, row: &Row<'_>) -> bool {
-    matches!(runs.get(&row.run), Some(Made::Kept(_) | Made::File))
+    runs.decided(&row.of)
 }
 
 /// The template a row's run is made with, where it is kept.
 pub fn kept(runs: &Runs, row: &Row<'_>) -> Option<Arc<Template>> {
-    match runs.get(&row.run) {
-        Some(Made::Kept(t)) => Some(t),
-        _ => None,
-    }
+    runs.kept(&row.of)
 }
 
 /// The patch of a row whose run is kept, made from its row and cut to
@@ -255,13 +90,13 @@ pub fn patch<'py>(
     row: &Row<'_>,
     trim: &Bound<'py, PyDict>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let Some(Made::Kept(template)) = runs.get(&row.run) else {
+    let Some(template) = kept(runs, row) else {
         return Ok(None);
     };
     if !row.unchanged(py)? {
         return Ok(None);
     }
-    match row::under(py, row.max_shift, || parts(py, &template, row, trim))? {
+    match row::under(py, row.max_shift, || parts(py, runs, &template, row, trim))? {
         Some(parts) => row::patch_of(py, parts).map(Some),
         None => Ok(None),
     }
@@ -277,21 +112,17 @@ pub fn learn<'py>(
     (read, found): (&Bound<'py, PyAny>, &row::Read),
     trim: &Bound<'py, PyDict>,
 ) -> PyResult<()> {
-    let next = match runs.get(&row.run) {
-        None => match template(py, row, read, found)? {
-            Some(t) => Made::Learned(Arc::new(t), row.id()),
-            None => Made::File,
-        },
-        Some(Made::Learned(t, first)) if first != row.id() => {
-            match row::under(py, row.max_shift, || parts(py, &t, row, trim))? {
-                Some(made) if same(py, &made, read)? => Made::Kept(t),
-                _ => Made::File,
+    runs.learn(
+        &row.of,
+        || template(py, row, read, found),
+        |t| {
+            let made = || parts(py, runs, t, row, trim);
+            match row::under(py, row.max_shift, made)? {
+                Some(made) => same(py, &made, read),
+                None => Ok(false),
             }
-        }
-        Some(_) => return Ok(()),
-    };
-    runs.set(&row.run, next);
-    Ok(())
+        },
+    )
 }
 
 /// A run's template from its first row's read; None where its rows read
@@ -314,16 +145,17 @@ fn template<'py>(
     let Ok(manager) = manager.cast::<Manager>() else {
         return Ok(None);
     };
-    let mut coords = vec![];
-    for e in &manager.get().inner.entries {
-        let Coord::Numeric(c) = &e.coord else {
-            return Ok(None);
-        };
-        if e.dims.len() != 1 {
-            return Ok(None);
-        }
-        coords.push((e.name.clone(), e.dims.clone(), c.step.map(Num::ty)));
+    let inner = &manager.get().inner;
+    if inner
+        .entries
+        .iter()
+        .any(|e| matches!(e.coord, Coord::Text(_)))
+    {
+        return Ok(None);
     }
+    let Some(laid) = Laid::of(inner) else {
+        return Ok(None);
+    };
     let mut types = HashMap::new();
     for (name, value) in attrs
         .call_method0("model_dump")?
@@ -336,7 +168,8 @@ fn template<'py>(
         );
     }
     let fields = class.getattr("model_fields")?;
-    let stated: Vec<&str> = row.attrs.iter().map(|&k| &*row.rel.attrs[k].name).collect();
+    let (rel, attrs) = (row.of.rel, &row.of.attrs);
+    let stated: Vec<&str> = attrs.iter().map(|&k| &*rel.attrs[k].name).collect();
     // a value the row leaves out may have been dropped with a warning, which
     // the update gave (docs/deviations.md)
     for &name in found.converted.iter().filter(|n| stated.contains(n)) {
@@ -352,7 +185,7 @@ fn template<'py>(
     let key = read.getattr("_source")?.getattr("key")?.extract()?;
     Ok(Some(Template {
         class: class.unbind(),
-        coords,
+        laid,
         key,
         types,
     }))
@@ -371,7 +204,7 @@ pub struct Placed {
 /// ids.
 pub fn placed(py: Python<'_>, t: &Template, row: &Row<'_>) -> PyResult<Option<Placed>> {
     let ids_on = crate::py::ids_enabled(py)?;
-    let Ok(io) = crate::io::fiberio(py, row.reader.0, row.reader.1) else {
+    let Ok(io) = crate::io::fiberio(py, row.of.reader.0, row.of.reader.1) else {
         return Ok(None);
     };
     if !ids_on || !crate::io::kernel_io(&io)? {
@@ -381,25 +214,23 @@ pub fn placed(py: Python<'_>, t: &Template, row: &Row<'_>) -> PyResult<Option<Pl
         io.getattr("name")?.extract()?,
         io.getattr("version")?.extract()?,
     );
-    // the read's key and ordinal for its ids, and its source's key
-    let (key, at, source_key) = match row.key {
-        "" => (t.key.as_str(), 0, t.key.as_str()),
-        k if k.chars().all(|c| c.is_ascii_digit()) => ("", k.parse().unwrap_or(0), k),
-        k => (k, 0, k),
+    let (key, at) = row.of.hashed(&t.key);
+    let source_key = match row.of.key {
+        "" => &t.key,
+        key => key,
     };
     let Ok(canonical) = dasrust_core::path::canonical(&row.path) else {
         return Ok(None);
     };
     let place = stamp::Place {
         path: canonical.to_string_lossy().into_owned(),
-        stat: row.stat,
+        stat: row.of.stat,
     };
     let snap = crate::io::ingest::snap_names(&crate::io::eligible::default_snap(&io)?)?;
     let at = (at, (&snap, &snap), row.max_shift);
     let named = (reader.0.as_str(), reader.1.as_str());
     let ids = stamp::ids(&place, named, key, &stamp::Stated::default(), at);
-    let stated = (row.text("origin_id"), row.text("data_id"));
-    if stated != (Some(ids.origin_id.as_str()), Some(ids.data_id.as_str())) {
+    if !row.of.states(&ids.origin_id, &ids.data_id) {
         return Ok(None);
     }
     Ok(Some(Placed {
@@ -414,6 +245,7 @@ pub fn placed(py: Python<'_>, t: &Template, row: &Row<'_>) -> PyResult<Option<Pl
 /// template, cut to `trim`; None where the row cannot state them.
 fn parts<'py>(
     py: Python<'py>,
+    runs: &Runs,
     t: &Template,
     row: &Row<'_>,
     trim: &Bound<'py, PyDict>,
@@ -421,7 +253,7 @@ fn parts<'py>(
     let Some(placed) = placed(py, t, row)? else {
         return Ok(None);
     };
-    let Some(manager) = coords(py, t, row)? else {
+    let Some(manager) = coords(py, runs, t, row)? else {
         return Ok(None);
     };
     let Some(attrs) = attrs(py, t, row, &placed.ids)? else {
@@ -439,17 +271,17 @@ fn parts<'py>(
         true => row.shown.clone(),
         false => placed.place.path,
     };
-    let r = &row.rel.rows;
-    let dtype = r.dtype.is_valid(row.i).then(|| r.dtype.value(row.i));
+    let (r, i) = (&row.of.rel.rows, row.of.i);
+    let dtype = r.dtype.is_valid(i).then(|| r.dtype.value(i));
     let dtype = crate::convert::numpy(py)?
         .getattr("dtype")?
         .call1((dtype,))?;
-    let layout = row.side.data_offsets.as_deref().map(|text| {
+    let layout = row.of.side.data_offsets.as_deref().map(|text| {
         let offsets = text
             .split_whitespace()
             .filter_map(|x| x.parse().ok())
             .collect();
-        let chunk_rows = row.side.data_chunk_rows.unwrap_or(0);
+        let chunk_rows = row.of.side.data_chunk_rows.unwrap_or(0);
         let extent = shape.iter().map(|&n| n as u64).collect();
         (
             Layout {
@@ -463,7 +295,7 @@ fn parts<'py>(
     let reader = (placed.reader.0.as_str(), placed.reader.1.as_str());
     let source = stamp::source(
         py,
-        (row.stat, reader),
+        (row.of.stat, reader),
         &path,
         &named,
         (0, 1),
@@ -475,56 +307,15 @@ fn parts<'py>(
 
 /// The row's coordinates in the read's order; None where one does not
 /// rebuild from its def.
-pub fn coords(py: Python<'_>, t: &Template, row: &Row<'_>) -> PyResult<Option<CoordManager>> {
-    let (rel, i) = (row.rel, row.i);
-    let held = rel.coords.iter().filter(|c| c.held(i)).count();
-    if held != t.coords.len() {
-        return Ok(None);
-    }
-    let mut entries = vec![];
-    for (name, dims, step) in &t.coords {
-        let Some(col) = rel.coords_named(name).find(|c| c.held(i)) else {
-            return Ok(None);
-        };
-        if !col.dims.is_valid(i) || col.dims.value(i) != dims.join(",") {
-            return Ok(None);
-        }
-        let def = rel.defs.get(col.def.value(i));
-        let Some(coord) = row_coord(col, i, def) else {
-            return Ok(None);
-        };
-        let Some(coord) = super::indexed::at_stored_unit(py, col, i, name, coord)? else {
-            return Ok(None);
-        };
-        // a float's labels rebuild only from its grid's own terms
-        let float = coord.num_dtype().is_float();
-        if float
-            && !matches!((def.float_grid(), coord.runs()), (Some(g), [Run::Float(r)]) if g.same(r))
-        {
-            return Ok(None);
-        }
-        // the step's type as the reader holds it, which the row does not say
-        let coord = match (*step, coord.step.map(Num::ty)) {
-            (Some(like), Some(own)) if like == own => coord,
-            (Some(like), Some(_)) => match coord.stepped_as(like) {
-                Some(c) => Arc::new(c),
-                None => return Ok(None),
-            },
-            (None, None) => coord,
-            _ => return Ok(None),
-        };
-        entries.push(Entry {
-            name: name.clone(),
-            dims: dims.clone(),
-            coord: Coord::Numeric(coord),
-        });
-    }
-    let r = &rel.rows;
-    let dims: Vec<String> = match r.dims.is_valid(i) {
-        true => r.dims.value(i).split(',').map(String::from).collect(),
-        false => return Ok(None),
-    };
-    Ok(CoordManager::new(dims, entries, false).ok())
+pub fn coords(
+    py: Python<'_>,
+    runs: &Runs,
+    t: &Template,
+    row: &Row<'_>,
+) -> PyResult<Option<CoordManager>> {
+    runs.coords(&row.of, &t.laid, |col, coord| {
+        super::indexed::at_stored_unit(py, col, row.of.i, &col.name, coord)
+    })
 }
 
 /// The row's attrs and ids, each value of the type the run's read gives
@@ -536,15 +327,15 @@ pub fn attrs<'py>(
     ids: &Ids,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let out = stamp::update(py, ids)?;
-    for &k in &row.attrs {
-        let a = &row.rel.attrs[k];
+    for &k in &row.of.attrs {
+        let a = &row.of.rel.attrs[k];
         if out.contains(&*a.name)? {
             continue;
         }
         let Some(kind) = t.types.get(&*a.name) else {
             return Ok(None);
         };
-        let i = row.i;
+        let i = row.of.i;
         let value = match &a.values {
             AttrValues::Num(v) => v.value(i).into_pyobject(py)?.into_any(),
             AttrValues::Str(v) => v.value(i).into_pyobject(py)?.into_any(),

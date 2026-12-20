@@ -23,7 +23,7 @@ use dasrust_core::coords::Coord;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::plan::derived::identity;
 use dasrust_core::pool;
-use dasrust_core::relation::{Bounds, CoordCol, Def, Family, Relation};
+use dasrust_core::relation::{CoordCol, Def, Family, Relation};
 
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Backend;
@@ -39,8 +39,10 @@ mod directory;
 pub(crate) mod memory;
 mod planning;
 mod query;
+mod texts;
 
 pub(crate) use planning::Planning;
+pub(crate) use texts::{Held, Texts};
 
 use query::{Narrowing, Step};
 
@@ -224,33 +226,6 @@ impl Fit {
     }
 }
 
-/// What a row states of a text coordinate's labels: none held, one label
-/// they all are, or labels only its member tells.
-pub(crate) enum Stated<'r> {
-    None,
-    One(&'r str),
-    Unknown(&'r CoordCol),
-}
-
-/// What row `i` of a coordinate's text columns states; one label only
-/// where its text is the label's, not U+FFFD for a code point text cannot
-/// hold.
-pub(crate) fn stated<'r>(cols: &[&'r CoordCol], i: usize) -> Stated<'r> {
-    let Some(col) = cols.iter().find(|c| c.held(i)) else {
-        return Stated::None;
-    };
-    match (&col.lo, &col.hi) {
-        (Bounds::Str(lo), Bounds::Str(hi)) if !col.lo.is_null(i) && !col.hi.is_null(i) => {
-            let label = lo.value(i);
-            match label == hi.value(i) && !label.contains(char::REPLACEMENT_CHARACTER) {
-                true => Stated::One(label),
-                false => Stated::Unknown(col),
-            }
-        }
-        _ => Stated::Unknown(col),
-    }
-}
-
 /// A name for a restatement's or a plan's rows that no other in the
 /// process has.
 pub(crate) fn token() -> String {
@@ -366,12 +341,13 @@ impl Spool {
     /// times of no step whose gap the selection falls in), as dascore's
     /// `spool[i]` raises, and naming the file and the patch where its file,
     /// rewritten in its format since its index was updated, no longer holds
-    /// it. A file of another format now is `Error::Declined`.
+    /// it. What else a directory's changed files give is with `Spool::open`.
     ///
-    /// The samples of a member of a file are kept by the patch returned,
-    /// not by the spool: the next `get` gives a patch that reads them again
-    /// when it is viewed, so keep the patch to use them twice. A member
-    /// already in memory when it was asked for shares its samples.
+    /// A spool keeps nothing that a member reads, joins or computes: the
+    /// patch does, and the next `get` gives one that does it again. Keep the
+    /// patch to use it twice, or make a spool of `load_all`'s patches to keep
+    /// them all. A member in memory when the spool was made shares its
+    /// samples.
     pub fn get(&self, index: usize) -> Result<Patch> {
         let rows = self.realized()?;
         if index >= rows.len() {
@@ -381,8 +357,10 @@ impl Spool {
         self.member(&rows, index)
     }
 
-    /// The members in order, each made as it is reached, one of a file
-    /// keeping the samples it reads itself, as `get`'s does. A missing member
+    /// The members in order, each made as it is reached. The spool keeps
+    /// nothing that they read, join or compute, as with `get`: a second loop
+    /// does it again, unless it is over a spool of `load_all`'s patches. A
+    /// missing member
     /// (`get`'s `Kind::MissingPatch`) is skipped, as dascore's iteration
     /// skips it, but with no warning, where dascore warns "Skipping patch
     /// at index k (see #583)": the members given may be fewer than `len`.
@@ -504,29 +482,20 @@ impl Spool {
             })
             .collect();
         let (mut kept, mut members, mut trimmed) = (vec![], vec![], false);
+        let mut texts = Texts::of(self, &rows, &[]);
         for i in 0..rows.len() {
-            let (mut member, mut fit) = (None, Fit::All);
+            let mut fit = Fit::All;
             for (name, labels, cols) in &tests {
-                let this = match stated(cols, i) {
-                    Stated::None => Fit::None,
-                    Stated::One(label) => Fit::of(&[labels.matches(label)]),
-                    Stated::Unknown(_) => {
-                        let made = match &mut member {
-                            Some(made) => made,
-                            None => member.insert(self.member(&rows, i)?),
-                        };
-                        match made.coords().entry(name).map(|e| &e.coord) {
-                            Some(Coord::Text(t)) => Fit::of(&labels.mask(t)),
-                            _ => Fit::None,
-                        }
-                    }
-                };
-                fit = fit.min(this);
+                fit = fit.min(match texts.get((name, cols), i)? {
+                    Held::None | Held::Numbers => Fit::None,
+                    Held::One(label) => Fit::of(&[labels.matches(label)]),
+                    Held::Text(text) => Fit::of(&labels.mask(&text.coord)),
+                });
             }
             if fit != Fit::None {
                 trimmed |= fit == Fit::Some;
                 kept.push((i, fit));
-                members.push(member);
+                members.push(texts.taken(i));
             }
         }
         if !trimmed {

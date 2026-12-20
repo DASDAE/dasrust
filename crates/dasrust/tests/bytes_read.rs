@@ -2,7 +2,7 @@
 //! bytes a process reads: the one test of its process.
 #![cfg(all(target_os = "linux", feature = "readers"))]
 
-use dasrust::{Samples, read};
+use dasrust::{Backend, Samples, read};
 use libmseed::{FormatVersion, NsTime, PackOptions, Record, Samples as Counts};
 
 /// The bytes this process has read.
@@ -54,5 +54,21 @@ fn a_window_reads_the_records_that_hold_it() {
                 raw.len()
             );
         }
+        // the parts of a part in memory read none of their records, only what
+        // says how many threads there are
+        let lazy = patch.set_backend(Backend::Lazy);
+        let every_other = Samples::Positions((0..20_000).step_by(2).collect());
+        let part = lazy.iselect(&[("time", every_other)]).unwrap();
+        let window = |from: i64| {
+            let range = Samples::Range(Some(from), Some(from + 100));
+            part.iselect(&[("time", range)]).unwrap()
+        };
+        let windows = [0, 5000, 9900].map(window);
+        part.load().unwrap();
+        let before = so_far();
+        windows.iter().for_each(|w| drop(w.load().unwrap()));
+        let read = so_far() - before;
+        assert!(read < 3 * 512, "{read} for windows of a part in memory");
+        assert_eq!(windows[1].view::<i32>().unwrap()[[0, 1]], 10_002 * 7 % 1000);
     }
 }

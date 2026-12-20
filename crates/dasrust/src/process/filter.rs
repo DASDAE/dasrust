@@ -260,12 +260,12 @@ mod tests {
             assert!(out.unwrap().is_loaded());
         }
         assert!(spool.iter().all(|member| !member.unwrap().is_loaded()));
-        // but samples already read are read no second time
+        // and one loaded is held by who loaded it, not by the spool
         let member = spool.get(0).unwrap().load().unwrap();
         let out = member.notch_filter(&[("time", 10.0)], 30.0).unwrap();
         // laid out in order, as numpy is handed them
         assert!(out.view::<f32>().unwrap().as_slice().is_some());
-        assert!(spool.get(0).unwrap().is_loaded());
+        assert!(member.is_loaded() && !spool.get(0).unwrap().is_loaded());
     }
 
     #[test]

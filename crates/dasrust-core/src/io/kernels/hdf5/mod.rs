@@ -180,8 +180,7 @@ mod tests {
         assert!(!readers.read(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out));
         assert_eq!(out, [0xbb; 4]);
         let changed = readers.attempt(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out);
-        let why = "a file changed since it was read";
-        assert!(matches!(changed, Err(Failure::Declined(w)) if w == why));
+        assert!(matches!(changed, Err(Failure::Declined(w)) if w.contains("`update()`")));
         // a file that is not there
         stored.path = format!("{}.missing", stored.path).into();
         let missing = readers.attempt(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out);

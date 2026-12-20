@@ -12,14 +12,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
-use super::{Kernel, manager, text_coord};
+use super::{Kernel, SWAPPED, manager, text_coord};
 use crate::coords::Coord;
 use crate::coords::build::{self, Step};
+use crate::coords::run::Run;
 use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
 use crate::io::write::Codes;
 use crate::manager::CoordManager;
-use crate::values::{CoordDType, DType, Num};
+use crate::values::{CoordDType, DType, Frac, Num};
 use libmseed::Samples;
 use records::{Header, Kind, Unrated};
 pub use records::{codes, seed_id, source_id};
@@ -204,8 +205,10 @@ fn keyed<'a>(parsed: &'a Parsed, key: &str) -> Result<&'a Group> {
         "" => None,
         _ => parsed.keyed.get(key).copied(),
     };
-    at.map(|i| &parsed.groups[i])
-        .ok_or_else(|| Decline::new("no group of the key"))
+    at.map(|i| &parsed.groups[i]).ok_or_else(|| {
+        let why = format!("it holds no patch {key:?}, as it did when it was indexed, {SWAPPED}");
+        Decline::new(why)
+    })
 }
 
 /// `_read_arrays`: a window of a group's rows, each row's records copied
@@ -269,6 +272,34 @@ impl Kernel for Mseed {
 
     fn own_keys(&self) -> bool {
         true
+    }
+
+    fn key_of(
+        &self,
+        (version, dtype): (&str, &str),
+        coords: &CoordManager,
+        number: &dyn Fn(&str) -> Option<f64>,
+    ) -> Option<String> {
+        let (Coord::Text(ids), Coord::Numeric(time)) = (
+            &coords.entry("source_id")?.coord,
+            &coords.entry("time")?.coord,
+        ) else {
+            return None;
+        };
+        let [Run::Exact(grid)] = time.runs() else {
+            return None;
+        };
+        let ids: Vec<String> = (0..ids.values().len()).map(|row| ids.text(row)).collect();
+        let [network, _, location, channel] = codes(ids.first()?);
+        Some(traces::key(
+            version,
+            [&network, &location, &channel],
+            time.min().ok()?.ns_ticks()?,
+            number("sample_rate")?,
+            (grid.count as u64, Kind::of_dtype(dtype)?),
+            Frac::new(grid.num, grid.den),
+            ids.iter().map(String::as_str),
+        ))
     }
 
     fn found(&self, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {

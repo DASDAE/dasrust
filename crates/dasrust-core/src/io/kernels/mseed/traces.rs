@@ -11,7 +11,7 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeSet, HashMap};
 
-use super::records::{Header, Piece};
+use super::records::{Header, Kind, Piece};
 use crate::io::decline::{Decline, Result};
 use crate::values::Frac;
 use crate::values::ids::digest;
@@ -332,28 +332,37 @@ impl Group {
     pub fn key(&self, segments: &[Segment]) -> String {
         let segment = &segments[self.rows[0]];
         let h = &segment.first;
-        let Frac { num, den } = Frac::new(self.step.num * NS_PER_S, self.step.den);
-        // (no id holds a zero byte: `records::header`)
-        let ids: Vec<_> = (self.rows.iter())
-            .map(|&row| &*segments[row].first.source_id)
-            .collect();
-        let rows = &digest(&[ids.join("\0").as_bytes()])[..16];
-        let mut key = format!(
-            "v{}:{}.{}.{}:{}:{}:{}:{}@{num}/{den}:{rows}",
-            h.version,
-            h.network,
-            h.location,
-            h.channel,
-            h.start_ns,
-            format_g(h.rate, 17),
-            segment.count,
-            h.kind.code(),
-        );
+        let codes = [&h.network, &h.location, &h.channel].map(String::as_str);
+        let step = Frac::new(self.step.num * NS_PER_S, self.step.den);
+        let count = (segment.count, h.kind);
+        let ids = (self.rows.iter()).map(|&row| &*segments[row].first.source_id);
+        let mut key = key(h.version, codes, h.start_ns, h.rate, count, step, ids);
         if self.copy > 0 {
             key += &format!("#{}", self.copy);
         }
         key
     }
+}
+
+/// `Group::key` of the first group of these: its version, its network,
+/// location and channel codes, its start, its rate, its samples a row and
+/// their type, its step in nanoseconds, and its rows' source ids.
+pub fn key<'a>(
+    version: impl std::fmt::Display,
+    [network, location, channel]: [&str; 3],
+    start_ns: i64,
+    rate: f64,
+    (count, kind): (u64, Kind),
+    Frac { num, den }: Frac,
+    ids: impl Iterator<Item = &'a str>,
+) -> String {
+    let (rate, kind) = (format_g(rate, 17), kind.code());
+    // (no id holds a zero byte: `records::header`)
+    let ids = ids.collect::<Vec<_>>().join("\0");
+    let rows = &digest(&[ids.as_bytes()])[..16];
+    format!(
+        "v{version}:{network}.{location}.{channel}:{start_ns}:{rate}:{count}:{kind}@{num}/{den}:{rows}"
+    )
 }
 
 /// The station and id a segment's rows are ordered by.
@@ -432,7 +441,7 @@ pub fn groups(segments: &[Segment]) -> Vec<Group> {
 mod tests {
     use super::*;
     use crate::io::bytes::Stored;
-    use crate::io::kernels::mseed::records::{Kind, Stated};
+    use crate::io::kernels::mseed::records::Stated;
 
     fn header(id: &str, start_ns: i64, count: u64, rate: f64) -> Header {
         let station = id[..1].to_string();

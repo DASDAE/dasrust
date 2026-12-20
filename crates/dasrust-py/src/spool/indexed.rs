@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use arrow_array::{Array, StringArray};
+use dasrust_core::catalog::made::attr_columns;
 use dasrust_core::catalog::replay::{Selection, row_coord};
 use dasrust_core::coords::concat;
 use dasrust_core::coords::index::{Span, sliced};
@@ -434,7 +435,7 @@ fn templated<'a, 'py>(
     for row in &rows {
         let (Some(p), Some(c)) = (
             made::placed(py, &template, row)?,
-            made::coords(py, &template, row)?,
+            made::coords(py, runs, &template, row)?,
         ) else {
             return Ok(None);
         };
@@ -620,7 +621,7 @@ fn attrs<'py>(
     read: Option<&Templated<'_>>,
 ) -> PyResult<Option<Vec<Bound<'py, PyAny>>>> {
     // what a cut states on the output, not its members
-    let columns: Vec<usize> = made::attr_columns(py, rel)?
+    let columns: Vec<usize> = attr_columns(rel)
         .into_iter()
         .filter(|&k| !stamped.iter().any(|s| *s == *rel.attrs[k].name))
         .collect();

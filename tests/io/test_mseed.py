@@ -1286,6 +1286,27 @@ class TestKeys:
         wanted = [samples("steim2", 600, seed=k) for k in range(2)]
         np.testing.assert_array_equal(patch.data, wanted)
 
+    def test_a_file_swapped_for_another(self, tmp_path):
+        """Files renamed for each other, of one size and time, are not read
+        under the other's labels.
+        """
+        paths = {name: tmp_path / f"{name}.mseed" for name in "ABCD"}
+        for k, (name, path) in enumerate(paths.items()):
+            write(path, station(name, encoding="int32", seed=k))
+            os.utime(path, ns=(START, START))
+        patches = list(dasrust.spool(tmp_path).update())
+        paths["C"].rename(tmp_path / "away")
+        paths["D"].rename(paths["C"])
+        (tmp_path / "away").rename(paths["D"])
+        for patch in patches:
+            (name,) = patch.get_array("station")
+            if name in "AB":
+                wanted = samples("int32", 600, seed="ABCD".index(name))
+                np.testing.assert_array_equal(patch.data, [wanted])
+                continue
+            with pytest.raises(Exception, match="No patch named"):
+                np.asarray(patch.data)
+
     def test_dascores_reader(self, tmp_path):
         """Neither has a patch by a key of the other's."""
         path = late(tmp_path / "x.mseed")

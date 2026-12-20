@@ -32,6 +32,7 @@ const SNAPPED_DIMS: &str = "_snapped_dims";
 /// them: the origin id its file stores (else empty); the data id beside
 /// it, None where dascore mints a random one; and the dims its labels were
 /// snapped on.
+#[derive(Default)]
 pub struct Stated {
     pub stored: String,
     pub given: Option<String>,

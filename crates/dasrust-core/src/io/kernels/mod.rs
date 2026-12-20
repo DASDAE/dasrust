@@ -40,6 +40,24 @@ pub trait Kernel: Sync {
     fn own_keys(&self) -> bool {
         false
     }
+    /// The key of the one patch a file holds, which an index records none of,
+    /// from the version the file is read as, the patch's dtype, its
+    /// coordinates and its attrs' numbers; None where its read alone tells
+    /// it.
+    fn key_of(
+        &self,
+        (_version, _dtype): (&str, &str),
+        _coords: &CoordManager,
+        _number: &dyn Fn(&str) -> Option<f64>,
+    ) -> Option<String> {
+        None
+    }
+    /// What tells a file's one patch, of these coordinates, from that of
+    /// another file of the same size and time, where its key does not: given
+    /// as the key to `read`, which declines a file it is not true of.
+    fn told_by(&self, _coords: &CoordManager) -> Option<String> {
+        None
+    }
     /// The patches of a file, as the reader's `get_metadata` describes them;
     /// DASDAE's own groups are decoded by `dasdae::metadata`.
     fn found(&self, _file: &File, _ctx: &mut Ctx<'_>) -> Result<Found> {
@@ -201,6 +219,15 @@ impl Opened {
         })
     }
 }
+
+/// The decline of a file of another stat than its patch's.
+const CHANGED: &str = "a file changed since it was read; read the patch again, one of a spool after \
+                       the spool's `update()`";
+
+/// Of a file that holds another patch than the one its index row or its
+/// patch was made of, its stat alike.
+const SWAPPED: &str = "though its size and time are the same, so a spool's `update()` does not \
+                       find it changed; set its time to now, then update the spool";
 
 /// Why a kernel did not read a stored array: its file could not be opened,
 /// or the kernel declined it.
@@ -423,7 +450,7 @@ impl Natives {
             let file = self.file(path)?;
             // the file a patch's metadata were read from, or none
             if stored.stat.is_some_and(|s| s != file.stat) {
-                return Err(Failure::Declined("a file changed since it was read".into()));
+                return Err(Failure::Declined(CHANGED.into()));
             }
             let read = kernel.read(&file, &stored.key, &windows, &stored.dtype, out);
             read.map_err(|why| Failure::Declined(why.0))

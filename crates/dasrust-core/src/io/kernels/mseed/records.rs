@@ -58,6 +58,12 @@ impl Kind {
         }
     }
 
+    /// The kind of a numpy dtype.
+    pub fn of_dtype(dtype: &str) -> Option<Kind> {
+        let kinds = [Kind::Int, Kind::Float, Kind::Double, Kind::Text];
+        kinds.into_iter().find(|kind| kind.dtype() == dtype)
+    }
+
     /// The bytes of one sample.
     pub fn size(self) -> usize {
         match self {
@@ -369,7 +375,7 @@ fn spelling(channel: &str) -> String {
 
 /// `_source_id_to_nslc`: a source id's codes as pymseed gives them, one
 /// that is no FDSN id its station.
-fn spelled(sid: &str) -> [String; 4] {
+pub fn spelled(sid: &str) -> [String; 4] {
     // no id outside ASCII is one, and codes are cut by the byte
     let fdsn = sid.is_ascii().then(|| nslc(sid)).flatten();
     fdsn.unwrap_or_else(|| {

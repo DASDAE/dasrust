@@ -20,15 +20,15 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 /// A directory opened as a Rust spool, its index where `map_dir` (dascore's
 /// `directory_index_map_dir`) or `index_path` puts it, and updated where
-/// `update`, then put
-/// through `steps`, each `(queries, samples)`, then through `after`, as the
+/// `update`, then put through `steps`, each `(queries, samples)`, then through `after`, as the
 /// `spool` hook takes them: how many members it holds (`len`), each loaded
-/// where `members` (else none), the files the root spool skipped as (path,
+/// where `members` (else none), after they were all loaded once where
+/// `again`, the files the root spool skipped as (path,
 /// why), and how many files it scanned; and, where `answers` names how (as
 /// the `spool` hook's `members`), its members as the `spool` hook gives
 /// them. A refusal is raised.
 #[pyfunction]
-#[pyo3(signature = (directory, steps, members, map_dir=None, after=None, answers=None, update=false, index_path=None))]
+#[pyo3(signature = (directory, steps, members, map_dir=None, after=None, answers=None, update=false, index_path=None, again=false))]
 #[allow(clippy::too_many_arguments)]
 fn open_spool<'py>(
     py: Python<'py>,
@@ -40,6 +40,7 @@ fn open_spool<'py>(
     answers: Option<&str>,
     update: bool,
     index_path: Option<PathBuf>,
+    again: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let mut how = Open::default();
     (how.map_dir, how.index_path) = (map_dir, index_path);
@@ -55,6 +56,9 @@ fn open_spool<'py>(
     let out = PyDict::new(py);
     out.set_item("len", spool.len().map_err(|e| raised(py, e))?)?;
     let made = PyList::empty(py);
+    if again {
+        py.detach(|| spool.load_all()).map_err(|e| raised(py, e))?;
+    }
     if members {
         let loaded = py.detach(|| spool.load_all()).map_err(|e| raised(py, e))?;
         for patch in &loaded {

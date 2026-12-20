@@ -302,7 +302,7 @@ pub(super) fn made_row<'a>(
     i: usize,
 ) -> PyResult<Option<made::Row<'a>>> {
     match native_of(py, dir, rel, i)? {
-        Some(n) => made::Row::of(py, rel, i, (n.path, n.shown), n.reader, n.key, n.max_shift),
+        Some(n) => Ok(made::Row::of(rel, i, (n.path, n.shown), n.max_shift)),
         None => Ok(None),
     }
 }
@@ -327,7 +327,7 @@ fn native<'py>(
     let whole = PyDict::new(py);
     let trim = if positional { &whole } else { trim };
     let (path, shown) = (n.path.clone(), n.shown.clone());
-    let row = made::Row::of(py, rel, i, (n.path, n.shown), n.reader, n.key, n.max_shift)?;
+    let row = made::Row::of(rel, i, (n.path, n.shown), n.max_shift);
     let made = match &row {
         Some(row) => made::patch(py, &s.runs, row, trim)?,
         None => None,

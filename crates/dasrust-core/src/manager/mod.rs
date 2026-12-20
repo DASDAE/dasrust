@@ -210,6 +210,21 @@ impl CoordManager {
         Ok(out)
     }
 
+    /// `validate_data`: whether data of `shape` fit the coordinates.
+    pub fn holds(&self, shape: &[usize]) -> Result<()> {
+        let own = self.shape()?;
+        if own == shape {
+            return Ok(());
+        }
+        let template = "Data array has a shape of {} which doesnt match the coordinate \
+                        manager shape of {}.";
+        Err(Error::new(
+            Kind::CoordData,
+            template,
+            vec![py_ints(shape).into(), py_ints(&own).into()],
+        ))
+    }
+
     /// `get_axis`: where a dimension sits, refused naming the dimensions.
     pub fn axis(&self, dim: &str) -> Result<usize> {
         self.dims.iter().position(|d| d == dim).ok_or_else(|| {

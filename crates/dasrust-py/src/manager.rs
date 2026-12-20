@@ -1002,20 +1002,7 @@ impl Manager {
             false => data.clone(),
         };
         let shape: Vec<usize> = data.getattr("shape")?.extract()?;
-        Manager::call(slf, &[], |cm| {
-            let own = cm.shape()?;
-            if own == shape {
-                return Ok(());
-            }
-            let template = "Data array has a shape of {} which doesnt match the coordinate \
-                            manager shape of {}.";
-            let ints = dasrust_core::values::text::py_ints;
-            Err(Error::new(
-                Kind::CoordData,
-                template,
-                vec![ints(&shape).into(), ints(&own).into()],
-            ))
-        })?;
+        Manager::call(slf, &[], |cm| cm.holds(&shape))?;
         Ok(data)
     }
 

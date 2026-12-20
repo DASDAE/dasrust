@@ -8,9 +8,11 @@ use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 use dasrust::{
-    Attrs, Backend, CoordChange, Data, Differentiate, Error, Integrate, Kind, Patch, Query, Ratio,
-    Result, Samples, exact_time, labels, manager, range,
+    Attrs, Backend, CoordChange, Data, Error, Kind, Patch, Query, Ratio, Result, Samples,
+    exact_time, labels, manager, range,
 };
+#[cfg(feature = "readers")]
+use dasrust::{Differentiate, Integrate};
 
 /// 3 channels, each at a station, of `n` samples 10 ms apart, sample `k` of
 /// channel `c` `100 c + k`.

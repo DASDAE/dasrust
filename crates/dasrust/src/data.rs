@@ -203,7 +203,10 @@ impl Step {
 
     /// The step over inputs of their own (`Data::unshared`).
     fn unshared(&self) -> Step {
-        let own = |data: &Data| data.unshared().unwrap_or_else(|| data.clone());
+        let own = |data: &Data| match data.is_loaded() {
+            true => data.clone(),
+            false => data.uncached(),
+        };
         Step {
             name: self.name.clone(),
             inputs: self.inputs.iter().map(own).collect(),
@@ -548,10 +551,12 @@ impl Data {
         }
     }
 
-    /// These data apart from the cache they share; None where they are in
-    /// memory, so that sharing them keeps no more there.
+    /// These data apart from the cache they share, where they are a read's
+    /// or a step's not in memory; None where sharing them keeps no more there.
+    #[cfg(feature = "spool")]
     pub(crate) fn unshared(&self) -> Option<Data> {
-        (!self.is_loaded()).then(|| self.uncached())
+        let again = self.readers.is_some() || self.is_pending();
+        (again && !self.is_loaded()).then(|| self.uncached())
     }
 
     /// What `run` makes of these samples, of this shape and dtype: at once,

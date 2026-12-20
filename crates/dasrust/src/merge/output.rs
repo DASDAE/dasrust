@@ -36,7 +36,7 @@ pub(crate) fn assembled(
     member: impl Fn(&Member) -> Result<Patch>,
 ) -> Result<Patch> {
     let members = &plan.members[output];
-    let order = plan.order(output);
+    let order = plan.order_on_grid(output);
     let made = || {
         let mut ordered = vec![];
         for &k in &order {

@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use dasrust_core::assemble::over::Over;
 use dasrust_core::assemble::{self, collapse};
-use dasrust_core::coords::Coord;
 use dasrust_core::error::{Error as CoreError, Kind, Result as CoreResult};
 use dasrust_core::plan::along::Units;
 use dasrust_core::plan::cells::frame_columns;
@@ -30,8 +29,7 @@ use super::Merge;
 use super::options::Resolved;
 use super::windows::{Unread, Windows};
 use crate::error::{Error, Result};
-use crate::patch::Patch;
-use crate::spool::{Planning, Spool, Stated, stated, token};
+use crate::spool::{Held, Planning, Spool, Texts, token};
 
 /// dascore's `patch_kind_attrs`: attrs patches of one kind share, which a
 /// merge never joins across.
@@ -193,9 +191,7 @@ type Labels = Option<Arc<[Box<[u8]>]>>;
 
 /// The rows of a merge along `dim` told apart by the labels of these text
 /// coordinates, all of a row's as one, those holding none together: dense
-/// codes, by row. A row's labels are read from its member where its
-/// envelope does not state them, once for the rows of one definition that
-/// no selection cuts (`stale` names the dimensions one does).
+/// codes, by row. `stale` names the dimensions a selection cuts.
 fn told_apart(
     over: &Over<()>,
     parent: &Spool,
@@ -203,75 +199,38 @@ fn told_apart(
     stale: &[String],
 ) -> Result<Vec<i64>> {
     let rel = &over.rel;
-    let along = |col: &CoordCol, i: usize, on: &dyn Fn(&str) -> bool| {
-        col.held(i) && col.dims.value(i).split(',').any(on)
-    };
+    let along =
+        |col: &CoordCol, i: usize| col.held(i) && col.dims.value(i).split(',').any(|d| d == dim);
     let mut coords: Vec<(&str, Vec<&CoordCol>)> = vec![];
     for name in names {
         let cols: Vec<&CoordCol> = rel.coords_named(name).collect();
-        if (cols.iter()).any(|c| (0..rel.len()).any(|i| along(c, i, &|d| d == dim))) {
+        if (cols.iter()).any(|c| (0..rel.len()).any(|i| along(c, i))) {
             return Err(ungrouped(name, &format!("lies along {}", py_repr(dim))));
         }
         coords.push((name, cols));
     }
-    let mut whole: HashMap<u32, Labels> = HashMap::new();
+    // the members of a collapse's rows are cut by where each lies in its
+    // output
+    let apart = if over.raw { stale } else { &[] };
+    let mut texts = Texts::of(parent, rel, apart);
     let mut codes = HashMap::new();
     let mut out = vec![];
     for i in 0..rel.len() {
-        let mut member = None;
         let mut key: Vec<Labels> = vec![];
         // (one without the dimension is refused or left out, by its policy)
         let merged = rel.coords_named(dim).any(|c| c.held(i));
         for (name, cols) in coords.iter().filter(|_| merged) {
-            let col = match stated(cols, i) {
-                Stated::None => {
-                    key.push(None);
-                    continue;
-                }
-                Stated::One(label) => {
-                    key.push(Some([label.as_bytes().into()].into()));
-                    continue;
-                }
-                Stated::Unknown(col) => col,
-            };
-            let def = col.def.value(i);
-            let cut = along(col, i, &|d| stale.iter().any(|s| s == d));
-            let shared = !over.raw && !cut && rel.defs.get(def).data_id().is_some();
-            if let Some(labels) = whole.get(&def).filter(|_| shared) {
-                key.push(labels.clone());
-                continue;
-            }
-            let made = match &mut member {
-                Some(made) => made,
-                None => member.insert(parent.member(rel, i)?),
-            };
-            let labels = labels_of(made, name)?;
-            if shared {
-                whole.insert(def, labels.clone());
-            }
-            key.push(labels);
+            key.push(match texts.get((name, cols), i)? {
+                Held::None => None,
+                Held::One(label) => Some([label.as_bytes().into()].into()),
+                Held::Text(text) => Some(text.labels.clone()),
+                Held::Numbers => return Err(ungrouped(name, "holds no text")),
+            });
         }
         let next = codes.len() as i64;
         out.push(*codes.entry(key).or_insert(next));
     }
     Ok(out)
-}
-
-/// A member's labels of a text coordinate; those all alike as one, as an
-/// envelope states them (how many there are, its other dimensions tell).
-fn labels_of(member: &Patch, name: &str) -> Result<Labels> {
-    let labels = match member.coords().entry(name).map(|e| &e.coord) {
-        None => return Ok(None),
-        Some(Coord::Text(text)) => text.values(),
-        Some(Coord::Numeric(_)) => return Err(ungrouped(name, "holds no text")),
-    };
-    let alike = labels.windows(2).all(|pair| pair[0] == pair[1]);
-    let count = if alike {
-        labels.len().min(1)
-    } else {
-        labels.len()
-    };
-    Ok(Some(labels[..count].into()))
 }
 
 /// The refusal of a coordinate no merge groups by.

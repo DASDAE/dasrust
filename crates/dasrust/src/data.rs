@@ -182,21 +182,74 @@ struct Step {
     name: Arc<str>,
     /// What it takes, on the backend of memory: a step computes at once.
     inputs: Vec<Data>,
-    run: Run,
-    /// The samples of its one input that it copies, where it does no more.
-    part: Option<Vec<Indexer>>,
+    work: Work,
+}
+
+/// What a step does.
+#[derive(Clone)]
+enum Work {
+    Run(Run),
+    /// Copy the samples of its one input that each indexer takes along its
+    /// axis: in the order of the axes where `gathered`, as positions are,
+    /// else in that they lie in.
+    Part {
+        indexers: Vec<Indexer>,
+        gathered: bool,
+    },
 }
 
 type Run = Arc<dyn Fn(&[Data]) -> Result<Data> + Send + Sync>;
+
+impl Work {
+    fn run(run: impl Fn(&[Data]) -> Result<Data> + Send + Sync + 'static) -> Work {
+        Work::Run(Arc::new(run))
+    }
+}
 
 impl Step {
     /// The array the step makes, which is to be of this shape and dtype.
     fn ran(&self, shape: &[usize], dtype: &CoordDType) -> Result<Dense> {
         let made = || {
-            let made = stated((self.run)(&self.inputs)?, shape, dtype)?;
-            compact(made.loaded()?, dtype)
+            let step = self.nearest();
+            let made = match &step.work {
+                Work::Run(run) => run(&step.inputs)?,
+                Work::Part {
+                    indexers,
+                    gathered: true,
+                } => step.inputs[0].picked(indexers)?,
+                Work::Part { indexers, .. } => step.inputs[0].taken(indexers)?,
+            };
+            compact(stated(made, shape, dtype)?.loaded()?, dtype)
         };
         made().map_err(|why| why.in_step(&self.name))
+    }
+
+    /// This step as it is to run now. One that copies a part of a part which
+    /// waits itself copies it of what that is a part of, so that no more is
+    /// read or held: but not where a step is still to make that, which would
+    /// be held for as long as the last part of a part waits.
+    fn nearest(&self) -> Step {
+        let (mut inputs, mut work) = (self.inputs.clone(), self.work.clone());
+        while let Work::Part { indexers, gathered } = &work
+            && let Some(of) = inputs[0].waiting()
+            && let Work::Part {
+                indexers: held,
+                gathered: apart,
+            } = &of.work
+            && (of.inputs[0].waiting()).is_none_or(|next| matches!(next.work, Work::Part { .. }))
+        {
+            let both = held.iter().zip(indexers).map(|(of, ix)| of.then(ix));
+            work = Work::Part {
+                indexers: both.collect(),
+                gathered: *gathered || *apart,
+            };
+            inputs = of.inputs.clone();
+        }
+        Step {
+            name: self.name.clone(),
+            inputs,
+            work,
+        }
     }
 }
 
@@ -557,23 +610,15 @@ impl Data {
         let awaited = self.awaited();
         for (data, step) in &awaited {
             let inputs = step.inputs.iter().map(|input| own(input, None)).collect();
-            let (name, run, part) = (step.name.clone(), step.run.clone(), step.part.clone());
-            own(
-                data,
-                Some(Step {
-                    name,
-                    inputs,
-                    run,
-                    part,
-                }),
-            );
+            let (name, work) = (step.name.clone(), step.work.clone());
+            own(data, Some(Step { name, inputs, work }));
         }
         own(self, None)
     }
 
-    /// The steps that wait among these data and all they are made of, with
-    /// the data each makes: each once, after those it takes data of.
-    fn awaited(&self) -> Vec<(Data, Arc<Step>)> {
+    /// The steps that are to run for these data (`Step::nearest`), with the
+    /// data each makes: each once, after those it takes data of.
+    fn awaited(&self) -> Vec<(Data, Step)> {
         let (mut ahead, mut found) = (vec![(self.clone(), None)], vec![]);
         let mut met = HashSet::new();
         while let Some((data, taken)) = ahead.pop() {
@@ -581,10 +626,10 @@ impl Data {
                 found.push((data, step));
                 continue;
             }
-            let step = locked(&data.loaded.step).clone();
-            if let Some(step) = step
+            if let Some(step) = data.waiting()
                 && met.insert(Arc::as_ptr(&data.loaded))
             {
+                let step = step.nearest();
                 let inputs = step.inputs.iter().rev();
                 let inputs: Vec<_> = inputs.map(|input| (input.clone(), None)).collect();
                 ahead.push((data, Some(step)));
@@ -620,28 +665,29 @@ impl Data {
                 Ok(made)
             }
             Backend::Lazy => {
-                let run: Run = Arc::new(move |data| run(&data[0]));
-                let of = vec![self.clone()];
-                Ok(Data::pending(name, of, (shape, dtype), run, None))
+                let work = Work::run(move |data| run(&data[0]));
+                Ok(Data::pending(
+                    name,
+                    vec![self.clone()],
+                    (shape, dtype),
+                    work,
+                ))
             }
         }
     }
 
-    /// What a step makes of `inputs`, on the lazy backend; `part` is what it
-    /// copies of one, where it does no more.
+    /// What a step makes of `inputs`, on the lazy backend.
     fn pending(
         name: &str,
         inputs: Vec<Data>,
         (shape, dtype): (Vec<usize>, CoordDType),
-        run: Run,
-        part: Option<Vec<Indexer>>,
+        work: Work,
     ) -> Data {
         let inputs = inputs.into_iter();
         let step = Step {
             name: name.into(),
             inputs: inputs.map(|data| data.on(Backend::Memory)).collect(),
-            run,
-            part,
+            work,
         };
         let loaded = Cache {
             step: Mutex::new(Some(Arc::new(step))),
@@ -667,6 +713,11 @@ impl Data {
         self.backend
     }
 
+    /// The step that is to run for these samples.
+    fn waiting(&self) -> Option<Arc<Step>> {
+        locked(&self.loaded.step).clone()
+    }
+
     /// Whether the samples are a step's that has not run: to view them is to
     /// compute them.
     pub fn is_pending(&self) -> bool {
@@ -688,11 +739,12 @@ impl Data {
     pub fn working_bytes(&self) -> usize {
         let of = |shape: usize, data: &Data| shape * data.dtype().dtype.itemsize();
         let bytes = |data: &Data| of(data.shape.iter().product(), data);
-        let held = |(data, step): &(Data, Arc<Step>)| {
-            let taken = match &step.part {
+        let held = |(data, step): &(Data, Step)| {
+            let taken = match &step.work {
                 // (what it copies lies in this much of the samples)
-                Some(part) if !step.inputs[0].is_pending() => {
-                    of(part.iter().map(hull_of).map(|(a, z)| z - a).product(), data)
+                Work::Part { indexers, .. } if !step.inputs[0].is_pending() => {
+                    let hull = indexers.iter().map(hull_of);
+                    of(hull.map(|(a, z)| z - a).product(), data)
                 }
                 _ => step.inputs.iter().map(bytes).sum(),
             };
@@ -884,7 +936,7 @@ impl Data {
         let shape: Vec<usize> = spans.iter().map(|(a, z)| z - a).collect();
         if self.is_pending() {
             let spans = spans.iter().map(|&(a, z)| Indexer::Span(a..z));
-            return self.part(spans.collect());
+            return Ok(self.part(spans.collect()));
         }
         let dense = self
             .loaded
@@ -933,31 +985,21 @@ impl Data {
         }
         match self.backend {
             Backend::Memory => Ok(self.picked(indexers)?.on(Backend::Memory)),
-            Backend::Lazy => self.part(indexers.to_vec()),
+            Backend::Lazy => Ok(self.part(indexers.to_vec())),
         }
     }
 
     /// The samples each indexer takes along its axis, copied when they are
-    /// asked for. Those of a part that waits itself are taken of what it is a
-    /// part of, so no more of that is read or held.
-    fn part(&self, indexers: Vec<Indexer>) -> Result<Data> {
-        let step = locked(&self.loaded.step).clone();
-        if let Some(step) = step.filter(|_| self.is_pending())
-            && let Some(held) = &step.part
-        {
-            let both = held.iter().zip(&indexers).map(|(of, ix)| of.then(ix));
-            let input = step.inputs[0].clone().on(self.backend);
-            return input.taken(&both.collect::<Vec<_>>());
-        }
+    /// asked for.
+    fn part(&self, indexers: Vec<Indexer>) -> Data {
         let len = |ix: &Indexer| match ix {
             Indexer::Span(span) => span.len(),
             Indexer::Positions(p) => p.len(),
         };
         let made = (indexers.iter().map(len).collect(), self.dtype().clone());
-        let part = indexers.clone();
-        let run: Run = Arc::new(move |data| data[0].taken(&part));
-        let of = vec![self.clone()];
-        Ok(Data::pending("select", of, made, run, Some(indexers)).on(self.backend))
+        let gathered = indexers.iter().any(|ix| ix.run().is_none());
+        let work = Work::Part { indexers, gathered };
+        Data::pending("select", vec![self.clone()], made, work).on(self.backend)
     }
 
     /// The samples at positions, gathered into an array of their own.
@@ -980,10 +1022,10 @@ impl Data {
         let shape: Vec<usize> = order.iter().map(|&a| self.shape[a]).collect();
         if self.is_pending() {
             let order = order.to_vec();
-            let run: Run = Arc::new(move |data| data[0].transposed(&order));
+            let work = Work::run(move |data| data[0].transposed(&order));
             let made = (shape, self.dtype().clone());
             let of = vec![self.clone()];
-            return Ok(Data::pending("transpose", of, made, run, None).on(self.backend));
+            return Ok(Data::pending("transpose", of, made, work).on(self.backend));
         }
         let dense = self.loaded.dense.get().map(|d| {
             let shape = order.iter().map(|&a| d.shape()[a]).collect();
@@ -1007,9 +1049,9 @@ impl Data {
             shape[axis] = parts.iter().map(|data| data.shape[axis]).sum();
             let made = (shape, parts[0].dtype().clone());
             let parts = parts.iter().map(|&data| data.clone()).collect();
-            let run: Run =
-                Arc::new(move |parts| Data::joined(&parts.iter().collect::<Vec<_>>(), axis));
-            return Ok(Data::pending("merge", parts, made, run, None).on(backend));
+            let work =
+                Work::run(move |parts| Data::joined(&parts.iter().collect::<Vec<_>>(), axis));
+            return Ok(Data::pending("merge", parts, made, work).on(backend));
         }
         let recipes = (parts.iter())
             .map(|data| match data.loaded.dense.get() {

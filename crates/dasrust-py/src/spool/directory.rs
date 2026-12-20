@@ -17,7 +17,7 @@ use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 
-use super::host::{PyHost, record};
+use super::host::{PyHost, own_keys, record};
 use super::{Source, State, spool_of, state};
 use crate::errors::{Raised, dascore};
 use crate::py::Maybe;
@@ -44,14 +44,15 @@ fn path_bytes(py: Python<'_>, path: &Path) -> PyResult<Vec<u8>> {
 }
 
 /// The index file of a directory, in place or in our external map: one in
-/// place of an earlier version is passed over where it cannot be built again.
+/// place of an earlier version, or with the other miniSEED reader's rows, is
+/// passed over where it cannot be built again.
 pub(super) fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
     let expected = root.join(INDEX_NAME);
     let unit = python!(py, "dasrust._borrowed", "core_is_directory_format")?
         .call1((root,))?
         .is_truthy()?;
     let writable = || crate::helpers::directory_writable(&crate::py::obj(py, root)?);
-    if !unit && expected.exists() && !(outdated(&expected) && !writable()?) {
+    if !unit && expected.exists() && !(outdated(&expected, own_keys(py)?) && !writable()?) {
         return Ok(expected);
     }
     let map_dir = map_dir(py)?;

@@ -148,7 +148,7 @@ impl Indexed {
         let mut indexed = Indexed::unread(root, how, decode)?;
         indexed.note()?;
         // one that exists is read as it stands, nothing written to it
-        if !indexed.dir.exists()? {
+        if !indexed.dir.standing().exists() {
             indexed.update_in_place()?;
         }
         Ok(indexed)
@@ -501,13 +501,14 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 const MAPS: &str = ".dasrust";
 
 /// The index file of a directory, where dasrust's Python finds it: one of
-/// an earlier version is passed over where it cannot be built again.
+/// an earlier version, or with the miniSEED rows of dascore's reader, is
+/// passed over where it cannot be built again.
 fn index_path(root: &Path, map_dir: Option<&Path>) -> Result<PathBuf> {
     let expected = root.join(INDEX_NAME);
     let Some(map_dir) = map_dir.map(|m| m.join(MAPS)) else {
         return Ok(expected);
     };
-    if expected.exists() && !(outdated(&expected) && !writable(root)) {
+    if expected.exists() && !(outdated(&expected, true) && !writable(root)) {
         return Ok(expected);
     }
     let key = root.as_os_str().as_encoded_bytes();

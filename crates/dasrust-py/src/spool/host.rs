@@ -246,6 +246,14 @@ impl<'py> PyHost<'py> {
     }
 }
 
+/// Whether the kernel of miniSEED reads it, whose keys are its own, and not
+/// dascore's reader (`Host::own_keys`).
+pub(super) fn own_keys(py: Python<'_>) -> PyResult<bool> {
+    let own = KERNELS.iter().filter(|k| k.own_keys());
+    let formats = own.flat_map(|k| k.stands_for()).copied();
+    Ok(!crate::io::natives(py, formats)?.formats.is_empty())
+}
+
 impl Host for PyHost<'_> {
     fn index_map_dir(&mut self) -> Result<Option<PathBuf>> {
         let py = self.py;
@@ -262,10 +270,7 @@ impl Host for PyHost<'_> {
     }
 
     fn own_keys(&mut self) -> Result<bool> {
-        let own = KERNELS.iter().filter(|k| k.own_keys());
-        let formats = own.flat_map(|k| k.stands_for()).copied();
-        let natives = crate::io::natives(self.py, formats).map_err(host)?;
-        Ok(!natives.formats.is_empty())
+        own_keys(self.py).map_err(host)
     }
 
     fn start_scan(&mut self, total: usize) -> Result<()> {

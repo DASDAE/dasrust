@@ -34,7 +34,8 @@ def _with_step(group):
     """The key dascore gives a group, and its step in nanoseconds."""
     if not group.sample_rate:
         return DASCORES_KEY(group)
-    step = (10**9 / Fraction(group.sample_rate)).limit_denominator(10**8)
+    step = 10**9 / Fraction(str(group.sample_rate))
+    step = step.limit_denominator(10**8)
     return f"{DASCORES_KEY(group)}@{step.numerator}/{step.denominator}"
 
 

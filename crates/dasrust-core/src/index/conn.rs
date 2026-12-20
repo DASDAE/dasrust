@@ -617,13 +617,18 @@ fn older(version: i64) -> Error {
     )
 }
 
-/// Whether `path` holds an index of a version this one builds again, which
-/// is as none where it cannot be written.
-pub fn outdated(path: &Path) -> bool {
-    let sql = "SELECT index_version FROM meta_data WHERE what_is_this = ?";
+/// Whether `path` holds an index of a version this one builds again, or
+/// with rows of other keys than the reader's `own_keys` (`Host::own_keys`),
+/// which is as none where it cannot be written.
+pub fn outdated(path: &Path, own_keys: bool) -> bool {
+    let sql = "SELECT * FROM meta_data WHERE what_is_this = ?";
+    let older = |r: &rusqlite::Row<'_>| {
+        Ok(r.get::<_, i64>("index_version")? < MIGRATES_FROM
+            || (r.get::<_, Option<bool>>("own_keys")?).is_some_and(|made| made != own_keys))
+    };
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(|c| c.query_row(sql, [WHAT_IS_THIS], |r| r.get::<_, i64>(0)))
-        .is_ok_and(|version| version < MIGRATES_FROM)
+        .and_then(|c| c.query_row(sql, [WHAT_IS_THIS], older))
+        .is_ok_and(|older| older)
 }
 
 /// The `meta_data` fields the read path consults.

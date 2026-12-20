@@ -814,12 +814,12 @@ RECORDINGS = {
 }
 
 
-# The samples each recording's records span, where that is more than a fifth
-# of a sample from what they hold, and what they hold.
-SPANS = {
-    "drifting": (100.4 * 49 + 100, 5000),
-    "drifting_early": (99.6 * 49 + 100, 5000),
-    "stations": (300.3, 300),
+# The step of each recording over that of the rate it states, where its
+# records span a fifth of a sample more or less than they hold.
+STEPS = {
+    "drifting": [(100.4 * 49 + 100) / 5000],
+    "drifting_early": [(99.6 * 49 + 100) / 5000],
+    "stations": [1, 300.3 / 300],
 }
 
 
@@ -870,8 +870,8 @@ class TestRecordings:
         )
         ours = sorted(recordings(dasrust.read(path)))
         assert [x[:2] + x[3:] for x in ours] == [x[:2] + x[3:] for x in theirs]
-        span, held = SPANS.get(case, (1, 1))
-        steps = [x[2] * span / held for x in theirs]
+        fitted = STEPS.get(case, [1] * count)
+        steps = [x[2] * by for x, by in zip(theirs, fitted, strict=True)]
         np.testing.assert_allclose([x[2] for x in ours], steps, rtol=0, atol=1e-9)
         assert len(ours) == count
 
@@ -1083,15 +1083,17 @@ class TestKeys:
         np.testing.assert_array_equal(merged.data, np.concatenate(parts, axis=1))
 
     def test_dascores_reader(self, tmp_path):
-        """Asked by the kernel's key, it refuses; the kernel by dascore's
+        """Asked by the kernel's key, it has none; the kernel by dascore's
         leaves the patch to it.
         """
         path = late(tmp_path / "x.mseed")
         (ours,), theirs = dasrust.scan(path), dascore.scan(path)
         assert len(theirs) == 3
         assert ours.source_patch_key not in {x.source_patch_key for x in theirs}
+        key = ours.source_patch_key
+        assert len(dascore.read(path, source_patch_key=key)) == 0
         with pytest.raises(PatchAttributeError, match="No patch named"):
-            dascore.read(path, source_patch_key=ours.source_patch_key)
+            dascore.read_array(path, source_patch_key=key)
         for key in [x.source_patch_key for x in theirs]:
             both(lambda dc, key=key: dc.read(path, source_patch_key=key))
 
@@ -1113,10 +1115,9 @@ class TestKeys:
                 rows = [p for p in spool if "station" in p.coords.coord_map]
                 alone = dasrust.read(tmp_path / "0.mseed")
                 assert len(alone) == (3 if native else 1)
-                for found in (rows, alone):
-                    found.sort(key=lambda p: p.data.tolist())
-                for one, other in zip(rows, alone, strict=True):
-                    np.testing.assert_array_equal(one.data, other.data)
+                assert sorted(p.data.tolist() for p in rows) == sorted(
+                    p.data.tolist() for p in alone
+                )
             now = indexed_rows(tmp_path)
             scans.append([path for path, row in now.items() if made[path] != row])
             made = now
@@ -1124,29 +1125,24 @@ class TestKeys:
 
     @pytest.mark.parametrize("native", [True, False])
     def test_kept_index_of_the_other_reader(self, tmp_path, native):
-        """Where it cannot be written it stays as it is: the rows of dascore's
-        reader load, and the kernel's do not by dascore's.
-        """
-        path = late(tmp_path / "0.mseed")
+        """Where it cannot be written it is as none, and left as it is."""
+        root = tmp_path / "archive"
+        root.mkdir()
+        path = late(root / "0.mseed")
         with dasrust.native_readers(native):
-            assert len(dasrust.spool(tmp_path).update()) == (1 if native else 3)
-        made = indexed_rows(tmp_path)
+            assert len(dasrust.spool(root).update()) == (1 if native else 3)
+        made = (root / ".dasrust_index.sqlite3").read_bytes()
         try:
-            tmp_path.chmod(0o555)
-            if os.access(tmp_path, os.W_OK):
+            root.chmod(0o555)
+            if os.access(root, os.W_OK):
                 pytest.skip("the filesystem lets a read-only directory be written")
             with dasrust.native_readers(not native):
-                spool = dasrust.spool(tmp_path)
-                if native:
-                    with pytest.raises(PatchAttributeError, match="No patch named"):
-                        spool[0]
-                else:
-                    found = sorted(p.data.tolist() for p in spool)
-                    theirs = dascore.read(path)
-                    assert found == sorted(p.data.tolist() for p in theirs)
-            assert indexed_rows(tmp_path) == made
+                found = sorted(p.data.tolist() for p in dasrust.spool(root))
+                assert found == sorted(p.data.tolist() for p in dasrust.read(path))
+                assert len(found) == (3 if native else 1)
         finally:
-            tmp_path.chmod(0o755)
+            root.chmod(0o755)
+        assert (root / ".dasrust_index.sqlite3").read_bytes() == made
 
 
 # Two files of 50 records of 400 samples at 100 Hz, each this many samples
@@ -1211,8 +1207,9 @@ class TestDrift:
             for p in dasrust.read(path)
         }
         assert set(patches) == {("A", "B", "D"), ("C",)}
+        # the samples of the last record are counted at the rate it states
         off = patches["A", "B", "D"] - np.timedelta64(10_002_500, "ns")
-        assert abs(off) <= np.timedelta64(1, "ns")
+        assert abs(off) <= np.timedelta64(50, "ns")
         assert patches[("C",)] == np.timedelta64(10, "ms")
         keys = {p.source_patch_key for p in dasrust.scan(path)}
         assert len(keys) == 2

@@ -183,7 +183,7 @@ pub fn ensure_updated(dir: &Directory, host: &mut dyn Host) -> Result<bool> {
     if !dir.standing().exists() {
         check_decode(dir, host)?;
     }
-    if detached(host, || dir.exists())? {
+    if dir.standing().exists() {
         return Ok(false);
     }
     update(dir, &Update::default(), host)?;

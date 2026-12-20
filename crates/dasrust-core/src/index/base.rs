@@ -230,20 +230,6 @@ impl Directory {
         *locked(&self.standing) = standing;
     }
 
-    /// Whether the index exists (`Standing::exists`), or no update can
-    /// give its rows other keys, as in a folder that cannot be written.
-    pub fn exists(&self) -> Result<bool> {
-        let standing = self.standing();
-        if standing.rekeyed && !self.writable()? {
-            let rekeyed = false;
-            self.set_standing(Standing {
-                rekeyed,
-                ..standing
-            });
-        }
-        Ok(self.standing().exists())
-    }
-
     pub fn metadata(&self) -> Result<Metadata> {
         self.with(|conn, _| conn.metadata())
     }

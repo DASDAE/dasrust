@@ -18,7 +18,7 @@ use dasrust_core::io::file::File;
 use dasrust_core::io::kernels::found::{self, Constant, Ctx, NameSet, Named, Snap};
 use dasrust_core::io::kernels::{self, Kernel};
 use dasrust_core::lazy::recipe::Recipe;
-use dasrust_core::lazy::source::{OnChange, Source, Stored};
+use dasrust_core::lazy::source::{OnChange, Source, Stat, Stored};
 use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::ids::read::{Ids, Origin, SnapNames, read_operation, stamp};
 use dasrust_core::values::tolerance::MAX_SHIFT;
@@ -243,8 +243,7 @@ pub(crate) fn file_as(
                     why: format!("data of dtype {}, which is not read here", patch.dtype),
                 }
             })?;
-        let recipe = recipe(stored, &patch)?;
-        let data = Data::read_by(recipe, natives.clone())?;
+        let data = data(stored, &patch.coords.shape()?, patch.source.extent())?;
         let key = Arc::from(patch.source.key());
         out.push(Found {
             patch: Patch::read(data, patch.coords, attrs, key)?,
@@ -259,6 +258,15 @@ pub(crate) fn file_as(
         found: out,
         unproven: unproven.get(),
     })
+}
+
+/// The ids a read of `origin` under `shift` gives, where its file states
+/// none of its own; None where no reader reads its format.
+#[cfg(feature = "index")]
+pub(crate) fn ids(origin: &Origin<'_>, shift: &Shift) -> Option<Ids> {
+    let snap = reader_snap(reader_of(origin.format, origin.version)?.snap);
+    let stated = attrs::Stated::default();
+    Some(stamped(origin, &stated, &snap, shift.value))
 }
 
 /// A patch's ids, as `_stamp_source_ids` stamps them: an origin id its file
@@ -367,7 +375,7 @@ fn dtype_named(name: &str) -> Option<CoordDType> {
 /// where its file names no key, read from the file as it was found.
 fn stored(
     file: &File,
-    (format, version): (&str, &str),
+    reader: (&str, &str),
     patch: &found::Patch,
     (index, count): (usize, usize),
     data_id: &str,
@@ -376,34 +384,48 @@ fn stored(
         "" if count > 1 => index.to_string(),
         key => key.to_string(),
     };
+    array(&file.path, file.stat, reader, &key, (&patch.dtype, data_id))
+}
+
+/// The array under `key` in the file at `path`, as the file was when its
+/// stat was `stat`, of the dtype and data id given; None for a dtype not
+/// read here.
+pub(crate) fn array(
+    path: &Path,
+    stat: Stat,
+    (format, version): (&str, &str),
+    key: &str,
+    (dtype, data_id): (&str, &str),
+) -> Option<Stored> {
     Some(Stored {
-        path: file.path.to_string_lossy().as_ref().into(),
+        path: path.to_string_lossy().as_ref().into(),
         format: format.into(),
         version: version.into(),
         key: key.into(),
         origin_id: data_id.into(),
-        dtype: dtype_named(&patch.dtype)?,
+        dtype: dtype_named(dtype)?,
         layout: None,
-        stat: Some(file.stat),
+        stat: Some(stat),
         on_change: OnChange::Refuse,
         plain: None,
     })
 }
 
-/// The recipe of a patch's whole stored array.
-fn recipe(stored: Stored, patch: &found::Patch) -> Result<Recipe> {
-    let shape: Vec<i64> = patch.coords.shape()?.iter().map(|&n| n as i64).collect();
-    let extent = match &patch.source {
-        Named::Dataset(_, Some((_, extent))) => extent.iter().map(|&n| n as i64).collect(),
-        _ => shape.clone(),
+/// The data of a whole stored array, read when first viewed or loaded; its
+/// `extent` where the array is stored larger than the patch.
+pub(crate) fn data(stored: Stored, shape: &[usize], extent: Option<&[u64]>) -> Result<Data> {
+    let recipe = recipe(stored, shape, extent);
+    Data::read_by(recipe, load::NATIVES.clone())
+}
+
+fn recipe(stored: Stored, shape: &[usize], extent: Option<&[u64]>) -> Recipe {
+    let shape: Vec<i64> = shape.iter().map(|&n| n as i64).collect();
+    let extent = match extent {
+        Some(extent) => extent.iter().map(|&n| n as i64).collect(),
+        None => shape.clone(),
     };
     let starts = vec![0; shape.len()];
-    Ok(Recipe::of_source(
-        Source::Stored(stored),
-        shape,
-        starts,
-        extent,
-    ))
+    Recipe::of_source(Source::Stored(stored), shape, starts, extent)
 }
 
 #[cfg(test)]
@@ -464,7 +486,8 @@ mod tests {
         let found = found_in(kernel, &file, snap, &Shift::default(), &Cell::new(false)).unwrap();
         let patch = &found.patches[0];
         let stored = stored(&file, (name, &version), patch, (0, 1), "").unwrap();
-        let dense = fill(&recipe(stored, patch).unwrap(), &load::NATIVES).unwrap();
+        let recipe = recipe(stored, &patch.coords.shape().unwrap(), None);
+        let dense = fill(&recipe, &load::NATIVES).unwrap();
         assert_eq!(dense.bytes(), Some(&text[..]));
         std::fs::remove_dir_all(&dir).unwrap();
     }

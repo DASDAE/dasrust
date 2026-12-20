@@ -171,6 +171,14 @@ impl Named {
             Named::Key(k) | Named::Dataset(k, _) => k,
         }
     }
+
+    /// The shape of the array stored, where it is stated.
+    pub fn extent(&self) -> Option<&[u64]> {
+        match self {
+            Named::Dataset(_, Some((_, extent))) => Some(extent),
+            _ => None,
+        }
+    }
 }
 
 /// One patch a kernel found.

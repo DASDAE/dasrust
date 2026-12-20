@@ -38,6 +38,17 @@ pub trait Kernel: Sync {
     fn own_keys(&self) -> bool {
         false
     }
+    /// The key of the one patch a file holds, which an index records none of,
+    /// from the version the file is read as, the patch's coordinates and its
+    /// attrs' numbers; None where its read alone tells it.
+    fn key_of(
+        &self,
+        _version: &str,
+        _coords: &CoordManager,
+        _number: &dyn Fn(&str) -> Option<f64>,
+    ) -> Option<String> {
+        None
+    }
     /// The patches of a file, as the reader's `get_metadata` describes them;
     /// DASDAE's own groups are decoded by `dasdae::metadata`.
     fn found(&self, _file: &File, _ctx: &mut Ctx<'_>) -> Result<Found> {

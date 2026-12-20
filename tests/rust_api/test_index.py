@@ -115,15 +115,16 @@ def _python(root):
     return dasrust.spool(root).update(progress=None)
 
 
-def _rust(root, *selects, members=True, update=False, index=None):
+def _rust(root, *selects, members=True, again=False, update=False, index=None):
     """The Rust API's spool of a directory, its index `index`, or where
     dascore's config puts dasrust's, updated where `update`, put through
-    `selects` in turn, each a dict of selectors: its members read, or only
-    counted.
+    `selects` in turn, each a dict of selectors: its members read, once
+    more where `again`, or only counted.
     """
     maps = dc.get_config().directory_index_map_dir
     steps = [(dict(s), False) for s in selects]
-    return RUST.open_spool(root, steps, members, maps, update=update, index_path=index)
+    how = {"update": update, "index_path": index, "again": again}
+    return RUST.open_spool(root, steps, members, maps, **how)
 
 
 def _decoded(call):
@@ -332,6 +333,15 @@ def _channels(names):
     )
 
 
+def _hived(root):
+    """A directory, and the path of a file in a hive folder of it, whose
+    patches are always read from it: `TestMadeFromRows` has the others.
+    """
+    path = root / "directory/kind=raw/a.mseed"
+    path.parent.mkdir(parents=True)
+    return root / "directory", path
+
+
 # A file's channels as indexed and as rewritten since, and what each of its
 # members, the indexed channels in order, is then.
 REWRITTEN = {
@@ -344,6 +354,87 @@ REWRITTEN = {
     "another for one of several": ("AB", "CB", ["missing", "B"]),
     "several swapped": ("AB", "BA", ["A", "B"]),
 }
+
+
+# The stations of each of a directory's files: two sets, the second with a
+# station more, so that the channels are numbered otherwise.
+STATIONS = ["ACD", "ACD", "ABCD", "ACD", "ABCD", "ACD", "ABCD", "ACD"]
+
+
+@pytest.fixture
+def stations(tmp_path):
+    """A directory of MiniSEED files of three channels of several stations."""
+    root = tmp_path / "stations"
+    root.mkdir()
+    for k, names in enumerate(STATIONS):
+        start = START + k * 60 * SECOND
+        raw = (
+            MSEED.trace(
+                count=1200,
+                sid=f"FDSN:XX_{s}_00_H_H_{c}",
+                start=start,
+                rate=20.0,
+                seed=k,
+            )
+            for s in names
+            for c in "ENZ"
+        )
+        (root / f"{k}.mseed").write_bytes(b"".join(raw))
+    return root
+
+
+class TestMadeFromRows:
+    """A member made from its index row is the one its file's read gives."""
+
+    @pytest.mark.parametrize("name", ["registry", "traces", "sacs", "days", "stations"])
+    @pytest.mark.parametrize("first", ["rust", "python"])
+    def test_as_read(self, request, name, first):
+        """Every member, once the rows are known, either library having made
+        the index.
+        """
+        root = _indexed_first(request.getfixturevalue(name), first)
+        rust = _rust(root, again=True)
+        python = [(p, f) for p, f in _members(_python(root)) if f != "DASDAE"]
+        _same_members(rust, python)
+
+    @pytest.mark.parametrize("by", ["iter", "merge"])
+    def test_files_opened(self, stations, by):
+        """One file for the labels of each set of stations, its own patches
+        telling that the rows state them.
+        """
+        _rust(stations, members=False)
+        maps = dc.get_config().directory_index_map_dir
+        after = [("merge", "time")] if by == "merge" else None
+        decoded, rust = _decoded(
+            lambda: RUST.open_spool(stations, [], False, maps, after, "iter")
+        )
+        assert decoded == len(set(STATIONS))
+        assert rust["len"] == (3 * len(STATIONS) if by == "iter" else 6)
+
+    def test_a_moved_directory(self, stations):
+        """The ids of a file hash its path, so every patch has others where
+        the directory is moved; it opens no more files for that.
+        """
+        _rust(stations, members=False)
+        moved = stations.with_name("elsewhere")
+        shutil.move(stations, moved)
+        maps = dc.get_config().directory_index_map_dir
+        decoded, rust = _decoded(
+            lambda: RUST.open_spool(moved, [], False, maps, None, "iter")
+        )
+        assert decoded == len(set(STATIONS))
+        for got, patch in zip(rust["answers"], _python(moved), strict=True):
+            MERGE._assert_same(got, patch)
+
+    def test_a_file_changed_since(self, stations):
+        """Refused at the latest where its samples are used, until the spool
+        is updated.
+        """
+        _rust(stations, members=False)
+        os.utime(stations / "7.mseed", ns=(0, 0))
+        with pytest.raises(dc.exceptions.PatchError, match=r"7\.mseed.*`update\(\)`"):
+            _rust(stations)
+        assert len(_rust(stations, update=True)["members"]) == 3 * len(STATIONS)
 
 
 class TestSelect:
@@ -433,16 +524,15 @@ class TestSelect:
                 sid=f"FDSN:XX_{b}_00_B_H_N", count=900
             )
 
-        root = tmp_path / "rewritten"
-        root.mkdir()
-        (root / "a.mseed").write_bytes(two("AAA", "BBB"))
-        (root / "b.mseed").write_bytes(two("CCC", "DDD"))
+        root, path = _hived(tmp_path)
+        path.write_bytes(two("AAA", "BBB"))
+        (root / "z.mseed").write_bytes(two("CCC", "DDD"))
         _python(root)
         dc.spool(root).update(progress=None)
-        (root / "a.mseed").write_bytes(two("EEE", "FFF", n=700))
+        path.write_bytes(two("EEE", "FFF", n=700))
         maps = dc.get_config().directory_index_map_dir
         each = RUST.open_spool(root, [], False, maps, None, "each")["answers"]
-        gone = f"{root / 'a.mseed'} no longer holds the MSEED 2 patch"
+        gone = f"{path} no longer holds the MSEED 2 patch"
         assert isinstance(each[0], MissingPatchError)
         assert str(each[0]).startswith(gone)
         skipping = r"^Skipping patch at index 0 \(see #583\): No patch remained"
@@ -466,16 +556,15 @@ class TestSelect:
         nor dasrust's. The Rust API declines it, naming both formats, and
         its iteration and load of every member give the error.
         """
-        root = tmp_path / "replaced"
-        root.mkdir()
-        _trace(root / "a.mseed", "ANMO", "HHZ", 0)
+        root, path = _hived(tmp_path)
+        _trace(path, "ANMO", "HHZ", 0)
         _trace(root / "b.mseed", "ANMO", "BHN", 0)
         _python(root)
         dc.spool(root).update(progress=None)
-        SAC.write(root / "a.mseed")
+        SAC.write(path)
         for library in (dc, dasrust):
             spool = library.spool(root)
-            at = list(spool.get_contents()["source_path"]).index("a.mseed")
+            at = list(spool.get_contents()["source_path"]).index("kind=raw/a.mseed")
             for read in (lambda spool=spool, at=at: spool[at], lambda s=spool: list(s)):
                 with pytest.raises(Exception, match="No miniSEED data") as raised:
                     read()
@@ -486,7 +575,7 @@ class TestSelect:
         assert len(each) == 2
         assert [type(e) for e in refused] == [ValueError]
         assert str(refused[0]) == (
-            f"{root / 'a.mseed'} was not read: it is SAC 6 now, where its index "
+            f"{path} was not read: it is SAC 6 now, where its index "
             "recorded MSEED 2; update the spool to index it again."
         )
         for by in ("iter", "load_all"):
@@ -502,9 +591,7 @@ class TestSelect:
         file's one patch and the file now holds several.
         """
         before, after, outcomes = REWRITTEN[case]
-        root = tmp_path / "rewritten"
-        root.mkdir()
-        path = root / "a.mseed"
+        root, path = _hived(tmp_path)
         path.write_bytes(_channels(before))
         _python(root)
         dc.spool(root).update(progress=None)
@@ -1441,7 +1528,7 @@ class TestOpen:
         """
         _python(traces)
         _trace(traces / "XX.NEW.00.HHZ.0.mseed", "NEW", "HHZ", 1)
-        os.utime(traces / "XX.ANMO.00.HHZ.0.mseed", ns=(0, 0))
+        os.utime(traces / "kind=raw/XX.ANMO.00.HHZ.2.mseed", ns=(0, 0))
         paths = [traces, *traces.rglob("*")]
         for path in paths:
             path.chmod(0o555 if path.is_dir() else 0o444)

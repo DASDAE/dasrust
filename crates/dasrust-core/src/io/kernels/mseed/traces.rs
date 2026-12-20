@@ -327,18 +327,25 @@ impl Group {
     pub fn key(&self, segments: &[Segment]) -> String {
         let segment = &segments[self.rows[0]];
         let h = &segment.first;
-        let Frac { num, den } = Frac::new(self.step.num * NS_PER_S, self.step.den);
-        format!(
-            "v{}:{}.{}.{}:{}:{}:{}@{num}/{den}",
-            h.version,
-            h.network,
-            h.location,
-            h.seed_channel,
-            h.start_ns,
-            format_g(h.rate, 17),
-            segment.count,
-        )
+        let codes = [&h.network, &h.location, &h.seed_channel].map(String::as_str);
+        let step = Frac::new(self.step.num * NS_PER_S, self.step.den);
+        key(h.version, codes, h.start_ns, h.rate, segment.count, step)
     }
+}
+
+/// `Group::key` of a group of these: its version, its network, location and
+/// channel codes, its start, its rate, its samples a row and its step in
+/// nanoseconds.
+pub fn key(
+    version: impl std::fmt::Display,
+    [network, location, channel]: [&str; 3],
+    start_ns: i64,
+    rate: f64,
+    count: u64,
+    Frac { num, den }: Frac,
+) -> String {
+    let rate = format_g(rate, 17);
+    format!("v{version}:{network}.{location}.{channel}:{start_ns}:{rate}:{count}@{num}/{den}")
 }
 
 /// The station and id a segment's rows are ordered by.

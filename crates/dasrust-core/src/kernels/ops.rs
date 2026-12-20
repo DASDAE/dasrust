@@ -778,13 +778,11 @@ fn fused<T: Sample>(axis: usize, ops: &[&Along], input: &Dense) -> Option<Dense>
     if !(contiguous(&x, axis) || ops.iter().all(|op| op.strided())) {
         return by_rows(axis, ops, &x).map(dense_of);
     }
-    if let [op @ (Along::Detrend | Along::Demean)] = ops
+    if let &[op @ (Along::Detrend | Along::Demean)] = ops
         && !contiguous(&x, axis)
         && x.shape()[axis] >= SIDE_BY_SIDE
-        && !x.lanes(Axis(axis)).into_iter().any(|l| subnormal(op, l))
-        && let Some(out) = level::across(&x, axis, matches!(op, Along::Detrend))
     {
-        return Some(dense_of(out));
+        return level::across(&x, axis, op).map(dense_of);
     }
     // each op reads a lane laid out as the input's (`like`), so in its order
     let order = Order::along(&x, axis);

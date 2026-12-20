@@ -51,7 +51,7 @@ Each kernel takes `(processor, data, **plan)`, the plan dascore's `get_metadata`
 
 | operation | engine step | match |
 |---|---|---|
-| `demean`, `detrend(type="constant")` | the lane's mean taken out: numpy's pairwise sum along the innermost axis, in order across rows, divided in float64 (`_divide_by_count`); lanes strided in memory sixteen neighbours side by side, a row of them read and written at once (`kernels::level`) | bit for bit |
+| `demean`, `detrend(type="constant")` | the lane's mean taken out: numpy's pairwise sum along the innermost axis, in order across rows, divided in float64 (`_divide_by_count`); lanes of 64 samples or more that lie across memory run side by side, up to sixteen adjacent ones, a row of them read and written at once (`kernels::level`), where no other step is fused with it | bit for bit |
 | `standardize` | `(x - mean) / std`, std as `nanvar` with ddof 0 | bit for bit |
 | `normalize` (`l1`, `l2`, `max`, `bit`, no window) | the norm as dascore's `_normalize_kernel`, a zero norm read as one | bit for bit |
 | `mean`, `sum`, `std` (each axis in turn, kept or dropped) | numpy's `nanmean`, `nansum`, `nanstd` order | bit for bit |

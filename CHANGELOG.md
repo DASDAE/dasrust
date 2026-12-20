@@ -47,6 +47,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `set_threads`: the size of the engine's pool, set before it starts (#35).
 - Fixed: `read`, `scan` and directory spools take MiniSEED's exact rates, as the Python package does, and `write_mseed` writes them (#30). It refuses a rate that would be read back moving a sample by a nanosecond or more, which a trace of one record was let by.
 - `Data::in_place` asks only that nothing writes the samples while they are read: during a call on what is made of them, or while a view lives. It asked that nothing write them for as long as any patch made of them lived, which no holder of another library's array can promise.
+- `pass_filter`, `notch_filter`, `decimate`, `detrend` and `normalize(window=)` are faster and hold less memory beside their result, their samples the same bit for bit. The channels of a patch are spread over every thread, where each eight took one: a day of three channels at 100 Hz filters in 0.12 s where it took 0.37 s, on 8 cores. The Python package gains as much, but for `normalize(window=)`, which is dascore's own there.
 - Fixed: on Windows, `read`, `scan` and directory spools give the ids dascore gives, hashed from the path Python resolves, not the verbatim one (`\\?\C:\data\a.h5`). Of an index 0.0.1 wrote, the rows `Spool::update` keeps show the ids they had until dasrust's Python updates it.
 
 ## [0.0.1] - 2026-12-19

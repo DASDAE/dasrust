@@ -3,7 +3,9 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
-use dasrust::{Attrs, Correlate, Data, Patch, Sources, manager, range};
+use dasrust::{
+    Attrs, Correlate, Data, Detrend, Normalize, PassFilter, Patch, Sources, manager, range,
+};
 
 static HELD: AtomicUsize = AtomicUsize::new(0);
 static MOST: AtomicUsize = AtomicUsize::new(0);
@@ -30,9 +32,8 @@ unsafe impl GlobalAlloc for Counted {
     }
 }
 
-#[test]
-fn a_correlation_is_held_once() {
-    let (traces, n) = (40, 2000);
+/// A patch of `traces` of `n` samples, 10 ms apart.
+fn patch(traces: usize, n: usize) -> Patch {
     let coords = vec![
         ("distance", None, range(0.0, 1.0, traces, None).unwrap()),
         ("time", None, range(0.0, 0.01, n, None).unwrap()),
@@ -40,15 +41,32 @@ fn a_correlation_is_held_once() {
     let coords = manager(&["distance", "time"], coords).unwrap();
     let samples = (0..traces * n).map(|i| (i as f64 * 0.7).sin()).collect();
     let data = Data::from_vec::<f64>(samples, vec![traces, n]).unwrap();
-    let patch = Patch::new(data, coords, Attrs::new()).unwrap();
+    Patch::new(data, coords, Attrs::new()).unwrap()
+}
 
+/// The most bytes held while `made` runs, over those of its result.
+fn most(name: &str, made: impl Fn() -> Patch) -> f64 {
     let before = HELD.load(SeqCst);
     MOST.store(before, SeqCst);
-    let lags = (patch.correlate("distance", Sources::All, &Correlate::default())).unwrap();
-    let result = lags.shape().iter().product::<usize>() * 8;
-    let most = MOST.load(SeqCst) - before;
-    assert!(
-        most < result * 5 / 4,
-        "{most} bytes for a result of {result}"
-    );
+    let result = made().shape().iter().product::<usize>() * 8;
+    let most = (MOST.load(SeqCst) - before) as f64 / result as f64;
+    println!("{name}: {most:.2} of the result");
+    most
+}
+
+// one test, as the bytes of another beside it would count
+#[test]
+fn a_result_is_held_once() {
+    let few = patch(40, 2000);
+    let lags = || (few.correlate("distance", Sources::All, &Correlate::default())).unwrap();
+    assert!(most("correlate", lags) < 1.25);
+
+    let long = patch(4, 200_000);
+    let band = || (long.pass_filter("time", (1.0, 10.0), &PassFilter::default())).unwrap();
+    assert!(most("pass_filter", band) < 1.25);
+    let line = || long.detrend("time", &Detrend::default()).unwrap();
+    assert!(most("detrend", line) < 1.25);
+    // beside it, a lane for each thread
+    let gain = || (long.normalize("time", &Normalize::default().window(1.0))).unwrap();
+    assert!(most("normalize", gain) < 2.25);
 }

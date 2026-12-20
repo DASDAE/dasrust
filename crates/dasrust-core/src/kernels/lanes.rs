@@ -301,8 +301,9 @@ pub fn reduce_lanes<T: Sample>(
 
 /// `f(first, block)` for each block of `width` of `lanes` (the last maybe
 /// fewer), `first` the index of the block's first lane, on the engine's
-/// pool once the `len` samples they hold are many; false where any gave
-/// false, the blocks after it then skipped.
+/// pool once the `len` samples they hold are many, in narrower blocks where
+/// threads would have none; false where any gave false, the blocks after it
+/// then skipped.
 pub fn in_blocks<L: Send>(
     lanes: &mut [L],
     width: usize,
@@ -310,19 +311,23 @@ pub fn in_blocks<L: Send>(
     f: impl Fn(usize, &mut [L]) -> bool + Sync + Send,
 ) -> bool {
     let declined = AtomicBool::new(false);
-    let each = |(k, block): (usize, &mut [L])| {
-        if !declined.load(Relaxed) && !f(k * width, block) {
+    let each = |first: usize, block: &mut [L]| {
+        if !declined.load(Relaxed) && !f(first, block) {
             declined.store(true, Relaxed);
         }
     };
     #[cfg(threaded)]
     if crate::pool::splits(len) {
         use rayon::prelude::*;
+        let width = width.min(self::width(lanes.len().div_ceil(crate::pool::threads())));
+        let each = |(k, block): (usize, &mut [L])| each(k * width, block);
         crate::pool::install(|| lanes.par_chunks_mut(width).enumerate().for_each(each));
         return !declined.into_inner();
     }
     let _ = len;
-    lanes.chunks_mut(width).enumerate().for_each(each);
+    for (k, block) in lanes.chunks_mut(width).enumerate() {
+        each(k * width, block);
+    }
     !declined.into_inner()
 }
 

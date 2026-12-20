@@ -861,9 +861,18 @@ Tests: `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
 
 ### An index is added to in place, and a newer one read where it says so
 
-dascore builds an index of an older version again and refuses a newer one. dasrust's index records, beside its version, the oldest version that reads and writes it (`meta_data.min_reader_version`). An index of version 3, the last before the Rust API shared the file, is added to in place: the columns and the index version 4 adds, in one write transaction, its rows, row ids and first-update mark kept, so its open reads no file, and its first update reads each file again, once, to record which reader read it (above). One that cannot be written, its file or folder read-only, is read as it stands, nothing added, the columns version 4 adds read as NULL. An older one is built again as dascore's is. A newer index whose `min_reader_version` is 4 or older is read and written as it is, its later columns left be, so dasrust and a newer release can share a directory; one asking a newer reader is refused (`InvalidIndexError`: "Spool index version 5 was written by a newer dasrust, which this version (index version 4) cannot read. Upgrade dasrust, or give this version its own index.").
+dascore builds an index of an older version again and refuses a newer one. dasrust's index records, beside its version, the oldest version that reads and writes it (`meta_data.min_reader_version`). An index of version 3, the last before the Rust API shared the file, is added to in place: the columns and the index version 4 adds, in one write transaction, its rows, row ids and first-update mark kept, so its open reads no file, and its first update reads each file again, once, to record which reader read it (above). On Windows its ids are not dascore's until that update: dasrust 0.0.1 hashed them from each path's verbatim form (`\\?\C:\data\a.h5`). The Rust API's update leaves the rows it keeps for dasrust's to read again. A file that cannot be read in that update, as one another program holds may not be on Windows, loses its rows, as a changed one does, until it changes or `update(retry_unreadable=True)` reads it. One that cannot be written, its file or folder read-only, is read as it stands, nothing added, the columns version 4 adds read as NULL. An older one is built again as dascore's is. A newer index whose `min_reader_version` is 4 or older is read and written as it is, its later columns left be, so dasrust and a newer release can share a directory; one asking a newer reader is refused (`InvalidIndexError`: "Spool index version 5 was written by a newer dasrust, which this version (index version 4) cannot read. Upgrade dasrust, or give this version its own index.").
 
 Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals`, and `crates/dasrust-core/src/index/conn.rs`'s `an_index_of_version_3_is_added_to_in_place` and `a_newer_index_this_version_reads_is_read_and_written_as_it_is`.
+
+### Two Windows paths are taken otherwise
+
+On Windows, dasrust gives a file the ids dascore gives it and takes the paths dascore takes, but for two:
+
+- A file whose whole path passes 260 characters, reached by a shorter one (a junction, a `subst` drive) where Windows' long paths are off: Python's `Path.resolve()` leaves the prefix `\\?\` on that path and the engine takes it off, so its `origin_id` and `data_id` differ.
+- `update(paths=["C:a.h5"])`, a path relative to a drive's current folder: dascore joins it to a spool's folder on that drive; dasrust refuses it as outside the folder (`ValueError`). `"a.h5"` names the file in both.
+
+Test: `tests/core/test_update_batches.py::TestPaths::test_a_path_relative_to_its_drive`; none pins the first, which needs that setting.
 
 ### An update of an index it cannot write names the index
 
@@ -930,6 +939,12 @@ Test: `tests/io/test_mseed.py::TestRates`.
 dascore takes a file for MiniSEED 2 where its first record has a station and a network, and a channel or none. SEED pads a code that is absent with spaces, and files of synthetic data, of a temporary network or converted from another format often have no network, so dascore's `read` of one raises `UnknownFiberFormatError`, though its reader reads the file when told its format and version, and an index of a directory leaves the file out. dasrust's detector takes a blank station or network as dascore's takes a blank channel, the rest of the header judged as before, and the codes are read empty. The Rust API finds such a file under any name. The Python package does in `get_format`, `read`, `scan` and an index, where the file is named `.mseed`, `.msd` or `.miniseed`. It leaves a file of another name to dascore's detection, as it does an index under a stated snap or with a client, and the functions of `dasrust.io`, and these refuse the file as before. An index that left one out takes it at `update(retry_unreadable=True)`.
 
 Tests: `tests/io/test_mseed.py::TestWritten::test_blank_codes`, `tests/rust_api/test_write.py::TestMseed::test_blank_codes`.
+
+### A MiniSEED channel of one or two letters is the code its file holds
+
+libmseed spells a version 2 record's codes as an FDSN source identifier, whose channel is a band, a source and a subsource: `HHZ` is `H_H_Z`. dascore makes a channel code of three characters of it again, but leaves a shorter one as it is spelled, so channel `HZ` reads as `H_Z_`, `Z` as `Z__`, and a blank one as `__`, and a selection of `*Z` finds none of them. dasrust reads `HZ`, `Z` and an empty code, in either version, in `seed_channel`, the `tag` and an index. Any other identifier's channel stays as it is spelled (`HH_S_F`, or `H__Z`, whose source alone is missing), so two identifiers never read as one code. `source_id` keeps the identifier, and the key a file's patch is indexed under is dascore's, as before. Where dasrust leaves a read to dascore's reader, the code is dascore's. An index of 0.0.1 takes the new codes at its first `update()`, which reads each file again. The writers take either spelling. A SAC file holds the codes alone, and its reader, as dascore's, gives a channel `HZ` the identifier `FDSN:XX_STA_00_HZ`.
+
+Tests: `tests/io/test_mseed.py::TestWritten::test_short_channels`, `crates/dasrust/tests/write.rs::a_channel_of_up_to_three_characters_is_read_back`.
 
 ### A file mid-write is read as it is on disk
 

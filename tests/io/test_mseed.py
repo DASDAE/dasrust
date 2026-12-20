@@ -15,6 +15,7 @@ native where the kernel reads the file, dascore's results where it declines.
 import io
 import re
 import struct
+import sys
 from fractions import Fraction
 
 import dascore
@@ -313,6 +314,11 @@ WRITTEN = {
 }
 
 
+# Those of them whose channel has fewer than three characters, as a source
+# id spells it, and the code it stands for.
+SHORT = {"padded_channel": ("H_S_", "HS"), "blank_channel": ("__", "")}
+
+
 def _crc_table():
     """CRC-32C's table, reflected."""
     out = []
@@ -449,7 +455,7 @@ def same(path):
 class TestWritten:
     """MiniSEED files read natively, as dascore's reader reads them."""
 
-    @pytest.mark.parametrize("case", sorted(WRITTEN))
+    @pytest.mark.parametrize("case", sorted(set(WRITTEN) - set(SHORT)))
     def test_parity(self, tmp_path, case):
         """Detection, scans, reads and rows equal dascore's, natively."""
         path = write(tmp_path / f"{case}.mseed", WRITTEN[case]())
@@ -466,6 +472,36 @@ class TestWritten:
         decoded, _ = counted(lambda: both(lambda dc: dc.scan(path)))
         assert decoded == 0
         both(lambda dc: dc.read(path))
+
+    @pytest.mark.parametrize("case", SHORT)
+    def test_short_channels(self, tmp_path, case):
+        """A channel of fewer than three characters is the code its file
+        holds, in the coordinate, the tag and the index, where dascore has
+        it as the source id spells it; all else is dascore's.
+        """
+        path = write(tmp_path / "x.mseed", WRITTEN[case]() + station("B"))
+        keys, ours = (
+            [scanned.source_patch_key for scanned in lib.scan(path)]
+            for lib in (dascore, dasrust)
+        )
+        assert keys == ours and len(set(keys)) == 2
+        theirs, patch = (
+            {p.attrs.tag: p for p in lib.read(path)}[f"XX.00.{channel}"]
+            for lib, channel in zip((dascore, dasrust), SHORT[case], strict=True)
+        )
+        for one, channel in zip((theirs, patch), SHORT[case], strict=True):
+            assert one.get_array("seed_channel").tolist() == [channel]
+        stated, read = (
+            {k: v for k, v in dict(p.attrs).items() if k != "tag"}
+            for p in (theirs, patch)
+        )
+        assert stated == read
+        for name in set(theirs.coords.coord_map) - {"seed_channel"}:
+            stated, read = (p.get_array(name) for p in (theirs, patch))
+            np.testing.assert_array_equal(stated, read)
+        np.testing.assert_array_equal(theirs.data, patch.data)
+        spool = dasrust.spool(tmp_path).update()
+        assert list(spool.select(tag=patch.attrs.tag)) == [patch]
 
     @pytest.mark.parametrize("codes", ["XX__00", "_STA_00", "__"])
     def test_blank_codes(self, tmp_path, codes):
@@ -515,7 +551,8 @@ class TestWritten:
         """
         made = tmp_path / "made"
         made.mkdir()
-        paths = [write(made / f"{c}.mseed", WRITTEN[c]()) for c in sorted(WRITTEN)]
+        cases = sorted(set(WRITTEN) - set(SHORT))
+        paths = [write(made / f"{c}.mseed", WRITTEN[c]()) for c in cases]
         # but patches of one key, which fail to index under another
         # exception class than dascore's (the index's, a follow-up)
         declined = sorted(set(DECLINED) - {"keyed_alike"})
@@ -523,7 +560,7 @@ class TestWritten:
         others = ("etna_9n_3chan_10s.mseed", "small_channel_patch.sgy")
         paths += [fetch(name) for name in (*others, "kolsass_dts_netcdf3.nc")]
         decoded, read = directory(tmp_path, paths)
-        assert decoded >= len(WRITTEN) + len(others) and read
+        assert decoded >= len(cases) + len(others) and read
 
 
 def stated(raw, factor, multiplier, actual=None):
@@ -794,16 +831,31 @@ def mutated(seed):
     return b"".join(parts)
 
 
+# Draw 21's header claims 3 * 10^9 samples, 11 GiB. The engine allocates them
+# before dascore's reader does and refuses the file; Windows commits what Linux
+# and macOS leave untouched, and the second array is refused.
+DOUBLED = pytest.mark.skipif(
+    sys.platform == "win32", reason="two arrays of 11 GiB are refused"
+)
+
+
 class TestMutated:
     """Seeded files of records with header bytes changed: each library's
     scans and reads alike, wherever the kernel takes or leaves the file.
     """
 
     @pytest.mark.parametrize("drawn", range(40))
-    def test_parity(self, tmp_path, drawn):
-        """A scan and a read of every patch's data."""
+    def test_scans(self, tmp_path, drawn):
+        """A scan."""
         path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
         both(lambda dc: dc.scan(path))
+
+    @pytest.mark.parametrize(
+        "drawn", [pytest.param(d, marks=DOUBLED) if d == 21 else d for d in range(40)]
+    )
+    def test_reads(self, tmp_path, drawn):
+        """A read of every patch's data."""
+        path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
         both(lambda dc: [np.asarray(p.data) for p in dc.read(path)])
 
 

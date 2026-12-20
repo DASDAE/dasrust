@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import warnings
 from pathlib import Path
 
@@ -945,7 +946,7 @@ class TestPythonAfterRust:
         sql = "SELECT provisional FROM attr_meta WHERE attr_name = 'kind'"
         with contextlib.closing(sqlite3.connect(registry / INDEX)) as conn:
             assert conn.execute(sql).fetchall() == [(1,)]
-        decoded, _ = _decoded(lambda: _python(registry))
+        decoded = _decoded(lambda: _python(registry))[0]
         assert (decoded, _provisional(registry)) == (1, set())
         after = _snapshot(registry)
         (registry / INDEX).unlink()
@@ -970,7 +971,7 @@ class TestPythonAfterRust:
         _rust(registry, members=False, update=True)
         rows = {p: r for p, (r, _) in _rows(registry).items()}
         ordinary = {p: r for p, r in rows.items() if p not in _provisional(registry)}
-        decoded, _ = _decoded(lambda: _python(registry))
+        decoded = _decoded(lambda: _python(registry))[0]
         after = {p: r for p, (r, _) in _rows(registry).items()}
         assert not _provisional(registry)
         assert {p: after[p] for p in ordinary} == ordinary
@@ -991,6 +992,8 @@ class TestPythonAfterRust:
         decoded, spool = _decoded(lambda: _python(traces))
         assert (decoded, len(spool)) == (0, len(TRACES) + 3)
         after = _snapshot(traces)
+        # Windows removes no file that is open
+        del spool
         (traces / INDEX).unlink()
         for k in range(3):
             (traces / f"XX.NEW.00.HHZ.{k}.mseed").rename(traces.parent / f"{k}.mseed")
@@ -1283,13 +1286,20 @@ DECLINED = "text_with_numbers.mseed"
 
 def _released(tmp_path):
     """A copy of the directory dasrust 0.0.1 indexed, its files stamped
-    with the times its index stores.
+    with the times its index stores, and the index with the times the
+    filesystem keeps of them: Windows counts in 100 nanoseconds.
     """
     root = tmp_path / "released"
     shutil.copytree(RELEASED, root)
     with contextlib.closing(sqlite3.connect(root / INDEX)) as conn:
-        for path, mtime in conn.execute("SELECT source_path, mtime_ns FROM sources"):
+        stored = conn.execute("SELECT source_path, mtime_ns FROM sources").fetchall()
+        for path, mtime in stored:
             os.utime(root / path, ns=(mtime, mtime))
+            kept = (root / path).stat().st_mtime_ns
+            if kept != mtime:
+                sql = "UPDATE sources SET mtime_ns = ? WHERE source_path = ?"
+                conn.execute(sql, (kept, path))
+        conn.commit()
     return root
 
 
@@ -1297,6 +1307,11 @@ def _readers(root):
     """Each source's recorded reader: 1 a kernel, 0 dascore's, None none."""
     with contextlib.closing(sqlite3.connect(root / INDEX)) as conn:
         return dict(conn.execute("SELECT source_path, native FROM sources"))
+
+
+# Elsewhere dasrust 0.0.1's ids were dascore's, so the Rust API's update
+# leaves the rows it keeps settled.
+VERBATIM = pytest.mark.skipif(sys.platform != "win32", reason="0.0.1's ids held")
 
 
 class TestSchema:
@@ -1417,6 +1432,29 @@ class TestSchema:
         assert len(dasrust.spool(root)) == 3
         for again in update.values():
             assert _decoded(again)[0] == 0
+
+    @pytest.mark.parametrize("first", ["python", pytest.param("rust", marks=VERBATIM)])
+    def test_ids_of_another_path(self, registry, first):
+        """A version 3 index whose ids are not of the paths dascore hashes,
+        as dasrust 0.0.1's on Windows: dasrust's first update gives each row
+        the ids of its read, and so it does after an update of the Rust
+        API's, which keeps what it cannot settle as it stands.
+        """
+        _python(registry)
+        built = _snapshot(registry)
+        _version_3(registry / INDEX)
+        with contextlib.closing(sqlite3.connect(registry / INDEX)) as conn:
+            named = (
+                "SELECT column_name FROM attr_meta "
+                "WHERE attr_name IN ('origin_id', 'data_id')"
+            )
+            for (column,) in conn.execute(named).fetchall():
+                conn.execute(f"UPDATE attrs SET \"{column}\" = 'other'")
+            conn.commit()
+        if first == "rust":
+            _rust(registry, members=False, update=True)
+        _python(registry)
+        assert _snapshot(registry) == built
 
     def test_a_read_only_archive_dasrust_0_0_1_indexed(self, tmp_path):
         """The same, an archive that cannot be written: both libraries read

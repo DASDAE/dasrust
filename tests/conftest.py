@@ -19,7 +19,8 @@ from collections import Counter
 from fractions import Fraction
 
 import pytest
-from dascore.io.mseed import utils as mseed
+from dascore.io.mseed import core as mseed
+from dascore.io.mseed import utils as mseed_utils
 
 import boundary
 
@@ -31,17 +32,21 @@ DASCORES_KEY = mseed._source_patch_key
 
 def _with_step(group):
     """The key dascore gives a group, and its step in nanoseconds."""
+    if not group.sample_rate:
+        return DASCORES_KEY(group)
     step = (10**9 / Fraction(group.sample_rate)).limit_denominator(10**8)
     return f"{DASCORES_KEY(group)}@{step.numerator}/{step.denominator}"
 
 
-mseed._source_patch_key = _with_step
+for module in (mseed, mseed_utils):
+    module._source_patch_key = _with_step
 
 
 @pytest.fixture
 def dascores_keys(monkeypatch):
     """Let dascore's miniSEED reader write the keys it writes."""
-    monkeypatch.setattr(mseed, "_source_patch_key", DASCORES_KEY)
+    for module in (mseed, mseed_utils):
+        monkeypatch.setattr(module, "_source_patch_key", DASCORES_KEY)
 
 
 def pytest_addoption(parser):

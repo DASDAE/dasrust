@@ -19,7 +19,7 @@ use std::sync::{Arc, OnceLock};
 
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::index::base::{Directory, Shown};
-use dasrust_core::index::conn::{Fresh, Metadata};
+use dasrust_core::index::conn::{Fresh, Metadata, outdated};
 use dasrust_core::index::hive::Rules;
 use dasrust_core::index::map;
 use dasrust_core::index::schema::INDEX_NAME;
@@ -51,7 +51,7 @@ pub struct Open {
     /// The index's own file, made where there is none: None for the one in
     /// the directory, or else the map's. One given is noted in the map, as
     /// dasrust's Python notes it, so a later open of a directory that holds
-    /// no index finds it there.
+    /// no index of its own finds it there.
     pub index_path: Option<PathBuf>,
 }
 
@@ -500,13 +500,14 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 /// The folder of dasrust's own map, and fallback files, in dascore's.
 const MAPS: &str = ".dasrust";
 
-/// The index file of a directory, where dasrust's Python finds it.
+/// The index file of a directory, where dasrust's Python finds it: one of
+/// an earlier version is passed over where it cannot be built again.
 fn index_path(root: &Path, map_dir: Option<&Path>) -> Result<PathBuf> {
     let expected = root.join(INDEX_NAME);
     let Some(map_dir) = map_dir.map(|m| m.join(MAPS)) else {
         return Ok(expected);
     };
-    if expected.exists() {
+    if expected.exists() && !(outdated(&expected) && !writable(root)) {
         return Ok(expected);
     }
     let key = root.as_os_str().as_encoded_bytes();
@@ -616,7 +617,7 @@ mod tests {
     #[test]
     fn a_build_without_hdf5_skips_an_hdf5_row_for_that() {
         let dir = folder("no-hdf5");
-        let indexed = Indexed::open(&dir, None, None).unwrap();
+        let indexed = Indexed::open(&dir, &Open::default()).unwrap();
         let rows = "INSERT INTO sources (base_uri, source_path, source_format, format_version, \
                     native) VALUES ('', 'a.h5', 'DASHDF5', '1.0', 1), ('', 'b.h5', 'DASDAE', '1', 0)";
         indexed.dir.write(|c| Ok(c.execute_batch(rows)?)).unwrap();
@@ -644,15 +645,15 @@ mod tests {
     fn an_open_of_an_index_that_exists_writes_nothing() {
         let dir = folder("exists");
         let wide = Decode::default().max_shift(0.3);
-        drop(Indexed::open(&dir, None, Some(&wide)).unwrap());
+        drop(Indexed::open(&dir, &Open::default().decode(wide.clone())).unwrap());
         let index = dir.join(INDEX_NAME);
         let before = fs::read(&index).unwrap();
-        let again = Indexed::open(&dir, None, None).unwrap();
+        let again = Indexed::open(&dir, &Open::default()).unwrap();
         assert_eq!(again.dir.decode, ("null".to_string(), 0.3));
         assert_eq!(again.scanned(), 0);
         drop(again);
         let asked = Decode::default().max_shift(0.2);
-        let refused = Indexed::open(&dir, None, Some(&asked));
+        let refused = Indexed::open(&dir, &Open::default().decode(asked.clone()));
         assert!(matches!(refused, Err(Error::Decode { .. })));
         assert_eq!(fs::read(&index).unwrap(), before);
     }
@@ -663,7 +664,7 @@ mod tests {
     fn an_update_after_another_changed_the_decode_is_refused() {
         let dir = folder("moved");
         fs::copy(MSEED, dir.join("a.mseed")).unwrap();
-        let mut indexed = Indexed::open(&dir, None, None).unwrap();
+        let mut indexed = Indexed::open(&dir, &Open::default()).unwrap();
         let other = "UPDATE meta_data SET max_shift = 0.3, last_indexed_ns = 7";
         indexed.dir.write(|c| Ok(c.execute_batch(other)?)).unwrap();
         let refused = indexed.update_in_place();
@@ -688,9 +689,9 @@ mod tests {
         };
         let dir = folder("snap");
         fs::copy(MSEED, dir.join("a.mseed")).unwrap();
-        drop(Indexed::open(&dir, None, None).unwrap());
+        drop(Indexed::open(&dir, &Open::default()).unwrap());
         for (held, then) in [("null", "[\"time\"]"), ("[\"time\"]", "null")] {
-            let indexed = Indexed::open(&dir, None, None).unwrap();
+            let indexed = Indexed::open(&dir, &Open::default()).unwrap();
             assert_eq!(indexed.dir.decode.0, held);
             assert_eq!(indexed.update().unwrap().dir.decode.0, held);
             record(&indexed, then);
@@ -721,9 +722,9 @@ mod tests {
         assert!(relative.is_relative());
         let map = dir.join("map");
         let map_relative = relative.join("map");
-        let indexed = Indexed::open(&relative, Some(&map_relative), None).unwrap();
+        let indexed = Indexed::open(&relative, &Open::default().map_dir(&map_relative)).unwrap();
         assert_eq!(indexed.opened.0, dir.to_path_buf());
-        assert_eq!(indexed.opened.1.as_deref(), Some(map.as_path()));
+        assert_eq!(indexed.opened.1.map_dir.as_deref(), Some(map.as_path()));
     }
 
     /// The read of a member whose file is gone names the file.
@@ -731,7 +732,7 @@ mod tests {
     fn a_member_whose_file_is_gone_names_it() {
         let dir = folder("gone");
         fs::copy(MSEED, dir.join("a.mseed")).unwrap();
-        let indexed = Indexed::open(&dir, None, None).unwrap();
+        let indexed = Indexed::open(&dir, &Open::default()).unwrap();
         let rows = rows(&indexed);
         fs::remove_file(dir.join("a.mseed")).unwrap();
         let Err(Error::Io(e)) = indexed.patch(&Held::of(&rows, 0)) else {
@@ -749,11 +750,11 @@ mod tests {
         let dir = folder("unchanged");
         fs::copy(MSEED, dir.join("a.mseed")).unwrap();
         fs::write(dir.join("notes.txt"), "not data").unwrap();
-        let first = Indexed::open(&dir, None, None).unwrap();
+        let first = Indexed::open(&dir, &Open::default()).unwrap();
         assert_eq!(first.scanned(), 2);
         let skipped = first.skipped().unwrap();
         drop(first);
-        let again = Indexed::open(&dir, None, None).unwrap();
+        let again = Indexed::open(&dir, &Open::default()).unwrap();
         assert_eq!(again.scanned(), 0);
         // the notes' reason is asked again, as this update did not scan them
         assert_eq!(again.skipped().unwrap(), skipped);
@@ -772,7 +773,7 @@ mod tests {
     fn a_row_loads_its_file_as_it_is_now() {
         let dir = folder("changed");
         fs::copy(MSEED, dir.join("a.mseed")).unwrap();
-        let indexed = Indexed::open(&dir, None, None).unwrap();
+        let indexed = Indexed::open(&dir, &Open::default()).unwrap();
         let rows = rows(&indexed);
         let first = indexed.patch(&Held::of(&rows, 0)).unwrap();
         assert_eq!(
@@ -792,7 +793,7 @@ mod tests {
         let dir = folder("hive");
         fs::create_dir_all(dir.join("network=YY/kind=raw")).unwrap();
         fs::copy(MSEED, dir.join("network=YY/kind=raw/a.mseed")).unwrap();
-        let indexed = Indexed::open(&dir, None, None).unwrap();
+        let indexed = Indexed::open(&dir, &Open::default()).unwrap();
         let (rows, at) = (rows(&indexed), 0);
         let read = indexed.patch(&Held::of(&rows, at)).unwrap();
         let patch = indexed.stated(&Held::of(&rows, at), read).unwrap();
@@ -805,7 +806,7 @@ mod tests {
     fn a_file_is_not_a_directory() {
         let dir = folder("file");
         fs::copy(MSEED, dir.join("a.mseed")).unwrap();
-        let Err(Error::Io(e)) = Indexed::open(&dir.join("a.mseed"), None, None) else {
+        let Err(Error::Io(e)) = Indexed::open(&dir.join("a.mseed"), &Open::default()) else {
             panic!("a file opens no index");
         };
         assert_eq!(e.kind(), std::io::ErrorKind::NotADirectory);

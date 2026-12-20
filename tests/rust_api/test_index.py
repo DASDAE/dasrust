@@ -1337,36 +1337,43 @@ class TestSchema:
             assert _decoded(again)[0] == 0
 
     def test_a_read_only_archive_dasrust_0_0_1_indexed(self, tmp_path):
-        """The same, an archive that cannot be written: each library says it
-        cannot write the index, which is left as it is, and where told to
-        keeps one elsewhere, the same one.
+        """The same, an archive that cannot be written: its index is as none,
+        and left as it is, and the two libraries share one in the cache, or
+        where told to keep it, until the archive holds one they read.
         """
         root = _released(tmp_path)
         before = (root / INDEX).read_bytes()
         paths = [root, *root.rglob("*")]
-        for path in paths:
-            path.chmod(0o555 if path.is_dir() else 0o444)
+
+        def allow(write):
+            for path in paths:
+                folder = path.is_dir()
+                path.chmod((0o755 if folder else 0o644) & (0o777 if write else 0o555))
+
+        def scanned(**where):
+            return _rust(root, members=False, **where)["scanned"]
+
+        allow(False)
         try:
             if os.access(root, os.W_OK):
                 pytest.skip("the filesystem lets a read-only directory be written")
-            named = re.escape(f"Cannot write the index {root / INDEX}: ")
-            for use in (
-                lambda: _rust(root, members=False),
-                lambda: dasrust.spool(root),
-            ):
-                with pytest.raises(Exception, match=named):
-                    use()
-            assert (root / INDEX).read_bytes() == before
+            assert [scanned(), scanned()] == [3, 0]
+            assert len(dasrust.spool(root).update(progress=None)) == 3
+            cached = dasrust.spool(root).indexer.index_path
+            assert cached.parent == (
+                dc.get_config().directory_index_map_dir / ".dasrust"
+            )
             elsewhere = tmp_path / "index.sqlite3"
-            rust = _rust(root, members=False, index=elsewhere)
-            assert (rust["len"], rust["scanned"]) == (2, 3)
-            assert len(dasrust.spool(root, index=elsewhere).update(progress=None)) == 3
-            rust = _rust(root, members=False, index=elsewhere)
-            assert (rust["len"], rust["scanned"]) == (2, 0)
+            assert [scanned(index=elsewhere), scanned(index=elsewhere)] == [3, 0]
+            assert dasrust.spool(root).indexer.index_path == elsewhere
             assert (root / INDEX).read_bytes() == before
+            allow(True)
+            (root / INDEX).write_bytes(elsewhere.read_bytes())
+            allow(False)
+            assert scanned() == 0
+            assert dasrust.spool(root).indexer.index_path == root / INDEX
         finally:
-            for path in paths:
-                path.chmod(0o755 if path.is_dir() else 0o644)
+            allow(True)
 
 
 def _changed(traces):

@@ -154,7 +154,7 @@ impl Spool {
     /// reads, as `dascore.spool(dir)` gives them: the directory's index,
     /// which dascore keeps in `dir` or under its index map, as it stands, no
     /// file read and the directory not walked. One of an older version is
-    /// brought up to `INDEX_VERSION` first, where it can be written. Where no
+    /// built again first, or where `dir` cannot be written is as none. Where no
     /// update has finished building the index, as where there is none yet,
     /// it is built first, every file scanned, in the map where `dir` cannot
     /// be written, as dasrust's Python builds it when a spool's rows are
@@ -179,8 +179,7 @@ impl Spool {
     /// index made under another refuses (`Error::Decode`); the folder of
     /// dascore's index map (its `directory_index_map_dir`), which dasrust's
     /// Python shares where its config names the same folder; and the index's
-    /// own file, as for an archive that cannot be written and whose index an
-    /// earlier version made:
+    /// own file, as for a shared archive that cannot be written:
     ///
     /// ```no_run
     /// use dasrust::{Open, Spool};

@@ -7,7 +7,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 ### Python package
 
 - A spool's first read leaves a directory index that exists as it stands, whichever of the Python package and the Rust API built or added to it: under the decode the index records, it scans and writes nothing, and only `update()` does. A directory with no index still gets one on the first read.
-- A directory index made by an earlier version is built again at its first use.
+- A directory index made by an earlier version is built again at its first use, in the user's cache where the directory cannot be written.
 - Over an index the Rust API built, `update(paths=...)` reads those paths alone, with no warning, and an update of a read-only archive with nothing changed succeeds, writing nothing.
 - An update of an index that cannot be written names it: `InvalidIndexError`, "Cannot write the index …/.dasrust_index.sqlite3: attempt to write a readonly database".
 - Fixed: `Spool.io.to_xarray` refuses a directory's file of labels off the grid from the index, without reading it and giving its `SnapWarning` first, as dascore does (#20).

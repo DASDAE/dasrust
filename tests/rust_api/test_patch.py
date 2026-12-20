@@ -327,7 +327,7 @@ def _array(rng, coord):
         return rng.random(n) < 0.5
     picked = values[rng.integers(0, n, int(rng.integers(0, 6)))] if n else values
     if kind == "U":
-        return np.append(picked, "nope")
+        return np.array([*picked, "nope"])  # (as wide as the longest)
     if kind in "mM":
         return picked.astype(f"{kind}8[ns]") + np.timedelta64(
             _pick(rng, [0, 0, 1]), "ns"

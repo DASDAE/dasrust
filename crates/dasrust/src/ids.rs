@@ -6,6 +6,7 @@
 //! select (`manager::query`).
 
 #[cfg(feature = "spool")]
+use dasrust_core::coords::string::StringCoord;
 use dasrust_core::plan::output::Conflict;
 use dasrust_core::units::{self, num::Num, registry::Reads};
 use dasrust_core::values::Column;
@@ -282,7 +283,12 @@ fn query_json(query: &Query) -> Json {
         {
             tagged("$glob", texts(labels))
         }
-        Query::In(labels) | Query::Labels(Labels::Text(labels)) => texts(labels),
+        Query::In(labels) => texts(labels),
+        Query::Labels(Labels::Text(labels)) => {
+            let held = StringCoord::of_labels(labels).expect("labels as wide as the longest");
+            let (store, n) = (held.store(), labels.len());
+            tagged("$array", array_json(&store.descr(), n, store.bytes()))
+        }
         Query::Value(value) => value_json(value),
         Query::Labels(Labels::Bool(mask)) => {
             let bytes: Vec<u8> = mask.iter().map(|&b| b.into()).collect();

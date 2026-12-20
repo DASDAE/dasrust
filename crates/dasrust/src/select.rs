@@ -367,6 +367,12 @@ fn among(name: &str, c: &Arc<NumericCoord>, labels: &Labels) -> Result<(Coord, P
 
 /// The labels at these positions.
 fn at(coord: &Coord, positions: Vec<i64>) -> Result<(Coord, Picked)> {
+    if let Coord::Numeric(c) = coord
+        && !c.is_blank()
+        && let Some(taken) = index::take(c, &positions, MAX_INDEX_RUNS)?
+    {
+        return Ok((Coord::Numeric(taken), Picked::Positions(positions)));
+    }
     let key = Item::Tuple(vec![Key::Positions(positions.clone())]);
     let kept = index_coord(coord, &key, MAX_INDEX_RUNS)?;
     Ok((kept, Picked::Positions(positions)))

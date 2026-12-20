@@ -53,10 +53,14 @@ pub struct Identity {
 
 /// An open file's identity now; None where the platform states none.
 pub fn identity_of_open(file: &std::fs::File) -> Option<Identity> {
+    identity_from(&file.metadata().ok()?)
+}
+
+/// A file's identity from its metadata; None where the platform states none.
+pub fn identity_from(meta: &std::fs::Metadata) -> Option<Identity> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let meta = file.metadata().ok()?;
         Some(Identity {
             ino: meta.ino(),
             ctime_ns: meta.ctime().checked_mul(1_000_000_000)? + meta.ctime_nsec(),
@@ -64,7 +68,7 @@ pub fn identity_of_open(file: &std::fs::File) -> Option<Identity> {
     }
     #[cfg(not(unix))]
     {
-        let _ = file;
+        let _ = meta;
         None
     }
 }

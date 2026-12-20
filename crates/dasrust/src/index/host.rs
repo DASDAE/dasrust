@@ -117,32 +117,28 @@ impl Host for Native {
         let reads = pool::each(units.len(), |k| read::file(&units[k].abs, false, &shift));
         let mut out = vec![];
         for (unit, read) in units.iter().zip(reads) {
+            let mut left_out = None;
             // a record the engine cannot make skips its unit as a read would
             let made = match read {
                 Ok(read) if read.found.is_empty() => Err(no_patch(read)),
                 Ok(_) if self.shift.is_none() => Err(under_snap(&self.snap)),
                 Ok(mut read) => {
-                    if let Some(why) = read.left_out.take() {
-                        let path = unit.abs.clone();
-                        self.unread.push(Skipped {
-                            path,
-                            why,
-                            partly: true,
-                        });
-                    }
+                    left_out = read.left_out.take();
                     let pairs = self.pairs(&unit.rel)?;
                     records::source(unit, read, pairs).map_err(|e| e.to_string())
                 }
                 Err(e) => Err(e.to_string()),
             };
-            match made {
-                Ok(source) => out.push(source),
-                Err(why) => self.unread.push(Skipped {
-                    path: unit.abs.clone(),
-                    why,
-                    partly: false,
-                }),
-            }
+            let (why, partly) = match made {
+                Ok(source) => {
+                    out.push(source);
+                    (left_out, true)
+                }
+                Err(why) => (Some(why), false),
+            };
+            let path = unit.abs.clone();
+            let skipped = why.map(|why| Skipped { path, why, partly });
+            self.unread.extend(skipped);
         }
         Ok(out)
     }

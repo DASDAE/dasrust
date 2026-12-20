@@ -173,24 +173,44 @@ pub(crate) fn unbuilt_hdf5(name: &str, version: &str) -> bool {
 /// A file read under each format's default snap and `shift`, its file held
 /// for its patches' reads or not.
 pub(crate) fn file(path: &Path, hold: bool, shift: &Shift) -> Result<Read> {
-    file_as(path, hold, shift, None)
+    let file = Arc::new(open(path)?);
+    let read = read_as(path, &file, shift, None)?;
+    match hold {
+        true => load::NATIVES.hold(file),
+        false => load::NATIVES.forget_replaced(&file.path, file.stat),
+    }
+    Ok(read)
 }
 
-/// `file`, a file of the format `recorded` names read by its reader of the
-/// version beside it, whatever version it states now, as dascore reads a
-/// file under the format and version its index recorded.
-pub(crate) fn file_as(
+/// A file an index recorded, read for a member of it and held: of the
+/// format `recorded` names, by its reader of the version beside it, whatever
+/// version it states now, as dascore reads a file under the format and
+/// version its index recorded. Held already and unchanged since, it is not
+/// opened or parsed again, so the many windows cut from one file scan it
+/// once.
+#[cfg(feature = "index")]
+pub(crate) fn member(path: &Path, shift: &Shift, recorded: (&str, &str)) -> Result<Read> {
+    let file = load::NATIVES.reopened(&std::path::absolute(path)?, || open(path))?;
+    let read = read_as(path, &file, shift, Some(recorded));
+    if read.is_err() {
+        load::NATIVES.let_go(&file);
+    }
+    read
+}
+
+/// The patches of an open file, read by the reader of the format it is
+/// found to be, of the version `recorded` states where it names that format.
+fn read_as(
     path: &Path,
-    hold: bool,
+    file: &Arc<File>,
     shift: &Shift,
     recorded: Option<(&str, &str)>,
 ) -> Result<Read> {
-    let file = Arc::new(open(path)?);
     // a stored array names its file in text, which loads open
     if file.path.to_str().is_none() {
         return Err(unsupported(path, "a path that is not UTF-8".into()));
     }
-    let Some((name, version)) = detect(&file, path)? else {
+    let Some((name, version)) = detect(file, path)? else {
         return Err(unsupported(path, "no reader claims it".into()));
     };
     let version = match recorded {
@@ -208,16 +228,11 @@ pub(crate) fn file_as(
     let unproven = Cell::new(false);
     let default = reader_snap(reader.snap);
     let (found, warned) =
-        found_in(kernel, &file, reader.snap, shift, &unproven).map_err(|why| Error::Declined {
+        found_in(kernel, file, reader.snap, shift, &unproven).map_err(|why| Error::Declined {
             path: path.to_path_buf(),
             why: why.0,
         })?;
     let mut left_out = warned.into_iter().filter(|(_, site)| site.is_none());
-    let natives = &*load::NATIVES;
-    match hold {
-        true => natives.hold(file.clone()),
-        false => natives.forget_replaced(&file.path, file.stat),
-    }
     let reader = (name, version.as_str());
     let count = found.patches.len();
     let mut out = Vec::with_capacity(count);
@@ -240,14 +255,14 @@ pub(crate) fn file_as(
                 why,
             })?;
         let stored =
-            stored(&file, reader, &patch, (index, count), &ids.data_id).ok_or_else(|| {
+            stored(file, reader, &patch, (index, count), &ids.data_id).ok_or_else(|| {
                 Error::Declined {
                     path: path.to_path_buf(),
                     why: format!("data of dtype {}, which is not read here", patch.dtype),
                 }
             })?;
         let recipe = recipe(stored, &patch)?;
-        let data = Data::read_by(recipe, natives.clone())?;
+        let data = Data::read_by(recipe, load::NATIVES.clone())?;
         let key = Arc::from(patch.source.key());
         out.push(Found {
             patch: Patch::read(data, patch.coords, attrs, key)?,

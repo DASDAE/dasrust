@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::panic::AssertUnwindSafe;
 use std::ptr::NonNull;
@@ -188,29 +189,25 @@ type Run = Arc<dyn Fn(&[Data]) -> Result<Data> + Send + Sync>;
 
 impl Step {
     /// The array the step makes, which is to be of this shape and dtype.
-    /// An input that waits itself is computed first, so what it refuses is
-    /// told by its own name.
     fn ran(&self, shape: &[usize], dtype: &CoordDType) -> Result<Dense> {
-        for input in self.inputs.iter().filter(|data| data.is_pending()) {
-            input.load()?;
-        }
         let made = || {
             let made = stated((self.run)(&self.inputs)?, shape, dtype)?;
             compact(made.loaded()?, dtype)
         };
         made().map_err(|why| why.in_step(&self.name))
     }
+}
 
-    /// The step over inputs of their own (`Data::unshared`).
-    fn unshared(&self) -> Step {
-        let own = |data: &Data| match data.is_loaded() {
-            true => data.clone(),
-            false => data.uncached(),
-        };
-        Step {
-            name: self.name.clone(),
-            inputs: self.inputs.iter().map(own).collect(),
-            run: self.run.clone(),
+impl Drop for Step {
+    /// The steps that only this one held go one after another: each within
+    /// the next, a long chain of them would take the thread's stack.
+    fn drop(&mut self) {
+        let mut inputs = std::mem::take(&mut self.inputs);
+        while let Some(data) = inputs.pop() {
+            let step = Arc::into_inner(data.loaded).and_then(|cache| locked(&cache.step).take());
+            if let Some(mut step) = step.and_then(Arc::into_inner) {
+                inputs.append(&mut step.inputs);
+            }
         }
     }
 }
@@ -536,19 +533,55 @@ impl Data {
     /// These data with a cache of their own, nothing read into it yet, and
     /// neither into those of the data a step waiting to be run takes.
     fn uncached(&self) -> Data {
-        let step = locked(&self.loaded.step).clone();
-        if step.is_none() && matches!(self.origin, Origin::Step(_)) {
-            // run since it was asked for
-            return self.clone();
-        }
-        let loaded = Cache {
-            step: Mutex::new(step.map(|step| Arc::new(step.unshared()))),
-            ..Cache::default()
+        let mut caches: HashMap<*const Cache, Arc<Cache>> = HashMap::new();
+        let mut own = |data: &Data, step: Option<Step>| {
+            let key = Arc::as_ptr(&data.loaded);
+            let run = step.is_none() && matches!(data.origin, Origin::Step(_));
+            if !caches.contains_key(&key) && (run || data.is_loaded()) {
+                return data.clone();
+            }
+            let empty = || {
+                Arc::new(Cache {
+                    step: Mutex::new(step.map(Arc::new)),
+                    ..Cache::default()
+                })
+            };
+            Data {
+                loaded: caches.entry(key).or_insert_with(empty).clone(),
+                ..data.clone()
+            }
         };
-        Data {
-            loaded: Arc::new(loaded),
-            ..self.clone()
+        // (held to the end, so no other cache comes to lie where one lay)
+        let awaited = self.awaited();
+        for (data, step) in &awaited {
+            let inputs = step.inputs.iter().map(|input| own(input, None)).collect();
+            let (name, run) = (step.name.clone(), step.run.clone());
+            own(data, Some(Step { name, inputs, run }));
         }
+        own(self, None)
+    }
+
+    /// The steps that wait among these data and all they are made of, with
+    /// the data each makes: each once, after those it takes data of.
+    fn awaited(&self) -> Vec<(Data, Arc<Step>)> {
+        let (mut ahead, mut found) = (vec![(self.clone(), None)], vec![]);
+        let mut met = HashSet::new();
+        while let Some((data, taken)) = ahead.pop() {
+            if let Some(step) = taken {
+                found.push((data, step));
+                continue;
+            }
+            let step = locked(&data.loaded.step).clone();
+            if let Some(step) = step
+                && met.insert(Arc::as_ptr(&data.loaded))
+            {
+                let inputs = step.inputs.iter().rev();
+                let inputs: Vec<_> = inputs.map(|input| (input.clone(), None)).collect();
+                ahead.push((data, Some(step)));
+                ahead.extend(inputs);
+            }
+        }
+        found
     }
 
     /// These data apart from the cache they share, where they are a read's
@@ -631,10 +664,10 @@ impl Data {
     pub fn working_bytes(&self) -> usize {
         let bytes =
             |data: &Data| data.shape.iter().product::<usize>() * data.dtype().dtype.itemsize();
-        let step = locked(&self.loaded.step).clone();
-        let inputs = step.iter().flat_map(|step| &step.inputs);
-        let held = bytes(self) + inputs.clone().map(bytes).sum::<usize>();
-        inputs.map(Data::working_bytes).fold(held, usize::max)
+        let held = |(data, step): &(Data, Arc<Step>)| {
+            bytes(data) + step.inputs.iter().map(bytes).sum::<usize>()
+        };
+        (self.awaited().iter().map(held)).fold(bytes(self), usize::max)
     }
 
     /// `floats`, and complex samples as they are.
@@ -969,7 +1002,9 @@ impl Data {
     /// own data would wait on itself for ever (`Region`).
     fn entered(&self) -> Result<Filling> {
         Filling::enter(&self.loaded).ok_or_else(|| {
-            let msg = "A fill asked for the data it fills, as a region's start may not.";
+            let msg = "Samples were asked for by the thread that was making them: a region's \
+                       start may not ask for its own, nor a step wait for a thread pool, whose \
+                       other work may ask for what the step makes.";
             CoreError::text(Kind::Value, msg).into()
         })
     }
@@ -978,29 +1013,55 @@ impl Data {
         if let Some(dense) = self.loaded.dense.get() {
             return Ok(dense);
         }
+        // each before the one that takes it, which would else make it within
+        // its own run: a long chain would take the thread's stack
+        for (data, step) in self.awaited() {
+            drop(step); // it lets go what it took
+            data.filled()?;
+        }
+        self.filled()
+    }
+
+    /// The array, made here unless it is already: a step's once the arrays
+    /// it takes are.
+    fn filled(&self) -> Result<&Dense> {
+        if let Some(dense) = self.loaded.dense.get() {
+            return Ok(dense);
+        }
         let _entered = self.entered()?;
         let made = || self.loaded.dense.get().expect("an array made");
         let Some(_making) = self.loaded.making() else {
             return Ok(made());
         };
-        let dense = match (&self.origin, &self.readers) {
+        let step = locked(&self.loaded.step).clone();
+        let fill = || match (&self.origin, &self.readers) {
+            // (None where another maker has run the step meanwhile)
             (Origin::Step(dtype), _) => {
-                let Some(step) = locked(&self.loaded.step).clone() else {
-                    return Ok(made()); // by another maker meanwhile
-                };
-                let ran = || step.ran(&self.shape, dtype);
-                match pool::worker() {
-                    true => pool::alone(ran)?,
-                    false => ran()?,
-                }
+                let ran = step.as_ref().map(|step| step.ran(&self.shape, dtype));
+                ran.transpose()
             }
             #[cfg(feature = "readers")]
-            (Origin::Recipe(recipe), Some(natives)) => crate::read::fill(recipe, natives)?,
+            (Origin::Recipe(recipe), Some(natives)) => {
+                Ok(Some(crate::read::fill(recipe, natives)?))
+            }
             #[cfg(not(feature = "readers"))]
             (_, Some(none)) => match *none {},
             (Origin::Recipe(recipe), None) => {
-                fill::prepare(recipe)?.dense(&mut Unread, &NoReaders)?
+                Ok(Some(fill::prepare(recipe)?.dense(&mut Unread, &NoReaders)?))
             }
+        };
+        // (a thread of a pool that waits for others takes another job of its
+        // pool meanwhile, which may ask for these same samples)
+        let alone = match self.origin {
+            Origin::Step(_) => pool::worker(),
+            Origin::Recipe(_) => pool::guest(),
+        };
+        let dense = match alone {
+            true => pool::alone(fill)?,
+            false => fill()?,
+        };
+        let Some(dense) = dense else {
+            return Ok(made());
         };
         let dense = self.loaded.dense.get_or_init(|| dense);
         // what the step took is let go

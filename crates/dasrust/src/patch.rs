@@ -140,6 +140,12 @@ impl Patch {
     /// is an `Error::Step` naming `step`. Refused where what it makes is not
     /// of the coordinates' shape and of `dtype`.
     ///
+    /// `run` may be called several times, on any thread. On a thread of a
+    /// rayon pool (`rayon::current_thread_index().is_some()`) it must not
+    /// wait for another pool: as the thread waits it takes other work of its
+    /// own pool, such as the next patch, and holds that one's samples too,
+    /// or asks for those it is making, which is refused.
+    ///
     /// ```
     /// # use dasrust::{Attrs, Backend, Patch, manager, range};
     /// use dasrust::Data;
@@ -168,6 +174,8 @@ impl Patch {
         dtype: CoordDType,
         run: impl Fn(&Data) -> Result<Data> + Send + Sync + 'static,
     ) -> Result<Patch> {
+        // what is read of a file is not kept by this patch
+        let run = move |data: &Data| run(&data.apart()?);
         let data = self.0.data.then(step, (coords.shape()?, dtype), run)?;
         Ok(self.made(coords, attrs, data))
     }
@@ -180,7 +188,12 @@ impl Patch {
     pub fn set_backend(&self, backend: Backend) -> Patch {
         match self.backend() == backend {
             true => self.clone(),
-            false => self.over(self.0.data.clone().on(backend)),
+            false => Patch(Arc::new(Inner::of(
+                self.0.coords.clone(),
+                (self.0.attrs.clone(), self.0.stamp.clone()),
+                self.0.data.clone().on(backend),
+                self.0.source_key.clone(),
+            ))),
         }
     }
 
@@ -189,8 +202,10 @@ impl Patch {
     #[cfg(feature = "spool")]
     pub(crate) fn on(self, backend: Option<Backend>) -> Patch {
         match backend {
-            Some(backend) => self.set_backend(backend),
-            None => self,
+            Some(backend) if backend != self.backend() => {
+                self.over(self.0.data.clone().on(backend))
+            }
+            _ => self,
         }
     }
 

@@ -390,6 +390,8 @@ Test: `tests/rust_api/test_merge.py::TestDeviations::test_differing_histories_me
 
 dascore's lazy backends record the steps their engine can run and refuse the rest (`LazyOperationError`), or read the data for them under `numpy_fallback`; `lazy[dasrust]` records steps on float data and computes at the call on others, integers among them. On the Rust API's `Backend::Lazy` every method waits, whatever the dtype. What only the samples tell a method to refuse is given when they are first used, as `Error::Step`, which names the method beside dascore's class and message.
 
+`set_backend` follows from it. A patch in memory set to a lazy backend stays on numpy in dascore, and its methods compute at the call; here they wait, as those of any other patch do. A patch whose samples wait, set back to a backend in memory, is computed by dascore's `set_backend`; here they go on waiting, and only the methods called after it compute at the call. `load` computes in both.
+
 Tests: `crates/dasrust/tests/lazy.rs`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`, whose hooks make each call on both backends.
 
 ### Filters design their own sections

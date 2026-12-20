@@ -266,6 +266,36 @@ fn a_callers_step_does_not_change_the_backend() {
     assert!(made.is_loaded() && made.backend() == Backend::Memory);
 }
 
+/// A chain of steps of any length is computed, handed on and let go on a
+/// stack of any size.
+#[test]
+fn a_long_chain_is_computed_and_dropped() {
+    const STEPS: usize = 20_000;
+    let chain = || {
+        let mut patch = patch(1).set_backend(Backend::Lazy);
+        let dtype = patch.dtype().clone();
+        for _ in 0..STEPS {
+            let (coords, attrs) = (patch.coords().clone(), patch.attrs().clone());
+            let more = |data: &Data| {
+                let more = data.view::<i32>()?.iter().map(|v| v + 1).collect();
+                Data::from_vec(more, data.shape().to_vec())
+            };
+            let made = patch.computed("plus one", coords, attrs, dtype.clone(), more);
+            patch = made.unwrap();
+        }
+        patch
+    };
+    let small = std::thread::Builder::new().stack_size(1 << 19);
+    let made = small.spawn(move || {
+        drop(chain());
+        let waits = chain();
+        #[cfg(feature = "spool")]
+        let waits = dasrust::Spool::new([waits]).unwrap().get(0).unwrap();
+        waits.view::<i32>().unwrap()[[2, 0]]
+    });
+    assert_eq!(made.unwrap().join().unwrap(), 200 + STEPS as i32);
+}
+
 #[test]
 fn istft_is_refused_windows_without_a_start_each() {
     let spectra = patch(64)
@@ -363,6 +393,23 @@ fn every_method_waits_on_the_integers_of_a_file() {
         assert_eq!(lazy.attrs(), made.attrs(), "{name}");
         assert_eq!(bytes(&lazy), bytes(&made), "{name}");
         assert!(!read.is_loaded(), "{name}");
+    }
+}
+
+/// A caller's step leaves the patch unread, as the methods do.
+#[cfg(feature = "readers")]
+#[test]
+fn a_callers_step_keeps_no_samples_of_the_file() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/data/mseed_small.mseed"
+    );
+    for backend in [Backend::Memory, Backend::Lazy] {
+        let read = dasrust::read(file).unwrap().remove(0).set_backend(backend);
+        let runs = Arc::new(AtomicUsize::new(0));
+        counted(&read, &runs).load().unwrap();
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert!(!read.is_loaded());
     }
 }
 
@@ -579,6 +626,19 @@ mod spools {
             ended.expect("a load that ends").unwrap();
         }
         outside.join().unwrap();
+    }
+
+    /// A patch set to another backend is another one, as is a loaded one; a
+    /// spool hands out its own.
+    #[test]
+    fn a_patch_of_another_backend_is_a_member_of_its_own() {
+        let lazy = patch(8).set_backend(Backend::Lazy);
+        let others = [lazy.set_backend(Backend::Memory), lazy.load().unwrap()];
+        let held = Spool::new([lazy.clone(), lazy].into_iter().chain(others)).unwrap();
+        assert_eq!(held.len().unwrap(), 3);
+        let spool = spool().set_backend(Backend::Lazy);
+        let twice = [spool.get(0).unwrap(), spool.get(0).unwrap()];
+        assert_eq!(Spool::new(twice).unwrap().len().unwrap(), 1);
     }
 
     /// What a step's input joins in memory is not kept by the spool either.

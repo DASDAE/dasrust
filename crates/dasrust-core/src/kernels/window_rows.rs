@@ -352,7 +352,7 @@ impl<T: Sample, const MAX: bool> Form<T> for RunExtremes<T, MAX> {
 
 /// The windows' sums or means from the runs across rows, in float64,
 /// each sum's roundings carried for float64 data: the samples' sums of a
-/// lane's runs (`windows::Runs::sums`), so a lane's bits; declined where
+/// lane's runs (`windows::Sums`), so a lane's bits; declined where
 /// a sum is not finite, or the rows' sums could overflow the data's
 /// dtype, as numpy's would.
 struct RunSums<T> {

@@ -474,7 +474,7 @@ impl Step {
                 energy.of(&view::<T>(input)?, *axis).map(narrowed::<T>)
             }
             Step::Stalta { axis, stalta } => {
-                stalta.ratio(&view::<T>(input)?, *axis).map(narrowed::<T>)
+                stalta.ratio(&view::<T>(input)?, *axis).map(dense_of::<T>)
             }
             Step::Kurtosis { axis, kurtosis } => {
                 kurtosis.of(&view::<T>(input)?, *axis).map(narrowed::<T>)

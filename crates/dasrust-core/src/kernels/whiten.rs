@@ -15,8 +15,8 @@ use ndarray::{ArrayD, ArrayViewD};
 use realfft::num_complex::Complex;
 use realfft::{FftNum, RealFftPlanner};
 
-use super::lanes::{Sample, all_finite, laid};
-use super::spectral::{in_blocks, magnitude};
+use super::lanes::{Sample, all_finite, laid, slices_into};
+use super::spectral::magnitude;
 
 /// dascore's whitening plan for lanes of `n` samples.
 #[derive(Clone, Debug, PartialEq)]
@@ -93,7 +93,7 @@ impl Whitening {
                 let order = c_order(&spectra_shape);
                 let mut spectra = laid::<Complex<T>>(&spectra_shape, &order);
                 let largest = AtomicU64::new(0);
-                in_blocks(x, &mut spectra, axis, init, |b, lane, out| {
+                slices_into(x, &mut spectra, axis, init, |b, lane, out| {
                     if !b.transform(&*forward, self.pad.0, lane, self.step) {
                         declined.store(true, Relaxed);
                     }
@@ -106,7 +106,7 @@ impl Whitening {
                 });
                 let largest = T::narrow(f64::from_bits(largest.into_inner()));
                 let floor = T::narrow(water) * largest;
-                in_blocks(&spectra.view(), &mut out, axis, init, |b, lane, out| {
+                slices_into(&spectra.view(), &mut out, axis, init, |b, lane, out| {
                     b.half.copy_from_slice(lane);
                     if !b.finish(&*back, self, Some(floor), out) {
                         declined.store(true, Relaxed);
@@ -115,7 +115,7 @@ impl Whitening {
                 return (!declined.into_inner()).then_some(out);
             }
         };
-        in_blocks(x, &mut out, axis, init, |b, lane, out| {
+        slices_into(x, &mut out, axis, init, |b, lane, out| {
             if !b.transform(&*forward, self.pad.0, lane, self.step)
                 || !b.finish(&*back, self, floor, out)
             {

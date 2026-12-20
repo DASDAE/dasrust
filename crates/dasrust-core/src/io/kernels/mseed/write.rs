@@ -16,12 +16,12 @@ use std::io::Write;
 use libmseed::{Encoding, FormatVersion, NsTime, PackOptions, ParseFlags, Record, Samples};
 
 use super::Parsed;
-use super::records::{self, Header};
-use super::traces::{self, Runs, Segment};
-use crate::io::write::{Codes, Result, Times, Unwritten, check_read, refused, seconds};
+use super::records;
+use super::traces::{Runs, Segment};
+use crate::io::decline::Decline;
+use crate::io::write::{Codes, Result, Times, Unwritten, check_read, refused, room};
 use crate::values::Frac;
-use crate::values::exact::shortest_decimal;
-use crate::values::text::{pd_time, py_float};
+use crate::values::text::pd_time;
 use crate::values::tolerance::NS_PER_S;
 
 /// How integers are encoded.
@@ -46,7 +46,8 @@ pub struct Layout {
     pub coding: Coding,
     /// The longest record, in bytes; every record's length in version 2.
     pub record_length: usize,
-    /// Whether times the version does not hold are rounded, not refused.
+    /// Whether traces that touch to half a step, not a hundredth, are
+    /// written, though read back as one.
     pub round_times: bool,
 }
 
@@ -304,9 +305,8 @@ impl Stretches {
     /// Refuse a file that would not be read: the reader joins the stretches
     /// of a source that follow each other, whichever trace they came of,
     /// and needs a grid for the times of each joined, and a key of codes
-    /// for each patch. Refused too where, joined, a stretch would lie off
-    /// the times it has, or where times are rounded by more than half a
-    /// step, as by the rounded rate of its trace and of those before it.
+    /// for each patch. Refused too where a stretch, joined to the one before
+    /// it, lies off the times it has (`on_grid`).
     pub fn check(self, layout: &Layout) -> Result<()> {
         let parsed = self.read.joined().and_then(Parsed::from).map_err(|e| {
             Unwritten::Refused(format!(
@@ -332,22 +332,26 @@ impl Stretches {
     }
 }
 
-/// Refuse stretches where the segment they are read back as, its samples
-/// counted by `step`, puts one off its time: by a label's rounding, or where
-/// times are rounded by more than half a step.
+/// Refuse stretches read back as one segment where one starts further off
+/// the end of the one before it than a sample may be (`room`), or where the
+/// segment, its samples counted by `step`, puts one further off its time
+/// than that and the fifth of a step the reader leaves a drifting clock;
+/// where times are rounded, than half a step in either case.
 fn on_grid((read, step): (&Segment, Frac), made: &[Made], rounded: bool) -> Result<()> {
     let past = || Unwritten::Refused("a duration past the fractions held".into());
     let ns = |step: Frac| step.checked_mul(Frac::int(NS_PER_S)).ok_or_else(past);
     let step = ns(step)?;
-    let most = match (rounded, step.is_int()) {
-        (true, _) => step.to_f64() / 2.0,
-        (false, whole) => f64::from(u8::from(!whole)),
-    };
+    let mut before: Option<&Made> = None;
     for record in &read.records {
         let Ok(k) = made.binary_search_by_key(&record.offset, |x| x.offset) else {
             continue;
         };
         let stretch = &made[k];
+        let room = room(stretch.step, rounded) * NS_PER_S as f64;
+        let most = match rounded {
+            true => room,
+            false => step.to_f64() / 5.0 + room,
+        };
         let due = step.checked_mul(Frac::int(record.at.into()));
         let due = due.ok_or_else(past)?;
         let off = i128::from(stretch.start) - i128::from(read.first.start_ns) - due.floor();
@@ -359,7 +363,15 @@ fn on_grid((read, step): (&Segment, Frac), made: &[Made], rounded: bool) -> Resu
             true => last,
             false => off as f64,
         };
-        if off.abs() > most {
+        let gap = match before.replace(stretch) {
+            Some(before) => {
+                let lasts = ns(before.step)?.to_f64() * before.count as f64;
+                (stretch.start - before.start) as f64 - lasts
+            }
+            None => 0.0,
+        };
+        let wrong = [(off, most), (gap, room + 1.0)];
+        if let Some((off, _)) = wrong.into_iter().find(|(off, most)| off.abs() > *most) {
             return refused(format!(
                 "{}: its samples from {} on and others of the source within half a step of them \
                  would be read back in one patch, {off:.0} ns off their times; round_times takes \
@@ -374,7 +386,7 @@ fn on_grid((read, step): (&Segment, Frac), made: &[Made], rounded: bool) -> Resu
 
 /// A trace's records written in order, its stretches added to the file's;
 /// refused where the version does not hold its codes, its publication
-/// version, its samples as encoded, or its times unless they are rounded.
+/// version, its samples as encoded, or a start within half a step.
 pub fn write(
     trace: &Trace<'_>,
     layout: &Layout,
@@ -406,11 +418,12 @@ pub fn write(
         source_id,
         channel,
         rate: times.step.recip().to_f64(),
-        read: vec![],
+        read: None,
     };
+    let most = packing.most(encoding)?;
     let mut at = 0;
     while at < times.count {
-        let until = (at + samples.most(layout.record_length)).min(times.count);
+        let until = (at + most).min(times.count);
         let (mut raw, mut took) = packing.pack(at, until, encoding)?;
         let ends = at + took;
         if layout.version == 2 && ends < times.count {
@@ -424,7 +437,7 @@ pub fn write(
         file.written += raw.len() as u64;
         at += took;
     }
-    for stretch in packing.read {
+    if let Some(stretch) = packing.read {
         file.made.push(Made {
             offset: stretch.first.offset,
             start: stretch.first.start_ns,
@@ -457,8 +470,8 @@ struct Packing<'a> {
     channel: Option<String>,
     /// The rate in Hz, the nearest double to the step's.
     rate: f64,
-    /// The records so far as the reader joins them.
-    read: Vec<Segment>,
+    /// The records so far, as the reader joins them.
+    read: Option<Segment>,
 }
 
 impl Packing<'_> {
@@ -517,111 +530,62 @@ impl Packing<'_> {
         Ok(last.map_or(to, |k| from + 1 + k))
     }
 
-    /// Refuse a record, to lie at `place` in the file, its reader would not
-    /// read as what it was packed of: the source, the samples' count, the
-    /// start and the rate, and, unless times are rounded, the samples
-    /// following on the records before.
-    fn check(&mut self, raw: &[u8], place: u64, from: usize, took: usize) -> Result<()> {
-        let record = Record::parse(raw, ParseFlags::empty())?;
-        let read = match records::header(&record, place) {
-            Ok(Some(read)) => read,
-            Ok(None) => return refused("a record was packed without samples"),
-            Err(why) => return refused(format!("a record would not be read back: {}", why.0)),
+    /// How many samples a record takes at the most: those it may have room
+    /// for that the rate it states leaves in place, wherever in half a
+    /// microsecond version 2 puts its start.
+    fn most(&self, encoding: Encoding) -> Result<usize> {
+        let (raw, _) = self.pack(0, 1, encoding)?;
+        let (step, _) = self.header(&raw, 0)?;
+        let moved = match self.layout.version {
+            2 => MICRO as u64 / 2,
+            _ => 0,
         };
-        let start = self.trace.times.at(from)?;
+        let room = self.trace.samples.most(self.layout.record_length);
+        Ok(match self.trace.times.in_place(step, moved, false) {
+            0 => room, // `check` has each start
+            placed => room.min(placed),
+        })
+    }
+
+    /// What the reader makes of a record at `place` in the file, after the
+    /// step it states.
+    fn header(&self, raw: &[u8], place: u64) -> Result<(Frac, records::Header)> {
+        let unread = |why: Decline| {
+            Unwritten::Refused(format!("a record would not be read back: {}", why.0))
+        };
+        let record = Record::parse(raw, ParseFlags::empty())?;
+        match records::header(&record, place).map_err(unread)? {
+            Some(read) => Ok((read.stated.hz().map_err(unread)?.recip(), read)),
+            None => refused("a record was packed without samples"),
+        }
+    }
+
+    /// Refuse a record, to lie at `place` in the file, its reader would not
+    /// read as what it was packed of: the source, the samples' count, each
+    /// sample as near its time as it must be, counted from the record's
+    /// start by its rate, and those following on the records before.
+    fn check(&mut self, raw: &[u8], place: u64, from: usize, took: usize) -> Result<()> {
+        let unread = |why: Decline| Unwritten::Refused(why.0);
+        let (step, read) = self.header(raw, place)?;
+        let (times, start) = (self.trace.times, self.trace.times.at(from)?);
+        let placed = times.in_place(step, read.start_ns.abs_diff(start), false);
+        if placed == 0 {
+            return refused(format!(
+                "its sample {from} is at {}, off the microsecond version 2 holds by more than half \
+                 a step; version 3 holds it",
+                times.shown(start)
+            ));
+        }
         let same = read.source_id == self.trace.source_id
             && read.count == took as u64
             && read.publication == self.trace.publication
-            && read.start_ns.abs_diff(start) <= MICRO as u64 / 2;
-        if !same {
-            return refused("a record would be read back as another");
+            && placed >= took;
+        match &mut self.read {
+            None if same => self.read = Some(Segment::of(read).map_err(unread)?),
+            Some(before) if same && before.followed_by(&read).map_err(unread)? => before.push(read),
+            _ => return refused("a record would be read back as another"),
         }
-        let follows = match self.read.last() {
-            Some(before) => before
-                .followed_by(&read)
-                .map_err(|e| Unwritten::Refused(e.0))?,
-            None => false,
-        };
-        if self.layout.round_times {
-            self.check_rounded(&read, start)?;
-        } else if read.start_ns != start {
-            return refused(format!(
-                "its sample {from} is at {}, off the microsecond version 2 holds; version 3 holds \
-                 it, or round_times rounds it",
-                self.trace.times.shown(start)
-            ));
-        }
-        if let Some(before) = self.read.last_mut()
-            && follows
-        {
-            before.push(read);
-            return Ok(());
-        }
-        // the first, or where times are rounded one that stands apart
-        let apart = !self.read.is_empty();
-        let made = Segment::of(read).map_err(|e| Unwritten::Refused(e.0))?;
-        if !self.layout.round_times && (apart || !self.steps_by(made.hz)) {
-            return self.off(made.hz.to_f64());
-        }
-        self.read.push(made);
         Ok(())
-    }
-
-    /// Whether the reader, by a rate, places each of the trace's samples
-    /// within a nanosecond.
-    fn steps_by(&self, hz: Frac) -> bool {
-        let times = self.trace.times;
-        let count = times.count as u64;
-        let ns = |step: Frac| step.checked_mul(Frac::int(NS_PER_S));
-        match (ns(traces::step(hz, count)), ns(times.step)) {
-            (Some(read), Some(step)) => traces::agree(read, step, count),
-            _ => false,
-        }
-    }
-
-    /// Refuse a rate read back as another, or as one whose last digit moves
-    /// the trace's samples.
-    fn off(&self, rate: f64) -> Result<()> {
-        let times = self.trace.times;
-        if self.near(rate) {
-            return refused(format!(
-                "its rate would be read back as {} Hz, which moves its times by a nanosecond or \
-                 more over its {} samples; round_times writes them so",
-                py_float(rate),
-                times.count
-            ));
-        }
-        refused(format!(
-            "its rate of {} Hz would be read back as {} Hz, and its times off the ones it has; {}",
-            seconds(times.step.recip()),
-            py_float(rate),
-            match self.layout.version {
-                2 => "version 3 holds a rate in double precision, or round_times rounds it",
-                _ => "round_times writes them as they come",
-            }
-        ))
-    }
-
-    /// Whether a rate read back is the trace's, as doubles count.
-    fn near(&self, rate: f64) -> bool {
-        (rate - self.rate).abs() <= 2.0 * f64::EPSILON * self.rate
-    }
-
-    /// Refuse a rounded record some sample of which would be read back
-    /// nearer another's time, by this reader, or by those that join the
-    /// trace's records and count its times by the rate.
-    fn check_rounded(&self, read: &Header, start: i64) -> Result<()> {
-        let times = self.trace.times;
-        let step = shortest_decimal(read.rate).map_or(Frac::int(0), Frac::recip);
-        if times.keeps_place(step, times.count, read.start_ns.abs_diff(start)) {
-            return Ok(());
-        }
-        refused(format!(
-            "rounded to the microsecond and to a rate of {} Hz, its times would move by more than \
-             half its step of {} s by the last sample; version 3 holds them",
-            py_float(read.rate),
-            seconds(times.step)
-        ))
     }
 }
 
@@ -642,7 +606,12 @@ mod tests {
 
     /// The records of samples `step` of a second apart from `start`, or why
     /// there are none.
-    fn packed(samples: Numbers<'_>, start: i64, step: Frac, layout: &Layout) -> Vec<Header> {
+    fn packed(
+        samples: Numbers<'_>,
+        start: i64,
+        step: Frac,
+        layout: &Layout,
+    ) -> Vec<records::Header> {
         let time = sampled(Num::ns(start, false), Step::Frac(step), samples.len(), None).unwrap();
         let trace = Trace {
             source_id: "FDSN:XX_STA_00_H_H_Z",
@@ -705,11 +674,11 @@ mod tests {
             Frac::new(1, 100),
             &layout(3),
         );
-        let long = Header {
+        let long = records::Header {
             count: 4_000_000,
             ..one[0].clone()
         };
-        let after = Header {
+        let after = records::Header {
             offset: long.length as u64,
             start_ns: 4_000_000 * 10_000_000 + 3_000_000,
             ..one[0].clone()

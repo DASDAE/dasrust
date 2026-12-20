@@ -22,11 +22,11 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ### Rust API
 
-- `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given.
+- `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given. In version 2 the labels of a patch whose clock drifted can come back up to a fifth of a sample off; version 3 gives them back exactly.
 - `Patch::write_sac` and `write_sac_files`: SAC 6 or 7, a file a channel.
 - `Merge::length`, with `overlap` and `keep_partial`: `Spool::merge_with` cuts what it joins into windows, as `chunk(time=60, overlap=2)` does.
 - `Merge::conflict`: `Conflict::Drop` and `Conflict::KeepFirst` merge members whose attrs or coordinates disagree, as dascore's policies do, where 0.0.1 refused them (`Error::NeedsDascore`). Data in several units are still declined.
-- `Error::Unwritable`: samples, times and codes a format does not hold are refused, never dropped or rounded unless asked (`round_times`, `round_samples`). Other coordinates, units and attrs are not written.
+- `Error::Unwritable`: samples, times and codes a format does not hold are refused, never dropped or rounded unless asked (`round_times`, `round_samples`), but for times within a hundredth of a step, or a microsecond where that is more. Other coordinates, units and attrs are not written.
 - Directory spools, with the `index` feature (`features = ["index"]`, not a default): `Spool::open(dir)` and `open_with(dir, &Open)` open the index dasrust's Python keeps for the directory, in the same file, as it stands, or build one where there is none, and `Spool::update()` brings it up to date. An open writes nothing to an index that exists, whatever `Open` asks, save to bring one of an older version up to this one. An update is refused where another has scanned the index again under another decode since the open. They select, merge and load as memory spools do; `skipped()` lists the files that give no member, and why.
 - `Open`, `Decode`, `Skipped`, `Error::Decode`, `Kind::InvalidSpool` and `INDEX_VERSION`.
 - The members of a directory spool that one file holds, as the windows `merge_with` cuts from it, share one scan of its headers: the 64 files read last are kept open, and one that changed is scanned again.
@@ -39,7 +39,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `Patch::decimate`, `interpolate` and `resample`: dascore's methods of those names, `interpolate` linear only, and `resample` with no window. They keep what dascore rounds: the fractions of a nanosecond of a step, the period asked for on long records, times past float64's precision, and float32 samples in the recursive filter (`docs/deviations.md`).
 - `Patch::hilbert`, `envelope`, `stalta`, `dft` and `idft`: dascore's methods of those names, `dft` with dascore's `output="FFT"` only.
 - `Data` and `Patch` hold complex samples, viewed as `Complex<f32>` or `Complex<f64>`, which the crate re-exports. `Element` covers them, so it no longer implies `ArrowNativeType`: name that bound beside it where it is needed.
-- `read`, `scan` and directory spools give a continuous recording in one miniSEED file as one patch, as the Python package does (#45). `Spool::write_mseed` refuses members of one source less than half a step from touching, which would be read back as one patch off their times, unless `round_times` is set.
+- `read`, `scan` and directory spools give a continuous recording in one miniSEED file as one patch, as the Python package does (#45). `Spool::write_mseed` refuses members of one source that touch to less than half a step but more than a hundredth, which would be read back as one patch off their times, unless `round_times` is set.
 - Fixed: a miniSEED 2 file whose station or network code is blank reads, whatever its name; `read` said that no reader claims it (#29).
 - Fixed: a miniSEED channel code of one or two letters, or none, is read as the file holds it, as in the Python package, and written.
 - Fixed: `Error::Declined` reads as a sentence where a native reader declines a file over one of the engine's refusals (#31). The engine's message is filled, as for a miniSEED 3 file whose time grid passes the `datetime64[ns]` range; it showed the message's template and arguments. An AP Sensing file whose positions lie further apart than their integer type holds is declined for `positions whose span wraps`; it showed the refusal's Rust debug form.
@@ -51,7 +51,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `array`, `times` and `durations`: the coordinate of an array's labels, evenly spaced ones of one dimension held as their grid (#35).
 - `same_coords`: whether two coordinate managers are equal, as dascore's `==` compares them (#35).
 - `set_threads`: the size of the engine's pool, set before it starts (#35).
-- Fixed: `read`, `scan` and directory spools take MiniSEED's exact rates, as the Python package does, and `write_mseed` writes them (#30). It refuses a rate that would be read back moving a sample by a nanosecond or more, which a trace of one record was let by.
+- Fixed: `read`, `scan` and directory spools take MiniSEED's exact rates, as the Python package does, and `write_mseed` writes them (#30).
 - `Backend::Lazy`, by `Patch::set_backend` or `Spool::set_backend`: the methods of a patch check their arguments and state their result at the call, and compute when its samples are first used, whatever the dtype. `Backend::Memory`, as before, is the default. `Patch::is_pending` and `Data::is_pending` tell what waits, and `Error::Step` names the step that fails.
 - `Patch::computed`: a processing step of a caller's own, computed when the patch's methods are.
 - `Data::in_place` asks only that nothing writes the samples while they are read: during a call on what is made of them, or while a view lives. It asked that nothing write them for as long as any patch made of them lived, which no holder of another library's array can promise.

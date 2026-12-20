@@ -44,24 +44,27 @@ MSEED, SAC = (
 )
 # Those of which dascore's first patch is a part of dasrust's.
 JOINED = {*FILES[0].JOINED, *FILES[0].OVERLAPPING}
-# Those of them a version does not hold: text, and in version 2 times, a
-# rate and codes past its fields; in SAC a code not ASCII, and in version 6
-# a step of a third of a second. And a source held twice over a window, whose
-# rows are of one id.
+# Those of them a version does not hold: text, and in version 2 a year and
+# codes past its fields; in SAC a code not ASCII. And a source held twice over
+# a window, whose rows are of one id.
 TWICE = {"repeated", "repeated_record", "repeated_records"}
 REFUSED = {
     ("miniSEED", 2): {
         "v2_text",
         "v3_text",
-        "uneven_rate",
         "year_1678",
-        "after_nsterror_v3",
         "extended_ids",
         *TWICE,
     },
     ("miniSEED", 3): {"v2_text", "v3_text", *TWICE},
-    ("SAC", 6): {"padded_text", "v7_big", "v7_little"},
+    ("SAC", 6): {"padded_text"},
     ("SAC", 7): {"padded_text"},
+}
+# Those whose times it holds to a hundredth of a step: a rate of 33.3333 Hz, a
+# start between two microseconds and a step of a third of a second.
+NEAR = {
+    ("miniSEED", 2): {"uneven_rate", "after_nsterror_v3"},
+    ("SAC", 6): {"v7_big", "v7_little"},
 }
 
 
@@ -87,13 +90,18 @@ def traces(data, stations=("STA",), start=START, step=np.timedelta64(10, "ms")):
     return dasrust.Patch(data=data, coords=coords, dims=("channel", "time"))
 
 
-def same(read, wrote, dtype=None):
-    """A patch read is the one written: samples, times and codes."""
+def same(read, wrote, dtype=None, near=False):
+    """A patch read is the one written: samples, times, or where `near` those
+    to a hundredth of a step, and codes.
+    """
     data = np.asarray(wrote.data).astype(dtype or wrote.data.dtype)
     assert read.data.dtype == data.dtype
     np.testing.assert_array_equal(read.data, data)
     times = [p.coords.get_array("time") for p in (read, wrote)]
-    np.testing.assert_array_equal(*times)
+    if near:
+        assert np.abs(times[0] - times[1]).max() <= wrote.coords.step("time") / 100
+    else:
+        np.testing.assert_array_equal(*times)
     for name in CODES:
         codes = [p.coords.get_array(name).tolist() for p in (read, wrote)]
         assert codes[0] == codes[1]
@@ -172,22 +180,25 @@ class TestMseed:
             # the publication version no patch states
             assert trace.stats.mseed.dataquality == "D"
 
-    def test_obspy_counts_rounded_times(self, tmp_path):
-        """The records of a rounded rate, which obspy joins and counts the times
-        of by it, are written up to where that is half a step off.
+    def test_obspy_counts_a_drifting_clock(self, tmp_path):
+        """Records that each state their samples' times to a hundredth of a step
+        are joined by obspy, which counts the times by the rate stated, as it
+        does a recorder's.
         """
         path = tmp_path / "out.mseed"
         step = np.timedelta64(9_999_991, "ns")
         data = np.zeros(600_000, "int32")
-        with pytest.raises(ValueError, match="version 3 holds them"):
-            API.write_mseed(traces(data, step=step), path, round_times=True)
-        data = data[:500_000]
-        API.write_mseed(traces(data, step=step), path, round_times=True)
+        patch = traces(data, step=step)
+        API.write_mseed(patch, path)
         (trace,) = obspy.read(str(path))
         assert (trace.stats.npts, trace.stats.sampling_rate) == (data.size, 100.0)
         last = START + (data.size - 1) * step
-        off = abs(trace.stats.endtime.ns - last.astype("int64"))
-        assert 0.4 < off / step.astype("int64") <= 0.5
+        off = trace.stats.endtime.ns - last.astype("int64")
+        assert 0.5 < off / step.astype("int64") < 0.6
+        # it is off by more than a fifth, so the step is fitted to the end
+        times = dasrust.read(path)[0].get_array("time")
+        off = times - patch.get_array("time")
+        assert np.abs(off).max() <= step / 100
 
     @pytest.mark.filterwarnings("ignore::UserWarning")
     def test_obspy_reads_no_version_three(self, tmp_path):
@@ -222,7 +233,7 @@ class TestMseed:
     @pytest.mark.parametrize("case", MSEED)
     def test_rewritten(self, tmp_path, case, version):
         """The first patch of every file `test_mseed` writes, written again,
-        is read as it was, or refused.
+        is read as it was, or near it, or refused.
         """
         source, path = tmp_path / "in.mseed", tmp_path / "out.mseed"
         source.write_bytes(MSEED[case]())
@@ -234,8 +245,10 @@ class TestMseed:
             if lib is dc and case in JOINED:
                 continue
             first = lib.read(source)[0]
-            same(read, first)
-            for name in ("sample_rate", "mseed_publication_version"):
+            near = case in NEAR["miniSEED", 2] and version == 2
+            same(read, first, near=near)
+            kept = ("sample_rate", "mseed_publication_version")
+            for name in kept[near:]:
                 assert getattr(read.attrs, name) == getattr(first.attrs, name)
 
 
@@ -303,7 +316,7 @@ class TestSac:
     @pytest.mark.parametrize("case", SAC)
     def test_rewritten(self, tmp_path, case, version):
         """Every file `test_sac` writes, written again, is read as it was,
-        or refused.
+        or near it, or refused.
         """
         source, path = tmp_path / "in.sac", tmp_path / "out.sac"
         SAC[case](source)
@@ -311,4 +324,4 @@ class TestSac:
         if refused(API.write_sac, source, path, "SAC", version, case):
             return
         for read in readers(path):
-            same(read, first)
+            same(read, first, near=case in NEAR["SAC", 6] and version == 6)

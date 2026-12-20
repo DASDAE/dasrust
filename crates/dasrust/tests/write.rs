@@ -2,7 +2,7 @@
 //! back: what a file gives is what it was given, or it is not written.
 #![cfg(feature = "readers")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dasrust::{
@@ -11,6 +11,7 @@ use dasrust::{
 };
 use dasrust_core::coords::build;
 use dasrust_core::values::{Column, Frac, TimeTy, TimeUnit};
+use libmseed::{ParseFlags, Record};
 
 /// 2024-01-02T03:04:05.5.
 const START: i64 = 1_704_164_645_500_000_000;
@@ -256,56 +257,43 @@ fn version_three_holds_nanoseconds_and_long_codes() {
 }
 
 #[test]
-fn times_version_two_does_not_hold_are_refused_or_rounded() {
-    let mut out = vec![];
-    let patch = traces(walk(9_000), &[A], START + 123, hz(100));
-    let refused = why(patch.write_mseed_to(&mut out, &Mseed::default()));
-    assert_eq!(
-        refused,
-        "channel 0, FDSN:XX_STA_00_H_H_Z: its sample 0 is at 2024-01-02 03:04:05.500000123, off \
-         the microsecond version 2 holds; version 3 holds it, or round_times rounds it"
-    );
+fn times_version_two_does_not_hold_are_written_near_them() {
     let dir = Dir::new();
-    let path = dir.file("rounded.mseed");
-    let round = Mseed::default().round_times(true);
-    patch.write_mseed(&path, &round).unwrap();
-    let back = lone(&path);
-    assert_eq!(times(&back)[0], START);
-    assert_eq!(values::<i32>(&back), walk(9_000));
-    // 99.99923456 Hz is no ratio a record holds
+    let path = dir.file("out.mseed");
+    // a start between two microseconds, and 99.99923456 Hz, no ratio a
+    // record holds
     let odd = Ratio::new(1_000_000_000i128 * 100_000_000, 9_999_923_456);
-    let patch = traces(walk(9_000), &[A], START, odd);
-    let refused = why(patch.write_mseed_to(&mut out, &Mseed::default()));
-    assert!(refused.contains("its rate of 99.99923456 Hz would be read back as"));
-    round_trip::<i32>(&patch, &Mseed::default().version(3));
+    for (start, step) in [(START + 123, hz(100)), (START, odd)] {
+        let patch = traces(walk(9_000), &[A], start, step);
+        patch.write_mseed(&path, &Mseed::default()).unwrap();
+        let back = lone(&path);
+        assert_eq!(values::<i32>(&back), walk(9_000));
+        assert!(apart(&times(&back), &times(&patch)) < 10_000);
+        round_trip::<i32>(&patch, &Mseed::default().version(3));
+    }
+    // stated as 100 Hz, 100.00009 Hz is a hundredth of a step off after
+    // 11,111 samples, where a record of this length has room for 100,000
+    let long = fast(0, 100_000);
+    long.write_mseed(&path, &Mseed::default().record_length(65_536))
+        .unwrap();
+    let most = records(&path, 65_536).iter().map(|r| r.1).max();
+    assert!((10_000..11_111).contains(&most.unwrap()), "{most:?}");
+    // at 2 MHz, a microsecond is two steps
+    let round = Mseed::default().round_times(true);
+    let quick = trace(vec![0i32; 9], A, START + 499, Ratio::from(500));
+    let refused = why(quick.write_mseed_to(&mut vec![], &round));
+    assert!(
+        refused.contains("off the microsecond version 2 holds by more than half a step; version 3"),
+        "{refused}"
+    );
+    round_trip::<i32>(&quick, &Mseed::default().version(3));
     let fast = traces(walk(90), &[A], START, Ratio::new(2_000_000_000, 100_001));
-    let refused = why(fast.write_mseed_to(&mut out, &round));
+    let refused = why(fast.write_mseed_to(&mut vec![], &round));
     assert!(
         refused.contains("version 2 does not hold it, where 3 may: "),
         "{refused}"
     );
     round_trip::<i32>(&fast, &Mseed::default().version(3));
-    patch.write_mseed(&path, &round).unwrap();
-    assert_eq!(values::<i32>(&lone(&path)), walk(9_000));
-}
-
-#[test]
-fn a_rate_nanoseconds_off_is_refused() {
-    // steps that, in double precision, are nanoseconds off by the last
-    // sample, of one record and of several
-    let recurring = Ratio::new(9_000_000_000_000_001, 3);
-    for (step, count) in [
-        (Ratio::from(10_000_000_000_000_001), 300),
-        (recurring, 300),
-        (recurring, 2_000),
-    ] {
-        let patch = trace(vec![0.5f64; count], A, START, step);
-        let refused = why(patch.write_mseed_to(&mut vec![], &Mseed::default().version(3)));
-        assert!(
-            refused.contains("which moves its times by a nanosecond or more over its"),
-            "{step}: {refused}"
-        );
-    }
 }
 
 #[test]
@@ -346,24 +334,55 @@ fn fast(from: i64, count: usize) -> Patch {
     trace(vec![0i32; count], A, start, step)
 }
 
+/// Each record of a version 2 file, all of one length: its start, and its samples and rate.
+fn records(path: &Path, length: usize) -> Vec<(i64, u64, f64)> {
+    let raw = std::fs::read(path).unwrap();
+    (raw.chunks(length))
+        .map(|raw| {
+            let record = Record::parse(raw, ParseFlags::empty()).unwrap();
+            let rate = record.sample_rate_hz();
+            (record.start_time.as_nanos(), record.sample_count, rate)
+        })
+        .collect()
+}
+
 #[test]
-fn a_rounded_rate_keeps_every_sample_in_place() {
-    let round = Mseed::default().round_times(true);
-    let long = fast(0, 600_000);
-    assert_eq!(
-        why(long.write_mseed_to(&mut vec![], &round)),
-        "channel 0, FDSN:XX_STA_00_H_H_Z: rounded to the microsecond and to a rate of 100.0 Hz, \
-         its times would move by more than half its step of 0.0099999910000081 s by the last \
-         sample; version 3 holds them"
-    );
-    fast(0, 500_000)
-        .write_mseed_to(&mut vec![], &round)
-        .unwrap();
+fn a_drifting_clock_is_written_by_its_records() {
     let dir = Dir::new();
     let path = dir.file("out.mseed");
-    long.write_mseed(&path, &Mseed::default().version(3))
-        .unwrap();
-    assert_eq!(times(&lone(&path)), times(&long));
+    let drifts = |rate, count, parts: i128| {
+        let step = hz(rate) * Ratio::new(1_000_000 + parts, 1_000_000);
+        trace(vec![0i32; count], A, START, step)
+    };
+    for patch in [
+        // far from the rate stated by its end, and near it
+        fast(0, 600_000),
+        fast(0, 100_000),
+        // an hour or more of clocks that lose some parts in a million
+        drifts(100, 360_000, 20),
+        drifts(20, 72_000, 4),
+        drifts(1, 40_000, 10),
+    ] {
+        let given = times(&patch);
+        let step = (given[1] - given[0]) as u64;
+        patch.write_mseed(&path, &Mseed::default()).unwrap();
+        let mut at = 0;
+        for (start, count, rate) in records(&path, 4096) {
+            let last = at + count as usize - 1;
+            let ends = start + ((count - 1) as f64 / rate * 1e9) as i64;
+            let off = start.abs_diff(given[at]).max(ends.abs_diff(given[last]));
+            assert!(off <= step / 100, "{off} ns at {at}");
+            at = last + 1;
+        }
+        assert_eq!(at, given.len());
+        // the reader keeps the rate stated where that is within a fifth of a
+        // step by the end
+        assert!(apart(&times(&lone(&path)), &given) <= step / 5 + step / 100);
+        patch
+            .write_mseed(&path, &Mseed::default().version(3))
+            .unwrap();
+        assert_eq!(times(&lone(&path)), given);
+    }
 }
 
 #[cfg(feature = "spool")]
@@ -425,8 +444,16 @@ fn patches_read_back_as_one_are_on_one_grid() {
         ),
         "{refused}"
     );
-    let refused = why(write(1, &exact.clone().version(3)));
-    assert!(refused.contains(", 1 ns off their times"), "{refused}");
+    // a hundredth of a step, in either version
+    for version in [2, 3] {
+        let options = exact.clone().version(version);
+        for off in [2_000, -100_000] {
+            write(off, &options).unwrap();
+            assert_eq!(shapes(), [500]);
+        }
+        let refused = why(write(101_000, &options));
+        assert!(refused.contains(", 101000 ns off their times"), "{refused}");
+    }
     write(4_000_000, &exact.clone().round_times(true)).unwrap();
     assert_eq!(shapes(), [500]);
     // a gap, and an overlap
@@ -794,9 +821,10 @@ fn a_spool_is_written_to_one_file() {
     let none = Spool::new([]).unwrap();
     let refused = why(none.write_mseed(&path, &Mseed::default()));
     assert_eq!(refused, "the spool has no members");
-    let bad = Spool::new([later(START, A), later(START + 5, B)]).unwrap();
+    let long = later(START, ["XX", "STATION", "00", "HHZ"]);
+    let bad = Spool::new([later(START, A), long]).unwrap();
     let refused = why(bad.write_mseed(&path, &Mseed::default()));
-    assert!(refused.starts_with("member 1: channel 0, "), "{refused}");
+    assert!(refused.starts_with("member 1: channel 0: "), "{refused}");
     assert_eq!(read(&path).unwrap().len(), 4);
     // a rate of 3.3333333333333335 Hz, as a double, is 10/3 Hz joined too
     let slow = |start, count| trace(walk(count), A, start, Ratio::from(300_000_000));
@@ -877,22 +905,24 @@ fn sac_gives_back_samples_times_and_codes() {
 
 #[test]
 fn a_step_float32_does_not_hold_goes_to_version_seven() {
-    let patch = trace(vec![0.5f32; 50], A, START, hz(30));
+    // 5 parts in 10^8 off: a hundredth of a step after 200,000 samples
+    let patch = |count: usize| trace(vec![0.5f32; count], A, START, hz(30));
     let dir = Dir::new();
     let path = dir.file("out.sac");
+    let off = |patch: &Patch| apart(&times(&lone(&path)), &times(patch));
+    let (short, long) = (patch(50), patch(300_000));
+    short.write_sac(&path, &Sac::default()).unwrap();
+    assert!(off(&short) < 100);
     assert_eq!(
-        why(patch.write_sac(&path, &Sac::default())),
+        why(long.write_sac(&path, &Sac::default())),
         "channel 0, XX.STA.00.HHZ: its step of 0.03333333333333333 s would be read back as \
          0.033333335 s; version 7 holds it in double precision, or round_times rounds it"
     );
-    patch.write_sac(&path, &Sac::default().version(7)).unwrap();
-    assert_eq!(times(&lone(&path)), times(&patch));
-    patch
-        .write_sac(&path, &Sac::default().round_times(true))
+    long.write_sac(&path, &Sac::default().version(7)).unwrap();
+    assert_eq!(off(&long), 0);
+    long.write_sac(&path, &Sac::default().round_times(true))
         .unwrap();
-    let (back, given) = (times(&lone(&path)), times(&patch));
-    assert_eq!(back[0], given[0]);
-    assert!(back.iter().zip(&given).all(|(a, b)| a.abs_diff(*b) < 100));
+    assert!((333_333..16_666_666).contains(&off(&long)));
 }
 
 #[test]
@@ -1074,17 +1104,6 @@ fn any(rng: &mut Rng) -> Patch {
     patch.iselect(&[("time", window)]).unwrap()
 }
 
-/// What one patch of one trace holds, written and read: the samples of its
-/// pieces in order, and their times.
-fn pieces<T: Element>(path: &PathBuf) -> (Vec<T>, Vec<i64>) {
-    let mut patches = read(path).unwrap();
-    patches.sort_by_key(|p| times(p)[0]);
-    (
-        patches.iter().flat_map(values::<T>).collect(),
-        patches.iter().flat_map(times).collect(),
-    )
-}
-
 /// How far apart times are, at the most.
 fn apart(read: &[i64], given: &[i64]) -> u64 {
     assert_eq!(read.len(), given.len());
@@ -1104,40 +1123,51 @@ fn what_is_written_reads_back_whatever_it_is() {
         let Ok(Some(Label::Duration(step))) = patch.coordinate("time").unwrap().step() else {
             panic!("no step");
         };
+        let step = step as u64;
+        // what a sample may be off as its record states it, or as SAC does
+        let hundredth = (step / 100).max(1_000) + 2;
         for round in [false, true] {
+            let version = rng.one(&[2, 3]);
             let options = Mseed::default()
-                .version(rng.one(&[2, 3]))
+                .version(version)
                 .record_length(rng.one(&[256, 512, 4096, 65_536]))
                 .round_times(round);
-            // exact times are read in one piece, to the last label's
-            // nanosecond; rounded ones within half a step
-            let most = if round { step as u64 / 2 + 2 } else { 1 };
+            // version 2 is read by the rate stated within a fifth of a step
+            let most = match version {
+                2 => step / 5 + hundredth,
+                _ => 1,
+            };
             // a new file each time: one written over is flushed to the disk
             let _ = std::fs::remove_file(&path);
             match patch.write_mseed(&path, &options) {
                 Ok(()) => {
                     written[0][usize::from(round)] += 1;
-                    let (back, labels) = pieces::<i32>(&path);
-                    assert_eq!(back, ints, "seed {seed}");
-                    let off = apart(&labels, &given);
+                    let back = lone(&path);
+                    assert_eq!(values::<i32>(&back), ints, "seed {seed}");
+                    let off = apart(&times(&back), &given);
                     assert!(off <= most, "seed {seed}: {off} ns of {step}, {options:?}");
-                    assert!(round || read(&path).unwrap().len() == 1, "seed {seed}");
                 }
                 Err(Error::Unwritable { .. }) => {}
                 Err(e) => panic!("seed {seed}: {e}"),
             }
+            let version = rng.one(&[6, 7]);
             let options = Sac::default()
-                .version(rng.one(&[6, 7]))
+                .version(version)
                 .round_samples(true)
                 .round_times(round);
+            let most = match (version, round) {
+                (7, _) => 1,
+                (_, true) => step / 2 + 2,
+                (_, false) => hundredth,
+            };
             let _ = std::fs::remove_file(&path);
             match patch.write_sac(&path, &options) {
                 Ok(()) => {
                     written[1][usize::from(round)] += 1;
-                    let (back, labels) = pieces::<f32>(&path);
+                    let back = lone(&path);
                     let singles: Vec<f32> = ints.iter().map(|&x| x as f32).collect();
-                    assert_eq!(back, singles, "seed {seed}");
-                    let off = apart(&labels, &given);
+                    assert_eq!(values::<f32>(&back), singles, "seed {seed}");
+                    let off = apart(&times(&back), &given);
                     assert!(off <= most, "seed {seed}: {off} ns of {step}, {options:?}");
                 }
                 Err(Error::Unwritable { .. }) => {}

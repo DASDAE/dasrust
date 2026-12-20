@@ -47,8 +47,15 @@ impl Patch {
     ///
     /// What the version does not hold is refused (`Error::Unwritable`),
     /// saying what would hold it: codes too long, integers past 32 bits,
-    /// uneven times, and times off the microsecond in version 2 unless
-    /// `Mseed::round_times` is set.
+    /// and uneven times.
+    ///
+    /// Version 2 states each record's start to the microsecond and the rate
+    /// to some seven digits. Its records are cut where a sample would be
+    /// more than a hundredth of a step off its time, or a microsecond where
+    /// that is more. `read` keeps the rate stated where the recording ends
+    /// within a fifth of a step of it, so the labels of a patch whose clock
+    /// drifted, its step fitted when it was read, can come back up to a
+    /// fifth of a sample off. Version 3 gives them back exactly.
     ///
     /// ```no_run
     /// use dasrust::Mseed;
@@ -80,8 +87,10 @@ impl Patch {
     ///
     /// Refused (`Error::Unwritable`), saying what would hold them: several
     /// channels, float64 samples and integers float32 does not hold unless
-    /// `Sac::round_samples` is set, and a step float32 does not hold in
-    /// version 6 unless `Sac::round_times` is set.
+    /// `Sac::round_samples` is set, and times read back more than a
+    /// hundredth of a step off, or a microsecond where that is more, as a
+    /// long trace's may be in version 6, whose step is a float32, unless
+    /// `Sac::round_times` is set.
     pub fn write_sac(&self, path: impl AsRef<Path>, options: &Sac) -> Result<()> {
         Pending::write(path.as_ref(), |out| sac_patch(self, options, out))?.commit()
     }
@@ -133,8 +142,9 @@ impl Spool {
     ///
     /// Members of one source that touch in time are read back as one
     /// recording, and those that overlap as one each, every sample there.
-    /// Those less than half a step from touching are refused unless
-    /// `round_times` is set: read as one, the later is off its times.
+    /// Those that touch to more than a hundredth of a step, or a
+    /// microsecond where that is more, and less than half a step are refused
+    /// unless `round_times` is set: read as one, the later is off its times.
     /// Each member's samples are read when it is written, and let go. One
     /// whose selection left it no sample is passed over, as `iter` does,
     /// but one a directory's file no longer holds is an error.

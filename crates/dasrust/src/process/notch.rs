@@ -14,7 +14,7 @@ use super::rate::sampling_rate;
 use super::units::pints_along;
 use super::{PLACED, by_float, refused};
 use crate::coords::Number;
-use crate::data::Data;
+use crate::data::{Data, dtype_of};
 use crate::error::Result;
 use crate::patch::Patch;
 
@@ -70,10 +70,12 @@ impl Patch {
             Filtfilt::of_section(axis, section).ok_or_else(unstable)
         });
         let filters = filters.collect::<Result<Vec<_>>>()?;
-        let data = notched(self.data(), &filters)?;
+        let (coords, made) = (self.coords().clone(), dtype_of(self.data().float()?));
         let call = Call::new("notch_filter", "1.1").given("q", q);
         let call = (given.into_iter()).fold(call, |call, (dim, at)| call.given(dim, at));
-        self.processed(self.attrs(), self.coords().clone(), data, &call)
+        self.processed(self.attrs(), coords, &call, made, move |data| {
+            notched(data, &filters)
+        })
     }
 
     /// The axis of a dimension, and the section of a notch along it.

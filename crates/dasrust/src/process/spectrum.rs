@@ -30,7 +30,7 @@ use super::units::pints;
 use super::{PLACED, by_float, refused};
 use crate::attrs::{Attrs, Value};
 use crate::coords::MAX_INDEX_RUNS;
-use crate::data::Data;
+use crate::data::{Data, dtype_of};
 use crate::error::Result;
 use crate::patch::Patch;
 
@@ -169,7 +169,7 @@ impl Patch {
             let padded = dims.iter().map(|dim| (dim.as_str(), "fft".into()));
             self.named(&padded.collect::<Vec<_>>())?;
         }
-        let (mut dense, mut float) = self.data().numbers()?;
+        let float = self.data().number()?;
         let pads = match options.pad {
             true => extra(held, &dims)?,
             false => vec![0; dims.len()],
@@ -185,17 +185,20 @@ impl Patch {
         let attrs = self.spectral_attrs(&dims)?;
         // the integral over the samples' places, in whatever order they are
         let step: f64 = steps.iter().map(|step| step.as_f64().abs()).product();
-        for (dim, pad) in dims.iter().zip(&pads).rev() {
+        let ops = dims.iter().zip(&pads).rev().map(|(dim, pad)| {
             let op = Spectral::Dft {
                 pad: (0, *pad),
                 real: real.as_ref() == Some(dim),
                 // scaled once transformed along every one
                 step: if *dim == dims[0] { step } else { 1.0 },
             };
-            (dense, float) = transformed(&dense, float, held.axis(dim)?, &op)?;
-        }
-        let data = Data::made(dense, float)?;
-        self.processed(&attrs, coords, data, &call)
+            Ok((held.axis(dim)?, op))
+        });
+        let ops = ops.collect::<Result<Vec<_>>>()?;
+        let made = dtype_of(float_after(float, &ops));
+        self.processed(&attrs, coords, &call, made, move |data| {
+            transformed(data.numbers()?, &ops)
+        })
     }
 
     /// The inverse of `dft` (`Patch.idft`), along the dimensions named, as
@@ -259,10 +262,8 @@ impl Patch {
             };
             step *= own.abs();
         }
-        let (mut dense, mut float) = match dims.is_empty() {
-            true => self.data().numbers()?,
-            false => complexes(self.data())?,
-        };
+        let float = self.data().number()?;
+        let mut ops = vec![];
         for ((dim, new), size) in dims.iter().zip(&news).zip(&sizes) {
             let op = Spectral::Idft {
                 real: real.as_ref() == Some(dim),
@@ -270,15 +271,24 @@ impl Patch {
                 size: Some(*size),
                 keep: Some((0, coords.coord(new)?.length()?)),
             };
-            (dense, float) = transformed(&dense, float, held.axis(dim)?, &op)?;
+            ops.push((held.axis(dim)?, op));
         }
         let mut attrs = self.attrs_along(dims.iter(), false)?;
         if let Some(kind) = attrs.get("_pre_dft_data_type").cloned() {
             attrs = attrs.restated("data_type", kind);
         }
         let attrs = attrs.without(&["_pre_dft_data_type", "_dft_output", "_dft_padded"]);
-        let data = Data::made(dense, float)?;
-        self.processed(&attrs, coords, data, &call)
+        let made = match ops.is_empty() {
+            true => float,
+            false => float_after(float.complex(), &ops),
+        };
+        self.processed(&attrs, coords, &call, dtype_of(made), move |data| {
+            let samples = match ops.is_empty() {
+                true => data.numbers()?,
+                false => complexes(data)?,
+            };
+            transformed(samples, &ops)
+        })
     }
 
     /// The attrs of a spectrum along these dimensions (`_get_dft_attrs`).
@@ -305,13 +315,24 @@ pub(super) fn complexes(data: &Data) -> Result<(Dense, Float)> {
     Ok((made, float.complex()))
 }
 
-/// `op` run along an axis of samples of `float`, and the float it makes.
+/// The float these transforms make of samples of `float`.
+fn float_after(float: Float, ops: &[(usize, Spectral)]) -> Float {
+    ops.iter().fold(float, |float, (_, op)| op.float_out(float))
+}
+
+/// Transforms, each along an axis, run in turn on samples of a float.
 pub(super) fn transformed(
-    dense: &Dense,
-    float: Float,
-    axis: usize,
-    op: &Spectral,
-) -> Result<(Dense, Float)> {
+    (mut dense, mut float): (Dense, Float),
+    ops: &[(usize, Spectral)],
+) -> Result<Data> {
+    for (axis, op) in ops {
+        (dense, float) = transform(&dense, float, *axis, op)?;
+    }
+    Data::made(dense, float)
+}
+
+/// `op` run along an axis of samples of `float`, and the float it makes.
+fn transform(dense: &Dense, float: Float, axis: usize, op: &Spectral) -> Result<(Dense, Float)> {
     let made = op.float_out(float);
     if dense.size() == 0 {
         let mut shape = dense.shape().to_vec();

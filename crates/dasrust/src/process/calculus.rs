@@ -24,7 +24,7 @@ use super::rate::{Spaced, spaced, unsegmented};
 use super::{PLACED, by_float, refused};
 use crate::attrs::{Attrs, Value};
 use crate::coords::MAX_INDEX_RUNS;
-use crate::data::Data;
+use crate::data::{Data, dtype_of};
 use crate::error::Result;
 use crate::patch::Patch;
 
@@ -113,31 +113,14 @@ impl Patch {
                 return Err(refused(Kind::Value, message));
             }
         }
+        let coords = self.coords().clone();
         if axes.is_empty() {
-            return self.processed(&attrs, self.coords().clone(), self.data().apart()?, &call);
+            return self.processed(&attrs, coords, &call, self.dtype().clone(), Data::apart);
         }
-        let (mut dense, float) = self.data().floats()?;
-        for Along1 { axis, spaced, .. } in &axes {
-            let out = match (spaced, float) {
-                (&Spaced::Step(dx, wide), _) => {
-                    let spacing = Spacing { dx, wide };
-                    let op = Along::Differentiate { spacing, step };
-                    missing::along(&op, *axis, &dense, float)
-                }
-                (Spaced::Labels(labels), _) => by_float!(float, T => {
-                    lanes::view::<T>(&dense)
-                        .map(|x| calculus::derivative_over(&x, *axis, labels, step))
-                        .map(lanes::dense_of)
-                }),
-            };
-            dense = out.expect(PLACED);
-        }
-        self.processed(
-            &attrs,
-            self.coords().clone(),
-            Data::made(dense, float)?,
-            &call,
-        )
+        let made = dtype_of(self.data().float()?);
+        self.processed(&attrs, coords, &call, made, move |data| {
+            differentiated(data, &axes, step)
+        })
     }
 
     /// The integral along a dimension, or along several in turn, by the
@@ -157,14 +140,17 @@ impl Patch {
             false => self.coords().clone(),
         };
         let attrs = self.calculated(&axes, false)?;
-        let data = match axes.is_empty() {
-            true => self.data().apart()?,
-            false => integrated(self.data(), &axes, options.definite)?,
-        };
+        let definite = options.definite;
         let call = Call::new("integrate", "1.4")
             .given("dim", dims.arg())
-            .option("definite", options.definite, false);
-        self.processed(&attrs, coords, data, &call)
+            .option("definite", definite, false);
+        if axes.is_empty() {
+            return self.processed(&attrs, coords, &call, self.dtype().clone(), Data::apart);
+        }
+        let made = dtype_of(self.data().float()?);
+        self.processed(&attrs, coords, &call, made, move |data| {
+            integrated(data, &axes, definite)
+        })
     }
 
     /// The dimensions a call names.
@@ -220,6 +206,27 @@ fn calculated_type(kind: &str, dim: &str, derivative: bool) -> Option<String> {
         (along == dim && from == kind).then_some(to)
     });
     found.map(str::to_string)
+}
+
+/// The data differentiated along each axis in turn.
+fn differentiated(data: &Data, axes: &[Along1], step: usize) -> Result<Data> {
+    let (mut dense, float) = data.floats()?;
+    for Along1 { axis, spaced, .. } in axes {
+        let out = match spaced {
+            &Spaced::Step(dx, wide) => {
+                let spacing = Spacing { dx, wide };
+                let op = Along::Differentiate { spacing, step };
+                missing::along(&op, *axis, &dense, float)
+            }
+            Spaced::Labels(labels) => by_float!(float, T => {
+                lanes::view::<T>(&dense)
+                    .map(|x| calculus::derivative_over(&x, *axis, labels, step))
+                    .map(lanes::dense_of)
+            }),
+        };
+        dense = out.expect(PLACED);
+    }
+    Data::made(dense, float)
 }
 
 /// The data integrated along each axis in turn, summed in float64 and

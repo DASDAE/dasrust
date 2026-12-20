@@ -44,6 +44,24 @@ pub fn alone<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Whether this thread is of a pool: one that waits for another thread
+/// takes no jobs, also not those the other waits for.
+pub fn worker() -> bool {
+    #[cfg(threaded)]
+    return rayon::current_thread_index().is_some();
+    #[cfg(not(threaded))]
+    false
+}
+
+/// Whether this thread is of a pool other than the engine's: one whose jobs
+/// it goes on to take while it waits for the engine's threads.
+pub fn guest() -> bool {
+    #[cfg(threaded)]
+    return worker() && (started().is_none() || !threaded::member());
+    #[cfg(not(threaded))]
+    worker()
+}
+
 /// Whether a kernel splits `n` items across the pool: past `PARALLEL`,
 /// outside a job kept to its thread, and where the pool has threads to
 /// split them across, started (rayon's own pool would take them otherwise).
@@ -228,6 +246,11 @@ mod threaded {
         Ok(())
     }
 
+    /// Whether this thread is one of the pool's.
+    pub fn member() -> bool {
+        parallel().is_some_and(|pool| pool.current_thread_index().is_some())
+    }
+
     /// The pool to split work across, None for one thread.
     pub fn parallel() -> Option<Arc<rayon::ThreadPool>> {
         if super::threads() > 1 { pool() } else { None }
@@ -361,6 +384,17 @@ mod tests {
         );
         assert!(out);
         assert_eq!(done.into_inner(), 8);
+    }
+
+    #[test]
+    #[cfg(threaded)]
+    fn a_guest_is_of_another_pool() {
+        assert!(!worker() && !guest());
+        let other = rayon::ThreadPoolBuilder::new().num_threads(1).build();
+        assert!(other.unwrap().install(guest));
+        if let Some(own) = threaded::parallel() {
+            assert!(own.install(|| worker() && !guest()));
+        }
     }
 
     #[test]

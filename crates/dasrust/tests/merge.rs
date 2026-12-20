@@ -6,9 +6,9 @@
 #![cfg(feature = "spool")]
 
 use dasrust::{
-    Attrs, Conflict, Data, Error, Kind, Label, Labels, MAX_SHIFT, Merge, Missing, Patch, Query,
-    Range, Ratio, Result, Samples, Spool, Tolerance, Value, coordinate, exact_time, labels,
-    manager, range,
+    Attrs, Conflict, Data, End, Error, Kind, Label, Labels, MAX_SHIFT, Merge, Missing, Patch,
+    Query, Range, Ratio, Result, Samples, Spool, Tolerance, Value, array, coordinate, exact_time,
+    labels, manager, range,
 };
 
 const T0: i64 = 1_700_000_000_000_000_000;
@@ -576,6 +576,153 @@ fn a_merge_is_one_by_the_default_options() {
     );
 }
 
+/// A `(channel, time)` patch of these stations' channels, with no attrs: `n`
+/// samples from sample `start` of a 100 Hz grid, `late` nanoseconds after
+/// it, each valued by its sample number and its station.
+fn network(stations: &[&str], start: i64, n: usize, late: i64) -> Patch {
+    let time = exact_time(T0 + start * STEP + late, Ratio::from(STEP as i128), n).unwrap();
+    let channel = range(0i64, 1, stations.len(), None).unwrap();
+    let coords = vec![
+        ("channel", None, channel),
+        ("time", None, time),
+        ("station", Some("channel"), labels(stations).unwrap()),
+    ];
+    let valued = |station: &&str| {
+        let base = 1000 * i64::from(station.as_bytes()[0]);
+        (start..start + n as i64).map(move |k| (base + k) as f32)
+    };
+    let values: Vec<f32> = stations.iter().flat_map(valued).collect();
+    Patch::new(
+        Data::from_vec(values, vec![stations.len(), n]).unwrap(),
+        manager(&["channel", "time"], coords).unwrap(),
+        Attrs::new(),
+    )
+    .unwrap()
+}
+
+/// The stations of each patch and the first and last of its samples.
+fn held(patches: &[Patch]) -> Vec<(String, usize, f32, f32)> {
+    let one = |patch: &Patch| {
+        let station = patch.coordinate("station").unwrap().labels().unwrap();
+        let Some(Labels::Text(names)) = station else {
+            panic!("text");
+        };
+        let values = samples(patch);
+        let n = patch.shape()[1];
+        (names.concat(), n, values[0], *values.last().unwrap())
+    };
+    patches.iter().map(one).collect()
+}
+
+/// Stations that start within a fifth of a step of each other, or half a
+/// second apart, each merge whole, as their labels tell them apart (#41).
+#[test]
+fn stations_merge_apart_by_their_labels() {
+    let stations = [("A", 0), ("B", 2_000_000), ("C", 500_000_000)];
+    let halves = [0, 100];
+    let parts: Vec<Patch> = (halves.iter())
+        .flat_map(|&from| stations.map(|(name, late)| network(&[name], from, 100, late)))
+        .collect();
+    let by = Merge::default().group(["station"]);
+    let out = merge_by(&parts, &by).unwrap();
+    assert!(out.iter().all(|patch| !patch.is_loaded()));
+    let expected = [("A", 65_000.0), ("B", 66_000.0), ("C", 67_000.0)]
+        .map(|(name, first)| (name.to_string(), 200, first, first + 199.0));
+    assert_eq!(held(&out), expected);
+    // and merged again, over the first merge's members
+    let again = Spool::new(parts.clone())
+        .and_then(|spool| spool.merge_with("time", &by)?.merge_with("time", &by))
+        .unwrap();
+    let again: Vec<Patch> = again.iter().collect::<Result<_>>().unwrap();
+    assert_eq!(held(&again), expected);
+}
+
+/// The labels of a patch count as one: those of other stations between the
+/// same first and last, in another order, or fewer, stay apart.
+#[test]
+fn patches_of_several_stations_merge_by_all_their_labels() {
+    let by = Merge::default().group(["station"]);
+    let merged = |then: &[&str]| {
+        let parts = [
+            network(&["A", "B", "D"], 0, 100, 0),
+            network(then, 100, 100, 0),
+        ];
+        shapes(&merge_by(&parts, &by).unwrap())
+    };
+    assert_eq!(merged(&["A", "B", "D"]), [[3, 200]]);
+    for other in [["A", "C", "D"], ["B", "A", "D"]] {
+        assert_eq!(merged(&other), [[3, 100], [3, 100]]);
+    }
+    assert_eq!(merged(&["A", "D"]), [[3, 100], [2, 100]]);
+    // a selection's labels are those it keeps
+    let parts = [
+        network(&["A", "B", "D"], 0, 100, 0),
+        network(&["A", "B", "C"], 100, 100, 0),
+    ];
+    let spool = Spool::new(parts).unwrap();
+    for (last, shape) in [(1, vec![vec![2, 200]]), (2, vec![vec![3, 100]; 2])] {
+        let rows = Query::Range(Range::new(End::Int(0), End::Int(last)));
+        for kept in [
+            spool.select(&[("channel", rows)]),
+            spool.iselect(&[("channel", Samples::Range(Some(0), Some(last + 1)))]),
+        ] {
+            let kept = kept.unwrap().merge_with("time", &by).unwrap();
+            let kept: Vec<Patch> = kept.iter().collect::<Result<_>>().unwrap();
+            assert_eq!(shapes(&kept), shape);
+        }
+    }
+}
+
+/// Labels and attrs may be named together; an attr that is not named is one
+/// members must agree on, as ever.
+#[test]
+fn labels_and_attrs_group_together() {
+    let shot = |patch: Patch, k: i64| patch.update_attrs([("shot", k)]).unwrap();
+    let parts = [
+        shot(network(&["A"], 0, 100, 0), 1),
+        shot(network(&["A"], 100, 100, 0), 1),
+        shot(network(&["A"], 200, 100, 0), 2),
+    ];
+    let out = merge_by(&parts, &Merge::default().group(["shot", "station"])).unwrap();
+    assert_eq!(shapes(&out), [[1, 200], [1, 100]]);
+    let out = merge_by(&parts, &Merge::default().group(["station"]));
+    assert!(out.unwrap_err().to_string().contains("shot"));
+    // a coordinate's labels are text, and along a dimension not merged
+    for (name, why) in [
+        ("channel", "do not exist"),
+        ("station", "lies along 'channel'"),
+    ] {
+        let spool = Spool::new(parts.clone()).unwrap();
+        let refused = spool.merge_with("channel", &Merge::default().group([name]));
+        let refused = refused.map(|_| ()).unwrap_err();
+        assert_eq!(refused.kind(), Some(Kind::InvalidSpoolQuery));
+        assert!(refused.to_string().contains(why), "{refused}");
+    }
+}
+
+/// A merge by stations of a merge by stations, after a selection by
+/// samples, whose outputs' rows do not state the stations it keeps.
+#[test]
+fn stations_merge_again_after_a_selection_by_samples() {
+    let parts = [
+        network(&["A", "B"], 0, 100, 0),
+        network(&["C", "B"], 0, 100, 2_000_000),
+        network(&["A", "B"], 100, 100, 0),
+    ];
+    let by = Merge::default().group(["station"]);
+    let spool = Spool::new(parts).unwrap();
+    let first = spool
+        .iselect(&[("channel", Samples::Range(Some(0), Some(1)))])
+        .unwrap();
+    let once = first.merge_with("time", &by).unwrap();
+    for merged in [once.clone(), once.merge_with("time", &by).unwrap()] {
+        let merged: Vec<Patch> = merged.iter().collect::<Result<_>>().unwrap();
+        let expected = [("A", 200, 65_000.0), ("C", 100, 67_000.0)]
+            .map(|(name, n, first)| (name.to_string(), n, first, first + n as f32 - 1.0));
+        assert_eq!(held(&merged), expected);
+    }
+}
+
 /// A seam a step and a third wide joins under a `max_shift` past a third,
 /// or a tolerance of two steps; a gap of a sample needs that tolerance.
 #[test]
@@ -587,6 +734,211 @@ fn seams_join_by_max_shift_and_tolerance() {
     let gapped = [trace("A", 0, 10), trace("A", 11, 10)];
     let tolerated = merge_by(&gapped, &Merge::default().tolerance(Tolerance::Steps(2.0)));
     assert_eq!(shapes(&tolerated.unwrap()), [[1, 20]]);
+}
+
+/// A patch of `n` samples `step` apart, of nanoseconds over `den`, from
+/// `first` on.
+fn stepped(first: i64, (step, den): (i64, i64), n: usize) -> Patch {
+    let time = exact_time(first, Ratio::new(step.into(), den.into()), n).unwrap();
+    let coords = manager(&["time"], vec![("time", None, time)]).unwrap();
+    Patch::new(
+        Data::from_vec(vec![0f32; n], vec![n]).unwrap(),
+        coords,
+        Attrs::new(),
+    )
+    .unwrap()
+}
+
+/// The times of a patch in nanoseconds.
+fn times(patch: &Patch) -> Vec<i64> {
+    match patch.coordinate("time").unwrap().labels().unwrap() {
+        Some(Labels::Time(times)) => times,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The spool of these patches merged under a `max_drift`, and the most its
+/// patches' times are off their members', in nanoseconds, each member
+/// following the one before in the order given.
+fn drifted(parts: &[Patch], most: Option<f64>) -> (Spool, Vec<i64>) {
+    let mut options = Merge::default();
+    options.max_drift = most;
+    let merged = Spool::new(parts.to_vec())
+        .unwrap()
+        .merge_with("time", &options)
+        .unwrap();
+    let own: Vec<i64> = parts.iter().flat_map(times).collect();
+    let mut from = 0;
+    let off = merged.iter().map(|patch| {
+        let times = times(&patch.unwrap());
+        let here = &own[from..from + times.len()];
+        from += times.len();
+        let off = times.iter().zip(here).map(|(a, b)| (a - b).abs());
+        off.max().unwrap()
+    });
+    let off = off.collect();
+    (merged, off)
+}
+
+/// Two days of one clock, each file's step fitted to its own drift: one
+/// patch where a step of movement is allowed, saying how far labels moved,
+/// and two where less is than any one step needs.
+#[test]
+fn files_of_a_clock_that_drifts_join_within_a_max_drift() {
+    const DAY: usize = 100_000;
+    // the first gains 2 samples in a day, the second 4
+    let (one, two) = ((STEP * 99_998, 100_000), (STEP * 99_996, 100_000));
+    let first = stepped(T0, one, DAY);
+    let then = T0 + STEP * 99_998;
+    let days = [first, stepped(then, two, DAY)];
+    let (merged, off) = drifted(&days, Some(1.0));
+    assert_eq!(merged.len().unwrap(), 1);
+    let [shift] = merged.label_shifts().unwrap().unwrap()[..] else {
+        panic!("one patch");
+    };
+    // the one even step is off most where the files meet, by half of the
+    // two samples their drifts differ by
+    assert!((0.99..1.000001).contains(&shift), "{shift}");
+    assert!(
+        (off[0] as f64 / STEP as f64 - shift).abs() < 1e-3,
+        "{off:?}"
+    );
+    // no one step keeps every label within 0.6 of a step
+    let (merged, off) = drifted(&days, Some(0.6));
+    assert_eq!(merged.len().unwrap(), 2);
+    assert_eq!(off, [0, 0]);
+    assert_eq!(merged.label_shifts().unwrap().unwrap(), [0.0, 0.0]);
+    // one does within 0.8, though the even one does not
+    let (merged, off) = drifted(&days, Some(0.8));
+    assert_eq!(merged.len().unwrap(), 1);
+    assert!(off[0] <= 8 * STEP / 10 + 1, "{off:?}");
+    // dascore's rule joins them whatever it moves
+    assert_eq!(drifted(&days, None).0.len().unwrap(), 1);
+    assert_eq!(Spool::new(days).unwrap().label_shifts().unwrap(), None);
+}
+
+/// The bound counts over a whole patch: 99 Hz after 100 Hz joins for as
+/// many samples as it lets labels move, and parts close in drift join until
+/// their sum passes it.
+#[test]
+fn a_max_drift_counts_over_the_whole_patch() {
+    let rates = |n: usize| {
+        let then = T0 + STEP * n as i64;
+        [
+            stepped(T0, (STEP, 1), n),
+            stepped(then, (1_000_000_000, 99), n),
+        ]
+    };
+    let count = |parts: &[Patch], most| drifted(parts, most).0.len().unwrap();
+    let moved = drifted(&rates(1000), None)
+        .0
+        .label_shifts()
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(moved[..], [off] if (5.0..5.1).contains(&off)),
+        "{moved:?}"
+    );
+    assert_eq!(count(&rates(1000), Some(1.0)), 2);
+    assert_eq!(count(&rates(20), Some(1.0)), 1);
+    // each a fifth of a step after the one before ends, all on 100 Hz
+    let late = |k: i64| stepped(T0 + k * (100 * STEP + STEP / 5), (STEP, 1), 100);
+    let parts: Vec<Patch> = (0..6).map(late).collect();
+    for (most, sizes) in [
+        (None, vec![600]),
+        (Some(0.2), vec![600]),
+        (Some(0.05), vec![100; 6]),
+        (Some(0.0), vec![100; 6]),
+        (Some(f64::INFINITY), vec![600]),
+    ] {
+        let (merged, off) = drifted(&parts, most);
+        let found: Vec<usize> = merged.iter().map(|p| p.unwrap().shape()[0]).collect();
+        assert_eq!(found, sizes, "{most:?}");
+        let most = most.unwrap_or(1.0).min(1.0) * STEP as f64 + 1.0;
+        assert!(off.iter().all(|&ns| ns as f64 <= most), "{off:?}");
+    }
+    // along numbers too, and a gap a tolerance closes is movement as well
+    let far = [along(0, 10, "m"), along(11, 10, "m")];
+    let gapped = |most| {
+        let options = Merge::default().tolerance(Tolerance::Steps(2.0));
+        let options = options.max_drift(most);
+        let merged = Spool::new(far.to_vec())?.merge_with("distance", &options)?;
+        merged.iter().collect::<Result<Vec<_>>>()
+    };
+    assert_eq!(shapes(&gapped(1.0).unwrap()), [[20]]);
+    assert_eq!(shapes(&gapped(0.2).unwrap()), [[10], [10]]);
+    // a member of two runs counts with both
+    let marks = |text: &[&str]| ("mark", Some("time"), labels(text).unwrap());
+    let time = exact_time(T0, Ratio::from(STEP as i128), 7).unwrap();
+    let marked = vec![
+        ("time", None, time),
+        marks(&["Y", "Y", "N", "Y", "Y", "Y", "Y"]),
+    ];
+    let data = Data::from_vec(vec![0f32; 7], vec![7]).unwrap();
+    let marked = Patch::new(data, manager(&["time"], marked).unwrap(), Attrs::new()).unwrap();
+    let kept = marked
+        .select(&[("mark", Query::Equal("Y".into()))])
+        .unwrap();
+    assert_eq!(kept.shape(), [6]);
+    let options = Merge::default()
+        .tolerance(Tolerance::Steps(2.0))
+        .max_drift(1.0);
+    let merged = Spool::new([kept])
+        .unwrap()
+        .merge_with("time", &options)
+        .unwrap();
+    let shifts = merged.label_shifts().unwrap().unwrap();
+    assert!(
+        matches!(shifts[..], [off] if (off - 0.5).abs() < 1e-6),
+        "{shifts:?}"
+    );
+    for wrong in [-1.0, f64::NAN] {
+        let message = gapped(wrong).unwrap_err().to_string();
+        assert!(message.contains("max_drift must be a number of steps"));
+    }
+}
+
+/// Whatever the members' steps, lengths and seams, no label of a merged
+/// patch is further from its member's than the bound, and `label_shifts`
+/// says how far the furthest is.
+#[test]
+fn a_max_drift_holds_for_any_members() {
+    let mut state = 7u64;
+    let mut random = |below: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % below
+    };
+    let mut joined = 0;
+    for _ in 0..300 {
+        let most = [0.05, 0.2, 0.5, 1.0, 2.5][random(5) as usize];
+        let spread = [10, 1_000, 100_000][random(3) as usize];
+        let mut start = T0;
+        let mut parts = vec![];
+        for _ in 0..2 + random(6) {
+            let step = STEP + random(2 * spread) as i64 - spread as i64;
+            let n = 1 + random(400);
+            // (up to a tenth of a step off where the one before it ends)
+            let late = random(2_000_000) as i64 - 1_000_000;
+            start += if parts.is_empty() { 0 } else { late };
+            parts.push(stepped(start, (step, 1), n as usize));
+            start += step * n as i64;
+        }
+        let (merged, off) = drifted(&parts, Some(most));
+        joined += parts.len() - merged.len().unwrap();
+        let shifts = merged.label_shifts().unwrap().unwrap();
+        for (patch, (off, shift)) in merged.iter().zip(off.into_iter().zip(shifts)) {
+            let times = times(&patch.unwrap());
+            let count = (times.len() - 1).max(1) as f64;
+            let step = (times.last().unwrap() - times[0]) as f64 / count;
+            let step = if step > 0.0 { step } else { STEP as f64 };
+            // (a label is a whole nanosecond)
+            assert!(off as f64 <= most * step + 2.0, "{off} past {most}");
+            assert!((off as f64 - shift * step).abs() <= 2.0, "{off}, {shift}");
+        }
+    }
+    assert!(joined > 300, "{joined}");
 }
 
 /// Options dascore refuses are refused with its message as it plans.
@@ -677,6 +1029,59 @@ fn windows_are_cut_of_what_joins() {
         panic!("a length past nanoseconds");
     };
     assert_eq!(error.kind(), Some(Kind::Parameter));
+}
+
+/// Samples alone, stating no step, joined down a dimension keep their
+/// labels in windows too, as do the labels riding them.
+#[test]
+fn windows_of_single_samples_run_down_their_grid() {
+    let one = |held: &[f64]| {
+        let names: Vec<String> = held.iter().map(|x| format!("M{x}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let coords = vec![
+            ("distance", None, array(held, &[held.len()], None).unwrap()),
+            ("mark", Some("distance"), labels(&names).unwrap()),
+        ];
+        let coords = manager(&["distance"], coords).unwrap();
+        let held: Vec<f32> = held.iter().map(|&x| x as f32).collect();
+        let data = Data::from_vec(held.clone(), vec![held.len()]).unwrap();
+        let attrs: Attrs = [("top", Value::from(names[0]))].into_iter().collect();
+        Patch::new(data, coords, attrs).unwrap()
+    };
+    let spool = Spool::new([one(&[2.0]), one(&[5.0, 4.0, 3.0]), one(&[1.0])]).unwrap();
+    let held = |options: &Merge| -> Vec<(Vec<f32>, Vec<f64>, String)> {
+        let merged = spool.merge_with("distance", options).unwrap();
+        let each = |made: Result<Patch>| {
+            let patch = made.unwrap();
+            let labels = |name| patch.coordinate(name).unwrap().labels().unwrap().unwrap();
+            let (Labels::Float(at), Labels::Text(marks)) = (labels("distance"), labels("mark"))
+            else {
+                panic!("numbers and text");
+            };
+            (samples(&patch), at, marks.concat())
+        };
+        merged.iter().map(each).collect()
+    };
+    let down = |labels: &[f64]| {
+        let marks = labels.iter().map(|x| format!("M{x}")).collect();
+        let held = labels.iter().map(|&x| x as f32).collect();
+        (held, labels.to_vec(), marks)
+    };
+    let whole = [down(&[5.0, 4.0, 3.0, 2.0, 1.0])];
+    let joined = Merge::default().conflict(Conflict::KeepFirst);
+    assert_eq!(held(&joined), whole);
+    let windows = joined.clone().length(2.0).overlap(1.0);
+    let cut = [[5.0, 4.0], [4.0, 3.0], [3.0, 2.0], [2.0, 1.0]].map(|x| down(&x));
+    assert_eq!(held(&windows), cut);
+    // the first member, whose attrs are kept, is the top one where none
+    // states a step; where some do, the lowest one, as dascore's
+    let first = |options: &Merge| -> Vec<Value> {
+        let merged = spool.merge_with("distance", options).unwrap();
+        let top = |p: Result<Patch>| p.unwrap().attrs().get("top").unwrap().clone();
+        merged.iter().map(top).collect()
+    };
+    assert_eq!(first(&joined), ["M1"].map(Value::from));
+    assert_eq!(first(&windows), ["M5", "M5", "M2", "M2"].map(Value::from));
 }
 
 /// Text is refused as the planner refuses it, not cut by its labels.

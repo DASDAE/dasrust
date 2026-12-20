@@ -9,8 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dasrust::{
-    Coordinate, Decode, End, Error, Kind, Merge, Open, Patch, Query, Range, Spool, Tolerance,
-    Value, coordinates, read,
+    Attrs, Coordinate, Data, Decode, End, Error, Kind, Labels, Merge, Mseed, Open, Patch, Query,
+    Range, Ratio, Spool, Tolerance, Value, coordinates, exact_time, labels, manager, range, read,
 };
 
 /// `tests/data/mseed_small.py` writes it: two stations of 300 samples at
@@ -512,6 +512,10 @@ fn a_directory_merges_as_a_spool_of_its_members_does() {
     let wide = spool.merge_with("time", &joined).unwrap();
     assert_eq!(wide.len().unwrap(), 2);
     same_members(&wide, &memory.merge_with("time", &joined).unwrap());
+    // and stations merge apart by their labels as by their tags
+    let by = Merge::default().group(["station"]);
+    let apart = spool.merge_with("time", &by).unwrap();
+    same_members(&apart, &merged);
     // so does the spool of an open that read nothing
     let reopened = Spool::open(&dir).unwrap();
     assert_eq!(reopened.scanned(), 0);
@@ -640,4 +644,52 @@ fn an_unwritable_directory_is_indexed_in_the_map_given() {
         .filter(|n| n.starts_with(".dasrust_index_") && n.ends_with(".sqlite3"))
         .collect();
     assert_eq!(held.len(), 1, "{held:?}");
+}
+
+/// Patches of several stations, whose index rows state the first and the
+/// last label only, merge by the labels their files hold.
+#[test]
+fn files_of_several_stations_merge_by_their_labels() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dasrust-index-labels");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let second = |k: i64| MSEED_START + k * SECOND;
+    for (k, names) in [(0, "ABD"), (1, "ABD"), (2, "ACD")] {
+        let time = exact_time(second(k), Ratio::from(i128::from(SECOND / 100)), 100).unwrap();
+        let names: Vec<&str> = names.split("").filter(|name| !name.is_empty()).collect();
+        let on = Some("channel");
+        let coords = vec![
+            ("channel", None, range(0i64, 1, 3, None).unwrap()),
+            ("time", None, time),
+            ("network", on, labels(&["XX"; 3]).unwrap()),
+            ("station", on, labels(&names).unwrap()),
+            ("location", on, labels(&["00"; 3]).unwrap()),
+            ("seed_channel", on, labels(&["HHZ"; 3]).unwrap()),
+        ];
+        let coords = manager(&["channel", "time"], coords).unwrap();
+        let data = Data::from_vec(vec![k as i32; 300], vec![3, 100]).unwrap();
+        let patch = Patch::new(data, coords, Attrs::new()).unwrap();
+        let path = dir.join(format!("{k}.mseed"));
+        patch.write_mseed(&path, &Mseed::default()).unwrap();
+    }
+    let by = Merge::default().group(["network", "station"]);
+    let merged = Spool::open(&dir).unwrap().merge_with("time", &by).unwrap();
+    let found: Vec<_> = (merged.load_all().unwrap().iter())
+        .map(|p| {
+            let Some(Labels::Text(names)) = p.coordinate("station").unwrap().labels().unwrap()
+            else {
+                panic!("text")
+            };
+            let ends = p.view::<i32>().unwrap();
+            let ends = (*ends.first().unwrap(), *ends.last().unwrap());
+            (names.concat(), p.shape().to_vec(), ends)
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("ABD".to_string(), vec![3, 200], (0, 1)),
+            ("ACD".to_string(), vec![3, 100], (2, 2)),
+        ]
+    );
 }

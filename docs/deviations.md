@@ -334,7 +334,7 @@ Tests: `tests/rust_api/test_merge.py::TestDeviations::test_units_needing_convers
 
 ### A merge declines data in several units
 
-Under `conflict="drop"` and `"keep_first"` dascore converts the data of members stated in other units to the first one's. The Rust API converts no data until L5, so it declines the merge when planning. It also declines, when it is read, an output some of whose members state no data units, which dascore gives the first units stated.
+Under `conflict="drop"` and `"keep_first"` dascore converts the data of members stated in other units to the first one's. The Rust API converts no data until L5, so it declines the merge when planning. It also declines, when it is read, an output some of whose members state no data units, which dascore gives the first units stated, and one whose members' units a coordinate named `data` hides from the planner.
 
 Test: `tests/rust_api/test_merge.py::TestConflict::test_units_of_the_data`.
 
@@ -361,6 +361,12 @@ Test: `tests/rust_api/test_merge.py::TestDeviations::test_coordinates_keep_the_f
 Where a member's attrs hold no `data_id`, the merged patch holds none, where dascore gives it a random one, as for select (above).
 
 Test: `tests/rust_api/test_merge.py::TestDeviations::test_a_member_of_no_data_id_makes_none`.
+
+### A merge leaves out a dropped attr of a format's own
+
+Under `conflict="drop"` an attr the members disagree on is left out. Where it is a field of the members' own attrs class, as a format's reader gives them, dascore's merged attrs hold it at that class's default; a Rust patch holds attrs of no class, and its merge leaves the attr out. The fields of `PatchAttrs` are at their defaults in both.
+
+Test: `tests/rust_api/test_merge.py::TestDeviations::test_a_dropped_attr_of_a_class_has_no_default`.
 
 ### A merge does not warn of the coordinates its policy settles
 

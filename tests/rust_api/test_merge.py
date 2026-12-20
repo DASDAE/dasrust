@@ -8,6 +8,7 @@ the Rust API declines (`docs/deviations.md`, "The Rust API").
 
 import warnings
 
+import dascore
 import numpy as np
 import pytest
 from dascore.exceptions import AttributeMergeError, CoordMergeError
@@ -838,9 +839,37 @@ class TestConflict:
             _assert_options([two, one], conflict=conflict)
 
     def test_dimensions(self, conflict):
-        """Another dimension that differs is refused by every policy."""
-        other = _trace(10, 10).update_coords(channel=np.array([5]))
-        _assert_options([_trace(0, 10), other], conflict=conflict)
+        """Another dimension that differs is refused by every policy: here
+        the channels a selection by a rider leaves are others in each.
+        """
+        patches = [
+            _beside(_channels(0, 4), lat=[1, 1, 0, 1]),
+            _beside(_channels(0, 4), lat=[1, 0, 1, 1]),
+        ]
+        later = patches[1].get_coord("time").values + np.timedelta64(100, "ms")
+        patches[1] = patches[1].update_coords(time=later)
+        spool = dasrust.spool(patches).select(lat=(1, 2))
+        with pytest.raises(CoordMergeError, match="no conflict policy") as python:
+            spool.chunk(time=None, conflict=conflict)[0]
+        after = [("merge", "time", {"conflict": conflict})]
+        with pytest.raises(CoordMergeError) as rust:
+            RUST.spool(patches, [({"lat": (1, 2)}, False)], after=after)
+        assert str(rust.value) == str(python.value)
+
+    def test_cell_edges(self, conflict):
+        """The edges of a dimension's cells go with its grid, but one edge
+        alone is a coordinate like another.
+        """
+        patches = []
+        for start in (0.0, 1.0):
+            patch = _floats(start, 4)
+            time = patch.get_coord("time").values
+            edges = {"time_start": ("time", time), "time_stop": ("time", time + 0.2)}
+            patches.append(patch.update_coords(**edges))
+        _assert_options(patches, conflict=conflict)
+        patches[1] = patches[1].drop_coords("time_stop")
+        _assert_options(patches, conflict=conflict)
+        _assert_options(patches[::-1], conflict=conflict)
 
     def test_rows(self, conflict):
         """The merged spool's rows hold the attrs its patches do, for a
@@ -896,8 +925,12 @@ class TestConflict:
         after = [("merge", "time", {"conflict": conflict})]
         with pytest.raises(ValueError, match="would be converted"):
             RUST.spool([speed, finer], [], after=after)
-        with pytest.raises(ValueError, match="would be given the others'"):
+        with pytest.raises(ValueError, match="unlike data units, or some none"):
             RUST.spool([speed, none], [], after=after)
+        # a coordinate named so hides the units from the planner
+        hidden = [_beside(p, data=[2.0]) for p in (speed, finer)]
+        with pytest.raises(ValueError, match="unlike data units, or some none"):
+            RUST.spool(hidden, [], after=after)
 
 
 class TestConfig:
@@ -965,6 +998,21 @@ class TestDeviations:
         assert python.attrs.data_id
         (out,) = _rust(patches)
         assert out["attrs"]["data_id"] == ""
+
+    def test_a_dropped_attr_of_a_class_has_no_default(self):
+        """An attr of a model's own, left out by `drop`, is at its default in
+        Python, whose models hold every field; a Rust patch holds no model.
+        """
+
+        class Gained(dascore.PatchAttrs):
+            gain: float = 1.0
+
+        patches = [_trace(10 * k, 10).new(attrs=Gained(gain=k + 2.0)) for k in range(2)]
+        (python,) = dasrust.spool(patches).chunk(time=None, conflict="drop")
+        assert python.attrs.gain == 1.0
+        after = [("merge", "time", {"conflict": "drop"})]
+        (rust,) = RUST.spool(patches, [], after=after)[1]
+        assert "gain" not in rust["attrs"]
 
     def test_settled_coordinates_do_not_warn(self):
         """A coordinate left out by a policy is left out with no warning."""

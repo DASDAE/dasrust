@@ -13,7 +13,7 @@ use dasrust_core::values::text::py_list;
 use crate::attrs::{Attrs, Value, base_attrs};
 use crate::error::Result;
 use crate::ids;
-use crate::patch::{null, values_equal};
+use crate::patch::{Patch, null, values_equal};
 
 /// The ids and the names they had before, which a merge stamps anew
 /// (`_DROPPED_IDS`).
@@ -103,9 +103,14 @@ fn validated(base: &[(&str, Value)], kept: Vec<(&str, Value)>) -> Vec<(Arc<str>,
     out
 }
 
-/// Whether the attrs state a value of `name`.
-pub(crate) fn states(attrs: &Attrs, name: &str) -> bool {
-    attrs.get(name).is_some_and(|v| !missing(v))
+/// Whether the members hold one value of an attr, or none does.
+pub(crate) fn agree(members: &[Patch], name: &str) -> bool {
+    let value = |p: &Patch| p.attrs().get(name).filter(|v| !missing(v)).cloned();
+    let first = value(&members[0]);
+    members[1..].iter().all(|p| match (&first, &value(p)) {
+        (Some(a), Some(b)) => values_equal(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    })
 }
 
 /// An attr nobody recorded (`_is_missing`): null, NaN, NaT, or "".

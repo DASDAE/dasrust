@@ -612,8 +612,7 @@ fn options_dascore_refuses_are_refused_as_it_refuses_them() {
     );
 }
 
-/// What members disagree on is left out, or the first one's kept; a
-/// dimension they disagree on is refused whatever the policy.
+/// What members disagree on is left out, or the first one's kept.
 #[test]
 fn a_conflict_is_settled_by_its_policy() {
     let part = |start: i64, gain: f64| {

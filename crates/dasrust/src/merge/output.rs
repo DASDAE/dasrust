@@ -156,10 +156,8 @@ fn merged(
         );
         return Err(Error::unmerged(why));
     }
-    let stating = |p: &Patch| attrs::states(p.attrs(), "data_units");
-    let unlike = members.iter().any(stating) && !members.iter().all(stating);
-    if unlike && plan.conflict != Conflict::Raise {
-        let why = "some of its members state no data units, which would be given the others'";
+    if plan.conflict != Conflict::Raise && !attrs::agree(&members, "data_units") {
+        let why = "its members state unlike data units, or some none, which would be converted";
         return Err(Error::unmerged(why));
     }
     let axis = members[0].coords().axis(dim)?;
@@ -226,7 +224,6 @@ fn merged_coords(
     let dim = plan.dim.as_str();
     let keep_first = plan.conflict == Conflict::KeepFirst;
     let first = members[0].coords();
-    let edges = on_grid.and(first.cell_edges(dim)).map_or(vec![], Vec::from);
     let held = |p: &Patch, e: &Entry| {
         p.coords()
             .entry(&e.name)
@@ -234,6 +231,11 @@ fn merged_coords(
             .cloned()
     };
     let shared = |e: &Entry| members[1..].iter().all(|p| held(p, e).is_some());
+    let edges = on_grid.and(first.cell_edges(dim)).filter(|names| {
+        let both = |e: &&Entry| names.contains(&e.name);
+        first.entries.iter().filter(both).all(shared)
+    });
+    let edges = edges.map_or(vec![], Vec::from);
     let off = |e: &Entry| e.dims.iter().all(|d| d != dim);
     let carried = (first.entries.iter())
         .filter(|e| !edges.contains(&e.name))

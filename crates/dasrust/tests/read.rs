@@ -147,6 +147,76 @@ fn a_scan_of_a_replaced_file_loads_the_file_there_now() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_file_not_opened_to_load_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = written("closed.mseed");
+    let _ = std::fs::remove_file(&path);
+    std::fs::copy(MSEED, &path).unwrap();
+    let patches = scan(&path).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&path).is_ok() {
+        return; // root reads it all the same
+    }
+    let Err(Error::Io(e)) = patches[0].load() else {
+        panic!("not an I/O error");
+    };
+    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(e.to_string().starts_with(path.to_str().unwrap()), "{e}");
+}
+
+/// Writes miniSEED 2 at 99.98 Hz, whose records start between microseconds,
+/// so each reads as a patch of its own; the second's samples have a code
+/// Steim-2 lacks.
+#[cfg(feature = "spool")]
+fn damaged(path: &Path) {
+    let mut record = Record::new("FDSN:XX_STA_00_H_H_Z", NsTime::from_nanos(MSEED_START));
+    record.sample_rate = 99.98;
+    record.samples = Some(Samples::Int32((0..5_001).map(|i| i % 100).collect()));
+    let options = PackOptions {
+        format: Some(FormatVersion::V2),
+        record_length: Some(512),
+        flush: true,
+        ..Default::default()
+    };
+    let mut raw = record.pack(&options).unwrap();
+    // the second frame's third word: nibble 10 with dnib 00
+    let frame = &mut raw[1][64 + 64..];
+    frame[0] = frame[0] & !0b1100 | 0b1000;
+    frame[8] &= 0b0011_1111;
+    std::fs::write(path, raw.concat()).unwrap();
+}
+
+#[cfg(feature = "spool")]
+#[test]
+fn a_damaged_record_in_a_joined_patch_is_named() {
+    let path = written("damaged.mseed");
+    damaged(&path);
+    let patches = read(&path).unwrap();
+    assert!(patches.len() > 2, "{}", patches.len());
+    let alone = patches[1].load().unwrap_err().to_string();
+    let named = format!("{} was not read: invalid Steim data", path.display());
+    assert!(alone.starts_with(&named), "{alone}");
+    let first = patches[0].clone();
+    let merged = dasrust::Spool::new(patches).unwrap().merge("time").unwrap();
+    let joined: Vec<Patch> = merged.iter().collect::<Result<_, _>>().unwrap();
+    let [joined] = &joined[..] else {
+        panic!("{} patches", joined.len());
+    };
+    assert_eq!(joined.load().unwrap_err().to_string(), alone);
+    // a window that does not reach it reads
+    let n = first.shape()[1] as i64;
+    let before = joined
+        .iselect(&[("time", dasrust::Samples::Range(None, Some(n)))])
+        .unwrap();
+    assert_eq!(
+        before.data().view::<i32>().unwrap(),
+        first.data().view::<i32>().unwrap()
+    );
+}
+
 #[test]
 fn a_scan_loads_no_data() {
     let patch = &scan(MSEED).unwrap()[0];

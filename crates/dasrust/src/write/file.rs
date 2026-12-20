@@ -6,7 +6,7 @@ use std::io::{self, BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, at};
 
 /// The numbers temporary files are named by in this process.
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -81,12 +81,6 @@ impl Write for Named<'_> {
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush().map_err(|e| at(self.path, e))
     }
-}
-
-/// An error of the file system's, naming the file.
-fn at(path: &Path, error: io::Error) -> io::Error {
-    let why = format!("{}: {error}", path.display());
-    io::Error::new(error.kind(), why)
 }
 
 /// Where a path leads: the file a link names, there or not, not the link;

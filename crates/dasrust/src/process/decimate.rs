@@ -16,7 +16,7 @@ use super::filter::{filtered, padded, unstable};
 use super::rate::unsegmented;
 use super::{PLACED, by_float, fits, refused, regridded};
 use crate::coords::MAX_INDEX_RUNS;
-use crate::data::Data;
+use crate::data::{Data, dtype_of};
 use crate::error::{Error, Result};
 use crate::patch::Patch;
 use crate::select::Indexer;
@@ -100,44 +100,57 @@ impl Patch {
         let held = Arc::new(self.coords().clone());
         let coords = reshape::decimate(&held, &[(dim.into(), step)], MAX_INDEX_RUNS)?;
         let mut coords = CoordManager::clone(&coords);
-        let every = |data: &Data| {
-            let whole = self.shape().iter().map(|&n| Indexer::Span(0..n));
-            let mut picks: Vec<Indexer> = whole.collect();
-            picks[axis] = Indexer::Positions((0..self.shape()[axis]).step_by(factor).collect());
-            data.taken(&picks)
+        let every = move |data: Data| {
+            let whole = data.shape().iter().map(|&n| Indexer::Span(0..n));
+            let mut every: Vec<Indexer> = whole.collect();
+            every[axis] = Indexer::Positions((0..data.shape()[axis]).step_by(factor).collect());
+            data.taken(&every)
         };
-        let data = match options.filter {
-            None => every(self.data())?,
-            Some(filter) => {
-                unsegmented(self.coords(), dim, "filtered decimate")?;
-                coords = regridded(coords, dim)?;
-                match filter {
-                    Antialias::Iir => every(&smoothed(self.data(), axis, factor)?)?,
-                    Antialias::Fir => weighed(self.data(), axis, factor)?,
-                }
-            }
-        };
+        if options.filter.is_some() {
+            unsegmented(self.coords(), dim, "filtered decimate")?;
+            coords = regridded(coords, dim)?;
+        }
         let filter = |of: &Decimate| of.filter.map_or(Arg::Null, |f| f.name().into());
         let call = Call::new("decimate", "1.0")
             .given(dim, given)
             .option("filter_type", filter(options), filter(&Decimate::default()))
             .option("copy", true, true);
-        self.processed(self.attrs(), coords, data, &call)
+        let (attrs, length) = (self.attrs(), self.shape()[axis]);
+        match options.filter {
+            None => {
+                let made = self.dtype().clone();
+                self.processed(attrs, coords, &call, made, move |data| every(data.clone()))
+            }
+            Some(Antialias::Iir) => {
+                let sections = smoothing(length, factor)?;
+                let made = dtype_of(self.data().float()?);
+                self.processed(attrs, coords, &call, made, move |data| {
+                    every(filtered(data, axis, &sections)?)
+                })
+            }
+            Some(Antialias::Fir) => {
+                let pass = weighing(axis, factor)?;
+                let made = dtype_of(self.data().float()?);
+                self.processed(attrs, coords, &call, made, move |data| {
+                    weighed(data, &pass, factor)
+                })
+            }
+        }
     }
 }
 
-/// The samples filtered as scipy's `decimate` filters them by default, but
-/// float32 ones in float64, as `pass_filter` filters them.
-fn smoothed(data: &Data, axis: usize, factor: usize) -> Result<Data> {
+/// The filter scipy's `decimate` runs by default, over lanes of `length`
+/// samples; float32 ones are run in float64, as `pass_filter` runs them.
+fn smoothing(length: usize, factor: usize) -> Result<Sections> {
     let designed = design::chebyshev(8, 0.05, 0.8 / factor as f64)?;
     let sections = Sections::new(designed, true).ok_or_else(|| failed(&unstable()))?;
-    padded(data.shape()[axis], sections.edge).map_err(|e| failed(&e))?;
-    filtered(data, axis, &sections)
+    padded(length, sections.edge).map_err(|e| failed(&e))?;
+    Ok(sections)
 }
 
-/// Every `factor`-th sample of those scipy's weights make of the samples
-/// and zeros past the ends.
-fn weighed(data: &Data, axis: usize, factor: usize) -> Result<Data> {
+/// scipy's weights of a factor, run over the samples and zeros past the
+/// ends.
+fn weighing(axis: usize, factor: usize) -> Result<Correlation> {
     if factor == 1 {
         let why = "Invalid cutoff frequency: frequencies must be greater than 0 and less than \
                    fs/2.";
@@ -145,13 +158,17 @@ fn weighed(data: &Data, axis: usize, factor: usize) -> Result<Data> {
     }
     let what = format!("The weights of a factor of {factor}");
     fits(factor.checked_mul(20), &what)?;
-    let pass = Correlation {
+    Ok(Correlation {
         axis,
         weights: design::windowed_sinc(10 * factor, 1.0 / factor as f64),
         mode: Mode::Constant,
         cval: 0.0,
         ends: None,
-    };
+    })
+}
+
+/// Every `factor`-th sample of those the weights make.
+fn weighed(data: &Data, pass: &Correlation, factor: usize) -> Result<Data> {
     let (dense, float) = data.floats()?;
     let out = by_float!(float, T => {
         let x = lanes::view::<T>(&dense).expect(PLACED);

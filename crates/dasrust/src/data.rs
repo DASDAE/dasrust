@@ -4,13 +4,17 @@
 //! Memory the caller holds (a numpy array, a `Vec`) is read where it lies:
 //! its recipe reads it as a memory source, and its array is the same bytes
 //! seen through an Arrow buffer that keeps the holder alive. A lazy recipe
-//! is filled once, when first viewed or loaded.
+//! is filled once, when first viewed or loaded. The samples a step makes of
+//! others' on the lazy backend have no recipe: the step waits in their
+//! cache, and runs once, when they are first viewed or loaded.
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::panic::AssertUnwindSafe;
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use arrow_buffer::{Buffer, MutableBuffer};
 use dasrust_core::error::{Error as CoreError, Kind};
@@ -27,7 +31,7 @@ use dasrust_core::lazy::join;
 use dasrust_core::lazy::output;
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{Memory, Region, Source};
-use dasrust_core::pool::locked;
+use dasrust_core::pool::{self, locked};
 use dasrust_core::values::{CoordDType, DType, FloatTy, IntTy, Opaque, Prim};
 use ndarray::{ArrayD, ArrayViewD, Axis, IxDyn, ShapeBuilder};
 
@@ -133,6 +137,16 @@ fn native<T: Element>() -> CoordDType {
     CoordDType::native(T::dtype())
 }
 
+/// The dtype samples of a float are held in.
+pub(crate) fn dtype_of(float: Float) -> CoordDType {
+    match float {
+        Float::F32 => native::<f32>(),
+        Float::F64 => native::<f64>(),
+        Float::C64 => native::<Complex<f32>>(),
+        Float::C128 => native::<Complex<f64>>(),
+    }
+}
+
 /// The native readers a read's data fills through: none without readers.
 #[cfg(feature = "readers")]
 type Readers = Arc<dasrust_core::io::kernels::Natives>;
@@ -140,9 +154,101 @@ type Readers = Arc<dasrust_core::io::kernels::Natives>;
 #[derive(Clone)]
 enum Readers {}
 
+/// When the methods of a patch compute (`Patch::set_backend`), as
+/// dascore's `set_backend` names it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Backend {
+    /// A method computes when it is called, and what it gives is in memory.
+    #[default]
+    Memory,
+    /// A method checks its arguments and states its result (coordinates,
+    /// attrs, shape and dtype) when it is called, whatever the dtype, and
+    /// computes the samples when they are first viewed or loaded.
+    Lazy,
+}
+
+/// Where samples come from.
+enum Origin {
+    /// A recipe, of an array in memory or of stored ones.
+    Recipe(Recipe),
+    /// A step, which waits in the cache until it has run, and the dtype it
+    /// makes.
+    Step(CoordDType),
+}
+
+/// A step over the samples of others, waiting to be run.
+struct Step {
+    name: Arc<str>,
+    /// What it takes, on the backend of memory: a step computes at once.
+    inputs: Vec<Data>,
+    run: Run,
+}
+
+type Run = Arc<dyn Fn(&[Data]) -> Result<Data> + Send + Sync>;
+
+impl Step {
+    /// The array the step makes, which is to be of this shape and dtype.
+    fn ran(&self, shape: &[usize], dtype: &CoordDType) -> Result<Dense> {
+        let made = || {
+            let made = stated((self.run)(&self.inputs)?, shape, dtype)?;
+            compact(made.loaded()?, dtype)
+        };
+        made().map_err(|why| why.in_step(&self.name))
+    }
+}
+
+impl Drop for Step {
+    /// The steps that only this one held go one after another: each within
+    /// the next, a long chain of them would take the thread's stack.
+    fn drop(&mut self) {
+        let mut inputs = std::mem::take(&mut self.inputs);
+        while let Some(data) = inputs.pop() {
+            let step = Arc::into_inner(data.loaded).and_then(|cache| locked(&cache.step).take());
+            if let Some(mut step) = step.and_then(Arc::into_inner) {
+                inputs.append(&mut step.inputs);
+            }
+        }
+    }
+}
+
+/// The array a step keeps: of a window of a larger one a copy, which lets
+/// the larger go. Its axes lie in memory in the order they did, which the
+/// kernels' sums follow, so that they add up to the same.
+fn compact(dense: &Dense, dtype: &CoordDType) -> Result<Dense> {
+    if dense.buffer().len() <= dense.size() * dense.itemsize() {
+        return Ok(dense.clone());
+    }
+    let mut order: Vec<usize> = (0..dense.shape().len()).collect();
+    order.sort_by_key(|&axis| Reverse(dense.strides()[axis].unsigned_abs()));
+    let mut back = order.clone();
+    (order.iter().enumerate()).for_each(|(at, &axis)| back[axis] = at);
+    let window = Data::of_dense(dense.clone(), dtype.clone())?;
+    let copy = Data::lazy(window.transposed(&order)?.recipe()?)?;
+    copy.load()?;
+    copy.transposed(&back)?.loaded().cloned()
+}
+
+/// What a step made, refused where it is not what was stated of it.
+fn stated(made: Data, shape: &[usize], dtype: &CoordDType) -> Result<Data> {
+    if made.shape() != shape {
+        return Err(Error::Shape {
+            expected: shape.to_vec(),
+            found: made.shape().to_vec(),
+        });
+    }
+    match made.dtype() == dtype {
+        true => Ok(made),
+        false => Err(Error::DType {
+            asked: dtype.name(),
+            held: made.dtype().name(),
+        }),
+    }
+}
+
 /// A patch's samples, lazy or in memory.
 pub struct Data {
-    recipe: Recipe,
+    origin: Origin,
     shape: Vec<usize>,
     /// The array in memory, shared by the data's clones.
     loaded: Arc<Cache>,
@@ -153,6 +259,7 @@ pub struct Data {
     /// by a read, narrowed by a slice, lost by a transpose or a take of
     /// positions.
     stored: Option<Stored>,
+    backend: Backend,
 }
 
 /// The window of an array a read stored, which dascore's `ArraySource`
@@ -209,11 +316,15 @@ impl Stored {
 impl Clone for Data {
     fn clone(&self) -> Data {
         Data {
-            recipe: self.recipe.slice(&[]),
+            origin: match &self.origin {
+                Origin::Recipe(recipe) => Origin::Recipe(recipe.slice(&[])),
+                Origin::Step(dtype) => Origin::Step(dtype.clone()),
+            },
             shape: self.shape.clone(),
             loaded: self.loaded.clone(),
             readers: self.readers.clone(),
             stored: self.stored.clone(),
+            backend: self.backend,
         }
     }
 }
@@ -228,14 +339,62 @@ impl Debug for Data {
     }
 }
 
-/// The array a data's samples make in memory, the caller's or the recipe
-/// filled: shared by the data's clones, so a fill by any is seen by all,
-/// and filled once.
+/// The array a data's samples make in memory, the caller's, the recipe
+/// filled or the step run: shared by the data's clones, so a fill by any is
+/// seen by all, and filled once.
 #[derive(Default)]
 struct Cache {
     dense: OnceLock<Dense>,
-    /// Held while the recipe fills, so clones viewing at once fill it once.
-    filling: Mutex<()>,
+    /// Who makes the array, so clones viewing at once make it once.
+    maker: Mutex<Option<Maker>>,
+    /// Told when a maker is done.
+    done: Condvar,
+    /// The step that makes the array, let go with its inputs once it has.
+    step: Mutex<Option<Arc<Step>>>,
+}
+
+/// A thread that makes an array: one of a pool, which makes it alone, or
+/// another, whose kernels may wait for a pool's threads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Maker {
+    Worker,
+    Other,
+}
+
+/// A cache's array to be made by this thread, until dropped.
+struct Making<'a>(&'a Cache, Maker);
+
+impl Cache {
+    /// This thread as the maker of the array, or None once another has made
+    /// it. A thread of a pool does not wait for one that is of none, which
+    /// may need it: it makes the array too, and the others of the pool wait
+    /// for it.
+    fn making(&self) -> Option<Making<'_>> {
+        let this = match pool::worker() {
+            true => Maker::Worker,
+            false => Maker::Other,
+        };
+        let mut maker = locked(&self.maker);
+        while self.dense.get().is_none() {
+            if maker.is_none() || (*maker, this) == (Some(Maker::Other), Maker::Worker) {
+                *maker = Some(this);
+                return Some(Making(self, this));
+            }
+            let waited = self.done.wait(maker);
+            maker = waited.unwrap_or_else(|e| e.into_inner());
+        }
+        None
+    }
+}
+
+impl Drop for Making<'_> {
+    fn drop(&mut self) {
+        let mut maker = locked(&self.0.maker);
+        if *maker == Some(self.1) {
+            *maker = None;
+        }
+        self.0.done.notify_all();
+    }
 }
 
 thread_local! {
@@ -304,13 +463,30 @@ impl Data {
 
     /// Samples a kernel made, of `float`.
     pub(crate) fn made(dense: Dense, float: Float) -> Result<Data> {
-        let dtype = match float {
-            Float::F32 => native::<f32>(),
-            Float::F64 => native::<f64>(),
-            Float::C64 => native::<Complex<f32>>(),
-            Float::C128 => native::<Complex<f64>>(),
-        };
-        Data::of_dense(dense, dtype)
+        Data::of_dense(dense, dtype_of(float))
+    }
+
+    /// The float `floats` gives these samples in, read or not; refused as
+    /// `floats` refuses them.
+    pub(crate) fn float(&self) -> Result<Float> {
+        match &self.dtype().dtype {
+            DType::Float(FloatTy::F32) => Ok(Float::F32),
+            DType::Float(FloatTy::F64) | DType::Int(_) | DType::Bool => Ok(Float::F64),
+            _ => {
+                let held = self.dtype().name();
+                let msg = format!("Data of {held} are not processed.");
+                Err(CoreError::text(Kind::Type, msg).into())
+            }
+        }
+    }
+
+    /// The float `numbers` gives these samples in, read or not.
+    pub(crate) fn number(&self) -> Result<Float> {
+        match self.dtype() {
+            dtype if *dtype == native::<Complex<f32>>() => Ok(Float::C64),
+            dtype if *dtype == native::<Complex<f64>>() => Ok(Float::C128),
+            _ => self.float(),
+        }
     }
 
     /// The samples as the kernels take them: float32 and float64 where they
@@ -318,34 +494,34 @@ impl Data {
     /// as float64, as numpy promotes them. Refused for any other. Lazy
     /// samples are read for the caller alone, and these data stay lazy.
     pub(crate) fn floats(&self) -> Result<(Dense, Float)> {
-        match &self.dtype().dtype {
-            DType::Float(FloatTy::F32) => Ok((self.apart()?.distinct::<f32>()?, Float::F32)),
-            DType::Float(FloatTy::F64) => Ok((self.apart()?.distinct::<f64>()?, Float::F64)),
+        let float = self.float()?;
+        let read = self.apart()?;
+        let dense = match &self.dtype().dtype {
+            DType::Float(FloatTy::F32) => read.distinct::<f32>()?,
+            DType::Float(FloatTy::F64) => read.distinct::<f64>()?,
             DType::Bool => {
-                let read = self.apart()?;
                 let held = lanes::view::<u8>(read.loaded()?);
                 // any byte but zero is true
                 let out = held.map(|x| lanes::dense_of(x.mapv(|b| (b != 0) as u8 as f64)));
-                Ok((out.ok_or_else(|| outside("Samples"))?, Float::F64))
+                out.ok_or_else(|| outside("Samples"))?
             }
             held => by_number!(held, T => {
                 // the arm for f64, taken above, casts it to itself
                 #[allow(clippy::unnecessary_cast)]
-                let out = self.apart()?.view::<T>()?.mapv(|v| v as f64);
-                Ok((lanes::dense_of(out), Float::F64))
-            }, _ => {
-                let held = self.dtype().name();
-                let msg = format!("Data of {held} are not processed.");
-                Err(CoreError::text(Kind::Type, msg).into())
-            }),
-        }
+                let out = read.view::<T>()?.mapv(|v| v as f64);
+                lanes::dense_of(out)
+            }, _ => unreachable!("samples `float` takes")),
+        };
+        Ok((dense, float))
     }
 
     /// These data in memory, read into a cache of their own where they are
     /// lazy, so a patch, and the spool it is of, does not keep what one
-    /// operation read.
+    /// operation read. What a step makes is kept, for as long as a patch
+    /// holds it: it is the step's work, not a read, that would be repeated.
     pub(crate) fn apart(&self) -> Result<Data> {
-        if self.is_loaded() {
+        if self.is_loaded() || matches!(self.origin, Origin::Step(_)) {
+            self.load()?;
             return Ok(self.clone());
         }
         let _entered = self.entered()?;
@@ -354,19 +530,144 @@ impl Data {
         Ok(read)
     }
 
-    /// These data with a cache of their own, nothing read into it yet.
+    /// These data with a cache of their own, nothing read into it yet, and
+    /// neither into those of the data a step waiting to be run takes.
     fn uncached(&self) -> Data {
-        Data {
-            loaded: Arc::default(),
-            ..self.clone()
+        let mut caches: HashMap<*const Cache, Arc<Cache>> = HashMap::new();
+        let mut own = |data: &Data, step: Option<Step>| {
+            let key = Arc::as_ptr(&data.loaded);
+            let run = step.is_none() && matches!(data.origin, Origin::Step(_));
+            if !caches.contains_key(&key) && (run || data.is_loaded()) {
+                return data.clone();
+            }
+            let empty = || {
+                Arc::new(Cache {
+                    step: Mutex::new(step.map(Arc::new)),
+                    ..Cache::default()
+                })
+            };
+            Data {
+                loaded: caches.entry(key).or_insert_with(empty).clone(),
+                ..data.clone()
+            }
+        };
+        // (held to the end, so no other cache comes to lie where one lay)
+        let awaited = self.awaited();
+        for (data, step) in &awaited {
+            let inputs = step.inputs.iter().map(|input| own(input, None)).collect();
+            let (name, run) = (step.name.clone(), step.run.clone());
+            own(data, Some(Step { name, inputs, run }));
         }
+        own(self, None)
+    }
+
+    /// The steps that wait among these data and all they are made of, with
+    /// the data each makes: each once, after those it takes data of.
+    fn awaited(&self) -> Vec<(Data, Arc<Step>)> {
+        let (mut ahead, mut found) = (vec![(self.clone(), None)], vec![]);
+        let mut met = HashSet::new();
+        while let Some((data, taken)) = ahead.pop() {
+            if let Some(step) = taken {
+                found.push((data, step));
+                continue;
+            }
+            let step = locked(&data.loaded.step).clone();
+            if let Some(step) = step
+                && met.insert(Arc::as_ptr(&data.loaded))
+            {
+                let inputs = step.inputs.iter().rev();
+                let inputs: Vec<_> = inputs.map(|input| (input.clone(), None)).collect();
+                ahead.push((data, Some(step)));
+                ahead.extend(inputs);
+            }
+        }
+        found
     }
 
     /// These data apart from the cache they share, where they are a read's
-    /// not in memory; None where sharing them keeps no more in memory.
+    /// or a step's not in memory; None where sharing them keeps no more there.
     #[cfg(feature = "spool")]
     pub(crate) fn unshared(&self) -> Option<Data> {
-        (self.readers.is_some() && !self.is_loaded()).then(|| self.uncached())
+        let again = self.readers.is_some() || self.is_pending();
+        (again && !self.is_loaded()).then(|| self.uncached())
+    }
+
+    /// What `run` makes of these samples, of this shape and dtype: at once,
+    /// or on the lazy backend when it is first viewed or loaded, when an
+    /// error names the step.
+    pub(crate) fn then(
+        &self,
+        name: &str,
+        (shape, dtype): (Vec<usize>, CoordDType),
+        run: impl Fn(&Data) -> Result<Data> + Send + Sync + 'static,
+    ) -> Result<Data> {
+        match self.backend {
+            Backend::Memory => {
+                let made = stated(run(self)?, &shape, &dtype)?.on(Backend::Memory);
+                if made.is_pending() {
+                    made.load()?;
+                }
+                Ok(made)
+            }
+            Backend::Lazy => {
+                let run: Run = Arc::new(move |data| run(&data[0]));
+                Ok(Data::pending(name, vec![self.clone()], (shape, dtype), run))
+            }
+        }
+    }
+
+    /// What a step makes of `inputs`, on the lazy backend.
+    fn pending(
+        name: &str,
+        inputs: Vec<Data>,
+        (shape, dtype): (Vec<usize>, CoordDType),
+        run: Run,
+    ) -> Data {
+        let inputs = inputs.into_iter();
+        let step = Step {
+            name: name.into(),
+            inputs: inputs.map(|data| data.on(Backend::Memory)).collect(),
+            run,
+        };
+        let loaded = Cache {
+            step: Mutex::new(Some(Arc::new(step))),
+            ..Cache::default()
+        };
+        Data {
+            origin: Origin::Step(dtype),
+            shape,
+            loaded: Arc::new(loaded),
+            readers: None,
+            stored: None,
+            backend: Backend::Lazy,
+        }
+    }
+
+    /// These samples, the methods of a patch of them computing as `backend`
+    /// says.
+    pub(crate) fn on(self, backend: Backend) -> Data {
+        Data { backend, ..self }
+    }
+
+    pub(crate) fn backend(&self) -> Backend {
+        self.backend
+    }
+
+    /// Whether the samples are a step's that has not run: to view them is to
+    /// compute them.
+    pub fn is_pending(&self) -> bool {
+        matches!(self.origin, Origin::Step(_)) && !self.is_loaded()
+    }
+
+    /// The bytes of samples in memory while these are computed, at the step
+    /// that takes and gives the most; their own where none waits.
+    pub fn working_bytes(&self) -> usize {
+        let bytes =
+            |data: &Data| data.shape.iter().product::<usize>() * data.dtype().dtype.itemsize();
+        let held = |(data, step): &(Data, Arc<Step>)| {
+            bytes(data) + step.inputs.iter().map(bytes).sum::<usize>()
+        };
+        (self.awaited().iter().map(held)).fold(bytes(self), usize::max)
     }
 
     /// `floats`, and complex samples as they are.
@@ -496,11 +797,12 @@ impl Data {
             let _ = loaded.dense.set(dense);
         }
         Data {
-            recipe,
+            origin: Origin::Recipe(recipe),
             shape,
             loaded,
             readers: None,
             stored: None,
+            backend: Backend::default(),
         }
     }
 
@@ -509,7 +811,10 @@ impl Data {
     }
 
     pub fn dtype(&self) -> &CoordDType {
-        self.recipe.dtype()
+        match &self.origin {
+            Origin::Recipe(recipe) => recipe.dtype(),
+            Origin::Step(dtype) => dtype,
+        }
     }
 
     /// Whether the samples are in memory, so viewing them reads nothing.
@@ -541,10 +846,17 @@ impl Data {
     }
 
     /// The samples within `spans`, one `start..stop` per axis: the recipe
-    /// sliced, and the array in memory viewed again, not copied.
+    /// sliced, and the array in memory viewed again, not copied. Of those a
+    /// step is still to make, the part of them copied, once it has run.
     pub(crate) fn sliced(&self, spans: &[(usize, usize)]) -> Result<Data> {
         let windows: Vec<(i64, i64)> = spans.iter().map(|&(a, z)| (a as i64, z as i64)).collect();
-        let shape = spans.iter().map(|(a, z)| z - a).collect();
+        let shape: Vec<usize> = spans.iter().map(|(a, z)| z - a).collect();
+        if self.is_pending() {
+            let spans = spans.to_vec();
+            let run: Run = Arc::new(move |data| data[0].sliced(&spans));
+            let made = (shape, self.dtype().clone());
+            return Ok(Data::pending("select", vec![self.clone()], made, run).on(self.backend));
+        }
         let dense = self
             .loaded
             .dense
@@ -553,7 +865,7 @@ impl Data {
             .transpose()?;
         Ok(Data {
             stored: self.stored.as_ref().map(|s| s.sliced(spans)),
-            ..self.remade(self.recipe.slice(&windows), shape, dense)
+            ..self.remade(self.recipe()?.slice(&windows), shape, dense)
         })
     }
 
@@ -590,6 +902,19 @@ impl Data {
                 ..sliced
             });
         }
+        let shape = (indexers.iter())
+            .map(|ix| match ix {
+                Indexer::Span(span) => span.len(),
+                Indexer::Positions(p) => p.len(),
+            })
+            .collect();
+        let indexers = indexers.to_vec();
+        let made = (shape, self.dtype().clone());
+        self.then("select", made, move |data| data.picked(&indexers))
+    }
+
+    /// The samples at positions, gathered into an array of their own.
+    fn picked(&self, indexers: &[Indexer]) -> Result<Data> {
         let hull: Vec<(usize, usize)> = indexers.iter().map(hull_of).collect();
         let part = self.sliced(&hull)?;
         let picks: Vec<Vec<usize>> = (indexers.iter().zip(&hull))
@@ -605,44 +930,61 @@ impl Data {
     /// recipe's axes permuted, and the array in memory viewed again.
     pub(crate) fn transposed(&self, order: &[usize]) -> Result<Data> {
         let axes: Vec<i64> = order.iter().map(|&a| a as i64).collect();
-        let shape = order.iter().map(|&a| self.shape[a]).collect();
+        let shape: Vec<usize> = order.iter().map(|&a| self.shape[a]).collect();
+        if self.is_pending() {
+            let order = order.to_vec();
+            let run: Run = Arc::new(move |data| data[0].transposed(&order));
+            let made = (shape, self.dtype().clone());
+            return Ok(Data::pending("transpose", vec![self.clone()], made, run).on(self.backend));
+        }
         let dense = self.loaded.dense.get().map(|d| {
             let shape = order.iter().map(|&a| d.shape()[a]).collect();
             let strides = order.iter().map(|&a| d.strides()[a]).collect();
             Dense::viewing(d.buffer().clone(), d.offset(), shape, strides, d.itemsize())
                 .ok_or_else(|| outside("A transpose"))
         });
-        Ok(self.remade(self.recipe.transpose(&axes)?, shape, dense.transpose()?))
+        Ok(self.remade(self.recipe()?.transpose(&axes)?, shape, dense.transpose()?))
     }
 
     /// Samples of one dtype laid end to end along `axis`, reading none
     /// (`lazy::join::concat`): each part's recipe, or the array it holds
     /// where a read's samples are already in memory. Read by the parts'
-    /// readers, which every read shares.
+    /// readers, which every read shares. Where a step is still to make a
+    /// part, they are joined once every part is made.
     #[cfg(feature = "spool")]
     pub(crate) fn joined(parts: &[&Data], axis: usize) -> Result<Data> {
-        let held = (parts.iter())
-            .map(|d| d.held_recipe())
+        let backend = parts[0].backend;
+        if parts.iter().any(|data| data.is_pending()) {
+            let mut shape = parts[0].shape.clone();
+            shape[axis] = parts.iter().map(|data| data.shape[axis]).sum();
+            let made = (shape, parts[0].dtype().clone());
+            let parts = parts.iter().map(|&data| data.clone()).collect();
+            let run: Run =
+                Arc::new(move |parts| Data::joined(&parts.iter().collect::<Vec<_>>(), axis));
+            return Ok(Data::pending("merge", parts, made, run).on(backend));
+        }
+        let recipes = (parts.iter())
+            .map(|data| match data.loaded.dense.get() {
+                // so a join reads no file again
+                Some(dense) if data.readers.is_some() => dense_recipe(dense, data.dtype().clone()),
+                _ => data.recipe(),
+            })
             .collect::<Result<Vec<_>>>()?;
-        let recipes: Vec<&Recipe> = (parts.iter().zip(&held))
-            .map(|(d, held)| held.as_ref().unwrap_or(&d.recipe))
-            .collect();
-        let recipe = join::concat(&recipes, axis as i64, None)?;
+        let recipe = join::concat(&recipes.iter().collect::<Vec<_>>(), axis as i64, None)?;
         let shape = recipe.shape().iter().map(|&n| n as usize).collect();
         Ok(Data {
             readers: parts.iter().find_map(|d| d.readers.clone()),
+            backend,
             ..Data::of(recipe, shape, None)
         })
     }
 
-    /// A recipe over the array a read's samples make once they are in
-    /// memory, so a join reads no file again; None where the samples'
-    /// own recipe reads nothing.
-    #[cfg(feature = "spool")]
-    fn held_recipe(&self) -> Result<Option<Recipe>> {
-        match (self.loaded.dense.get(), &self.readers) {
-            (Some(dense), Some(_)) => dense_recipe(dense, self.dtype().clone()).map(Some),
-            _ => Ok(None),
+    /// The recipe of these samples: that of the array made where they are a
+    /// step's.
+    fn recipe(&self) -> Result<Recipe> {
+        match &self.origin {
+            Origin::Recipe(recipe) => Ok(recipe.slice(&[])),
+            Origin::Step(dtype) => dense_recipe(self.loaded()?, dtype.clone()),
         }
     }
 
@@ -651,6 +993,7 @@ impl Data {
     fn remade(&self, recipe: Recipe, shape: Vec<usize>, dense: Option<Dense>) -> Data {
         Data {
             readers: self.readers.clone(),
+            backend: self.backend,
             ..Data::of(recipe, shape, dense)
         }
     }
@@ -659,7 +1002,9 @@ impl Data {
     /// own data would wait on itself for ever (`Region`).
     fn entered(&self) -> Result<Filling> {
         Filling::enter(&self.loaded).ok_or_else(|| {
-            let msg = "A fill asked for the data it fills, as a region's start may not.";
+            let msg = "Samples were asked for by the thread that was making them: a region's \
+                       start may not ask for its own, nor a step wait for a thread pool, whose \
+                       other work may ask for what the step makes.";
             CoreError::text(Kind::Value, msg).into()
         })
     }
@@ -668,19 +1013,60 @@ impl Data {
         if let Some(dense) = self.loaded.dense.get() {
             return Ok(dense);
         }
-        let _entered = self.entered()?;
-        let _filling = locked(&self.loaded.filling);
+        // each before the one that takes it, which would else make it within
+        // its own run: a long chain would take the thread's stack
+        for (data, step) in self.awaited() {
+            drop(step); // it lets go what it took
+            data.filled()?;
+        }
+        self.filled()
+    }
+
+    /// The array, made here unless it is already: a step's once the arrays
+    /// it takes are.
+    fn filled(&self) -> Result<&Dense> {
         if let Some(dense) = self.loaded.dense.get() {
             return Ok(dense);
         }
-        let dense = match &self.readers {
-            #[cfg(feature = "readers")]
-            Some(natives) => crate::read::fill(&self.recipe, natives)?,
-            #[cfg(not(feature = "readers"))]
-            Some(none) => match *none {},
-            None => fill::prepare(&self.recipe)?.dense(&mut Unread, &NoReaders)?,
+        let _entered = self.entered()?;
+        let made = || self.loaded.dense.get().expect("an array made");
+        let Some(_making) = self.loaded.making() else {
+            return Ok(made());
         };
-        Ok(self.loaded.dense.get_or_init(|| dense))
+        let step = locked(&self.loaded.step).clone();
+        let fill = || match (&self.origin, &self.readers) {
+            // (None where another maker has run the step meanwhile)
+            (Origin::Step(dtype), _) => {
+                let ran = step.as_ref().map(|step| step.ran(&self.shape, dtype));
+                ran.transpose()
+            }
+            #[cfg(feature = "readers")]
+            (Origin::Recipe(recipe), Some(natives)) => {
+                Ok(Some(crate::read::fill(recipe, natives)?))
+            }
+            #[cfg(not(feature = "readers"))]
+            (_, Some(none)) => match *none {},
+            (Origin::Recipe(recipe), None) => {
+                Ok(Some(fill::prepare(recipe)?.dense(&mut Unread, &NoReaders)?))
+            }
+        };
+        // (a thread of a pool that waits for others takes another job of its
+        // pool meanwhile, which may ask for these same samples)
+        let alone = match self.origin {
+            Origin::Step(_) => pool::worker(),
+            Origin::Recipe(_) => pool::guest(),
+        };
+        let dense = match alone {
+            true => pool::alone(fill)?,
+            false => fill()?,
+        };
+        let Some(dense) = dense else {
+            return Ok(made());
+        };
+        let dense = self.loaded.dense.get_or_init(|| dense);
+        // what the step took is let go
+        *locked(&self.loaded.step) = None;
+        Ok(dense)
     }
 }
 

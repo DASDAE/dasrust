@@ -12,7 +12,7 @@ use dasrust_core::values::text::py_repr;
 
 use super::call::{Arg, Call};
 use super::dims::Dims;
-use super::refused;
+use super::{recorded, refused};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::error::Result;
 use crate::patch::Patch;
@@ -120,7 +120,7 @@ impl Patch {
         let held = Arc::new(self.coords().clone());
         let coords = Arc::unwrap_or_clone(update(&held, asked, MAX_INDEX_RUNS)?);
         coords.holds(self.shape())?;
-        self.processed(self.attrs(), coords, self.data().clone(), &call)
+        Ok(self.made(coords, recorded(self.attrs(), &call), self.data().clone()))
     }
 
     /// Whether a name is a limit of one of the dimensions.

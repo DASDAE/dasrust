@@ -13,7 +13,7 @@ use super::call::{Arg, Call};
 use super::rate::{Rate, sampling_rate};
 use super::units::pints_along;
 use super::{PLACED, by_float, refused};
-use crate::data::Data;
+use crate::data::{Data, dtype_of};
 use crate::error::{Error, Result};
 use crate::patch::Patch;
 
@@ -116,9 +116,14 @@ impl Patch {
         }
         let rate = sampling_rate(self.coords(), dim, "pass_filter")?;
         let sections = designed(rate, limits, options)?;
-        let data = filtered(self.data(), axis, &sections)?;
-        let call = options.call(dim, &band);
-        self.processed(self.attrs(), self.coords().clone(), data, &call)
+        let made = dtype_of(self.data().float()?);
+        if sections.start.is_some() {
+            padded(self.shape()[axis], sections.edge)?;
+        }
+        let (call, coords) = (options.call(dim, &band), self.coords().clone());
+        self.processed(self.attrs(), coords, &call, made, move |data| {
+            filtered(data, axis, &sections)
+        })
     }
 
     /// A filter's limits along a dimension in one over its units
@@ -184,13 +189,10 @@ pub(super) fn padded(length: usize, edge: usize) -> Result<()> {
     Err(refused(Kind::Value, message))
 }
 
-/// The samples run through sections along an axis, in float64, float32
-/// ones stored in float32 again.
+/// The samples run through sections along an axis longer than their edge,
+/// in float64, float32 ones stored in float32 again.
 pub(super) fn filtered(data: &Data, axis: usize, sections: &Sections) -> Result<Data> {
     let (dense, float) = data.floats()?;
-    if sections.start.is_some() {
-        padded(dense.shape()[axis], sections.edge)?;
-    }
     if dense.size() == 0 {
         return Data::made(dense, float);
     }

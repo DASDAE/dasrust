@@ -122,10 +122,11 @@ impl Patch {
         options: &Correlate,
     ) -> Result<Patch> {
         let (sources, held) = (sources.into(), self.coords());
-        let given = match &sources {
-            Sources::All => Arg::Null,
-            Sources::One(amount) => amount.clone().into(),
-            Sources::Each(labels) => Arg::Labels(column(labels)?),
+        let stated = stated(&sources)?;
+        let given = match (&sources, &stated) {
+            (Sources::One(amount), _) => amount.clone().into(),
+            (_, Some((labels, _))) => Arg::Labels(labels.clone()),
+            (_, None) => Arg::Null,
         };
         if held.dims.len() < 2 {
             return Err(refused(Kind::Parameter, "must be at least a 2D patch."));
@@ -150,7 +151,7 @@ impl Patch {
         let axis = held.axis(lag)?;
         let samples = held.coord(lag)?.length()?;
         let length = fast_length((2 * samples).saturating_sub(1));
-        let (index, labels) = chosen(held, dim, &sources, options.samples)?;
+        let (index, labels) = chosen(held, dim, &sources, stated, options.samples)?;
         let coords = lagged(held, dim, lag, length, labels)?;
         let attrs = self.lagged_attrs(lag, options.normalize)?;
         let op = Lags {
@@ -167,7 +168,8 @@ impl Patch {
         let out = by_float!(float, T => {
             let x = lanes::view::<T>(&dense).expect(PLACED);
             let shape = op.shape(x.shape());
-            roomy(&shape, 1)?;
+            let spectra = x.len() / samples.max(1) * (length + 2);
+            roomy(&shape, 1, spectra)?;
             lanes::dense_of::<T>(match shape.contains(&0) {
                 true => ArrayD::default(IxDyn(&shape)),
                 false => op.correlated_any(&x).expect("sources among the traces"),
@@ -206,28 +208,34 @@ impl Patch {
     }
 }
 
+/// The numbers given for sources, with their units; None where every trace
+/// is one.
+type Stated = Option<(Column, Option<Arc<str>>)>;
+
 /// The positions of the sources along their dimension, and the coordinate
 /// of them.
 fn chosen(
     coords: &CoordManager,
     dim: &str,
     sources: &Sources,
+    stated: Stated,
     counted: bool,
 ) -> Result<(Vec<usize>, Coord)> {
     let coord = coords.coord(dim)?;
     let (sorted, n) = (coord.sorted()?, coord.length()? as i64);
     // labels in no order are refused before the sources are read
     next_samples(sorted, n, vec![], false)?;
-    let (index, labels, units) = match stated(sources)?.filter(|_| counted) {
-        Some((given, units)) => {
+    let (index, labels, units) = match stated {
+        Some((given, units)) if counted => {
             // as numpy casts it, what is no integer out of any bounds
             let cast = |at: f64| if at.is_nan() { i64::MIN } else { at as i64 };
             let at = given.nums().map(|at| cast(at.as_f64())).collect();
             (next_samples(sorted, n, at, false)?, given, units)
         }
-        None => {
+        stated => {
             let coord = numbers(coord, dim)?;
-            let (index, labels) = labelled_so(coord, dim, sources)?;
+            let given = stated.map(|(given, _)| given);
+            let (index, labels) = labelled_so(coord, dim, sources, given)?;
             (index, labels, coord.units.clone())
         }
     };
@@ -235,9 +243,7 @@ fn chosen(
     Ok((index.into_iter().map(|at| at as usize).collect(), labels))
 }
 
-/// The numbers given for sources, with their units; None where every trace
-/// is one.
-fn stated(sources: &Sources) -> Result<Option<(Column, Option<Arc<str>>)>> {
+fn stated(sources: &Sources) -> Result<Stated> {
     Ok(match sources {
         Sources::All => None,
         Sources::One(amount) => {
@@ -251,10 +257,15 @@ fn stated(sources: &Sources) -> Result<Option<(Column, Option<Arc<str>>)>> {
 }
 
 /// The positions of sources given by their labels, and those labels.
-fn labelled_so(coord: &NumericCoord, dim: &str, sources: &Sources) -> Result<(Vec<i64>, Column)> {
-    let given = match sources {
-        Sources::All => coord.labels()?.clone(),
-        Sources::One(amount) => {
+fn labelled_so(
+    coord: &NumericCoord,
+    dim: &str,
+    sources: &Sources,
+    given: Option<Column>,
+) -> Result<(Vec<i64>, Column)> {
+    let given = match (sources, given) {
+        (_, None) => coord.labels()?.clone(),
+        (Sources::One(amount), _) => {
             let number = match percent(amount) {
                 Some(percent) => {
                     // in float64, as dascore has it of an array of sources
@@ -267,7 +278,7 @@ fn labelled_so(coord: &NumericCoord, dim: &str, sources: &Sources) -> Result<(Ve
             };
             Column::from_nums(&number.dtype(), [number]).expect("a number")
         }
-        Sources::Each(labels) => column(labels)?,
+        (_, Some(given)) => given,
     };
     if given.is_empty() {
         return Ok((vec![], given));

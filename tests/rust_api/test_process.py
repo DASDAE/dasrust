@@ -16,7 +16,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from dascore.exceptions import CoordError
+from dascore.exceptions import CoordDataError, CoordError
 from dascore.units import get_quantity as q
 from scipy.interpolate import interp1d
 from scipy.signal import (
@@ -1242,6 +1242,45 @@ for first, step in ((start, np.timedelta64(10**12, "ns")), (0.0, 1.0)):
 """
 
 
+# Likewise: the lags of one source, as large as the spectra they are made of,
+# and transforms longer than fit.
+NO_ROOM_FOR_TWO = """
+import resource
+
+import numpy as np
+
+import dasrust
+from dasrust import _engine
+
+rust = _engine._rust_api
+
+
+def noise(traces, n):
+    data = np.random.default_rng(0).normal(size=(traces, n))
+    coords = {"distance": np.arange(float(traces)), "time": np.arange(float(n))}
+    return dasrust.Patch(data=data, coords=coords, dims=("distance", "time"))
+
+
+def held():
+    with open("/proc/self/statm") as file:
+        return int(file.read().split()[0]) * resource.getpagesize()
+
+
+many, long = noise(60_000, 1000), noise(1, 10**6)
+rust.correlate(noise(80, 1000), distance=None)
+limit = held() + 1_300_000_000
+resource.setrlimit(resource.RLIMIT_AS, (limit, resource.RLIM_INFINITY))
+for call in (
+    lambda: rust.correlate(many, distance=0, samples=True),
+    lambda: rust.stft(long, time=8, samples=True, nfft=150_000_000),
+):
+    try:
+        call()
+    except MemoryError as error:
+        print(error)
+"""
+
+
 class TestResample:
     """`resample` by a period, a frequency and a number of samples, float32
     samples transformed in float32 along any axis. Where dascore cuts a time
@@ -1808,7 +1847,7 @@ LEAVES = {
     *itertools.product(("stalta", "stft", "correlate"), COMPLEX),
     *itertools.product(("stalta", "dft", "stft", "correlate"), ["celsius"]),
     *itertools.product(["correlate"], ["magnitudes", "amplitudes"]),
-    *itertools.product(("dft", "idft"), WINDOWS),
+    *itertools.product(("dft", "idft", "stft"), WINDOWS),
     ("istft", "tiles"),
 }
 # refused for what they are, not for what dascore makes of them first
@@ -1934,6 +1973,32 @@ class TestAsDascore:
         lags = range(-(held.size // 2), held.size - held.size // 2)
         np.testing.assert_array_equal(held, [lag * 10**9 // rate for lag in lags])
 
+    @pytest.mark.parametrize("rate", [30, 1024, 204800, 3_000_000])
+    def test_inverted_by_the_step_a_spectrum_tells(self, rate):
+        """Which dascore cuts to whole nanoseconds and the Rust API does not
+        (docs/deviations.md).
+        """
+        patch, _ = self._sampled(rate)
+        data = np.asarray(patch.data)
+        for real in (True, None):
+            for made in (
+                patch.dft("time", real=real),
+                _taken_up(RUST.dft(patch, "time", real=real)),
+            ):
+                back = RUST.idft(made)["data"]
+                _same_transform(back, data.astype(back.dtype))
+        for size in (16, 64, 256):
+            for made in (
+                patch.stft(time=size, samples=True),
+                _taken_up(RUST.stft(patch, time=size, samples=True)),
+            ):
+                _same_transform(RUST.istft(made)["data"], data)
+                for left in (slice(1, None), slice(None, None, 2)):
+                    bins = np.arange(size // 2 + 1)[left]
+                    other = made.select(ft_time=bins, samples=True)
+                    with pytest.raises(CoordDataError, match="other frequencies"):
+                        RUST.istft(other)
+
     @pytest.mark.parametrize("real", [None, True])
     @pytest.mark.parametrize("step", [10_000_000, -10_000_000])
     def test_a_spectrum_is_the_sum(self, step, real):
@@ -2047,6 +2112,15 @@ class TestAsDascore:
             for got in (spectrum["coords"][f"_time_associated_{name}"], back[name]):
                 assert got["values"].dtype == expected.dtype
                 np.testing.assert_array_equal(got["values"], expected)
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="limits a process's memory")
+    def test_more_than_fits(self):
+        """Refused before any of it is made."""
+        done = subprocess.run(
+            [sys.executable, "-c", NO_ROOM_FOR_TWO], capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.count("do not fit in memory") == 2
 
     def test_a_dimension_named_twice(self):
         """Refused before its samples are transformed twice."""

@@ -25,10 +25,9 @@ use super::along::samples;
 use super::amount::Amount;
 use super::built::{built, put};
 use super::call::{Arg, Call};
-use super::grown::gridded;
 use super::interpolate::numbers;
 use super::rate::{even, fractional};
-use super::spectrum::{complexes, forward, steps, whole};
+use super::spectrum::{complexes, forward, scaled_by, steps, unheld, whole};
 use super::units::pints;
 use super::window::{held, stride, too_small, window};
 use super::{PLACED, by_float, fits, refused, roomy};
@@ -144,8 +143,7 @@ impl Patch {
             return Err(too_small(dim, size as i128, 2, None));
         }
         let step = steps(held, &[dim.to_string()])?[0];
-        let (frequencies, cycles) = windows::frequencies(nfft, step.as_f64());
-        let op = windows::Stft {
+        let mut op = windows::Stft {
             axis,
             size,
             stride,
@@ -153,8 +151,11 @@ impl Patch {
             taper: options.taper.samples(size),
             // the integral over the samples' places, in whatever order they are
             step: step.as_f64().abs(),
-            cycles,
+            cycles: vec![],
         };
+        roomy(&op.shape(self.shape()), 2, 0)?;
+        let frequencies;
+        (frequencies, op.cycles) = windows::frequencies(nfft, step.as_f64());
         let coords = stacked(held, dim, &op, frequencies)?;
         let attrs = self.stacked_attrs(dim, &op)?;
         let data = spectra(self.data(), &op)?;
@@ -217,6 +218,10 @@ impl Patch {
         let restored = unstacked(held, &dim, labels.clone())?;
         let bins = held.coord(&ft_dim)?.labels()?.f64_values().into_owned();
         let step = steps(&restored, std::slice::from_ref(&dim))?[0].as_f64();
+        let step = match bins.get(1) {
+            Some(apart) => scaled_by(restored.coord(&dim)?, step, *apart, nfft)?,
+            None => step,
+        };
         let op = windows::Istft {
             axis: restored.axis(&dim)?,
             n: labels.length()?,
@@ -314,6 +319,8 @@ fn stacked(
     op: &windows::Stft,
     frequencies: Vec<f64>,
 ) -> Result<CoordManager> {
+    let ft_dim = forward(dim);
+    unheld(coords, &ft_dim)?;
     let coord = numeric(coords, dim)?;
     let starts = windows::starts(coord.len()?, op.size, op.stride);
     let starts = starts.ok_or_else(|| refused(Kind::Parameter, "No windows to cut."))?;
@@ -363,7 +370,6 @@ fn stacked(
             news.push(nested(&name, vec![], entry.coord.clone()));
         }
     }
-    let ft_dim = forward(dim);
     let frequencies = labelled(&Column::f64s(frequencies), over, MAX_INDEX_RUNS)?;
     news.push(nested(&ft_dim, vec![ft_dim.clone()], frequencies));
     let mut dims: Vec<String> = coords.dims.clone();
@@ -422,7 +428,6 @@ fn labels_at(coord: &Arc<NumericCoord>, starts: &[i64], shift: i64) -> Result<Co
         DType::Int(_) => DType::Int(IntTy::I64),
         dtype => dtype.clone(),
     };
-    let coord = gridded(coord)?;
     let grid = coord.grid().expect("an even grid");
     Ok(grid.grid_labels(&at, &dtype)?)
 }
@@ -478,7 +483,6 @@ fn spectra(data: &Data, op: &windows::Stft) -> Result<Data> {
     if dense.size() == 0 {
         return Err(refused(Kind::Value, "need at least one array to stack"));
     }
-    roomy(&op.shape(dense.shape()), 2)?;
     let out = by_float!(float, T => {
         let x = lanes::view::<T>(&dense).expect(PLACED);
         op.of_any(&x).expect("windows that tile the dimension")
@@ -503,7 +507,7 @@ fn blended(data: &Data, op: &windows::Istft, starts: &[f64], along: usize) -> Re
         let mut order: Vec<usize> = (0..x.ndim()).filter(|a| *a != along).collect();
         order.push(along);
         let x = x.permuted_axes(IxDyn(&order));
-        roomy(&op.shape(x.shape()), 1)?;
+        roomy(&op.shape(x.shape()), 1, 0)?;
         op.of_any(&x, &places).expect("windows stft cut")
     });
     Data::made(out, real)

@@ -164,9 +164,10 @@ fn fits(numbers: Option<usize>, what: &str) -> Result<()> {
 }
 
 /// Refuse data of `shape`, each sample of so many numbers, where there is no
-/// memory for them.
-fn roomy(shape: &[usize], each: usize) -> Result<()> {
+/// memory for them and the numbers made on the way to them.
+fn roomy(shape: &[usize], each: usize, made: usize) -> Result<()> {
     let numbers = (shape.iter()).try_fold(each, |n, &length| n.checked_mul(length));
+    let numbers = numbers.and_then(|n| n.checked_add(made));
     fits(numbers, &format!("Data of shape {}", py_ints(shape)))
 }
 

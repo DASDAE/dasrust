@@ -72,7 +72,9 @@ impl Lags {
         if !self.fits(x.shape()) || !all_finite(x) {
             return None;
         }
-        finite(self.made(x, false))
+        let mut out = laid::<T>(&self.shape(x.shape()), &[0, 1, 2]);
+        self.make(x, false, out.view_mut());
+        finite(out)
     }
 
     /// The lags whatever the samples hold, and of each pair of axes of data
@@ -102,7 +104,7 @@ impl Lags {
                 pair = pair.index_axis_move(Axis(0), k);
                 room = room.index_axis_move(Axis(0), k);
             }
-            room.assign(&flat.made(&pair, true));
+            flat.make(&pair, true, room);
         }
         // the axes where the data's were, the sources last
         let mut back = vec![0; order.len()];
@@ -113,10 +115,15 @@ impl Lags {
         Some(out.permuted_axes(IxDyn(&back)))
     }
 
-    /// The lags of two-axis data the correlation fits; those of a trace
-    /// whose spectrum leaves the normal floats where dascore scales it are
-    /// NaN, unless `any` is what is wanted.
-    fn made<T: Sample + FftNum>(&self, x: &ArrayViewD<'_, T>, any: bool) -> ArrayD<T> {
+    /// The lags of two-axis data the correlation fits, into `out`; those of
+    /// a trace whose spectrum leaves the normal floats where dascore scales
+    /// it are NaN, unless `any` is what is wanted.
+    fn make<T: Sample + FftNum>(
+        &self,
+        x: &ArrayViewD<'_, T>,
+        any: bool,
+        mut out: ArrayViewMutD<'_, T>,
+    ) {
         let (n, m) = (x.shape()[self.axis], self.size(x.shape()[self.axis]));
         let bins = m / 2 + 1;
         // every trace's spectrum, a row each, scaled to unit energy where asked
@@ -166,7 +173,6 @@ impl Lags {
         let spectra = spectra.view();
         let spectrum = |t: usize| spectra.index_axis(Axis(1 - self.axis), t);
         let back = RealFftPlanner::<T>::new().plan_fft_inverse(m);
-        let mut out = laid::<T>(&self.shape(x.shape()), &[0, 1, 2]);
         let norm = T::narrow(self.scale / m as f64);
         let shift = m / 2;
         let scratch = back.get_scratch_len();
@@ -201,13 +207,12 @@ impl Lags {
                     .enumerate()
                     .for_each_init(init, |held, (t, lags)| each(held, t, lags))
             });
-            return out;
+            return;
         }
         let mut held = init();
         for (t, lags) in rows.enumerate() {
             each(&mut held, t, lags);
         }
-        out
     }
 }
 

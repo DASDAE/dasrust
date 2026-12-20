@@ -122,6 +122,38 @@ fn parts_of_a_waiting_patch_wait() {
     assert!(waiting.is_loaded());
 }
 
+/// A part of a part is a part of the patch, whose other samples are not
+/// held for it; what waits is named.
+#[test]
+fn parts_of_a_part_are_taken_of_the_patch() {
+    let lazy = patch(1000).set_backend(Backend::Lazy);
+    let few = |patch: &Patch, from, to| {
+        let few = [("time", Samples::Range(Some(from), Some(to)))];
+        patch.iselect(&few).unwrap()
+    };
+    let station = [("station", Query::Glob("[AB]".into()))];
+    let twice = |patch: &Patch| {
+        let stations = patch.select(&station).unwrap();
+        few(&few(&stations, 10, 60), 5, 8)
+    };
+    let part = twice(&lazy);
+    assert_eq!(part.pending_steps(), ["select"]);
+    // (two arrays of two channels and three samples, not of a thousand)
+    assert_eq!(
+        part.working_bytes(),
+        twice(&patch(1000)).working_bytes() * 5 / 2
+    );
+    let held = |patch: &Patch| patch.view::<i32>().unwrap().to_owned();
+    assert_eq!(held(&part), held(&twice(&patch(1000))));
+    let made = twice(&lazy.demean("time").unwrap());
+    assert_eq!(made.pending_steps(), ["demean", "select"]);
+    assert_eq!(
+        listed(&made),
+        listed(&twice(&patch(1000).demean("time").unwrap()))
+    );
+    assert!(patch(8).pending_steps().is_empty());
+}
+
 #[test]
 fn threads_asking_at_once_wait_for_one_run() {
     let runs = Arc::new(AtomicUsize::new(0));
@@ -578,6 +610,16 @@ mod spools {
             assert_eq!(runs.load(Ordering::SeqCst), 2 * round);
             assert!(made.iter().all(|patch| patch.unwrap().is_pending()));
         }
+    }
+
+    /// So does the spool of a merge, though what it joins is in memory.
+    #[test]
+    fn a_merge_is_not_kept() {
+        let merged = spool().merge("time").unwrap();
+        let joined = merged.get(0).unwrap();
+        assert_eq!(joined.shape(), [3, 20]);
+        joined.load().unwrap();
+        assert!(joined.is_loaded() && !merged.get(0).unwrap().is_loaded());
     }
 
     /// A thread of none of the pool's makes what the pool's threads are all

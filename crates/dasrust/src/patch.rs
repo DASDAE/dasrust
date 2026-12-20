@@ -221,6 +221,14 @@ impl Patch {
         self.0.data.is_pending()
     }
 
+    /// The names of the steps that are to run for the samples of this patch,
+    /// in the order in which they run, none where it is not pending. Those of
+    /// the methods are their names; `"select"`, `"transpose"` and `"merge"`
+    /// only take samples and lay them out, and change none.
+    pub fn pending_steps(&self) -> Vec<String> {
+        self.0.data.pending_steps()
+    }
+
     /// The bytes of samples in memory while those of this patch are
     /// computed, at the step that takes and gives the most: what to go by
     /// to compute several at once. A step may need as much again for its

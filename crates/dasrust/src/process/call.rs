@@ -124,11 +124,7 @@ impl Arg {
                 }
             },
             Arg::Tuple(items) => Json::List(items.iter().map(Arg::json).collect()),
-            Arg::Labels(labels) => {
-                let descr = labels.dtype().descr(false);
-                let held = ids::array_json(&descr, labels.len(), &labels.to_bytes());
-                ids::tagged("$array", held)
-            }
+            Arg::Labels(labels) => ids::column_json(labels),
             Arg::Coord(_, id) => {
                 ids::tagged("$id", Json::List(vec![Json::str("coord"), Json::str(id)]))
             }
@@ -151,6 +147,10 @@ impl Call {
             version,
             args: vec![],
         }
+    }
+
+    pub(super) fn name(&self) -> &'static str {
+        self.name
     }
 
     /// An argument dascore has no default for.

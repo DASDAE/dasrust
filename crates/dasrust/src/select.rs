@@ -12,16 +12,17 @@ use dasrust_core::coords::index::{self, Slice, Span};
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::select::{self as coord_select, Bound, Chosen, Indexer as Picked};
 use dasrust_core::coords::string::StringCoord;
-use dasrust_core::error::{Arg, Kind};
+use dasrust_core::error::{Arg, Error as CoreError, Kind};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::index::{Item, Key, index_coord};
 use dasrust_core::manager::select::{apply, check_relative, groups};
 use dasrust_core::values::glob::Glob;
+use dasrust_core::values::listed::listed;
 use dasrust_core::values::text::py_repr;
-use dasrust_core::values::{DType, Num};
+use dasrust_core::values::{Column, DType, Num};
 
 use crate::attrs::Value;
-use crate::coords::MAX_INDEX_RUNS;
+use crate::coords::{Labels, MAX_INDEX_RUNS, column};
 use crate::error::{Error, Result};
 
 /// One end of a range of values: open, or a value of the coordinate's kind.
@@ -91,6 +92,10 @@ pub enum Query {
     /// list's, its text as `In` reads it; null selects every patch. A
     /// patch's coordinates refuse it.
     Value(Value),
+    /// The labels equal to one of these, in the coordinate's order, text as
+    /// `Equal` reads it; or of bools, the labels where one is true, which
+    /// takes as many as the coordinate has: what dascore reads an array as.
+    Labels(Labels),
 }
 
 impl From<Range> for Query {
@@ -102,24 +107,16 @@ impl From<Range> for Query {
 /// Samples along a coordinate's dimension, as `select(..., samples=True)`
 /// reads them: a range from `start` up to `stop`, counted as a Python
 /// slice counts them (an end of None open, a negative one counted back
-/// from the end), as dascore reads a tuple; or the one sample at an index,
-/// a negative one counted from the end, as dascore reads an int.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// from the end), as dascore reads a tuple; the one sample at an index, a
+/// negative one counted from the end, as dascore reads an int; or the
+/// samples at any of these positions, counted from the start and kept in
+/// the coordinate's order, as dascore reads an array of ints.
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Samples {
     Range(Option<i64>, Option<i64>),
     At(i64),
-}
-
-impl Samples {
-    /// The positions these are as a slice (`_to_slice`).
-    fn slice(self) -> Slice {
-        match self {
-            Samples::Range(start, stop) => Slice::new(start, stop),
-            Samples::At(-1) => Slice::new(Some(-1), None),
-            Samples::At(index) => Slice::new(Some(index), index.checked_add(1)),
-        }
-    }
+    Positions(Vec<i64>),
 }
 
 /// The samples a selection keeps along one axis of the data.
@@ -168,7 +165,7 @@ impl Indexer {
 #[derive(Clone, Copy, Debug)]
 enum Asked<'a> {
     Value(&'a Query),
-    Samples(Samples),
+    Samples(&'a Samples),
 }
 
 /// The manager `queries` select, and on each of its dimensions the samples
@@ -192,7 +189,7 @@ pub fn iselect_indexers(
     queries: &[(&str, Samples)],
 ) -> Result<(CoordManager, Vec<Indexer>)> {
     let asked: Vec<(&str, Asked<'_>)> = (queries.iter())
-        .map(|(name, samples)| (*name, Asked::Samples(*samples)))
+        .map(|(name, samples)| (*name, Asked::Samples(samples)))
         .collect();
     let names = distinct(&asked);
     if check_relative(cm, &names).is_err() {
@@ -261,8 +258,11 @@ fn last<'a>(asked: &[(&str, Asked<'a>)], name: &str) -> Asked<'a> {
 fn samples_repr(asked: Asked<'_>) -> String {
     let end = |e: Option<i64>| e.map_or("None".to_string(), |i| i.to_string());
     match asked {
-        Asked::Samples(Samples::Range(start, stop)) => format!("({}, {})", end(start), end(stop)),
+        Asked::Samples(Samples::Range(start, stop)) => {
+            format!("({}, {})", end(*start), end(*stop))
+        }
         Asked::Samples(Samples::At(index)) => index.to_string(),
+        Asked::Samples(Samples::Positions(at)) => listed(&Column::i64s(at.clone())),
         Asked::Value(_) => unreachable!("samples asked"),
     }
 }
@@ -287,6 +287,12 @@ fn one_dimensional(name: &str, coord: &Coord) -> Result<()> {
 fn by_value(name: &str, coord: &Coord, query: &Query) -> Result<(Coord, Picked)> {
     match (coord, query) {
         (_, Query::Value(_)) => Err(Error::select(Kind::Parameter, VALUE)),
+        (Coord::Numeric(c), Query::Labels(_)) if c.is_blank() => {
+            Err(CoreError::coord(coord_select::BLANK_QUERY).into())
+        }
+        (_, Query::Labels(Labels::Bool(mask))) => masked(coord, mask),
+        (_, Query::Labels(labels)) if labels.is_empty() => at(coord, vec![]),
+        (Coord::Numeric(c), Query::Labels(labels)) => among(name, c, labels),
         (Coord::Numeric(c), Query::Range(range)) => in_range(c, *range),
         (Coord::Text(_), Query::Range(_)) => Err(Error::select(
             Kind::Coord,
@@ -334,20 +340,62 @@ fn in_range(c: &Arc<NumericCoord>, range: Range) -> Result<(Coord, Picked)> {
     Ok((kept, picked))
 }
 
+/// The labels where a mask is true (`np.flatnonzero`), which is of as many.
+fn masked(coord: &Coord, mask: &[bool]) -> Result<(Coord, Picked)> {
+    let length = coord.length()?;
+    if mask.len() != length {
+        let message = format!(
+            "boolean index did not match indexed array along axis 0; size of axis is {length} \
+             but size of corresponding boolean axis is {}",
+            mask.len()
+        );
+        return Err(Error::select(Kind::Index, message));
+    }
+    at(coord, picked_positions(mask))
+}
+
+/// The labels of a numeric coordinate equal to one of these.
+fn among(name: &str, c: &Arc<NumericCoord>, labels: &Labels) -> Result<(Coord, Picked)> {
+    let values = column(labels)?;
+    if kind(&values.dtype()) != kind(c.num_dtype()) {
+        let held = c.dtype.name();
+        let message = format!("{name} holds labels of {held}, none of which those asked are.");
+        return Err(Error::select(Kind::Type, message));
+    }
+    let (_, picked) = coord_select::select_values(c, &values)?;
+    let Picked::Mask(mask) = picked else {
+        unreachable!("an array of values selects by a mask")
+    };
+    at(&Coord::Numeric(c.clone()), picked_positions(&mask))
+}
+
+/// The labels at these positions.
+fn at(coord: &Coord, positions: Vec<i64>) -> Result<(Coord, Picked)> {
+    if let Coord::Numeric(c) = coord
+        && !c.is_blank()
+        && let Some(taken) = index::take(c, &positions, MAX_INDEX_RUNS)?
+    {
+        return Ok((Coord::Numeric(taken), Picked::Positions(positions)));
+    }
+    let key = Item::Tuple(vec![Key::Positions(positions.clone())]);
+    let kept = index_coord(coord, &key, MAX_INDEX_RUNS)?;
+    Ok((kept, Picked::Positions(positions)))
+}
+
 /// The text labels a query matches (`CoordString.select`), in the
 /// coordinate's order.
 fn matching(t: &Arc<StringCoord>, query: &Query) -> Result<(Coord, Picked)> {
-    let labels = Patterns::of(query).expect("text asked of text");
-    let positions = picked_positions(&labels.mask(t));
-    let key = Item::Tuple(vec![Key::Positions(positions.clone())]);
-    let kept = index_coord(&Coord::Text(t.clone()), &key, MAX_INDEX_RUNS)?;
-    Ok((kept, Picked::Positions(positions)))
+    let labels = Patterns::of(query).ok_or_else(|| {
+        let message = "Numbers and times are not among labels of text.";
+        Error::select(Kind::Type, message)
+    })?;
+    at(&Coord::Text(t.clone()), picked_positions(&labels.mask(t)))
 }
 
 /// What a text query matches labels by (dascore#1833): labels equal to its
 /// text, and patterns, a label matching where any does. A string holding
-/// `*`, `?` or `[` is a pattern, any other its own text; `Equal` is its
-/// text whatever it holds.
+/// `*`, `?` or `[` is a pattern, any other its own text; `Equal` and an
+/// array's items are their text whatever they hold.
 pub(crate) struct Patterns {
     texts: Vec<String>,
     patterns: Vec<Glob>,
@@ -364,7 +412,8 @@ impl Patterns {
             Query::Equal(text) => labels.texts.push(text.clone()),
             Query::Glob(text) => labels.add(text),
             Query::In(items) => items.iter().for_each(|text| labels.add(text)),
-            Query::Range(_) | Query::Value(_) => return None,
+            Query::Labels(Labels::Text(items)) => labels.texts.clone_from(items),
+            Query::Range(_) | Query::Value(_) | Query::Labels(_) => return None,
         }
         Some(labels)
     }
@@ -399,20 +448,38 @@ pub(crate) fn is_pattern(text: &str) -> bool {
     text.contains(['*', '?', '['])
 }
 
-/// The samples of a coordinate a slice takes, a text coordinate's too.
-fn by_samples(coord: &Coord, samples: Samples) -> Result<(Coord, Picked)> {
-    let slice = samples.slice();
+/// The samples of a coordinate a slice or positions take, a text
+/// coordinate's too.
+fn by_samples(coord: &Coord, samples: &Samples) -> Result<(Coord, Picked)> {
+    let slice = match samples {
+        Samples::Range(start, stop) => Slice::new(*start, *stop),
+        Samples::At(-1) => Slice::new(Some(-1), None),
+        Samples::At(index) => Slice::new(Some(*index), index.checked_add(1)),
+        Samples::Positions(asked) => {
+            let length = coord.length()? as i64;
+            let within = |k: &i64| (0..length).contains(k);
+            let mut held: Vec<i64> = asked.iter().copied().filter(within).collect();
+            held.sort_unstable();
+            held.dedup();
+            return at(coord, held);
+        }
+    };
     let kept = index_coord(coord, &Item::Plain(slice), MAX_INDEX_RUNS)?;
     Ok((kept, Picked::Slice(slice)))
+}
+
+/// What labels of a dtype are: durations, times (false) or numbers (None).
+fn kind(dtype: &DType) -> Option<bool> {
+    match dtype {
+        DType::Time(t) => Some(t.delta),
+        _ => None,
+    }
 }
 
 /// An end as the engine reads it, refused where its kind is not the
 /// coordinate's: times select times, durations durations, numbers numbers.
 fn bound(coord: &NumericCoord, end: End) -> Result<Bound> {
-    let time = match coord.num_dtype() {
-        DType::Time(t) => Some(t.delta),
-        _ => None,
-    };
+    let time = kind(coord.num_dtype());
     let Some(value) = end_num(end) else {
         return Ok(Bound::Open);
     };
@@ -816,10 +883,35 @@ mod tests {
     }
 
     #[test]
+    fn arrays_select_labels_masks_and_positions() {
+        let cm = stations();
+        let labels = |labels: Labels| {
+            let out = select_indexers(&cm, &[("station", Query::Labels(labels))]);
+            out.map(|(out, _)| texts(&out, "station"))
+        };
+        let named = Labels::Text(vec!["ANTO".into(), "nope".into(), "SEP".into()]);
+        assert_eq!(labels(named).unwrap(), ["SEP", "ANTO", "SEP"]);
+        let length = texts(&cm, "station").len();
+        let mut mask = vec![false; length];
+        mask[1] = true;
+        assert_eq!(labels(Labels::Bool(mask)).unwrap(), ["SEP"]);
+        let longer = labels(Labels::Bool(vec![true; length + 1]));
+        assert_eq!(longer.unwrap_err().kind(), Some(Kind::Index));
+        let numbers = labels(Labels::Int(vec![1]));
+        assert_eq!(numbers.unwrap_err().kind(), Some(Kind::Type));
+        let patterns = Labels::Text(vec!["S*".into()]);
+        assert!(labels(patterns).unwrap().is_empty());
+        assert!(labels(Labels::Float(vec![])).unwrap().is_empty());
+        let at = Samples::Positions(vec![2, 1, 2, -1, length as i64]);
+        let (out, _) = iselect_indexers(&cm, &[("station", at)]).unwrap();
+        assert_eq!(texts(&out, "station"), ["SEP", "ANTO"]);
+    }
+
+    #[test]
     fn samples_of_two_coordinates_of_one_dimension_are_refused() {
         let cm = timed();
         let s = Samples::Range(Some(1), None);
-        let out = iselect_indexers(&cm, &[("time", s), ("sample", s)]);
+        let out = iselect_indexers(&cm, &[("time", s.clone()), ("sample", s)]);
         let Err(Error::Select { kind, message }) = out else {
             panic!("a refusal");
         };

@@ -188,11 +188,11 @@ Tests: `tests/rust_api/test_patch.py::TestDeviations::test_update_attrs_takes_va
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `crates/dasrust/src/process/coords.rs::tests::limits_of_a_dimension_are_refused_by_name`.
 
-### A range end of another kind is refused
+### Labels of another kind are refused
 
-A range end whose kind is not the coordinate's (a time on numbers, a number on times) is refused as a `TypeError` (`Kind::Type`), where dascore converts some and selects. An `End` says its kind, so a caller states what it means.
+A range end whose kind is not the coordinate's (a time on numbers, a number on times), and an array of such labels, of text on either or of numbers or times on text, is refused as a `TypeError` (`Kind::Type`), where dascore converts some and selects, and takes others for labels the coordinate lacks. An `End` and `Labels` say their kind, so a caller states what it means. Times and durations are two kinds. An empty array selects nothing, whatever its kind, as in dascore.
 
-Test: `tests/rust_api/test_patch.py::TestDeviations::test_a_range_end_of_another_kind_is_refused`.
+Test: `tests/rust_api/test_patch.py::TestDeviations::test_labels_of_another_kind_are_refused`.
 
 ### An open end is spelled None
 
@@ -268,7 +268,7 @@ Test: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges_
 
 ### A spool's selectors are judged at select
 
-`Spool::select` refuses a selector dascore refuses, with its class and message, when it selects. dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
+`Spool::select` refuses a selector dascore refuses, with its class and message (which shows an array as `an array`), when it selects. dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_select`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
@@ -280,7 +280,7 @@ Test: `tests/rust_api/test_spool.py::TestDeviations::test_two_items_on_a_coordin
 
 ### Text follows one glob rule
 
-Where the Rust API matches text, a string is a Unix-style glob pattern, one without `*`, `?` or `[` matching its own text, and a set or list of strings matches where any of its patterns does (DASDAE/dascore#1833). dascore 1.0.0b1 reads text otherwise, and dasrust's Python keeps its reading until dascore changes:
+Where the Rust API matches text, a string is a Unix-style glob pattern, one without `*`, `?` or `[` matching its own text, and a set or list of strings matches where any of its patterns does (DASDAE/dascore#1833). An array's items are text in both, so the labels a patch gives select themselves. dascore 1.0.0b1 reads text otherwise, and dasrust's Python keeps its reading until dascore changes:
 
 - A set selects no label of a patch's text coordinate: `station={"AB01"}` keeps no channel there, where `["AB01"]` keeps it, and the Rust patch keeps it for both.
 - A set's or a list's items are text, not patterns: `station=["AB*"]` keeps no channel of a patch there, and `["AB01", "CD*"]` keeps only `AB01`'s; on a spool's attrs, `station={"AB01", "CD*"}` selects only `AB01`.
@@ -391,6 +391,14 @@ Test: `tests/rust_api/test_merge.py::TestDeviations::test_settled_coordinates_do
 Members whose histories differ merge with the first's history, as in dascore, which also warns that they differ. The Rust API issues no warnings.
 
 Test: `tests/rust_api/test_merge.py::TestDeviations::test_differing_histories_merge_without_a_warning`.
+
+### On the Rust API's lazy backend every method waits
+
+dascore's lazy backends record the steps their engine can run and refuse the rest (`LazyOperationError`), or read the data for them under `numpy_fallback`; `lazy[dasrust]` records steps on float data and computes at the call on others, integers among them. On the Rust API's `Backend::Lazy` every method waits, whatever the dtype. What only the samples tell a method to refuse is given when they are first used, as `Error::Step`, which names the method beside dascore's class and message.
+
+`set_backend` follows from it. A patch in memory set to a lazy backend stays on numpy in dascore, and its methods compute at the call; here they wait, as those of any other patch do. A patch whose samples wait, set back to a backend in memory, is computed by dascore's `set_backend`; here they go on waiting, and only the methods called after it compute at the call. `load` computes in both.
+
+Tests: `crates/dasrust/tests/lazy.rs`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`, whose hooks make each call on both backends.
 
 ### Filters design their own sections
 

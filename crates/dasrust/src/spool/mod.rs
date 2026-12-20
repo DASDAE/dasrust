@@ -26,6 +26,7 @@ use dasrust_core::pool;
 use dasrust_core::relation::{Bounds, CoordCol, Def, Family, Relation};
 
 use crate::coords::MAX_INDEX_RUNS;
+use crate::data::Backend;
 use crate::error::{Error, Result};
 #[cfg(feature = "index")]
 use crate::index::Skipped;
@@ -55,9 +56,10 @@ const DERIVED: &str = "update() is only allowed on a root spool; this spool is t
 /// or `load_all`, each from its patch with the selections applied. A
 /// spool holds patches in memory (`Spool::new`) or, with the `index`
 /// feature, which is not a default, opens a directory's index
-/// (`Spool::open`).
+/// (`Spool::open`). One set lazy (`set_backend`) hands out patches whose
+/// methods compute when their samples are first used.
 #[derive(Clone)]
-pub struct Spool(Arc<Inner>);
+pub struct Spool(Arc<Inner>, Option<Backend>);
 
 struct Inner {
     source: Arc<dyn Source>,
@@ -103,17 +105,19 @@ pub(crate) trait Source: Send + Sync {
     /// The patch of a row, untrimmed.
     fn patch(&self, rows: &Relation, i: usize) -> Result<Patch>;
 
-    /// The member of a row: its patch, each of the spool's selections,
-    /// `view`'s log as `steps` apply it, applied in turn; `cut`, a collapsed
-    /// plan's trims of it, a read of a file takes as its hints.
+    /// The member of a row: its patch, on the spool's `backend` where it
+    /// has one, each of the spool's selections, `view`'s log as `steps`
+    /// apply it, applied in turn; `cut`, a collapsed plan's trims of it, a
+    /// read of a file takes as its hints.
     fn member(
         &self,
         rows: &Relation,
         i: usize,
         (_view, steps): (&View, &[Step]),
+        backend: Option<Backend>,
         _cut: Option<&[Trim]>,
     ) -> Result<Patch> {
-        let mut patch = self.patch(rows, i)?;
+        let mut patch = self.patch(rows, i)?.on(backend);
         for step in steps {
             patch = step.apply(&patch)?;
         }
@@ -296,18 +300,54 @@ impl Spool {
         }
         #[cfg(feature = "index")]
         if let Some(updated) = self.0.source.updated() {
-            return updated;
+            return Ok(updated?.on(self.1));
         }
         Ok(self.clone())
     }
 
     /// A spool of these rows, each standing for `source`'s patch of it.
     fn based(source: Arc<dyn Source>, rows: Relation) -> Spool {
-        Spool(Arc::new(Inner {
+        let inner = Inner {
             source,
             view: View::new(Arc::new(Memory::of(rows)), Spec::default()),
             steps: vec![],
-        }))
+        };
+        Spool(Arc::new(inner), None)
+    }
+
+    /// This spool handing out its patches on `backend` (`Spool.set_backend`),
+    /// where one just made gives each on its own. What is made of it, by a
+    /// selection, a merge or an update, is on the same backend. On
+    /// `Backend::Lazy` a patch's methods wait until its samples are first
+    /// used, so a step over every member of a spool computes none, and each
+    /// is computed, and let go, as a loop reaches it.
+    ///
+    /// ```
+    /// # use dasrust::{Attrs, Data, Patch, manager, range};
+    /// use dasrust::{Backend, Spool};
+    /// # let coords = manager(&["x"], vec![("x", None, range(0, 1, 3, None)?)])?;
+    /// # let data = Data::from_vec(vec![1.0, 2.0, 3.0], vec![3])?;
+    /// # let patches = [Patch::new(data, coords, Attrs::new())?];
+    ///
+    /// let spool = Spool::new(patches)?.set_backend(Backend::Lazy);
+    /// let demeaned = spool.get(0)?.demean("x")?;
+    /// assert!(demeaned.is_pending());
+    /// assert_eq!(demeaned.view::<f64>()?[[0]], -1.0);
+    /// # Ok::<(), dasrust::Error>(())
+    /// ```
+    pub fn set_backend(&self, backend: Backend) -> Spool {
+        self.clone().on(Some(backend))
+    }
+
+    /// This spool handing out its patches as another does.
+    fn on(self, backend: Option<Backend>) -> Spool {
+        Spool(self.0, backend)
+    }
+
+    /// The backend the spool hands out its patches on, None where it hands
+    /// each out on its own.
+    pub fn backend(&self) -> Option<Backend> {
+        self.1
     }
 
     /// How many members the spool holds.
@@ -367,14 +407,19 @@ impl Spool {
         let rows = self.realized()?;
         let alone = rows.len() >= pool::threads();
         let loaded = pool::each(rows.len(), |k| {
-            let load = || self.member(&rows, k)?.load();
+            let member = || self.member(&rows, k);
             match alone {
-                true => pool::alone(load),
-                false => load(),
+                true => pool::alone(|| member()?.load()),
+                false => match member()? {
+                    waiting if waiting.is_pending() => Ok(waiting),
+                    member => member.load(),
+                },
             }
         });
         (loaded.into_iter())
             .filter(|made| !matches!(made, Err(e) if missing(e)))
+            // few that wait for a step: one after another, each on all threads
+            .map(|made| made?.load())
             .collect()
     }
 
@@ -399,7 +444,7 @@ impl Spool {
     /// §2.7).
     pub fn merge_with(&self, dim: &str, options: &Merge) -> Result<Spool> {
         let (merged, rows) = crate::merge::merged(self, dim, options)?;
-        Ok(Spool::based(Arc::new(merged), rows))
+        Ok(Spool::based(Arc::new(merged), rows).on(self.1))
     }
 
     /// The spool of the members these queries select (`Spool.select`): a
@@ -470,11 +515,7 @@ impl Spool {
             // the rows fixed anew, which `narrowed` would not refilter
             let mut spec = self.0.view.spec.clone();
             spec.ids = Some(Arc::new(kept.iter().map(|&(i, _)| ids[i]).collect()));
-            return Ok(Spool(Arc::new(Inner {
-                source: self.0.source.clone(),
-                view: self.0.view.with(spec),
-                steps: self.0.steps.clone(),
-            })));
+            return Ok(self.over(self.0.view.with(spec), self.0.steps.clone()));
         }
         let queries: Vec<(&str, Query)> = (asked.iter())
             .map(|(name, query)| (&**name, query.clone()))
@@ -495,7 +536,21 @@ impl Spool {
             paths.push(rows.rows.source_path.value(i));
         }
         let rows = memory::rows(&patches, &paths)?;
-        Ok(Spool::based(Arc::new(Patches(patches)), rows))
+        Ok(Spool::based(Arc::new(Patches(patches)), rows).on(self.1))
+    }
+
+    /// This spool over another view of its patches, their members taking
+    /// `steps`.
+    fn over(&self, view: View, steps: Vec<Step>) -> Spool {
+        let source = self.0.source.clone();
+        Spool(
+            Arc::new(Inner {
+                source,
+                view,
+                steps,
+            }),
+            self.1,
+        )
     }
 
     /// The coordinate variants the rows a selection kept hold, where one
@@ -565,7 +620,7 @@ impl Spool {
         let source = Restated {
             spool: self.clone(),
         };
-        Ok(Spool::based(Arc::new(source), restated))
+        Ok(Spool::based(Arc::new(source), restated).on(self.1))
     }
 
     fn narrowed(&self, narrowing: Narrowing) -> Spool {
@@ -576,11 +631,7 @@ impl Spool {
             spec.log.push(selection);
             steps.push(step);
         }
-        Spool(Arc::new(Inner {
-            source: self.0.source.clone(),
-            view: self.0.view.narrowed(spec),
-            steps,
-        }))
+        self.over(self.0.view.narrowed(spec), steps)
     }
 
     /// The rows the view presents, the runs its ranges clip to given first.
@@ -593,25 +644,21 @@ impl Spool {
     /// this spool's own, as a collapsed merge's members take the view's.
     pub(crate) fn taking(&self, then: &Spool) -> Spool {
         let steps = [&self.0.steps[..], &then.0.steps[..]].concat();
-        Spool(Arc::new(Inner {
-            source: self.0.source.clone(),
-            view: self.0.view.narrowed(self.0.view.spec.clone()),
-            steps,
-        }))
+        self.over(self.0.view.narrowed(self.0.view.spec.clone()), steps)
     }
 
     /// The member of a row, `rows`' at `i`: its patch, each selection
     /// applied in turn, and what its row states over it.
     pub(crate) fn member(&self, rows: &Relation, i: usize) -> Result<Patch> {
         let inner = &self.0;
-        (inner.source).member(rows, i, (&inner.view, &inner.steps), None)
+        (inner.source).member(rows, i, (&inner.view, &inner.steps), self.1, None)
     }
 
     /// `member`, a collapsed plan's member cut to its trims as the plan
     /// reads it.
     pub(crate) fn member_cut(&self, rows: &Relation, i: usize, cut: &[Trim]) -> Result<Patch> {
         let inner = &self.0;
-        (inner.source).member(rows, i, (&inner.view, &inner.steps), Some(cut))
+        (inner.source).member(rows, i, (&inner.view, &inner.steps), self.1, Some(cut))
     }
 
     /// Give the view, once, the runs a range clips rows to whose

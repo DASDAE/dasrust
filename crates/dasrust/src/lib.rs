@@ -34,7 +34,7 @@ pub use coords::{
     Coordinate, Label, LabelKind, Labels, MAX_INDEX_RUNS, Number, array, coordinate, coordinates,
     durations, exact_time, labels, manager, range, same_coords, times,
 };
-pub use data::{Data, Element};
+pub use data::{Backend, Data, Element};
 pub use error::{EngineError, Error, Result};
 #[cfg(feature = "index")]
 pub use index::{Decode, Open, Skipped};

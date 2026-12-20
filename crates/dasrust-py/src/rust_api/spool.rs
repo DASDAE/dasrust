@@ -18,7 +18,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
 
 use super::patch::{answer, end_in, patch_in, raised, samples_in, value_in};
-use super::process::amount_in;
+use super::process::{amount_in, labels_in};
 use crate::spool::memory;
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -242,6 +242,9 @@ fn spool_query_in(value: &Bound<'_, PyAny>) -> PyResult<Query> {
         }
         let list = PyList::new(value.py(), items)?;
         return Ok(Query::Value(given_value(list.as_any())?));
+    }
+    if value.hasattr("dtype")? && value.getattr("ndim")?.extract::<usize>()? == 1 {
+        return Ok(Query::Labels(labels_in(value)?));
     }
     if let Ok(pair) = value.cast::<PyTuple>()
         && pair.len() == 2

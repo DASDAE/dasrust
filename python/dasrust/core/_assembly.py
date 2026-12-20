@@ -37,17 +37,15 @@ def _aligned(patches, dim):
 
 
 def _descending(managers, dim):
-    """Have the first of an output's members state that its labels run down.
+    """State that labels run down where members of one sample each do not.
 
-    A merge joins from the top where a member runs down, which members of one
-    sample, stating no step, do not tell where their output's grid does.
+    A merge joins from the top where a member's labels do.
     """
-    coords = [x.coord_map[dim] for x in managers]
-    if any(x.reverse_sorted for x in coords):
+    coord = managers[0].coord_map[dim]
+    if any(x.coord_map[dim].reverse_sorted for x in managers):
         return managers
-    step = -np.timedelta64(1, "ns") if coords[0].dtype.kind in "mM" else -1
-    first = managers[0].update(**{dim: coords[0].update(step=step)})
-    return [first, *managers[1:]]
+    step = -np.timedelta64(1, "ns") if coord.dtype.kind in "mM" else -1
+    return [managers[0].update(**{dim: coord.update(step=step)}), *managers[1:]]
 
 
 def _order(managers, dim):

@@ -252,7 +252,9 @@ fn own_key(row: &Row<'_>, coords: &CoordManager) -> Option<String> {
             _ => None,
         }
     };
-    kernels::kernel(row.reader.0, row.reader.1)?.key_of(row.reader.1, coords, &number)
+    let (format, version) = row.reader;
+    let dtype = text_at(&row.rel.rows.dtype, row.i);
+    kernels::kernel(format, version)?.key_of((version, dtype), coords, &number)
 }
 
 /// `path` with every link resolved, itself where it cannot be.

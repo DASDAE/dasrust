@@ -4,13 +4,14 @@
 //! (`dascore.io.mseed.utils`) joins records of one grid alone
 //! (`docs/deviations.md`, "A MiniSEED recording is one patch"). The rest is
 //! its mapping: the segments agreeing on their group key are one patch
-//! (`_group_segments`) with a row each in channel order, and each source
-//! has an integer channel across the file (`_get_channel_map`).
+//! (`_group_segments`) with a row each in channel order, but those of one
+//! source, which dascore gives rows of one patch, are in patches apart; and
+//! each source has an integer channel across the file (`_get_channel_map`).
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeSet, HashMap};
 
-use super::records::{Header, Piece};
+use super::records::{Header, Kind, Piece};
 use crate::io::decline::{Decline, Result};
 use crate::values::Frac;
 use crate::values::text::format_g;
@@ -33,6 +34,8 @@ pub struct Segment {
     pub length: usize,
     /// The records' encoding; None where it changes.
     pub encoding: Option<u8>,
+    /// The records' publication version; None where it changes.
+    pub publication: Option<u8>,
 }
 
 /// The step of a rate in nanoseconds; None past the fractions held.
@@ -86,6 +89,7 @@ impl Segment {
             count: first.count,
             length: first.length,
             encoding: Some(first.encoding),
+            publication: Some(first.publication),
             first,
         }
     }
@@ -160,6 +164,7 @@ impl Segment {
         self.count += next.count;
         self.length = self.length.max(next.length);
         self.encoding = self.encoding.filter(|_| self.encoding == next.encoding);
+        self.publication = (self.publication).filter(|_| self.publication == next.publication);
     }
 
     /// Go on with a record that follows it.
@@ -287,12 +292,13 @@ fn nearest(ends: &BTreeSet<(i128, u64, usize)>, next: &Header) -> Option<(i128, 
 }
 
 /// `_get_group_key`, compared field by field as its dataclass orders them,
-/// and the rate stated after its double.
+/// and the rate stated after its double; then the sample type.
 fn group_key(segment: &Segment) -> impl Ord + use<'_> {
     let h = &segment.first;
     let rate = (Rate(h.rate), segment.hz.num, segment.hz.den);
     let codes = (&h.network, &h.location, &h.seed_channel);
-    (h.version, codes, h.start_ns, rate, segment.count)
+    let kind = h.kind.code();
+    (h.version, codes, h.start_ns, rate, segment.count, kind)
 }
 
 /// A finite rate, ordered as Python orders floats.
@@ -318,34 +324,46 @@ impl Ord for Rate {
 pub struct Group {
     pub rows: Vec<usize>,
     pub step: Frac,
+    /// How many earlier groups have its group key and step: those it holds
+    /// another recording of a source of.
+    copy: usize,
 }
 
 impl Group {
     /// The patch's key: `_source_patch_key`, its rate as `.17g` writes it,
-    /// then `@` and its step in nanoseconds. dascore's reader joins fewer
-    /// records, and would have other rows by the same key.
+    /// then its sample type, `@` and its step in nanoseconds, and `#` and
+    /// which one it is of those alike, from 1, past the first. dascore's
+    /// reader joins fewer records, and would have other rows by the same
+    /// key.
     pub fn key(&self, segments: &[Segment]) -> String {
         let segment = &segments[self.rows[0]];
         let h = &segment.first;
         let codes = [&h.network, &h.location, &h.seed_channel].map(String::as_str);
         let step = Frac::new(self.step.num * NS_PER_S, self.step.den);
-        key(h.version, codes, h.start_ns, h.rate, segment.count, step)
+        let count = (segment.count, h.kind);
+        let mut key = key(h.version, codes, h.start_ns, h.rate, count, step);
+        if self.copy > 0 {
+            key += &format!("#{}", self.copy);
+        }
+        key
     }
 }
 
-/// `Group::key` of a group of these: its version, its network, location and
-/// channel codes, its start, its rate, its samples a row and its step in
-/// nanoseconds.
+/// `Group::key` of the first group of these: its version, its network,
+/// location and channel codes, its start, its rate, its samples a row and
+/// their type, and its step in nanoseconds.
 pub fn key(
     version: impl std::fmt::Display,
     [network, location, channel]: [&str; 3],
     start_ns: i64,
     rate: f64,
-    count: u64,
+    (count, kind): (u64, Kind),
     Frac { num, den }: Frac,
 ) -> String {
-    let rate = format_g(rate, 17);
-    format!("v{version}:{network}.{location}.{channel}:{start_ns}:{rate}:{count}@{num}/{den}")
+    let (rate, kind) = (format_g(rate, 17), kind.code());
+    format!(
+        "v{version}:{network}.{location}.{channel}:{start_ns}:{rate}:{count}:{kind}@{num}/{den}"
+    )
 }
 
 /// The station and id a segment's rows are ordered by.
@@ -354,44 +372,65 @@ fn place(segment: &Segment) -> (&str, &str) {
     (&h.station, &h.source_id)
 }
 
+/// The steps fitted to a file's recordings so far, by the start, rate and
+/// count of those they were fitted to.
+type Fitted = HashMap<(i64, Frac, u64), Vec<Frac>>;
+
+/// The step of a recording's samples: the one its records state, where that
+/// keeps its end, or one fitted to it (`Segment::grid`). Of those fitted, an
+/// earlier recording's that keeps its end too: the channels of one clock are
+/// fitted one step, not each its own.
+fn step_of(segment: &Segment, fitted: &mut Fitted) -> Frac {
+    let own = segment.grid();
+    if own == step(segment.hz, segment.count) {
+        return own;
+    }
+    let alike = (segment.first.start_ns, segment.hz, segment.count);
+    let before = fitted.entry(alike).or_default();
+    if let Some(&one) = before.iter().find(|&&x| segment.keeps(x)) {
+        return one;
+    }
+    before.push(own);
+    own
+}
+
 /// `_group_segments`: the segments sorted by group key, station and id,
-/// those of one key a group, whose step is its first one's; one whose end
-/// that step does not keep (`Segment::keeps`) is in another group. Where
-/// that one's records state a step that does not keep its end either, the
-/// group takes an earlier group's of the same start, rate and count that
-/// does: one clock's components are fitted one step, not each its own.
+/// those of one key and step a group. The rows of a group are of different
+/// sources, so the recordings of one that a file holds twice are in groups
+/// of their own, in the order the file ends them, which records added to it
+/// leave as it is.
 pub fn groups(segments: &[Segment]) -> Vec<Group> {
     let mut order: Vec<usize> = (0..segments.len()).collect();
     order.sort_by(|&a, &b| {
         let (a, b) = (&segments[a], &segments[b]);
-        (group_key(a), place(a)).cmp(&(group_key(b), place(b)))
+        let ends = |s: &Segment| s.records.last().map(|record| record.offset);
+        (group_key(a), place(a), ends(a)).cmp(&(group_key(b), place(b), ends(b)))
     });
     let mut out: Vec<Group> = vec![];
     // where the groups of the key at hand begin
     let mut begin = 0;
-    // the steps fitted so far, by the start, rate and count they were to
-    let mut fitted: HashMap<(i64, Frac, u64), Vec<Frac>> = HashMap::new();
+    let mut fitted = Fitted::new();
     for index in order {
         let segment = &segments[index];
         let before = out.last().map(|group| &segments[group.rows[0]]);
         if before.is_some_and(|before| group_key(before) != group_key(segment)) {
             begin = out.len();
         }
-        match out[begin..].iter_mut().find(|g| segment.keeps(g.step)) {
+        let step = step_of(segment, &mut fitted);
+        // (a source's segments of one key follow each other)
+        let held = |g: &Group| {
+            let last = g.rows.last().expect("a group has a row");
+            segments[*last].first.source_id == segment.first.source_id
+        };
+        let mut alike = out[begin..].iter_mut().filter(|g| g.step == step);
+        match alike.find(|g| !held(g)) {
             Some(group) => group.rows.push(index),
             None => {
-                let mut own = segment.grid();
-                if own != step(segment.hz, segment.count) {
-                    let alike = (segment.first.start_ns, segment.hz, segment.count);
-                    let before = fitted.entry(alike).or_default();
-                    match before.iter().find(|&&x| segment.keeps(x)) {
-                        Some(&one) => own = one,
-                        None => before.push(own),
-                    }
-                }
+                let copy = out[begin..].iter().filter(|g| g.step == step).count();
                 out.push(Group {
                     rows: vec![index],
-                    step: own,
+                    step,
+                    copy,
                 });
             }
         }
@@ -416,7 +455,7 @@ pub fn channels(segments: &[Segment]) -> HashMap<&str, i64> {
 mod tests {
     use super::*;
     use crate::io::bytes::Stored;
-    use crate::io::kernels::mseed::records::{Kind, Stated};
+    use crate::io::kernels::mseed::records::Stated;
 
     fn header(id: &str, start_ns: i64, count: u64, rate: f64) -> Header {
         let station = id[..1].to_string();
@@ -562,14 +601,14 @@ mod tests {
         for off in [200_001, -200_001, 3_000_000] {
             assert_eq!(step(off), fitted(off.into()), "{off}");
         }
-        // channels of one patch are within a fifth of its first one's step
+        // channels of one patch share a step: the one stated, or one
+        // fitted to the first of those whose ends it keeps
         let channels = [
-            ("A_", 3_000_000),
-            ("B_", 3_200_000),
+            ("A_", 250_000),
+            ("B_", 450_000),
             ("C_", 0),
-            ("D_", 2_793_999),
-            ("E_", 2_794_000),
-            ("F_", 100_000),
+            ("D_", 200_000),
+            ("E_", 450_501),
         ];
         let headers = channels.iter().flat_map(|&(name, off)| drifting(name, off));
         let segments = segments(headers.collect()).unwrap();
@@ -578,16 +617,16 @@ mod tests {
         assert_eq!(
             found,
             [
-                (vec![0, 1, 4], fitted(3_000_000)),
-                (vec![2, 5], fitted(0)),
-                (vec![3], fitted(2_793_999)),
+                (vec![0, 1], fitted(250_000)),
+                (vec![2, 3], fitted(0)),
+                (vec![4], fitted(450_501)),
             ]
         );
         let keys: Vec<_> = groups.iter().map(|g| g.key(&segments)).collect();
-        let shared = "v3:XX..HSF:0:1000:100@";
+        let shared = "v3:XX..HSF:0:1000:100:i@";
         assert_eq!(
             keys,
-            ["1030000/1", "1000000/1", "102793999/100"].map(|step| format!("{shared}{step}"))
+            ["1002500/1", "1000000/1", "100450501/100"].map(|step| format!("{shared}{step}"))
         );
     }
 
@@ -625,6 +664,49 @@ mod tests {
             .map(|g| (&segments[g.rows[0]].first.seed_channel[..], g.step))
             .collect();
         assert_eq!(found, channels.map(|(channel, _, _, step)| (channel, step)));
+    }
+
+    #[test]
+    fn a_source_is_in_a_patch_once() {
+        let ids = ["A_", "B_", "B_", "C_", "B_", "C_"];
+        let headers = ids.iter().zip(0..).map(|(id, offset)| Header {
+            offset,
+            ..header(id, 0, 10, 100.0)
+        });
+        // (a file's records of one time, which follow none of their own)
+        let segments: Vec<_> = headers.map(|h| Segment::of(h).unwrap()).collect();
+        let groups = groups(&segments);
+        let rows: Vec<_> = groups.iter().map(|g| g.rows.clone()).collect();
+        assert_eq!(rows, [vec![0, 1, 3], vec![2, 5], vec![4]]);
+        let keys: Vec<_> = groups.iter().map(|g| g.key(&segments)).collect();
+        let key = "v3:XX..HSF:0:100:10:i@10000000/1";
+        assert_eq!(
+            keys,
+            [key.to_string(), format!("{key}#1"), format!("{key}#2")]
+        );
+    }
+
+    #[test]
+    fn rows_are_of_one_sample_type() {
+        let kinds = [
+            ("A_", Kind::Int),
+            ("B_", Kind::Float),
+            ("C_", Kind::Int),
+            ("D_", Kind::Text),
+        ];
+        let headers = kinds.iter().map(|&(id, kind)| Header {
+            kind,
+            ..header(id, 0, 10, 100.0)
+        });
+        let segments = segments(headers.collect()).unwrap();
+        let groups = groups(&segments);
+        let rows: Vec<_> = groups.iter().map(|g| g.rows.clone()).collect();
+        assert_eq!(rows, [vec![1], vec![0, 2], vec![3]]);
+        let keys: Vec<_> = groups.iter().map(|g| g.key(&segments)).collect();
+        assert_eq!(
+            keys,
+            ["f", "i", "t"].map(|kind| format!("v3:XX..HSF:0:100:10:{kind}@10000000/1"))
+        );
     }
 
     #[test]
@@ -791,6 +873,6 @@ mod tests {
         let channels = channels(&segments);
         assert_eq!(channels["FDSN:XX_A_"], 0);
         assert_eq!(channels["FDSN:XX_C_"], 2);
-        assert_eq!(groups[1].key(&segments), "v3:XX..HSF:0:1000:15@1000000/1");
+        assert_eq!(groups[1].key(&segments), "v3:XX..HSF:0:1000:15:i@1000000/1");
     }
 }

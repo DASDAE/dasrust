@@ -10,8 +10,8 @@ ride on its report, so they add up across xdist workers; the summary prints
 them, and `--ledger PATH` writes them as JSON.
 
 dascore's miniSEED reader writes its keys as dasrust's kernel does, with the
-step after them, so the keys and the ids made of them compare, but in a test
-that uses `dascores_keys` (docs/deviations.md).
+sample type and the step after them, so the keys and the ids made of them
+compare, but in a test that uses `dascores_keys` (docs/deviations.md).
 """
 
 import json
@@ -28,19 +28,31 @@ import boundary
 SEEDS = {"seed": (2_000, 100_000), "spool_seed": (1_000, 2_000)}
 
 DASCORES_KEY = mseed._source_patch_key
+GROUPS = mseed._group_segments
+
+
+def _with_kinds(*args):
+    """The groups of dascore, each with its first row's sample type."""
+    for group, rows in GROUPS(*args):
+        object.__setattr__(group, "kind", rows[0].sample_type)
+        yield group, rows
 
 
 def _with_step(group):
-    """The key dascore gives a group, and its step in nanoseconds."""
+    """The key dascore gives a group, its sample type and its step in
+    nanoseconds.
+    """
     if not group.sample_rate:
         return DASCORES_KEY(group)
     step = 10**9 / Fraction(str(group.sample_rate))
     step = step.limit_denominator(10**8)
-    return f"{DASCORES_KEY(group)}@{step.numerator}/{step.denominator}"
+    key = f"{DASCORES_KEY(group)}:{group.kind}"
+    return f"{key}@{step.numerator}/{step.denominator}"
 
 
 for module in (mseed, mseed_utils):
     module._source_patch_key = _with_step
+    module._group_segments = _with_kinds
 
 
 @pytest.fixture

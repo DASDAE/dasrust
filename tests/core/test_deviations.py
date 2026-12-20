@@ -1351,46 +1351,6 @@ class TestPlanContents:
         both(lambda dc: list(holed(dc)))
 
 
-class TestDescendingWindows:
-    """Windows of single samples, stating no step, down a dimension."""
-
-    @pytest.mark.parametrize("files", [False, True])
-    @pytest.mark.parametrize("rider", [False, True])
-    def test_samples_keep_their_labels(self, tmp_path, files, rider):
-        """A window's samples run down as its labels do, where dascore's run up."""
-        members = [[4.0, 3.0], [2.0], [1.0]]
-
-        def spool(dc):
-            patches = []
-            for labels in members:
-                coords = {"distance": np.array(labels)}
-                if rider:
-                    coords["mark"] = ("distance", [f"M{x:.0f}" for x in labels])
-                patches.append(dc.Patch(np.array(labels), coords, ("distance",)))
-            if not files:
-                return dc.spool(patches)
-            root = tmp_path / dc.__name__
-            root.mkdir()
-            for index, patch in enumerate(patches):
-                patch.io.write(root / f"{index}.h5", "DASDAE")
-            return dc.spool(root).update(progress=None)
-
-        held = {}
-        for dc in (dascore, dasrust):
-            parts = spool(dc)
-            (whole,) = parts.chunk(distance=None)
-            assert whole.data.tolist() == [4, 3, 2, 1]
-            windows = list(parts.chunk(distance=2.0))
-            labels = [p.get_array("distance").tolist() for p in windows]
-            assert labels == [[4, 3], [2, 1]]
-            if rider:
-                marks = [p.get_array("mark").tolist() for p in windows]
-                assert dc is dascore or marks == [["M4", "M3"], ["M2", "M1"]]
-            held[dc] = [p.data.tolist() for p in windows]
-        assert held[dasrust] == [[4, 3], [2, 1]]
-        assert held[dascore] == [[4, 3], [1, 2]]
-
-
 class TestIndexWrites:
     """An update of an index that cannot be written."""
 

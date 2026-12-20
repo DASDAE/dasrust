@@ -171,14 +171,28 @@ impl Planned {
     }
 
     /// An output's members in the order its coordinate runs: by their
-    /// first labels, descending where its grid or every member steps down.
+    /// first labels, descending where every member steps down.
     pub fn order(&self, output: usize) -> Vec<usize> {
-        let members = &self.members[output];
         let steps_down = |m: &Member| {
             matches!(m.step, Some(Bound::Num(x)) if x < 0.0)
                 || matches!(m.step, Some(Bound::Ticks(x)) if x < 0)
         };
-        let descending = self.descends(output) || members.iter().all(steps_down);
+        self.sorted(output, self.members[output].iter().all(steps_down))
+    }
+
+    /// `order`, but descending too where the grid does and no member states
+    /// a step, which dascore takes from the lowest label up.
+    pub fn order_on_grid(&self, output: usize) -> Vec<usize> {
+        let alone = self.members[output].iter().all(|m| m.step.is_none());
+        match alone && self.descends(output) {
+            true => self.sorted(output, true),
+            false => self.order(output),
+        }
+    }
+
+    /// An output's members by their first labels.
+    fn sorted(&self, output: usize, descending: bool) -> Vec<usize> {
+        let members = &self.members[output];
         // ticks compare exactly; text, and a NaN, keep the members' order
         let mut order: Vec<usize> = (0..members.len()).collect();
         order.sort_by(|&a, &b| {
@@ -610,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn members_of_no_step_order_as_their_grid_runs() {
+    fn members_of_no_step_order_as_their_grid_runs_where_asked() {
         let mut plan = planned();
         let alone = |row, at: f64| Member {
             step: None,
@@ -629,11 +643,11 @@ mod tests {
                 size: 2,
                 dtype: "float64".into(),
             });
-            assert_eq!(
-                (plan.descends(0), plan.order(0)),
-                (step < 0.0, order.to_vec())
-            );
+            assert_eq!(plan.order_on_grid(0), order);
+            assert_eq!(plan.order(0), [0, 1]);
         }
+        plan.members[0][0].step = Some(Bound::Num(-1.0));
+        assert_eq!(plan.order_on_grid(0), [0, 1]);
     }
 
     #[test]

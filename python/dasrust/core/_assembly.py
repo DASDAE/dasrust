@@ -36,25 +36,13 @@ def _aligned(patches, dim):
     return aligned, dims
 
 
-def _descending(managers, dim):
-    """State that labels run down where members of one sample each do not.
-
-    A merge joins from the top where a member's labels do.
-    """
-    coord = managers[0].coord_map[dim]
-    if any(x.coord_map[dim].reverse_sorted for x in managers):
-        return managers
-    step = -np.timedelta64(1, "ns") if coord.dtype.kind in "mM" else -1
-    return [managers[0].update(**{dim: coord.update(step=step)}), *managers[1:]]
-
-
-def _order(managers, dim):
+def _order(patches, dim):
     minima, reverse = [], False
-    for coords in managers:
-        coord = coords.coord_map[dim]
+    for patch in patches:
+        coord = patch.get_coord(dim)
         reverse |= bool(coord.reverse_sorted)
         minima.append(coord.min())
-    return sorted(range(len(managers)), key=minima.__getitem__, reverse=reverse)
+    return sorted(range(len(patches)), key=minima.__getitem__, reverse=reverse)
 
 
 def _offsets(patches, order, axis):
@@ -65,16 +53,14 @@ def _offsets(patches, order, axis):
     return offsets
 
 
-def prepare_merge(dim, patches, streamed, descends):
+def prepare_merge(dim, patches, streamed):
     """Yield the data join, then prepared members before other warnings."""
     aligned, dims = _aligned(patches, dim)
     axis = dims.index(dim)
     _refuse_mixed([p._data for p in aligned], "Merging patches")
-    coords = [p.coords for p in aligned]
-    if descends:
-        coords = _descending(coords, dim)
-    order = _order(coords, dim)
+    order = _order(aligned, dim)
     data = yield _engine.assembly_join, ([aligned[k] for k in order], axis, streamed)
+    coords = [p.coords for p in aligned]
     attrs = [p.attrs for p in aligned]
     yield SimpleNamespace(
         first=patches[0],

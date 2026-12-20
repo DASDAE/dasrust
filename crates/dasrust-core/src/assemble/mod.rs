@@ -160,14 +160,39 @@ impl Planned {
         out
     }
 
+    /// Whether the grid an output's labels are a slice of steps down, which
+    /// members of one sample, stating no step, do not tell.
+    pub fn descends(&self, output: usize) -> bool {
+        match &self.stretches[output] {
+            Some(Stretch::Exact { grid, .. }) => grid.num < 0,
+            Some(Stretch::Float { grid, .. }) => grid.step < 0.0,
+            Some(Stretch::Labels) | None => false,
+        }
+    }
+
     /// An output's members in the order its coordinate runs: by their
     /// first labels, descending where every member steps down.
     pub fn order(&self, output: usize) -> Vec<usize> {
-        let members = &self.members[output];
-        let descending = members.iter().all(|m| {
+        let steps_down = |m: &Member| {
             matches!(m.step, Some(Bound::Num(x)) if x < 0.0)
                 || matches!(m.step, Some(Bound::Ticks(x)) if x < 0)
-        });
+        };
+        self.sorted(output, self.members[output].iter().all(steps_down))
+    }
+
+    /// `order`, but descending too where the grid does and no member states
+    /// a step, which dascore takes from the lowest label up.
+    pub fn order_on_grid(&self, output: usize) -> Vec<usize> {
+        let alone = self.members[output].iter().all(|m| m.step.is_none());
+        match alone && self.descends(output) {
+            true => self.sorted(output, true),
+            false => self.order(output),
+        }
+    }
+
+    /// An output's members by their first labels.
+    fn sorted(&self, output: usize, descending: bool) -> Vec<usize> {
+        let members = &self.members[output];
         // ticks compare exactly; text, and a NaN, keep the members' order
         let mut order: Vec<usize> = (0..members.len()).collect();
         order.sort_by(|&a, &b| {
@@ -596,6 +621,33 @@ mod tests {
         assert_eq!(plan.order(0), vec![1, 0]);
         plan.members[0] = vec![tick(0, at, -1), tick(1, at + 1, -1)];
         assert_eq!(plan.order(0), vec![1, 0]);
+    }
+
+    #[test]
+    fn members_of_no_step_order_as_their_grid_runs_where_asked() {
+        let mut plan = planned();
+        let alone = |row, at: f64| Member {
+            step: None,
+            ..member(row, at, at, false)
+        };
+        plan.members[0] = vec![alone(0, 1.0), alone(1, 2.0)];
+        for (step, order) in [(1.0, [0, 1]), (-1.0, [1, 0])] {
+            let grid = Linspace {
+                origin: 2.0,
+                step,
+                count: 2,
+            };
+            plan.stretches[0] = Some(Stretch::Float {
+                grid,
+                first: 0,
+                size: 2,
+                dtype: "float64".into(),
+            });
+            assert_eq!(plan.order_on_grid(0), order);
+            assert_eq!(plan.order(0), [0, 1]);
+        }
+        plan.members[0][0].step = Some(Bound::Num(-1.0));
+        assert_eq!(plan.order_on_grid(0), [0, 1]);
     }
 
     #[test]

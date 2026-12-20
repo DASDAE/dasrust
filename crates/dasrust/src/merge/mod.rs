@@ -1,13 +1,12 @@
 //! A spool's members merged along a dimension, as dascore's
 //! `spool.chunk(dim=None)` merges them: members that touch or overlap
 //! along it, of one kind and with equal other coordinates, become one
-//! patch, or one for each window of it (`chunk(dim=length)`); a gap starts
-//! another. The core's planner decides what each
-//! output reads and in what order; each output is assembled here when a
-//! read of the merged spool reaches it, its data joined lazily, so its
-//! samples are read only when viewed or loaded. What this crate does not
-//! merge yet is refused with `Error::Unmerged` (`docs/design/rust-api.md`,
-//! §2.7).
+//! patch, or one for each window of it (`chunk(dim=length)`); a gap between
+//! members starts another. The core's planner decides what each output
+//! reads and in what order; each output is assembled here when a read of
+//! the merged spool reaches it, its data joined lazily, so its samples are
+//! read only when viewed or loaded. What this crate does not merge yet is
+//! refused with `Error::Unmerged` (`docs/design/rust-api.md`, §2.7).
 
 mod attrs;
 mod grid;

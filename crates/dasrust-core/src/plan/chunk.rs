@@ -37,6 +37,9 @@ pub struct Args<'a> {
     pub conflict: Conflict,
     pub group: Option<&'a [String]>,
     pub kind_names: &'a [String],
+    /// Codes of the rows the host parts beside `group`'s attrs, by row; none
+    /// where empty.
+    pub apart: &'a [i64],
     pub sampling_tolerance: f64,
     pub raise_missing: bool,
     /// Per relation row, where the frame states its samples count from:
@@ -270,7 +273,13 @@ fn plan_as<T: Label>(
     }
     let items = &items[..];
     let n = items.len();
-    let codes = cell_labels::<T>(rel, read, items, group, args.sampling_tolerance);
+    let codes = cell_labels::<T>(
+        rel,
+        read,
+        items,
+        (group, args.apart),
+        args.sampling_tolerance,
+    );
     let (steps, adopted) = adopt(items, &codes);
     let max_shift = Tolerances::begin(host)?;
     let kind = LabelKind::of(family, T::TICKS);

@@ -226,16 +226,16 @@ impl Fit {
 
 /// What a row states of a text coordinate's labels: none held, one label
 /// they all are, or labels only its member tells.
-enum Stated<'r> {
+pub(crate) enum Stated<'r> {
     None,
     One(&'r str),
-    Unknown,
+    Unknown(&'r CoordCol),
 }
 
 /// What row `i` of a coordinate's text columns states; one label only
 /// where its text is the label's, not U+FFFD for a code point text cannot
 /// hold.
-fn stated<'r>(cols: &[&'r CoordCol], i: usize) -> Stated<'r> {
+pub(crate) fn stated<'r>(cols: &[&'r CoordCol], i: usize) -> Stated<'r> {
     let Some(col) = cols.iter().find(|c| c.held(i)) else {
         return Stated::None;
     };
@@ -244,10 +244,10 @@ fn stated<'r>(cols: &[&'r CoordCol], i: usize) -> Stated<'r> {
             let label = lo.value(i);
             match label == hi.value(i) && !label.contains(char::REPLACEMENT_CHARACTER) {
                 true => Stated::One(label),
-                false => Stated::Unknown,
+                false => Stated::Unknown(col),
             }
         }
-        _ => Stated::Unknown,
+        _ => Stated::Unknown(col),
     }
 }
 
@@ -432,7 +432,9 @@ impl Spool {
     /// The spool of the members merged along `dim` by these options
     /// (`Spool.chunk(dim=None, ...)`): an output each stretch of members that
     /// touch or overlap along it, of one kind and with equal other
-    /// coordinates, in the planner's order. It plans over the rows the view
+    /// coordinates, in the planner's order; with a `Merge::length`, one each
+    /// window of a stretch, its last and shorter one with `keep_partial`
+    /// alone, the next stretch's windows from its first sample. It plans over the rows the view
     /// presents under its selections, as dascore's spool plans over its
     /// frame, those a selection emptied left out, and refuses here what
     /// dascore refuses when planning. Each output is assembled when a read
@@ -492,7 +494,7 @@ impl Spool {
                 let this = match stated(cols, i) {
                     Stated::None => Fit::None,
                     Stated::One(label) => Fit::of(&[labels.matches(label)]),
-                    Stated::Unknown => {
+                    Stated::Unknown(_) => {
                         let made = match &mut member {
                             Some(made) => made,
                             None => member.insert(self.member(&rows, i)?),

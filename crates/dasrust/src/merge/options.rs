@@ -29,9 +29,11 @@ pub struct Merge {
     pub tolerance: Option<Tolerance>,
     /// What an attr or coordinate the members disagree on does.
     pub conflict: Conflict,
-    /// The attrs whose values part members into separate outputs; None
-    /// for dascore's `patch_kind_attrs`. A name given must be some
-    /// member's attr.
+    /// The names whose values part members into separate outputs; None
+    /// for dascore's `patch_kind_attrs`. Each is some member's attr, or
+    /// its text coordinate along a dimension that is not merged, as a
+    /// miniSEED patch's `station` is: members merge where they hold the
+    /// same labels in the same order. dascore takes attrs alone.
     pub group: Option<Vec<String>>,
     /// What a member lacking the dimension does.
     pub on_missing_dim: Missing,
@@ -115,6 +117,14 @@ impl Merge {
     /// dimension's units along others, an amount of units, or a size of the
     /// data in memory (`(25, "MB")`). What fills no window is left out
     /// (`keep_partial`).
+    ///
+    /// Windows end at a gap and start again at the first sample after it.
+    /// Labels that state no step, as times given one by one, and a patch
+    /// that itself holds a gap and was cut by samples (`iselect`) are cut
+    /// by their labels alone, so a window of those may hold the gap.
+    ///
+    /// Planning takes some 2 kB of memory a window. Cut a long archive into
+    /// short windows a month or so at a time (`select` before the merge).
     ///
     /// ```
     /// use dasrust::Merge;

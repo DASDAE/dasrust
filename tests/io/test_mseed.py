@@ -14,6 +14,7 @@ native where the kernel reads the file, dascore's results where it declines.
 
 import contextlib
 import io
+import os
 import re
 import shutil
 import sqlite3
@@ -1120,6 +1121,32 @@ class TestKeys:
             scans.append([path for path, row in now.items() if made[path] != row])
             made = now
         assert scans == [["0.mseed"], []]
+
+    @pytest.mark.parametrize("native", [True, False])
+    def test_kept_index_of_the_other_reader(self, tmp_path, native):
+        """Where it cannot be written it stays as it is: the rows of dascore's
+        reader load, and the kernel's do not by dascore's.
+        """
+        path = late(tmp_path / "0.mseed")
+        with dasrust.native_readers(native):
+            assert len(dasrust.spool(tmp_path).update()) == (1 if native else 3)
+        made = indexed_rows(tmp_path)
+        try:
+            tmp_path.chmod(0o555)
+            if os.access(tmp_path, os.W_OK):
+                pytest.skip("the filesystem lets a read-only directory be written")
+            with dasrust.native_readers(not native):
+                spool = dasrust.spool(tmp_path)
+                if native:
+                    with pytest.raises(PatchAttributeError, match="No patch named"):
+                        spool[0]
+                else:
+                    found = sorted(p.data.tolist() for p in spool)
+                    theirs = dascore.read(path)
+                    assert found == sorted(p.data.tolist() for p in theirs)
+            assert indexed_rows(tmp_path) == made
+        finally:
+            tmp_path.chmod(0o755)
 
 
 # Two files of 50 records of 400 samples at 100 Hz, each this many samples

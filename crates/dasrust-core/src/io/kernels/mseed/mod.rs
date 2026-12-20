@@ -66,17 +66,6 @@ impl Parsed {
     }
 }
 
-/// `np.result_type` of a group's rows; declined for text with numbers.
-fn kind_of(rows: &[&Header]) -> Result<Kind> {
-    let mut kinds = rows.iter().map(|h| h.kind);
-    let first = kinds
-        .next()
-        .ok_or_else(|| Decline::new("a group of no rows"))?;
-    kinds
-        .try_fold(first, Kind::promoted)
-        .ok_or_else(|| Decline::new("text with numbers"))
-}
-
 /// The patch of a group (`_metadata_from_segments`), with its first
 /// channel, which orders the file's patches.
 fn patch(
@@ -131,6 +120,9 @@ fn patch(
     let channel = joined(&first.seed_channel);
     let tag = [&first.network, &first.location, &channel].map(String::as_str);
     let text = |text: String| Some(Field::Text(text));
+    // none where it changes, within a recording or from row to row
+    let mut stated = group.rows.iter().map(|&s| parsed.segments[s].publication);
+    let publication = (segment.publication).filter(|_| stated.all(|p| p == segment.publication));
     let fields = [
         ("data_type", text(String::new())),
         ("tag", text(tag.join("."))),
@@ -143,7 +135,7 @@ fn patch(
         ),
         (
             "mseed_publication_version",
-            Some(Field::Int(first.publication.into())),
+            publication.map(|p| Field::Int(p.into())),
         ),
         (
             "mseed_record_length",
@@ -153,7 +145,7 @@ fn patch(
     let fields = fields.into_iter().filter_map(|(n, v)| Some((n.into(), v?)));
     let made = Patch {
         coords,
-        dtype: kind_of(&rows)?.dtype().into(),
+        dtype: first.kind.dtype().into(),
         attrs: Payload {
             class: "PatchAttrs",
             make: Make::Dict,
@@ -197,20 +189,14 @@ fn put<const N: usize>(out: &mut [u8], samples: impl Iterator<Item = [u8; N]>) {
     }
 }
 
-/// Samples `from..to` of a record into `out`, native, as `kind`
-/// (`target[:] = data[selection]`, which casts to the group's dtype).
+/// Samples `from..to` of a record of `kind` into `out`, native
+/// (`target[:] = data[selection]`).
 fn place(samples: &Samples, (from, to): (usize, usize), kind: Kind, out: &mut [u8]) -> Result<()> {
     match (samples, kind) {
         (Samples::Int32(v), Kind::Int) => put(out, v[from..to].iter().map(|x| x.to_ne_bytes())),
         (Samples::Float32(v), Kind::Float) => put(out, v[from..to].iter().map(|x| x.to_ne_bytes())),
         (Samples::Float64(v), Kind::Double) => {
             put(out, v[from..to].iter().map(|x| x.to_ne_bytes()));
-        }
-        (Samples::Int32(v), Kind::Double) => {
-            put(out, v[from..to].iter().map(|&x| f64::from(x).to_ne_bytes()));
-        }
-        (Samples::Float32(v), Kind::Double) => {
-            put(out, v[from..to].iter().map(|&x| f64::from(x).to_ne_bytes()));
         }
         (Samples::Text(v), Kind::Text) => out.copy_from_slice(&v[from..to]),
         _ => return declined("samples of another kind than the group's"),
@@ -241,7 +227,7 @@ fn read(
 ) -> Result<()> {
     let parsed = Parsed::of(file)?;
     let group = keyed(&parsed, key)?;
-    let kind = kind_of(&parsed.rows(group))?;
+    let kind = parsed.segments[group.rows[0]].first.kind;
     if !asks_for(dtype, kind) {
         return declined("data of another dtype");
     }
@@ -265,7 +251,7 @@ fn read(
         let pieces = segment.records[reached..].iter();
         for piece in pieces.take_while(|p| p.at < t1) {
             let (from, to) = (t0.max(piece.at), t1.min(piece.at + piece.count));
-            let samples = records::samples(file, piece, segment.first.kind)?;
+            let samples = records::samples(file, piece, kind)?;
             let size = kind.size();
             let into = &mut out[(from - t0) as usize * size..(to - t0) as usize * size];
             let of = ((from - piece.at) as usize, (to - piece.at) as usize);

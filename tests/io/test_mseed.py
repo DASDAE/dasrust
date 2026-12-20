@@ -261,6 +261,8 @@ WRITTEN = {
     "float_and_double": lambda: (
         station("A", encoding="float32") + station("B", encoding="float64")
     ),
+    # one patch of text and numbers to dascore, its dtype "S11"
+    "text_with_numbers": lambda: station("A") + station("B", encoding="text"),
     # records ending at fractions of a nanosecond, each start the writer's
     # rounding, merged within a nanosecond of where the last ends; version
     # 2 starts, to the microsecond, split them all
@@ -351,8 +353,15 @@ OVERLAPPING = {"overlap": 2, "repeated": 2, "repeated_records": 2}
 # One whose channel dascore has as two rows of one patch.
 REPEATED = ["repeated_record"]
 
+# Those of stations of several sample types, which dascore has in one patch.
+TYPED = ["kinds_promoted", "float_and_double", "text_with_numbers"]
+
+# One of several publication versions, of which dascore states the first.
+CHANGING = ["publications"]
+
 # Those read as dascore reads them.
-ALIKE = sorted(set(WRITTEN) - {*SHORT, *JOINED, *OVERLAPPING, *REPEATED})
+APART = {*SHORT, *JOINED, *OVERLAPPING, *REPEATED, *TYPED, *CHANGING}
+ALIKE = sorted(set(WRITTEN) - APART)
 
 
 def _crc_table():
@@ -440,8 +449,6 @@ DECLINED = {
         trace(sid="FDSN:A_S1_B.C_H_S_F", version=3)
         + trace(sid="FDSN:A.B_S2_C_H_S_F", version=3, seed=1)
     ),
-    # one patch of text and numbers, its dtype "S11"
-    "text_with_numbers": lambda: station("A") + station("B", encoding="text"),
     # starts the C library refuses (years before 1678, and its error value
     # of a time, 1902-001T00:00:00), on records of no samples too
     "year_1677_v2": lambda: (
@@ -926,6 +933,62 @@ class TestRecordings:
         (third,) = dasrust.read(path, source_patch_key=keys[2])
         assert (third.shape, third.get_array("channel").tolist()) == ((1, 100), [1])
 
+    def test_the_second_stays_the_second(self, tmp_path):
+        """The recordings of a channel over one time are numbered in the order
+        the file holds them, so an index updated after the file grew has each
+        under the key it had.
+        """
+        parts = [station("A", count=100, seed=k) for k in range(3)]
+        later = station("A", count=100, start=START + ms(9000))
+
+        def held(raw):
+            write(tmp_path / "x.mseed", raw)
+            spool = dasrust.spool(tmp_path).update(progress=None)
+            keys = spool.get_contents()["source_patch_key"]
+            firsts = [p.data[0, :5].tolist() for p in spool]
+            return dict(zip(keys, firsts, strict=True))
+
+        two = held(parts[0] + parts[1])
+        assert sorted(key[-2:] for key in two) == ["#1", "/1"]
+        grown = held(parts[0] + parts[1] + later + parts[2])
+        assert len(grown) == 4 and two.items() <= grown.items()
+        wanted = [samples("steim2", 100, seed=k)[:5].tolist() for k in range(3)]
+        assert [grown[key] for key in sorted(grown)[:3]] == wanted
+
+    @pytest.mark.parametrize(
+        "encodings", ["steim2 float32 steim1", "float32 float64", "steim2 text"]
+    )
+    def test_stations_of_other_sample_types(self, tmp_path, encodings):
+        """A patch holds samples of one type, as they are in the file, where
+        dascore makes floats, or text, of them all.
+        """
+        written = dict(zip("ABC", encodings.split(), strict=False))
+        raw = b"".join(station(n, encoding=e) for n, e in written.items())
+        path = write(tmp_path / "x.mseed", raw)
+        patches = dasrust.read(path)
+        stated = [p.attrs["sample_type"] for p in patches]
+        assert len(set(stated)) == len(stated) == 2 and len(dascore.read(path)) == 1
+        for patch, kind in zip(patches, stated, strict=True):
+            for name, row in zip(patch.get_array("station"), patch.data, strict=True):
+                data = samples(written.pop(name), 600)
+                assert SAMPLE_TYPES[str(data.dtype)] == kind
+                assert row.dtype == data.dtype
+                np.testing.assert_array_equal(row, data)
+        assert not written
+
+    @pytest.mark.parametrize("second", [1, 2])
+    @pytest.mark.parametrize("name", ["A", "B"])
+    def test_publication_version(self, tmp_path, name, second):
+        """A patch has the publication version of its records where they all
+        have one, and else none, where dascore's is the first record's.
+        """
+        start = START + ms(6000) * (name == "A")
+        other = station(name, start=start, pubversion=second)
+        path = write(tmp_path / "x.mseed", station("A", pubversion=1) + other)
+        (patch,) = dasrust.read(path)
+        stated = dict(patch.attrs).get("mseed_publication_version")
+        assert stated == (1 if second == 1 else None)
+
     def test_half_a_sample(self, tmp_path):
         """Half a sample off the last end is on; a microsecond more is not."""
         for sign in (-1, 1):
@@ -1240,6 +1303,21 @@ class TestDrift:
         for patch in dasrust.spool(path):
             assert tuple(patch.get_array("station")) in patches
             np.testing.assert_array_equal(patch.data[0], np.arange(20_000))
+
+    def test_stations_apart(self, tmp_path):
+        """A station whose clock keeps the rate it states has its own times
+        beside one whose clock does not, however near the two end.
+        """
+        path = tmp_path / "x.mseed"
+        ends = list(range(50, 201, 50))
+        late = drifting(path, 0.27, ends, sid=SID.replace("STA", "A"))
+        exact = drifting(path, 0, ends, sid=SID.replace("STA", "B"))
+        first, second = dasrust.read(path)
+        for patch, name, times in ((first, "A", late), (second, "B", exact)):
+            assert patch.get_array("station").tolist() == [name]
+            off = patch.get_array("time").astype("int64") - times
+            assert np.abs(off).max() < ms(1)
+        np.testing.assert_array_equal(second.get_array("time").astype("int64"), exact)
 
     def test_components(self, tmp_path):
         """The channel codes of one digitizer are a patch each, of one step,

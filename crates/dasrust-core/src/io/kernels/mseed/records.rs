@@ -57,16 +57,6 @@ impl Kind {
         }
     }
 
-    /// `np.result_type` of two kinds; None where it is no kind (text with
-    /// numbers).
-    pub fn promoted(self, other: Kind) -> Option<Kind> {
-        match (self, other) {
-            (a, b) if a == b => Some(a),
-            (Kind::Text, _) | (_, Kind::Text) => None,
-            _ => Some(Kind::Double),
-        }
-    }
-
     /// The bytes of one sample.
     pub fn size(self) -> usize {
         match self {
@@ -493,14 +483,5 @@ mod tests {
         }
         assert_eq!(codes("FDSN:XX_STA_00_H_Z_"), ["XX", "STA", "00", "HZ"]);
         assert_eq!(codes("FDSN:XX_STA_00_HZ")[1], "FDSN:XX_STA_00_HZ");
-    }
-
-    #[test]
-    fn kinds_promote_as_numpy_does() {
-        assert_eq!(Kind::Int.promoted(Kind::Int), Some(Kind::Int));
-        assert_eq!(Kind::Int.promoted(Kind::Float), Some(Kind::Double));
-        assert_eq!(Kind::Float.promoted(Kind::Double), Some(Kind::Double));
-        assert_eq!(Kind::Text.promoted(Kind::Text), Some(Kind::Text));
-        assert_eq!(Kind::Text.promoted(Kind::Int), None);
     }
 }

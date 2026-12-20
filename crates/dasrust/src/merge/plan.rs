@@ -84,6 +84,7 @@ pub(crate) fn planned(
         group: group.as_deref(),
         kind_names: &kinds,
         apart: &apart,
+        max_drift: options.max_drift,
         sampling_tolerance: SAMPLING_TOLERANCE,
         raise_missing: options.raise_missing,
         starts: &over.starts,

@@ -58,14 +58,26 @@ impl Merged {
     pub(crate) fn outer(&self) -> &Residuals {
         &self.outer
     }
+
+    /// The output row `i` of `rows` is.
+    fn output(&self, rows: &Relation, i: usize) -> Result<usize> {
+        let row = rows.rows.patch_row.value(i);
+        (row.checked_sub(1).and_then(|k| usize::try_from(k).ok()))
+            .filter(|&k| k < self.plan.members.len())
+            .ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))
+    }
+
+    /// `Spool::label_shifts` of a row.
+    pub(crate) fn label_shift(&self, rows: &Relation, i: usize) -> Result<f64> {
+        let members = self.plan.members[self.output(rows, i)?].iter();
+        let moved = members.filter_map(|m| m.record.map(|r| r.shift));
+        Ok(moved.fold(0.0, f64::max))
+    }
 }
 
 impl Source for Merged {
     fn patch(&self, rows: &Relation, i: usize) -> Result<Patch> {
-        let row = rows.rows.patch_row.value(i);
-        let output = (row.checked_sub(1).and_then(|k| usize::try_from(k).ok()))
-            .filter(|&k| k < self.plan.members.len())
-            .ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))?;
+        let output = self.output(rows, i)?;
         // a collapsed plan's member is read cut to its trims
         // (`PlanResolver._load_member`)
         let member = |m: &Member| match self.plan.raw {

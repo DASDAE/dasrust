@@ -40,6 +40,18 @@ pub struct Merge {
     /// How far, as a fraction of a step, a seam may be from one step and
     /// join; None for dascore's `max_shift` (`MAX_SHIFT`).
     pub max_shift: Option<f64>,
+    /// The most steps, any number of them, a label may be moved onto the
+    /// one even grid of its merged patch, counted over the whole of it and
+    /// not at a seam alone; None, the default and dascore's rule, for any
+    /// number. A member that touches the ones before it, but whose labels
+    /// no grid would keep so near, starts a patch of its own. So of files
+    /// whose steps differ slightly, as those of a clock that drifts do,
+    /// those join that fit one step: under a small number, a recording
+    /// whose drift changes from day to day stays apart day by day, as two
+    /// days of 100 Hz fit within a fifth of a step only where their steps
+    /// agree to some 7 parts in 10^8. `Spool::label_shifts` gives how far
+    /// labels were moved.
+    pub max_drift: Option<f64>,
     /// The length of the windows each stretch is cut into; None, the
     /// default, for one patch of it.
     pub length: Option<Amount>,
@@ -112,6 +124,11 @@ impl Merge {
         self
     }
 
+    pub fn max_drift(mut self, steps: f64) -> Merge {
+        self.max_drift = Some(steps);
+        self
+    }
+
     /// Outputs of this length along the dimension, not whole stretches
     /// (`chunk(<dim>=length)`): seconds along times, a number of the
     /// dimension's units along others, an amount of units, or a size of the
@@ -159,6 +176,7 @@ impl Merge {
             },
             steps,
             max_shift: self.max_shift,
+            max_drift: self.max_drift,
             group: self.group.clone(),
             raise_missing: self.on_missing_dim == Missing::Raise,
         })
@@ -169,6 +187,7 @@ impl Merge {
 pub(crate) struct Resolved {
     steps: Option<f64>,
     max_shift: Option<f64>,
+    pub max_drift: Option<f64>,
     pub conflict: Policy,
     pub group: Option<Vec<String>>,
     pub raise_missing: bool,
@@ -176,7 +195,8 @@ pub(crate) struct Resolved {
 
 impl Resolved {
     /// The tolerance and `max_shift`, refused where dascore refuses them
-    /// (`GapTolerance.from_user`, `resolve_max_shift`), tolerance first.
+    /// (`GapTolerance.from_user`, `resolve_max_shift`), tolerance first,
+    /// then `max_drift`, which dascore has not.
     pub fn checked(&self, dim: &str) -> CoreResult<(Option<Seams>, f64)> {
         let tolerance = self.steps.map(|steps| steps_wide(steps, dim)).transpose()?;
         let max_shift = self.max_shift.unwrap_or(MAX_SHIFT.0);
@@ -184,6 +204,13 @@ impl Resolved {
             let message = format!(
                 "max_shift must be a plain number of steps with 0 <= max_shift < 0.5, got {}.",
                 py_float(max_shift)
+            );
+            return Err(CoreError::text(Kind::Parameter, message));
+        }
+        if let Some(most) = self.max_drift.filter(|most| !(*most >= 0.0)) {
+            let message = format!(
+                "max_drift must be a number of steps, 0 or more, got {}.",
+                py_float(most)
             );
             return Err(CoreError::text(Kind::Parameter, message));
         }

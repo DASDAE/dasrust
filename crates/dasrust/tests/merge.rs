@@ -702,6 +702,186 @@ fn seams_join_by_max_shift_and_tolerance() {
     assert_eq!(shapes(&tolerated.unwrap()), [[1, 20]]);
 }
 
+/// A patch of `n` samples `step` apart, of nanoseconds over `den`, from
+/// `first` on.
+fn stepped(first: i64, (step, den): (i64, i64), n: usize) -> Patch {
+    let time = exact_time(first, Ratio::new(step.into(), den.into()), n).unwrap();
+    let coords = manager(&["time"], vec![("time", None, time)]).unwrap();
+    Patch::new(
+        Data::from_vec(vec![0f32; n], vec![n]).unwrap(),
+        coords,
+        Attrs::new(),
+    )
+    .unwrap()
+}
+
+/// The times of a patch in nanoseconds.
+fn times(patch: &Patch) -> Vec<i64> {
+    match patch.coordinate("time").unwrap().labels().unwrap() {
+        Some(Labels::Time(times)) => times,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The spool of these patches merged under a `max_drift`, and the most its
+/// patches' times are off their members', in nanoseconds, each member
+/// following the one before in the order given.
+fn drifted(parts: &[Patch], most: Option<f64>) -> (Spool, Vec<i64>) {
+    let mut options = Merge::default();
+    options.max_drift = most;
+    let merged = Spool::new(parts.to_vec())
+        .unwrap()
+        .merge_with("time", &options)
+        .unwrap();
+    let own: Vec<i64> = parts.iter().flat_map(times).collect();
+    let mut from = 0;
+    let off = merged.iter().map(|patch| {
+        let times = times(&patch.unwrap());
+        let here = &own[from..from + times.len()];
+        from += times.len();
+        let off = times.iter().zip(here).map(|(a, b)| (a - b).abs());
+        off.max().unwrap()
+    });
+    let off = off.collect();
+    (merged, off)
+}
+
+/// Two days of one clock, each file's step fitted to its own drift: one
+/// patch where a step of movement is allowed, saying how far labels moved,
+/// and two where less is than any one step needs.
+#[test]
+fn files_of_a_clock_that_drifts_join_within_a_max_drift() {
+    const DAY: usize = 100_000;
+    // the first gains 2 samples in a day, the second 4
+    let (one, two) = ((STEP * 99_998, 100_000), (STEP * 99_996, 100_000));
+    let first = stepped(T0, one, DAY);
+    let then = T0 + STEP * 99_998;
+    let days = [first, stepped(then, two, DAY)];
+    let (merged, off) = drifted(&days, Some(1.0));
+    assert_eq!(merged.len().unwrap(), 1);
+    let [shift] = merged.label_shifts().unwrap().unwrap()[..] else {
+        panic!("one patch");
+    };
+    // the one even step is off most where the files meet, by half of the
+    // two samples their drifts differ by
+    assert!((0.99..1.000001).contains(&shift), "{shift}");
+    assert!(
+        (off[0] as f64 / STEP as f64 - shift).abs() < 1e-3,
+        "{off:?}"
+    );
+    // no one step keeps every label within 0.6 of a step
+    let (merged, off) = drifted(&days, Some(0.6));
+    assert_eq!(merged.len().unwrap(), 2);
+    assert_eq!(off, [0, 0]);
+    assert_eq!(merged.label_shifts().unwrap().unwrap(), [0.0, 0.0]);
+    // one does within 0.8, though the even one does not
+    let (merged, off) = drifted(&days, Some(0.8));
+    assert_eq!(merged.len().unwrap(), 1);
+    assert!(off[0] <= 8 * STEP / 10 + 1, "{off:?}");
+    // dascore's rule joins them whatever it moves
+    assert_eq!(drifted(&days, None).0.len().unwrap(), 1);
+    assert_eq!(Spool::new(days).unwrap().label_shifts().unwrap(), None);
+}
+
+/// The bound counts over a whole patch: 99 Hz after 100 Hz joins for as
+/// many samples as it lets labels move, and parts close in drift join until
+/// their sum passes it.
+#[test]
+fn a_max_drift_counts_over_the_whole_patch() {
+    let rates = |n: usize| {
+        let then = T0 + STEP * n as i64;
+        [
+            stepped(T0, (STEP, 1), n),
+            stepped(then, (1_000_000_000, 99), n),
+        ]
+    };
+    let count = |parts: &[Patch], most| drifted(parts, most).0.len().unwrap();
+    let moved = drifted(&rates(1000), None)
+        .0
+        .label_shifts()
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(moved[..], [off] if (5.0..5.1).contains(&off)),
+        "{moved:?}"
+    );
+    assert_eq!(count(&rates(1000), Some(1.0)), 2);
+    assert_eq!(count(&rates(20), Some(1.0)), 1);
+    // each a fifth of a step after the one before ends, all on 100 Hz
+    let late = |k: i64| stepped(T0 + k * (100 * STEP + STEP / 5), (STEP, 1), 100);
+    let parts: Vec<Patch> = (0..6).map(late).collect();
+    for (most, sizes) in [
+        (None, vec![600]),
+        (Some(0.2), vec![600]),
+        (Some(0.05), vec![100; 6]),
+        (Some(0.0), vec![100; 6]),
+        (Some(f64::INFINITY), vec![600]),
+    ] {
+        let (merged, off) = drifted(&parts, most);
+        let found: Vec<usize> = merged.iter().map(|p| p.unwrap().shape()[0]).collect();
+        assert_eq!(found, sizes, "{most:?}");
+        let most = most.unwrap_or(1.0).min(1.0) * STEP as f64 + 1.0;
+        assert!(off.iter().all(|&ns| ns as f64 <= most), "{off:?}");
+    }
+    // along numbers too, and a gap a tolerance closes is movement as well
+    let far = [along(0, 10, "m"), along(11, 10, "m")];
+    let gapped = |most| {
+        let options = Merge::default().tolerance(Tolerance::Steps(2.0));
+        let options = options.max_drift(most);
+        let merged = Spool::new(far.to_vec())?.merge_with("distance", &options)?;
+        merged.iter().collect::<Result<Vec<_>>>()
+    };
+    assert_eq!(shapes(&gapped(1.0).unwrap()), [[20]]);
+    assert_eq!(shapes(&gapped(0.2).unwrap()), [[10], [10]]);
+    for wrong in [-1.0, f64::NAN] {
+        let message = gapped(wrong).unwrap_err().to_string();
+        assert!(message.contains("max_drift must be a number of steps"));
+    }
+}
+
+/// Whatever the members' steps, lengths and seams, no label of a merged
+/// patch is further from its member's than the bound, and `label_shifts`
+/// says how far the furthest is.
+#[test]
+fn a_max_drift_holds_for_any_members() {
+    let mut state = 7u64;
+    let mut random = |below: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % below
+    };
+    let mut joined = 0;
+    for _ in 0..300 {
+        let most = [0.05, 0.2, 0.5, 1.0, 2.5][random(5) as usize];
+        let spread = [10, 1_000, 100_000][random(3) as usize];
+        let mut start = T0;
+        let mut parts = vec![];
+        for _ in 0..2 + random(6) {
+            let step = STEP + random(2 * spread) as i64 - spread as i64;
+            let n = 1 + random(400);
+            // (up to a tenth of a step off where the one before it ends)
+            let late = random(2_000_000) as i64 - 1_000_000;
+            start += if parts.is_empty() { 0 } else { late };
+            parts.push(stepped(start, (step, 1), n as usize));
+            start += step * n as i64;
+        }
+        let (merged, off) = drifted(&parts, Some(most));
+        joined += parts.len() - merged.len().unwrap();
+        let shifts = merged.label_shifts().unwrap().unwrap();
+        for (patch, (off, shift)) in merged.iter().zip(off.into_iter().zip(shifts)) {
+            let times = times(&patch.unwrap());
+            let count = (times.len() - 1).max(1) as f64;
+            let step = (times.last().unwrap() - times[0]) as f64 / count;
+            let step = if step > 0.0 { step } else { STEP as f64 };
+            // (a label is a whole nanosecond)
+            assert!(off as f64 <= most * step + 2.0, "{off} past {most}");
+            assert!((off as f64 - shift * step).abs() <= 2.0, "{off}, {shift}");
+        }
+    }
+    assert!(joined > 300, "{joined}");
+}
+
 /// Options dascore refuses are refused with its message as it plans.
 #[test]
 fn options_dascore_refuses_are_refused_as_it_refuses_them() {

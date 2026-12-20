@@ -161,7 +161,7 @@ fn merged(
         return Err(Error::unmerged(why));
     }
     let axis = members[0].coords().axis(dim)?;
-    let order = data_order(&members, dim)?;
+    let order = data_order(&members, dim, plan.descends(output))?;
     let mut offsets = vec![0; members.len()];
     let mut offset = 0;
     for &k in &order {
@@ -185,10 +185,11 @@ fn merged(
 }
 
 /// The order members' data join in (`_order`): by their first label along
-/// `dim`, from the top where any runs down; ties keep their order.
-fn data_order(members: &[Patch], dim: &str) -> Result<Vec<usize>> {
+/// `dim`, from the top where any runs down or the output's grid descends;
+/// ties keep their order.
+fn data_order(members: &[Patch], dim: &str, descends: bool) -> Result<Vec<usize>> {
     let mut minima = vec![];
-    let mut down = false;
+    let mut down = descends;
     for p in members {
         let Coord::Numeric(c) = p.coords().coord(dim)? else {
             unreachable!("the planner refuses chunking along text")

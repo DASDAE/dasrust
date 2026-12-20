@@ -168,7 +168,7 @@ fn each_station_merges_as_it_does_alone() {
                 for (name, mut patches) in found {
                     let alone = Spool::new(parts.clone())
                         .and_then(|s| {
-                            s.select(&[("station", Query::from(&name[..]))])?
+                            s.select(&[("station", Query::Equal(name.clone()))])?
                                 .merge("time")
                         })
                         .unwrap();

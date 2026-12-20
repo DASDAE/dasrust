@@ -41,11 +41,12 @@ pub trait Kernel: Sync {
         false
     }
     /// The key of the one patch a file holds, which an index records none of,
-    /// from the version the file is read as, the patch's coordinates and its
-    /// attrs' numbers; None where its read alone tells it.
+    /// from the version the file is read as, the patch's dtype, its
+    /// coordinates and its attrs' numbers; None where its read alone tells
+    /// it.
     fn key_of(
         &self,
-        _version: &str,
+        (_version, _dtype): (&str, &str),
         _coords: &CoordManager,
         _number: &dyn Fn(&str) -> Option<f64>,
     ) -> Option<String> {

@@ -296,11 +296,7 @@ fn by_value(name: &str, coord: &Coord, query: &Query) -> Result<(Coord, Picked)>
         (Coord::Numeric(c), Query::Range(range)) => in_range(c, *range),
         (Coord::Text(_), Query::Range(range)) => match (range.start, range.stop) {
             (End::Open, End::Open) => Ok((coord.clone(), Picked::Slice(Slice::new(None, None)))),
-            _ => Err(Error::select(
-                Kind::Coord,
-                "String coordinates do not support range selection. Ask for a label, a pattern \
-                 such as \"HH*\", or several labels.",
-            )),
+            _ => Err(not_by("range selection")),
         },
         (Coord::Text(t), query) => matching(t, query),
         (Coord::Numeric(_), Query::Equal(_) | Query::Glob(_)) => {
@@ -386,13 +382,19 @@ fn at(coord: &Coord, positions: Vec<i64>) -> Result<(Coord, Picked)> {
     Ok((kept, Picked::Positions(positions)))
 }
 
+/// The refusal of what does not select labels of text.
+fn not_by(selection: &str) -> Error {
+    let message = format!(
+        "String coordinates do not support {selection}. Ask for a label, a pattern such as \
+         \"HH*\", or several labels."
+    );
+    Error::select(Kind::Coord, message)
+}
+
 /// The text labels a query matches (`CoordString.select`), in the
 /// coordinate's order.
 fn matching(t: &Arc<StringCoord>, query: &Query) -> Result<(Coord, Picked)> {
-    let labels = Patterns::of(query).ok_or_else(|| {
-        let message = "Numbers and times are not among labels of text.";
-        Error::select(Kind::Type, message)
-    })?;
+    let labels = Patterns::of(query).ok_or_else(|| not_by("selection by number"))?;
     at(&Coord::Text(t.clone()), picked_positions(&labels.mask(t)))
 }
 
@@ -902,7 +904,7 @@ mod tests {
         let longer = labels(Labels::Bool(vec![true; length + 1]));
         assert_eq!(longer.unwrap_err().kind(), Some(Kind::Index));
         let numbers = labels(Labels::Int(vec![1]));
-        assert_eq!(numbers.unwrap_err().kind(), Some(Kind::Type));
+        assert_eq!(numbers.unwrap_err().kind(), Some(Kind::Coord));
         let patterns = Labels::Text(vec!["S*".into()]);
         assert!(labels(patterns).unwrap().is_empty());
         assert!(labels(Labels::Float(vec![])).unwrap().is_empty());

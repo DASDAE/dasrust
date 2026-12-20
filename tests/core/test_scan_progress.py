@@ -1,6 +1,5 @@
 """Directory updates report every scanned file through the public progress API."""
 
-import gc
 import io
 import shutil
 import subprocess
@@ -199,7 +198,7 @@ def damaged(tmp_path):
 
 
 class TestScanRaises:
-    """A scan that raises stops the bar it drew, where dascore 1.0.0b1's runs on."""
+    """A scan that raises stops the bar it drew, as dascore's does after 1.0.0b1."""
 
     @staticmethod
     def raised(lib, call, path, bar):
@@ -222,9 +221,7 @@ class TestScanRaises:
             assert error.__traceback__ is not None
             return bar.live.is_started
 
-        assert running(dascore)
         assert not running(dasrust)
-        gc.collect()  # dascore's bar stops here, while its output is open
 
     @pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
     def test_error_is_the_scans(self, damaged):

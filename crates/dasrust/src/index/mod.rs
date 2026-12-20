@@ -23,7 +23,6 @@ use dasrust_core::catalog::made::Row;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::index::base::{Directory, Shown};
 use dasrust_core::index::conn::{Fresh, Metadata, outdated};
-use dasrust_core::index::hive::Rules;
 use dasrust_core::index::map;
 use dasrust_core::index::schema::INDEX_NAME;
 use dasrust_core::index::sync;
@@ -419,22 +418,20 @@ impl Indexed {
         Ok((read, patch))
     }
 
-    /// A row's member, once selected: the hive pairs its path states over
-    /// its attrs, sorted as the index stores them, as dascore's resolver
-    /// states them over the patch it selected.
-    pub fn stated(&self, held: &Held, member: Patch) -> Result<Patch> {
-        if !held.hived {
-            return Ok(member);
+    /// A row's patch, before anything is cut from it: the hive pairs its
+    /// path states over its attrs, its data named for them as its row names
+    /// them.
+    pub fn stated(&self, held: &Held, read: Patch) -> Result<Patch> {
+        match held.path_attrs.as_deref().filter(|a| !a.is_empty()) {
+            Some(path_attrs) => read.hived(path_attrs),
+            None => Ok(read),
         }
-        let mut pairs = Rules::default().attrs(held.path, &mut Native::default())?;
-        pairs.sort();
-        member.update_attrs(pairs)
     }
 }
 
 /// Where a row's patch is read from, as the spool's rows state it: its
-/// source's stored path, format and version, its key there, and whether its
-/// path states hive pairs. A member is found by these, not by its row's id,
+/// source's stored path, format and version, its key there, and the hive
+/// pairs its path states. A member is found by these, not by its row's id,
 /// so a spool kept open reads its members after another update replaced
 /// their rows, as long as their files hold them.
 pub struct Held<'r> {
@@ -442,7 +439,7 @@ pub struct Held<'r> {
     key: &'r str,
     format: &'r str,
     version: &'r str,
-    hived: bool,
+    path_attrs: Option<Arc<str>>,
 }
 
 impl<'r> Held<'r> {
@@ -459,7 +456,7 @@ impl<'r> Held<'r> {
             key: text_at(&rows.rows.source_patch_key, i),
             format: text_at(&rows.rows.source_format, i),
             version: text_at(&rows.rows.source_version, i),
-            hived: rows.side.get(row).path_attrs.is_some(),
+            path_attrs: rows.side.get(row).path_attrs,
         }
     }
 }
@@ -633,6 +630,10 @@ pub fn default_map_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+
+    use dasrust_core::relation::AttrValues;
+
+    use crate::attrs::Value;
 
     use super::*;
 
@@ -863,6 +864,14 @@ mod tests {
         let read = &crate::read(dir.join("network=YY/kind=raw/a.mseed")).unwrap()[0];
         let pairs = [("kind", "raw"), ("network", "YY")];
         assert_eq!(patch.attrs(), read.update_attrs(pairs).unwrap().attrs());
+        // its row names its data the same, and so does the window of a cut
+        let id = |patch: &Patch| patch.attrs().get("data_id").cloned();
+        let stored = (rows.attrs_named("data_id")).find_map(|a| match &a.values {
+            AttrValues::Str(ids) => Some(Value::from(ids.value(at))),
+            _ => None,
+        });
+        assert_eq!(id(&patch), stored);
+        assert_eq!(patch.data().stored_id().map(Value::from), stored);
     }
 
     #[test]

@@ -269,7 +269,13 @@ class TestIngest:
 
         def seen(dc):
             spool = dc.spool(paths[dc.__name__]).update(progress=None)
-            return len(spool), spool.get_contents(), list(spool)
+            rows, patches = spool.get_contents(), list(spool)
+            # a row is found by the id its loaded patch has, not its file's
+            ids = [p.attrs.data_id for p in patches]
+            assert set(ids) == set(rows["data_id"])
+            found = [len(spool.select(data_id=i)) for i in ids]
+            assert found == [1] * len(ids)
+            return len(spool), rows, patches
 
         decoded, read = _native(lambda: both(seen))
         assert decoded >= len(self.NAMES)

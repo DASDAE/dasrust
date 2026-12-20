@@ -6,8 +6,7 @@ use std::sync::Arc;
 
 use crate::error::Result;
 use crate::index::base::Directory;
-use crate::index::query::SOURCE_PATH;
-use crate::index::schema::quote;
+use crate::index::query::{SOURCE_PATH, attr_expr};
 use crate::lazy::rows::{Row, RowIndex};
 use crate::lazy::source::{Layout, Stat};
 
@@ -45,7 +44,7 @@ impl RowIndex for Directory {
                     let id = attrs
                         .iter()
                         .find(|m| &*m.name == "data_id" && &*m.kind == "str")
-                        .map_or("NULL".into(), |m| format!("a.{}", quote(&m.column)));
+                        .map_or("NULL".into(), attr_expr);
                     named = query(&id);
                     &named
                 }

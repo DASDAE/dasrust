@@ -959,6 +959,16 @@ impl Data {
         }
     }
 
+    /// These samples, the stored array they are a window of under the name
+    /// `name` makes of its own.
+    #[cfg(feature = "index")]
+    pub(crate) fn renamed(mut self, name: impl FnOnce(&str) -> String) -> Data {
+        if let Some(stored) = &mut self.stored {
+            stored.base = name(&stored.base).into();
+        }
+        self
+    }
+
     /// The id of the window of a stored array these samples are, while they
     /// are one: where a read made them, and only slices have been taken.
     pub(crate) fn stored_id(&self) -> Option<String> {

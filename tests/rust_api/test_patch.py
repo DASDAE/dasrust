@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from dascore.exceptions import CoordError
 from dascore.utils.downloader import fetch
 
 import dasrust
@@ -631,8 +632,16 @@ class TestRefusals:
         assert str(rust.error) == str(python.error)
 
     def test_a_range_of_text(self):
-        """Text takes no range."""
-        self._refused(_selected({"station": (1, 2)}), _nslc_patch(0))
+        """Text takes no range, nor numbers, each library saying what it
+        takes in its own words.
+        """
+        asked = {"range selection": (1, 2), "selection by number": np.array([0])}
+        for what, query in asked.items():
+            refused = _both(_selected({"station": query}), _nslc_patch(0))
+            _assert_same(*refused)
+            for outcome in refused:
+                said = str(outcome.error).split(". ")[0]
+                assert said == f"String coordinates do not support {what}"
 
     @pytest.mark.parametrize("query", ["A", "A*", "", [], ["A"], ["A", "B", "C"]])
     def test_text_of_numbers(self, query):
@@ -679,8 +688,8 @@ class TestDeviations:
     @pytest.mark.parametrize(
         ("query", "kept"),
         [
-            ({"AB01"}, 0),
-            (frozenset({"AB02", "nope"}), 0),
+            ({"AB01"}, None),
+            (frozenset({"AB02", "nope"}), None),
             (["AB*"], 0),
             (["AB01", "CD*"], [0, 3]),
             (["AB0[^1]"], 0),
@@ -692,8 +701,9 @@ class TestDeviations:
         """A string is a Unix-style pattern and a set or list matches where
         any of its patterns does (dascore#1833), as `fnmatch` reads them,
         `[^...]` as `[!...]`.
-        dascore keeps `kept`: no label by a set or a list of patterns, a
-        list's items as text, and `[!...]` as a set holding `!`.
+        dascore keeps `kept`: it refuses a set (None), takes a list's items
+        as text, so keeps no label by patterns, and reads `[!...]` as a set
+        holding `!`.
         """
         stations = ["AB01", "AB02", "CD01", "AB01"]
         patch = dasrust.Patch(
@@ -716,6 +726,9 @@ class TestDeviations:
             np.testing.assert_array_equal(
                 rust.value["coords"][name]["values"], coord.values
             )
+        if kept is None:
+            assert isinstance(python.error, CoordError)
+            return
         held = python.value.coords.get_array("channel")
         assert list(held) == ([] if kept == 0 else kept)
         assert list(held) != list(exact.value.coords.get_array("channel"))
@@ -767,11 +780,10 @@ class TestDeviations:
             {"channel": np.array([0], "M8[ns]")},
             {"time": np.array([0])},
             {"time": np.array([0], "m8[ns]")},
-            {"station": np.array([0])},
         ],
     )
     def test_labels_of_another_kind_are_refused(self, queries):
-        """A time on numbers, a number on times, and a number on text."""
+        """A time on numbers, and a number on times."""
         rust, python = _both(_selected(queries), _nslc_patch(0))
         assert isinstance(rust.error, TypeError)
         assert python.error is None

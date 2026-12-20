@@ -100,9 +100,9 @@ impl Planned {
 
     /// A member's window as a load trims it, where its row was cut: a float
     /// bound known only to rounding widened by a tenth of a step
-    /// (`_row_bounds`).
+    /// (`_row_bounds`); None of text, which no range cuts.
     pub fn window(&self, m: &Member) -> Option<(Bound, Bound)> {
-        if !m.modified {
+        if !m.modified || matches!(m.lo, Bound::Str(_)) {
             return None;
         }
         let pad = match (&m.lo, &m.step) {
@@ -147,14 +147,19 @@ impl Planned {
                 }
                 continue;
             }
-            // (no range cuts text, so its row states its whole extent)
+            // no range cuts text, and one of the whole extent cuts nothing,
+            // where a read by it would lose the labels that are NaN
             let Some(c) = held.filter(|c| c.family != Family::Str) else {
                 continue;
             };
+            let (lo, hi, def) = (c.lo.get(i), c.hi.get(i), rel.defs.get(c.def.value(i)));
+            if (&lo, &hi) == (&def.min, &def.max) {
+                continue;
+            }
             out.push(Trim {
                 dim: dim.into(),
-                lo: c.lo.get(i),
-                hi: c.hi.get(i),
+                lo,
+                hi,
                 time: Some(c.family == Family::Time),
             });
         }

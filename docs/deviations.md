@@ -282,7 +282,7 @@ Test: `tests/rust_api/test_spool.py::TestDeviations::test_two_items_on_a_coordin
 
 Where the Rust API matches text, a string is a Unix-style glob pattern, one without `*`, `?` or `[` matching its own text, and a set or list of strings matches where any of its patterns does (DASDAE/dascore#1833). An array's items are text in both, so the labels a patch gives select themselves. dascore 1.0.0b1 reads text otherwise, and dasrust's Python keeps its reading until dascore changes:
 
-- A set selects no label of a patch's text coordinate: `station={"AB01"}` keeps no channel there, where `["AB01"]` keeps it, and the Rust patch keeps it for both.
+- A set does not select on a patch's text coordinate: `station={"AB01"}` keeps no channel there, and after 1.0.0b1 it is refused ("String coordinates do not support selection by number."), where `["AB01"]` keeps it. The Rust patch keeps it for both.
 - A set's or a list's items are text, not patterns: `station=["AB*"]` keeps no channel of a patch there, and `["AB01", "CD*"]` keeps only `AB01`'s; on a spool's attrs, `station={"AB01", "CD*"}` selects only `AB01`.
 - `[!...]` is a set holding `!`, where the Rust API reads it as one character outside the set, as `[^...]` reads in both: `AB0[!1]` matches `AB01` there and `AB02` here.
 
@@ -887,7 +887,7 @@ Tests: `tests/core/test_scan_progress.py::TestScanProgress::test_custom_bar`, `:
 
 ### A scan that raises stops its bar
 
-dascore's scan leaves its tracker suspended in the frame that raises, so the progress bar it drew runs on until the error's frames are collected, and where that is at the interpreter's exit, the exit can hang (DASDAE/dascore#1836). dasrust's `scan` and `scan_to_df`, which run dascore's, clear that frame before the error reaches the caller, which closes the tracker and stops the bar, a caller's own running one included; a debugger finds the frame without its locals. The error raised is dascore's; one of drawing the bar a last time, as where its output cannot encode it, is reported as ignored, as dascore's is when the bar is collected. `Spool.update` closes a bar of its own. The scans dasrust hands on unchanged, `scan_payloads` and those of `dasrust.io`, are dascore's, bar included.
+dascore 1.0.0b1's scan leaves its tracker suspended in the frame that raises, so the progress bar it drew runs on until the error's frames are collected, and where that is at the interpreter's exit, the exit can hang (DASDAE/dascore#1836). dasrust's `scan` and `scan_to_df`, which run dascore's, clear that frame before the error reaches the caller, which closes the tracker and stops the bar, a caller's own running one included; a debugger finds the frame without its locals. The error raised is dascore's; one of drawing the bar a last time, as where its output cannot encode it, is reported as ignored, as dascore's is when the bar is collected. `Spool.update` closes a bar of its own. The scans dasrust hands on unchanged, `scan_payloads` and those of `dasrust.io`, are dascore's, bar included. After 1.0.0b1 dascore's stops its bar too.
 
 Test: `tests/core/test_scan_progress.py::TestScanRaises`.
 

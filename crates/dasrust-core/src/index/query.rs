@@ -76,6 +76,20 @@ pub fn lower(preds: &[Pred], attrs: &[AttrMeta], span: Option<i64>) -> Where {
     out
 }
 
+/// The SQL of an attr's column, as its loaded patch states it (`_attr_expr`):
+/// the table holds a data id as the file states it, and folders that state
+/// attrs give the patch another.
+pub fn attr_expr(attr: &AttrMeta) -> String {
+    let stored = format!("a.{}", quote(&attr.column));
+    match (&*attr.name, &*attr.kind) {
+        ("data_id", "str") => format!(
+            "(CASE WHEN s.path_attrs IS NULL THEN {stored} \
+             ELSE hive_data_id({stored}, s.path_attrs) END)"
+        ),
+        _ => stored,
+    }
+}
+
 /// The attrs columns of a name, by kind.
 fn columns(name: &str, attrs: &[AttrMeta]) -> Vec<(Kind, String)> {
     if name == "source_path" {
@@ -84,7 +98,7 @@ fn columns(name: &str, attrs: &[AttrMeta]) -> Vec<(Kind, String)> {
     attrs
         .iter()
         .filter(|m| &*m.name == name)
-        .filter_map(|m| Some((Kind::parse(&m.kind)?, format!("a.{}", quote(&m.column)))))
+        .filter_map(|m| Some((Kind::parse(&m.kind)?, attr_expr(m))))
         .collect()
 }
 

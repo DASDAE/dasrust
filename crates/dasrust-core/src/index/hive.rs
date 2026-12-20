@@ -5,12 +5,14 @@
 //! read. Values stay strings. The name rules of file attrs apply, and a
 //! path may not claim which data a source holds (`origin_id`, `data_id`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::catalog::names::{Status, status};
 use crate::error::Category;
 use crate::error::Result;
 use crate::index::host::Host;
+use crate::values::ids::Json;
+use crate::values::ids::read::{derive, operation_id};
 use crate::values::text::py_repr;
 
 /// Hive's NULL partition value, skipped as an empty one is.
@@ -204,6 +206,31 @@ fn read(rel: &str, host: &mut dyn Host) -> Result<Found> {
     Ok((out, notes))
 }
 
+/// The pairs folders state over their files, read back from the JSON an
+/// index holds of them (`sources.path_attrs`).
+pub fn stated(path_attrs: &str) -> BTreeMap<String, String> {
+    serde_json::from_str(path_attrs).unwrap_or_default()
+}
+
+/// The operation of stating folders' pairs over a file's attrs
+/// (`_path_attrs_operation`); None where they state none.
+pub fn operation(path_attrs: &str) -> Option<String> {
+    let params: Vec<(String, Json)> = (stated(path_attrs).into_iter())
+        .map(|(name, value)| (name, Json::str(value)))
+        .collect();
+    (!params.is_empty()).then(|| operation_id("update_attrs", params))
+}
+
+/// `hive_data_id`: the id a file's array takes under folders that state
+/// attrs, whether or not the file states the same; its own under others, or
+/// where it has none.
+pub fn data_id(data_id: &str, path_attrs: Option<&str>) -> String {
+    match path_attrs.and_then(operation) {
+        Some(operation) if !data_id.is_empty() => derive(&[data_id], &operation),
+        _ => data_id.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +250,21 @@ mod tests {
         assert_eq!(deep[1], ("j".to_string(), "2".to_string()));
         assert!(parse(&format!("k={HIVE_NULL}/x")).is_empty());
         assert!(parse("k=/=v/x").is_empty());
+    }
+
+    // Each expected id is dascore's, at the pin, for the same input.
+    #[test]
+    fn folders_that_state_attrs_name_the_array() {
+        let pairs = r#"{"kind": "raw", "network": "YY"}"#;
+        let named = |id: &str, pairs: &str| data_id(id, Some(pairs));
+        assert_eq!(named("base", pairs), "d91e76ed4afbaa4cc7bdd68bbdb096e8");
+        let escaped = r#"{"name": "\u00e9 \"x\""}"#;
+        assert_eq!(named("base", escaped), "d9fb151084306254807b23942d783763");
+        // no id to derive from, and folders that state nothing
+        assert_eq!(named("", pairs), "");
+        for nothing in [None, Some(""), Some("{}")] {
+            assert_eq!(data_id("base", nothing), "base");
+        }
     }
 
     #[test]

@@ -35,10 +35,12 @@ num-traits = "0.2.19"
 realfft = { version = "3.5.1", optional = true }
 # The index is SQLite, bundled, so the engine never shares the process's
 # other SQLite library and its locks.
-rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }
+rusqlite = { version = "0.43.0", features = ["bundled", "functions"], optional = true }
 # A faster hasher for the replay's per-row maps.
 rustc-hash = { version = "2.1", optional = true }
 rustfft = { version = "6.4.1", optional = true }
+# Reads the pairs an index holds of hive folders.
+serde_json = { version = "1", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
@@ -64,7 +66,7 @@ default = ["spool", "index", "kernels", "readers", "hdf5", "parallel"]
 spool = ["dep:arrow-array", "dep:arrow-select", "dep:rustc-hash"]
 # The index of a directory's patches, in SQLite, which holds the catalog's
 # relation.
-index = ["spool", "dep:libc", "dep:rusqlite"]
+index = ["spool", "dep:libc", "dep:rusqlite", "dep:serde_json"]
 # The compute kernels, and the lazy fill, which runs them: the recipes
 # themselves need neither.
 kernels = ["dep:arrow-buffer", "dep:libc", "dep:ndarray", "dep:realfft", "dep:rustfft"]

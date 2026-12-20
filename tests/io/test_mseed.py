@@ -22,6 +22,7 @@ import numpy as np
 import obspy
 import pymseed
 import pytest
+from dascore.exceptions import UnknownFiberFormatError
 from dascore.utils.downloader import fetch
 from pymseed import DataEncoding
 
@@ -465,6 +466,23 @@ class TestWritten:
         decoded, _ = counted(lambda: both(lambda dc: dc.scan(path)))
         assert decoded == 0
         both(lambda dc: dc.read(path))
+
+    @pytest.mark.parametrize("codes", ["XX__00", "_STA_00", "__"])
+    def test_blank_codes(self, tmp_path, codes):
+        """A version 2 file of no station or network is found to be
+        MiniSEED, and read as dascore reads it when told so.
+        """
+        path = write(tmp_path / "x.mseed", trace(sid=f"FDSN:{codes}_H_S_F"))
+        with pytest.raises(UnknownFiberFormatError):
+            dascore.get_format(path)
+        assert _engine.native_format(path) == ("MSEED", "2")
+        told = {"file_format": "MSEED", "file_version": "2"}
+        both(lambda dc: dc.read(path, **told))
+        patch = dasrust.read(path)[0]
+        assert patch == dasrust.read(path, **told)[0]
+        assert dasrust.get_format(path) == ("MSEED", "2")
+        assert len(dasrust.scan(path)) == 1
+        assert dasrust.spool(tmp_path).update()[0] == patch
 
     @pytest.mark.parametrize("version", [2, 3])
     @pytest.mark.parametrize("encoding", sorted(set(ENCODINGS) - {"text"}))

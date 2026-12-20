@@ -35,13 +35,15 @@ pub fn segy(file: &File) -> D<Answer> {
 
 const SEED: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
-/// `_is_seed_code`: not blank, and only SEED characters (and spaces).
+/// `_is_seed_code`, but a blank one is a code too: only SEED characters
+/// (and spaces).
 fn seed_code(value: &[u8], space: bool) -> bool {
     let allowed = |c: &u8| SEED.contains(c) || (space && *c == b' ');
-    value.iter().any(|c| !c.is_ascii_whitespace()) && value.iter().all(allowed)
+    value.iter().all(allowed)
 }
 
-/// `_detect_mseed_v2_header`.
+/// `_detect_mseed_v2_header`, the station and the network blank or not, as
+/// it takes the channel: SEED pads a code that is absent with spaces.
 fn mseed_v2(h: &[u8]) -> bool {
     if h.len() < 48 || !h[..6].iter().all(u8::is_ascii_digit) {
         return false;
@@ -53,7 +55,7 @@ fn mseed_v2(h: &[u8]) -> bool {
     while let [rest @ .., b' '] = channel {
         channel = rest;
     }
-    if !channel.is_empty() && !seed_code(channel, false) {
+    if !seed_code(channel, false) {
         return false;
     }
     if !seed_code(&h[18..20], true) {
@@ -104,7 +106,8 @@ mod tests {
     #[test]
     fn seed_codes() {
         assert!(seed_code(b"AB 1 ", true));
-        assert!(!seed_code(b"   ", true));
+        assert!(seed_code(b"   ", true));
+        assert!(!seed_code(b"   ", false));
         assert!(!seed_code(b"ab", true));
         assert!(!seed_code(b"A B", false));
     }

@@ -443,10 +443,12 @@ DECLINED = {
     # a version 2 record whose blockette 1000 states another encoding
     "unmapped_encoding": lambda: flipped(station("A", encoding="int32"), 52),
     "no_blockette_1000": lambda: unblocked(station("A", encoding="int32")),
-    # a log whose length is a guess, which may reach over the record after it
+    # a log stating no length, which is taken to reach to the next version 2
+    # record, over one of 512 bytes of version 3
     "unblocked_log": lambda: (
         unblocked(trace(100, sid="FDSN:XX_A_00_L_O_G", rate=0.0, encoding="int32"))
-        + station("A", version=3)
+        + station("ABC", count=113, encoding="int32", version=3)
+        + station("B")
     ),
     # two groups of one key, of which dascore keeps the last for both
     "keyed_alike": lambda: (
@@ -989,7 +991,7 @@ class TestRecordings:
         rest = station("A", count=50, seed=4, start=START + ms(500))
         two = held(half + parts[0] + parts[1])
         grown = held(half + parts[0] + parts[1] + rest)
-        kept = {key: first for key, first in two.items() if ":100:" in key}
+        kept = {key: first for key, first in two.items() if ":100:i" in key}
         assert len(kept) == 2 and len(grown) == 3 and kept.items() <= grown.items()
 
     @pytest.mark.parametrize(

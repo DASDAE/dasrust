@@ -687,6 +687,40 @@ fn labels_and_attrs_group_together() {
     assert_eq!(shapes(&out), [[1, 200], [1, 100]]);
     let out = merge_by(&parts, &Merge::default().group(["station"]));
     assert!(out.unwrap_err().to_string().contains("shot"));
+    // a coordinate's labels are text, and along a dimension not merged
+    for (name, why) in [
+        ("channel", "do not exist"),
+        ("station", "lies along 'channel'"),
+    ] {
+        let spool = Spool::new(parts.clone()).unwrap();
+        let refused = spool.merge_with("channel", &Merge::default().group([name]));
+        let refused = refused.map(|_| ()).unwrap_err();
+        assert_eq!(refused.kind(), Some(Kind::InvalidSpoolQuery));
+        assert!(refused.to_string().contains(why), "{refused}");
+    }
+}
+
+/// A merge by stations of a merge by stations, after a selection by
+/// samples, whose outputs' rows do not state the stations it keeps.
+#[test]
+fn stations_merge_again_after_a_selection_by_samples() {
+    let parts = [
+        network(&["A", "B"], 0, 100, 0),
+        network(&["C", "B"], 0, 100, 2_000_000),
+        network(&["A", "B"], 100, 100, 0),
+    ];
+    let by = Merge::default().group(["station"]);
+    let spool = Spool::new(parts).unwrap();
+    let first = spool
+        .iselect(&[("channel", Samples::Range(Some(0), Some(1)))])
+        .unwrap();
+    let once = first.merge_with("time", &by).unwrap();
+    for merged in [once.clone(), once.merge_with("time", &by).unwrap()] {
+        let merged: Vec<Patch> = merged.iter().collect::<Result<_>>().unwrap();
+        let expected = [("A", 200, 65_000.0), ("C", 100, 67_000.0)]
+            .map(|(name, n, first)| (name.to_string(), n, first, first + n as f32 - 1.0));
+        assert_eq!(held(&merged), expected);
+    }
 }
 
 /// A seam a step and a third wide joins under a `max_shift` past a third,

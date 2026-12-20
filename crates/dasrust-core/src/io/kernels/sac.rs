@@ -6,12 +6,14 @@ pub mod write;
 
 use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::{Kernel, manager, text_coord};
+use crate::coords::Coord;
 use crate::coords::build::{self, Step};
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::bytes::{self, Header as Bytes, Order, Stored, Value, py_space};
 use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
 use crate::io::kernels::mseed;
+use crate::manager::CoordManager;
 use crate::values::calendar::days_from_civil;
 use crate::values::{Column, CoordDType, DType, FloatTy, Frac, Num};
 
@@ -256,11 +258,24 @@ impl Kernel for Sac {
         found(file, ctx)
     }
 
+    /// Its codes, as its tag holds them.
+    fn told_by(&self, coords: &CoordManager) -> Option<String> {
+        let label = |name: &str| match &coords.entry(name)?.coord {
+            Coord::Text(label) => Some(label.text(0)),
+            Coord::Numeric(_) => None,
+        };
+        let labels: Option<Vec<String>> = (["network", "station", "location", "seed_channel"]
+            .map(label)
+            .into_iter())
+        .collect();
+        Some(labels?.join("."))
+    }
+
     /// A window of the trace (`_read_samples`), its samples made native.
     fn read(
         &self,
         file: &File,
-        _key: &str,
+        codes_then: &str,
         windows: &[(u64, u64)],
         dtype: &CoordDType,
         out: &mut [u8],
@@ -269,6 +284,14 @@ impl Kernel for Sac {
             return declined("data of another dtype");
         }
         let header = trace_header(file)?;
+        let held = codes(&header).join(".");
+        if !codes_then.is_empty() && codes_then != held {
+            return declined(format!(
+                "it holds the trace {held}, not {codes_then} as when it was indexed, though its \
+                 size and time are the same, so a spool's `update()` does not find it changed; \
+                 set its time to now, then update the spool"
+            ));
+        }
         let &[(c0, c1), (t0, t1)] = windows else {
             return declined("windows of another rank");
         };

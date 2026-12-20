@@ -823,6 +823,7 @@ fn patches_are_made_from_their_rows() {
         // the samples of a file that is gone are refused, until it is back
         let first = gone[0] * channels.len();
         let refused = made[first].load().unwrap_err().to_string();
+        assert!(refused.contains("is gone"), "{refused}");
         assert!(refused.contains("`update()`"), "{refused}");
         for &k in &gone {
             fs::rename(away.join(k.to_string()), path(k)).unwrap();
@@ -831,6 +832,67 @@ fn patches_are_made_from_their_rows() {
             same_samples(&made.load().unwrap(), read);
         }
     }
+}
+
+/// The windows of one file open it once, and each keeps what it reads.
+#[test]
+fn the_windows_of_a_file_open_it_once() {
+    let dir = seconds("windows", &["AB"], &["HHZ"]);
+    let path = dir.join("0.mseed");
+    let whole = read(&path).unwrap()[0].load().unwrap();
+    let spool = Spool::open(&dir).unwrap();
+    let windows = Merge::default().length((0.1, "s"));
+    let windows = spool.merge_with("time", &windows).unwrap();
+    let first = windows.get(0).unwrap();
+    let away = dir.join("away");
+    fs::rename(&path, &away).unwrap();
+    let made: Vec<Patch> = windows.iter().map(Result::unwrap).collect();
+    fs::rename(&away, &path).unwrap();
+    assert_eq!(made.len(), 10);
+    assert_eq!(laid(&made[0]), laid(&first));
+    for (k, window) in made.iter().enumerate() {
+        assert!(!window.is_loaded());
+        let from = 10 * k as i64;
+        let of = [("time", Samples::Range(Some(from), Some(from + 10)))];
+        same_samples(&window.load().unwrap(), &whole.iselect(&of).unwrap());
+    }
+    // each `get` gives a patch of its own, not loaded by another's use
+    let (one, other) = (spool.get(0).unwrap(), spool.get(0).unwrap());
+    one.load().unwrap();
+    assert!(!other.is_loaded());
+    assert_eq!(Spool::new([one, other]).unwrap().len().unwrap(), 2);
+}
+
+/// A SAC file that has taken the place of another, of its size and time,
+/// is refused: its codes are not those of the patch made from its row.
+#[test]
+fn a_file_swapped_for_one_of_its_size_and_time_is_refused() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dasrust-index-swapped");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = |k: usize| dir.join(format!("{k}.sac"));
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    for (k, station) in [b"A       ", b"B       ", b"C       ", b"D       "]
+        .into_iter()
+        .enumerate()
+    {
+        sac(&path(k), station, k as i32);
+        let file = fs::File::options().write(true).open(path(k)).unwrap();
+        file.set_modified(time).unwrap();
+    }
+    let spool = Spool::open(&dir).unwrap();
+    let made: Vec<Patch> = spool.iter().map(Result::unwrap).collect();
+    assert_eq!(tag(&made[2]), "NT.C.10.HSF");
+    let away = dir.join("away");
+    for (from, to) in [(path(2), away.clone()), (path(3), path(2)), (away, path(3))] {
+        fs::rename(from, to).unwrap();
+    }
+    for (made, held) in [(&made[2], "NT.D.10.HSF"), (&made[3], "NT.C.10.HSF")] {
+        let refused = made.load().unwrap_err().to_string();
+        assert!(refused.contains(held), "{refused}");
+        assert!(refused.contains(&tag(made)), "{refused}");
+    }
+    same_samples(&made[0].load().unwrap(), &read(path(0)).unwrap()[0]);
 }
 
 /// A merge of patches told apart by their labels opens a file for each set

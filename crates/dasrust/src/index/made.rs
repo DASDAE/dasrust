@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use dasrust_core::catalog::made::{Laid, Row, Runs};
 use dasrust_core::coords::Coord;
@@ -13,6 +13,7 @@ use dasrust_core::index::base::Directory;
 use dasrust_core::io::kernels;
 use dasrust_core::lazy::source::{Stat, changed, stat_of};
 use dasrust_core::manager::CoordManager;
+use dasrust_core::pool::locked;
 use dasrust_core::relation::{AttrValues, CoordCol, Family, Relation, text_at};
 use dasrust_core::values::ids::read::{Ids, Origin};
 
@@ -28,6 +29,8 @@ pub(super) struct Rows {
     runs: Runs<Template>,
     /// The directory with every link resolved.
     root: OnceLock<PathBuf>,
+    /// The patch last read from its file, unused, and its row's id.
+    last: Mutex<Option<(i64, Patch)>>,
 }
 
 /// What a run's rows do not state, as its first row's read gave it.
@@ -141,8 +144,13 @@ impl Rows {
         let Some(attrs) = template.attrs(row, &ids) else {
             return Ok(None);
         };
+        let kernel = kernels::kernel(row.reader.0, row.reader.1);
+        let told_by = match row.key {
+            "" if key.is_empty() => kernel.and_then(|kernel| kernel.told_by(&coords)),
+            _ => None,
+        };
         let stored = match row.key {
-            "" => &*key,
+            "" => told_by.as_deref().unwrap_or(&key),
             key => key,
         };
         // a file read before it was indexed as it is now
@@ -190,6 +198,25 @@ impl Rows {
             .filter(|ids| self.runs.named(row, ids, certain))
     }
 
+    /// The patch of a row, where it is the last one read from its file: one
+    /// of its own, as a read gives. The windows of one long file are all of
+    /// one row.
+    pub fn again(&self, row: &Row<'_>) -> Option<Patch> {
+        let last = locked(&self.last);
+        let (_, patch) = last.as_ref().filter(|(id, _)| *id == row.id())?;
+        let own = patch.handed_out();
+        Some(own.made(
+            own.coords().clone(),
+            own.attrs().clone(),
+            own.data().clone(),
+        ))
+    }
+
+    /// Keep the patch a row's read gave, for `again`.
+    pub fn keep(&self, row: &Row<'_>, patch: &Patch) {
+        *locked(&self.last) = Some((row.id(), patch.handed_out()));
+    }
+
     /// What a read of the file of `rows`' row `i` tells the runs of its
     /// patches: the row's, then every other it holds, so a file of several
     /// patches of a run confirms the run it began. A run that reads its
@@ -204,9 +231,11 @@ impl Rows {
         if Row::of(rows, i).is_none_or(|row| self.runs.read(&row)) {
             return Ok(());
         }
-        let path = |j: usize| text_at(&rows.rows.source_path, j);
         let alone = read.found.len() == 1;
-        let others = (0..rows.len()).filter(|&j| !alone && j != i && path(j) == path(i));
+        let others = match alone {
+            true => vec![],
+            false => self.runs.beside(rows, i),
+        };
         // each patch by its key; None for a key of several
         let mut keyed: HashMap<String, Option<&Found>> = HashMap::new();
         for (k, found) in read.found.iter().enumerate() {
@@ -288,7 +317,7 @@ fn same(made: &Patch, read: &Patch) -> bool {
 /// is left for its read to tell.
 pub(super) fn unchanged(path: &Path, stat: Stat) -> Result<()> {
     match stat_of(path) {
-        Some(now) if now != stat => Err(changed(path.display()).into()),
+        now @ Some(there) if there != stat => Err(changed(path.display(), now).into()),
         _ => Ok(()),
     }
 }

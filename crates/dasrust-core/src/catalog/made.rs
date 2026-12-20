@@ -26,7 +26,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use arrow_array::Array;
+use arrow_array::{Array, StringArray};
 
 use super::names;
 use super::replay::row_coord;
@@ -58,7 +58,11 @@ pub struct Runs<T> {
     held: Mutex<Labels>,
     /// Whether a read gave other ids than its row's.
     moved: AtomicBool,
+    files: Mutex<Option<Files>>,
 }
+
+/// The rows of each file, by its path, and the column of paths they are of.
+type Files = (StringArray, HashMap<String, Vec<usize>>);
 
 impl<T> Default for Runs<T> {
     fn default() -> Runs<T> {
@@ -66,6 +70,7 @@ impl<T> Default for Runs<T> {
             runs: Mutex::default(),
             held: Mutex::default(),
             moved: AtomicBool::default(),
+            files: Mutex::default(),
         }
     }
 }
@@ -175,7 +180,7 @@ impl<'a> Row<'a> {
     }
 
     /// The row's id in its base.
-    fn id(&self) -> i64 {
+    pub fn id(&self) -> i64 {
         self.rel.rows.patch_row.value(self.i)
     }
 
@@ -374,6 +379,23 @@ impl<T> Runs<T> {
         }
         let dims: Vec<String> = r.dims.value(i).split(',').map(String::from).collect();
         Ok(CoordManager::new(dims, entries, false).ok())
+    }
+
+    /// The other rows of the file of `rel`'s row `i`: those of every file
+    /// are found once.
+    pub fn beside(&self, rel: &Relation, i: usize) -> Vec<usize> {
+        let paths = &rel.rows.source_path;
+        let mut files = locked(&self.files);
+        let held = (files.take()).filter(|(of, _)| of.to_data().ptr_eq(&paths.to_data()));
+        let (_, places) = files.insert(held.unwrap_or_else(|| {
+            let mut places: HashMap<String, Vec<usize>> = HashMap::new();
+            for j in 0..paths.len() {
+                places.entry(text_at(paths, j).into()).or_default().push(j);
+            }
+            (paths.clone(), places)
+        }));
+        let of_file = places[text_at(paths, i)].iter();
+        of_file.copied().filter(|&j| j != i).collect()
     }
 
     fn held(&self, id: &str) -> Option<Coord> {

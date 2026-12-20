@@ -52,6 +52,12 @@ pub trait Kernel: Sync {
     ) -> Option<String> {
         None
     }
+    /// What tells a file's one patch, of these coordinates, from that of
+    /// another file of the same size and time, where its key does not: given
+    /// as the key to `read`, which declines a file it is not true of.
+    fn told_by(&self, _coords: &CoordManager) -> Option<String> {
+        None
+    }
     /// The patches of a file, as the reader's `get_metadata` describes them;
     /// DASDAE's own groups are decoded by `dasdae::metadata`.
     fn found(&self, _file: &File, _ctx: &mut Ctx<'_>) -> Result<Found> {
@@ -213,6 +219,10 @@ impl Opened {
         })
     }
 }
+
+/// The decline of a file of another stat than its patch's.
+const CHANGED: &str = "a file changed since it was read; read the patch again, one of a spool after \
+                       the spool's `update()`";
 
 /// Why a kernel did not read a stored array: its file could not be opened,
 /// or the kernel declined it.
@@ -435,7 +445,7 @@ impl Natives {
             let file = self.file(path)?;
             // the file a patch's metadata were read from, or none
             if stored.stat.is_some_and(|s| s != file.stat) {
-                return Err(Failure::Declined("a file changed since it was read".into()));
+                return Err(Failure::Declined(CHANGED.into()));
             }
             let read = kernel.read(&file, &stored.key, &windows, &stored.dtype, out);
             read.map_err(|why| Failure::Declined(why.0))

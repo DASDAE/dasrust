@@ -9,7 +9,6 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use super::records::{Header, Piece};
-use crate::coords::stored::exact_fraction;
 use crate::io::decline::{Decline, Result};
 use crate::values::Frac;
 use crate::values::exact::shortest_decimal;
@@ -33,16 +32,6 @@ pub struct Segment {
     pub length: usize,
 }
 
-/// A record's rate in Hz: the one its factor and multiplier state, else
-/// the simple fraction its double stands for (1/3 for 0.3333333333333333),
-/// else the decimal Python writes it as.
-pub fn rate(of: &Header) -> Result<Frac> {
-    let simple = || exact_fraction(of.rate).flatten().filter(|x| x.num > 0);
-    (of.ratio.or_else(simple))
-        .or_else(|| shortest_decimal(of.rate))
-        .ok_or_else(|| Decline::new("a rate past the fractions held"))
-}
-
 /// The step of a rate in nanoseconds; None past the fractions held.
 pub fn step_ns(hz: Frac) -> Option<Frac> {
     Frac::int(NS_PER_S).checked_div(hz)
@@ -55,15 +44,22 @@ pub fn agree(a: Frac, b: Frac, count: u64) -> bool {
     off.is_some_and(|x| x.num < x.den)
 }
 
+/// The largest denominator of a step in nanoseconds that leaves room to
+/// join traces: a grid counts 9 * 10^10 samples of it, 29 years at 100 Hz.
+const JOINED: i128 = 100_000_000;
+
 /// The step in seconds of `count` samples at a rate. A grid's terms in
 /// nanoseconds, and its count times its denominator, are held in 64 bits:
 /// for a step of more digits, a fraction near it that leaves them the
-/// room, where that moves no sample by a nanosecond.
+/// room, where that moves no sample by a nanosecond; of those, one traces
+/// of the rate are joined by.
 pub fn step(hz: Frac, count: u64) -> Frac {
     let near = step_ns(hz).and_then(|ns| {
         let room = i128::from(i64::MAX) / i128::from(count).max(ns.floor() + 1);
-        let near = ns.limit_denominator(room).filter(|x| x.num > 0)?;
-        agree(near, ns, count).then_some(near)
+        [room.min(JOINED), room].into_iter().find_map(|most| {
+            let near = ns.limit_denominator(most).filter(|x| x.num > 0)?;
+            agree(near, ns, count).then_some(near)
+        })
     });
     near.map_or(hz.recip(), |x| Frac::new(x.num, x.den * NS_PER_S))
 }
@@ -76,7 +72,7 @@ impl Segment {
         let decimal = shortest_decimal(first.rate).and_then(step_ns);
         let whole = decimal.is_some_and(Frac::is_int);
         Ok(Segment {
-            hz: rate(&first)?,
+            hz: first.stated.hz()?,
             slack: i128::from(!whole),
             records: vec![first.piece()],
             count: first.count,
@@ -93,7 +89,7 @@ pub fn merges(segment: &Segment, next: &Header) -> Result<bool> {
         && first.version == next.version
         && first.kind == next.kind
         && first.encoding == next.encoding
-        && (first.ratio == next.ratio || segment.hz == rate(next)?);
+        && (first.stated == next.stated || segment.hz == next.stated.hz()?);
     if !same {
         return Ok(false);
     }
@@ -222,7 +218,8 @@ pub fn channels(segments: &[Segment]) -> HashMap<&str, i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::io::kernels::mseed::records::Kind;
+    use crate::io::bytes::Stored;
+    use crate::io::kernels::mseed::records::{Kind, Stated};
 
     fn header(id: &str, start_ns: i64, count: u64, rate: f64) -> Header {
         let station = id[..1].to_string();
@@ -235,7 +232,7 @@ mod tests {
             version: 3,
             start_ns,
             rate,
-            ratio: None,
+            stated: Stated::Hz(Stored::Double(rate)),
             count,
             kind: Kind::Int,
             encoding: 11,
@@ -257,9 +254,19 @@ mod tests {
         assert_eq!(hz(99.98), Frac::new(4999, 50));
         assert_eq!(hz(33.333_333), Frac::new(33_333_333, 1_000_000));
         // what a factor and a multiplier state, past a simple fraction
-        let mut slow = header("A_", 0, 1, 1.0 / 600_000.0);
-        slow.ratio = Some(Frac::new(1, 600_000));
-        assert_eq!(rate(&slow).unwrap(), Frac::new(1, 600_000));
+        let slow = Frac::new(1, 600_000);
+        assert_eq!(Stated::Ratio(slow).hz().unwrap(), slow);
+        // a blockette 100's, by the digits of single precision
+        let single = Stated::Hz(Stored::Single(99.967));
+        assert_eq!(single.hz().unwrap(), Frac::new(99_967, 1000));
+        // a period, of few digits or worked out of a rate of few
+        for (seconds, hz) in [
+            (100.003, Frac::new(1000, 100_003)),
+            (123_457.0, Frac::new(1, 123_457)),
+            (1.0 / (1.0 / 49.0), Frac::new(1, 49)),
+        ] {
+            assert_eq!(Stated::Period(seconds).hz().unwrap(), hz, "{seconds}");
+        }
     }
 
     #[test]
@@ -285,6 +292,13 @@ mod tests {
                 "{rate}"
             );
         }
+        // traces of one rate are joined by one step, whatever their counts
+        let third = one(1, 1e6 / 3.0).hz;
+        assert_eq!(step(third, 3_600), Frac::new(3, 1_000_000));
+        let measured = one(1, 99.999_234_567_890_12).hz;
+        let day = step(measured, 8_640_000);
+        assert_eq!(step(measured, 1), day);
+        assert!(day.den <= JOINED * NS_PER_S);
         // a rate no fraction near holds: the grid refuses its own step
         let past = one(1, 99.999_234_567_890_12).hz;
         assert_eq!(step(past, 1 << 62), past.recip());
@@ -323,14 +337,14 @@ mod tests {
         // with others
         let single = f64::from(1.0f32 / 3.0);
         let mut exact = header("A_", 0, 10, single);
-        exact.ratio = Some(Frac::new(1, 3));
+        exact.stated = Stated::Ratio(Frac::new(1, 3));
         let mut beside = header("B_", 0, 10, single);
         let after = header("A_", 30 * NS_PER_S as i64, 10, single);
         let apart = segments(vec![exact.clone(), after.clone()]).unwrap();
         assert_eq!(apart.len(), 2);
         let shared = |headers| groups(&segments(headers).unwrap()).len();
         assert_eq!(shared(vec![exact.clone(), beside.clone()]), 2);
-        beside.ratio = exact.ratio;
+        beside.stated = exact.stated;
         assert_eq!(shared(vec![exact, beside]), 1);
     }
 

@@ -293,16 +293,15 @@ fn times_version_two_does_not_hold_are_refused_or_rounded() {
 
 #[test]
 fn a_rate_nanoseconds_off_is_refused() {
-    // steps whose rates, in double precision, are nanoseconds off by the
-    // last sample, of one record and of several
-    let second = i128::from(SECOND);
+    // steps that, in double precision, are nanoseconds off by the last
+    // sample, of one record and of several
+    let recurring = Ratio::new(9_000_000_000_000_001, 3);
     for (step, count) in [
-        (123_457 * second, 300),
-        (123_457 * second, 2_000),
-        (600_000 * second, 300),
-        (10_000_000_000_000_001, 300),
+        (Ratio::from(10_000_000_000_000_001), 300),
+        (recurring, 300),
+        (recurring, 2_000),
     ] {
-        let patch = trace(vec![0.5f64; count], A, START, Ratio::from(step));
+        let patch = trace(vec![0.5f64; count], A, START, step);
         let refused = why(patch.write_mseed_to(&mut vec![], &Mseed::default().version(3)));
         assert!(
             refused.contains("which moves its times by a nanosecond or more over its"),
@@ -319,6 +318,16 @@ fn round_steps_and_measured_rates_are_held() {
         for version in [2, 3] {
             round_trip::<i32>(&patch, &Mseed::default().version(version));
         }
+    }
+    // version 3 states a step past a second as it is
+    for (num, den) in [(123_457, 1), (600_000, 1), (1_234_567, 1000)] {
+        let patch = trace(walk(10_000), A, START, Ratio::new(num * second, den));
+        round_trip::<i32>(&patch, &Mseed::default().version(3));
+    }
+    // version 2 states a rate of no ratio in single precision
+    for (num, den) in [(142_857, 1000), (199_999, 1000), (33_333, 1000)] {
+        let patch = trace(walk(300), A, START, Ratio::new(den * second, num));
+        round_trip::<i32>(&patch, &Mseed::default());
     }
     // some 99.9992345679 Hz, of as many digits as a double has
     let measured = Ratio::new(1_000_007_654_379, 100_000);

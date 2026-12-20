@@ -9,7 +9,7 @@ use std::io::Read;
 
 use libmseed::{ByteOrder, Encoding, FormatVersion, MsReader, NsTime, ParseFlags, Record, Samples};
 
-use crate::io::bytes;
+use crate::io::bytes::{self, Stored};
 use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
 use crate::values::Frac;
@@ -90,9 +90,7 @@ pub struct Header {
     pub start_ns: i64,
     /// The rate in Hz, as `msr3_sampratehz` gives it.
     pub rate: f64,
-    /// The rate exactly, where a version 2 record's factor and multiplier
-    /// state it.
-    pub ratio: Option<Frac>,
+    pub stated: Stated,
     pub count: u64,
     pub kind: Kind,
     pub encoding: u8,
@@ -214,9 +212,14 @@ pub fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
     if !(rate.is_finite() && rate > 0.0) {
         return declined("a rate dascore cannot step by");
     }
-    let ratio = match version {
-        2 => ratio(raw, record.header_byte_order(), rate),
-        _ => None,
+    let stated = match version {
+        2 => match ratio(raw, record.header_byte_order(), rate) {
+            Some(ratio) => Stated::Ratio(ratio),
+            None if f64::from(rate as f32) == rate => Stated::Hz(Stored::Single(rate as f32)),
+            None => Stated::Hz(Stored::Double(rate)),
+        },
+        _ if record.sample_rate < 0.0 => Stated::Period(-record.sample_rate),
+        _ => Stated::Hz(Stored::Double(rate)),
     };
     let start_ns = record.start_time.as_nanos();
     if start_ns == i64::MIN {
@@ -235,7 +238,7 @@ pub fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
         version,
         start_ns,
         rate,
-        ratio,
+        stated,
         count: record.sample_count,
         kind,
         encoding: encoding.0,
@@ -243,6 +246,40 @@ pub fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
         length,
         offset,
     }))
+}
+
+/// How a record states its rate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stated {
+    /// By the factor and multiplier of version 2, in Hz.
+    Ratio(Frac),
+    /// In Hz, in the single precision of a blockette 100 or the double of
+    /// version 3.
+    Hz(Stored),
+    /// By its period in seconds, as version 3 has it below 1 Hz.
+    Period(f64),
+}
+
+impl Stated {
+    /// The rate in Hz: the fraction stated, or the one the float stands
+    /// for (1/3 for 0.3333333333333333), else its decimal.
+    pub fn hz(self) -> Result<Frac> {
+        match self {
+            Stated::Ratio(hz) => Ok(hz),
+            Stated::Hz(rate) => rate.exact(),
+            Stated::Period(seconds) => {
+                let period = Stored::Double(seconds);
+                // the C library works it out of the rate: 48.99999999999999
+                // s is 1/49 Hz
+                if period.simple()?.is_none()
+                    && let Some(hz) = Stored::Double(1.0 / seconds).simple()?
+                {
+                    return Ok(hz);
+                }
+                period.exact().map(Frac::recip)
+            }
+        }
+    }
 }
 
 /// The rate a version 2 record's factor and multiplier make: each a rate

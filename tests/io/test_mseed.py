@@ -622,6 +622,58 @@ class TestRates:
         with pytest.raises(Exception, match="exceeds the datetime64"):
             dascore.read(path)
 
+    @pytest.mark.parametrize("rate", ["99.967", "142.857", "33.333", "39.99995"])
+    def test_single_precision(self, tmp_path, rate):
+        """A blockette 100's rate is the decimal it was stated as."""
+        raw = obspy_written("steim2", 20_000, rate=rate)
+        patches = dasrust.read(write(tmp_path / "x.mseed", raw))
+        steps = {p.get_coord("time").step_exact for p in patches}
+        assert steps == {1 / Fraction(rate)}
+        assert {p.attrs["sample_rate"] for p in patches} == {np.float32(rate)}
+
+    @pytest.mark.parametrize(
+        "stated, period",
+        [(100.003, "100.003"), (123_457, "123457"), (1 / (1 / 49), "49")],
+    )
+    def test_period(self, tmp_path, stated, period):
+        """The period version 3 states below 1 Hz is the step, and where it
+        was worked out of a simple rate, the rate's.
+        """
+        raw = records(samples("int32", 100), rate=-stated, version=3)
+        (patch,) = dasrust.read(write(tmp_path / "x.mseed", raw))
+        assert patch.get_coord("time").step_exact == Fraction(period)
+
+    def test_days_joined(self, tmp_path):
+        """Two days of a rate in single precision, read a record a patch,
+        are joined, each record within a microsecond of where it starts.
+        """
+        count = 2 * 8_637_149
+        raw = obspy_written("steim2", count, rate=99.967, reclen=2**15)
+        spool = dasrust.spool(write(tmp_path / "x.mseed", raw))
+        (patch,) = spool.chunk(time=None)
+        time = patch.get_coord("time")
+        assert (len(time), time.step_exact) == (count, Fraction(1000, 99_967))
+        pieces = spool.get_contents().sort_values("time_min")
+        starts = pieces["time_min"].to_numpy()
+        assert len(starts) > 200
+        away = (starts - starts[0]).astype("int64")
+        samples_before = np.round(away * 99.967e-9).astype("int64")
+        labels = patch.coords.get_array("time")[samples_before]
+        assert np.abs((labels - starts).astype("int64")).max() <= 1_000
+
+    def test_files_joined(self, tmp_path):
+        """Files of a rate of as many digits as a double has are joined."""
+        made = tmp_path / "made"
+        made.mkdir()
+        for k in range(3):
+            start = START + k * 3_600 * 3_000
+            data = samples("steim2", 3_600, seed=k)
+            raw = records(data, rate=1e6 / 3, version=3, start=start)
+            write(made / f"{k}.mseed", raw)
+        (patch,) = dasrust.spool(made).chunk(time=None)
+        time = patch.get_coord("time")
+        assert (len(time), time.step_exact) == (10_800, Fraction(3, 10**6))
+
     @pytest.mark.parametrize("off", range(-2, 3))
     @pytest.mark.parametrize("rate", [1 / 3, 1 / 60, 200 / 3, 100.0])
     def test_touching(self, tmp_path, rate, off):

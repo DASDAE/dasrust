@@ -697,28 +697,33 @@ class TestMerge:
         # opened where the merge reaches it, and not within the gap
         assert (planned > before) == (case != "selection in a gap")
 
-    def test_windows_of_a_file_share_its_scan(self, traces):
+    def test_windows_of_a_file_share_its_scan(self, tmp_path):
         """Each file is scanned for the first window that reads it alone,
         and again once it changed.
         """
+        root = tmp_path / "traces"
+        paths = [
+            _trace(root / f"{channel}.{minute}.mseed", "ANMO", channel, minute)
+            for channel in ("BHN", "HHZ")
+            for minute in (0, 2, 4)
+        ]
         maps = dc.get_config().directory_index_map_dir
         after = [("merge", "time", {"length": 7.0, "keep_partial": True})]
-        _rust(traces, members=False)
+        _rust(root, members=False)
 
         def windows():
             before = _engine.kernel_parses()
-            made = RUST.open_spool(traces, [], False, maps, after, "iter")["answers"]
+            made = RUST.open_spool(root, [], False, maps, after, "iter")["answers"]
             return made, _engine.kernel_parses() - before
 
         rust, scans = windows()
-        assert scans == len(TRACES)
-        python = list(dasrust.spool(traces).chunk(time=7.0, keep_partial=True))
-        assert len(rust) == len(python) == 9 * len(TRACES)
+        assert scans == len(paths)
+        python = list(dasrust.spool(root).chunk(time=7.0, keep_partial=True))
+        assert len(rust) == len(python) == 9 * len(paths)
         for got, patch in zip(rust, python, strict=True):
             MERGE._assert_same(got, patch)
         assert windows()[1] == 0
-        path = next(traces.rglob("XX.SEP.00.HHZ.2.mseed"))
-        os.utime(path, ns=(START, START))
+        os.utime(paths[2], ns=(START, START))
         assert windows()[1] == 1
 
 

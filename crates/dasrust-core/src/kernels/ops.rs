@@ -24,6 +24,7 @@ use super::lanes::{
     Sample, all_finite, around, dense_of, each_lane, k_order, laid, like, map_lanes, narrowed,
     reduce_lanes, view, view_mut,
 };
+use super::level;
 use super::pointwise::{Arith, Condition, Gains, Map, Other};
 use super::rank::Median;
 use super::samples::{self, Ramps};
@@ -765,6 +766,10 @@ fn contiguous<T>(x: &ArrayViewD<'_, T>, axis: usize) -> bool {
     x.shape()[axis] < 2 || x.strides()[axis].unsigned_abs() == 1
 }
 
+/// The length from which strided lanes are levelled side by side: of shorter
+/// ones there are so many that the views of them add up.
+const SIDE_BY_SIDE: usize = 64;
+
 fn fused<T: Sample>(axis: usize, ops: &[&Along], input: &Dense) -> Option<Dense> {
     let x = view::<T>(input)?;
     if x.is_empty() {
@@ -772,6 +777,14 @@ fn fused<T: Sample>(axis: usize, ops: &[&Along], input: &Dense) -> Option<Dense>
     }
     if !(contiguous(&x, axis) || ops.iter().all(|op| op.strided())) {
         return by_rows(axis, ops, &x).map(dense_of);
+    }
+    if let [op @ (Along::Detrend | Along::Demean)] = ops
+        && !contiguous(&x, axis)
+        && x.shape()[axis] >= SIDE_BY_SIDE
+        && !x.lanes(Axis(axis)).into_iter().any(|l| subnormal(op, l))
+        && let Some(out) = level::across(&x, axis, matches!(op, Along::Detrend))
+    {
+        return Some(dense_of(out));
     }
     // each op reads a lane laid out as the input's (`like`), so in its order
     let order = Order::along(&x, axis);
@@ -1220,20 +1233,10 @@ fn detrend<T: Sample>(x: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, T>) {
             &held
         }
     };
-    let mean = sum::pairwise_of(0..n, &|i| values[i].wide()) / n as f64;
-    let middle = (n as f64 - 1.0) / 2.0;
-    // the sum of squared offsets from the middle, n(n² - 1)/12
-    let spread = n as f64 * (n as f64 * n as f64 - 1.0) / 12.0;
-    let product = |i: usize| (i as f64 - middle) * (values[i].wide() - mean);
-    let slope = match n {
-        0 | 1 => 0.0,
-        _ => sum::pairwise_of(0..n, &product) / spread,
-    };
-    let fitted = |(i, v): (usize, &T)| T::narrow(v.wide() - (mean + slope * (i as f64 - middle)));
-    let fitted = values.iter().enumerate().map(fitted);
+    let at = |k: usize| [values[k]];
     match out.as_slice_mut() {
-        Some(out) => out.iter_mut().zip(fitted).for_each(|(o, v)| *o = v),
-        None => out.iter_mut().zip(fitted).for_each(|(o, v)| *o = v),
+        Some(out) => level::detrended(n, at, |k, [v]| out[k] = v),
+        None => level::detrended(n, at, |k, [v]| out[k] = v),
     }
 }
 

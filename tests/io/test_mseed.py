@@ -1036,8 +1036,8 @@ def late(path, start=START, encoding="int32"):
 
 
 def indexed_rows(root):
-    """The row of each source in a directory's index, and which reader made
-    it: other ones where the other scans it again.
+    """The row of each source in a directory's index and whether a kernel made
+    it. The id alone may be given again, to the source indexed last.
     """
     with contextlib.closing(sqlite3.connect(root / ".dasrust_index.sqlite3")) as conn:
         rows = conn.execute("SELECT source_path, source_row, native FROM sources")

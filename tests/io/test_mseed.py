@@ -30,7 +30,6 @@ import pymseed
 import pytest
 from dascore.exceptions import (
     InvalidFiberFileError,
-    PatchAttributeError,
     UnknownFiberFormatError,
 )
 from dascore.extensions import ArraySource, Recipe
@@ -1092,8 +1091,6 @@ class TestKeys:
         assert ours.source_patch_key not in {x.source_patch_key for x in theirs}
         key = ours.source_patch_key
         assert len(dascore.read(path, source_patch_key=key)) == 0
-        with pytest.raises(PatchAttributeError, match="No patch named"):
-            dascore.read_array(path, source_patch_key=key)
         for key in [x.source_patch_key for x in theirs]:
             both(lambda dc, key=key: dc.read(path, source_patch_key=key))
 

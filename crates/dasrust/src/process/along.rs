@@ -5,15 +5,14 @@
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::query;
 use dasrust_core::coords::select::{Bound, seconds};
-use dasrust_core::error::Kind;
 use dasrust_core::kernels::missing;
 use dasrust_core::kernels::ops::Along;
 use dasrust_core::units::{self, bounds, num::Num as Number, registry::Reads};
 use dasrust_core::values::Num;
 
+use super::PLACED;
 use super::amount::Amount;
 use super::units::pints_along;
-use super::{PLACED, refused};
 use crate::data::Data;
 use crate::error::Result;
 
@@ -54,18 +53,6 @@ pub(super) fn bound(coord: &NumericCoord, dim: &str, amount: &Amount) -> Result<
         number if coord.is_time() => Bound::Value(seconds(number)?),
         number => Bound::Value(number),
     })
-}
-
-/// A number as Python's `int` cuts it, refused as it refuses one.
-pub(super) fn whole(x: f64) -> Result<i128> {
-    match x {
-        x if x.is_nan() => Err(refused(Kind::Value, "cannot convert float NaN to integer")),
-        x if x.is_infinite() => {
-            let message = "cannot convert float infinity to integer";
-            Err(refused(Kind::Overflow, message))
-        }
-        x => Ok(x as i128),
-    }
 }
 
 /// The samples an amount spans along a dimension, rounded away from zero

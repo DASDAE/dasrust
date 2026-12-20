@@ -16,8 +16,7 @@ use dasrust_core::manager::build::Input;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::text::{py_list, py_repr};
-use dasrust_core::values::tolerance::NS_PER_S;
-use dasrust_core::values::{Column, DType, FloatTy, Frac, Num};
+use dasrust_core::values::{Column, DType, FloatTy, Num};
 use ndarray::{ArrayD, IxDyn};
 
 use super::along::{converted, percent};
@@ -349,7 +348,7 @@ fn lags(coord: &NumericCoord, length: usize) -> Result<Coord> {
     let zero = (Num::Float(0.0, FloatTy::F64) * step)?;
     let step = match fractional(coord) {
         None => Step::Num(step),
-        Some(grid) => Step::Frac(Frac::new(grid.num, grid.den * NS_PER_S)),
+        Some(grid) => Step::Frac(grid.step_exact(coord.num_dtype())),
     };
     about_zero(zero, step, length / 2, length, coord.units.clone())
 }

@@ -65,8 +65,7 @@ impl Patch {
                 even.labels()?.clone()
             }
         };
-        let store = Arc::new(Store::from_column(&positions, vec![positions.len()]));
-        let new = from_data(store, None, Snap::Released, None, None, MAX_INDEX_RUNS)?;
+        let new = of_labels(positions, Snap::Released)?;
         let (coords, linear) = placed(self.coords(), dim, axis, new)?;
         let (dense, float) = self.data().floats()?;
         let out = by_float!(float, T => {
@@ -173,6 +172,12 @@ fn rider(entry: &Entry, linear: impl Fn() -> Result<Linear>) -> Result<Option<Co
     let units = coord.units.clone();
     let out = from_data(store, None, Snap::Exact, units, None, MAX_INDEX_RUNS)?;
     Ok(Some(Coord::Numeric(out)))
+}
+
+/// The coordinate of these labels.
+pub(super) fn of_labels(labels: Column, snap: Snap) -> Result<Arc<NumericCoord>> {
+    let store = Arc::new(Store::from_column(&labels, vec![labels.len()]));
+    Ok(from_data(store, None, snap, None, None, MAX_INDEX_RUNS)?)
 }
 
 /// The numbers of a dimension's coordinate.

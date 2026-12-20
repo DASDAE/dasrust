@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use dasrust_core::coords::build::{Range, Snap, from_data, grid_coord};
+use dasrust_core::coords::build::{Range, Snap, grid_coord};
 use dasrust_core::coords::exact_grid::{ExactGrid, to_tick};
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::run::Run;
@@ -12,15 +12,14 @@ use dasrust_core::error::Kind;
 use dasrust_core::kernels::{lanes, spectral};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::nested;
-use dasrust_core::manager::update::{Update, drop_associated, update};
+use dasrust_core::manager::update::{Update, cut, drop_associated, update};
 use dasrust_core::units::{bounds, registry::Reads};
 use dasrust_core::values::tolerance::NS_PER_S;
-use dasrust_core::values::{Column, DType, Frac, Num, Store, TimeTy};
+use dasrust_core::values::{Column, DType, Frac, Num, TimeTy};
 
-use super::along::whole;
 use super::amount::Amount;
 use super::call::Call;
-use super::interpolate::{numbers, placed};
+use super::interpolate::{numbers, of_labels, placed};
 use super::rate::even;
 use super::units::pints_along;
 use super::{PLACED, by_float, fits, refused};
@@ -268,12 +267,6 @@ fn along_numbers(
     })
 }
 
-/// The coordinate of these labels.
-fn of_labels(labels: Column, snap: Snap) -> Result<Arc<NumericCoord>> {
-    let store = Arc::new(Store::from_column(&labels, vec![labels.len()]));
-    Ok(from_data(store, None, snap, None, None, MAX_INDEX_RUNS)?)
-}
-
 /// The samples asked for.
 fn count(to: &Amount) -> Result<Num> {
     match to.parts() {
@@ -308,7 +301,7 @@ fn period(coord: &NumericCoord, dim: &str, to: &Amount) -> Result<Num> {
 /// thousandth of the number, which is whole samples of a long record.
 fn nearest(made: f64, lanes: usize) -> Result<(usize, bool)> {
     let num = made.round_ties_even();
-    whole(num)?;
+    cut(num)?;
     if num == 0.0 {
         return Err(refused(Kind::ZeroDivision, "division by zero"));
     }

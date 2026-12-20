@@ -21,7 +21,7 @@ use ndarray::ArrayD;
 use super::call::Call;
 use super::dims::Dims;
 use super::rate::{Spaced, spaced, unsegmented};
-use super::{PLACED, refused};
+use super::{PLACED, by_float, refused};
 use crate::attrs::{Attrs, Value};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
@@ -114,7 +114,7 @@ impl Patch {
             }
         }
         if axes.is_empty() {
-            return self.processed(&attrs, self.coords().clone(), self.data().clone(), &call);
+            return self.processed(&attrs, self.coords().clone(), self.data().apart()?, &call);
         }
         let (mut dense, float) = self.data().floats()?;
         for Along1 { axis, spaced, .. } in &axes {
@@ -124,12 +124,11 @@ impl Patch {
                     let op = Along::Differentiate { spacing, step };
                     missing::along(&op, *axis, &dense, float)
                 }
-                (Spaced::Labels(labels), Float::F32) => lanes::view::<f32>(&dense)
-                    .map(|x| calculus::derivative_over(&x, *axis, labels, step))
-                    .map(lanes::dense_of),
-                (Spaced::Labels(labels), _) => lanes::view::<f64>(&dense)
-                    .map(|x| calculus::derivative_over(&x, *axis, labels, step))
-                    .map(lanes::dense_of),
+                (Spaced::Labels(labels), _) => by_float!(float, T => {
+                    lanes::view::<T>(&dense)
+                        .map(|x| calculus::derivative_over(&x, *axis, labels, step))
+                        .map(lanes::dense_of)
+                }),
             };
             dense = out.expect(PLACED);
         }
@@ -159,7 +158,7 @@ impl Patch {
         };
         let attrs = self.calculated(&axes, false)?;
         let data = match axes.is_empty() {
-            true => self.data().clone(),
+            true => self.data().apart()?,
             false => integrated(self.data(), &axes, options.definite)?,
         };
         let call = Call::new("integrate", "1.4")

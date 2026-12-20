@@ -200,7 +200,11 @@ fn int_of(value: Num) -> Result<Num> {
     if let Some(i) = value.int_value() {
         return Ok(Num::PyInt(i));
     }
-    let x = value.as_f64();
+    cut(value.as_f64()).map(Num::PyInt)
+}
+
+/// Python's `int(x)`.
+pub fn cut(x: f64) -> Result<i128> {
     if x.is_nan() {
         return Err(Error::value("cannot convert float NaN to integer"));
     }
@@ -208,7 +212,7 @@ fn int_of(value: Num) -> Result<Num> {
         let msg = "cannot convert float infinity to integer";
         return Err(Error::new(Kind::Overflow, msg, vec![]));
     }
-    Ok(Num::PyInt(x.trunc() as i128))
+    Ok(x.trunc() as i128)
 }
 
 fn shift_ints(e: &Arc<NumericCoord>, ty: IntTy, delta: Num, limit: usize) -> Result<Coord> {

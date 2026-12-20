@@ -8,6 +8,7 @@ itself, in its own order of operations, so its sections differ from scipy's
 in the last bits, and a filtered sample by `_close`'s bounds.
 """
 
+import functools
 import itertools
 import re
 import subprocess
@@ -16,7 +17,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from dascore.exceptions import CoordError
+from dascore.exceptions import CoordDataError, CoordError, ParameterError
 from dascore.units import get_quantity as q
 from scipy.interpolate import interp1d
 from scipy.signal import (
@@ -329,7 +330,7 @@ def _exact(call, patch):
     _refused_alike(rust, python)
 
 
-def _fitted(patch):
+def _fitted(patch, made):
     """Compare data within the bound of a line fitted in closed form
     (docs/deviations.md).
     """
@@ -354,7 +355,7 @@ class TestDetrend:
         for held in (patch, _transposed(patch)):
             call = _called("detrend", "time", type=kind)
             rust, python = _both(call, held)
-            _assert_same(rust, python, _fitted(held))
+            _assert_same(rust, python, _fitted(held, python.value))
 
     def test_a_mean_in_float64(self):
         """The mean of float32 samples is taken in float64 where one is
@@ -464,12 +465,22 @@ class TestCalculus:
             patch = _patch(shape)
             _exact(_called("integrate", "time", definite=definite), patch)
 
-    @pytest.mark.parametrize("name", ["differentiate", "integrate"])
-    def test_text_labels(self, name):
+    @pytest.mark.parametrize(
+        "call",
+        [
+            _called("differentiate", "distance"),
+            _called("integrate", "distance"),
+            _called("taper", distance=0.1),
+            _called("interpolate", distance=None),
+        ],
+    )
+    def test_text_labels(self, call):
         """Text is not read as numbers (docs/deviations.md)."""
         patch = _patch().update_coords(distance=np.array(["0", "1", "2"]))
-        with pytest.raises(TypeError, match="no numbers"):
-            getattr(RUST, name)(patch, "distance")
+        with pytest.raises(
+            TypeError, match=r"^Coordinate 'distance' holds no numbers\.$"
+        ):
+            call(RUST, patch)
 
     def test_one_label(self):
         """Labels of no difference, which numpy looks for first."""
@@ -934,15 +945,27 @@ PATCHES = {
     "attrs": NOISE,
     "transposed": _transposed(NOISE),
     "float32 transposed": _transposed(_patch((7, 97), "float32")),
+    "int16 transposed": _transposed(_patch((7, 97), "int16")),
+    # long enough to filter along either
+    "channels": _patch((60, 400)),
+    "float32 channels": _transposed(_patch((60, 400), "float32")),
     "missing": _holed(NOISE),
+    "missing transposed": _transposed(_holed(NOISE)),
     "float32 missing": _holed(_patch((7, 97), "float32")),
+    "missing (3, 1)": _with(_patch((3, 1)), ((0, 0), np.nan)),
+    "missing (3, 2)": _with(_patch((3, 2)), ((0, 0), np.nan)),
+    "missing and infinite": _with(_holed(NOISE), ((1, 5), np.inf)),
     "infinite": _with(NOISE, ((0, 5), np.inf), ((1, 7), -np.inf)),
     "flat": _with(NOISE, (0, 0), (np.s_[1, 10:60], 0)),
     "riders": _riding(NOISE),
     "distance riders": _riding(NOISE, "distance"),
     "uneven": _uneven(NOISE),
     "uneven distances": _uneven(NOISE, "distance"),
+    "uneven missing": _uneven(_holed(NOISE)),
+    "falling distances": NOISE.update_coords(distance=np.arange(7.0)[::-1] ** 2),
+    "shuffled distances": NOISE.update_coords(distance=np.arange(7.0) * 3 % 7 + 0.5),
     "gap": _gapped(NOISE),
+    "riders of a gap": _gapped(_riding(NOISE)),
     "shuffled": NOISE.update_coords(
         time=np.random.default_rng(0).permutation(np.array(NOISE.get_array("time")))
     ),
@@ -951,19 +974,21 @@ PATCHES = {
     "whole": _labelled(time=np.arange(17) * 3 - 5),
     "tenths": _labelled(time=dasrust.get_coord(start=0.0, step=0.1, shape=(17,))),
     "float32 tenths": _labelled(time=np.arange(17, dtype="float32") * np.float32(0.1)),
-    "coarse": _labelled(time=np.arange(17).astype("datetime64[h]")),
+    "coarse": _labelled(time=np.arange(17).astype("datetime64[m]")),
     "feet": NOISE.set_units(distance="ft", time="s"),
     "scaled": NOISE.update_attrs(data_units="10 m/s"),
     "celsius": NOISE.update_attrs(data_units="°C"),
+    "decibels": NOISE.update_attrs(data_units="dB"),
     "no units": NOISE.update_attrs(data_units=None),
     "another dimension": _labelled(offset=np.arange(17.0)),
     **{
         str(shape): _patch(shape, dims=("shot", "distance", "time")[-len(shape) :])
         for shape in (
             *((40,), (1,), (1, 97), (3, 1), (3, 2), (3, 3)),
-            *((0, 97), (3, 0), (3, 4, 18), (2, 1, 97)),
+            *((0, 97), (3, 0), (3, 4, 18), (2, 1, 97), (2, 27)),
         )
     },
+    "middle": _patch((2, 400, 3), dims=("shot", "time", "distance")),
 }
 PATCHES |= {
     "complex": NOISE.hilbert("time"),
@@ -1013,9 +1038,10 @@ def _same_transform(got, expected):
         np.testing.assert_allclose(part(got), part(expected), rtol=0, atol=bound)
 
 
-def _same_filtered(got, expected):
+def _same_weighted(got, expected):
     """Where dascore's is a number: a sample NaN there by a weight of zero is
-    none (docs/deviations.md).
+    none (docs/deviations.md), as
+    `TestDecimate.test_a_missing_sample_reaches_its_weights` shows.
     """
     held = ~np.isnan(expected)
     _close(1e-10, 2e-7)(got[held], expected[held])
@@ -1028,11 +1054,16 @@ def _same_resampled(got, expected, bound=1e-12, single=2e-6):
     _close(bound, single)(got[finite], expected[finite])
 
 
-def _about_resampled(got, expected):
-    """Along times dascore interpolates between labels cut to nanoseconds;
-    `TestResample.test_times` compares with the exact answer.
+def _resampled_to(patch, made):
+    """Where the periods do not fit the record a whole number of times dascore
+    interpolates between labels cut to nanoseconds; `TestResample.test_times`
+    compares with the exact answer.
     """
-    _same_resampled(got, expected, 3e-4, 3e-4)
+    coords = [x.get_coord("time") for x in (patch, made)]
+    spans = [len(coord) * (coord.step or 0) for coord in coords]
+    if spans[0] == spans[1]:
+        return _same_resampled
+    return functools.partial(_same_resampled, bound=3e-4, single=3e-4)
 
 
 def _turned(patch, made):
@@ -1074,8 +1105,9 @@ def _transform_met(held, coords):
         elif "_associated_" in name and len(got["values"]) < len(values):
             numbers = got["values"].astype(values.dtype)
             np.testing.assert_array_equal(numbers, values[: len(numbers)])
+            assert all(v != v or not v for v in values[len(numbers) :])
         elif name.startswith("_tile_analysis_"):
-            np.testing.assert_allclose(got["values"], values, atol=1e-15)
+            np.testing.assert_allclose(got["values"], values, rtol=0, atol=1e-15)
         else:
             continue
         got |= {"values": values, "data_id": coord.data_id, "step": coord.step}
@@ -1161,8 +1193,14 @@ def _calls(name, same, *calls, of=None, **options):
             yield f"{name}({shown})", (of(call) if of else call, same)
 
 
+def _decimated(*calls):
+    """Calls of `decimate` through either filter."""
+    for kind, same in (("iir", _close(1e-10, 3e-7)), ("fir", _same_weighted)):
+        yield from _calls("decimate", same, *calls, of=_of_doubles, filter_type=(kind,))
+
+
 BOTH = ("time", "distance")
-DIMS = (*BOTH, BOTH, BOTH[::-1], None, (), "tim")
+DIMS = (*BOTH, ("time",), BOTH, BOTH[::-1], None, (), "tim")
 NORMS = ("l1", "l2", "max", "bit")
 NAN, INF = float("nan"), float("inf")
 EXACT = np.testing.assert_array_equal
@@ -1195,11 +1233,7 @@ CALLS = dict(
         *_calls("differentiate", EXACT, *DIMS),
         *_calls("differentiate", EXACT, *BOTH, step=(0, 2, 7)),
         *_calls("integrate", EXACT, *DIMS, definite=(False, True)),
-        *_calls(
-            *("decimate", _same_filtered, {"time": 3}, {"distance": 2}),
-            of=_of_doubles,
-            filter_type=("iir", "fir"),
-        ),
+        *_decimated({"time": 3}, {"distance": 2}),
         *_calls("decimate", EXACT, *({dim: 3} for dim in BOTH), filter_type=(None,)),
         *_calls("interpolate", EXACT, {"distance": None}),
         *_calls("interpolate", EXACT, {"distance": np.array([-1, 0, 2.5, 12.0])}),
@@ -1207,12 +1241,12 @@ CALLS = dict(
             (f"interpolate(time={at!r})", (_counted(at), EXACT))
             for at in (
                 None,
-                _time(1).values + np.array([-30, 4, 101, 950], "m8[ms]"),
+                _time(1).values + np.array([-30, 4, 101, 950, 9000], "m8[ms]"),
             )
         ),
         *_calls("resample", _same_resampled, {"distance": 5.0}, {"distance": 1.3}),
         *_calls(
-            *("resample", _about_resampled),
+            *("resample", _resampled_to),
             *({"time": x} for x in (0.02, 0.013, 0.0071)),
         ),
         *_calls("resample", _same_resampled, {"distance": 5}, samples=(True,)),
@@ -1254,10 +1288,12 @@ GIVEN = dict(
     (
         *_calls(
             *("pass_filter", _close(1e-12)),
+            *({"time": band} for band in ((0.5, 45.0), (12.5, 37.5), (None, 0.5 * S))),
             *({"time": band} for band in ((NAN, 10.0), (1 * HZ, 10 * HZ))),
             *({"time": band} for band in ((0.1 * S, 1 * S), (20 * MS, None))),
             *({"time": (None, 0.01 * q("kHz"))}, {"time": (10 * HZ, NAN * HZ)}),
             *({"distance": (10 * FT, 60.0 * FT)}, {"distance": (0.1 * q("1/m"), None)}),
+            {"distance": (30 * FT, 200 * FT)},
             *({"tim": (1, 10)}, {"shot": (1 * M, None)}),
             *({"time": band} for band in ((10, 1), (-1, 10), (1.5, 51.0), (0, 10))),
             *({"time": band} for band in ((None, 50.0), (NAN, None), (1, INF))),
@@ -1270,10 +1306,23 @@ GIVEN = dict(
             **FILTERED,
         ),
         *_calls(
+            *("pass_filter", _close(1e-12), {"time": (2.5, 20)}),
+            **FILTERED,
+            corners=(1, 3),
+            zerophase=(True, False),
+        ),
+        # the last bits of so many sections' coefficients show
+        *_calls(
+            *("pass_filter", _close(1e-8), {"time": (2.5, 20)}),
+            **FILTERED,
+            corners=(40,),
+        ),
+        *_calls(
             *("notch_filter", _close(1e-12), {}, {"tim": 10.0}, {"tim": 1 * HZ}),
             *({"time": at} for at in (20 * HZ, 0.02 * q("kHz"), 50 * MS, 50.0, 50.1)),
             *({"time": at} for at in (-1.0, 0.0, 10 * M, q("10"), 0 * S)),
             *({"distance": 25.0 * FT}, {"distance": 0.1 * q("1/m"), "time": 5}),
+            {"time": 0.0, "distance": 1.0},
             *({"tim": 10.0, "time": 10.0}, {"shot": 0.1 * q("1/m")}),
             **FILTERED,
             q=(2.0, 0.0),
@@ -1285,9 +1334,10 @@ GIVEN = dict(
         ),
         *_calls(
             *("normalize", EXACT, "time"),
-            norm=("max", "bit"),
+            norm=NORMS,
             window=(0.1 * S, 20 * MS, 10 * PERCENT, 0, -1.0, 10.0, 4.0, 1 * M, q("1")),
         ),
+        *_calls("normalize", EXACT, "distance", window=(0, 5 * FT)),
         *_calls(
             *("normalize", EXACT, "time"),
             norm=("l2", "max"),
@@ -1298,17 +1348,16 @@ GIVEN = dict(
         *_calls(
             *("taper", _close(1e-12), {"tim": 0.1}),
             *({"time": x} for x in (0.05, 0.0, 0.5, 1.5, 0.7, -0.1, 0.2 * S, 30 * S)),
+            *({"time": 0.333 * S}, {"distance": (0.1, 15 * M)}),
             *({"time": x} for x in ((0.1, 0.25), (0.1, None), (None, 0.1), (0.6, 0.6))),
             *({"time": x} for x in ((NAN, 0.1), (50 * MS, 0.2 * S), (0.1, 0.1 * S))),
             *({"time": x} for x in ((20 * PERCENT, 12 * PERCENT), q("1"), 3 * M)),
         ),
         *_calls("differentiate", EXACT, None, step=(2,)),
+        *_calls("differentiate", EXACT, "time", (), step=(3, 20)),
         *_calls("differentiate", EXACT, "time", step=(6148914691236517206,)),
-        *_calls(
-            *("decimate", _same_filtered, {"time": 97}, {"time": 1000}, {"time": 1}),
-            *({"time": 10}, {"time": 0}, {"tim": 2}),
-            of=_of_doubles,
-            filter_type=("iir", "fir"),
+        *_decimated(
+            *({"time": n} for n in (97, 399, 400, 1000, 1, 2, 5, 10, 0)), {"tim": 2}
         ),
         *_calls(
             *("decimate", EXACT, {"time": 1000}, {"time": 1}, {"time": 0}, {"tim": 2}),
@@ -1320,14 +1369,18 @@ GIVEN = dict(
             {"distance": np.arange(5) + np.array([0, 1e-5, 0, -1e-5, 0])},
         ),
         *_calls(
-            *("resample", _about_resampled),
+            *("resample", _resampled_to),
             *({"time": x} for x in (0.005, 1, 50 * HZ, 20 * MS, 10 * M)),
             *({"time": x} for x in (0, -0.02, 1e9, 1e10, INF, NAN)),
+        ),
+        *_calls(
+            *("resample", _same_resampled),
             *({"distance": x} for x in (3, 10 * FT, 0.1 * q("1/m"), 96.0)),
             *({"tim": 1}, {"shot": 0}, {"shot": 2 * M}),
         ),
         *_calls(
             *("resample", _same_resampled, {"time": 0}, {"time": -3}),
+            *({"time": n} for n in (400, 800)),
             *({"distance": n} for n in (7, 17, 10.5)),
             samples=(True,),
         ),
@@ -1365,7 +1418,7 @@ GIVEN = dict(
         *_calls(
             *("stft", _same_transform, {"time": 8}),
             samples=(True,),
-            overlap=(0.02 * S, 90 * PERCENT, 101 * PERCENT, -1, 8, 2.0),
+            overlap=(0, 0.02 * S, 90 * PERCENT, 101 * PERCENT, -1, 8, 2.0),
             taper_window=("hann", "boxcar"),
         ),
         *_calls(
@@ -1374,6 +1427,7 @@ GIVEN = dict(
             {"distance": 3 * FT},
             {"distance": np.array([], "int64")},
             samples=(True,),
+            normalize=(False, True),
         ),
         *_calls(
             *("correlate", _same_transform, {"distance": 2}, {"distance": 2 * M}),
@@ -1385,8 +1439,10 @@ GIVEN = dict(
     )
 )
 FEW = (
-    *("attrs", "float32", "int16", "transposed", "riders", "uneven", "falling"),
-    *("whole", "coarse", "feet", "(0, 97)", "(3, 1)", "(3, 4, 18)"),
+    *("attrs", "float32", "int16", "transposed", "channels", "float32 channels"),
+    *("missing", "infinite", "riders", "uneven", "falling", "whole", "coarse"),
+    *("feet", "another dimension", "falling distances", "middle", "(0, 97)"),
+    *("(3, 1)", "(3, 4, 18)", "(2, 27)"),
 )
 CASES = [*itertools.product(CALLS, PATCHES), *itertools.product(GIVEN, FEW)]
 
@@ -1399,30 +1455,64 @@ WINDOWS = [
 ]
 EVERY = {call.split("(")[0] for call in CALLS}
 CHANGE_UNITS = ("differentiate", "integrate", "stalta", "dft", "stft", "correlate")
-ALONE = ("(1,)", "(3, 1)", "(1, 97)", "(2, 1, 97)")
-# what the Rust API refuses in its own words, by which methods, on what
-# (docs/deviations.md)
+
+
+def _of(*names):
+    """How the calls of these methods begin."""
+    return tuple(f"{name}(" for name in names)
+
+
+def _short(dim):
+    """The patches of no two labels along a dimension."""
+    held = {name: patch.coord_shapes.get(dim, (2,)) for name, patch in PATCHES.items()}
+    return [name for name, (length, *_) in held.items() if length < 2]
+
+
+# what the Rust API refuses in its own words, as what, in which calls, by how
+# they begin, on what (docs/deviations.md)
 LEAVES = (
-    ("Data of complex", EVERY - {"dft", "idft", "istft"}, COMPLEX),
-    ("dascore is needed", CHANGE_UNITS, ["celsius"]),
-    ("dascore is needed", ["correlate"], [*COMPLEX, "magnitudes", "amplitudes"]),
-    ("dascore is needed", ["istft"], ["tiles"]),
-    ("The patch already has a dimension", ["dft", "idft", "stft"], WINDOWS),
-    ("needs two or more labels", ["interpolate"], [*ALONE, "(0, 97)", "(3, 0)"]),
-    ("invalid number of data points", ["resample"], PATCHES),
-    ("out of bounds for axis", ["resample"], ALONE),
-    ("not sorted", ["taper"], ["shuffled"]),
+    ("Data of complex", TypeError, _of(*EVERY - {"dft", "idft", "istft"}), COMPLEX),
+    ("dascore is needed", ValueError, _of(*CHANGE_UNITS), ["celsius", "decibels"]),
+    *(
+        ("dascore is needed", ValueError, _of(name), patches)
+        for name, patches in (
+            ("correlate", [*COMPLEX, "magnitudes", "amplitudes"]),
+            ("istft", ["tiles"]),
+        )
+    ),
+    ("already has a dimension", CoordDataError, _of("dft", "idft", "stft"), WINDOWS),
+    *(
+        ("needs two or more labels", ParameterError, f"interpolate({dim}", _short(dim))
+        for dim in BOTH
+    ),
+    *(
+        ("out of bounds for axis", IndexError, f"resample({dim}", _short(dim))
+        for dim in BOTH
+    ),
+    # a period of the other sign than the step
+    ("invalid number of data points", ValueError, "resample(time=-", PATCHES),
+    ("invalid number of data points", ValueError, "resample(time=", ["falling"]),
+    ("not sorted", CoordError, "taper(time", ["shuffled"]),
+    ("not sorted", CoordError, "taper(distance", ["shuffled distances"]),
 )
 # refused for what they are, not for what dascore makes of them first
 # (docs/deviations.md)
-REWORDED = ("cut", "detrended windows")
-# correlated by the Rust API, which transforms no coordinates on the way
-# where dascore fails on them, and fitted to no samples (docs/deviations.md)
-GIVES = {
-    *itertools.product(["correlate"], WINDOWS),
-    *itertools.product(["correlate"], ["taken", "falling", "(1, 97)", "(2, 1, 97)"]),
-    *itertools.product(["detrend"], ["(0, 97)", "(3, 0)"]),
+REWORDED = {
+    *itertools.product(["idft"], ["cut"]),
+    *itertools.product(["istft"], ["cut", "detrended windows"]),
 }
+# given by the Rust API, which transforms no coordinates on the way, fits no
+# samples a line and takes no step along no dimension, where dascore fails in
+# these words (docs/deviations.md)
+GIVES = (
+    ("correlate", ["taken"], "cannot be kept for the inverse"),
+    ("correlate", ["falling"], "doesnt match the coordinate"),
+    ("correlate", ["(1, 97)", "(2, 1, 97)"], "Sign of step must match sign of"),
+    ("correlate", ["magnitudes of windows"], "Incorrect dim"),
+    ("differentiate", PATCHES, "tuple index out of range"),
+    ("detrend", ["(0, 97)", "(3, 0)"], "slice 0 emits lapack info"),
+    ("detrend", ["(0, 97)", "(3, 0)"], "cannot reshape array of size 0"),
+)
 
 
 TRANSFORMS = ("dft", "idft", "stft", "istft", "correlate")
@@ -1434,6 +1524,7 @@ CUT = {
     *itertools.product(["pass_filter", "notch_filter", "resample"], ["thirds"]),
     *itertools.product(["resample"], ["falling", "coarse"]),
     *itertools.product(["interpolate"], ["riders", "distance riders", "taken"]),
+    *itertools.product(["interpolate"], ["riders of a gap"]),
     *itertools.product(["interpolate"], ["magnitudes of windows", "float32 tenths"]),
 }
 
@@ -1534,21 +1625,39 @@ class TestAsDascore:
         """One call on one patch."""
         shown, name, (call, same) = call, call.split("(")[0], (CALLS | GIVEN)[call]
         rust, python = _both(call, PATCHES[patch])
-        for words, names, patches in LEAVES:
-            if name in names and patch in patches and words in str(rust.error):
+        for words, kind, calls, patches in LEAVES:
+            if (
+                shown.startswith(calls)
+                and patch in patches
+                and words in str(rust.error)
+            ):
+                assert type(rust.error) is kind
                 return
-        if (name, patch) in GIVES and python.error and not rust.error:
-            return
-        apart = "distance" in shown and "time" not in shown and name != "correlate"
-        if (name, patch) in CUT and not apart and python.error is None:
-            return
-        same = same(PATCHES[patch]) if same is _fitted else same
+        for method, patches, words in GIVES:
+            if name == method and patch in patches and words in str(python.error):
+                assert rust.error is None
+                if name == "detrend":
+                    assert rust.value["data"].shape == PATCHES[patch].shape
+                elif patch == "taken":
+                    # the rider dascore has no place for is no sample
+                    expected = np.asarray(run(call, None, NOISE).value.data)
+                    same(rust.value["data"], expected)
+                return
+        apart = "time" not in shown and f"{name}(None" not in shown
+        if (name, patch) in CUT and not (apart and name != "correlate"):
+            if python.error is None:
+                assert rust.error is None
+                assert rust.value["dims"] == python.value.dims
+                assert rust.value["attrs"]["history"] == python.value.attrs.history
+                return
+        if same in (_fitted, _resampled_to) and python.error is None:
+            same = same(PATCHES[patch], python.value)
         if name in TRANSFORMS and not python.error and not rust.error:
             _transform_met(rust.value["coords"], python.value.coords.coord_map)
             if name != "correlate" and _turned(PATCHES[patch], python.value):
                 same = _negated(same)
         _assert_same(rust, python, same)
-        if patch not in REWORDED:
+        if (name, patch) not in REWORDED:
             _refused_alike(rust, python)
 
     @pytest.mark.parametrize("name", sorted(EVERY))

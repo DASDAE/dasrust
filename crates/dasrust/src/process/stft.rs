@@ -11,6 +11,7 @@ use dasrust_core::coords::numbers::zero;
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::Complex;
+use dasrust_core::kernels::dense::Dense;
 use dasrust_core::kernels::ops::Float;
 use dasrust_core::kernels::stft as windows;
 use dasrust_core::kernels::{lanes, tapers};
@@ -470,6 +471,14 @@ fn cells(coord: &Arc<NumericCoord>, starts: &[i64], size: usize) -> Result<(Colu
     Ok((column(low), column(high)))
 }
 
+/// Refuses data of no samples, as numpy's `stack` refuses no windows.
+fn stackable(dense: &Dense) -> Result<()> {
+    match dense.size() {
+        0 => Err(refused(Kind::Value, "need at least one array to stack")),
+        _ => Ok(()),
+    }
+}
+
 /// The spectra of the windows of `op`, complex64 where float32 holds the
 /// data, as numpy promotes it with complex64.
 fn spectra(data: &Data, op: &windows::Stft) -> Result<Data> {
@@ -480,9 +489,7 @@ fn spectra(data: &Data, op: &windows::Stft) -> Result<Data> {
         let held = lanes::view::<f64>(&dense).expect(PLACED).to_owned();
         (dense, float) = (lanes::narrowed::<f32>(held), Float::F32);
     }
-    if dense.size() == 0 {
-        return Err(refused(Kind::Value, "need at least one array to stack"));
-    }
+    stackable(&dense)?;
     let out = by_float!(float, T => {
         let x = lanes::view::<T>(&dense).expect(PLACED);
         op.of_any(&x).expect("windows that tile the dimension")
@@ -494,9 +501,7 @@ fn spectra(data: &Data, op: &windows::Stft) -> Result<Data> {
 /// `starts`, the windows along the axis `along` of the data.
 fn blended(data: &Data, op: &windows::Istft, starts: &[f64], along: usize) -> Result<Data> {
     let (complex, float) = complexes(data)?;
-    if complex.size() == 0 {
-        return Err(refused(Kind::Value, "need at least one array to stack"));
-    }
+    stackable(&complex)?;
     let places = op
         .places(starts)
         .ok_or_else(|| uncut("has windows stft did not cut, or one of them twice"))?;

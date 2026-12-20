@@ -412,9 +412,9 @@ Tests: `tests/rust_api/test_process.py::TestTaper::test_windows_are_scipys`; `te
 
 ### A derivative is of the second order, by labels that are numbers
 
-`Patch::differentiate` gives dascore's `order=2`, numpy's gradient. Its other orders of accuracy, which the optional package findiff makes, are not offered. It and `integrate` refuse a dimension labelled by text (`Kind::Type`), which dascore reads as numbers where it can.
+`Patch::differentiate` gives dascore's `order=2`, numpy's gradient. Its other orders of accuracy, which the optional package findiff makes, are not offered. It and `integrate` refuse a dimension labelled by text (`Kind::Type`), which dascore reads as numbers where it can. Along no dimension (`()`) a `step` of two or more means nothing and the samples come back as they are, where dascore raises an `IndexError`.
 
-Test: `tests/rust_api/test_process.py::TestCalculus::test_text_labels`.
+Tests: `tests/rust_api/test_process.py::TestCalculus::test_text_labels`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
 ### A taper refuses labels in no order
 

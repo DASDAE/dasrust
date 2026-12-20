@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use dasrust::{
     Attrs, Coordinate, Data, Decode, End, Error, Kind, Labels, Merge, Mseed, Open, Patch, Query,
-    Range, Ratio, Spool, Tolerance, Value, coordinates, exact_time, labels, manager, range, read,
+    Range, Ratio, Spool, Tolerance, Value, coordinates, exact_time, labels, manager, read,
 };
 use libmseed::{Encoding, FormatVersion, NsTime, PackOptions, Record, Samples};
 
@@ -27,7 +27,7 @@ const INDEX: &str = ".dasrust_index.sqlite3";
 
 /// A big-endian SAC version 6 file of five float32 samples at 50 Hz of a
 /// station, starting `second` seconds into 2023-07-19T13:14, its other
-/// fields undefined but its codes: its tag is `NT.{station}.10.HSF`.
+/// fields undefined but its codes: its id is `NT.{station}.10.HSF`.
 fn sac(path: &Path, station: &[u8; 8], second: i32) {
     sac_at(path, station, second, 0);
 }
@@ -85,15 +85,16 @@ fn directory(name: &str) -> PathBuf {
     dir
 }
 
-fn tag(patch: &Patch) -> String {
-    match patch.attrs().get("tag") {
-        Some(Value::Str(s)) => s.to_string(),
-        other => panic!("no tag: {other:?}"),
+/// The id of a patch's first trace.
+fn id(patch: &Patch) -> String {
+    match patch.coordinate("seed_id").unwrap().labels().unwrap() {
+        Some(Labels::Text(ids)) => ids[0].clone(),
+        other => panic!("no ids: {other:?}"),
     }
 }
 
-fn tags(spool: &Spool) -> Vec<String> {
-    spool.iter().map(|p| tag(&p.unwrap())).collect()
+fn ids(spool: &Spool) -> Vec<String> {
+    spool.iter().map(|p| id(&p.unwrap())).collect()
 }
 
 /// The samples of two patches are the same.
@@ -112,8 +113,8 @@ fn a_directory_opens_as_the_patches_its_files_hold() {
     assert!(dir.join(INDEX).exists());
     // by time: the SAC files of 2023, then the miniSEED file of 2024
     assert_eq!(
-        tags(&spool),
-        ["NT.AAA.10.HSF", "NT.BBB.10.HSF", "XX.00.HHZ"]
+        ids(&spool),
+        ["NT.AAA.10.HSF", "NT.BBB.10.HSF", "XX.STA1.00.HHZ"]
     );
     let files = ["aaa.sac", "kind=raw/bbb.sac", "small.mseed"];
     for (member, file) in spool.load_all().unwrap().iter().zip(files) {
@@ -157,7 +158,7 @@ fn what_a_file_is_read_without_is_listed() {
         of_logs.map(|s| (s.path, s.partly)).collect()
     };
     let spool = Spool::open(&dir).unwrap();
-    assert_eq!(tags(&spool)[2..], ["XX.00.HHZ"]);
+    assert_eq!(ids(&spool)[2..], ["XX.STA1.00.HHZ"]);
     let logs = (dir.join("log.mseed"), false);
     let both = [logs.clone(), (dir.join("small.mseed"), true)];
     assert_eq!(listed(&spool), both);
@@ -198,12 +199,11 @@ fn an_index_is_opened_as_it_stands() {
     assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), written);
     // its rows as indexed: the file added not one, the one removed one
     assert_eq!(spool.len().unwrap(), 3);
-    let station = |s: &str| [("tag", Query::Glob(format!("NT.{s}.*")))];
+    let station = |s: &str| [("seed_id", Query::Glob(format!("NT.{s}.*")))];
     let count = |s: &str| spool.select(&station(s)).unwrap().len().unwrap();
     assert_eq!((count("AAA"), count("AAB"), count("CCC")), (1, 0, 0));
     // a member is its file read now
-    let tag = spool.get(0).unwrap().attrs().get("tag").cloned();
-    assert_eq!(tag, Some(Value::from("NT.AAB.10.HSF")));
+    assert_eq!(id(&spool.get(0).unwrap()), "NT.AAB.10.HSF");
     assert!(matches!(spool.get(1), Err(Error::Io(_))));
 }
 
@@ -263,11 +263,11 @@ fn files_added_rewritten_and_removed_are_updated() {
     let spool = Spool::open(&dir).unwrap().update().unwrap();
     assert_eq!(spool.scanned(), 2);
     assert_eq!(
-        tags(&spool),
-        ["NT.AAB.10.HSF", "NT.CCC.10.HSF", "XX.00.HHZ"]
+        ids(&spool),
+        ["NT.AAB.10.HSF", "NT.CCC.10.HSF", "XX.STA1.00.HHZ"]
     );
     let again = spool.update().unwrap();
-    assert_eq!((again.scanned(), tags(&again)), (0, tags(&spool)));
+    assert_eq!((again.scanned(), ids(&again)), (0, ids(&spool)));
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn only_a_root_spool_updates() {
     let dir = directory("root");
     let spool = Spool::open(&dir).unwrap();
     let sacs = spool
-        .select(&[("tag", Query::Glob("NT.*".into()))])
+        .select(&[("seed_id", Query::Glob("NT.*".into()))])
         .unwrap();
     for derived in [sacs, spool.merge("time").unwrap()] {
         let Err(Error::Core(e)) = derived.update() else {
@@ -297,13 +297,13 @@ fn a_select_keeps_and_trims_members() {
     let dir = directory("select");
     let spool = Spool::open(&dir).unwrap();
     let sacs = spool
-        .select(&[("tag", Query::Glob("NT.*".into()))])
+        .select(&[("seed_id", Query::Glob("NT.*".into()))])
         .unwrap();
-    assert_eq!(tags(&sacs), ["NT.AAA.10.HSF", "NT.BBB.10.HSF"]);
+    assert_eq!(ids(&sacs), ["NT.AAA.10.HSF", "NT.BBB.10.HSF"]);
     let raw = spool
         .select(&[("kind", Query::Equal("raw".into()))])
         .unwrap();
-    assert_eq!(tags(&raw), ["NT.BBB.10.HSF"]);
+    assert_eq!(ids(&raw), ["NT.BBB.10.HSF"]);
     // the last two seconds of the miniSEED file's three
     let range = Range::new(End::Time(MSEED_START + SECOND), End::Open);
     let late = spool.select(&[("time", Query::from(range))]).unwrap();
@@ -345,12 +345,16 @@ fn a_member_its_file_no_longer_holds_is_missing() {
         why.ends_with("update the spool to index it again."),
         "{why}"
     );
-    assert_eq!(tags(&spool).len(), 3);
+    assert_eq!(ids(&spool).len(), 3);
     assert_eq!(spool.load_all().unwrap().len(), 3);
-    // the one patch a file is left with is found by its key
+    // the one patch a file is left with is found by its key, which is not
+    // that of another station's
     channels(&file, b"BHN", b"BHN");
-    fs::write(&file, &fs::read(&file).unwrap()[..512]).unwrap();
-    assert_eq!(tags(&spool)[2..], ["XX.00.BHN"]);
+    let raw = fs::read(&file).unwrap();
+    fs::write(&file, &raw[512..]).unwrap();
+    assert_eq!(ids(&spool)[2..], ["XX.STA2.00.BHN"]);
+    fs::write(&file, &raw[..512]).unwrap();
+    assert_eq!(ids(&spool).len(), 2);
 }
 
 /// A member whose file is of another format now, or holds several patches
@@ -391,7 +395,7 @@ fn a_member_whose_file_holds_what_its_row_cannot_name_is_declined() {
 fn a_kept_spool_reads_its_members_after_another_update_replaced_their_rows() {
     let dir = directory("kept");
     let spool = Spool::open(&dir).unwrap();
-    let before = tags(&spool);
+    let before = ids(&spool);
     // the files touched, unchanged: an update replaces their rows, as a
     // dascore update of a file the Rust API left does
     for file in ["aaa.sac", "kind=raw/bbb.sac", "small.mseed"] {
@@ -404,12 +408,12 @@ fn a_kept_spool_reads_its_members_after_another_update_replaced_their_rows() {
         handle.set_modified(later).unwrap();
     }
     assert_eq!(Spool::open(&dir).unwrap().update().unwrap().scanned(), 3);
-    assert_eq!(tags(&spool), before);
+    assert_eq!(ids(&spool), before);
     let kind = spool.get(1).unwrap().attrs().get("kind").cloned();
     assert_eq!(kind, Some(Value::Str("raw".into())));
     // its selections' too
     let sacs = spool
-        .select(&[("tag", Query::Glob("NT.*".into()))])
+        .select(&[("seed_id", Query::Glob("NT.*".into()))])
         .unwrap();
     assert_eq!(sacs.load_all().unwrap().len(), 2);
 }
@@ -427,7 +431,7 @@ fn same_members(a: &Spool, b: &Spool) {
     };
     let sorted = |s: &Spool| {
         let mut out = s.load_all().unwrap();
-        out.sort_by_cached_key(|p| (format!("{:?}", p.attrs().get("tag")), stated(p)));
+        out.sort_by_cached_key(|p| (id(p), stated(p)));
         out
     };
     let (a, b) = (sorted(a), sorted(b));
@@ -482,8 +486,8 @@ const CROSSED: Met = [
 
 /// The station of each of a spool's members.
 fn stations(spool: &Spool) -> Vec<String> {
-    let code = |tag: String| tag.split('.').nth(1).unwrap().to_string();
-    tags(spool).into_iter().map(code).collect()
+    let code = |id: String| id.split('.').nth(1).unwrap().to_string();
+    ids(spool).into_iter().map(code).collect()
 }
 
 /// Outputs that start together come in the order the walk met them: each
@@ -543,7 +547,7 @@ fn a_directory_merges_as_a_spool_of_its_members_does() {
     let wide = spool.merge_with("time", &joined).unwrap();
     assert_eq!(wide.len().unwrap(), 2);
     same_members(&wide, &memory.merge_with("time", &joined).unwrap());
-    // and stations merge apart by their labels as by their tags
+    // and stations merge apart by a label as by their ids
     let by = Merge::default().group(["station"]);
     let apart = spool.merge_with("time", &by).unwrap();
     same_members(&apart, &merged);
@@ -558,7 +562,7 @@ fn a_directory_merges_as_a_spool_of_its_members_does() {
 
 #[test]
 fn the_index_version_is_the_one_dasrusts_python_writes() {
-    assert_eq!(dasrust::INDEX_VERSION, 6);
+    assert_eq!(dasrust::INDEX_VERSION, 7);
 }
 
 #[test]
@@ -688,16 +692,20 @@ fn files_of_several_stations_merge_by_their_labels() {
     for (k, names) in [(0, "ABD"), (1, "ABD"), (2, "ACD")] {
         let time = exact_time(second(k), Ratio::from(i128::from(SECOND / 100)), 100).unwrap();
         let names: Vec<&str> = names.split("").filter(|name| !name.is_empty()).collect();
-        let on = Some("channel");
+        let on = Some("seed_id");
+        let ids: Vec<_> = (names.iter())
+            .map(|name| format!("XX.{name}.00.HHZ"))
+            .collect();
+        let ids: Vec<_> = ids.iter().map(String::as_str).collect();
         let coords = vec![
-            ("channel", None, range(0i64, 1, 3, None).unwrap()),
+            ("seed_id", None, labels(&ids).unwrap()),
             ("time", None, time),
             ("network", on, labels(&["XX"; 3]).unwrap()),
             ("station", on, labels(&names).unwrap()),
             ("location", on, labels(&["00"; 3]).unwrap()),
-            ("seed_channel", on, labels(&["HHZ"; 3]).unwrap()),
+            ("channel", on, labels(&["HHZ"; 3]).unwrap()),
         ];
-        let coords = manager(&["channel", "time"], coords).unwrap();
+        let coords = manager(&["seed_id", "time"], coords).unwrap();
         let data = Data::from_vec(vec![k as i32; 300], vec![3, 100]).unwrap();
         let patch = Patch::new(data, coords, Attrs::new()).unwrap();
         let path = dir.join(format!("{k}.mseed"));

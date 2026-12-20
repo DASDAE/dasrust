@@ -15,17 +15,19 @@
 // versions 5 and 6 drop the rows of MiniSEED files, which earlier versions
 // indexed as a patch for each stretch of records on one grid, and then
 // with channels of several steps and sample types in one, under keys the
-// kernel no longer gives.
-pub const INDEX_VERSION: i64 = 6;
+// kernel no longer gives;
+// version 7 drops the rows of MiniSEED and SAC files, whose traces were
+// numbered along `channel`, which now holds their codes.
+pub const INDEX_VERSION: i64 = 7;
 /// The oldest index version whose engine reads and writes an index this
 /// one makes, as `meta_data.min_reader_version` records it: an engine
 /// reads an index of a newer version that records one no newer than its
 /// own, whose changes since are columns and indexes it leaves be.
-pub const MIN_READER_VERSION: i64 = 6;
+pub const MIN_READER_VERSION: i64 = 7;
 /// The oldest index version this one adds to in place: an index of it or
 /// later gains the columns and indexes made since, its rows kept; an
 /// older one is built again.
-pub const MIGRATES_FROM: i64 = 6;
+pub const MIGRATES_FROM: i64 = 7;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "dasrust_spool_index";
 /// The index file's name inside a data directory.

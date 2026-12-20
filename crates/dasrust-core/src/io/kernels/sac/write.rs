@@ -110,7 +110,7 @@ impl Held {
             _ => Stored::Single(x.to_f64() as f32),
         };
         let begin = Frac::new(begin.into(), 1_000_000_000);
-        let [network, station, location, seed_channel] = held_codes(codes)?;
+        let [network, station, location, channel] = held_codes(codes)?;
         let held = Held(Header {
             order: Order::Little,
             version: layout.version.into(),
@@ -123,7 +123,7 @@ impl Held {
             network,
             station,
             location,
-            seed_channel,
+            channel,
         });
         held.check_id(codes)?;
         held.check_begin(begin, times)?;
@@ -238,7 +238,7 @@ impl Held {
             (KNETWK, &self.0.network),
             (KSTNM, &self.0.station),
             (KHOLE, &self.0.location),
-            (KCMPNM, &self.0.seed_channel),
+            (KCMPNM, &self.0.channel),
         ] {
             if !code.is_empty() {
                 texts[at] = [b' '; CODE];

@@ -40,7 +40,7 @@ from rust_api.test_patch import _assert_same as _assert_patch
 
 RUST = _engine._rust_api
 START = np.datetime64("2024-01-02T00:00:00", "ns")
-NSLC = ("source_id", "network", "station", "location", "seed_channel")
+NSLC = ("source_id", "network", "station", "location", "component")
 # `_stations` builds its spool with this, which keeps the patches
 GATHER = types.SimpleNamespace(Patch=dasrust.Patch, spool=list)
 
@@ -51,14 +51,14 @@ def _case_patches(seed):
 
 
 def _trace(rng, k):
-    """A one-channel `(channel, time)` patch with MiniSEED's text
-    coordinates along `channel`, its codes as attrs too.
+    """A one-channel `(channel, time)` patch, its channel numbered, with
+    codes as MiniSEED's along it and as attrs too.
     """
     codes = {
         "network": rng.choice(["IU", "UW", "XX"]),
         "station": f"S{int(rng.integers(0, 40)):03d}",
         "location": rng.choice(["", "00", "10"]),
-        "seed_channel": rng.choice(["BHZ", "HHZ", "EHN"]),
+        "component": rng.choice(["BHZ", "HHZ", "EHN"]),
     }
     net, sta, loc, cha = codes.values()
     source = f"FDSN:{net}_{sta}_{loc}_{cha[0]}_{cha[1]}_{cha[2]}"
@@ -853,14 +853,14 @@ class TestDeviations:
         "queries",
         [
             {"source_id": "FDSN:*_S01*"},
-            {"seed_channel": "BHZ"},
-            {"seed_channel": {"BHZ", "HH*"}},
+            {"component": "BHZ"},
+            {"component": {"BHZ", "HH*"}},
             {"location": ["0?", "1*"]},
             {"location": ["00", "1?", "x"]},
             {"source_id": "FDSN:*_S0[!1]*"},
             {"location": ""},
-            {"source_id": "FDSN:??_S0[^1]*", "seed_channel": "?HZ"},
-            {"seed_channel": "nope"},
+            {"source_id": "FDSN:??_S0[^1]*", "component": "?HZ"},
+            {"component": "nope"},
         ],
     )
     def test_text_selects_a_spools_text_coordinates(self, queries):

@@ -24,7 +24,7 @@ API = _engine._rust_api
 START = np.datetime64("2024-01-02T03:04:05.500", "ns")
 # The second after the leap second that ended 2016.
 LEAP = np.datetime64("2017-01-01", "ns").astype("int64")
-CODES = ("network", "station", "location", "seed_channel")
+CODES = ("network", "station", "location", "channel")
 
 
 def _module(name):
@@ -44,7 +44,7 @@ MSEED, SAC = (
 )
 PUBLICATION = "mseed_publication_version"
 # Those of which dascore's first patch is not dasrust's.
-JOINED = FILES[0].APART - {*FILES[0].SHORT}
+JOINED = FILES[0].APART
 # Those of them a version does not hold: text, and in version 2 a year and
 # codes past its fields, and a start whose microsecond the C library refuses;
 # in SAC a code not ASCII.
@@ -80,14 +80,14 @@ def traces(data, stations=("STA",), start=START, step=np.timedelta64(10, "ms")):
     """A `(channel, time)` patch of traces at stations, its codes text."""
     data = np.atleast_2d(data)
     coords = {
-        "channel": np.arange(len(stations)),
+        "seed_id": np.array([f"XX.{station}.00.HHZ" for station in stations]),
         "time": dc.get_coord(start=start, step=step, shape=(data.shape[1],)),
-        "network": ("channel", np.array(["XX"] * len(stations))),
-        "station": ("channel", np.array(stations)),
-        "location": ("channel", np.array(["00"] * len(stations))),
-        "seed_channel": ("channel", np.array(["HHZ"] * len(stations))),
+        "network": ("seed_id", np.array(["XX"] * len(stations))),
+        "station": ("seed_id", np.array(stations)),
+        "location": ("seed_id", np.array(["00"] * len(stations))),
+        "channel": ("seed_id", np.array(["HHZ"] * len(stations))),
     }
-    return dasrust.Patch(data=data, coords=coords, dims=("channel", "time"))
+    return dasrust.Patch(data=data, coords=coords, dims=("seed_id", "time"))
 
 
 def same(read, wrote, dtype=None, near=False):
@@ -216,7 +216,7 @@ class TestMseed:
         format.
         """
         path = tmp_path / "out.mseed"
-        patch = traces(samples("int32")).update_coords(network=("channel", [""]))
+        patch = traces(samples("int32")).update_coords(network=("seed_id", [""]))
         API.write_mseed(patch, path)
         assert obspy.read(str(path))[0].id == ".STA.00.HHZ"
         same(dc.read(path, file_format="MSEED", file_version="2")[0], patch)
@@ -239,8 +239,6 @@ class TestMseed:
         source.write_bytes(MSEED[case]())
         if refused(API.write_mseed, source, path, "miniSEED", version, case):
             return
-        # each library's, as a channel of fewer than three characters is
-        # `HS` to one and `H_S_` to the other
         for read, lib in zip(readers(path), (dasrust, dc), strict=True):
             if lib is dc and case in JOINED:
                 continue

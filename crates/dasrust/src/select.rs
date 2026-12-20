@@ -294,10 +294,14 @@ fn by_value(name: &str, coord: &Coord, query: &Query) -> Result<(Coord, Picked)>
         (_, Query::Labels(labels)) if labels.is_empty() => at(coord, vec![]),
         (Coord::Numeric(c), Query::Labels(labels)) => among(name, c, labels),
         (Coord::Numeric(c), Query::Range(range)) => in_range(c, *range),
-        (Coord::Text(_), Query::Range(_)) => Err(Error::select(
-            Kind::Coord,
-            "String coordinates do not support range selection.",
-        )),
+        (Coord::Text(_), Query::Range(range)) => match (range.start, range.stop) {
+            (End::Open, End::Open) => at(coord, (0..coord.length()? as i64).collect()),
+            _ => Err(Error::select(
+                Kind::Coord,
+                "String coordinates do not support range selection. Ask for a label, a pattern \
+                 such as \"HH*\", or several labels.",
+            )),
+        },
         (Coord::Text(t), query) => matching(t, query),
         (Coord::Numeric(_), Query::Equal(_) | Query::Glob(_)) => {
             Err(Error::select(Kind::Parameter, ONE_LABEL))

@@ -23,6 +23,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   UV_PYTHON: "3.13"
+  # dascore between releases, for the names of DASDAE/dascore#1867, under the
+  # version pyproject.toml pins. It goes when the pin is 1.0.0b2.
+  DASCORE: 05b03dba44263d689b3e6a358d889d580634bf4c
+  SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DASCORE: 1.0.0b1+g05b03db
 
 jobs:
   rust:
@@ -102,6 +106,7 @@ jobs:
           uv venv .venv
           wheel=$(echo dist/*.whl)
           uv pip install --python .venv "${wheel}[test]"
+          uv pip install --python .venv --no-deps "dascore @ git+https://github.com/DASDAE/dascore@$DASCORE"
       - name: Restore dascore's test data
         id: data
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -167,6 +172,7 @@ jobs:
           uv venv .venv
           wheel=$(echo dist/*.whl)
           uv pip install --python .venv "${wheel}[test]"
+          uv pip install --python .venv --no-deps "dascore @ git+https://github.com/DASDAE/dascore@$DASCORE"
       # dascore keeps its test data in the platform's cache directory
       - name: Find dascore's test data
         id: place

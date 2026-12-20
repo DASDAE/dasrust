@@ -58,7 +58,7 @@ pub(crate) fn assembled(
 }
 
 /// An output named by its first member: its data id, and its station's
-/// codes where it holds one of each along its channels, as a MiniSEED
+/// codes where it holds one of each, as a MiniSEED
 /// trace does.
 fn named(first: &Patch) -> Option<String> {
     let id = match first.attrs().get("data_id") {
@@ -69,7 +69,7 @@ fn named(first: &Patch) -> Option<String> {
         Some(Coord::Text(t)) if t.values().len() == 1 => Some(t.text(0)),
         _ => None,
     };
-    let codes = ["network", "station", "location", "seed_channel"].map(code);
+    let codes = ["network", "station", "location", "channel"].map(code);
     let codes = codes
         .iter()
         .all(Option::is_some)

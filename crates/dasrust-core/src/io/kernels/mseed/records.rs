@@ -77,7 +77,7 @@ pub struct Header {
     pub network: String,
     pub station: String,
     pub location: String,
-    pub seed_channel: String,
+    pub channel: String,
     /// The format version, 2 or 3.
     pub version: u8,
     pub start_ns: i64,
@@ -86,7 +86,6 @@ pub struct Header {
     pub stated: Stated,
     pub count: u64,
     pub kind: Kind,
-    pub encoding: u8,
     pub publication: u8,
     /// The record's length in bytes, and where it starts.
     pub length: usize,
@@ -104,6 +103,11 @@ pub struct Piece {
 }
 
 impl Header {
+    /// Its network, station, location and channel codes.
+    pub fn codes(&self) -> [&str; 4] {
+        [&self.network, &self.station, &self.location, &self.channel]
+    }
+
     /// The record as its segment's first.
     pub fn piece(&self) -> Piece {
         Piece {
@@ -232,20 +236,19 @@ pub fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
     let length = record
         .reclen
         .ok_or_else(|| Decline::new("a record of no length"))?;
-    let [network, station, location, seed_channel] = spelled(&record.sid);
+    let [network, station, location, channel] = codes(&record.sid);
     Ok(Some(Header {
         source_id: record.sid.clone(),
         network,
         station,
         location,
-        seed_channel,
+        channel,
         version,
         start_ns,
         rate,
         stated,
         count: record.sample_count,
         kind,
-        encoding: encoding.0,
         publication: record.pub_version,
         length,
         offset,
@@ -341,10 +344,9 @@ pub fn codes(sid: &str) -> [String; 4] {
 }
 
 /// The channel code of up to three characters that a source id's band,
-/// source and subsource spell, as `H_Z_` spells `HZ`, where dascore joins
-/// three characters alone; else as the id spells it. One character, or
-/// none, after a missing one (`H__Z`) is no such code's, so no two ids of
-/// one station have one code.
+/// source and subsource spell, as `H_Z_` spells `HZ`; else as the id spells
+/// it. One character, or none, after a missing one (`H__Z`) is no such
+/// code's, so no two ids of one station have one code.
 pub fn joined(channel: &str) -> String {
     let code = channel.replace('_', "");
     match code.chars().count() < 4 && spelling(&code) == channel {
@@ -374,6 +376,19 @@ fn spelled(sid: &str) -> [String; 4] {
         let none = String::new;
         [none(), sid.to_string(), none(), none()]
     })
+}
+
+/// `_seed_id`: the label of a source, its `NET.STA.LOC.CHA`, which no other
+/// source's codes give. The location may hold dots; in another code a dot
+/// would let two sources share a label, so it is written as %2E. An id that
+/// is no FDSN one has no codes to join, and is its own label.
+pub fn seed_id(source_id: &str, [network, station, location, channel]: [&str; 4]) -> String {
+    let [net, sta, cha] =
+        [network, station, channel].map(|code| code.replace('%', "%25").replace('.', "%2E"));
+    match station == source_id {
+        true => sta,
+        false => format!("{net}.{sta}.{location}.{cha}"),
+    }
 }
 
 /// The FDSN source id of a network, station, location and channel code, a
@@ -493,5 +508,21 @@ mod tests {
         }
         assert_eq!(codes("FDSN:XX_STA_00_H_Z_"), ["XX", "STA", "00", "HZ"]);
         assert_eq!(codes("FDSN:XX_STA_00_HZ")[1], "FDSN:XX_STA_00_HZ");
+    }
+
+    #[test]
+    fn no_two_sources_share_a_label() {
+        for (sid, want) in [
+            ("FDSN:XX_STA_00_H_H_Z", "XX.STA.00.HHZ"),
+            ("FDSN:XX_STA__H_Z_", "XX.STA..HZ"),
+            ("FDSN:_____", "..."),
+            ("FDSN:XX_A.B_0.0_H_H_Z", "XX.A%2EB.0.0.HHZ"),
+            ("FDSN:XX_A%2EB_00_HH_S_F", "XX.A%252EB.00.HH_S_F"),
+            ("my-sensor", "my-sensor"),
+            ("my.sensor", "my%2Esensor"),
+        ] {
+            let codes = codes(sid);
+            assert_eq!(seed_id(sid, codes.each_ref().map(String::as_str)), want);
+        }
     }
 }

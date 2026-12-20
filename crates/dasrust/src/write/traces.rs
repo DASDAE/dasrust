@@ -1,5 +1,5 @@
-//! A patch as the traces a file holds: one a channel, each with its codes,
-//! over times they share.
+//! A patch as the traces a file holds, each with its codes, over times they
+//! share.
 
 use std::borrow::Cow;
 
@@ -11,38 +11,38 @@ use crate::attrs::Value;
 use crate::patch::Patch;
 
 /// The dimension traces lie side by side along, as reads name it.
-const CHANNEL: &str = "channel";
+const TRACES: &str = "seed_id";
 const TIME: &str = "time";
 
-/// A patch's traces, in the order of its channels.
+/// A patch's traces, in their order along `seed_id`.
 pub struct Traces<'a> {
     pub times: Times<'a>,
     /// Each trace's codes.
     pub codes: Vec<Codes>,
-    /// The channels' axis; None where the patch is one trace of one
+    /// The axis they lie along; None where the patch is one trace of one
     /// dimension.
     axis: Option<usize>,
 }
 
 impl<'a> Traces<'a> {
     /// The traces of a patch, refused where it has other dimensions than
-    /// `time`, or `channel` and `time`.
+    /// `time`, or `seed_id` and `time`.
     pub fn of(patch: &'a Patch) -> Result<Traces<'a>> {
         let dims: Vec<&str> = patch.dims().iter().map(String::as_str).collect();
         let axis = match dims[..] {
             [TIME] => None,
-            [CHANNEL, TIME] => Some(0),
-            [TIME, CHANNEL] => Some(1),
+            [TRACES, TIME] => Some(0),
+            [TIME, TRACES] => Some(1),
             _ => {
                 return refused(format!(
-                    "its dimensions are ({}), where traces have time, or channel and time",
+                    "its dimensions are ({}), where traces have time, or seed_id and time",
                     dims.join(", ")
                 ));
             }
         };
         let count = axis.map_or(1, |axis| patch.shape()[axis]);
         if count == 0 {
-            return refused("it holds no channels");
+            return refused("it holds no traces");
         }
         let times = Times::of(patch.coords().coord(TIME)?)?;
         Ok(Traces {
@@ -78,7 +78,7 @@ fn codes(patch: &Patch, count: usize) -> Result<Vec<Codes>> {
 }
 
 /// Each trace's code of a name: the labels of the text coordinate of the
-/// name along the channels, else the attr of the name, the same for all.
+/// name along `seed_id`, else the attr of the name, the same for all.
 fn state(
     patch: &Patch,
     name: &str,
@@ -89,8 +89,8 @@ fn state(
         let Coord::Text(labels) = &entry.coord else {
             return refused(format!("its coordinate {name} holds no text"));
         };
-        if entry.dims != [CHANNEL] {
-            return refused(format!("its coordinate {name} does not lie along channel"));
+        if entry.dims != [TRACES] {
+            return refused(format!("its coordinate {name} does not lie along seed_id"));
         }
         for (trace, codes) in out.iter_mut().enumerate() {
             *field(codes) = Some(labels.text(trace));

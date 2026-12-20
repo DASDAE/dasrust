@@ -1655,7 +1655,8 @@ def _transform_met(held, coords):
         del held[name]
     for name, coord in coords.items():
         got, values = held[name], coord.values
-        if got["data_id"] == coord.data_id:
+        # an id says nothing of the float its labels are made in
+        if (got["data_id"], repr(got["step"])) == (coord.data_id, repr(coord.step)):
             continue
         if name.startswith(("ft_", "lag_")):
             assert (got["values"] == 0).sum() == 1

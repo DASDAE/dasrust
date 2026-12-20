@@ -642,6 +642,7 @@ fn judge_as<T: Label>(
         lattice: &lattice,
         tolerance: &[tolerance],
         max_shift,
+        max_drift: None,
     };
     let judged = seams(&input)?;
     // the gaps a kept row opens, by their lower edge

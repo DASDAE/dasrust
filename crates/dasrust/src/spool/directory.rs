@@ -18,6 +18,7 @@ use dasrust_core::values::num::Num;
 
 use super::query::Step;
 use super::{Inner, Source, Spool};
+use crate::data::Backend;
 use crate::error::Result;
 use crate::index::{Held, Indexed, Open, Skipped, default_map_dir};
 use crate::patch::Patch;
@@ -40,10 +41,11 @@ impl Source for Indexed {
         rows: &Relation,
         i: usize,
         (view, steps): (&View, &[Step]),
+        backend: Option<Backend>,
         cut: Option<&[Trim]>,
     ) -> Result<Patch> {
         let held = Held::of(rows, i);
-        let read = Indexed::patch(self, &held)?;
+        let read = Indexed::patch(self, &held)?.on(backend);
         let found = match cut {
             Some(_) => Hints::default(),
             None => hints::hints(&view.spec.log, rows, i, view.tells_envelopes()?),
@@ -197,11 +199,12 @@ impl Spool {
     /// The root spool of an index's rows.
     fn indexed(indexed: Indexed) -> Spool {
         let view = View::new(indexed.dir.clone(), Spec::default());
-        Spool(Arc::new(Inner {
+        let inner = Inner {
             source: Arc::new(indexed),
             view,
             steps: vec![],
-        }))
+        };
+        Spool(Arc::new(inner), None)
     }
 
     /// The files under a directory spool's directory that give it no

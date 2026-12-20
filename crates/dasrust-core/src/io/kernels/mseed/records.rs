@@ -80,7 +80,8 @@ impl Kind {
 #[derive(Clone, Debug)]
 pub struct Header {
     pub source_id: String,
-    /// `_source_id_to_nslc`: the codes of the source id.
+    /// `_source_id_to_nslc`: the codes of the source id, the channel's as
+    /// the id spells it, which `joined` makes the code it stands for.
     pub network: String,
     pub station: String,
     pub location: String,
@@ -228,7 +229,7 @@ pub fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
     let length = record
         .reclen
         .ok_or_else(|| Decline::new("a record of no length"))?;
-    let [network, station, location, seed_channel] = codes(&record.sid);
+    let [network, station, location, seed_channel] = spelled(&record.sid);
     Ok(Some(Header {
         source_id: record.sid.clone(),
         network,
@@ -329,9 +330,27 @@ fn btime(raw: &[u8], order: ByteOrder) -> Result<(u16, i64)> {
         .map_err(|_| Decline::new("a start of no time"))
 }
 
-/// `_source_id_to_nslc`: a source id's network, station, location and
-/// channel codes, one that is no FDSN id its station.
+/// A source id's network, station, location and channel codes, as a read
+/// names them.
 pub fn codes(sid: &str) -> [String; 4] {
+    let [network, station, location, channel] = spelled(sid);
+    [network, station, location, joined(&channel)]
+}
+
+/// The channel code a source id's band, source and subsource stand for:
+/// joined where each is one character or none, as `H_Z_` is `HZ`, where
+/// dascore joins three of one alone; else as the id spells it.
+pub fn joined(channel: &str) -> String {
+    let short = channel.matches('_').count() == 2 && channel.split('_').all(|part| part.len() < 2);
+    match short {
+        true => channel.replace('_', ""),
+        false => channel.to_string(),
+    }
+}
+
+/// `_source_id_to_nslc`: a source id's codes as pymseed gives them, one
+/// that is no FDSN id its station.
+fn spelled(sid: &str) -> [String; 4] {
     // no id outside ASCII is one, and codes are cut by the byte
     let fdsn = sid.is_ascii().then(|| nslc(sid)).flatten();
     fdsn.unwrap_or_else(|| {
@@ -429,6 +448,23 @@ mod tests {
         ] {
             assert_eq!(codes(sid).as_deref(), want, "{sid}");
         }
+    }
+
+    #[test]
+    fn short_channels_are_joined() {
+        for (spelled, want) in [
+            ("H_Z_", "HZ"),
+            ("Z__", "Z"),
+            ("__Z", "Z"),
+            ("__", ""),
+            ("HHZ", "HHZ"),
+            ("HH_S_F", "HH_S_F"),
+            ("", ""),
+        ] {
+            assert_eq!(joined(spelled), want);
+        }
+        assert_eq!(codes("FDSN:XX_STA_00_H_Z_"), ["XX", "STA", "00", "HZ"]);
+        assert_eq!(codes("FDSN:XX_STA_00_HZ")[1], "FDSN:XX_STA_00_HZ");
     }
 
     #[test]

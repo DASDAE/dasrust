@@ -931,6 +931,12 @@ dascore takes a file for MiniSEED 2 where its first record has a station and a n
 
 Tests: `tests/io/test_mseed.py::TestWritten::test_blank_codes`, `tests/rust_api/test_write.py::TestMseed::test_blank_codes`.
 
+### A MiniSEED channel of one or two letters is the code its file holds
+
+libmseed spells a version 2 record's codes as an FDSN source identifier, whose channel is a band, a source and a subsource: `HHZ` is `H_H_Z`. dascore makes a channel code of three characters of it again, but leaves a shorter one as it is spelled, so channel `HZ` reads as `H_Z_`, `Z` as `Z__`, and a blank one as `__`, and a selection of `*Z` finds none of them. dasrust joins a band, source and subsource of one character at most each, in either version: `seed_channel`, the `tag` and an index hold `HZ`, `Z` and an empty code. `source_id` keeps the identifier, and a longer code (`HH_S_F`) stays as it is spelled. The key a file's patch is indexed under is as before, so an index made earlier finds it. Where dasrust leaves a read to dascore's reader, the code is dascore's.
+
+Tests: `tests/io/test_mseed.py::TestWritten::test_short_channels`, `crates/dasrust/tests/write.rs::a_channel_of_up_to_three_characters_is_read_back`.
+
 ### A file mid-write is read as it is on disk
 
 h5py's file locking refuses a file another process holds open for writing; the engine sees a writer's mark only from superblock version 2 on, so a version 0 file being written is read as it stands. Not pinned by a test: it needs a second process holding the file open.

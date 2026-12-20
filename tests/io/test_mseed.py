@@ -313,6 +313,11 @@ WRITTEN = {
 }
 
 
+# Those of them whose channel has fewer than three characters, as a source
+# id spells it, and the code it stands for.
+SHORT = {"padded_channel": ("H_S_", "HS"), "blank_channel": ("__", "")}
+
+
 def _crc_table():
     """CRC-32C's table, reflected."""
     out = []
@@ -449,7 +454,7 @@ def same(path):
 class TestWritten:
     """MiniSEED files read natively, as dascore's reader reads them."""
 
-    @pytest.mark.parametrize("case", sorted(WRITTEN))
+    @pytest.mark.parametrize("case", sorted(set(WRITTEN) - set(SHORT)))
     def test_parity(self, tmp_path, case):
         """Detection, scans, reads and rows equal dascore's, natively."""
         path = write(tmp_path / f"{case}.mseed", WRITTEN[case]())
@@ -466,6 +471,31 @@ class TestWritten:
         decoded, _ = counted(lambda: both(lambda dc: dc.scan(path)))
         assert decoded == 0
         both(lambda dc: dc.read(path))
+
+    @pytest.mark.parametrize("case", SHORT)
+    def test_short_channels(self, tmp_path, case):
+        """A channel of fewer than three characters is the code its file
+        holds, in the coordinate, the tag and the index, where dascore has
+        it as the source id spells it; all else is dascore's.
+        """
+        path = write(tmp_path / "x.mseed", WRITTEN[case]())
+        spelled, code = SHORT[case]
+        theirs, patch = dascore.read(path)[0], dasrust.read(path)[0]
+        assert theirs.get_array("seed_channel").tolist() == [spelled]
+        assert patch.get_array("seed_channel").tolist() == [code]
+        assert (theirs.attrs.tag, patch.attrs.tag) == (
+            f"XX.00.{spelled}",
+            f"XX.00.{code}",
+        )
+        renamed = theirs.update_coords(seed_channel=("channel", [code]))
+        for name in renamed.coords.coord_map:
+            stated, read = (p.get_array(name) for p in (renamed, patch))
+            np.testing.assert_array_equal(stated, read)
+        np.testing.assert_array_equal(theirs.data, patch.data)
+        rows = dasrust.spool(tmp_path).update()
+        assert rows.get_contents()["tag"].tolist() == [patch.attrs.tag]
+        assert len(rows.select(seed_channel=code)) == 1
+        assert rows[0] == patch
 
     @pytest.mark.parametrize("codes", ["XX__00", "_STA_00", "__"])
     def test_blank_codes(self, tmp_path, codes):

@@ -71,8 +71,11 @@ const SHORTEST: usize = 256;
 const LONGEST: [usize; 2] = [1 << 17, 10 << 20];
 /// The longest source id the C library reads, in bytes.
 const SOURCE_ID: usize = libmseed::sid::SIDLEN - 1;
-/// The most characters of version 2's network, station and location.
-const CODES: [usize; 3] = [2, 5, 2];
+/// The most characters of version 2's network, station, location and
+/// channel codes.
+const CODES: [usize; 4] = [2, 5, 2, 3];
+/// Where version 2 holds the channel code.
+const CHANNEL: std::ops::Range<usize> = 15..18;
 /// The samples of a Steim frame of 64 bytes at the most.
 const FRAME: usize = 105;
 /// 1900, the first year the readers take for version 2, in nanoseconds
@@ -166,9 +169,9 @@ pub fn source_id(codes: &Codes, version: u8) -> Result<String> {
 /// The source id codes make, refused where they would not be told apart in
 /// it.
 fn made(codes: &Codes) -> Result<String> {
-    let codes = codes.plain();
-    let [.., channel] = codes;
-    for (name, code) in Codes::NAMES.iter().zip(&codes[..3]) {
+    let held = codes.plain();
+    let [network, station, location, channel] = held;
+    for (name, code) in Codes::NAMES.iter().zip(&held[..3]) {
         if code.contains(['_', ':']) {
             return refused(format!(
                 "its {name} {code:?} holds an underscore or a colon, where a source id is taken \
@@ -176,29 +179,47 @@ fn made(codes: &Codes) -> Result<String> {
             ));
         }
     }
-    if channel.is_empty() {
+    if codes.codes[3].is_none() {
         return refused(
             "nothing names its channel: miniSEED needs a seed_channel code, as a text coordinate \
              along channel or as an attr, beside network, station and location",
         );
     }
     let parts = match channel.chars().count() {
-        3 => 0,
+        0..=3 => 0,
         _ => 2,
     };
     if channel.matches('_').count() != parts || channel.contains(':') {
         return refused(format!(
-            "its seed_channel {channel:?} is neither three characters other than _ and :, nor \
-             band_source_subsource codes"
+            "its seed_channel {channel:?} is neither up to three characters other than _ and :, \
+             nor band_source_subsource codes"
         ));
     }
-    Ok(records::source_id(codes))
+    Ok(records::source_id([
+        network,
+        station,
+        location,
+        &spelling(channel),
+    ]))
+}
+
+/// A channel code as a source id spells it: one of up to three characters
+/// its band, source and subsource, those it lacks empty.
+fn spelling(channel: &str) -> String {
+    let mut held = channel.chars();
+    match [held.next(), held.next(), held.next(), held.next()] {
+        [band, source, sub, None] => {
+            let part = |code: Option<char>| code.map(String::from).unwrap_or_default();
+            [band, source, sub].map(part).join("_")
+        }
+        _ => channel.to_string(),
+    }
 }
 
 /// Refuse codes longer than version 2's fields, and a source id that is
 /// not the one they make, which is the one read back.
 fn held_by_two(sid: &str, read: &[String; 4]) -> Result<()> {
-    let [.., channel] = read;
+    let [network, station, location, channel] = read;
     for ((name, code), most) in Codes::NAMES.iter().zip(read).zip(CODES) {
         if code.len() > most {
             return refused(format!(
@@ -206,12 +227,7 @@ fn held_by_two(sid: &str, read: &[String; 4]) -> Result<()> {
             ));
         }
     }
-    if channel.len() != 3 {
-        return refused(format!(
-            "version 2 holds three characters of seed_channel, not {channel:?}; version 3 holds it"
-        ));
-    }
-    if records::source_id(read.each_ref().map(String::as_str)) != sid {
+    if records::source_id([network, station, location, &spelling(channel)]) != sid {
         return refused(format!(
             "version 2 holds the codes of its source id {sid:?}, not the id; version 3 holds it"
         ));
@@ -387,9 +403,12 @@ pub fn write(
         ));
     }
     let encoding = encoding(samples, layout.coding)?;
+    let (source_id, channel) = packed_under(trace.source_id, layout.version);
     let mut packing = Packing {
         trace,
         layout,
+        source_id,
+        channel,
         rate: times.step.recip().to_f64(),
         read: vec![],
     };
@@ -420,10 +439,25 @@ pub fn write(
     Ok(())
 }
 
+/// What libmseed packs a trace's records under: its source id, but in
+/// version 2, where it packs no channel of fewer than three characters, an
+/// id of one that has them, with the field that each record then gets.
+fn packed_under(sid: &str, version: u8) -> (Cow<'_, str>, Option<String>) {
+    let [network, station, location, channel] = records::codes(sid);
+    if version != 2 || channel.len() >= CHANNEL.len() {
+        return (sid.into(), None);
+    }
+    let whole = records::source_id([&network, &station, &location, "XXX"]);
+    (whole.into(), Some(format!("{channel:<3}")))
+}
+
 /// A trace's records as they are packed, and what its reader makes of them.
 struct Packing<'a> {
     trace: &'a Trace<'a>,
     layout: &'a Layout,
+    /// What its records are packed under, as `packed_under` has it.
+    source_id: Cow<'a, str>,
+    channel: Option<String>,
     /// The rate in Hz, the nearest double to the step's.
     rate: f64,
     /// The records so far as the reader joins them.
@@ -435,7 +469,7 @@ impl Packing<'_> {
     /// has room for, and how many it took.
     fn pack(&self, from: usize, to: usize, encoding: Encoding) -> Result<(Vec<u8>, usize)> {
         let start = NsTime::from_nanos(self.trace.times.at(from)?);
-        let mut record = Record::new(self.trace.source_id, start);
+        let mut record = Record::new(&*self.source_id, start);
         record.sample_rate = match self.layout.version {
             // below 1 Hz version 3 states the period
             3 if self.rate < 1.0 => -self.trace.times.step.to_f64(),
@@ -461,7 +495,12 @@ impl Packing<'_> {
         };
         let mut packer = record.packer(&options).map_err(refuse)?;
         match packer.next_record().map_err(refuse)? {
-            Some(raw) => Ok((raw, packer.packed_samples())),
+            Some(mut raw) => {
+                if let Some(channel) = &self.channel {
+                    raw[CHANNEL].copy_from_slice(channel.as_bytes());
+                }
+                Ok((raw, packer.packed_samples()))
+            }
             None => refused("a record has no room for a sample; set a longer record_length"),
         }
     }
@@ -695,6 +734,10 @@ mod tests {
     #[test]
     fn source_ids_come_of_codes() {
         assert_eq!(source_id(&codes("HHZ"), 2).unwrap(), "FDSN:XX___H_H_Z");
+        // of up to three characters, the band, source and subsource
+        assert_eq!(source_id(&codes("HZ"), 2).unwrap(), "FDSN:XX___H_Z_");
+        assert_eq!(source_id(&codes("Z"), 3).unwrap(), "FDSN:XX___Z__");
+        assert_eq!(source_id(&codes(""), 2).unwrap(), "FDSN:XX_____");
         // read back as the three characters it spells
         assert!(matches!(
             source_id(&codes("H_H_Z"), 3),

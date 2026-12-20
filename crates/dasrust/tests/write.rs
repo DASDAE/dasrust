@@ -442,6 +442,38 @@ fn differences_past_steim_two_are_written_as_integers() {
 }
 
 #[test]
+fn a_channel_of_up_to_three_characters_is_read_back() {
+    let dir = Dir::new();
+    for (channel, sid) in [
+        ("Z", "FDSN:XX_STA_00_Z__"),
+        ("HZ", "FDSN:XX_STA_00_H_Z_"),
+        ("HHZ", "FDSN:XX_STA_00_H_H_Z"),
+        ("", "FDSN:XX_STA_00___"),
+    ] {
+        for version in [2, 3] {
+            let options = Mseed::default().version(version);
+            let patch = traces(walk(700), &[["XX", "STA", "00", channel]], START, hz(100));
+            let path = dir.file("one.mseed");
+            patch.write_mseed(&path, &options).unwrap();
+            let raw = std::fs::read(&path).unwrap();
+            if version == 2 {
+                assert_eq!(&raw[8..20], format!("STA  00{channel:<3}XX").as_bytes());
+            }
+            let back = &read(&path).unwrap()[0];
+            assert_eq!(text(back, "seed_channel"), [channel]);
+            assert_eq!(text(back, "source_id"), [sid]);
+            let tag = format!("XX.00.{channel}");
+            assert_eq!(back.attrs().get("tag"), Some(&Value::from(&*tag)));
+            assert_eq!(values::<i32>(back), walk(700));
+            // and written as it was read
+            let mut again = vec![];
+            back.write_mseed_to(&mut again, &options).unwrap();
+            assert_eq!(again, raw);
+        }
+    }
+}
+
+#[test]
 fn codes_not_read_back_are_refused() {
     let write = |codes: Nslc, version| {
         let patch = trace(vec![1i32, 2], codes, START, hz(100));
@@ -456,12 +488,12 @@ fn codes_not_read_back_are_refused() {
         (
             ["XX", "STA", "00", "HH_SS_FF"],
             2,
-            "version 2 holds three characters of seed_channel, not \"HH_SS_FF\"",
+            "version 2 holds 3 characters of seed_channel, not \"HH_SS_FF\"",
         ),
         (
-            ["XX", "STA", "00", "HZ"],
+            ["XX", "STA", "00", "H:"],
             3,
-            "seed_channel \"HZ\" is neither three characters other than _ and :, nor",
+            "seed_channel \"H:\" is neither up to three characters other than _ and :, nor",
         ),
         (
             ["XX", "STA", "00", "H_Z"],

@@ -51,8 +51,6 @@ REFUSED = {
         "uneven_rate",
         "year_1678",
         "after_nsterror_v3",
-        "padded_channel",
-        "blank_channel",
         "extended_ids",
     },
     ("miniSEED", 3): {"v2_text", "v3_text"},

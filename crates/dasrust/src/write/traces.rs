@@ -78,7 +78,8 @@ fn codes(patch: &Patch, count: usize) -> Result<Vec<Codes>> {
 }
 
 /// Each trace's code of a name: the labels of the text coordinate of the
-/// name along the channels, else the attr of the name, the same for all.
+/// name along the channels, else the attr of the name, the same for all,
+/// where an empty one states none.
 fn state(
     patch: &Patch,
     name: &str,
@@ -99,6 +100,7 @@ fn state(
     }
     match patch.attrs().get(name) {
         None | Some(Value::Null) => Ok(()),
+        Some(Value::Str(code)) if code.is_empty() => Ok(()),
         Some(Value::Str(code)) => {
             for codes in out {
                 *field(codes) = Some(code.to_string());

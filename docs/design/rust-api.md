@@ -237,7 +237,7 @@ The formats are the core's, beside their readers (`io::kernels::mseed::write`, `
 **What is written of a patch.**
 
 - **Dimensions** are `channel` and `time`, in either order, or `time` alone. Times are evenly spaced and run forward; SAC also takes times from a reference unknown (durations).
-- **Codes** come from the text coordinates along `channel` that a read makes (`source_id`, `network`, `station`, `location`, `seed_channel`), or where there is none from the attr of the name. A source id need not be stated; stated, it must be the one the codes make, or in version 3 one they are read from. miniSEED needs a channel code. Version 2 holds 2, 5, 2 and 3 characters of them, version 3 source ids of 63; SAC holds 8 of each code, and may lack them all.
+- **Codes** come from the text coordinates along `channel` that a read makes (`source_id`, `network`, `station`, `location`, `seed_channel`), or where there is none from the attr of the name. A source id need not be stated; stated, it must be the one the codes make, or in version 3 one they are read from. miniSEED needs a channel code stated: one of up to three characters, which may be blank along `channel`, or band, source and subsource codes such as `HH_S_F`. Version 2 holds 2, 5, 2 and 3 characters of them, version 3 source ids of 63; SAC holds 8 of each code, and may lack them all.
 - **Samples.** miniSEED holds int32, float32 and float64. Narrower integers are written as int32, and wider ones where every value fits. SAC holds float32. Integers are written where float32 holds every one exactly, as it does up to 2^24; others, and float64, where `Sac::round_samples` is set.
 
 **What is not read back.** The samples, times and codes are read as they were, but for these:

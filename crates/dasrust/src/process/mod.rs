@@ -11,6 +11,7 @@ mod analytic;
 mod built;
 mod calculus;
 mod call;
+mod coords;
 mod correlate;
 mod decimate;
 mod dims;
@@ -30,6 +31,7 @@ mod window;
 
 pub use amount::{Amount, Band};
 pub use calculus::{Differentiate, Integrate};
+pub use coords::CoordChange;
 pub use correlate::{Correlate, Sources};
 pub use decimate::{Antialias, Decimate};
 pub use dims::Dims;

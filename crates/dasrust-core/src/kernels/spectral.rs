@@ -410,18 +410,29 @@ impl Spectral {
 }
 
 /// The least length from `n` a transform is quick at, of no prime factor
-/// past 11 (scipy's `next_fast_len`).
+/// past 11 (scipy's `next_fast_len`): for data padded to it, whose length is
+/// dascore's. One no result shows is `transform_length`'s.
 pub fn fast_length(n: usize) -> usize {
-    let smooth = |m: &usize| {
-        let left = [2, 3, 5, 7, 11].iter().fold(*m, |mut m, p| {
-            while m.is_multiple_of(*p) {
-                m /= p;
-            }
-            m
-        });
-        left == 1
-    };
-    (n.max(1)..).find(smooth).expect("a power of two")
+    let mut lengths = n.max(1)..;
+    (lengths.find(|&m| smooth(m, &[2, 3, 5, 7, 11]))).expect("a power of two")
+}
+
+/// The least even length from `n` of no prime factor past 5: what real
+/// samples are transformed quickest at, for a length no result shows. An
+/// even one is transformed as half as many complex samples.
+pub fn transform_length(n: usize) -> usize {
+    let mut halves = n.div_ceil(2).max(1)..;
+    2 * (halves.find(|&m| smooth(m, &[2, 3, 5]))).expect("a power of two")
+}
+
+/// Whether a number has no prime factor but these.
+fn smooth(mut m: usize, primes: &[usize]) -> bool {
+    for p in primes {
+        while m.is_multiple_of(*p) {
+            m /= p;
+        }
+    }
+    m == 1
 }
 
 /// The magnitude below which samples cannot overflow a transform of `m`
@@ -675,6 +686,17 @@ mod tests {
             (1021, 1024),
         ] {
             assert_eq!(fast_length(n), fast, "{n}");
+        }
+        for (n, quick) in [
+            (0, 2),
+            (1, 2),
+            (3, 4),
+            (11, 12),
+            (15, 16),
+            (1021, 1024),
+            (1025, 1080),
+        ] {
+            assert_eq!(transform_length(n), quick, "{n}");
         }
     }
 

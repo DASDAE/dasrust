@@ -344,6 +344,12 @@ dascore's `chunk(group=...)` takes attrs, and refuses another name no patch hold
 
 Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `::patches_of_several_stations_merge_by_all_their_labels`, `::stations_merge_again_after_a_selection_by_samples` and `::labels_and_attrs_group_together`, `crates/dasrust/tests/index.rs::files_of_several_stations_merge_by_their_labels`.
 
+### A merge may bound how far it moves labels
+
+`chunk` joins members whose steps are within 5 % of each other where each starts within a fifth of a step of where the one before it ends, and lays their labels on one even grid, whatever that moves them by: 1,000 samples at 99 Hz after 1,000 at 100 Hz make one patch, labels up to 5 samples off (#75). The Rust API plans the same by default. Under `Merge::max_drift` it joins a member only where one step keeps every label of the whole stretch within that many steps of its own, and starts another patch otherwise. `Spool::label_shifts` gives how far labels were moved, as the `shift` of dascore's chunk plan does of each member.
+
+Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch` and `::a_max_drift_holds_for_any_members`.
+
 ### A window of single samples runs down a descending dimension
 
 A patch of one sample states no step, so where such patches join others down a descending dimension, the direction is the whole stretch's alone. dascore joins the samples of a window that holds only single ones from the lowest label up and puts the descending labels over them (DASDAE/dascore#1843): `distance` of `[4, 3]`, `[2]` and `[1]` in windows of 2 gives the second window the labels `[2, 1]` and the samples of `[1, 2]`. The Rust API joins them down as its grid runs, the first member's attrs and history that of the top label. The Python package does as dascore does (#88). Where a member of the window states its step, or no length is given, all three give each label its own sample, and the same attrs.

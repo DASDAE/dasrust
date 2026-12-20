@@ -17,7 +17,7 @@ use dasrust_core::plan::cells::frame_columns;
 use dasrust_core::plan::chunk::{self, Args, Host, Length, PartInfo};
 use dasrust_core::plan::derived;
 use dasrust_core::plan::labels::stepless_rows;
-use dasrust_core::plan::output::Mode;
+use dasrust_core::plan::output::{Member, Mode};
 use dasrust_core::plan::report::{LabelKind, Tolerances};
 use dasrust_core::plan::seams::Tolerance;
 use dasrust_core::relation::defs::RunRow;
@@ -50,14 +50,15 @@ pub const SAMPLING_TOLERANCE: f64 = 0.05;
 /// The plan merging a spool's rows along `dim`, as the bindings plan `chunk`
 /// over theirs: its outputs, each one's members (rows of
 /// the planning's relation) and its slice of its stretch's grid; and the
-/// outputs' rows, as a spool of them presents them (`_output_records`). A
-/// selection by samples resolves against each whole patch, so its rows are
-/// not cut where planning joins them.
+/// outputs' rows, as a spool of them presents them (`_output_records`); and
+/// how far each one's grid moves labels at most, in steps. A selection by
+/// samples resolves against each whole patch, so its rows are not cut where
+/// planning joins them.
 pub(crate) fn planned(
     planning: Planning,
     dim: &str,
     (options, merge): (&Resolved, &Merge),
-) -> Result<(assemble::Planned, Relation)> {
+) -> Result<(assemble::Planned, Relation, Vec<f64>)> {
     // (the tolerances are refused before the windows, as dascore reads them)
     options.checked(dim)?;
     let windows = Windows::of(merge, dim)?;
@@ -86,6 +87,7 @@ pub(crate) fn planned(
         group: group.as_deref(),
         kind_names: &kinds,
         apart: &apart,
+        max_drift: options.max_drift,
         sampling_tolerance: SAMPLING_TOLERANCE,
         raise_missing: options.raise_missing,
         starts: &over.starts,
@@ -120,7 +122,10 @@ pub(crate) fn planned(
         return Err(Error::unmerged(why));
     }
     let named = |e| windows.iter().fold(e, |e, w| w.named(e));
-    let plan = planned.map_err(named)?.coalesced();
+    let plan = planned.map_err(named)?;
+    // (of each run, where a row holds several the plan reads as one)
+    let shifts = plan.grouped().into_iter().map(furthest).collect();
+    let plan = plan.coalesced();
     let stale: HashSet<String> = stale.into_iter().collect();
     let ranged = over.ranged.as_deref();
     let parents = over.parents();
@@ -146,7 +151,13 @@ pub(crate) fn planned(
         stretches: plan.outputs.iter().map(|o| o.stretch.clone()).collect(),
         members: plan.members_by_output(),
     };
-    Ok((planned, rows))
+    Ok((planned, rows, shifts))
+}
+
+/// How far an output's grid moves its members' labels at most, in steps.
+fn furthest(members: Vec<&Member>) -> f64 {
+    let moved = members.iter().filter_map(|m| m.record.map(|r| r.shift));
+    moved.fold(0.0, f64::max)
 }
 
 /// The labels of the rows that state no step along `dim`, which a window is

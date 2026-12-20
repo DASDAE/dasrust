@@ -449,6 +449,22 @@ impl Spool {
         Ok(Spool::based(Arc::new(merged), rows).on(self.1))
     }
 
+    /// How far the merge that made this spool's patches moved labels along
+    /// its dimension onto each one's even grid, at most, in steps of the
+    /// grid, in order: 0 where the members' labels are the patch's. For a
+    /// window, over the whole of each member it reads a part of. None where
+    /// the spool's patches are no merge's outputs, or a selection by text
+    /// made them anew. A merge of a merge moves them from the first one's
+    /// members, where it plans over those, as dascore does.
+    pub fn label_shifts(&self) -> Result<Option<Vec<f64>>> {
+        let Some(merged) = self.0.source.merged() else {
+            return Ok(None);
+        };
+        let rows = self.realized()?;
+        let shifts = (0..rows.len()).map(|i| merged.label_shift(&rows, i));
+        shifts.collect::<Result<_>>().map(Some)
+    }
+
     /// The spool of the members these queries select (`Spool.select`): a
     /// name an attr of some patch selects its values, else a coordinate's
     /// selects its range, as dascore resolves bare names. Attrs take text

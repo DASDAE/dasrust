@@ -40,6 +40,10 @@ pub struct Args<'a> {
     /// Codes of the rows the host parts beside `group`'s attrs, by row; none
     /// where empty.
     pub apart: &'a [i64],
+    /// The most steps a stretch's grid may move a label of its rows, over
+    /// the whole of it; None, as dascore plans, for any number. A fill
+    /// moves by its first row's grid, whatever it says.
+    pub max_drift: Option<f64>,
     pub sampling_tolerance: f64,
     pub raise_missing: bool,
     /// Per relation row, where the frame states its samples count from:
@@ -324,6 +328,7 @@ fn plan_as<T: Label>(
         lattice: &lattice,
         tolerance: &tolerance,
         max_shift,
+        max_drift: args.max_drift,
     })?;
     // where only `tolerance` joins a seam wider than 1.5 steps
     // (a fill spreads no labels)
@@ -387,7 +392,7 @@ fn plan_as<T: Label>(
         kinds,
         klat,
         (own_min, own_max),
-        max_shift,
+        (max_shift, args.max_drift),
         fill,
     )?;
     let n_parts = planner.parts.starts.len();

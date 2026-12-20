@@ -4,6 +4,7 @@
 //! it holds and no lane is copied.
 
 use std::array::from_fn;
+use std::cell::Cell;
 use std::ops::{Add, Neg};
 
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis};
@@ -108,6 +109,14 @@ fn demeaned<T: Sample, const W: usize>(
         let x = at(k);
         put(k, from_fn(|lane| x[lane] - means[lane]));
     }
+}
+
+/// Samples less their least-squares line, in place, as `Along::Detrend`
+/// takes it from a lane.
+pub fn detrend<T: Sample>(values: &mut [T]) {
+    let values = Cell::from_mut(values).as_slice_of_cells();
+    let at = |k: usize| [values[k].get()];
+    detrended(values.len(), at, |k, [v]| values[k].set(v));
 }
 
 /// `put(k, row)` for each row `at(k)` of `n`, a sample of each lane, less
@@ -222,6 +231,17 @@ mod tests {
             }
             let [found, alone] = both(&single.view().into_dyn(), 0, &op);
             assert_eq!(found, alone);
+        }
+    }
+
+    #[test]
+    fn samples_lose_their_line_in_place() {
+        for n in [0, 1, 2, 300] {
+            let x = ndarray::Array1::from_shape_fn(n, |k| value((k, 3)));
+            let (mut out, mut found) = (x.clone(), x.to_vec());
+            along(&Along::Detrend, x.view(), out.view_mut(), Order::Pairwise);
+            detrend(&mut found);
+            assert_eq!(found, out.to_vec());
         }
     }
 

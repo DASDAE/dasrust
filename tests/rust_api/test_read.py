@@ -584,8 +584,12 @@ class TestDeclined:
 
 
 def _renamed(path, tmp_path, name):
-    """A link to a file under another name: its own upper-cased for None."""
-    link = tmp_path / (name or path.name.upper())
+    """A link to a file under another name, its own upper-cased for None, in
+    a folder of its own, where a filesystem blind to case finds no file of
+    that name already.
+    """
+    link = tmp_path / "renamed" / (name or path.name.upper())
+    link.parent.mkdir(exist_ok=True)
     link.symlink_to(path)
     return link
 

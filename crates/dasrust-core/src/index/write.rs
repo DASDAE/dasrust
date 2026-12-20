@@ -330,15 +330,17 @@ fn attrs_without(conn: &Connection, dead: &[String]) -> Result<()> {
 /// The records a write keeps: all but the provisional ones of sources the
 /// index holds settled under the same stats. Where such a source records
 /// no reader, as in an index of version 3, the record's reader is recorded
-/// for it, its rows kept: a kernel that reads the file now read it then.
+/// for it, its rows kept: a kernel that reads the file now read it then. On
+/// Windows it is left for a full scan to read again, as dasrust 0.0.1
+/// hashed its ids from the path's verbatim form (`crate::path`).
 fn unsettling<'a>(conn: &Connection, records: &'a [Source]) -> Result<Vec<&'a Source>> {
     let mut settled = conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM sources WHERE base_uri = '' AND source_path = ? \
          AND provisional IS NOT 1 AND mtime_ns = ? AND size_bytes = ?)",
     )?;
     let mut reader = conn.prepare_cached(
-        "UPDATE sources SET native = ? WHERE base_uri = '' AND source_path = ? \
-         AND native IS NULL",
+        "UPDATE sources SET native = ?, provisional = ? WHERE base_uri = '' \
+         AND source_path = ? AND native IS NULL",
     )?;
     let mut out = Vec::with_capacity(records.len());
     for s in records {
@@ -352,7 +354,7 @@ fn unsettling<'a>(conn: &Connection, records: &'a [Source]) -> Result<Vec<&'a So
         if kept {
             out.push(s);
         } else {
-            reader.execute(rusqlite::params![s.native, s.path])?;
+            reader.execute(rusqlite::params![s.native, cfg!(windows), s.path])?;
         }
     }
     Ok(out)
@@ -856,6 +858,29 @@ mod tests {
         let fresh = plan(Some("m"), Some(Some("m")));
         assert_eq!(write(&conn, &[source("m")], &fresh).unwrap(), Wrote::Done);
         assert_eq!(count(&conn, "patches"), 1);
+    }
+
+    #[test]
+    fn a_settled_source_kept_of_no_recorded_reader_records_it() {
+        let conn = index();
+        write(&conn, &[source("m")], &holds("m")).unwrap();
+        conn.execute_batch("UPDATE sources SET native = NULL, provisional = NULL")
+            .unwrap();
+        let held = UnitPlan {
+            stored: stored_units(&conn).unwrap(),
+            ..holds("m")
+        };
+        let mut raw = source("m");
+        (raw.provisional, raw.native) = (true, true);
+        raw.patches.clear();
+        write(&conn, &[raw], &held).unwrap();
+        assert_eq!(count(&conn, "patches"), 1);
+        // and on Windows waits for a full scan to give it its ids
+        let sql = "SELECT native, provisional FROM sources";
+        let kept: (bool, bool) = conn
+            .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(kept, (true, cfg!(windows)));
     }
 
     /// `conn` refusing each `event` on `table` where `when` holds.

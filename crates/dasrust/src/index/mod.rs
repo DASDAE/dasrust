@@ -680,6 +680,8 @@ mod tests {
 
     /// A spool opened by a relative path updates the directory it opened,
     /// wherever the working directory is then: it holds the path absolute.
+    /// Windows may keep the two on drives of their own, with no path between.
+    #[cfg(unix)]
     #[test]
     fn a_relative_root_is_held_absolute() {
         let dir = folder("relative");

@@ -633,7 +633,8 @@ mod tests {
         std::os::unix::fs::symlink("nowhere.h5", root.join("a/dangling.h5")).unwrap();
         // a link whose target name is too long to resolve
         std::os::unix::fs::symlink("x".repeat(300), root.join("long")).unwrap();
-        fs::create_dir(root.join(std::ffi::OsStr::from_bytes(b"bad\xff"))).unwrap();
+        // a name not UTF-8, where the filesystem takes one (APFS does not)
+        let odd = fs::create_dir(root.join(std::ffi::OsStr::from_bytes(b"bad\xff"))).is_ok();
         fs::create_dir_all(root.join("m.unmeasured/n")).unwrap();
         // a second before the epoch, as `st_mtime_ns` gives it
         let old = fs::File::create(root.join("old.h5")).unwrap();
@@ -658,7 +659,9 @@ mod tests {
         let mut problems: Vec<_> = listing.problems.iter().map(|p| p.0.clone()).collect();
         problems.sort_by_key(|p| format!("{p:?}"));
         let too_long = Problem::Fatal(libc::ENAMETOOLONG, "File name too long".into());
-        assert_eq!(problems, [too_long, Problem::NotUtf8]);
+        let mut want = vec![too_long];
+        want.extend(odd.then_some(Problem::NotUtf8));
+        assert_eq!(problems, want);
     }
 
     #[cfg(unix)]

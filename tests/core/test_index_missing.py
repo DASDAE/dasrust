@@ -27,13 +27,15 @@ class TestMissingIndexedSource:
         work = tmp_path / "work"
 
         def run(lib):
+            # Windows leaves the index a raised call's spool still holds open
             shutil.rmtree(work, ignore_errors=True)
             data, side = work / "data", work / "side"
-            data.mkdir(parents=True)
-            side.mkdir()
+            data.mkdir(parents=True, exist_ok=True)
+            side.mkdir(exist_ok=True)
             for name in ("a.h5", "b.h5"):
                 shutil.copy2(source, data / name)
-            index = (data if kind == "present" else side) / "index.sqlite3"
+            folder = data if kind == "present" else side
+            index = folder / f"{lib.__name__}.sqlite3"
             with dascore.config_context(directory_index_map_dir=side / "map"):
                 spool = lib.spool(data, index=index).update(progress=None)
                 if kind == "deleted":

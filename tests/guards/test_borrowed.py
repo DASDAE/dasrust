@@ -16,7 +16,10 @@ ROOT = Path(__file__).resolve().parents[2]
 def _baseline(filename):
     return {
         line
-        for line in Path(__file__).with_name(filename).read_text().splitlines()
+        for line in Path(__file__)
+        .with_name(filename)
+        .read_text(encoding="utf-8")
+        .splitlines()
         if line and not line.startswith("#")
     }
 
@@ -330,7 +333,9 @@ def _kernel_keys(text):
 
 
 def _table():
-    return tomllib.loads((ROOT / "python/dasrust/borrowed.toml").read_text())
+    return tomllib.loads(
+        (ROOT / "python/dasrust/borrowed.toml").read_text(encoding="utf-8")
+    )
 
 
 def _names(table):
@@ -386,7 +391,10 @@ def _runtime(table):
     for path in files:
         if path.name == "_borrowed.py":
             continue
-        relative, text = path.relative_to(ROOT).as_posix(), path.read_text()
+        relative, text = (
+            path.relative_to(ROOT).as_posix(),
+            path.read_text(encoding="utf-8"),
+        )
         paths, attrs = (
             _python(text)[:2]
             if path.suffix == ".py"
@@ -476,7 +484,9 @@ class TestBorrowed:
         table, found = _table(), set()
         for path in ROOT.glob("tests/**/*.py"):
             paths, _, patches = _python(
-                path.read_text(), path.relative_to(ROOT).as_posix(), tests=True
+                path.read_text(encoding="utf-8"),
+                path.relative_to(ROOT).as_posix(),
+                tests=True,
             )
             found |= {
                 p for p in paths if p.startswith("dascore") and p not in PUBLIC
@@ -500,7 +510,9 @@ class TestBorrowed:
     def test_kernel_contract(self):
         """Processor fields and plan keys remain visible borrowing."""
         table = _table()
-        text = (ROOT / "crates/dasrust-py/src/array/kernels.rs").read_text()
+        text = (ROOT / "crates/dasrust-py/src/array/kernels.rs").read_text(
+            encoding="utf-8"
+        )
         for area, names in _kernel_keys(text).items():
             assert names <= set(table[area]["names"]), (
                 area,
@@ -536,7 +548,7 @@ assert calls == ['dascore.example'] and vars(module)['probe'] is value
         """Every remaining path table is allowed by its exact declaration."""
         for key, paths in _table().get("tables", {}).items():
             filename, declaration = key.split(":")
-            text = (ROOT / filename).read_text()
+            text = (ROOT / filename).read_text(encoding="utf-8")
             start, end = _declaration_span(text, declaration)
             assert set(paths) <= set(STRINGS.findall(text[start:end])), key
 

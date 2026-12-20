@@ -4,7 +4,7 @@ import importlib
 import tomllib
 from pathlib import Path
 
-TABLE = tomllib.loads(Path(__file__).with_name("borrowed.toml").read_text())
+TABLE = tomllib.loads(Path(__file__).with_name("borrowed.toml").read_bytes().decode())
 _NAMES = {k: v for area in TABLE["names"].values() for k, v in area.items()}
 
 

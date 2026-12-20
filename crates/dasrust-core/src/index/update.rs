@@ -208,7 +208,7 @@ fn scopes(root: &Path, paths: &[(String, String)], stored: &[Stored]) -> Result<
     let mut out = vec![];
     for (path, one) in paths {
         let full = absolute(&base, path);
-        let Ok(rel) = full.strip_prefix(&base) else {
+        let Some(rel) = crate::path::under(&full, &base) else {
             return Err(Error::text(
                 Kind::Value,
                 format!("{one} is not inside the spool directory {}", root.display()),

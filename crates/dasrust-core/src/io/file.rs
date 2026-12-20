@@ -91,7 +91,7 @@ impl File {
     /// (`_canonical_path`): absolute, with every link resolved.
     pub fn canonical(&self) -> &str {
         self.canonical.get_or_init(|| {
-            std::fs::canonicalize(&self.path)
+            crate::path::canonical(&self.path)
                 .unwrap_or_else(|_| self.path.clone())
                 .to_string_lossy()
                 .into_owned()

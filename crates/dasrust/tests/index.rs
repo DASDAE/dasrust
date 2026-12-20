@@ -177,6 +177,7 @@ fn an_index_is_opened_as_it_stands() {
 }
 
 /// Every file and folder under `dir` made read-only, or writable again.
+#[cfg(unix)]
 fn set_read_only(dir: &Path, read_only: bool) {
     use std::os::unix::fs::PermissionsExt;
     let mut paths = vec![dir.to_path_buf()];
@@ -567,7 +568,9 @@ fn an_index_is_read_under_the_decode_it_records() {
 
 /// An update reads under the decode the open adopted, so an index made
 /// again under another since is refused, whether the open gave a decode or
-/// took the one recorded, and left as it is.
+/// took the one recorded, and left as it is. Windows removes no index a
+/// spool holds open.
+#[cfg(unix)]
 #[test]
 fn an_update_keeps_the_decode_the_open_adopted() {
     let dir = directory("adopted");

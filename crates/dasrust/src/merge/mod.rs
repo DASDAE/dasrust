@@ -44,6 +44,8 @@ pub(crate) struct Merged {
     /// Each output's regrid operation, worked out once when an assembly's
     /// attrs are first read.
     regrids: Vec<grid::Regrid>,
+    /// How far each output's grid moves labels at most, in steps.
+    shifts: Vec<f64>,
 }
 
 impl Merged {
@@ -69,9 +71,7 @@ impl Merged {
 
     /// `Spool::label_shifts` of a row.
     pub(crate) fn label_shift(&self, rows: &Relation, i: usize) -> Result<f64> {
-        let members = self.plan.members[self.output(rows, i)?].iter();
-        let moved = members.filter_map(|m| m.record.map(|r| r.shift));
-        Ok(moved.fold(0.0, f64::max))
+        Ok(self.shifts[self.output(rows, i)?])
     }
 }
 
@@ -100,13 +100,14 @@ pub(crate) fn merged(spool: &Spool, dim: &str, options: &Merge) -> Result<(Merge
     let resolved = options.resolved()?;
     let planning = spool.planning(dim)?;
     let (parent, outer) = (planning.parent.clone(), planning.over.outer.clone());
-    let (plan, rows) = plan::planned(planning, dim, (&resolved, options))?;
+    let (plan, rows, shifts) = plan::planned(planning, dim, (&resolved, options))?;
     let regrids = plan.members.iter().map(|_| Default::default()).collect();
     let merged = Merged {
         plan,
         parent,
         outer,
         regrids,
+        shifts,
     };
     Ok((merged, rows))
 }

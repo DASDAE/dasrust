@@ -207,7 +207,7 @@ impl Resolved {
             );
             return Err(CoreError::text(Kind::Parameter, message));
         }
-        if let Some(most) = self.max_drift.filter(|most| !(*most >= 0.0)) {
+        if let Some(most) = self.max_drift.filter(|most| most.is_nan() || *most < 0.0) {
             let message = format!(
                 "max_drift must be a number of steps, 0 or more, got {}.",
                 py_float(most)

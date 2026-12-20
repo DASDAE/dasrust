@@ -405,7 +405,7 @@ impl Spool {
     /// How far the merge that made this spool's patches moved labels along
     /// its dimension onto each one's even grid, at most, in steps of the
     /// grid, in order: 0 where the members' labels are the patch's. For
-    /// a window, over the whole stretch it is cut from. None where the
+    /// a window, over the whole of each member it reads a part of. None where the
     /// spool's patches are no merge's outputs, or a selection by text made
     /// them anew. A merge of a merge moves them from the first one's
     /// members, where it plans over those, as dascore does.

@@ -156,41 +156,61 @@ fn read_resource(
     tried: &Attempts<'_>,
     mut each: impl FnMut(usize, &Bound<'_, PyAny>) -> PyResult<()>,
 ) -> PyResult<()> {
-    let sources = task
-        .reads
-        .iter()
-        .map(|read| match read.source {
-            Source::Stored(stored) => {
-                check_unread(py, read, stored, tried)?;
-                array_source(py, read, stored)
+    let (mut rest, mut sources) = (vec![], vec![]);
+    for (i, read) in task.reads.iter().enumerate() {
+        let Source::Stored(stored) = read.source else {
+            unreachable!("one resource's members are stored");
+        };
+        match joined(py, read, stored, tried)? {
+            Some(array) => each(i, &converted(array, read)?)?,
+            None => {
+                rest.push((i, read));
+                sources.push(array_source(py, read, stored)?);
             }
-            _ => unreachable!("one resource's members are stored"),
-        })
-        .collect::<PyResult<Vec<_>>>()?;
+        }
+    }
+    if rest.is_empty() {
+        return Ok(());
+    }
     // Looked up each time, so a reader dascore's module holds now is used.
     let open = python!(py, "dasrust._borrowed", "live")?.call1(("_open_array_reader",))?;
     crate::py::within(&open.call1((&sources[0],))?, |load| {
-        for (i, (read, source)) in task.reads.iter().zip(&sources).enumerate() {
-            each(i, &converted(load.call1((source,))?, read)?)?;
+        for ((i, read), source) in rest.iter().zip(&sources) {
+            each(*i, &converted(load.call1((source,))?, read)?)?;
         }
         Ok(())
     })
 }
 
-/// Refuse an array of a miniSEED file that its kernel has, and did not
-/// read: dascore's reader joins fewer records, and may have other rows
-/// under its key.
-fn check_unread(
-    py: Python<'_>,
+/// An array of a miniSEED file as its kernel reads it, where numpy alone
+/// makes the conversion asked; None where the kernel has no such array, and
+/// refused where it has it and cannot read it: dascore's reader joins fewer
+/// records, and may have other rows under its key.
+fn joined<'py>(
+    py: Python<'py>,
     read: &Read<'_>,
     stored: &Stored,
     tried: &Attempts<'_>,
-) -> PyResult<()> {
+) -> PyResult<Option<Bound<'py, PyAny>>> {
     if !stored.format.eq_ignore_ascii_case("MSEED") {
-        return Ok(());
+        return Ok(None);
     }
-    let Some(why) = tried.declined(stored, &read.extent) else {
-        return Ok(());
+    let mut declined = tried.declined(stored, &read.extent);
+    if declined.is_none() {
+        let shape = PyTuple::new(py, read.windows.iter().map(|(a, z)| z - a))?;
+        let zeros = numpy(py)?.getattr("zeros")?;
+        let out = zeros.call1((shape, dtype_out(py, &stored.dtype)?))?;
+        let len: usize = out.getattr("nbytes")?.extract()?;
+        let ptr = layout(&out)?.0 as usize;
+        // SAFETY: the new array is C-contiguous, and no one else holds it.
+        let bytes = || unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, len) };
+        if py.detach(|| tried.read(stored, &read.windows, &read.extent, bytes())) {
+            return Ok(Some(out));
+        }
+        declined = tried.declined(stored, &read.extent);
+    }
+    let Some(why) = declined else {
+        return Ok(None);
     };
     let message = format!("{} was not read: {why}", stored.path);
     let class = python!(py, "dascore.exceptions", "InvalidFiberFileError")?;

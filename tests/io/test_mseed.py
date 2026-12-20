@@ -952,6 +952,25 @@ class TestRecordings:
         with pytest.raises(InvalidFiberFileError, match="XX_A_00_H_S_F"):
             dasrust.read(path, channel=(0, 1), samples=True)
 
+    @pytest.mark.parametrize("dtype", ["float32", "bool"])
+    def test_converted(self, tmp_path, dtype):
+        """A conversion numpy makes is of the recording, not of the rows
+        dascore's reader has under its key.
+        """
+        kwargs = {"count": 100, "encoding": "float64"}
+        first = station("A", start=START, **kwargs)
+        late = station("A", start=START + ms(1001), seed=1, **kwargs)
+        beside = station("B", start=START, **(kwargs | {"count": 200}))
+        path = write(tmp_path / "x.mseed", first + late + beside)
+        patch = dasrust.spool(path)[0]
+        assert patch.shape == (2, 200)
+        np.testing.assert_array_equal(
+            np.asarray(patch.data.astype(dtype)), np.asarray(patch.data).astype(dtype)
+        )
+        window = patch.select(time=(90, 110), channel=(0, 1), samples=True)
+        expected = np.asarray(patch.data)[:1, 90:110].astype(dtype)
+        np.testing.assert_array_equal(np.asarray(window.data.astype(dtype)), expected)
+
 
 def random_file(seed):
     """

@@ -374,10 +374,11 @@ fn members_of_a_rounded_rate_keep_their_place_joined() {
         spool.write_mseed_to(&mut vec![], &Mseed::default().round_times(true))
     };
     let refused = why(write([fast(300_000, 300_000), fast(0, 300_000)]));
-    assert!(
-        refused.contains("members that touch would move"),
-        "{refused}"
-    );
+    assert!(refused.contains("read back in one patch"), "{refused}");
+    // four milliseconds off at its first sample, and seven at its last
+    let one = trace(vec![0i32], A, START - 6_000_000, hz(100));
+    let refused = why(write([one, fast(0, 300_000)]));
+    assert!(refused.contains("read back in one patch"), "{refused}");
     write([fast(0, 200_000), fast(200_000, 200_000)]).unwrap();
     // ten samples missing: not joined
     write([fast(0, 300_000), fast(300_010, 300_000)]).unwrap();

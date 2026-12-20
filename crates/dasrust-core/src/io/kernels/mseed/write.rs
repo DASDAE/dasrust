@@ -285,25 +285,11 @@ impl Numbers<'_> {
 #[derive(Default)]
 pub struct Stretches {
     read: Runs,
-    /// Where each stretch lies in the file, and its start.
-    starts: Vec<(u64, i64)>,
+    /// Where each stretch lies in the file, its start, and how far its
+    /// rate, where it was rounded, moves its last sample from it.
+    starts: Vec<(u64, i64, f64)>,
     /// The file's bytes so far.
     written: u64,
-    rounded: Vec<Rounded>,
-}
-
-/// A trace whose rate was rounded. Other programs join it to the traces it
-/// touches, and count the times of them all by the rate. Nanoseconds, all.
-struct Rounded {
-    source_id: String,
-    /// The rate it is read at, in Hz.
-    rate: f64,
-    step: f64,
-    start: i64,
-    /// Where the sample after its last would be.
-    end: i64,
-    /// How far the rate moves that one.
-    moved: f64,
 }
 
 impl Stretches {
@@ -312,9 +298,8 @@ impl Stretches {
     /// and needs a grid for the times of each joined, and a key of codes
     /// for each patch. Refused too where, joined, a stretch would lie off
     /// the times it has, or where times are rounded by more than half a
-    /// step, as by the rounded rate of the traces before it.
-    pub fn check(mut self, layout: &Layout) -> Result<()> {
-        self.check_rounded()?;
+    /// step, as by the rounded rate of its trace and of those before it.
+    pub fn check(self, layout: &Layout) -> Result<()> {
         let parsed = self.read.joined().and_then(Parsed::from).map_err(|e| {
             Unwritten::Refused(format!(
                 "its file would not be read back: {}; its network, location and seed_channel \
@@ -339,37 +324,12 @@ impl Stretches {
         }
         Ok(())
     }
-
-    fn check_rounded(&mut self) -> Result<()> {
-        let at = |x: &Rounded| (x.source_id.clone(), x.start);
-        self.rounded.sort_by_cached_key(at);
-        let mut moved = 0.0;
-        for (k, next) in self.rounded.iter().enumerate() {
-            let touches = k.checked_sub(1).is_some_and(|k| {
-                let last = &self.rounded[k];
-                let apart = next.start.abs_diff(last.end) as f64;
-                (&last.source_id, last.rate) == (&next.source_id, next.rate)
-                    && apart * 2.0 <= next.step
-            });
-            moved = next.moved + if touches { moved } else { 0.0 };
-            if moved.abs() * 2.0 > next.step {
-                return refused(format!(
-                    "{}: rounded to a rate of {} Hz, the times of its members that touch would \
-                     move by more than half a step where a program joins them; version 3 holds \
-                     the rate",
-                    next.source_id,
-                    py_float(next.rate)
-                ));
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Refuse stretches, by their places in the file and their starts, where
 /// the segment they are read back as puts one off its time: by a label's
 /// rounding, or where times are rounded by more than half a step.
-fn on_grid(read: &Segment, starts: &[(u64, i64)], rounded: bool) -> Result<()> {
+fn on_grid(read: &Segment, starts: &[(u64, i64, f64)], rounded: bool) -> Result<()> {
     let past = || Unwritten::Refused("a duration past the fractions held".into());
     let step = traces::step_ns(traces::step(read.hz, read.count).recip()).ok_or_else(past)?;
     let most = match (rounded, step.is_int()) {
@@ -380,14 +340,19 @@ fn on_grid(read: &Segment, starts: &[(u64, i64)], rounded: bool) -> Result<()> {
         let Ok(k) = starts.binary_search_by_key(&record.offset, |s| s.0) else {
             continue;
         };
-        let start = starts[k].1;
+        let (_, start, moved) = starts[k];
         let due = step.checked_mul(Frac::int(record.at.into()));
         let due = due.ok_or_else(past)?;
         let off = i128::from(start) - i128::from(read.first.start_ns) - due.floor();
-        if off.unsigned_abs() as f64 > most {
+        // at its first sample and its last
+        let off = [off as f64, off as f64 - moved].into_iter();
+        let off = off
+            .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+            .unwrap_or(0.0);
+        if off.abs() > most {
             return refused(format!(
                 "{}: its samples from {} on follow others of the source within half a step, and \
-                 would be read back in one patch with them, {off} ns off their times; \
+                 would be read back in one patch with them, {off:.0} ns off their times; \
                  round_times takes up to half a step, or write the patches to files of their own",
                 read.first.source_id,
                 pd_time(start, false),
@@ -449,10 +414,13 @@ pub fn write(
         file.written += raw.len() as u64;
         at += took;
     }
-    file.rounded.extend(packing.rounded(first));
     for stretch in packing.read {
         let first = &stretch.first;
-        file.starts.push((first.offset, first.start_ns));
+        let moved = match layout.round_times {
+            true => (stretch.count - 1) as f64 * (1e9 / first.rate - 1e9 / packing.rate),
+            false => 0.0,
+        };
+        file.starts.push((first.offset, first.start_ns, moved));
         (file.read.records(stretch)).map_err(|e| Unwritten::Refused(e.0))?;
     }
     Ok(())
@@ -627,21 +595,6 @@ impl Packing<'_> {
     /// Whether a rate read back is the trace's, as doubles count.
     fn near(&self, rate: f64) -> bool {
         (rate - self.rate).abs() <= 2.0 * f64::EPSILON * self.rate
-    }
-
-    /// The trace, from `start`, as others join it, where its rate was
-    /// rounded.
-    fn rounded(&self, start: i64) -> Option<Rounded> {
-        let read = &self.read.first()?.first;
-        let (count, step) = (self.trace.times.count as f64, 1e9 / self.rate);
-        (self.layout.round_times && !self.near(read.rate)).then(|| Rounded {
-            source_id: read.source_id.clone(),
-            rate: read.rate,
-            step,
-            start,
-            end: start.saturating_add((count * step) as i64),
-            moved: count * (1e9 / read.rate - step),
-        })
     }
 
     /// Refuse a rounded record some sample of which would be read back

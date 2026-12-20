@@ -985,7 +985,7 @@ Of 87,000 recordings in files of seismic networks, 21 had the second kind. The c
 
 Files are never joined by a read: that is `chunk`'s, within its tolerance. It joins the files of a drifting recording as it joins dascore's patches of them, with no sample lost, and labels within 0.4 of a sample where the files drift alike. Two files that drift in opposite directions by 0.6 of a sample each were the worst measured, 0.59 of a sample off at their seam.
 
-Version 2 does not hold a step fitted so, and the Rust API's `write_mseed` refuses the patch by default: version 3 holds it, and `round_times` writes version 2 where the recording is less than half a sample off its stated rate at its end.
+The Rust API's `write_mseed` writes such a patch again in version 2 by its records, each within a hundredth of a step of its times. Read back, its labels may be up to a fifth of a sample off, by the first of the two rules; version 3 holds the step fitted, and gives them back exactly.
 
 Records are taken in the file's order: where two windows of one recording overlap, and their records could go on either, each goes on the one whose last record is the last before it in the file. Records in no order of time, which follow none before them, are joined by their times after. A recording whose records change their encoding has no `mseed_encoding`; `mseed_record_length` is the longest record's, as dascore's is of a trace.
 

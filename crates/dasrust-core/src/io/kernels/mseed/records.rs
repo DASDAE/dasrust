@@ -80,7 +80,8 @@ impl Kind {
 #[derive(Clone, Debug)]
 pub struct Header {
     pub source_id: String,
-    /// `_source_id_to_nslc`: the codes of the source id.
+    /// `_source_id_to_nslc`: the codes of the source id, the channel's as
+    /// the id spells it, which `joined` makes the code it stands for.
     pub network: String,
     pub station: String,
     pub location: String,
@@ -228,7 +229,7 @@ pub fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
     let length = record
         .reclen
         .ok_or_else(|| Decline::new("a record of no length"))?;
-    let [network, station, location, seed_channel] = codes(&record.sid);
+    let [network, station, location, seed_channel] = spelled(&record.sid);
     Ok(Some(Header {
         source_id: record.sid.clone(),
         network,
@@ -329,9 +330,41 @@ fn btime(raw: &[u8], order: ByteOrder) -> Result<(u16, i64)> {
         .map_err(|_| Decline::new("a start of no time"))
 }
 
-/// `_source_id_to_nslc`: a source id's network, station, location and
-/// channel codes, one that is no FDSN id its station.
+/// A source id's network, station, location and channel codes, as a read
+/// names them.
 pub fn codes(sid: &str) -> [String; 4] {
+    let [network, station, location, channel] = spelled(sid);
+    [network, station, location, joined(&channel)]
+}
+
+/// The channel code of up to three characters that a source id's band,
+/// source and subsource spell, as `H_Z_` spells `HZ`, where dascore joins
+/// three characters alone; else as the id spells it. One character, or
+/// none, after a missing one (`H__Z`) is no such code's, so no two ids of
+/// one station have one code.
+pub fn joined(channel: &str) -> String {
+    let code = channel.replace('_', "");
+    match code.chars().count() < 4 && spelling(&code) == channel {
+        true => code,
+        false => channel.to_string(),
+    }
+}
+
+/// A channel code as a source id spells it: of up to three characters, its
+/// band, source and subsource, those it lacks empty.
+fn spelling(channel: &str) -> String {
+    let mut parts = channel.chars();
+    match [parts.next(), parts.next(), parts.next(), parts.next()] {
+        [band, source, sub, None] => [band, source, sub]
+            .map(|part| part.map(String::from).unwrap_or_default())
+            .join("_"),
+        _ => channel.to_string(),
+    }
+}
+
+/// `_source_id_to_nslc`: a source id's codes as pymseed gives them, one
+/// that is no FDSN id its station.
+fn spelled(sid: &str) -> [String; 4] {
     // no id outside ASCII is one, and codes are cut by the byte
     let fdsn = sid.is_ascii().then(|| nslc(sid)).flatten();
     fdsn.unwrap_or_else(|| {
@@ -341,13 +374,9 @@ pub fn codes(sid: &str) -> [String; 4] {
 }
 
 /// The FDSN source id of a network, station, location and channel code, a
-/// channel of three characters its band, source and subsource.
+/// channel of up to three characters its band, source and subsource.
 pub fn source_id([network, station, location, channel]: [&str; 4]) -> String {
-    let mut parts = channel.chars();
-    let channel = match [parts.next(), parts.next(), parts.next(), parts.next()] {
-        [Some(band), Some(source), Some(sub), None] => format!("{band}_{source}_{sub}"),
-        _ => channel.to_string(),
-    };
+    let channel = spelling(channel);
     format!("FDSN:{network}_{station}_{location}_{channel}")
 }
 
@@ -429,6 +458,25 @@ mod tests {
         ] {
             assert_eq!(codes(sid).as_deref(), want, "{sid}");
         }
+    }
+
+    #[test]
+    fn short_channels_are_joined() {
+        for (spelled, want) in [
+            ("H_Z_", "HZ"),
+            ("Z__", "Z"),
+            ("H__Z", "H__Z"),
+            ("_H_Z", "_H_Z"),
+            ("__Z", "__Z"),
+            ("__", ""),
+            ("HHZ", "HHZ"),
+            ("HH_S_F", "HH_S_F"),
+            ("", ""),
+        ] {
+            assert_eq!(joined(spelled), want);
+        }
+        assert_eq!(codes("FDSN:XX_STA_00_H_Z_"), ["XX", "STA", "00", "HZ"]);
+        assert_eq!(codes("FDSN:XX_STA_00_HZ")[1], "FDSN:XX_STA_00_HZ");
     }
 
     #[test]

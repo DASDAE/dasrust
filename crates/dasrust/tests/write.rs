@@ -442,6 +442,50 @@ fn differences_past_steim_two_are_written_as_integers() {
 }
 
 #[test]
+fn a_channel_of_up_to_three_characters_is_read_back() {
+    let dir = Dir::new();
+    for (channel, sid) in [
+        ("Z", "FDSN:XX_STA_00_Z__"),
+        ("HZ", "FDSN:XX_STA_00_H_Z_"),
+        ("HHZ", "FDSN:XX_STA_00_H_H_Z"),
+        ("", "FDSN:XX_STA_00___"),
+    ] {
+        for version in [2, 3] {
+            let options = Mseed::default().version(version);
+            let patch = traces(walk(700), &[["XX", "STA", "00", channel]], START, hz(100));
+            let path = dir.file("one.mseed");
+            patch.write_mseed(&path, &options).unwrap();
+            let raw = std::fs::read(&path).unwrap();
+            if version == 2 {
+                assert_eq!(&raw[8..20], format!("STA  00{channel:<3}XX").as_bytes());
+            }
+            let back = &read(&path).unwrap()[0];
+            assert_eq!(text(back, "seed_channel"), [channel]);
+            assert_eq!(text(back, "source_id"), [sid]);
+            let tag = format!("XX.00.{channel}");
+            assert_eq!(back.attrs().get("tag"), Some(&Value::from(&*tag)));
+            assert_eq!(values::<i32>(back), walk(700));
+            // and written as it was read
+            let mut again = vec![];
+            back.write_mseed_to(&mut again, &options).unwrap();
+            assert_eq!(again, raw);
+            // and as SAC, whose reader spells an id of its own
+            let path = dir.file("one.sac");
+            let floats = back.with_data(
+                Data::from_vec(
+                    walk(700).into_iter().map(|v| v as f32).collect(),
+                    vec![1, 700],
+                )
+                .unwrap(),
+            );
+            floats.unwrap().write_sac(&path, &Sac::default()).unwrap();
+            let sac = &read(&path).unwrap()[0];
+            assert_eq!(text(sac, "seed_channel"), [channel]);
+        }
+    }
+}
+
+#[test]
 fn codes_not_read_back_are_refused() {
     let write = |codes: Nslc, version| {
         let patch = trace(vec![1i32, 2], codes, START, hz(100));
@@ -456,12 +500,12 @@ fn codes_not_read_back_are_refused() {
         (
             ["XX", "STA", "00", "HH_SS_FF"],
             2,
-            "version 2 holds three characters of seed_channel, not \"HH_SS_FF\"",
+            "version 2 holds 3 characters of seed_channel, not \"HH_SS_FF\"",
         ),
         (
-            ["XX", "STA", "00", "HZ"],
+            ["XX", "STA", "00", "H:"],
             3,
-            "seed_channel \"HZ\" is neither three characters other than _ and :, nor",
+            "seed_channel \"H:\" is neither up to three characters other than _ and :, nor",
         ),
         (
             ["XX", "STA", "00", "H_Z"],
@@ -480,7 +524,6 @@ fn codes_not_read_back_are_refused() {
         ),
         (["XX", "S A", "00", "HHZ"], 3, "not plain ASCII"),
         (["XX", "STÉ", "00", "HHZ"], 2, "not plain ASCII"),
-        (["XX", "STA", "00", ""], 2, "nothing names its channel"),
         (
             ["XX", "ASTATIONOFSEVENTEEN", "00", "HHZ"],
             3,
@@ -829,6 +872,27 @@ fn a_begin_time_float32_moves_goes_to_version_seven() {
         refused.contains("SAC's mark for a time not known"),
         "{refused}"
     );
+}
+
+#[test]
+fn sac_takes_a_source_id_its_codes_make() {
+    let written = |channel: &str, id: &str| {
+        let patch = trace(vec![0f32; 4], ["XX", "STA", "00", channel], START, hz(100));
+        let patch = patch.update_attrs([("source_id", id)]).unwrap();
+        patch.write_sac_to(&mut vec![], &Sac::default())
+    };
+    // as SAC's reader spells it, and miniSEED's
+    written("HHZ", "FDSN:XX_STA_00_H_H_Z").unwrap();
+    written("HZ", "FDSN:XX_STA_00_HZ").unwrap();
+    written("HZ", "FDSN:XX_STA_00_H_Z_").unwrap();
+    // another of the same codes
+    for (channel, id) in [
+        ("HHZ", "FDSN:custom:XX_STA_00_H_H_Z"),
+        ("HZ", "FDSN:custom:XX_STA_00_H_Z_"),
+    ] {
+        let refused = why(written(channel, id));
+        assert!(refused.contains("SAC holds the codes alone"), "{refused}");
+    }
 }
 
 #[test]

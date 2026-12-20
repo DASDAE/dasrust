@@ -19,7 +19,7 @@ use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
 use crate::values::{Column, CoordDType, DType, Num};
 use libmseed::Samples;
-use records::{Header, Kind};
+use records::{Header, Kind, joined};
 pub use records::{codes, source_id};
 use traces::{Group, Segment};
 
@@ -112,24 +112,25 @@ fn patch(
     let count = segment.count;
     let step = Step::Frac(traces::step(segment.hz, count));
     let time = build::sampled(Num::ns(first.start_ns, false), step, count as usize, None)?;
-    let along = |name, label: fn(&Header) -> &str| -> Result<_> {
-        let labels: Vec<String> = rows.iter().map(|h| label(h).to_string()).collect();
+    let along = |name, label: fn(&Header) -> String| -> Result<_> {
+        let labels: Vec<String> = rows.iter().map(|h| label(h)).collect();
         Ok((name, Some("channel"), text_coord(&labels)?))
     };
     let coords = manager(
         vec![
             ("channel", None, channel.coord),
             ("time", None, time),
-            along("source_id", |h| &h.source_id)?,
-            along("network", |h| &h.network)?,
-            along("station", |h| &h.station)?,
-            along("location", |h| &h.location)?,
-            along("seed_channel", |h| &h.seed_channel)?,
+            along("source_id", |h| h.source_id.clone())?,
+            along("network", |h| h.network.clone())?,
+            along("station", |h| h.station.clone())?,
+            along("location", |h| h.location.clone())?,
+            along("seed_channel", |h| joined(&h.seed_channel))?,
         ],
         &["channel", "time"],
         ctx.limit,
     )?;
-    let tag = [&first.network, &first.location, &first.seed_channel].map(String::as_str);
+    let channel = joined(&first.seed_channel);
+    let tag = [&first.network, &first.location, &channel].map(String::as_str);
     let fields = vec![
         ("data_type", Field::Text(String::new())),
         ("tag", Field::Text(tag.join("."))),

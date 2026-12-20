@@ -12,7 +12,7 @@ use dasrust_core::coords::index::{self, Slice, Span};
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::select::{self as coord_select, Bound, Chosen, Indexer as Picked};
 use dasrust_core::coords::string::StringCoord;
-use dasrust_core::error::{Arg, Kind};
+use dasrust_core::error::{Arg, Error as CoreError, Kind};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::index::{Item, Key, index_coord};
 use dasrust_core::manager::select::{apply, check_relative, groups};
@@ -287,6 +287,9 @@ fn one_dimensional(name: &str, coord: &Coord) -> Result<()> {
 fn by_value(name: &str, coord: &Coord, query: &Query) -> Result<(Coord, Picked)> {
     match (coord, query) {
         (_, Query::Value(_)) => Err(Error::select(Kind::Parameter, VALUE)),
+        (Coord::Numeric(c), Query::Labels(_)) if c.is_blank() => {
+            Err(CoreError::coord(coord_select::BLANK_QUERY).into())
+        }
         (_, Query::Labels(Labels::Bool(mask))) => masked(coord, mask),
         (Coord::Numeric(c), Query::Labels(labels)) => among(name, c, labels),
         (Coord::Numeric(c), Query::Range(range)) => in_range(c, *range),
@@ -353,7 +356,7 @@ fn masked(coord: &Coord, mask: &[bool]) -> Result<(Coord, Picked)> {
 /// The labels of a numeric coordinate equal to one of these.
 fn among(name: &str, c: &Arc<NumericCoord>, labels: &Labels) -> Result<(Coord, Picked)> {
     let values = column(labels)?;
-    if values.dtype().is_time() != c.is_time() && !values.is_empty() {
+    if kind(&values.dtype()) != kind(c.num_dtype()) && !values.is_empty() {
         let held = c.dtype.name();
         let message = format!("{name} holds labels of {held}, none of which those asked are.");
         return Err(Error::select(Kind::Type, message));
@@ -453,26 +456,30 @@ fn by_samples(coord: &Coord, samples: &Samples) -> Result<(Coord, Picked)> {
         Samples::At(-1) => Slice::new(Some(-1), None),
         Samples::At(index) => Slice::new(Some(*index), index.checked_add(1)),
         Samples::Positions(asked) => {
-            let mut held = vec![false; coord.length()?];
-            for &k in asked {
-                if let Some(held) = usize::try_from(k).ok().and_then(|k| held.get_mut(k)) {
-                    *held = true;
-                }
-            }
-            return at(coord, picked_positions(&held));
+            let length = coord.length()? as i64;
+            let within = |k: &i64| (0..length).contains(k);
+            let mut held: Vec<i64> = asked.iter().copied().filter(within).collect();
+            held.sort_unstable();
+            held.dedup();
+            return at(coord, held);
         }
     };
     let kept = index_coord(coord, &Item::Plain(slice), MAX_INDEX_RUNS)?;
     Ok((kept, Picked::Slice(slice)))
 }
 
+/// What labels of a dtype are: durations, times (false) or numbers (None).
+fn kind(dtype: &DType) -> Option<bool> {
+    match dtype {
+        DType::Time(t) => Some(t.delta),
+        _ => None,
+    }
+}
+
 /// An end as the engine reads it, refused where its kind is not the
 /// coordinate's: times select times, durations durations, numbers numbers.
 fn bound(coord: &NumericCoord, end: End) -> Result<Bound> {
-    let time = match coord.num_dtype() {
-        DType::Time(t) => Some(t.delta),
-        _ => None,
-    };
+    let time = kind(coord.num_dtype());
     let Some(value) = end_num(end) else {
         return Ok(Bound::Open);
     };

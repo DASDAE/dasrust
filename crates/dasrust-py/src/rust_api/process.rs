@@ -473,6 +473,10 @@ fn correlate<'py>(
 pub(super) fn labels_in(array: &Bound<'_, PyAny>) -> PyResult<Labels> {
     let kind: String = array.getattr("dtype")?.getattr("kind")?.extract()?;
     let ints = || {
+        let array = match kind.as_str() {
+            "M" | "m" => &array.call_method1("astype", (format!("{kind}8[ns]"),))?,
+            _ => array,
+        };
         array
             .call_method1("astype", ("int64",))?
             .call_method0("tolist")?

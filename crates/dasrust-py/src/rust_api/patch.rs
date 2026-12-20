@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use dasrust::{Attrs, Data, Element, End, Error, Patch, Query, Range, Samples, Value};
+use dasrust::{Attrs, Data, Element, End, Error, Labels, Patch, Query, Range, Samples, Value};
 use dasrust_core::error::Error as CoreError;
 use dasrust_core::values::DType;
 use numpy::{Complex32, Complex64, PyArray, PyArrayDyn, PyArrayMethods};
@@ -261,7 +261,10 @@ pub(super) fn samples_in(value: &Bound<'_, PyAny>) -> PyResult<Samples> {
         return Ok(Samples::At(index));
     }
     if value.hasattr("dtype")? {
-        return Ok(Samples::Positions(value.call_method0("tolist")?.extract()?));
+        return match labels_in(value)? {
+            Labels::Int(positions) => Ok(Samples::Positions(positions)),
+            _ => Err(PyTypeError::new_err("positions are whole numbers")),
+        };
     }
     let (start, stop) = value.extract()?;
     Ok(Samples::Range(end(start)?, end(stop)?))

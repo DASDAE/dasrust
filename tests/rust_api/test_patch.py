@@ -319,6 +319,8 @@ def _array(rng, coord):
     """Labels of the coordinate as an array, repeated and in any order, some
     it has none of, or a mask; None where the Rust API has none.
     """
+    if coord._partial and coord.ndim == 1:  # (which answers neither)
+        return _pick(rng, [np.ones(len(coord), bool), np.array([1.0])])
     values = np.asarray(coord.values)
     if coord._partial or values.ndim != 1 or values.dtype.kind not in "ifmMU":
         return None
@@ -363,10 +365,18 @@ class TestSelectByArray:
     def test_an_array_and_a_range(self):
         """Of one dimension, and of two."""
         patch = _nslc_patch(3)
-        labels = patch.coords.get_array("station")[:1]
+        # (an array as wide as its label, as the Rust API's is)
+        labels = np.array(patch.coords.get_array("station")[:1].tolist())
         for other in ({"channel": (1, None)}, {"time": (None, None)}):
             queries = {"station": labels, **other}
             _assert_same(*_both(_selected(queries), patch))
+
+    def test_text_on_numbers(self):
+        """Refused."""
+        queries = {"channel": np.array(["0"])}
+        rust, python = _both(_selected(queries), _nslc_patch(0))
+        assert isinstance(rust.error, TypeError)
+        assert isinstance(python.error, TypeError)
 
     def test_a_mask_of_another_length(self):
         """Refused as numpy refuses it."""
@@ -651,7 +661,7 @@ class TestDeviations:
             (["AB*"], 0),
             (["AB01", "CD*"], [0, 3]),
             (["AB0[^1]"], 0),
-            (np.array(["AB0[!1]"]), [0, 3]),
+            (np.array(["AB0[!1]"]), 0),
             ("AB0[!1]", [0, 3]),
             ("[!A]*", [0, 1, 3]),
         ],
@@ -734,12 +744,12 @@ class TestDeviations:
             {"time": (0, None)},
             {"channel": np.array([0], "M8[ns]")},
             {"time": np.array([0])},
+            {"time": np.array([0], "m8[ns]")},
             {"station": np.array([0])},
-            {"channel": np.array(["0"])},
         ],
     )
     def test_labels_of_another_kind_are_refused(self, queries):
-        """A time on numbers, a number on times, and text on either."""
+        """A time on numbers, a number on times, and a number on text."""
         rust, python = _both(_selected(queries), _nslc_patch(0))
         assert isinstance(rust.error, TypeError)
         assert python.error is None

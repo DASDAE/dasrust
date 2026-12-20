@@ -190,7 +190,7 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `crates/dasr
 
 ### Labels of another kind are refused
 
-A range end whose kind is not the coordinate's (a time on numbers, a number on times), and an array of such labels or of text on either, is refused as a `TypeError` (`Kind::Type`), where dascore converts some and selects, and takes others for labels the coordinate lacks. An `End` and `Labels` say their kind, so a caller states what it means.
+A range end whose kind is not the coordinate's (a time on numbers, a number on times), and an array of such labels or of text on either, is refused as a `TypeError` (`Kind::Type`), where dascore converts some and selects, and takes others for labels the coordinate lacks. An `End` and `Labels` say their kind, so a caller states what it means. Times and durations are two kinds.
 
 Test: `tests/rust_api/test_patch.py::TestDeviations::test_labels_of_another_kind_are_refused`.
 
@@ -262,7 +262,7 @@ Test: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges_
 
 ### A spool's selectors are judged at select
 
-`Spool::select` refuses a selector dascore refuses, with its class and message, when it selects. dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
+`Spool::select` refuses a selector dascore refuses, with its class and message (which shows an array as `an array`), when it selects. dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_select`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 

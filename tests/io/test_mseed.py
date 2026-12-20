@@ -24,12 +24,14 @@ import obspy
 import pymseed
 import pytest
 from dascore.exceptions import InvalidFiberFileError, UnknownFiberFormatError
+from dascore.extensions import ArraySource, Recipe
 from dascore.utils.downloader import fetch
 from pymseed import DataEncoding
 
 import dasrust
 from boundary import both, run
 from dasrust import _engine
+from dasrust.lazy.array import LazyArray
 from parity import alike, channel_reads, counted, directory
 
 START = 1_700_000_000_123_456_000
@@ -954,22 +956,33 @@ class TestRecordings:
 
     @pytest.mark.parametrize("dtype", ["float32", "bool"])
     def test_converted(self, tmp_path, dtype):
-        """A conversion numpy makes is of the recording, not of the rows
-        dascore's reader has under its key.
+        """An array recorded with a conversion numpy makes is of the recording
+        as well: dascore's reader has the records of station A apart, 99.98 Hz
+        being off the microsecond, and station B, of one record, under the
+        patch's key.
         """
-        kwargs = {"count": 100, "encoding": "float64"}
-        first = station("A", start=START, **kwargs)
-        late = station("A", start=START + ms(1001), seed=1, **kwargs)
-        beside = station("B", start=START, **(kwargs | {"count": 200}))
-        path = write(tmp_path / "x.mseed", first + late + beside)
-        patch = dasrust.spool(path)[0]
-        assert patch.shape == (2, 200)
-        np.testing.assert_array_equal(
-            np.asarray(patch.data.astype(dtype)), np.asarray(patch.data).astype(dtype)
-        )
-        window = patch.select(time=(90, 110), channel=(0, 1), samples=True)
-        expected = np.asarray(patch.data)[:1, 90:110].astype(dtype)
-        np.testing.assert_array_equal(np.asarray(window.data.astype(dtype)), expected)
+        kwargs = {"count": 300, "encoding": "float64", "rate": 99.98}
+        first = station("A", seed=1, **kwargs)
+        beside = station("B", seed=2, reclen=4096, **kwargs)
+        path = write(tmp_path / "x.mseed", first + beside)
+        assert (len(split(first)), len(split(beside))) == (6, 1)
+        (patch,) = dasrust.scan(path)
+        stored = np.asarray([samples("float64", 300, seed) for seed in (1, 2)])
+        for rows in ((0, 1), (1, 2), (0, 2)):
+            shape = (rows[1] - rows[0], 300)
+            source = ArraySource(
+                path=str(path),
+                format="MSEED",
+                version="2",
+                key=patch.source_patch_key,
+                windows=(rows, (0, 300)),
+                shape=shape,
+                extent=(2, 300),
+                dtype=stored.dtype,
+            )
+            array = LazyArray(Recipe.from_sources([source], dtype=dtype))
+            expected = stored[slice(*rows)].astype(dtype)
+            np.testing.assert_array_equal(np.asarray(array), expected)
 
 
 def random_file(seed):

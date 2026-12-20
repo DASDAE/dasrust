@@ -6,7 +6,7 @@ use dasrust_core::io::kernels::{Attempts, Natives};
 use dasrust_core::kernels::dense::Dense;
 use dasrust_core::kernels::ops::{Float, Step};
 use dasrust_core::lazy::chain_jobs;
-use dasrust_core::lazy::fill::{self, Dest, Host, Place, Prepared, Strided};
+use dasrust_core::lazy::fill::{self, Dest, Host, Place, Prepared, Readers, Strided};
 use dasrust_core::lazy::jobs::{Read, Task};
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{Source, Stored};

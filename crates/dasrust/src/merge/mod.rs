@@ -1,13 +1,12 @@
 //! A spool's members merged along a dimension, as dascore's
 //! `spool.chunk(dim=None)` merges them: members that touch or overlap
 //! along it, of one kind and with equal other coordinates, become one
-//! patch, or one for each window of it (`chunk(dim=length)`); a gap starts
-//! another. The core's planner decides what each
-//! output reads and in what order; each output is assembled here when a
-//! read of the merged spool reaches it, its data joined lazily, so its
-//! samples are read only when viewed or loaded. What this crate does not
-//! merge yet is refused with `Error::Unmerged` (`docs/design/rust-api.md`,
-//! §2.7).
+//! patch, or one for each window of it (`chunk(dim=length)`); a gap between
+//! members starts another. The core's planner decides what each output
+//! reads and in what order; each output is assembled here when a read of
+//! the merged spool reaches it, its data joined lazily, so its samples are
+//! read only when viewed or loaded. What this crate does not merge yet is
+//! refused with `Error::Unmerged` (`docs/design/rust-api.md`, §2.7).
 
 mod attrs;
 mod grid;
@@ -44,6 +43,8 @@ pub(crate) struct Merged {
     /// Each output's regrid operation, worked out once when an assembly's
     /// attrs are first read.
     regrids: Vec<grid::Regrid>,
+    /// How far each output's grid moves labels at most, in steps.
+    shifts: Vec<f64>,
 }
 
 impl Merged {
@@ -58,14 +59,24 @@ impl Merged {
     pub(crate) fn outer(&self) -> &Residuals {
         &self.outer
     }
+
+    /// The output row `i` of `rows` is.
+    fn output(&self, rows: &Relation, i: usize) -> Result<usize> {
+        let row = rows.rows.patch_row.value(i);
+        (row.checked_sub(1).and_then(|k| usize::try_from(k).ok()))
+            .filter(|&k| k < self.plan.members.len())
+            .ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))
+    }
+
+    /// `Spool::label_shifts` of a row.
+    pub(crate) fn label_shift(&self, rows: &Relation, i: usize) -> Result<f64> {
+        Ok(self.shifts[self.output(rows, i)?])
+    }
 }
 
 impl Source for Merged {
     fn patch(&self, rows: &Relation, i: usize) -> Result<Patch> {
-        let row = rows.rows.patch_row.value(i);
-        let output = (row.checked_sub(1).and_then(|k| usize::try_from(k).ok()))
-            .filter(|&k| k < self.plan.members.len())
-            .ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))?;
+        let output = self.output(rows, i)?;
         // a collapsed plan's member is read cut to its trims
         // (`PlanResolver._load_member`)
         let member = |m: &Member| match self.plan.raw {
@@ -88,13 +99,14 @@ pub(crate) fn merged(spool: &Spool, dim: &str, options: &Merge) -> Result<(Merge
     let resolved = options.resolved()?;
     let planning = spool.planning(dim)?;
     let (parent, outer) = (planning.parent.clone(), planning.over.outer.clone());
-    let (plan, rows) = plan::planned(planning, dim, (&resolved, options))?;
+    let (plan, rows, shifts) = plan::planned(planning, dim, (&resolved, options))?;
     let regrids = plan.members.iter().map(|_| Default::default()).collect();
     let merged = Merged {
         plan,
         parent,
         outer,
         regrids,
+        shifts,
     };
     Ok((merged, rows))
 }

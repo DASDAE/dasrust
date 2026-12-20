@@ -24,6 +24,10 @@ from boundary import both
 
 # An update's batch, as dascore's indexer writes them.
 BATCH = 500
+# Windows reads a file whatever its mode bits, so `chmod(0)` stops no scan.
+UNREADABLE = pytest.mark.skipif(
+    sys.platform == "win32", reason="chmod leaves a file readable"
+)
 
 
 def _resolved(path, units):
@@ -164,6 +168,7 @@ class TestPaths:
 class TestInterrupted:
     """An update raising partway keeps the batches written before it."""
 
+    @UNREADABLE
     def test_a_batch_with_patches(self, seconds, tmp_path):
         """The batch in a/ is kept."""
 
@@ -173,6 +178,7 @@ class TestInterrupted:
 
         assert both(kept).value == (True, BATCH)
 
+    @UNREADABLE
     def test_batches_without_patches_wait(self, tmp_path):
         """A batch of files no reader reads waits for a patch, so none is
         kept.
@@ -190,7 +196,9 @@ class TestInterrupted:
         assert both(kept).value == (True, 0)
 
     @pytest.mark.parametrize("native", [True, False])
-    @pytest.mark.parametrize("stop", ["error", "interrupt"])
+    @pytest.mark.parametrize(
+        "stop", [pytest.param("error", marks=UNREADABLE), "interrupt"]
+    )
     @pytest.mark.parametrize(
         ("files", "patch", "kept"),
         [(BATCH, "b", BATCH), (BATCH, "c", 0), (BATCH + 1, "b", BATCH)],
@@ -270,6 +278,7 @@ class TestInterrupted:
 
         assert both(update).value == (BATCH, 1, BATCH + 1)
 
+    @UNREADABLE
     def test_resumed_under_another_snap(self, uneven, tmp_path):
         """Resumed under another snap, the batch kept is scanned again, so no
         file keeps the snap it was first read with (dascore#1825).
@@ -376,6 +385,7 @@ class TestMissingDependency:
 
         assert both(update).value == (BATCH, 1, BATCH + 101)
 
+    @UNREADABLE
     def test_a_resumed_first_update(self, seconds, tmp_path, unreadable_pickles):
         """A first update stopped after a batch of patches, then resumed over
         a file needing it alone, warns as one update of them all would.

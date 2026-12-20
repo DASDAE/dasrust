@@ -360,8 +360,11 @@ class TestWalk:
     def test_name_not_utf8(self, walked):
         """A name an index cannot store is reported, not written and failed."""
         name = os.fsencode(walked / "sub") + b"/bad\xff.h5"
-        with open(name, "wb") as file:
-            file.write(b"x")
+        try:
+            with open(name, "wb") as file:
+                file.write(b"x")
+        except (OSError, UnicodeDecodeError):
+            pytest.skip("the filesystem takes no such name")
         out = _report(walked)
         assert out["dascore"].error[0] is UnicodeEncodeError
         assert out["dasrust"].value == 1
@@ -371,6 +374,7 @@ class TestWalk:
             .startswith("Name is not valid UTF-8; skipping ")
         )
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="chmod locks no folder")
     def test_folder_without_search_permission(self, walked):
         """Its files are reported, where dascore raises PermissionError."""
         locked = walked / "locked"

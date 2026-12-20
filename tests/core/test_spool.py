@@ -610,7 +610,8 @@ class TestTimeIndex:
 
         def reset():
             shutil.rmtree(work, ignore_errors=True)
-            return Path(shutil.copytree(pristine, work))
+            # Windows leaves the index a raised call's spool still holds open
+            return Path(shutil.copytree(pristine, work, dirs_exist_ok=True))
 
         return reset
 

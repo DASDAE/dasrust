@@ -6,6 +6,7 @@ place (H1f): each compares dasrust with dascore at the pin.
 import gc
 import pickle
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -183,15 +184,21 @@ def _planned(spool):
     return spool.select(time=(_ORIGIN + _STEP, _ORIGIN + _STEP * 12)).chunk(time=None)
 
 
+# dasrust's plans keep their index open.
+HELD = pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows removes no file that is open"
+)
+
+
 class TestWithoutItsIndex:
     """A plan loads, compares and unpickles with its index gone or garbled."""
 
     @pytest.mark.parametrize(
         "plan, change",
         [
-            (_planned, "removed"),
+            pytest.param(_planned, "removed", marks=HELD),
             (_planned, "garbled"),
-            (lambda x: x.chunk(time=None), "removed"),
+            pytest.param(lambda x: x.chunk(time=None), "removed", marks=HELD),
         ],
         ids=["selection-removed", "selection-garbled", "plan-removed"],
     )

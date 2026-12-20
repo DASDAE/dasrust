@@ -15,6 +15,7 @@ native where the kernel reads the file, dascore's results where it declines.
 import io
 import re
 import struct
+import sys
 from fractions import Fraction
 
 import dascore
@@ -794,16 +795,31 @@ def mutated(seed):
     return b"".join(parts)
 
 
+# Draw 21's header claims 3 * 10^9 samples, 11 GiB. The engine allocates them
+# before dascore's reader does and refuses the file; Windows commits what Linux
+# and macOS leave untouched, and the second array is refused.
+DOUBLED = pytest.mark.skipif(
+    sys.platform == "win32", reason="two arrays of 11 GiB are refused"
+)
+
+
 class TestMutated:
     """Seeded files of records with header bytes changed: each library's
     scans and reads alike, wherever the kernel takes or leaves the file.
     """
 
     @pytest.mark.parametrize("drawn", range(40))
-    def test_parity(self, tmp_path, drawn):
-        """A scan and a read of every patch's data."""
+    def test_scans(self, tmp_path, drawn):
+        """A scan."""
         path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
         both(lambda dc: dc.scan(path))
+
+    @pytest.mark.parametrize(
+        "drawn", [pytest.param(d, marks=DOUBLED) if d == 21 else d for d in range(40)]
+    )
+    def test_reads(self, tmp_path, drawn):
+        """A read of every patch's data."""
+        path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
         both(lambda dc: [np.asarray(p.data) for p in dc.read(path)])
 
 

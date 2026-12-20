@@ -160,14 +160,13 @@ class TestOpenAfterUpgrade:
             spool.get_contents()
 
 
-# Holds an index's write lock until told to let it go (or for ten seconds),
-# saying when it has it.
+# Holds an index's write lock until told to let it go, saying when it has it.
 _LOCK = (
-    "import select, sqlite3, sys\n"
+    "import sqlite3, sys\n"
     "con = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
     "con.execute('BEGIN IMMEDIATE')\n"
     "print(flush=True)\n"
-    "select.select([sys.stdin], [], [], 10)\n"
+    "sys.stdin.readline()\n"
     "con.execute('COMMIT')\n"
 )
 

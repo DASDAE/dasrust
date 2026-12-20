@@ -7,7 +7,7 @@
 - **It is** the surface a Rust crate pins: five types (`Patch`, `Data`, `Attrs`, `Spool`, `Error`), constructors for the coordinates a caller states, selection by value and by sample, transposes and attrs updates, and memory spools. It has no pyo3; it builds on the core's data model and kernels and forwards the core's other features under their names (`docs/design/features.md`).
 - **Its logic is the core's.** Python-free orchestration that the core lacks (select across a manager, reads, building spools) is written in the core, and the facade calls it. Until A2 merges, select's orchestration and the ids it stamps live in the facade (`select.rs`, `ids.rs`), marked to move to the core's `manager::query`. The label and manager builders moved into the core proper (`StringCoord::of_labels`, `manager::build::of_coords`), and the readers' builders call them.
 - **It is not** a Python API, and it does not replace the bindings (section 4).
-- **Not yet:** masks, value arrays and relative selects, DASDAE reads, writers other than miniSEED's and SAC's, units beyond reading a `*_units` query and a processing method's amounts (patches' units are strings), and the processing methods not listed in 2.8.
+- **Not yet:** relative selects, DASDAE reads, writers other than miniSEED's and SAC's, units beyond reading a `*_units` query and a processing method's amounts (patches' units are strings), and the processing methods not listed in 2.8.
 
 ## 2. The types
 
@@ -17,9 +17,9 @@
 | `Data` | a `lazy::Recipe`, and once in memory a `Dense` (an Arrow buffer, offset, shape and byte strides, private to the constructors that check them) in a cache its clones share | the core's own data model: one recipe reads stored arrays, constants and caller memory alike, and slices without reading; a `Dense` is viewed in place |
 | `Element` | `f32`, `f64`, `i8`–`i64`, `u8`–`u64` | the types `view::<T>()` gives an `ndarray::ArrayViewD` of, in native byte order |
 | `Attrs`, `Value` | names in order to `Null`, `Bool`, `Int`, `Float`, `Str`, `Time` (ns), `Duration` (ns) or `List`; marked complete or raw | complete attrs equal dascore's validated ones, defaults and ids included (reads of formats whose attrs are `PatchAttrs`, section 2.4); raw ones hold only what was stated; any change makes them raw |
-| `Query` | `Range`, `Equal` (a label), `In` (patterns, any matching), `Glob` (a pattern) or `Value` (a spool's attr's value) | dascore's `select(name=(start, stop))`, `name="label"`, `name=["a", "b"]`, `name="a*"` and, on a spool's attrs, `name=2.5` or `name=[1, "x"]`; a patch's coordinates refuse `Value` (`Kind::Parameter`) |
+| `Query` | `Range`, `Equal` (a label), `In` (patterns, any matching), `Glob` (a pattern), `Labels` (those equal to one of an array, in the coordinate's order, or a mask of bools) or `Value` (a spool's attr's value) | dascore's `select(name=(start, stop))`, `name="label"`, `name=["a", "b"]`, `name="a*"`, `name=np.array([1, 4])` and, on a spool's attrs, `name=2.5` or `name=[1, "x"]`; a patch's coordinates refuse `Value` (`Kind::Parameter`), and a spool's numeric coordinates `Labels` |
 | `Range`, `End` | a range of values: each end open, a time, a duration, an int or a float | both ends kept; a `Range` converts into a `Query` |
-| `Samples` | `Range(start, stop)` of sample positions, or `At(index)` | dascore's `select(name=(start, stop), samples=True)` and `select(name=index, samples=True)` |
+| `Samples` | `Range(start, stop)` of sample positions, `At(index)`, or `Positions` in the coordinate's order | dascore's `select(name=(start, stop), samples=True)`, `select(name=index, samples=True)` and `select(name=np.array([0, 3]), samples=True)`; a spool takes ranges alone |
 | `Spool` | an `Arc` of the catalog's view of its patches' rows, the selections made, and what its rows stand for | dascore's memory spool (2.6): cheap to clone, `Send + Sync`; a selection gives a new spool |
 | `Indexer` | per axis, a span of samples or their positions | `select_indexers` and `iselect_indexers` give them so a caller can index its own array |
 | `Coordinate`, `LabelKind`, `Label`, `Labels` | one coordinate of a manager: its name, dimensions, shape, units, kind, first label, step and labels | plain Rust types for what a caller hands on: integers as `i64`, floats as `f64`, times and durations as ns, text as `String`; `Patch::coordinates` and `coordinate(name)` give them |
@@ -66,7 +66,7 @@ dascore stamps a new `data_id` on the patch each of these makes, and keeps `orig
 Differences from dascore, each in `docs/deviations.md` ("The Rust API") with a test pinning it:
 
 - `update_attrs` takes values unvalidated (`tag=5` stays an int), but for `data_units`, spelled through the units core where it reads them (`m/s` held as `m / s`). It does not warn of names that are coordinates'.
-- A range end of another kind than the coordinate's is refused (2.2), where dascore converts some (a time on integers).
+- A range end or a label of another kind than the coordinate's is refused (2.2), where dascore converts some (a time on integers).
 - `...` as an open end gives a derived id of its own in dascore; the Rust API has no `...`, and spells an open end None. A window's id does not spell its ends, and a Python slice of samples always gives a window, so neither differs there.
 - A patch of no data id makes none, where dascore makes a random one.
 - Text follows one glob rule (DASDAE/dascore#1833): a set selects a text coordinate's labels as a list does, a list's items are patterns, and `[!...]` is a set's complement, where dascore selects no label by a set, matches a list's items as text and reads `[!` as a set holding `!`.

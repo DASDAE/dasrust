@@ -10,11 +10,12 @@ use dasrust_core::coords::build::{self, Step};
 use dasrust_core::coords::request::{self, Held, Request};
 use dasrust_core::coords::string::StringCoord;
 use dasrust_core::err;
+use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::build::of_coords;
 use dasrust_core::manager::{CoordManager, Entry, reshape};
 use dasrust_core::values::num::NAT;
 use dasrust_core::values::tolerance::NS_PER_S;
-use dasrust_core::values::{DType, Frac, Num, Store};
+use dasrust_core::values::{Column, DType, Frac, Num, Store, TimeTy};
 use num_rational::Ratio;
 
 use crate::data::{Element, holds};
@@ -194,6 +195,20 @@ pub enum Labels {
     Time(Vec<i64>),
     Duration(Vec<i64>),
     Text(Vec<String>),
+}
+
+/// Labels of numbers or times as the engine holds them.
+pub(crate) fn column(labels: &Labels) -> Result<Column> {
+    Ok(match labels {
+        Labels::Int(values) => Column::i64s(values.clone()),
+        Labels::Float(values) => Column::f64s(values.clone()),
+        Labels::Time(ns) => Column::times(ns.clone(), TimeTy::ns(false)),
+        Labels::Duration(ns) => Column::times(ns.clone(), TimeTy::ns(true)),
+        Labels::Bool(_) | Labels::Text(_) => {
+            let message = "The labels of this coordinate are numbers or times.";
+            return Err(CoreError::text(Kind::Type, message).into());
+        }
+    })
 }
 
 /// A manager's coordinates, in the order it holds them.
@@ -548,7 +563,7 @@ mod tests {
         let texts = Labels::Text(vec!["A".into(), "BB".into()]);
         assert_eq!(station.labels().unwrap(), Some(texts));
         let unknown = coordinate(&cm, "depth").unwrap_err();
-        assert_eq!(unknown.kind(), Some(dasrust_core::error::Kind::Coord));
+        assert_eq!(unknown.kind(), Some(Kind::Coord));
     }
 
     #[test]

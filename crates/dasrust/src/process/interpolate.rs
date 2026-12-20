@@ -6,19 +6,19 @@ use std::sync::Arc;
 use dasrust_core::coords::build::{Snap, from_data};
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::{Coord, change};
-use dasrust_core::error::{Error as CoreError, Kind};
+use dasrust_core::error::Kind;
 use dasrust_core::kernels::interpolate::{Knots, Linear};
 use dasrust_core::kernels::lanes;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::update::{Update, update};
 use dasrust_core::manager::{CoordManager, Entry};
 use dasrust_core::values::text::py_repr;
-use dasrust_core::values::{Column, DType, Num, Store, TimeTy};
+use dasrust_core::values::{Column, DType, Num, Store};
 use ndarray::{ArrayD, IxDyn};
 
 use super::call::{Arg, Call};
 use super::{PLACED, by_float, refused};
-use crate::coords::{Labels, MAX_INDEX_RUNS};
+use crate::coords::{Labels, MAX_INDEX_RUNS, column};
 use crate::error::Result;
 use crate::patch::Patch;
 
@@ -185,19 +185,5 @@ pub(super) fn numbers<'a>(coord: &'a Coord, dim: &str) -> Result<&'a Arc<Numeric
     coord.numeric().ok_or_else(|| {
         let message = format!("Coordinate {} holds no numbers.", py_repr(dim));
         refused(Kind::Type, message)
-    })
-}
-
-/// Labels as the engine holds them.
-pub(super) fn column(labels: &Labels) -> Result<Column> {
-    Ok(match labels {
-        Labels::Int(values) => Column::i64s(values.clone()),
-        Labels::Float(values) => Column::f64s(values.clone()),
-        Labels::Time(ns) => Column::times(ns.clone(), TimeTy::ns(false)),
-        Labels::Duration(ns) => Column::times(ns.clone(), TimeTy::ns(true)),
-        Labels::Bool(_) | Labels::Text(_) => {
-            let message = "Positions along a dimension are numbers or times.";
-            return Err(CoreError::text(Kind::Type, message).into());
-        }
     })
 }

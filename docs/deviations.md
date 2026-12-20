@@ -188,11 +188,11 @@ Tests: `tests/rust_api/test_patch.py::TestDeviations::test_update_attrs_takes_va
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `crates/dasrust/src/process/coords.rs::tests::limits_of_a_dimension_are_refused_by_name`.
 
-### A range end of another kind is refused
+### Labels of another kind are refused
 
-A range end whose kind is not the coordinate's (a time on numbers, a number on times) is refused as a `TypeError` (`Kind::Type`), where dascore converts some and selects. An `End` says its kind, so a caller states what it means.
+A range end whose kind is not the coordinate's (a time on numbers, a number on times), and an array of such labels or of text on either, is refused as a `TypeError` (`Kind::Type`), where dascore converts some and selects, and takes others for labels the coordinate lacks. An `End` and `Labels` say their kind, so a caller states what it means.
 
-Test: `tests/rust_api/test_patch.py::TestDeviations::test_a_range_end_of_another_kind_is_refused`.
+Test: `tests/rust_api/test_patch.py::TestDeviations::test_labels_of_another_kind_are_refused`.
 
 ### An open end is spelled None
 

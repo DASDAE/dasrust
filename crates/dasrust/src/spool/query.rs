@@ -20,6 +20,7 @@ use dasrust_core::values::text::{py_float, py_list, py_repr};
 use dasrust_core::values::{CoordDType, DType};
 
 use crate::attrs::Value;
+use crate::coords::Labels;
 use crate::error::{Error, Result};
 use crate::patch::Patch;
 use crate::select::{End, Patterns, Query, Range, Samples};
@@ -59,7 +60,7 @@ impl Step {
             Step::Samples(samples) => {
                 let usable: Vec<(&str, Samples)> = (samples.iter())
                     .filter(|(name, _)| held(name))
-                    .map(|(name, s)| (&**name, *s))
+                    .map(|(name, s)| (&**name, s.clone()))
                     .collect();
                 match usable.is_empty() {
                     true => Ok(patch.clone()),
@@ -138,8 +139,11 @@ pub(super) fn samples(meta: &Meta, queries: &[(&str, Samples)]) -> Result<Narrow
     for (name, samples, side) in &resolved {
         match (side, samples) {
             (Side::Attr, _) | (_, Samples::Range(None, None)) => {}
-            (Side::Coord, Samples::Range(..)) => kept.push((Arc::from(*name), **samples)),
+            (Side::Coord, Samples::Range(..)) => {
+                kept.push((Arc::from(*name), Samples::clone(samples)));
+            }
             (Side::Coord, Samples::At(i)) => return Err(not_a_range(name, &i.to_string())),
+            (Side::Coord, Samples::Positions(_)) => return Err(not_a_range(name, AN_ARRAY)),
         }
     }
     let mut attrs: Vec<String> = (resolved.iter())
@@ -157,7 +161,7 @@ pub(super) fn samples(meta: &Meta, queries: &[(&str, Samples)]) -> Result<Narrow
     let sel = (kept.iter())
         .map(|(name, samples)| match samples {
             Samples::Range(start, stop) => (name.clone(), Sel::Samples(*start, *stop)),
-            Samples::At(_) => unreachable!("an index is refused"),
+            Samples::At(_) | Samples::Positions(_) => unreachable!("they are refused"),
         })
         .collect::<Vec<_>>();
     let selection = Selection {
@@ -372,8 +376,12 @@ fn shaped(name: &str, query: &Query) -> Result<Option<Range>> {
         Query::Value(Value::List(items)) if items.len() != 2 => Err(not_two(name)),
         Query::In(labels) => Err(not_a_range(name, &py_list(labels))),
         Query::Value(value) => Err(not_a_range(name, &shown(value))),
+        Query::Labels(_) => Err(not_a_range(name, AN_ARRAY)),
     }
 }
+
+/// An array in a message.
+const AN_ARRAY: &str = "an array";
 
 /// A duration range's ends in order for the replay: dascore keeps the
 /// members its overlap keeps for reversed ends, and `Patch.select` then
@@ -484,8 +492,23 @@ fn alternatives(query: &Query) -> (Vec<Alt>, bool) {
         Query::In(items) => (items.iter().map(|t| text(t)).collect(), true),
         Query::Value(Value::List(items)) => (items.iter().map(item).collect(), true),
         Query::Value(value) => (vec![item(value)], false),
+        Query::Labels(labels) => {
+            let alts = match labels {
+                Labels::Text(items) => items.iter().map(|t| text(t)).collect(),
+                Labels::Bool(items) => each(items, Value::Bool),
+                Labels::Int(items) => each(items, Value::Int),
+                Labels::Float(items) => each(items, Value::Float),
+                Labels::Time(items) => each(items, Value::Time),
+                Labels::Duration(items) => each(items, Value::Duration),
+            };
+            (alts, true)
+        }
         Query::Range(_) => unreachable!("a range is tested as one"),
     }
+}
+
+fn each<T: Copy>(items: &[T], value: fn(T) -> Value) -> Vec<Alt> {
+    items.iter().map(|&v| Alt::Value(value(v))).collect()
 }
 
 /// One alternative an attr's value may match.

@@ -561,6 +561,7 @@ class TestSelect:
             {"station": "S9"},
             {"station": "S0", "tag": "even"},
             {"station": None},
+            {"station": np.array(["S0", "S2"])},
             {"time": (None, None)},
         ],
     )
@@ -731,6 +732,12 @@ class TestRefusals:
         the Rust API shows them as a list.
         """
         _assert_spool(_traces(0), {"time": {"BHZ", "HHZ"}}, message=False)
+
+    @pytest.mark.parametrize("array", [np.array([0, 1]), np.array([True, False])])
+    def test_arrays_on_a_coordinate(self, array):
+        """Labels, positions and masks are for patches."""
+        for samples in (False, True):
+            _assert_spool(_traces(0), ({"time": array}, samples), message=False)
 
     def test_unknown_names_hint_where_codes_moved(self):
         """The hint dascore gives for the attrs its 0.1 releases held."""

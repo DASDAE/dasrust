@@ -42,13 +42,12 @@ MSEED, SAC = (
     {k: v for k, v in module.WRITTEN.items() if k != empty}
     for module, empty in zip(FILES, ("only_empty", "no_samples"), strict=True)
 )
-# Those of which dascore's first patch is a part of dasrust's.
-JOINED = {*FILES[0].JOINED, *FILES[0].OVERLAPPING}
+PUBLICATION = "mseed_publication_version"
+# Those of which dascore's first patch is not dasrust's.
+JOINED = FILES[0].APART - {*FILES[0].SHORT}
 # Those of them a version does not hold: text, and in version 2 a year and
 # codes past its fields, and a start whose microsecond the C library refuses;
-# in SAC a code not ASCII. And a source held twice over a window, whose rows
-# are of one id.
-TWICE = {"repeated", "repeated_record", "repeated_records"}
+# in SAC a code not ASCII.
 REFUSED = {
     ("miniSEED", 2): {
         "v2_text",
@@ -56,9 +55,8 @@ REFUSED = {
         "year_1678",
         "after_nsterror_v3",
         "extended_ids",
-        *TWICE,
     },
-    ("miniSEED", 3): {"v2_text", "v3_text", *TWICE},
+    ("miniSEED", 3): {"v2_text", "v3_text"},
     ("SAC", 6): {"padded_text"},
     ("SAC", 7): {"padded_text"},
 }
@@ -249,9 +247,11 @@ class TestMseed:
             first = lib.read(source)[0]
             near = case in NEAR["miniSEED", 2] and version == 2
             same(read, first, near=near)
-            kept = ("sample_rate", "mseed_publication_version")
-            for name in kept[near:]:
-                assert getattr(read.attrs, name) == getattr(first.attrs, name)
+            if not near:
+                assert read.attrs.sample_rate == first.attrs.sample_rate
+            # a file states a publication version where its patch has none
+            if (held := dict(first.attrs).get(PUBLICATION)) is not None:
+                assert dict(read.attrs)[PUBLICATION] == held
 
 
 class TestSac:

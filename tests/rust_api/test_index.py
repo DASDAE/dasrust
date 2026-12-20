@@ -1255,9 +1255,8 @@ def _meta(root, *columns):
 
 
 # The directory dasrust 0.0.1 indexed (`tests/data/index_0_0_1.py`): its
-# index of version 3, a file a kernel declines among its files.
+# index of version 3, a file its kernel declined among its files.
 RELEASED = Path(__file__).parents[1] / "data" / "index_0_0_1"
-DECLINED = "text_with_numbers.mseed"
 
 
 def _released(tmp_path):
@@ -1286,33 +1285,33 @@ def _readers(root):
 
 
 class TestSchema:
-    """The index's version is 5: an older index is built again, and a newer
+    """The index's version is 6: an older index is built again, and a newer
     one is read where it says this version reads it.
     """
 
     def test_version(self, traces):
-        """The Rust API writes version 5, read by version 5 on."""
+        """The Rust API writes version 6, read by version 6 on."""
         _rust(traces, members=False)
         meta = _meta(traces, "what_is_this", "index_version", "min_reader_version")
-        assert meta == ("dasrust_spool_index", 5, 5)
+        assert meta == ("dasrust_spool_index", 6, 6)
 
     @pytest.mark.parametrize("first", ["rust", "python"])
     def test_an_older_index_is_rebuilt(self, traces, first):
-        """An index of version 4 is built again by whichever opens it."""
+        """An index of version 5 is built again by whichever opens it."""
         _python(traces)
         with contextlib.closing(sqlite3.connect(traces / INDEX)) as conn:
-            conn.execute("UPDATE meta_data SET index_version = 4")
+            conn.execute("UPDATE meta_data SET index_version = 5")
             conn.commit()
         if first == "rust":
             assert _rust(traces, members=False)["scanned"] == len(TRACES) + 1
         else:
             assert len(_python(traces)) == len(TRACES)
-        assert _meta(traces, "index_version") == (5,)
+        assert _meta(traces, "index_version") == (6,)
         assert _rust(traces, members=False)["scanned"] == 0
 
     def test_a_newer_index_is_read_where_it_says_so(self, traces):
         """An index a later version made, adding a column to every table and
-        saying version 5 reads it, is read and written as it is, by each
+        saying version 6 reads it, is read and written as it is, by each
         library's update a file that brings an attr; one asking a newer
         reader is refused.
         """
@@ -1322,7 +1321,7 @@ class TestSchema:
             tables = [name for (name,) in conn.execute(named)]
             for name in tables:
                 conn.execute(f"ALTER TABLE {name} ADD COLUMN later TEXT")
-            conn.execute("UPDATE meta_data SET index_version = 6")
+            conn.execute("UPDATE meta_data SET index_version = 7")
             conn.commit()
         assert {"attr_meta", "coord_variants", "patch_row_floor"} < set(tables)
         _trace(traces / "site=a/XX.NEW.00.HHZ.0.mseed", "NEW", "HHZ", 1)
@@ -1332,9 +1331,9 @@ class TestSchema:
         assert len(_python(traces)) == len(TRACES) + 2
         assert _rust(traces, {"shot": "b"}, members=False)["len"] == 1
         assert len(dasrust.spool(traces).select(site="a")) == 1
-        assert _meta(traces, "index_version") == (6,)
+        assert _meta(traces, "index_version") == (7,)
         with contextlib.closing(sqlite3.connect(traces / INDEX)) as conn:
-            conn.execute("UPDATE meta_data SET min_reader_version = 6")
+            conn.execute("UPDATE meta_data SET min_reader_version = 7")
             conn.commit()
         with pytest.raises(Exception, match="written by a newer dasrust"):
             _rust(traces, members=False)
@@ -1343,25 +1342,20 @@ class TestSchema:
 
     @pytest.mark.parametrize("first", ["rust", "python"])
     def test_the_index_dasrust_0_0_1_wrote(self, tmp_path, first):
-        """The index dasrust 0.0.1 wrote, of a file a kernel declines among
+        """The index dasrust 0.0.1 wrote, of a file its kernel declined among
         others, is built again by the first use of either library, and read
         as it stands after.
         """
         root = _released(tmp_path)
         uses = {"rust": lambda: _rust(root, members=False)}
         uses["python"] = lambda: len(dasrust.spool(root))
-        assert _decoded(uses[first])[0] == 2
-        assert _meta(root, "index_version", "min_reader_version") == (5, 5)
-        assert _readers(root) == {
-            "ok.mseed": 1,
-            "station=ANMO/hive.mseed": 1,
-            DECLINED: 0,
-        }
-        assert len(_python(root)) == 3
+        assert _decoded(uses[first])[0] == 3
+        assert _meta(root, "index_version", "min_reader_version") == (6, 6)
+        files = ["ok.mseed", "station=ANMO/hive.mseed", "text_with_numbers.mseed"]
+        assert _readers(root) == dict.fromkeys(files, 1)
+        # the last file's text and numbers, one patch then, are two
         rust = _rust(root, members=False)
-        assert rust["len"] == 2
-        skipped = [(Path(p).name, why) for p, why in rust["skipped"]]
-        assert skipped == [(DECLINED, "it was read by dascore's reader")]
+        assert (len(_python(root)), rust["len"], rust["skipped"]) == (4, 4, [])
         for again in uses.values():
             assert _decoded(again)[0] == 0
 
@@ -1387,7 +1381,7 @@ class TestSchema:
             if os.access(root, os.W_OK):
                 pytest.skip("the filesystem lets a read-only directory be written")
             assert [scanned(), scanned()] == [3, 0]
-            assert len(dasrust.spool(root).update(progress=None)) == 3
+            assert len(dasrust.spool(root).update(progress=None)) == 4
             cached = dasrust.spool(root).indexer.index_path
             assert cached.parent == (
                 dc.get_config().directory_index_map_dir / ".dasrust"

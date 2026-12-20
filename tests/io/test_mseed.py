@@ -440,7 +440,6 @@ DECLINED = {
     "cut_short": lambda: cut(station("A"), 100),
     "trailing_bytes": lambda: station("A") + b"\x00" * 20,
     "bad_crc": lambda: flipped(station("A", version=3), 200),
-    "zero_rate": lambda: station("A", rate=0.0, version=3, encoding="int32"),
     # a version 2 record whose blockette 1000 states another encoding
     "unmapped_encoding": lambda: flipped(station("A", encoding="int32"), 52),
     "no_blockette_1000": lambda: unblocked(station("A", encoding="int32")),
@@ -562,6 +561,32 @@ class TestWritten:
         assert dasrust.get_format(path) == ("MSEED", "2")
         assert len(dasrust.scan(path)) == 1
         assert dasrust.spool(tmp_path).update()[0] == patch
+
+    @pytest.mark.parametrize("version", [2, 3])
+    @pytest.mark.parametrize("encoding", ["text", "int32", "float32"])
+    def test_records_at_0_hz(self, tmp_path, encoding, version):
+        """Samples at no rate, as a digitizer's log beside its channels, are
+        left out with a warning, and the rest is read. dascore raises on the
+        file, as it says where an update leaves it one of nothing else.
+        """
+        kwargs = {"encoding": encoding, "version": version, "count": 100}
+        log = trace(sid="FDSN:XX_A_00_L_O_G", rate=0.0, **kwargs)
+        waves = station("A") + station("A", start=START + ms(9000))
+        rest = dasrust.read(write(tmp_path / "rest.mseed", waves))
+        root = tmp_path / "day"
+        root.mkdir()
+        said = r"x.mseed: (ValueError: .*zero|.* 0 Hz.* left out: XX\.A\.00\.LOG$)"
+        for raw, wanted in ((log + waves + log, list(rest)), (log, [])):
+            path = write(root / "x.mseed", raw)
+            with pytest.raises(ValueError, match="sample rate cannot be zero"):
+                dascore.read(path)
+            for read in (dasrust.read, lambda p: dasrust.spool(p.parent).update()):
+                with pytest.warns(UserWarning, match=said):
+                    found = list(read(path))
+                assert [p.shape for p in found] == [p.shape for p in wanted]
+                for ours, alone in zip(found, wanted, strict=True):
+                    np.testing.assert_array_equal(ours.data, alone.data)
+                    assert ours.get_coord("time") == alone.get_coord("time")
 
     @pytest.mark.parametrize("version", [2, 3])
     @pytest.mark.parametrize("encoding", sorted(set(ENCODINGS) - {"text"}))

@@ -15,8 +15,7 @@ use realfft::num_complex::Complex;
 use realfft::{FftNum, RealFftPlanner};
 
 use super::dense::Dense;
-use super::lanes::{Sample, all_finite, complex_dense_of, dense_of, finite, laid};
-use super::spectral::in_blocks;
+use super::lanes::{Sample, all_finite, complex_dense_of, dense_of, finite, laid, slices_into};
 
 /// Where windows of `size` samples, `stride` apart, lie over a lane of
 /// `n`: from `margin` samples before it, `grid` of them, every one that
@@ -209,7 +208,7 @@ impl Stft {
             let lane = vec![T::zero(); tiles.extended];
             (lane, vec![T::zero(); self.nfft], forward.make_scratch_vec())
         };
-        in_blocks(
+        slices_into(
             x,
             &mut out,
             self.axis,

@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use ndarray::{
     ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis, IxDyn, ShapeBuilder, Zip,
 };
-use num_traits::Float;
+use num_traits::{Float, Zero};
 use realfft::num_complex::Complex;
 
 use super::dense::Dense;
@@ -258,6 +258,103 @@ pub fn lanes_into<T: Sync, U: Send>(
     }
     let _ = large;
     zip.for_each(|o, i| f(i, o));
+}
+
+/// Lanes strided in memory a thread gathers at once, at most.
+const GATHERED: usize = 64;
+
+/// How many of `lanes` of `n` samples a thread takes at a time: several, so
+/// that its buffers serve them all and a line of memory read serves every
+/// lane it holds; few enough that every thread has some, and that they hold
+/// 4 Mi samples at most, or a line's worth of lanes.
+fn share(lanes: usize, n: usize) -> usize {
+    let threads = match crate::pool::splits(lanes * n) {
+        true => crate::pool::threads(),
+        false => 1,
+    };
+    let room = ((1 << 22) / n.max(1)).clamp(8, GATHERED);
+    lanes.div_ceil(threads).clamp(1, room)
+}
+
+/// `f(buffers, lane, out)` for each lane of `x` along `axis` and the lane of
+/// `out` beside it, both as slices, each task's buffers made once by `init`;
+/// on the engine's pool once the array is large. Lanes strided in memory (an
+/// axis not innermost) are gathered a few at a time (`share`) into contiguous
+/// ones, a sample of each in turn, so a row of memory is read once for them
+/// all, and so are the results written back.
+pub(super) fn slices_into<T: Copy + Zero + Sync, U: Copy + Zero + Send, B>(
+    x: &ArrayViewD<'_, T>,
+    out: &mut ArrayD<U>,
+    axis: usize,
+    init: impl Fn() -> B + Sync + Send,
+    f: impl Fn(&mut B, &[T], &mut [U]) + Sync + Send,
+) {
+    let (n, made) = (x.shape()[axis], out.shape()[axis]);
+    let ins: Vec<ArrayView1<'_, T>> = x.lanes(Axis(axis)).into_iter().collect();
+    let width = share(ins.len(), n);
+    let gathers = ins.first().is_some_and(|l| l.as_slice().is_none());
+    let scatters = made > 1 && out.strides()[axis] != 1;
+    #[cfg(threaded)]
+    if scatters && crate::pool::splits(x.len()) {
+        // every task writes across all of the output's pages: fault them
+        // in first, a stretch a thread, or the tasks wait on each other's
+        use rayon::prelude::*;
+        let all = out.as_slice_memory_order_mut().expect("a new array");
+        let part = all.len().div_ceil(crate::pool::threads()).max(1);
+        crate::pool::install(|| all.par_chunks_mut(part).for_each(|c| c.fill(U::zero())));
+    }
+    let mut outs: Vec<ArrayViewMut1<'_, U>> = out.lanes_mut(Axis(axis)).into_iter().collect();
+    let staged = || {
+        let input = vec![T::zero(); if gathers { width * n } else { 0 }];
+        let output = vec![U::zero(); if scatters { width * made } else { 0 }];
+        (init(), input, output)
+    };
+    let block = |(buffers, input, output): &mut (B, Vec<T>, Vec<U>),
+                 (outs, ins): (&mut [ArrayViewMut1<'_, U>], &[ArrayView1<'_, T>])| {
+        if gathers {
+            let step = ins[0].strides()[0];
+            let firsts: Vec<*const T> = ins.iter().map(|l| l.as_ptr()).collect();
+            for k in 0..n {
+                for (g, first) in firsts.iter().enumerate() {
+                    // SAFETY: sample k of lane g, inside the array it views.
+                    input[g * n + k] = unsafe { *first.offset(k as isize * step) };
+                }
+            }
+        }
+        for (g, (o, i)) in outs.iter_mut().zip(ins).enumerate() {
+            let lane = match gathers {
+                true => &input[g * n..(g + 1) * n],
+                false => i.as_slice().expect("a contiguous lane"),
+            };
+            match scatters {
+                true => f(buffers, lane, &mut output[g * made..(g + 1) * made]),
+                false => f(buffers, lane, o.as_slice_mut().expect("a contiguous lane")),
+            }
+        }
+        if scatters {
+            let step = outs[0].strides()[0];
+            let firsts: Vec<*mut U> = outs.iter_mut().map(|l| l.as_mut_ptr()).collect();
+            for k in 0..made {
+                for (g, first) in firsts.iter().enumerate() {
+                    // SAFETY: sample k of lane g, inside the array it views,
+                    // which no other lane holds.
+                    unsafe { *first.offset(k as isize * step) = output[g * made + k] };
+                }
+            }
+        }
+    };
+    #[cfg(threaded)]
+    if crate::pool::splits(x.len()) {
+        use rayon::prelude::*;
+        crate::pool::install(|| {
+            (outs.par_chunks_mut(width).zip(ins.par_chunks(width))).for_each_init(staged, block)
+        });
+        return;
+    }
+    let mut buffers = staged();
+    for chunk in outs.chunks_mut(width).zip(ins.chunks(width)) {
+        block(&mut buffers, chunk);
+    }
 }
 
 /// `f(lane)` on each lane along `axis`, in place; on the engine's pool

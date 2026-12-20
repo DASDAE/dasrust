@@ -20,12 +20,10 @@ use crate::convert::numpy;
 use crate::errors::{Raised, dascore, warn_with};
 use crate::py::{Maybe, none};
 
-/// Merge output `output`'s member patches with Python's coordinate and
-/// attribute helpers.
+/// Merge member patches with Python's coordinate and attribute helpers.
 pub(super) fn merge<'py>(
     py: Python<'py>,
     planned: &Planned,
-    output: usize,
     patches: &[Bound<'py, PyAny>],
     streamed: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
@@ -34,7 +32,6 @@ pub(super) fn merge<'py>(
         dim,
         PyList::new(py, patches)?,
         streamed,
-        planned.plan.descends(output),
     ))?;
     let prepared = joined_preparation(preparing)?;
     let coords: Vec<Bound<'py, PyAny>> = prepared.getattr("coords")?.extract()?;

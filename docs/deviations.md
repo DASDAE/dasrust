@@ -350,6 +350,12 @@ dascore's `chunk(group=...)` takes attrs, and refuses another name no patch hold
 
 Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `::patches_of_several_stations_merge_by_all_their_labels`, `::stations_merge_again_after_a_selection_by_samples` and `::labels_and_attrs_group_together`, `crates/dasrust/tests/index.rs::files_of_several_stations_merge_by_their_labels`.
 
+### A window of single samples runs down a descending dimension
+
+A patch of one sample states no step, so where such patches join others down a descending dimension, the direction is the whole stretch's alone. dascore joins the samples of a window that holds only single ones from the lowest label up and puts the descending labels over them (DASDAE/dascore#1843): `distance` of `[4, 3]`, `[2]` and `[1]` in windows of 2 gives the second window the labels `[2, 1]` and the samples of `[1, 2]`. The Rust API joins them down as its grid runs, the first member's attrs and history that of the top label. The Python package does as dascore does (#88). Where a member of the window states its step, or no length is given, all three give each label its own sample, and the same attrs.
+
+Test: `crates/dasrust/tests/merge.rs::windows_of_single_samples_run_down_their_grid`.
+
 ### A merge declines an output whose members it would convert
 
 dascore's planner places the rows of a dimension stated in units of one dimensionality in the units of the member lowest along it, keeping units of other dimensionalities in other outputs, and its assembly converts each member of an output to its output's units. The Rust API plans the same way, reading units with the core's table (`docs/design/units.md`), but converts no labels until L5: an output a member of which it would convert is refused as `Error::Unmerged` when that output is read, and the other outputs merge. Units spelled two ways that read as one quantity, as `m` beside `meter`, merge as dascore merges them. A unit string the core leaves to pint is declined when planning. Units whose magnitude the units themselves make (`km/2`, `m*2`), which the planner reads but the core leaves to pint otherwise, merge, but an output whose grid moves a label and whose members name their data is declined when read, since its id holds the units' quantity (`[0.5, "km"]` in dascore). A number before units (`2 m`) is read.
@@ -759,12 +765,6 @@ Test: `tests/core/test_deviations.py::TestPlanContents::test_a_dropped_rider_sta
 Patches sharing an attr of a duration (`span=np.timedelta64(1, "s")`) merge with it in both, and a spool of them states it in its contents; dascore's contents of the chunked spool leave its column out, so a `select(span=...)` there is refused as naming no attribute. dasrust's contents state it, as they do before the chunk.
 
 Test: `tests/core/test_deviations.py::TestPlanContents::test_a_shared_duration_attr_is_stated`.
-
-### A window of single samples runs down a descending dimension
-
-A patch of one sample states no step, so where such patches join others down a descending dimension, the direction is the whole stretch's alone. dascore joins the samples of a window that holds only single ones from the lowest label up and puts the descending labels over them: `distance` of `[4, 3]`, `[2]` and `[1]` in windows of 2 gives the second window the labels `[2, 1]` and the samples of `[1, 2]`. dasrust joins them down as its grid runs, as both do without a length.
-
-Tests: `tests/core/test_deviations.py::TestDescendingWindows` and `crates/dasrust/tests/merge.rs::windows_of_single_samples_run_down_their_grid`.
 
 ### Windows past an uneven run end a tick short of the next window
 

@@ -492,6 +492,7 @@ impl Planned {
 mod tests {
     use super::*;
     use crate::relation::codec::tests::sample;
+    use crate::relation::coords::Bounds;
     use arrow_array::{BooleanArray, StringArray};
 
     fn member(row: usize, lo: f64, hi: f64, modified: bool) -> Member {
@@ -560,7 +561,7 @@ mod tests {
         let mut rows = (*plan.rows).clone();
         rows.rows.dims = StringArray::from(vec!["distance,time"; 2]);
         rows.rows.modified = BooleanArray::from(vec![true, true]);
-        plan.rows = Arc::new(rows);
+        plan.rows = Arc::new(rows.clone());
         // an uncut member of a cut row has no window along the plan's
         // dimension, and a dimension of no coordinate no range
         let trims = plan.trims(&plan.members[0][1]);
@@ -568,9 +569,13 @@ mod tests {
         plan.dim = "time".into();
         let trims = plan.trims(&plan.members[0][1]);
         assert_eq!(trims.len(), 0);
+        // the whole of a dimension is no cut, and a part of it is
+        assert!(plan.trims(&plan.members[0][0]).is_empty());
+        rows.coords[0].lo = Bounds::Num(vec![Some(1.0), None].into());
+        plan.rows = Arc::new(rows);
         let cut = plan.trims(&plan.members[0][0]);
         let dims: Vec<_> = cut.iter().map(|t| (t.dim.as_str(), t.lo.clone())).collect();
-        assert_eq!(dims, [("distance", Some(Bound::Num(0.0)))]);
+        assert_eq!(dims, [("distance", Some(Bound::Num(1.0)))]);
     }
 
     #[test]

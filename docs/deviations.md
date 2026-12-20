@@ -989,7 +989,7 @@ Tests: `tests/io/test_mseed.py::TestWritten::test_blank_codes`, `tests/rust_api/
 
 ### MiniSEED records at 0 Hz are left out
 
-A digitizer's log is text records at 0 Hz, usually of channel `LOG`, often in one file with the waveforms. Samples at 0 Hz have no times, so dasrust leaves their records out and reads the rest of the file, with a `UserWarning` naming the file and the channels left out; a file of nothing else has no patches. dascore's reader raises on the whole file, and an index leaves it out (DASDAE/dascore#1869). The Rust API gives no warnings: `Spool::skipped` of the spool whose open or update scanned the file lists it with the channels, marked `partly` where the rest gave patches, and `read` and `scan` say nothing.
+A digitizer's log is text records at 0 Hz, usually of channel `LOG`, often in one file with the waveforms. Samples at 0 Hz have no times, so dasrust leaves their records out and reads the rest of the file, with a `UserWarning` naming the file and the channels left out; a file of nothing else has no patches, which an update of a directory says in dascore's words ("Failed to scan … MiniSEED sample rate cannot be zero."). dascore's reader raises on the whole file, and an index leaves it out (DASDAE/dascore#1869). The Rust API gives no warnings: `Spool::skipped` of the spool whose open or update scanned the file lists it with the channels, marked `partly` where the rest gave patches, and `read` and `scan` say nothing.
 
 Tests: `tests/io/test_mseed.py::TestWritten::test_records_at_0_hz`, `crates/dasrust/tests/index.rs::what_a_file_is_read_without_is_listed`.
 

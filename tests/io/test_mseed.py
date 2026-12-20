@@ -557,7 +557,7 @@ class TestWritten:
     def test_records_at_0_hz(self, tmp_path, encoding, version):
         """Samples at no rate, as a digitizer's log beside its channels, are
         left out with a warning, and the rest is read. dascore raises on the
-        file.
+        file, as it says where an update leaves it one of nothing else.
         """
         kwargs = {"encoding": encoding, "version": version, "count": 100}
         log = trace(sid="FDSN:XX_A_00_L_O_G", rate=0.0, **kwargs)
@@ -565,7 +565,7 @@ class TestWritten:
         rest = dasrust.read(write(tmp_path / "rest.mseed", waves))
         root = tmp_path / "day"
         root.mkdir()
-        said = r"x.mseed: records at 0 Hz.* left out: XX\.A\.00\.LOG$"
+        said = r"x.mseed: (ValueError: .*zero|.* 0 Hz.* left out: XX\.A\.00\.LOG$)"
         for raw, wanted in ((log + waves + log, list(rest)), (log, [])):
             path = write(root / "x.mseed", raw)
             with pytest.raises(ValueError, match="sample rate cannot be zero"):

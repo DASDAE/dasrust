@@ -2,18 +2,20 @@
 //! calls them and answered as `patch` answers.
 
 use dasrust::{
-    Amount, Antialias, Band, Correlate, Decimate, Detrend, Dft, Differentiate, Dims, Edges,
-    Integrate, Labels, Norm, Normalize, PassFilter, Patch, Resample, Sources, Stalta, Stft, Taper,
-    Trend, Window,
+    Amount, Antialias, Band, CoordChange, Correlate, Decimate, Detrend, Dft, Differentiate, Dims,
+    Edges, Integrate, Labels, Norm, Normalize, PassFilter, Patch, Resample, Sources, Stalta, Stft,
+    Taper, Trend, Window,
 };
 use dasrust_core::kernels::design;
 use dasrust_core::kernels::filter::Sections;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFloat, PyInt};
+use pyo3::types::{PyDict, PyFloat, PyInt, PyString, PyTuple};
 
 use super::patch::{answer, patch_in, raised};
 use crate::errors::to_py;
+use crate::managed;
+use crate::public::Known;
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pass_filter, m)?)?;
@@ -38,6 +40,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stft, m)?)?;
     m.add_function(wrap_pyfunction!(istft, m)?)?;
     m.add_function(wrap_pyfunction!(correlate, m)?)?;
+    m.add_function(wrap_pyfunction!(update_coords, m)?)?;
     m.add_function(wrap_pyfunction!(chebyshev, m)?)?;
     m.add_function(wrap_pyfunction!(windowed_sinc, m)?)?;
     m.add_function(wrap_pyfunction!(butterworth, m)?)
@@ -522,4 +525,50 @@ fn amount_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Amount>> {
         true => (number.extract::<i64>()?, units).into(),
         false => (number.extract::<f64>()?, units).into(),
     }))
+}
+
+/// `patch.update_coords(**changes)`, each None, a coordinate, or the
+/// dimensions it lies along (None, a name or a tuple of them) and one.
+#[pyfunction]
+#[pyo3(signature = (patch, **changes))]
+fn update_coords<'py>(
+    patch: &Bound<'py, PyAny>,
+    changes: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let read = |coord: &Bound<'py, PyAny>| Known::default().add(&managed::coordinate(coord)?);
+    let mut given = vec![];
+    for (name, change) in changes.into_iter().flat_map(|changes| changes.iter()) {
+        let change = match change.cast::<PyTuple>() {
+            Ok(pair) => {
+                let on = pair.get_item(0)?;
+                let on: Vec<String> = match on.is_instance_of::<PyString>() {
+                    true => vec![on.extract()?],
+                    false => on.extract::<Option<_>>()?.unwrap_or_default(),
+                };
+                Some((Some(on), read(&pair.get_item(1)?)?))
+            }
+            Err(_) if change.is_none() => None,
+            Err(_) => Some((None, read(&change)?)),
+        };
+        given.push((name.extract::<String>()?, change));
+    }
+    run(patch, |patch| {
+        let dims: Vec<Vec<&str>> = (given.iter())
+            .map(|(_, change)| match change {
+                Some((Some(on), _)) => on.iter().map(String::as_str).collect(),
+                _ => vec![],
+            })
+            .collect();
+        let changes: Vec<(&str, CoordChange<'_>)> = (given.iter().zip(&dims))
+            .map(|((name, change), dims)| {
+                let change = match change {
+                    None => CoordChange::Drop,
+                    Some((None, coord)) => CoordChange::Own(coord.clone()),
+                    Some((Some(_), coord)) => CoordChange::Along(dims, coord.clone()),
+                };
+                (&**name, change)
+            })
+            .collect();
+        patch.update_coords(&changes)
+    })
 }

@@ -20,16 +20,21 @@ const WIDTH: usize = 74;
 /// A one-axis array as numpy prints it.
 pub fn listed(values: &Column) -> String {
     let n = values.len();
-    let whole = n <= THRESHOLD;
-    let shown: Vec<Num> = match whole {
-        true => values.nums().collect(),
-        false => (0..ENDS)
-            .chain(n - ENDS..n)
-            .map(|i| values.get(i))
-            .collect(),
-    };
-    let mut words = words(&shown);
-    if !whole {
+    listed_of(n, places(n).into_iter().map(|i| values.get(i)))
+}
+
+/// Which of `n` labels are shown.
+pub fn places(n: usize) -> Vec<usize> {
+    match n <= THRESHOLD {
+        true => (0..n).collect(),
+        false => (0..ENDS).chain(n - ENDS..n).collect(),
+    }
+}
+
+/// `listed` of an array of `n` labels, of those at its `places` alone.
+pub fn listed_of(n: usize, shown: impl Iterator<Item = Num>) -> String {
+    let mut words = words(&shown.collect::<Vec<_>>());
+    if n > THRESHOLD {
         words.insert(ENDS, "...".into());
     }
     // each line after the first starts under the first's first label

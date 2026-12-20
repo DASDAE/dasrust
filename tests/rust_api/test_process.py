@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 from dascore.exceptions import CoordDataError, CoordError, ParameterError
 from dascore.units import get_quantity as q
+from dascore.utils.patch import _call_str
 from scipy.interpolate import interp1d
 from scipy.signal import (
     cheby1,
@@ -1199,6 +1200,81 @@ def _decimated(*calls):
         yield from _calls("decimate", same, *calls, of=_of_doubles, filter_type=(kind,))
 
 
+def _shown(change):
+    """A change of a coordinate as the Rust API's history shows it: the
+    coordinate as dascore shows an array of its labels, or where they are text,
+    none, or of other than one axis, its class (docs/deviations.md).
+    """
+    if change is None:
+        return None
+    if isinstance(change, tuple):
+        return change[0], _shown(change[1])
+    if change.dtype.kind == "U":
+        return "CoordString..."
+    plain = change.ndim == 1 and not change._partial
+    return change.values if plain else "NumericCoord..."
+
+
+def _updates(**changes):
+    """Calls of `update_coords`, by what they change, each what a function of
+    the patch gives, or None.
+    """
+
+    def updated(change):
+        def call(rust, patch):
+            given = change(patch)
+            if rust is not None:
+                return rust.update_coords(patch, **given)
+            line = _call_str("update_coords", {k: _shown(v) for k, v in given.items()})
+            out = patch.update_coords(**given)
+            return out.update_attrs(history=[*patch.attrs.history, line])
+
+        return call
+
+    for shown, change in changes.items():
+        yield (
+            f"update_coords({shown})",
+            (updated(change), np.testing.assert_array_equal),
+        )
+
+
+def _labels(values, units=None):
+    return dasrust.get_coord(data=np.asarray(values), units=units)
+
+
+def _numbered(dim):
+    """A dimension's labels made the numbers of its samples."""
+    return lambda patch: {dim: _labels(np.arange(patch.coord_shapes.get(dim, (5,))[0]))}
+
+
+def _moved(dim, by):
+    """A dimension's labels moved, which its cells follow."""
+
+    def change(patch):
+        held = patch.coords.coord_map.get(dim)
+        if held is None or held.ndim != 1:
+            return {dim: _labels([0.0, 1.0])}
+        whole = np.timedelta64(by, "s") if held.dtype.kind in "mM" else by
+        return {dim: _labels(held.values + whole, held.units)}
+
+    return change
+
+
+def _riders(patch):
+    """Labels along each dimension, along all of them and along none."""
+    out = {
+        "run": (None, _labels([3, 1, 2])),
+        "grid": (patch.dims, _labels(np.zeros(patch.shape))),
+    }
+    for dim, n in zip(patch.dims, patch.shape, strict=True):
+        out[f"{dim}_code"] = (
+            dim,
+            _labels([f"C{k}" for k in range(n)] or np.array([], "U1")),
+        )
+        out[f"{dim}_rank"] = (dim, _labels(np.arange(n)[::-1] ** 2 * 0.5, "m"))
+    return out
+
+
 BOTH = ("time", "distance")
 DIMS = (*BOTH, ("time",), BOTH, BOTH[::-1], None, (), "tim")
 NORMS = ("l1", "l2", "max", "bit")
@@ -1280,6 +1356,17 @@ CALLS = dict(
             *("correlate", _same_transform, {"distance": 2.0}, {"distance": None}),
             *({"time": _time(5).values[1::2]}, {"time": 0.01}),
             lag_dim=(None, "time", "distance"),
+        ),
+        *_updates(
+            numbered_times=_numbered("time"),
+            numbered_distances=_numbered("distance"),
+            later=_moved("time", 1),
+            farther=_moved("distance", 1),
+            riders=_riders,
+            fewer=lambda patch: {
+                name: None for name in patch.coords.coord_map if name not in patch.dims
+            },
+            undimensioned=lambda patch: {patch.dims[0]: None},
         ),
     )
 )
@@ -1436,6 +1523,19 @@ GIVEN = dict(
             *({"time": 30 * PERCENT}, {"distance": 30 * PERCENT}),
             lag_dim=(None, "time"),
         ),
+        *_updates(
+            several=lambda patch: _riders(patch) | _numbered("time")(patch),
+            swapped=lambda patch: {
+                dim: (patch.dims[::-1][at], _labels(np.arange(n)))
+                for at, (dim, n) in enumerate(
+                    zip(patch.dims, patch.shape[::-1], strict=True)
+                )
+            },
+            dimensionless=lambda patch: {"run": (("offset",), _labels([1.0]))},
+            unplaced=lambda patch: {"run": _labels([1.0])},
+            short=lambda patch: {"run": ("time", _labels([1.0, 2.0]))},
+            absent=lambda patch: {"run": None},
+        ),
     )
 )
 FEW = (
@@ -1471,7 +1571,12 @@ def _short(dim):
 # what the Rust API refuses in its own words, as what, in which calls, by how
 # they begin, on what (docs/deviations.md)
 LEAVES = (
-    ("Data of complex", TypeError, _of(*EVERY - {"dft", "idft", "istft"}), COMPLEX),
+    (
+        "Data of complex",
+        TypeError,
+        _of(*EVERY - {"dft", "idft", "istft", "update_coords"}),
+        COMPLEX,
+    ),
     ("dascore is needed", ValueError, _of(*CHANGE_UNITS), ["celsius", "decibels"]),
     *(
         ("dascore is needed", ValueError, _of(name), patches)
@@ -1609,6 +1714,8 @@ def _answers():
     second = {"time": 100, "samples": True, "taper_window": "boxcar"}
     check("stft", wave, windows, part=slice(1, -1), **second)
     check("istft", wave.stft(**second), waves)
+    held = {"distance": _labels([0.0, 5.0])}
+    check("update_coords", wave, waves, **held)
     return answers
 
 

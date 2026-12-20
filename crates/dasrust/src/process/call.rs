@@ -1,13 +1,15 @@
 //! A processing call as dascore spells it: the line the history gains
 //! (`_call_str`) and the operation's id (`PatchProcessor.operation_id`).
 
+use dasrust_core::coords::Coord;
 use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::Column;
 use dasrust_core::values::ids::Json;
-use dasrust_core::values::listed::listed;
+use dasrust_core::values::listed::{listed, listed_of, places};
 use dasrust_core::values::text::py_repr;
 
 use super::amount::Amount;
+use crate::error::Result;
 use crate::ids;
 
 /// An argument's value.
@@ -21,6 +23,8 @@ pub(super) enum Arg {
     Tuple(Vec<Arg>),
     /// An array of numbers or times of one axis.
     Labels(Column),
+    /// A coordinate, as the history shows it, and its id.
+    Coord(String, String),
 }
 
 impl From<Amount> for Arg {
@@ -54,6 +58,24 @@ impl From<Option<&Amount>> for Arg {
 }
 
 impl Arg {
+    /// A coordinate, shown as an array of its labels is, or where they are
+    /// text, none, or of other than one axis, by the name of its class, as
+    /// dascore shows what would be long.
+    pub(super) fn of_coord(coord: &Coord) -> Result<Arg> {
+        Ok(match coord {
+            Coord::Text(text) => Arg::Coord("CoordString...".into(), text.id().into()),
+            Coord::Numeric(held) if held.ndim() != 1 || held.is_blank() => {
+                Arg::Coord("NumericCoord...".into(), held.id()?.into())
+            }
+            Coord::Numeric(held) => {
+                let n = held.size();
+                let places: Vec<i64> = places(n).into_iter().map(|at| at as i64).collect();
+                let shown = held.index_values(&places)?;
+                Arg::Coord(listed_of(n, shown.nums()), held.id()?.into())
+            }
+        })
+    }
+
     /// `_format_values`.
     fn shown(&self) -> String {
         match self {
@@ -68,6 +90,7 @@ impl Arg {
                 format!("({})", items.join(","))
             }
             Arg::Labels(labels) => listed(labels),
+            Arg::Coord(shown, _) => shown.clone(),
         }
     }
 
@@ -106,6 +129,9 @@ impl Arg {
                 let descr = labels.dtype().descr(false);
                 let held = ids::array_json(&descr, labels.len(), &labels.to_bytes());
                 ids::tagged("$array", held)
+            }
+            Arg::Coord(_, id) => {
+                ids::tagged("$id", Json::List(vec![Json::str("coord"), Json::str(id)]))
             }
         }
     }

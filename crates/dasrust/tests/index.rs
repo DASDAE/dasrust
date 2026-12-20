@@ -177,6 +177,7 @@ fn an_index_is_opened_as_it_stands() {
 }
 
 /// Every file and folder under `dir` made read-only, or writable again.
+#[cfg(unix)]
 fn set_read_only(dir: &Path, read_only: bool) {
     use std::os::unix::fs::PermissionsExt;
     let mut paths = vec![dir.to_path_buf()];

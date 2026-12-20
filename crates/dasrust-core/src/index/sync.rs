@@ -260,7 +260,6 @@ mod tests {
     use crate::index::host::{Scan, Unit};
     use crate::index::records::Source;
     use crate::index::walk::Problem;
-    use crate::io::kernels::KERNELS;
 
     /// A host the diff asks nothing of where no move is found.
     struct Silent;
@@ -463,9 +462,10 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "readers")]
     #[test]
     fn one_kernel_gives_keys_of_its_own() {
-        let own = KERNELS.iter().filter(|k| k.own_keys());
+        let own = crate::io::kernels::KERNELS.iter().filter(|k| k.own_keys());
         let mut formats: Vec<&str> = own.flat_map(|k| k.stands_for()).map(|x| x.0).collect();
         formats.dedup();
         assert_eq!(OWN_KEYS, format!("source_format = '{}'", formats.join("")));

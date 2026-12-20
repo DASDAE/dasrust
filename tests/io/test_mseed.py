@@ -1036,11 +1036,12 @@ def late(path, start=START, encoding="int32"):
 
 
 def indexed_rows(root):
-    """The row of each source in a directory's index: a new one where it is
-    scanned again.
+    """The row of each source in a directory's index, and which reader made
+    it: other ones where the other scans it again.
     """
     with contextlib.closing(sqlite3.connect(root / ".dasrust_index.sqlite3")) as conn:
-        return dict(conn.execute("SELECT source_path, source_row FROM sources"))
+        rows = conn.execute("SELECT source_path, source_row, native FROM sources")
+        return {path: made for path, *made in rows}
 
 
 @pytest.mark.usefixtures("dascores_keys")

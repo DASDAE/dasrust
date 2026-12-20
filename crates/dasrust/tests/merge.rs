@@ -870,15 +870,28 @@ fn a_max_drift_counts_over_the_whole_patch() {
     // a member of two runs counts with both
     let marks = |text: &[&str]| ("mark", Some("time"), labels(text).unwrap());
     let time = exact_time(T0, Ratio::from(STEP as i128), 7).unwrap();
-    let marked = vec![("time", None, time), marks(&["Y", "Y", "N", "Y", "Y", "Y", "Y"])];
+    let marked = vec![
+        ("time", None, time),
+        marks(&["Y", "Y", "N", "Y", "Y", "Y", "Y"]),
+    ];
     let data = Data::from_vec(vec![0f32; 7], vec![7]).unwrap();
     let marked = Patch::new(data, manager(&["time"], marked).unwrap(), Attrs::new()).unwrap();
-    let kept = marked.select(&[("mark", Query::Equal("Y".into()))]).unwrap();
+    let kept = marked
+        .select(&[("mark", Query::Equal("Y".into()))])
+        .unwrap();
     assert_eq!(kept.shape(), [6]);
-    let options = Merge::default().tolerance(Tolerance::Steps(2.0)).max_drift(1.0);
-    let merged = Spool::new([kept]).unwrap().merge_with("time", &options).unwrap();
+    let options = Merge::default()
+        .tolerance(Tolerance::Steps(2.0))
+        .max_drift(1.0);
+    let merged = Spool::new([kept])
+        .unwrap()
+        .merge_with("time", &options)
+        .unwrap();
     let shifts = merged.label_shifts().unwrap().unwrap();
-    assert!(matches!(shifts[..], [off] if (off - 0.5).abs() < 1e-6), "{shifts:?}");
+    assert!(
+        matches!(shifts[..], [off] if (off - 0.5).abs() < 1e-6),
+        "{shifts:?}"
+    );
     for wrong in [-1.0, f64::NAN] {
         let message = gapped(wrong).unwrap_err().to_string();
         assert!(message.contains("max_drift must be a number of steps"));
@@ -926,28 +939,6 @@ fn a_max_drift_holds_for_any_members() {
         }
     }
     assert!(joined > 300, "{joined}");
-}
-
-/// TEMPORARY
-#[test]
-fn descending_singletons() {
-    let one = |coord, values: Vec<f32>| {
-        let n = values.len();
-        let coords = manager(&["distance"], vec![("distance", None, coord)]).unwrap();
-        Patch::new(Data::from_vec(values, vec![n]).unwrap(), coords, Attrs::new()).unwrap()
-    };
-    let parts = [
-        one(range(4.0, -1.0, 2, None).unwrap(), vec![4.0, 3.0]),
-        one(dasrust::array(&[2.0f64], &[1], None).unwrap(), vec![2.0]),
-        one(dasrust::array(&[1.0f64], &[1], None).unwrap(), vec![1.0]),
-    ];
-    for options in [Merge::default(), Merge::default().length(2.0)] {
-        for p in Spool::new(parts.to_vec()).unwrap().merge_with("distance", &options).unwrap().iter() {
-            let p = p.unwrap();
-            eprintln!("{:?} {:?}", p.coordinate("distance").unwrap().labels().unwrap(), samples(&p));
-        }
-    }
-    panic!("look");
 }
 
 /// Options dascore refuses are refused with its message as it plans.

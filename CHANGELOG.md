@@ -23,6 +23,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 - `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given.
 - `Patch::write_sac` and `write_sac_files`: SAC 6 or 7, a file a channel.
+- `Merge::length`, with `overlap` and `keep_partial`: `Spool::merge_with` cuts what it joins into windows, as `chunk(time=60, overlap=2)` does.
 - `Merge::conflict`: `Conflict::Drop` and `Conflict::KeepFirst` merge members whose attrs or coordinates disagree, as dascore's policies do, where 0.0.1 refused them (`Error::NeedsDascore`). Data in several units are still declined.
 - `Error::Unwritable`: samples, times and codes a format does not hold are refused, never dropped or rounded unless asked (`round_times`, `round_samples`). Other coordinates, units and attrs are not written.
 - Directory spools, with the `index` feature (`features = ["index"]`, not a default): `Spool::open(dir)` and `open_with(dir, &Open)` open the index dasrust's Python keeps for the directory, in the same file, as it stands, or build one where there is none, and `Spool::update()` brings it up to date. An open writes nothing to an index that exists, whatever `Open` asks, save to bring one of an older version up to this one (a version 3 index is added to, an older one built again). An update is refused where another has scanned the index again under another decode since the open. They select, merge and load as memory spools do; `skipped()` lists the files that give no member, and why.

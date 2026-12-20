@@ -248,6 +248,12 @@ A merge by a `tolerance` in steps that joins a seam wider than 1.5 steps refits 
 
 Test: `tests/rust_api/test_merge.py::TestOptions::test_tolerance_in_steps`.
 
+### A window of one sample larger than the size asked does not warn
+
+Where a single sample along the dimension holds more data than the size asked of a window (`Merge::length((1, "byte"))`), each window is one sample, as dascore's is, but without dascore's warning that it exceeds the request.
+
+Test: `tests/rust_api/test_merge.py::TestWindows::test_a_sample_larger_than_the_size_asked`.
+
 ### A merge's riders in units only pint reads compare as text
 
 A coordinate riding the merged dimension joins where its members' units are one quantity, as dascore compares them with pint's `==`: the Rust API compares them by the units core's conversion factor, so `Hz` beside `1/s` joins, and `m` beside `km` is refused, as in dascore. Units the core leaves to pint compare as their text, so `km` beside `1000 m`, `2 m` beside `2 meter` and `degC` beside `celsius`, which dascore joins, are refused with dascore's `CoordMergeError` and message.

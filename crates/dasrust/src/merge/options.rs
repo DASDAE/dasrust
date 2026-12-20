@@ -11,6 +11,7 @@ use dasrust_core::values::text::{py_float, py_repr};
 use dasrust_core::values::tolerance::MAX_SHIFT;
 
 use crate::error::{Error, Result};
+use crate::process::Amount;
 
 /// The options of `Spool::merge_with`, dascore's defaults by `Default`, each
 /// set by its builder method:
@@ -37,6 +38,14 @@ pub struct Merge {
     /// How far, as a fraction of a step, a seam may be from one step and
     /// join; None for dascore's `max_shift` (`MAX_SHIFT`).
     pub max_shift: Option<f64>,
+    /// The length of the windows each stretch is cut into; None, the
+    /// default, for one patch of it.
+    pub length: Option<Amount>,
+    /// How far each window reaches into the one before it.
+    pub overlap: Option<Amount>,
+    /// Whether the end of a stretch that fills no window is kept, as a
+    /// shorter one.
+    pub keep_partial: bool,
 }
 
 /// A merge's `tolerance`.
@@ -98,6 +107,35 @@ impl Merge {
 
     pub fn max_shift(mut self, max_shift: f64) -> Merge {
         self.max_shift = Some(max_shift);
+        self
+    }
+
+    /// Outputs of this length along the dimension, not whole stretches
+    /// (`chunk(<dim>=length)`): seconds along times, a number of the
+    /// dimension's units along others, an amount of units, or a size of the
+    /// data in memory (`(25, "MB")`). What fills no window is left out
+    /// (`keep_partial`).
+    ///
+    /// ```
+    /// use dasrust::Merge;
+    ///
+    /// let minutes = Merge::default().length(60.0).overlap((2, "s"));
+    /// ```
+    pub fn length(mut self, length: impl Into<Amount>) -> Merge {
+        self.length = Some(length.into());
+        self
+    }
+
+    /// Windows that each reach this far into the one before; a negative
+    /// overlap leaves samples out between them.
+    pub fn overlap(mut self, overlap: impl Into<Amount>) -> Merge {
+        self.overlap = Some(overlap.into());
+        self
+    }
+
+    /// Whether to keep the last window of a stretch where it is shorter.
+    pub fn keep_partial(mut self, keep: bool) -> Merge {
+        self.keep_partial = keep;
         self
     }
 

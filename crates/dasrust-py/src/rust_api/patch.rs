@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use dasrust::{Attrs, Data, Element, End, Error, Patch, Query, Range, Samples, Value};
+use dasrust::{Attrs, Data, Element, End, Error, Labels, Patch, Query, Range, Samples, Value};
 use dasrust_core::error::Error as CoreError;
 use dasrust_core::values::DType;
 use numpy::{Complex32, Complex64, PyArray, PyArrayDyn, PyArrayMethods};
@@ -15,6 +15,7 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple};
 
+use super::process::labels_in;
 use crate::errors::to_py;
 use crate::manager::Manager;
 
@@ -190,7 +191,7 @@ fn data_in(array: &Bound<'_, PyAny>) -> PyResult<Data> {
 }
 
 /// A query as dascore reads a select argument, a set as a list of its
-/// labels in order.
+/// labels in order, an array as its labels or a mask.
 fn query_in(value: &Bound<'_, PyAny>) -> PyResult<Query> {
     if let Ok(text) = value.cast::<PyString>() {
         let text = text.to_str()?.to_string();
@@ -207,6 +208,9 @@ fn query_in(value: &Bound<'_, PyAny>) -> PyResult<Query> {
             labels.sort();
         }
         return Ok(Query::In(labels));
+    }
+    if value.hasattr("dtype")? {
+        return Ok(Query::Labels(labels_in(value)?));
     }
     let (start, stop): (Bound<'_, PyAny>, Bound<'_, PyAny>) = value.extract()?;
     Ok(Range::new(end_in(&start)?, end_in(&stop)?).into())
@@ -244,7 +248,8 @@ fn time_ns(value: &Bound<'_, PyAny>, kind: &str) -> PyResult<Option<i64>> {
     Ok(Some(ns.call_method1("astype", ("int64",))?.extract()?))
 }
 
-/// Samples as dascore reads them: an int one sample, a tuple a range.
+/// Samples as dascore reads them: an int one sample, a tuple a range, an
+/// array positions.
 pub(super) fn samples_in(value: &Bound<'_, PyAny>) -> PyResult<Samples> {
     let end = |v: Bound<'_, PyAny>| -> PyResult<Option<i64>> {
         if v.is_none() || v.is(v.py().Ellipsis()) {
@@ -254,6 +259,12 @@ pub(super) fn samples_in(value: &Bound<'_, PyAny>) -> PyResult<Samples> {
     };
     if let Ok(index) = value.extract::<i64>() {
         return Ok(Samples::At(index));
+    }
+    if value.hasattr("dtype")? {
+        return match labels_in(value)? {
+            Labels::Int(positions) => Ok(Samples::Positions(positions)),
+            _ => Err(PyTypeError::new_err("positions are whole numbers")),
+        };
     }
     let (start, stop) = value.extract()?;
     Ok(Samples::Range(end(start)?, end(stop)?))

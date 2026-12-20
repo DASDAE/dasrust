@@ -5,14 +5,17 @@
 //! where dascore gives a random one. Marked to move into the core with
 //! select (`manager::query`).
 
+use dasrust_core::coords::string::StringCoord;
 #[cfg(feature = "spool")]
 use dasrust_core::plan::output::Conflict;
 use dasrust_core::units::{self, num::Num, registry::Reads};
+use dasrust_core::values::Column;
 use dasrust_core::values::ids::hash_array;
 use dasrust_core::values::ids::read::derive;
 use dasrust_core::values::ids::{Json, h};
 
 use crate::attrs::{Attrs, Value};
+use crate::coords::{Labels, column};
 use crate::select::{End, Query, Samples, is_pattern};
 
 /// The attrs with the data id `id` makes of theirs, as they are where they
@@ -60,9 +63,10 @@ pub(crate) fn select_operation(queries: &[(&str, Query)]) -> String {
 /// tuple and one sample as an int.
 pub(crate) fn iselect_operation(queries: &[(&str, Samples)]) -> String {
     let end = |e: Option<i64>| e.map_or(Json::Null, |i| Json::Int(i.into()));
-    let samples = |s: &Samples| match *s {
-        Samples::Range(start, stop) => Json::List(vec![end(start), end(stop)]),
-        Samples::At(index) => Json::Int(index.into()),
+    let samples = |s: &Samples| match s {
+        Samples::Range(start, stop) => Json::List(vec![end(*start), end(*stop)]),
+        Samples::At(index) => Json::Int((*index).into()),
+        Samples::Positions(at) => column_json(&Column::i64s(at.clone())),
     };
     let mut params: Vec<(String, Json)> = (queries.iter())
         .map(|(name, s)| (name.to_string(), samples(s)))
@@ -276,8 +280,25 @@ fn query_json(query: &Query) -> Json {
         // a tag of its own: dascore's ids hold no `$` key but its tags
         Query::In(labels) if labels.iter().any(|l| is_pattern(l)) => tagged("$glob", texts(labels)),
         Query::In(labels) => texts(labels),
+        Query::Labels(Labels::Text(labels)) => {
+            let held = StringCoord::of_labels(labels).expect("labels as wide as the longest");
+            let (store, n) = (held.store(), labels.len());
+            tagged("$array", array_json(&store.descr(), n, store.bytes()))
+        }
         Query::Value(value) => value_json(value),
+        Query::Labels(Labels::Bool(mask)) => {
+            let bytes: Vec<u8> = mask.iter().map(|&b| b.into()).collect();
+            tagged("$array", array_json("|b1", mask.len(), &bytes))
+        }
+        Query::Labels(labels) => column_json(&column(labels).expect("labels of numbers")),
     }
+}
+
+/// An array of numbers or times as `encode` spells it.
+pub(crate) fn column_json(labels: &Column) -> Json {
+    let descr = labels.dtype().descr(false);
+    let held = array_json(&descr, labels.len(), &labels.to_bytes());
+    tagged("$array", held)
 }
 
 fn texts(labels: &[String]) -> Json {

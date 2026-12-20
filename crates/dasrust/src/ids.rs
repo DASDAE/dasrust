@@ -5,6 +5,8 @@
 //! where dascore gives a random one. Marked to move into the core with
 //! select (`manager::query`).
 
+#[cfg(feature = "spool")]
+use dasrust_core::plan::output::Conflict;
 use dasrust_core::units::{self, num::Num, registry::Reads};
 use dasrust_core::values::ids::hash_array;
 use dasrust_core::values::ids::read::derive;
@@ -110,14 +112,18 @@ fn quantity_json(text: &str) -> Json {
 
 /// The data id of a merge of the arrays `parents` names along `dim`, each
 /// from its offset in the result (`derive` of `merge_operation(
-/// merge_layout(dim, offsets))`).
+/// merge_layout(dim, offsets, conflict))`). The policy is part of what was
+/// done where it settles what members disagree on.
 #[cfg(feature = "spool")]
-pub(crate) fn merged(parents: &[&str], dim: &str, offsets: &[usize]) -> String {
+pub(crate) fn merged(parents: &[&str], dim: &str, offsets: &[usize], conflict: Conflict) -> String {
     let offsets = offsets.iter().map(|&n| Json::Int(n as i128)).collect();
-    let params = vec![
+    let mut params = vec![
         ("dim".to_string(), Json::str(dim)),
         ("offsets".to_string(), Json::List(offsets)),
     ];
+    if conflict != Conflict::Raise {
+        params.push(("conflict".to_string(), Json::str(conflict.name())));
+    }
     derive(parents, &operation("Merge", params))
 }
 

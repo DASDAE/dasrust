@@ -8,6 +8,7 @@ missing dependency judged over the whole update.
 
 import shutil
 import sqlite3
+import sys
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -139,6 +140,25 @@ class TestUnits:
         finally:
             if client:
                 client.shutdown()
+
+
+class TestPaths:
+    """An update of the paths it is given."""
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="paths differ by case")
+    def test_a_folder_in_another_case(self, tmp_path):
+        """Windows takes a path whatever its case, so one under the spool's
+        folder is, however the folder is spelled.
+        """
+
+        def update(dc):
+            work = tmp_path / dc.__name__ / "Data"
+            dascore.get_example_patch().io.write(work / "sub" / "a.h5", "DASDAE")
+            given = str(work).swapcase() + r"\sub"
+            spool = dc.spool(work).update(paths=[given], progress=None)
+            return len(spool), list(spool.get_contents()["source_path"])
+
+        both(update)
 
 
 class TestInterrupted:

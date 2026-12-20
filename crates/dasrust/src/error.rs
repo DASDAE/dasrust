@@ -55,6 +55,11 @@ pub enum Error {
     /// hold it (`docs/design/rust-api.md`, §2.10).
     #[non_exhaustive]
     Unwritable { format: String, why: String },
+    /// Why a step that waited on the lazy backend (`Backend::Lazy`) was not
+    /// done when its samples were first used: the step, and the error it met,
+    /// be it of the file it reads.
+    #[non_exhaustive]
+    Step { step: String, why: Box<Error> },
     /// The engine's refusal, as dascore would raise it.
     Core(EngineError),
 }
@@ -102,7 +107,20 @@ impl Error {
         match self {
             Error::Select { kind, .. } => Some(*kind),
             Error::Core(e) => Some(e.kind()),
+            Error::Step { why, .. } => why.kind(),
             _ => None,
+        }
+    }
+
+    /// This error as met in a step that waited; one that names its step
+    /// already, as it is.
+    pub(crate) fn in_step(self, step: &str) -> Error {
+        match self {
+            Error::Step { .. } => self,
+            why => Error::Step {
+                step: step.into(),
+                why: Box::new(why),
+            },
         }
     }
 
@@ -182,6 +200,7 @@ impl fmt::Display for Error {
             ),
             Error::NeedsDascore { why } => write!(f, "dascore is needed: {why}."),
             Error::Unwritable { format, why } => write!(f, "Not written as {format}: {why}."),
+            Error::Step { step, why } => write!(f, "{step}: {why}"),
             Error::Core(e) => write!(f, "{e}"),
         }
     }
@@ -192,6 +211,7 @@ impl std::error::Error for Error {
         match self {
             Error::Io(e) => Some(e),
             Error::Core(e) => Some(e),
+            Error::Step { why, .. } => Some(why),
             _ => None,
         }
     }

@@ -19,6 +19,7 @@ use ndarray::{ArrayD, IxDyn};
 use super::call::{Arg, Call};
 use super::{PLACED, by_float, refused};
 use crate::coords::{Labels, MAX_INDEX_RUNS};
+use crate::data::{Backend, Data, dtype_of};
 use crate::error::Result;
 use crate::patch::Patch;
 
@@ -56,7 +57,7 @@ impl Patch {
             Some(positions) => positions,
             None => {
                 let even = change::snap(
-                    numbers(self.coords().coord(dim)?, dim)?,
+                    &apart(numbers(self.coords().coord(dim)?, dim)?)?,
                     None,
                     None,
                     false,
@@ -66,41 +67,63 @@ impl Patch {
             }
         };
         let new = of_labels(positions, Snap::Released)?;
-        let (coords, linear) = placed(self.coords(), dim, axis, new)?;
-        let (dense, float) = self.data().floats()?;
-        let out = by_float!(float, T => {
-            let x = lanes::view::<T>(&dense).expect(PLACED);
-            lanes::narrowed::<T>(linear.interpolated_any(&x))
-        });
-        let data = crate::data::Data::made(out, float)?;
+        let (coords, placing) = placed(self.coords(), dim, axis, new)?;
+        if self.backend() == Backend::Lazy {
+            placing.checked()?;
+        }
+        let made = dtype_of(self.data().float()?);
         let call = Call::new("interpolate", "1.1")
             .given(dim, given)
             .option("kind", "linear", "linear");
-        self.processed(self.attrs(), coords, data, &call)
+        self.processed(self.attrs(), coords, &call, made, move |data| {
+            let linear = placing.linear()?;
+            let (dense, float) = data.floats()?;
+            let out = by_float!(float, T => {
+                let x = lanes::view::<T>(&dense).expect(PLACED);
+                lanes::narrowed::<T>(linear.interpolated_any(&x))
+            });
+            Data::made(out, float)
+        })
     }
 }
 
-/// The coordinates with `dim` at these labels and what rides it
-/// interpolated onto them, and the interpolation of data of them.
-pub(super) fn placed(
-    coords: &CoordManager,
-    dim: &str,
+/// An interpolation along an axis, from the labels of a dimension onto
+/// others. Its weights take more memory than the samples, so a step holds
+/// the two coordinates, and makes the weights when it runs.
+pub(super) struct Placing {
+    dim: String,
     axis: usize,
+    held: Arc<NumericCoord>,
     new: Arc<NumericCoord>,
-) -> Result<(CoordManager, Linear)> {
-    let held = numbers(coords.coord(dim)?, dim)?.labels()?;
-    // a time as its nanoseconds from the first label, which float64 holds
-    // where it does not hold those since 1970
-    let ns = |label: Num| label.ns_ticks().filter(|_| label.is_time());
-    let first = i128::from(held.nums().next().and_then(ns).unwrap_or(0));
-    let place = |label: Num| ns(label).map(|ns| i128::from(ns) - first);
-    let at: Vec<f64> = match new.is_blank() {
-        true => vec![f64::NAN; new.len()?],
-        false => (new.labels()?.nums())
-            .map(|label| place(label).map_or(label.as_f64() - first as f64, |ns| ns as f64))
-            .collect(),
-    };
-    let linear = |axis| {
+}
+
+impl Placing {
+    /// The weights, refused where the labels give none.
+    pub(super) fn linear(&self) -> Result<Linear> {
+        self.weights()?.ok_or_else(|| {
+            let message = format!(
+                "Interpolation along {} needs two or more labels, no two of them one, and \
+                 finite positions.",
+                py_repr(&self.dim)
+            );
+            refused(Kind::Parameter, message)
+        })
+    }
+
+    fn weights(&self) -> Result<Option<Linear>> {
+        let (held, new) = (apart(&self.held)?, apart(&self.new)?);
+        let held = held.labels()?;
+        // a time as its nanoseconds from the first label, which float64
+        // holds where it does not hold those since 1970
+        let ns = |label: Num| label.ns_ticks().filter(|_| label.is_time());
+        let first = i128::from(held.nums().next().and_then(ns).unwrap_or(0));
+        let place = |label: Num| ns(label).map(|ns| i128::from(ns) - first);
+        let at: Vec<f64> = match new.is_blank() {
+            true => vec![f64::NAN; new.len()?],
+            false => (new.labels()?.nums())
+                .map(|label| place(label).map_or(label.as_f64() - first as f64, |ns| ns as f64))
+                .collect(),
+        };
         let knots: Vec<i64>;
         let floats;
         let knots = match held.dtype() {
@@ -113,20 +136,50 @@ pub(super) fn placed(
                     let at = place(label).or(label.int_value());
                     at.and_then(|n| i64::try_from(n).ok())
                 });
-                let ints: Option<Vec<i64>> = ints.collect();
-                knots = ints?;
+                let Some(ints) = ints.collect::<Option<Vec<i64>>>() else {
+                    return Ok(None);
+                };
+                knots = ints;
                 Knots::Int(&knots)
             }
         };
-        Linear::new(axis, knots, &at)
-    };
-    let unplaced = || {
-        let message = format!(
-            "Interpolation along {} needs two or more labels, no two of them one, and finite \
-             positions.",
-            py_repr(dim)
-        );
-        refused(Kind::Parameter, message)
+        Ok(Linear::new(self.axis, knots, &at))
+    }
+
+    /// Refused as `linear` refuses the labels.
+    pub(super) fn checked(&self) -> Result<()> {
+        // from one grid of times to another there always are weights
+        let even = |coord: &NumericCoord| coord.is_time() && coord.grid().is_some();
+        if even(&self.held) && even(&self.new) && self.held.len()? > 1 {
+            return Ok(());
+        }
+        self.linear().map(drop)
+    }
+}
+
+/// A coordinate apart from that of a patch, which would keep the labels
+/// made of its grid.
+fn apart(coord: &NumericCoord) -> Result<Arc<NumericCoord>> {
+    Ok(Arc::new(coord.with_runs(coord.runs().to_vec(), None)?))
+}
+
+/// The coordinates with `dim` at these labels and what rides it
+/// interpolated onto them, and the interpolation of data of them.
+pub(super) fn placed(
+    coords: &CoordManager,
+    dim: &str,
+    axis: usize,
+    new: Arc<NumericCoord>,
+) -> Result<(CoordManager, Placing)> {
+    let placing = |axis| -> Result<Placing> {
+        let held = numbers(coords.coord(dim)?, dim)?.clone();
+        let (dim, new) = (dim.to_string(), new.clone());
+        Ok(Placing {
+            dim,
+            axis,
+            held,
+            new,
+        })
     };
     let mut change = Update {
         adds: vec![nested(dim, vec![dim.into()], Coord::Numeric(new.clone()))],
@@ -140,7 +193,7 @@ pub(super) fn placed(
         if entry.name == dim {
             continue;
         }
-        match rider(entry, || linear(axis).ok_or_else(unplaced))? {
+        match rider(entry, || placing(axis)?.linear())? {
             Some(coord) => change
                 .adds
                 .push(nested(&entry.name, entry.dims.clone(), coord)),
@@ -148,10 +201,7 @@ pub(super) fn placed(
         }
     }
     let out = update(&Arc::new(coords.clone()), change, MAX_INDEX_RUNS)?;
-    Ok((
-        Arc::unwrap_or_clone(out),
-        linear(axis).ok_or_else(unplaced)?,
-    ))
+    Ok((Arc::unwrap_or_clone(out), placing(axis)?))
 }
 
 /// A coordinate riding the dimension interpolated with it; None for one of

@@ -115,14 +115,15 @@ def _python(root):
     return dasrust.spool(root).update(progress=None)
 
 
-def _rust(root, *selects, members=True, update=False):
-    """The Rust API's spool of a directory, its index where dascore's
-    config puts dasrust's, updated where `update`, put through `selects` in
-    turn, each a dict of selectors: its members read, or only counted.
+def _rust(root, *selects, members=True, update=False, index=None):
+    """The Rust API's spool of a directory, its index `index`, or where
+    dascore's config puts dasrust's, updated where `update`, put through
+    `selects` in turn, each a dict of selectors: its members read, or only
+    counted.
     """
     maps = dc.get_config().directory_index_map_dir
     steps = [(dict(s), False) for s in selects]
-    return RUST.open_spool(root, steps, members, maps, update=update)
+    return RUST.open_spool(root, steps, members, maps, update=update, index_path=index)
 
 
 def _decoded(call):
@@ -1337,8 +1338,8 @@ class TestSchema:
 
     def test_a_read_only_archive_dasrust_0_0_1_indexed(self, tmp_path):
         """The same, an archive that cannot be written: each library says it
-        cannot write the index, which is left as it is; Python keeps one
-        elsewhere where told to.
+        cannot write the index, which is left as it is, and where told to
+        keeps one elsewhere, the same one.
         """
         root = _released(tmp_path)
         before = (root / INDEX).read_bytes()
@@ -1357,8 +1358,12 @@ class TestSchema:
                     use()
             assert (root / INDEX).read_bytes() == before
             elsewhere = tmp_path / "index.sqlite3"
-            spool = dasrust.spool(root, index_path=elsewhere).update(progress=None)
-            assert len(spool) == 3
+            rust = _rust(root, members=False, index=elsewhere)
+            assert (rust["len"], rust["scanned"]) == (2, 3)
+            assert len(dasrust.spool(root, index=elsewhere).update(progress=None)) == 3
+            rust = _rust(root, members=False, index=elsewhere)
+            assert (rust["len"], rust["scanned"]) == (2, 0)
+            assert (root / INDEX).read_bytes() == before
         finally:
             for path in paths:
                 path.chmod(0o755 if path.is_dir() else 0o644)

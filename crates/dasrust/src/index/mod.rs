@@ -35,7 +35,7 @@ use dasrust_core::values::tolerance::MAX_SHIFT;
 use host::Native;
 
 /// How a directory spool opens its directory's index (`Spool::open_with`):
-/// the decode its files are read under, and where dascore's index map is.
+/// the decode its files are read under, and where the index is kept.
 /// With the `index` feature, as are `Decode` and `Skipped`.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
@@ -48,6 +48,11 @@ pub struct Open {
     /// index kept elsewhere and holds the index of one that cannot be
     /// written: None for dascore's default (`default_map_dir`).
     pub map_dir: Option<PathBuf>,
+    /// The index's own file, made where there is none: None for the one in
+    /// the directory, or else the map's. One given is noted in the map, as
+    /// dasrust's Python notes it, so a later open of a directory that holds
+    /// no index finds it there.
+    pub index_path: Option<PathBuf>,
 }
 
 impl Open {
@@ -60,6 +65,12 @@ impl Open {
     /// Take dascore's index map from `dir`.
     pub fn map_dir(mut self, dir: impl Into<PathBuf>) -> Open {
         self.map_dir = Some(dir.into());
+        self
+    }
+
+    /// Keep the index at `path`, as for a directory that cannot be written.
+    pub fn index_path(mut self, path: impl Into<PathBuf>) -> Open {
+        self.index_path = Some(path.into());
         self
     }
 }
@@ -107,10 +118,10 @@ pub(crate) struct Indexed {
     /// The host of the update that built or updated it, if one ran, with
     /// what it scanned and skipped.
     host: Native,
-    /// Where it was opened, which an update opens again, under the decode
-    /// adopted then (`dir.decode`): the directory and the map's folder made
-    /// absolute, so a change of the working directory since moves neither.
-    opened: (PathBuf, Option<PathBuf>),
+    /// How it was opened, which an update opens again, under the decode
+    /// adopted then (`dir.decode`): the directory and the paths made
+    /// absolute, so a change of the working directory since moves none.
+    opened: (PathBuf, Open),
     /// The `max_shift` its files are read under; None where the index
     /// records a snap other than the formats' defaults, which no kernel
     /// reads under.
@@ -124,16 +135,18 @@ impl Indexed {
     /// it: no file is read, nor the directory walked. Where no update has
     /// finished building it, as for an index not yet made, it is built
     /// first, as dasrust's Python builds it when a spool's rows are first
-    /// read. Its file is dasrust's Python's: in `root`, else where `map_dir`
-    /// (dascore's `directory_index_map_dir`) maps it, else, for a directory
-    /// that cannot be written, its fallback there. Its files are read under
-    /// `decode`, else the decode the index records, so a decode dasrust's
-    /// Python gave is kept, not rescanned; a `decode` the index does not
-    /// record is refused.
-    pub fn open(root: &Path, map_dir: Option<&Path>, decode: Option<&Decode>) -> Result<Indexed> {
+    /// read. Its file is dasrust's Python's: the one `how` names, else in
+    /// `root`, else where the map of `how` (dascore's
+    /// `directory_index_map_dir`) has it, else, for a directory that cannot
+    /// be written, its fallback there. Its files are read under the decode
+    /// of `how`, else the one the index records, so a decode dasrust's
+    /// Python gave is kept, not rescanned; one the index does not record is
+    /// refused.
+    pub fn open(root: &Path, how: &Open) -> Result<Indexed> {
         // a spool of no snap given, as dasrust's Python opens one
-        let decode = decode.map(|d| ("null".to_string(), d.max_shift));
-        let mut indexed = Indexed::unread(root, map_dir, decode)?;
+        let decode = (how.decode.as_ref()).map(|d| ("null".to_string(), d.max_shift));
+        let mut indexed = Indexed::unread(root, how, decode)?;
+        indexed.note()?;
         // one that exists is read as it stands, nothing written to it
         if !indexed.dir.standing().exists() {
             indexed.update_in_place()?;
@@ -148,11 +161,22 @@ impl Indexed {
     /// this one was opened: an index that records another since, as another
     /// update scanned it again, is refused (`Error::Decode`).
     pub fn update(&self) -> Result<Indexed> {
-        let (root, map_dir) = &self.opened;
+        let (root, how) = &self.opened;
         let decode = Some(self.dir.decode.clone());
-        let mut indexed = Indexed::unread(root, map_dir.as_deref(), decode)?;
+        let mut indexed = Indexed::unread(root, how, decode)?;
         indexed.update_in_place()?;
         Ok(indexed)
+    }
+
+    /// Note in the map where the index given is kept, as dasrust's Python
+    /// does once it has opened one.
+    fn note(&self) -> Result<()> {
+        let (root, how) = &self.opened;
+        if let (Some(map_dir), Some(path)) = (&how.map_dir, &how.index_path) {
+            let [root, path] = [root, path].map(|p| p.as_os_str().as_encoded_bytes());
+            map::location(&map_dir.join(MAPS), root, Some(path))?;
+        }
+        Ok(())
     }
 
     /// An update of the index as it was opened, refused (`Error::Decode`)
@@ -182,15 +206,12 @@ impl Indexed {
     /// adopted and where it stands noted from one read of its metadata, no
     /// update run and nothing written but the schema of a file that holds
     /// none.
-    fn unread(
-        root: &Path,
-        map_dir: Option<&Path>,
-        decode: Option<(String, f64)>,
-    ) -> Result<Indexed> {
+    fn unread(root: &Path, how: &Open, decode: Option<(String, f64)>) -> Result<Indexed> {
         let root = absolute(root)?;
-        let map_dir = map_dir.map(absolute).transpose()?;
-        let map_dir = map_dir.as_deref();
-        let opened = (root.clone(), map_dir.map(Path::to_path_buf));
+        let mut how = how.clone();
+        how.map_dir = how.map_dir.as_deref().map(absolute).transpose()?;
+        // as Python's `Path.absolute` makes it
+        how.index_path = how.index_path.map(std::path::absolute).transpose()?;
         if !root.is_dir() {
             let (kind, why) = match root.exists() {
                 true => (std::io::ErrorKind::NotADirectory, "is not a directory"),
@@ -204,18 +225,21 @@ impl Indexed {
             snap: &snap,
             max_shift,
         };
-        let path = index_path(&root, map_dir)?;
+        let path = match &how.index_path {
+            Some(given) => given.clone(),
+            None => index_path(&root, how.map_dir.as_deref())?,
+        };
         let mut dir = Directory::open(&root, &path, false, &fresh)?;
         let meta = dir.metadata()?;
         dir.decode = adopted(&dir, &meta, decode)?;
         dir.set_standing(update::standing_of(&meta, &dir.decode, true).0);
         dir.shown = Shown::Formats(read::readable());
-        let host = Native::new(map_dir.map(Path::to_path_buf), &dir.decode);
+        let host = Native::new(how.map_dir.clone(), &dir.decode);
         let shift = host.shift.clone();
         Ok(Indexed {
             dir: Arc::new(dir),
             host,
-            opened,
+            opened: (root, how),
             shift,
             skipped: OnceLock::new(),
         })
@@ -473,10 +497,13 @@ fn absolute(path: &Path) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// The folder of dasrust's own map, and fallback files, in dascore's.
+const MAPS: &str = ".dasrust";
+
 /// The index file of a directory, where dasrust's Python finds it.
 fn index_path(root: &Path, map_dir: Option<&Path>) -> Result<PathBuf> {
     let expected = root.join(INDEX_NAME);
-    let Some(map_dir) = map_dir.map(|m| m.join(".dasrust")) else {
+    let Some(map_dir) = map_dir.map(|m| m.join(MAPS)) else {
         return Ok(expected);
     };
     if expected.exists() {

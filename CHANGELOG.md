@@ -54,6 +54,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `Patch::update_coords` adds coordinates, puts new ones in place of old and drops them, as dascore's method of that name does; `CoordChange` says which. A dimension's limits (`time_min`, `time_max`, `time_step`) are refused: give its labels.
 - Fixed: `range` spells its units as `array` does, `"meter"` as `m`. An array of times in a patch's history is printed in its own unit, and one of float32 numbers with a float32's digits, as numpy prints them.
 - `correlate` takes 14 % less time on average, in Python too: it transforms its traces at an even length of factors up to 5, where the one SciPy gives may be odd, which took up to 2.5 times as long. `dasrust_core::kernels::spectral::transform_length` gives such a length.
+- `stalta` is faster and holds less memory, its ratios the same: a day at 100 Hz takes 0.08 s and 69 MB, its result, where it took 0.24 s and 345 MB. A window sum or mean at every sample takes a third of the memory. Transforms (`dft`, `envelope`, `whiten`, `correlate`, `stft`) along a few long channels that lie across memory no longer make room for 64. The Python package gains as much.
 
 ## [0.0.1] - 2026-12-19
 

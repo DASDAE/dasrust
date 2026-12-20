@@ -98,7 +98,7 @@ impl Patch {
                     let ratio = op.ratio_any(&x, axis, alone).ok_or_else(|| {
                         refused(Kind::Overflow, "The sum of a window is past float64.")
                     })?;
-                    lanes::narrowed::<T>(ratio)
+                    lanes::dense_of::<T>(ratio)
                 }),
             };
             Data::made(out, float)

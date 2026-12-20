@@ -6,13 +6,14 @@
 //! recursion run eight lanes side by side, each window's sums from the
 //! first sample in turn, eight windows side by side.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, Zip};
+use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis};
 
-use super::lanes::{Sample, all_finite, k_order, laid, lanes_into};
+use super::lanes::{Sample, all_finite, k_order, laid, lanes_into, slices_into};
 use super::sum::{self, Order};
-use super::windows::{self, rolling};
+use super::windows::{self, MADE, Sums, rolling};
 
 /// Lanes a recursion runs side by side, or windows summed side by side.
 const SIDE: usize = 8;
@@ -27,26 +28,18 @@ pub struct Stalta {
 }
 
 impl Stalta {
-    /// The ratio along `axis`, float64, C-ordered; None where a lane is not
-    /// finite, or a long-term mean lies within its own bound of zero: numpy's
-    /// mean may be zero there, which it divides by, and warns.
-    pub fn ratio<T: Sample>(&self, x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<f64>> {
-        let n = x.shape()[axis];
-        let (short, long) = (rolling(n, self.short, 1)?, rolling(n, self.long, 1)?);
-        let mut ratio = windows::reduce(x, axis, &short)?;
-        let lta = windows::reduce(x, axis, &long)?;
+    /// The ratio along `axis`, its means in float64; None where a lane is
+    /// not finite, a window's sum could pass the data's float, or a
+    /// long-term mean lies within its own bound of zero: numpy's mean may be
+    /// zero there, which it divides by, and warns.
+    pub fn ratio<T: Sample>(&self, x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<T>> {
+        let (ratio, seen) = self.ratios(x, axis, false)?;
         // the window means' bound (§5): log2 of the length plus three
         // epsilons of the data's float times their largest magnitude
-        let top = x.iter().fold(0.0f64, |a, v| a.max(v.wide().abs()));
         let scale = self.scale.unwrap_or(1.0).abs();
-        let floor = ((self.long as f64).log2() + 3.0) * T::epsilon().wide() * top * scale;
-        let mut near = false;
-        Zip::from(&mut ratio).and(&lta).for_each(|s, &l| {
-            let (short, long) = self.scaled(*s, l);
-            near |= long.abs() <= floor;
-            *s = short / long;
-        });
-        (!near).then_some(ratio)
+        let floor = ((self.long as f64).log2() + 3.0) * T::epsilon().wide() * seen.largest * scale;
+        let summed = seen.largest * self.longest() as f64 <= T::max_value().wide();
+        (seen.finite && summed && seen.least > floor).then_some(ratio)
     }
 
     /// `ratio` of what it leaves to numpy too, for a caller with none. The
@@ -61,65 +54,157 @@ impl Stalta {
         x: &ArrayViewD<'_, T>,
         axis: usize,
         alone: bool,
-    ) -> Option<ArrayD<f64>> {
-        let held = x.mapv(|v| if v.is_finite() { v.wide() } else { 0.0 });
-        let n = *x.shape().get(axis)?;
-        let mean = |size: usize| {
-            let mut means = windows::reduce(&held.view(), axis, &rolling(n, size, 1)?)?;
-            if !all_finite(x) {
-                lanes_into(x, &mut means, axis, |lane, out| {
-                    marked(lane, out, size, alone)
-                });
-            }
-            Some(means)
-        };
-        let (mut ratio, long) = (mean(self.short)?, mean(self.long)?);
-        Zip::from(&mut ratio).and(&long).for_each(|s, &l| {
-            let (short, long) = self.scaled(*s, l);
-            *s = short / long;
-        });
-        Some(ratio)
+    ) -> Option<ArrayD<T>> {
+        let (ratio, seen) = self.ratios(x, axis, alone)?;
+        (seen.largest * self.longest() as f64 <= f64::MAX).then_some(ratio)
     }
 
-    /// The two means, in the data's units.
-    fn scaled(&self, short: f64, long: f64) -> (f64, f64) {
-        match self.scale {
-            Some(k) => (short * k, long * k),
-            None => (short, long),
+    fn longest(&self) -> usize {
+        self.short.max(self.long)
+    }
+
+    /// The ratio of every lane, laid out as a rolling mean of the longest
+    /// windows, and what was seen on the way; None where a window fits no
+    /// lane.
+    fn ratios<T: Sample>(
+        &self,
+        x: &ArrayViewD<'_, T>,
+        axis: usize,
+        alone: bool,
+    ) -> Option<(ArrayD<T>, Seen)> {
+        let n = *x.shape().get(axis)?;
+        rolling(n, self.short.min(self.long), 1)?;
+        // dascore divides one mean by the other: C-ordered where either is
+        let mut out = windows::made(x, axis, &rolling(n, self.longest(), 1)?);
+        let seen = Mutex::new(Seen {
+            finite: true,
+            largest: 0.0,
+            least: f64::INFINITY,
+        });
+        let buffers = || ();
+        slices_into(x, &mut out, axis, buffers, |(), lane, out| {
+            let lane = self.lane(lane, out, alone);
+            let mut seen = seen.lock().expect("no lane panics");
+            *seen = Seen {
+                finite: seen.finite && lane.finite,
+                largest: seen.largest.max(lane.largest),
+                least: seen.least.min(lane.least),
+            };
+        });
+        Some((out, seen.into_inner().expect("no lane panics")))
+    }
+
+    /// One lane's ratio into `out`.
+    fn lane<T: Sample>(&self, lane: &[T], out: &mut [T], alone: bool) -> Seen {
+        let finite = lane.iter().fold(true, |all, v| all & v.is_finite());
+        let zeroed = |v: &T| if v.is_finite() { *v } else { T::zero() };
+        let held: Option<Vec<T>> = (!finite).then(|| lane.iter().map(zeroed).collect());
+        let values = held.as_deref().unwrap_or(lane);
+        let of = |size| Means {
+            size,
+            scale: self.scale.unwrap_or(1.0),
+            sums: Sums::new(values, size),
+            marks: (!finite).then(|| Marks::new(lane, size, alone)),
+        };
+        let (mut short, mut long) = (of(self.short), of(self.long));
+        let mut least = f64::INFINITY;
+        // samples to the first whose windows are full
+        let mut empty = self.longest() - 1;
+        for (k, out) in out.chunks_mut(MADE).enumerate() {
+            let (short, long) = (short.after(k * MADE), long.after(k * MADE));
+            for ((o, short), long) in out.iter_mut().zip(short).zip(long) {
+                *o = T::narrow(short / long);
+            }
+            let unfilled = empty.min(out.len());
+            out[..unfilled].fill(T::nan());
+            empty -= unfilled;
+            let full = &long[unfilled..out.len()];
+            least = full.iter().fold(least, |least, v| least.min(v.abs()));
+        }
+        Seen {
+            finite,
+            largest: long.sums.largest,
+            least,
         }
     }
 }
 
-/// The means of windows of `size` ending at each sample, over those that
-/// hold a sample not finite.
-fn marked<T: Sample>(
-    lane: ArrayView1<'_, T>,
-    mut means: ArrayViewMut1<'_, f64>,
+/// What a lane's ratio, or every lane's, showed: whether its samples are
+/// finite, the largest magnitude of those that are, and the least of its
+/// long-term means.
+struct Seen {
+    finite: bool,
+    largest: f64,
+    least: f64,
+}
+
+/// The means of a lane's windows of `size` samples, times `scale`.
+struct Means<'a, T> {
+    size: usize,
+    scale: f64,
+    sums: Sums<'a, T>,
+    marks: Option<Marks<'a, T>>,
+}
+
+impl<T: Sample> Means<'_, T> {
+    /// Those of the windows ending at sample `from` and after it, `MADE` at
+    /// a time.
+    fn after(&mut self, from: usize) -> &[f64; MADE] {
+        if from > 0 {
+            self.sums.advance();
+        }
+        let means = self.sums.made();
+        means.iter_mut().for_each(|sum| *sum /= self.size as f64);
+        if let Some(marks) = &mut self.marks {
+            marks.over(from, means);
+        }
+        means.iter_mut().for_each(|mean| *mean *= self.scale);
+        means
+    }
+}
+
+/// The samples not finite of the window of `size` ending at each sample of
+/// a lane in turn: how many are NaN (infinities too where `alone`),
+/// infinity and its opposite.
+struct Marks<'a, T> {
+    lane: &'a [T],
     size: usize,
     alone: bool,
-) {
-    // how many samples in the window are NaN, infinity and its opposite
-    let mut held = [0usize; 3];
-    let kind = |v: T| match v {
-        v if v.is_finite() => None,
-        v if v.is_nan() || alone => Some(0),
-        v => Some(if v > T::zero() { 1 } else { 2 }),
-    };
-    for at in 0..lane.len() {
-        if let Some(k) = kind(lane[at]) {
-            held[k] += 1;
+    held: [usize; 3],
+}
+
+impl<'a, T: Sample> Marks<'a, T> {
+    fn new(lane: &'a [T], size: usize, alone: bool) -> Marks<'a, T> {
+        Marks {
+            lane,
+            size,
+            alone,
+            held: [0; 3],
         }
-        if at >= size
-            && let Some(k) = kind(lane[at - size])
-        {
-            held[k] -= 1;
-        }
-        if at + 1 >= size {
-            match held {
+    }
+
+    /// The means of the windows ending at sample `from` and after it, over
+    /// those that hold a sample not finite.
+    fn over(&mut self, from: usize, means: &mut [f64]) {
+        let kind = |v: T| match v {
+            v if v.is_finite() => None,
+            v if v.is_nan() || self.alone => Some(0),
+            v => Some(if v > T::zero() { 1 } else { 2 }),
+        };
+        for (mean, at) in means.iter_mut().zip(from..self.lane.len()) {
+            if let Some(k) = kind(self.lane[at]) {
+                self.held[k] += 1;
+            }
+            if at >= self.size
+                && let Some(k) = kind(self.lane[at - self.size])
+            {
+                self.held[k] -= 1;
+            }
+            match self.held {
                 [0, 0, 0] => {}
-                [0, _, 0] => means[at] = f64::INFINITY,
-                [0, 0, _] => means[at] = f64::NEG_INFINITY,
-                _ => means[at] = f64::NAN,
+                [0, _, 0] => *mean = f64::INFINITY,
+                [0, 0, _] => *mean = f64::NEG_INFINITY,
+                _ => *mean = f64::NAN,
             }
         }
     }
@@ -289,7 +374,7 @@ fn recursion<T: Sample>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::arr2;
+    use ndarray::{Array2, ShapeBuilder, arr2};
 
     #[test]
     fn samples_not_finite_reach_their_windows() {
@@ -313,5 +398,60 @@ mod tests {
         assert_eq!(shown(true), format!("{:?}", Some(&expected[..])));
         let none = Stalta { long: 8, ..op };
         assert!(none.ratio_any(&x.view(), 1, false).is_none());
+    }
+
+    #[test]
+    fn the_ratio_lies_as_dascores() {
+        // numpy divides a mean whose first windows are incomplete, so C-ordered
+        let x = Array2::from_shape_fn((3, 4).f(), |(i, j)| (i + j) as f64).into_dyn();
+        let strides = |long| {
+            let op = Stalta {
+                short: 1,
+                long,
+                scale: None,
+            };
+            op.ratio_any(&x.view(), 1, false)
+                .unwrap()
+                .strides()
+                .to_vec()
+        };
+        assert_eq!((strides(2), strides(1)), (vec![4, 1], vec![1, 3]));
+    }
+
+    #[test]
+    fn an_event_is_gone_with_its_windows() {
+        // noise about one, an event a hundred thousand times it, and a gap
+        let value = |(i, lane): (usize, usize)| match (i, lane) {
+            (900, 1) => f64::NAN,
+            (400..450, _) => ((i * 7919 + lane) % 1000) as f64 * 100.0 + 1e4,
+            _ => ((i * 7919 + lane) % 1000) as f64 * 1e-3 + 0.1,
+        };
+        let x = Array2::from_shape_fn((2000, 3), value);
+        let op = Stalta {
+            short: 7,
+            long: 600,
+            scale: Some(2.0),
+        };
+        let along = x.t().as_standard_layout().into_owned().into_dyn();
+        let along = op.ratio_any(&along.view(), 1, false).unwrap();
+        let across = op.ratio_any(&x.view().into_dyn(), 0, false).unwrap();
+        for ((i, lane), _) in x.indexed_iter() {
+            let found = along[[lane, i]];
+            assert_eq!(found.to_bits(), across[[i, lane]].to_bits());
+            let mean = |size: usize| {
+                let start = (i + 1).checked_sub(size)?;
+                let window = x.slice(ndarray::s![start..=i, lane]);
+                Some(window.iter().sum::<f64>() / size as f64)
+            };
+            match mean(op.long).and_then(|long| Some(mean(op.short)? / long)) {
+                Some(ratio) if !ratio.is_nan() => {
+                    assert!(
+                        (found / ratio - 1.0).abs() < 1e-12,
+                        "{lane} {i}: {found} {ratio}"
+                    )
+                }
+                _ => assert!(found.is_nan(), "{lane} {i}: {found}"),
+            }
+        }
     }
 }

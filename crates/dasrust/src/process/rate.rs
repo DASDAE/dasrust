@@ -152,7 +152,7 @@ fn spacing(coord: &NumericCoord, step: Num) -> Result<f64> {
 
 /// A step as a number: a duration in seconds, as numpy divides it by one,
 /// and any other as it is.
-fn seconds(step: Num) -> Result<f64> {
+pub(super) fn seconds(step: Num) -> Result<f64> {
     const SECOND: i128 = 1_000_000_000_000_000_000;
     let Num::Time(ticks, ty) = step else {
         return Ok(step.as_f64());

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dasrust_core::catalog::residual::Residuals;
 use dasrust_core::catalog::view::{Memory, Spec, View};
 use dasrust_core::index::union::{Origin, Part, path_of, union};
+use dasrust_core::path::posix;
 use dasrust_core::plan::derived::identity;
 use dasrust_core::relation::{AttrValues, Relation};
 use pyo3::PyTraverseError;
@@ -98,10 +99,11 @@ fn part_of<'py>(py: Python<'py>, s: &Bound<'py, State>) -> PyResult<Taken<'py>> 
     Ok(((*rows).clone(), rows, root, held))
 }
 
-/// The folder a state's relative paths are under.
+/// The folder a state's relative paths are under, as `as_posix()` spells
+/// it; none for a spool of one file, which states the path it was given.
 fn root_of(s: &State) -> Option<String> {
     match &s.source {
-        Source::Directory(dir) => Some(dir.root.to_string_lossy().to_string()),
+        Source::Directory(dir) if dir.file.is_none() => Some(posix(&dir.root)),
         _ => None,
     }
 }

@@ -26,7 +26,7 @@ use dasrust_core::values::{CoordDType, DType, Opaque};
 
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, at};
 use crate::patch::Patch;
 use detect::{Snapped, detect, reader_of};
 
@@ -103,12 +103,8 @@ fn open(path: &Path) -> Result<File> {
     match File::open(&absolute).map_err(refused)? {
         Some(file) => Ok(file),
         None => {
-            // the file's own error, which names it, else an HDF5 file past a
-            // userblock
-            let named = |e: std::io::Error| {
-                std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))
-            };
-            std::fs::File::open(&absolute).map_err(named)?;
+            // the file's own error, else an HDF5 file past a userblock
+            std::fs::File::open(&absolute).map_err(|e| at(path, e))?;
             let why = "an HDF5 file after a userblock".into();
             Err(unsupported(path, why))
         }

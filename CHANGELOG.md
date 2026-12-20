@@ -32,6 +32,8 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: `Error::Declined` reads as a sentence where a native reader declines a file over one of the engine's refusals (#31). The engine's message is filled, as for a miniSEED 3 file whose time grid passes the `datetime64[ns]` range; it showed the message's template and arguments. An AP Sensing file whose positions lie further apart than their integer type holds is declined for `positions whose span wraps`; it showed the refusal's Rust debug form.
 - `Patch::stft` and `istft`: dascore's methods of those names, for real data along one dimension.
 - `Patch::correlate`: dascore's method of that name, with sources among the patch's own traces.
+- Fixed: a damaged record in a merged patch raises `Error::Declined`, naming the file and what is wrong in it. The error said that dascore reads a part of the array, where a later read of the same file had succeeded.
+- Fixed: merging, loading and reading the merged patch of a recording of many pieces took time with the square of their number. 100,000 miniSEED records of one channel merge and load in seconds.
 - `array`, `times` and `durations`: the coordinate of an array's labels, evenly spaced ones of one dimension held as their grid (#35).
 - `same_coords`: whether two coordinate managers are equal, as dascore's `==` compares them (#35).
 - `set_threads`: the size of the engine's pool, set before it starts (#35).

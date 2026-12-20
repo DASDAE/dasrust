@@ -213,26 +213,6 @@ pub(crate) fn array_json(descr: &str, n: usize, bytes: &[u8]) -> Json {
     ])
 }
 
-/// `fold_origin_ids`: the distinct origins in the order first met, one
-/// kept as it is, several hashed together, none empty.
-#[cfg(feature = "spool")]
-pub(crate) fn folded(origins: &[&str]) -> String {
-    let mut seen: Vec<&str> = vec![];
-    for &o in origins {
-        if !o.is_empty() && !seen.contains(&o) {
-            seen.push(o);
-        }
-    }
-    match seen[..] {
-        [] => String::new(),
-        [one] => one.to_string(),
-        _ => h(
-            "origin-fold",
-            Json::List(seen.into_iter().map(Json::str).collect()),
-        ),
-    }
-}
-
 /// `operation_id(name, params)`, the params a dict: a name given twice
 /// holds its last value, as a call's keywords would.
 fn operation(name: &str, given: Vec<(String, Json)>) -> String {

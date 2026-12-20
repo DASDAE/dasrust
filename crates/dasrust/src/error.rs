@@ -142,6 +142,12 @@ impl From<std::io::Error> for Error {
     }
 }
 
+/// An error of the file system's, naming the file.
+#[cfg(feature = "readers")]
+pub(crate) fn at(path: &std::path::Path, error: std::io::Error) -> std::io::Error {
+    std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

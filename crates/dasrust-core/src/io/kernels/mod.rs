@@ -172,13 +172,11 @@ pub fn kernel(format: &str, version: &str) -> Option<&'static dyn Kernel> {
 
 /// A file a fill reads, opened at most once each way while it is held: as
 /// bytes, for plain reads by the offsets its sources record, with its stat
-/// then; and parsed, for its kernel, once it parses. And why its kernel's
-/// last read of it failed, until asked.
+/// then; and parsed, for its kernel, once it parses.
 #[derive(Default)]
 struct Opened {
     plain: OnceLock<Option<(std::fs::File, Stat, Option<Identity>)>>,
     parsed: OnceLock<Arc<File>>,
-    failed: Mutex<Option<Failure>>,
 }
 
 /// Why a kernel did not read a stored array: its file could not be opened,
@@ -268,13 +266,6 @@ impl Natives {
         }
     }
 
-    /// Why the last read of a stored array at a path failed, if it did and
-    /// the file is still held; asked once.
-    pub fn failure(&self, path: &Path) -> Option<Failure> {
-        let opened = locked(&self.held).files.get(path)?.0.clone();
-        locked(&opened.failed).take()
-    }
-
     /// The fill's file at a path, opened or not.
     fn opened(&self, path: &Path) -> Arc<Opened> {
         locked(&self.held).get(path)
@@ -342,22 +333,17 @@ impl Natives {
             .any(|(f, v)| *f == format && **v == *stored.version);
         ours.then(|| kernel(&format, &stored.version)).flatten()
     }
-}
 
-impl Readers for Natives {
-    fn claims(&self, stored: &Stored) -> bool {
-        self.kernel_of(stored).is_some()
-    }
-
-    fn read(
+    /// `Readers::read`, or why it read nothing.
+    pub fn attempt(
         &self,
         stored: &Stored,
         windows: &[(i64, i64)],
         extent: &[i64],
         out: &mut [u8],
-    ) -> bool {
+    ) -> std::result::Result<(), Failure> {
         let Some(kernel) = self.kernel_of(stored) else {
-            return false;
+            return Err(Failure::Declined("no native reader reads it".into()));
         };
         let windows: Vec<(u64, u64)> = windows
             .iter()
@@ -374,16 +360,27 @@ impl Readers for Natives {
             let read = kernel.read(&file, &stored.key, &windows, &stored.dtype, out);
             read.map_err(|why| Failure::Declined(why.0))
         };
-        let done = self.plain(stored, &windows, &extent, out) || {
-            let failed = parsed(out).err();
-            let read = failed.is_none();
-            *locked(&self.opened(path).failed) = failed;
-            read
-        };
-        if done {
-            READS.fetch_add(1, Ordering::Relaxed);
+        if !self.plain(stored, &windows, &extent, out) {
+            parsed(out)?;
         }
-        done
+        READS.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+impl Readers for Natives {
+    fn claims(&self, stored: &Stored) -> bool {
+        self.kernel_of(stored).is_some()
+    }
+
+    fn read(
+        &self,
+        stored: &Stored,
+        windows: &[(i64, i64)],
+        extent: &[i64],
+        out: &mut [u8],
+    ) -> bool {
+        self.attempt(stored, windows, extent, out).is_ok()
     }
 }
 

@@ -8,7 +8,7 @@
 //! keep dascore from its rows, members whose runs make them from their rows
 //! merge from the rows as their patches would (`made`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -23,7 +23,7 @@ use dasrust_core::index::base::Directory;
 use dasrust_core::lazy::chunk::{Kept, Stores};
 use dasrust_core::lazy::columns::{Coded, Ints};
 use dasrust_core::lazy::laid::Laid;
-use dasrust_core::values::ids::{blake, json::Json, read::derive};
+use dasrust_core::values::ids::{blake, read::derive};
 
 use dasrust_core::lazy::rows::Rows;
 use dasrust_core::lazy::source::{Layout, OnChange, Stat, Stored};
@@ -1159,21 +1159,7 @@ fn result_ids<'py>(
             .getattr("hex")?
             .extract()?,
     };
-    // the distinct origins in the order first met
-    let mut seen = HashSet::new();
-    let distinct: Vec<&str> = members
-        .iter()
-        .filter_map(|m| held(origins, m.row))
-        .filter(|o| seen.insert(*o))
-        .collect();
-    let origin_id = match distinct[..] {
-        [] => String::new(),
-        [one] => one.to_string(),
-        _ => blake::h(
-            "origin-fold",
-            Json::List(distinct.iter().map(|x| Json::str(*x)).collect()),
-        ),
-    };
+    let origin_id = blake::folded(members.iter().filter_map(|m| held(origins, m.row)));
     let out = PyDict::new(py);
     out.set_item("origin_id", origin_id)?;
     out.set_item("data_id", data_id)?;

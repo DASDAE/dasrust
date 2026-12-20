@@ -3,6 +3,8 @@
 //! relative selection cut to an envelope between two samples of its
 //! lattice. A row whose lattice is not known is kept.
 
+use std::collections::HashSet;
+
 use arrow_array::Array;
 
 use crate::coords::lattice::tick_label;
@@ -35,7 +37,7 @@ pub fn kept(rel: &Relation, known: &[&str]) -> Vec<bool> {
 /// the name: the index holds only such a coordinate's ends, so whether the
 /// selection emptied one is judged by its labels as it loads.
 pub fn stepless<'a>(rel: &Relation, names: &[&'a str]) -> Vec<(usize, &'a str)> {
-    let mut out = vec![];
+    let (mut out, mut met) = (vec![], HashSet::new());
     for &name in names {
         for col in rel.coords_named(name) {
             for i in (0..rel.len()).filter(|&i| col.held(i) && rel.rows.modified.value(i)) {
@@ -45,7 +47,7 @@ pub fn stepless<'a>(rel: &Relation, names: &[&'a str]) -> Vec<(usize, &'a str)> 
                     Some(_) => false,
                 };
                 let placed = col.dims.is_valid(i) && !col.dims.value(i).is_empty();
-                if stepless && placed && !out.contains(&(i, name)) {
+                if stepless && placed && met.insert((i, name)) {
                     out.push((i, name));
                 }
             }

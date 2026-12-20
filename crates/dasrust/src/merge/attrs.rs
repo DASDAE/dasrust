@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::plan::output::Conflict;
+use dasrust_core::values::ids::folded;
 use dasrust_core::values::text::py_list;
 
 use crate::attrs::{Attrs, Value, base_attrs};
@@ -120,8 +121,7 @@ fn missing(value: &Value) -> bool {
 
 /// The members' origins folded (`fold_origin_ids`).
 fn origin(members: &[&Attrs]) -> String {
-    let origins: Vec<&str> = members.iter().map(|a| text(a, "origin_id")).collect();
-    ids::folded(&origins)
+    folded(members.iter().map(|a| text(a, "origin_id")))
 }
 
 /// The merge's data id, derived from each member's (`result_ids`); empty

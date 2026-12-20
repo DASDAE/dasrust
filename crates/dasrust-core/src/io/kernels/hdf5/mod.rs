@@ -118,7 +118,6 @@ pub fn keyed_window(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::time::{Duration, SystemTime};
 
     use super::*;
@@ -180,18 +179,13 @@ mod tests {
         out.fill(0xbb);
         assert!(!readers.read(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out));
         assert_eq!(out, [0xbb; 4]);
-        // why, asked once
-        let path = Path::new(&*stored.path);
+        let changed = readers.attempt(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out);
         let why = "a file changed since it was read";
-        assert!(matches!(readers.failure(path), Some(Failure::Declined(w)) if w == why));
-        assert!(readers.failure(path).is_none());
-        // a file that is not there, whose error is kept
+        assert!(matches!(changed, Err(Failure::Declined(w)) if w == why));
+        // a file that is not there
         stored.path = format!("{}.missing", stored.path).into();
-        assert!(!readers.read(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out));
-        let missing = readers.failure(Path::new(&*stored.path));
-        assert!(
-            matches!(missing, Some(Failure::Io(e)) if e.kind() == std::io::ErrorKind::NotFound)
-        );
+        let missing = readers.attempt(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out);
+        assert!(matches!(missing, Err(Failure::Io(e)) if e.kind() == std::io::ErrorKind::NotFound));
     }
 
     #[test]

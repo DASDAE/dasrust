@@ -80,12 +80,16 @@ fn extreme(a: Option<Bound>, b: Option<Bound>, least: bool) -> Option<Option<Bou
     Some(Some(if first { x.clone() } else { y.clone() }))
 }
 
-/// The distinct values a set of cells states, nulls left out.
+/// The distinct values a set of cells states, nulls left out, to the
+/// second: whether they agree is all that is asked of them.
 fn distinct<T: PartialEq + Clone>(values: impl Iterator<Item = Option<T>>) -> Vec<T> {
     let mut out: Vec<T> = vec![];
     for v in values.flatten() {
         if !out.contains(&v) {
             out.push(v);
+        }
+        if out.len() > 1 {
+            break;
         }
     }
     out

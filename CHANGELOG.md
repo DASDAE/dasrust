@@ -36,6 +36,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `Patch::correlate`: dascore's method of that name, with sources among the patch's own traces.
 - Fixed: a damaged record in a merged patch raises `Error::Declined`, naming the file and what is wrong in it. The error said that dascore reads a part of the array, where a later read of the same file had succeeded.
 - Fixed: merging, loading and reading the merged patch of a recording of many pieces took time with the square of their number. 100,000 miniSEED records of one channel merge and load in seconds.
+- Fixed: a `Spool` of patches read from files no longer keeps every member's samples once they are used. The patch `get` or `iter` hands out keeps them: a second `get` reads the file again, so keep the patch. Members in memory are shared as before.
 - `array`, `times` and `durations`: the coordinate of an array's labels, evenly spaced ones of one dimension held as their grid (#35).
 - `same_coords`: whether two coordinate managers are equal, as dascore's `==` compares them (#35).
 - `set_threads`: the size of the engine's pool, set before it starts (#35).

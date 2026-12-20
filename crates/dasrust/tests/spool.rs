@@ -98,6 +98,9 @@ fn members_are_the_patches_in_order() {
     assert_eq!(stations(&spool)[..2], ["ANMO", "COLA"]);
     let first = spool.get(0).unwrap();
     assert_eq!(first.view::<f32>().unwrap()[[0, 1]], 1.0);
+    // the samples given, not a copy
+    let at = |patch: &Patch| patch.view::<f32>().unwrap().as_ptr();
+    assert_eq!(at(&first), at(&patches[0]));
     let (kind, message) = refusal(spool.get(6));
     assert_eq!(kind, Kind::Index);
     assert_eq!(message, "index of [6] is out of bounds for spool.");

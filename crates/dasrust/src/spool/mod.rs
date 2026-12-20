@@ -168,7 +168,7 @@ impl Source for Patches {
         let k = row.checked_sub(1).and_then(|k| usize::try_from(k).ok());
         let found = k.and_then(|k| self.0.get(k));
         found
-            .cloned()
+            .map(Patch::handed_out)
             .ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))
     }
 
@@ -327,6 +327,11 @@ impl Spool {
     /// `spool[i]` raises, and naming the file and the patch where its file,
     /// rewritten in its format since its index was updated, no longer holds
     /// it. A file of another format now is `Error::Declined`.
+    ///
+    /// The samples of a member of a file are kept by the patch returned,
+    /// not by the spool: the next `get` gives a patch that reads them again
+    /// when it is viewed, so keep the patch to use them twice. A member
+    /// already in memory when it was asked for shares its samples.
     pub fn get(&self, index: usize) -> Result<Patch> {
         let rows = self.realized()?;
         if index >= rows.len() {
@@ -336,7 +341,8 @@ impl Spool {
         self.member(&rows, index)
     }
 
-    /// The members in order, each made as it is reached. A missing member
+    /// The members in order, each made as it is reached, one of a file
+    /// keeping the samples it reads itself, as `get`'s does. A missing member
     /// (`get`'s `Kind::MissingPatch`) is skipped, as dascore's iteration
     /// skips it, but with no warning, where dascore warns "Skipping patch
     /// at index k (see #583)": the members given may be fewer than `len`.

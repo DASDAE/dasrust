@@ -164,6 +164,21 @@ fn a_step_that_has_run_lets_its_input_go() {
 }
 
 #[test]
+fn a_waiting_patch_says_what_computing_it_holds() {
+    let bytes = |p: &Patch| p.shape().iter().product::<usize>() * p.dtype().dtype.itemsize();
+    let made = patch(1000);
+    assert_eq!(made.working_bytes(), bytes(&made));
+    let waiting = counted(&made.set_backend(Backend::Lazy), &Arc::default());
+    let few = [("time", Samples::Range(Some(0), Some(10)))];
+    let part = waiting.iselect(&few).unwrap();
+    let held = bytes(&made) + bytes(&waiting);
+    assert_eq!(waiting.working_bytes(), held);
+    assert_eq!(part.working_bytes(), held);
+    waiting.load().unwrap();
+    assert_eq!(waiting.working_bytes(), bytes(&waiting));
+}
+
+#[test]
 fn a_refused_step_is_named() {
     let whole = range(0, 1, 4, None).unwrap();
     let coords = manager(&["x"], vec![("x", None, whole)]).unwrap();

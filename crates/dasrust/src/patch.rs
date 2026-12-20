@@ -206,6 +206,14 @@ impl Patch {
         self.0.data.is_pending()
     }
 
+    /// The bytes of samples in memory while those of this patch are
+    /// computed, at the step that takes and gives the most: what to go by
+    /// to compute several at once. A step may need as much again for its
+    /// work.
+    pub fn working_bytes(&self) -> usize {
+        self.0.data.working_bytes()
+    }
+
     /// The same patch over `data`, the same samples held another way.
     fn over(&self, data: Data) -> Patch {
         Patch(Arc::new(Inner {

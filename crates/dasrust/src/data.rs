@@ -626,6 +626,17 @@ impl Data {
         matches!(self.origin, Origin::Step(_)) && !self.is_loaded()
     }
 
+    /// The bytes of samples in memory while these are computed, at the step
+    /// that takes and gives the most; their own where none waits.
+    pub fn working_bytes(&self) -> usize {
+        let bytes =
+            |data: &Data| data.shape.iter().product::<usize>() * data.dtype().dtype.itemsize();
+        let step = locked(&self.loaded.step).clone();
+        let inputs = step.iter().flat_map(|step| &step.inputs);
+        let held = bytes(self) + inputs.clone().map(bytes).sum::<usize>();
+        inputs.map(Data::working_bytes).fold(held, usize::max)
+    }
+
     /// `floats`, and complex samples as they are.
     pub(crate) fn numbers(&self) -> Result<(Dense, Float)> {
         fn held<T: Sample>(data: &Data) -> Result<Dense>

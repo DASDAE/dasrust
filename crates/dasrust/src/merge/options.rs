@@ -44,13 +44,13 @@ pub struct Merge {
     /// one even grid of its merged patch, counted over the whole of it and
     /// not at a seam alone; None, the default and dascore's rule, for any
     /// number. A member that touches the ones before it, but whose labels
-    /// no grid would keep so near, starts a patch of its own. So of files
-    /// whose steps differ slightly, as those of a clock that drifts do,
-    /// those join that fit one step: under a small number, a recording
-    /// whose drift changes from day to day stays apart day by day, as two
-    /// days of 100 Hz fit within a fifth of a step only where their steps
-    /// agree to some 7 parts in 10^8. `Spool::label_shifts` gives how far
-    /// labels were moved.
+    /// no even grid from the patch's first label would keep so near, starts
+    /// a patch of its own. So of files whose steps differ slightly, as
+    /// those of a clock that drifts do, those join that fit one step: under
+    /// a small number, a recording whose drift changes from day to day
+    /// stays apart day by day, as two days of 100 Hz fit within a fifth of
+    /// a step only where their steps agree to some 7 parts in 10^8.
+    /// `Spool::label_shifts` gives how far labels were moved.
     pub max_drift: Option<f64>,
     /// The length of the windows each stretch is cut into; None, the
     /// default, for one patch of it.

@@ -9,8 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dasrust::{
-    Coordinate, Decode, End, Error, Kind, Merge, Open, Patch, Query, Range, Spool, Tolerance,
-    Value, coordinates, read,
+    Coordinate, Decode, End, Error, Kind, Merge, Mseed, Open, Patch, Query, Range, Samples, Spool,
+    Tolerance, Value, coordinates, read,
 };
 
 /// `tests/data/mseed_small.py` writes it: two stations of 300 samples at
@@ -512,6 +512,10 @@ fn a_directory_merges_as_a_spool_of_its_members_does() {
     let wide = spool.merge_with("time", &joined).unwrap();
     assert_eq!(wide.len().unwrap(), 2);
     same_members(&wide, &memory.merge_with("time", &joined).unwrap());
+    // and stations merge apart by their labels as by their tags
+    let by = Merge::default().group(["station"]);
+    let apart = spool.merge_with("time", &by).unwrap();
+    same_members(&apart, &merged);
     // so does the spool of an open that read nothing
     let reopened = Spool::open(&dir).unwrap();
     assert_eq!(reopened.scanned(), 0);
@@ -617,4 +621,29 @@ fn an_unwritable_directory_is_indexed_in_the_map_given() {
         .filter(|n| n.starts_with(".dasrust_index_") && n.ends_with(".sqlite3"))
         .collect();
     assert_eq!(held.len(), 1, "{held:?}");
+}
+
+/// Patches of two stations, whose index rows state the first and the last
+/// label only, merge by the labels their files hold.
+#[test]
+fn files_of_several_stations_merge_by_their_labels() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dasrust-index-labels");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let [whole] = <[Patch; 1]>::try_from(read(MSEED).unwrap()).unwrap();
+    for (k, rows) in [(0, 2), (1, 2), (2, 1)] {
+        let time = Samples::Range(Some(100 * k), Some(100 * k + 100));
+        let channel = Samples::Range(Some(0), Some(rows));
+        let part = whole
+            .iselect(&[("time", time), ("channel", channel)])
+            .unwrap();
+        let path = dir.join(format!("{k}.mseed"));
+        part.write_mseed(&path, &Mseed::default()).unwrap();
+    }
+    let by = Merge::default().group(["station"]);
+    let merged = Spool::open(&dir).unwrap().merge_with("time", &by).unwrap();
+    let shapes: Vec<_> = (merged.load_all().unwrap().iter())
+        .map(|p| p.shape().to_vec())
+        .collect();
+    assert_eq!(shapes, [[2, 200], [1, 100]]);
 }

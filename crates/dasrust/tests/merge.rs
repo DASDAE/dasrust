@@ -6,8 +6,8 @@
 #![cfg(feature = "spool")]
 
 use dasrust::{
-    Attrs, Conflict, Data, Error, Kind, Label, Labels, MAX_SHIFT, Merge, Missing, Patch, Query,
-    Range, Ratio, Result, Samples, Spool, Tolerance, Value, coordinate, exact_time, labels,
+    Attrs, Conflict, Data, End, Error, Kind, Label, Labels, MAX_SHIFT, Merge, Missing, Patch,
+    Query, Range, Ratio, Result, Samples, Spool, Tolerance, Value, coordinate, exact_time, labels,
     manager, range,
 };
 
@@ -574,6 +574,119 @@ fn a_merge_is_one_by_the_default_options() {
         shapes(&merge_by(&parts, &stated).unwrap()),
         [[1, 20], [1, 10]]
     );
+}
+
+/// A `(channel, time)` patch of these stations' channels, with no attrs: `n`
+/// samples from sample `start` of a 100 Hz grid, `late` nanoseconds after
+/// it, each valued by its sample number and its station.
+fn network(stations: &[&str], start: i64, n: usize, late: i64) -> Patch {
+    let time = exact_time(T0 + start * STEP + late, Ratio::from(STEP as i128), n).unwrap();
+    let channel = range(0i64, 1, stations.len(), None).unwrap();
+    let coords = vec![
+        ("channel", None, channel),
+        ("time", None, time),
+        ("station", Some("channel"), labels(stations).unwrap()),
+    ];
+    let valued = |station: &&str| {
+        let base = 1000 * i64::from(station.as_bytes()[0]);
+        (start..start + n as i64).map(move |k| (base + k) as f32)
+    };
+    let values: Vec<f32> = stations.iter().flat_map(valued).collect();
+    Patch::new(
+        Data::from_vec(values, vec![stations.len(), n]).unwrap(),
+        manager(&["channel", "time"], coords).unwrap(),
+        Attrs::new(),
+    )
+    .unwrap()
+}
+
+/// The stations of each patch and the first and last of its samples.
+fn held(patches: &[Patch]) -> Vec<(String, usize, f32, f32)> {
+    let one = |patch: &Patch| {
+        let station = patch.coordinate("station").unwrap().labels().unwrap();
+        let Some(Labels::Text(names)) = station else {
+            panic!("text");
+        };
+        let values = samples(patch);
+        let n = patch.shape()[1];
+        (names.concat(), n, values[0], *values.last().unwrap())
+    };
+    patches.iter().map(one).collect()
+}
+
+/// Stations that start within a fifth of a step of each other, or half a
+/// second apart, each merge whole, as their labels tell them apart (#41).
+#[test]
+fn stations_merge_apart_by_their_labels() {
+    let stations = [("A", 0), ("B", 2_000_000), ("C", 500_000_000)];
+    let halves = [0, 100];
+    let parts: Vec<Patch> = (halves.iter())
+        .flat_map(|&from| stations.map(|(name, late)| network(&[name], from, 100, late)))
+        .collect();
+    let by = Merge::default().group(["station"]);
+    let out = merge_by(&parts, &by).unwrap();
+    assert!(out.iter().all(|patch| !patch.is_loaded()));
+    let expected = [("A", 65_000.0), ("B", 66_000.0), ("C", 67_000.0)]
+        .map(|(name, first)| (name.to_string(), 200, first, first + 199.0));
+    assert_eq!(held(&out), expected);
+    // and merged again, over the first merge's members
+    let again = Spool::new(parts.clone())
+        .and_then(|spool| spool.merge_with("time", &by)?.merge_with("time", &by))
+        .unwrap();
+    let again: Vec<Patch> = again.iter().collect::<Result<_>>().unwrap();
+    assert_eq!(held(&again), expected);
+}
+
+/// The labels of a patch count as one: those of other stations between the
+/// same first and last, in another order, or fewer, stay apart.
+#[test]
+fn patches_of_several_stations_merge_by_all_their_labels() {
+    let by = Merge::default().group(["station"]);
+    let merged = |then: &[&str]| {
+        let parts = [
+            network(&["A", "B", "D"], 0, 100, 0),
+            network(then, 100, 100, 0),
+        ];
+        shapes(&merge_by(&parts, &by).unwrap())
+    };
+    assert_eq!(merged(&["A", "B", "D"]), [[3, 200]]);
+    for other in [["A", "C", "D"], ["B", "A", "D"]] {
+        assert_eq!(merged(&other), [[3, 100], [3, 100]]);
+    }
+    assert_eq!(merged(&["A", "D"]), [[3, 100], [2, 100]]);
+    // a selection's labels are those it keeps
+    let parts = [
+        network(&["A", "B", "D"], 0, 100, 0),
+        network(&["A", "B", "C"], 100, 100, 0),
+    ];
+    let spool = Spool::new(parts).unwrap();
+    for (last, shape) in [(1, vec![vec![2, 200]]), (2, vec![vec![3, 100]; 2])] {
+        let rows = Query::Range(Range::new(End::Int(0), End::Int(last)));
+        for kept in [
+            spool.select(&[("channel", rows)]),
+            spool.iselect(&[("channel", Samples::Range(Some(0), Some(last + 1)))]),
+        ] {
+            let kept = kept.unwrap().merge_with("time", &by).unwrap();
+            let kept: Vec<Patch> = kept.iter().collect::<Result<_>>().unwrap();
+            assert_eq!(shapes(&kept), shape);
+        }
+    }
+}
+
+/// Labels and attrs may be named together; an attr that is not named is one
+/// members must agree on, as ever.
+#[test]
+fn labels_and_attrs_group_together() {
+    let shot = |patch: Patch, k: i64| patch.update_attrs([("shot", k)]).unwrap();
+    let parts = [
+        shot(network(&["A"], 0, 100, 0), 1),
+        shot(network(&["A"], 100, 100, 0), 1),
+        shot(network(&["A"], 200, 100, 0), 2),
+    ];
+    let out = merge_by(&parts, &Merge::default().group(["shot", "station"])).unwrap();
+    assert_eq!(shapes(&out), [[1, 200], [1, 100]]);
+    let out = merge_by(&parts, &Merge::default().group(["station"]));
+    assert!(out.unwrap_err().to_string().contains("shot"));
 }
 
 /// A seam a step and a third wide joins under a `max_shift` past a third,

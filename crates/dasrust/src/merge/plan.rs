@@ -10,16 +10,18 @@ use std::sync::Arc;
 
 use dasrust_core::assemble::over::Over;
 use dasrust_core::assemble::{self, collapse};
+use dasrust_core::coords::Coord;
 use dasrust_core::error::{Error as CoreError, Kind, Result as CoreResult};
 use dasrust_core::plan::along::Units;
+use dasrust_core::plan::cells::frame_columns;
 use dasrust_core::plan::chunk::{self, Args, Host, Length, PartInfo};
 use dasrust_core::plan::derived;
 use dasrust_core::plan::labels::stepless_rows;
 use dasrust_core::plan::output::Mode;
 use dasrust_core::plan::report::{LabelKind, Tolerances};
 use dasrust_core::plan::seams::Tolerance;
-use dasrust_core::relation::Relation;
 use dasrust_core::relation::defs::RunRow;
+use dasrust_core::relation::{CoordCol, Family, Relation};
 use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::Column;
 
@@ -27,7 +29,7 @@ use super::Merge;
 use super::options::Resolved;
 use super::windows::{Unread, Windows};
 use crate::error::{Error, Result};
-use crate::spool::{Planning, Spool, token};
+use crate::spool::{Planning, Spool, Stated, stated, token};
 
 /// dascore's `patch_kind_attrs`: attrs patches of one kind share, which a
 /// merge never joins across.
@@ -68,14 +70,20 @@ pub(crate) fn planned(
         None => HashMap::new(),
     };
     let stale: Vec<String> = over.trimmed(&residuals).into_iter().collect();
+    let (group, texts) = grouped(options.group.as_deref(), &over);
+    let apart = match texts.is_empty() {
+        true => vec![],
+        false => told_apart(&over, &parent, &texts, &stale)?,
+    };
     let kinds: Vec<String> = KINDS.iter().map(|k| k.to_string()).collect();
     let args = Args {
         name: dim,
         merge: windows.is_none(),
         keep_partial: windows.as_ref().is_some_and(|w| w.keep_partial),
         conflict: options.conflict,
-        group: options.group.as_deref(),
+        group: group.as_deref(),
         kind_names: &kinds,
+        apart: &apart,
         sampling_tolerance: SAMPLING_TOLERANCE,
         raise_missing: options.raise_missing,
         starts: &over.starts,
@@ -158,6 +166,91 @@ fn unstepped(
     rows.into_iter()
         .filter_map(|row| read(row).transpose())
         .collect()
+}
+
+/// The names a merge groups by: those the planner takes (the frame's
+/// columns, and names it refuses), and the text coordinates among them.
+fn grouped(names: Option<&[String]>, over: &Over<()>) -> (Option<Vec<String>>, Vec<String>) {
+    let Some(names) = names else {
+        return (None, vec![]);
+    };
+    let columns = frame_columns(&over.rel, &over.cands);
+    let text = |name: &String| over.rel.coords_named(name).any(|c| c.family == Family::Str);
+    let texts: Vec<String> = names.iter().filter(|x| text(x)).cloned().collect();
+    let framed = (names.iter()).filter(|x| columns.contains(x) || !texts.contains(x));
+    (Some(framed.cloned().collect()), texts)
+}
+
+/// The rows told apart by the labels of these text coordinates, all of a
+/// row's as one, those holding none together: dense codes, by row. Labels
+/// all alike are one label. A row's are read from its member where its
+/// envelope does not state them, once for the rows of one definition that
+/// no selection cuts (`stale` names the dimensions one does).
+fn told_apart(
+    over: &Over<()>,
+    parent: &Spool,
+    names: &[String],
+    stale: &[String],
+) -> Result<Vec<i64>> {
+    type Labels = Option<Arc<[Box<[u8]>]>>;
+    let rel = &over.rel;
+    let mut keys: Vec<Vec<Labels>> = vec![vec![]; rel.len()];
+    for name in names {
+        let cols: Vec<&CoordCol> = (rel.coords_named(name))
+            .filter(|c| c.family == Family::Str)
+            .collect();
+        let mut whole: HashMap<u32, Labels> = HashMap::new();
+        for (i, key) in keys.iter_mut().enumerate() {
+            let col = match stated(&cols, i) {
+                Stated::None => {
+                    key.push(None);
+                    continue;
+                }
+                Stated::One(label) => {
+                    key.push(Some([label.as_bytes().into()].into()));
+                    continue;
+                }
+                Stated::Unknown(col) => col,
+            };
+            let def = col.def.value(i);
+            let cut = col
+                .dims
+                .value(i)
+                .split(',')
+                .any(|d| stale.iter().any(|s| s == d));
+            let shared = !over.raw && !cut && rel.defs.get(def).data_id().is_some();
+            if let Some(labels) = whole.get(&def).filter(|_| shared) {
+                key.push(labels.clone());
+                continue;
+            }
+            let member = parent.member(rel, i)?;
+            let labels: Labels = match member.coords().entry(name).map(|e| &e.coord) {
+                Some(Coord::Text(text)) => {
+                    let labels = text.values();
+                    let alike = labels.windows(2).all(|pair| pair[0] == pair[1]);
+                    Some(
+                        labels[..if alike {
+                            1.min(labels.len())
+                        } else {
+                            labels.len()
+                        }]
+                            .into(),
+                    )
+                }
+                _ => None,
+            };
+            if shared {
+                whole.insert(def, labels.clone());
+            }
+            key.push(labels);
+        }
+    }
+    let mut seen = HashMap::new();
+    let code = |key| {
+        let next = seen.len() as i64;
+        *seen.entry(key).or_insert(next)
+    };
+    Ok(keys.into_iter().map(code).collect())
 }
 
 /// The planner's host without Python: dascore's defaults, and units read

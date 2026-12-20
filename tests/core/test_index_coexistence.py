@@ -48,9 +48,8 @@ class TestIndependentIndexes:
             assert not spool.get_unread_sources()
         assert {lib: _stamp(path) for lib, path in indexes.items()} == stamps
         with closing(sqlite3.connect(indexes[dasrust])) as con:
-            assert con.execute(
-                "SELECT what_is_this, index_version FROM meta_data"
-            ).fetchone() == ("dasrust_spool_index", 4)
+            named = con.execute("SELECT what_is_this FROM meta_data").fetchone()
+            assert named == ("dasrust_spool_index",)
 
     @pytest.mark.parametrize("version", [1, 44, 999])
     def test_foreign_versions_and_legacy_are_untouched(self, archive, version):

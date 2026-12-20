@@ -17,9 +17,9 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
+from dascore import patch_function
 from dascore.exceptions import CoordDataError, CoordError, ParameterError
 from dascore.units import get_quantity as q
-from dascore.utils.patch import _call_str
 from scipy.interpolate import interp1d
 from scipy.signal import (
     cheby1,
@@ -1215,6 +1215,12 @@ def _shown(change):
     return change.values if plain else "NumericCoord..."
 
 
+@patch_function()
+def update_coords(patch, **kwargs):
+    """A patch whose history ends with the call, as dascore spells one."""
+    return patch.new()
+
+
 def _updates(**changes):
     """Calls of `update_coords`, by what they change, each what a function of
     the patch gives, or None.
@@ -1225,9 +1231,9 @@ def _updates(**changes):
             given = change(patch)
             if rust is not None:
                 return rust.update_coords(patch, **given)
-            line = _call_str("update_coords", {k: _shown(v) for k, v in given.items()})
             out = patch.update_coords(**given)
-            return out.update_attrs(history=[*patch.attrs.history, line])
+            called = update_coords(patch, **{k: _shown(v) for k, v in given.items()})
+            return out.update_attrs(history=called.attrs.history)
 
         return call
 

@@ -147,7 +147,8 @@ impl Planned {
                 }
                 continue;
             }
-            let Some(c) = held else {
+            // (no range cuts text, so its row states its whole extent)
+            let Some(c) = held.filter(|c| c.family != Family::Str) else {
                 continue;
             };
             out.push(Trim {

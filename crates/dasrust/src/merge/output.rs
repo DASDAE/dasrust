@@ -58,8 +58,7 @@ pub(crate) fn assembled(
 }
 
 /// An output named by its first member: its data id, and its station's
-/// codes where it holds one of each, as a MiniSEED
-/// trace does.
+/// codes where it holds one of each, as a MiniSEED trace does.
 fn named(first: &Patch) -> Option<String> {
     let id = match first.attrs().get("data_id") {
         Some(Value::Str(id)) if !id.is_empty() => Some(format!("data id {id:?}")),

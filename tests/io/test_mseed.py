@@ -1219,6 +1219,40 @@ class TestKeys:
         (merged,) = dasrust.spool(tmp_path).update().chunk(time=None)
         np.testing.assert_array_equal(merged.data, np.concatenate(parts, axis=1))
 
+    @pytest.mark.parametrize("api", ["python", "rust"])
+    def test_every_row_of_a_cut_member(self, tmp_path, api):
+        """A member a merge cuts keeps each of its rows, not the first and
+        last, whose labels its row in the index states as their range.
+        """
+        for k in range(2):
+            raw = [
+                station(name, encoding="int32", seed=s, start=START + k * ms(5000))
+                for s, name in enumerate("ABC")
+            ]
+            write(tmp_path / f"{k}.mseed", b"".join(raw))
+        cut = {"time": (np.datetime64(START + ms(1000), "ns"), None)}
+        spool = dasrust.spool(tmp_path).update()
+        if api == "python":
+            once = spool.chunk(time=None)
+            again = once.select(**cut).chunk(time=None)
+            found = [np.asarray(p.data) for p in (*once, *again)]
+        else:
+            maps = dasrust.get_config().directory_index_map_dir
+            merge = ("merge", "time")
+            found = []
+            for after in ([merge], [merge, ("select", cut), merge]):
+                given = (tmp_path, [], False, maps, after, "iter")
+                found += _engine._rust_api.open_spool(*given)["answers"]
+            found = [p["data"] for p in found]
+        rows = [samples("int32", 600, seed=s) for s in range(3)]
+        whole = np.array([np.concatenate([row[:500], row]) for row in rows])
+        assert len(found) == 2
+        for data, start in zip(found, (0, 100), strict=True):
+            assert data.shape == (3, 1100 - start)
+            # either file's samples where the two overlap
+            apart = np.r_[start:500, 600:1100]
+            np.testing.assert_array_equal(data[:, apart - start], whole[:, apart])
+
     def test_codes_alike(self, tmp_path):
         """Two ids whose codes joined by dots are alike have a key each, where
         dascore gives the samples of the last for both.
@@ -1237,6 +1271,7 @@ class TestKeys:
     def test_a_file_that_grew(self, tmp_path, indexed):
         """A patch whose file holds another station in its place by the time
         its samples are read is refused, not given that station's (#103).
+        The kernel leaves the file to dascore's reader, which says so.
         """
         path = write(tmp_path / "x.mseed", station("B", seed=1))
 
@@ -1245,7 +1280,7 @@ class TestKeys:
 
         patch = opened()[0]
         write(path, station("B", seed=1) + station("A"))
-        with pytest.raises(Exception, match=r"x\.mseed.*has changed since.*Update"):
+        with pytest.raises(Exception, match="No patch named"):
             np.asarray(patch.data)
         (patch,) = opened()
         wanted = [samples("steim2", 600, seed=k) for k in range(2)]

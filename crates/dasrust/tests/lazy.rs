@@ -347,7 +347,7 @@ fn methods() -> Vec<Method> {
             p.stft("time", (0.5, "s"), &Default::default())?.istft()
         }),
         ("correlate", |p| {
-            p.correlate("channel", 0, &dasrust::Correlate::default().samples(true))
+            p.correlate("seed_id", 0, &dasrust::Correlate::default().samples(true))
         }),
     ]
 }

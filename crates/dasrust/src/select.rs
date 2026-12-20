@@ -295,7 +295,7 @@ fn by_value(name: &str, coord: &Coord, query: &Query) -> Result<(Coord, Picked)>
         (Coord::Numeric(c), Query::Labels(labels)) => among(name, c, labels),
         (Coord::Numeric(c), Query::Range(range)) => in_range(c, *range),
         (Coord::Text(_), Query::Range(range)) => match (range.start, range.stop) {
-            (End::Open, End::Open) => at(coord, (0..coord.length()? as i64).collect()),
+            (End::Open, End::Open) => Ok((coord.clone(), Picked::Slice(Slice::new(None, None)))),
             _ => Err(Error::select(
                 Kind::Coord,
                 "String coordinates do not support range selection. Ask for a label, a pattern \

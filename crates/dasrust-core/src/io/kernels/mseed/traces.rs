@@ -600,10 +600,9 @@ mod tests {
         );
         let keys: Vec<_> = groups.iter().map(|g| g.key(&segments)).collect();
         let shared = "v3:XX..HSF:0:1000:100:i@";
-        assert_eq!(
-            keys,
-            ["1002500/1", "1000000/1", "100450501/100"].map(|step| format!("{shared}{step}"))
-        );
+        for (key, step) in keys.iter().zip(["1002500/1", "1000000/1", "100450501/100"]) {
+            assert!(key.starts_with(&format!("{shared}{step}:")), "{key}");
+        }
     }
 
     #[test]
@@ -859,6 +858,10 @@ mod tests {
         let rows: Vec<_> = groups.iter().map(|g| g.rows.clone()).collect();
         // by start, then rate, then count
         assert_eq!(rows, [vec![3], vec![0], vec![2], vec![1]]);
-        assert_eq!(groups[1].key(&segments), "v3:XX..HSF:0:1000:15:i@1000000/1");
+        let key = groups[1].key(&segments);
+        assert!(
+            key.starts_with("v3:XX..HSF:0:1000:15:i@1000000/1:"),
+            "{key}"
+        );
     }
 }

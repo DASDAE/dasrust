@@ -204,12 +204,8 @@ fn keyed<'a>(parsed: &'a Parsed, key: &str) -> Result<&'a Group> {
         "" => None,
         _ => parsed.keyed.get(key).copied(),
     };
-    at.map(|i| &parsed.groups[i]).ok_or_else(|| {
-        Decline::new(
-            "the file has changed since it was scanned: it no longer holds a patch of these \
-                 channels, start and length. Update the spool, or read the file again",
-        )
-    })
+    at.map(|i| &parsed.groups[i])
+        .ok_or_else(|| Decline::new("no group of the key"))
 }
 
 /// `_read_arrays`: a window of a group's rows, each row's records copied

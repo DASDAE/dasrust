@@ -4,7 +4,7 @@
 use std::cell::UnsafeCell;
 use std::sync::Arc;
 
-use dasrust::{Attrs, Data, End, Patch, Range, Ratio, Region, exact_time, labels, manager};
+use dasrust::{Attrs, Data, Patch, Query, Range, Ratio, Region, exact_time, labels, manager};
 
 /// Samples the caller owns and shares with the patch.
 struct Samples(Vec<f32>);
@@ -79,9 +79,9 @@ fn a_selection_reads_the_callers_memory() {
     let at = samples.0.as_ptr();
     let patch = patch(samples);
     let time = Range::times(T0 + 20 * STEP, T0 + 29 * STEP);
-    let channel = Range::new(End::Int(1), End::Int(1));
+    let station = Query::Glob("IU.COLA.*".into());
     let out = patch
-        .select(&[("time", time.into()), ("channel", channel.into())])
+        .select(&[("time", time.into()), ("seed_id", station)])
         .unwrap();
     assert_eq!(out.shape(), [1, 10]);
     let view = out.view::<f32>().unwrap();

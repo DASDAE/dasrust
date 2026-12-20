@@ -350,11 +350,15 @@ fn a_member_its_file_no_longer_holds_is_missing() {
     // the one patch a file is left with is found by its key, which is not
     // that of another station's
     channels(&file, b"BHN", b"BHN");
+    let whole = read(&file).unwrap().remove(0);
     let raw = fs::read(&file).unwrap();
     fs::write(&file, &raw[512..]).unwrap();
     assert_eq!(ids(&spool)[2..], ["XX.STA2.00.BHN"]);
     fs::write(&file, &raw[..512]).unwrap();
     assert_eq!(ids(&spool).len(), 2);
+    // a patch read before that, its samples not, says what has come of it
+    let why = whole.view::<i32>().unwrap_err().to_string();
+    assert!(why.contains("a file changed since it was read"), "{why}");
 }
 
 /// A member whose file is of another format now, or holds several patches

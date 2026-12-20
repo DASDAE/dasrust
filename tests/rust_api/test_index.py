@@ -436,7 +436,7 @@ class TestSelect:
         (root / "b.mseed").write_bytes(two("CCC", "DDD"))
         _python(root)
         dc.spool(root).update(progress=None)
-        (root / "a.mseed").write_bytes(two("EEE", "FFF", n=700))
+        (root / "a.mseed").write_bytes(two("EEE", "BBB", n=700))
         maps = dc.get_config().directory_index_map_dir
         each = RUST.open_spool(root, [], False, maps, None, "each")["answers"]
         gone = f"{root / 'a.mseed'} no longer holds the MSEED 2 patch"
@@ -877,9 +877,8 @@ class TestMergeAgainstDascore:
     def test_a_stations_days(self, tmp_path, folder):
         """One station's days, two of them overlapping, in a flat folder
         and under a hive folder: the outputs name the data dascore's memory
-        spool of the directory's members names, as dasrust's directory
-        spool does, their data dascore's. Under the hive folder dascore's
-        directory spool names the overlap's otherwise (docs/deviations.md).
+        and directory spools of them name, as dasrust's directory spool
+        does, their data dascore's.
         """
         root = _hive_days(tmp_path / "days", folder)
         maps = dc.get_config().directory_index_map_dir
@@ -893,17 +892,13 @@ class TestMergeAgainstDascore:
         memory = dc.spool(list(directory))
         ids["dascore memory"] = [p.attrs.data_id for p in memory.chunk(time=None)]
         ids["dascore"] = [p.attrs.data_id for p in directory.chunk(time=None)]
-        assert ids["rust"] == ids["dasrust"] == ids["dascore memory"]
+        assert ids["rust"] == ids["dasrust"] == ids["dascore memory"] == ids["dascore"]
         merged = list(directory.chunk(time=None))
         assert len(rust) == len(merged)
         for got, patch in zip(rust, merged, strict=True):
             np.testing.assert_array_equal(got["data"], np.asarray(patch.data))
-        shapes = [p["data"].shape for p in rust]
-        # the overlap's output, its members cut by dascore's directory spool
-        # before their hive pairs are stated
-        overlap = [k for k, shape in enumerate(shapes) if shape == (1, 3500)]
-        differs = [k for k in range(len(rust)) if ids["dascore"][k] != ids["rust"][k]]
-        assert differs == (overlap if folder else [])
+        # the overlap's output, a member of it cut
+        assert (1, 3500) in [p["data"].shape for p in rust]
 
     @pytest.mark.parametrize("walk", WALKS)
     def test_outputs_that_start_together(self, tmp_path, walk):

@@ -59,7 +59,7 @@ impl Kind {
     }
 
     /// The kind of a numpy dtype.
-    pub fn of(dtype: &str) -> Option<Kind> {
+    pub fn of_dtype(dtype: &str) -> Option<Kind> {
         let kinds = [Kind::Int, Kind::Float, Kind::Double, Kind::Text];
         kinds.into_iter().find(|kind| kind.dtype() == dtype)
     }

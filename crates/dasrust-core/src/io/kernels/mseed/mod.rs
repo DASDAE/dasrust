@@ -325,7 +325,7 @@ impl Kernel for Mseed {
             [&network, &location, &channel],
             time.min().ok()?.ns_ticks()?,
             number("sample_rate")?,
-            (grid.count as u64, Kind::of(dtype)?),
+            (grid.count as u64, Kind::of_dtype(dtype)?),
             Frac::new(grid.num, grid.den),
         ))
     }

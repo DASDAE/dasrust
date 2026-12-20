@@ -21,7 +21,7 @@ use super::traces::{self, Segment};
 use crate::io::write::{Codes, Result, Times, Unwritten, check_read, refused, seconds};
 use crate::values::Frac;
 use crate::values::exact::shortest_decimal;
-use crate::values::text::py_float;
+use crate::values::text::{pd_time, py_float};
 use crate::values::tolerance::NS_PER_S;
 
 /// How integers are encoded.
@@ -305,12 +305,14 @@ struct Rounded {
 
 impl Stretches {
     /// Refuse a file that would not be read: the reader joins the stretches
-    /// of a source that continue each other, whichever trace they came of,
+    /// of a source that follow each other, whichever trace they came of,
     /// and needs a grid for the times of each joined, and a key of codes
-    /// for each patch. Refused too where the rounded rate of traces that
-    /// touch moves a sample of theirs by more than half a step, joined.
-    pub fn check(mut self) -> Result<()> {
+    /// for each patch. Refused too where, joined, a stretch would lie off
+    /// the times it has, or where times are rounded by more than half a
+    /// step, as by the rounded rate of the traces before it.
+    pub fn check(mut self, layout: &Layout) -> Result<()> {
         self.check_rounded()?;
+        let starts: Vec<i64> = self.read.iter().map(|h| h.start_ns).collect();
         let parsed = Parsed::from(self.read).map_err(|e| {
             Unwritten::Refused(format!(
                 "its file would not be read back: {}; its network, location and seed_channel \
@@ -319,6 +321,7 @@ impl Stretches {
             ))
         })?;
         for read in &parsed.segments {
+            on_grid(read, &starts, layout.round_times)?;
             check_read(
                 read.first.start_ns,
                 traces::step(read.hz, read.count),
@@ -359,6 +362,32 @@ impl Stretches {
         }
         Ok(())
     }
+}
+
+/// Refuse stretches that start at `starts`, each at its place there, where
+/// the segment they are read back as puts one off its time: by more than a
+/// nanosecond, or where times are rounded by more than half a step.
+fn on_grid(read: &Segment, starts: &[i64], rounded: bool) -> Result<()> {
+    let past = || Unwritten::Refused("a duration past the fractions held".into());
+    let step = traces::step_ns(traces::step(read.hz, read.count).recip()).ok_or_else(past)?;
+    let most = if rounded { step.to_f64() / 2.0 } else { 1.0 };
+    let mut at = 0;
+    for stretch in &read.records {
+        let start = starts[stretch.offset as usize];
+        let due = step.checked_mul(Frac::int(at.into())).ok_or_else(past)?;
+        let off = i128::from(start) - i128::from(read.first.start_ns) - due.floor();
+        if off.unsigned_abs() as f64 > most {
+            return refused(format!(
+                "{}: its samples from {} on follow others of the source within half a step, and \
+                 would be read back in one patch with them, {off} ns off their times; \
+                 round_times takes up to half a step, or write the patches to files of their own",
+                read.first.source_id,
+                pd_time(start, false),
+            ));
+        }
+        at += stretch.count;
+    }
+    Ok(())
 }
 
 /// A trace's records written in order, its stretches added to the file's;
@@ -524,7 +553,9 @@ impl Packing<'_> {
             return refused("a record would be read back as another");
         }
         let follows = match self.read.last() {
-            Some(before) => traces::merges(before, &read).map_err(|e| Unwritten::Refused(e.0))?,
+            Some(before) => before
+                .followed_by(&read)
+                .map_err(|e| Unwritten::Refused(e.0))?,
             None => false,
         };
         if self.layout.round_times {
@@ -539,7 +570,7 @@ impl Packing<'_> {
         if let Some(before) = self.read.last_mut()
             && follows
         {
-            before.count += read.count;
+            before.push(read);
             return Ok(());
         }
         // the first, or where times are rounded one that stands apart
@@ -654,7 +685,7 @@ mod tests {
         let mut file = Stretches::default();
         write(&trace, layout, &mut file, &mut raw).unwrap();
         assert_eq!(file.read.len(), 1);
-        file.check().unwrap();
+        file.check(layout).unwrap();
         let mut at = 0;
         std::iter::from_fn(|| {
             let record = (at < raw.len()).then(|| {

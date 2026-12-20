@@ -189,32 +189,33 @@ fn damaged(path: &Path) {
     std::fs::write(path, raw.concat()).unwrap();
 }
 
-#[cfg(feature = "spool")]
 #[test]
-fn a_damaged_record_in_a_joined_patch_is_named() {
+fn a_damaged_record_is_named_and_windows_beside_it_read() {
     let path = written("damaged.mseed");
     damaged(&path);
+    // records off one grid by parts of a microsecond, and yet one recording
     let patches = read(&path).unwrap();
-    assert!(patches.len() > 2, "{}", patches.len());
-    let alone = patches[1].load().unwrap_err().to_string();
+    let [whole] = &patches[..] else {
+        panic!("{} patches", patches.len());
+    };
+    assert_eq!(whole.shape(), [1, 5_001]);
+    let alone = whole.load().unwrap_err().to_string();
     let named = format!("{} was not read: invalid Steim data", path.display());
     assert!(alone.starts_with(&named), "{alone}");
-    let first = patches[0].clone();
-    let merged = dasrust::Spool::new(patches).unwrap().merge("time").unwrap();
-    let joined: Vec<Patch> = merged.iter().collect::<Result<_, _>>().unwrap();
-    let [joined] = &joined[..] else {
-        panic!("{} patches", joined.len());
+    let window = |from, to| {
+        let range = dasrust::Samples::Range(from, to);
+        whole.iselect(&[("time", range)]).unwrap()
     };
-    assert_eq!(joined.load().unwrap_err().to_string(), alone);
-    // a window that does not reach it reads
-    let n = first.shape()[1] as i64;
-    let before = joined
-        .iselect(&[("time", dasrust::Samples::Range(None, Some(n)))])
-        .unwrap();
-    assert_eq!(
-        before.data().view::<i32>().unwrap(),
-        first.data().view::<i32>().unwrap()
-    );
+    let last = window(Some(5_000), None);
+    assert_eq!(last.view::<i32>().unwrap()[[0, 0]], 0);
+    #[cfg(feature = "spool")]
+    {
+        let parts = [window(None, Some(100)), window(Some(100), None)];
+        let merged = dasrust::Spool::new(parts).unwrap().merge("time").unwrap();
+        let joined = merged.get(0).unwrap();
+        assert_eq!(merged.len().unwrap(), 1);
+        assert_eq!(joined.load().unwrap_err().to_string(), alone);
+    }
 }
 
 #[test]

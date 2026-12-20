@@ -292,7 +292,7 @@ Tests: `tests/rust_api/test_index.py::TestDeviations::test_a_directory_format_is
 
 ### Files only dascore reads are skipped
 
-A file dascore reads and no native kernel does (DASDAE, whose decoder is not run yet, a format with no kernel, a file a kernel declines or dascore alone decides) gives a directory spool no member; `skipped()` lists it, with why. A row dasrust's update made of one is not shown to the Rust API: the index records which sources a native kernel read (`sources.native`), so a file of a format a kernel reads that dasrust read with dascore's reader is skipped ("it was read by dascore's reader"). An index made before that was recorded (one of version 3, which dasrust 0.0.1 wrote) records no reader until the first update, either library's, reads each of its files again, once, and records it; until then its row of a format a kernel reads is shown, and the member of a file the kernel declines, which dascore's reader read, is missing (`Kind::MissingPatch`, saying to update the spool), skipped by `iter` and `load_all`.
+A file dascore reads and no native kernel does (DASDAE, whose decoder is not run yet, a format with no kernel, a file a kernel declines or dascore alone decides) gives a directory spool no member; `skipped()` lists it, with why. A row dasrust's update made of one is not shown to the Rust API: the index records which sources a native kernel read (`sources.native`), so a file of a format a kernel reads that dasrust read with dascore's reader is skipped ("it was read by dascore's reader").
 
 Test: `tests/rust_api/test_index.py::TestDeviations::test_files_only_dascore_reads_are_skipped`, `TestPythonRows::test_rows_of_formats_read_natively_are_members` and `::test_rows_dascore_read_are_skipped`, and `TestSchema::test_the_index_dasrust_0_0_1_wrote`.
 
@@ -859,11 +859,11 @@ Both rebuild an index of an older version in the same file, in one write transac
 
 Tests: `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
 
-### An index is added to in place, and a newer one read where it says so
+### A newer index is read where it says so
 
-dascore builds an index of an older version again and refuses a newer one. dasrust's index records, beside its version, the oldest version that reads and writes it (`meta_data.min_reader_version`). An index of version 3, the last before the Rust API shared the file, is added to in place: the columns and the index version 4 adds, in one write transaction, its rows, row ids and first-update mark kept, so its open reads no file, and its first update reads each file again, once, to record which reader read it (above). One that cannot be written, its file or folder read-only, is read as it stands, nothing added, the columns version 4 adds read as NULL. An older one is built again as dascore's is. A newer index whose `min_reader_version` is 4 or older is read and written as it is, its later columns left be, so dasrust and a newer release can share a directory; one asking a newer reader is refused (`InvalidIndexError`: "Spool index version 5 was written by a newer dasrust, which this version (index version 4) cannot read. Upgrade dasrust, or give this version its own index.").
+dascore builds an index of an older version again and refuses a newer one. dasrust's index records, beside its version, the oldest version that reads and writes it (`meta_data.min_reader_version`). An index of any earlier version is built again at its first use, as dascore's is: since version 5 a MiniSEED recording is one patch, whose key the rows of earlier versions do not hold. (A version that only adds columns adds them to an earlier index in place, `MIGRATES_FROM`; there is none now.) A newer index whose `min_reader_version` is 5 or older is read and written as it is, its later columns left be, so dasrust and a newer release can share a directory; one asking a newer reader is refused (`InvalidIndexError`: "Spool index version 6 was written by a newer dasrust, which this version (index version 5) cannot read. Upgrade dasrust, or give this version its own index.").
 
-Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals`, and `crates/dasrust-core/src/index/conn.rs`'s `an_index_of_version_3_is_added_to_in_place` and `a_newer_index_this_version_reads_is_read_and_written_as_it_is`.
+Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals` and `crates/dasrust-core/src/index/conn.rs`'s `a_newer_index_this_version_reads_is_read_and_written_as_it_is`.
 
 ### An update of an index it cannot write names the index
 
@@ -921,9 +921,19 @@ Where that has too many digits for a grid, as 99.99923456789012 Hz has, it steps
 
 Of a trace both read, `step_exact` is other than dascore's where the rate stated is not the decimal of its double, or has too many digits, and so are the time coordinate's id and the patch's. The labels are dascore's to a nanosecond, but where a blockette 100 states the rate in single precision: dascore counts by the double of it, up to 6 parts in 10^8 off (3 ms over a day at 99.98 Hz). The `sample_rate` attr is dascore's, the rate in floating point.
 
-Records join into a trace where dascore joins them: where one starts within a nanosecond of where the trace's step puts it, or exactly there for a step of whole nanoseconds. Those of one rate in floating point that state others stand apart. Version 2 rounds a start to a microsecond, or 100 without a blockette 1001, so a file of a rate whose records do not start on whole ones is read as about a patch a record, by both (#45): 18.2, 30, 33.3, 99.98, 128 and 1024 Hz, for example, but not 20, 50, 62.5, 100, 200 or 1000 Hz, nor now 1/3, 20/3 or 200/3 Hz. `spool(path).chunk(time=None)` joins them.
-
 Test: `tests/io/test_mseed.py::TestRates`.
+
+### A MiniSEED recording is one patch
+
+dascore joins records into a trace where one starts within a nanosecond of where the trace's step puts it, or exactly there for a step of whole nanoseconds. Version 2 states a start to the microsecond, or to 100 without a blockette 1001, and a digitizer's clock drifts from the rate it states, so a continuous recording is often about a patch a record: a day at 99.98 Hz in records of 512 bytes is tens of thousands of patches, which `spool(path).chunk(time=None)` joins.
+
+dasrust joins them as it reads: a record goes on the recording of its source, rate and sample type that ends within half a sample of its start, and otherwise, after a gap or an overlap of more, starts one of its own. The patch has the first record's start and the step the file states; none is fitted to the records' starts, so a label is off its record's start by what the clock has drifted since the recording's start, as it is of a trace ObsPy reads. dascore's patches keep each record's own start. Files are never joined by a read: that is `chunk`'s, within its tolerance.
+
+Records are taken in the file's order: where two windows of one recording overlap, and their records could go on either, each goes on the one whose last record is the last before it in the file. Records in no order of time, which follow none before them, are joined by their times after. A recording whose records change their encoding has no `mseed_encoding`; `mseed_record_length` is the longest record's, as dascore's is of a trace.
+
+Where the kernel leaves a file to dascore's reader, and in `dasrust.read_array`, which is dascore's, the patches and their keys are dascore's. A load the kernel fails, as of a record that does not unpack, is asked of dascore's reader, which knows no patch of a recording it does not join; it raises `InvalidFiberFileError` with what the kernel found.
+
+Tests: `tests/io/test_mseed.py::TestRecordings` (against ObsPy's traces, and against dascore's patches joined by `chunk`) and `::TestRandom`.
 
 ### A MiniSEED 2 file may lack a station or a network
 
@@ -933,7 +943,7 @@ Tests: `tests/io/test_mseed.py::TestWritten::test_blank_codes`, `tests/rust_api/
 
 ### A MiniSEED channel of one or two letters is the code its file holds
 
-libmseed spells a version 2 record's codes as an FDSN source identifier, whose channel is a band, a source and a subsource: `HHZ` is `H_H_Z`. dascore makes a channel code of three characters of it again, but leaves a shorter one as it is spelled, so channel `HZ` reads as `H_Z_`, `Z` as `Z__`, and a blank one as `__`, and a selection of `*Z` finds none of them. dasrust reads `HZ`, `Z` and an empty code, in either version, in `seed_channel`, the `tag` and an index. Any other identifier's channel stays as it is spelled (`HH_S_F`, or `H__Z`, whose source alone is missing), so two identifiers never read as one code. `source_id` keeps the identifier, and the key a file's patch is indexed under is dascore's, as before. Where dasrust leaves a read to dascore's reader, the code is dascore's. An index of 0.0.1 takes the new codes at the Python package's first `update()`, which reads each file again. The writers take either spelling. A SAC file holds the codes alone, and its reader, as dascore's, gives a channel `HZ` the identifier `FDSN:XX_STA_00_HZ`.
+libmseed spells a version 2 record's codes as an FDSN source identifier, whose channel is a band, a source and a subsource: `HHZ` is `H_H_Z`. dascore makes a channel code of three characters of it again, but leaves a shorter one as it is spelled, so channel `HZ` reads as `H_Z_`, `Z` as `Z__`, and a blank one as `__`, and a selection of `*Z` finds none of them. dasrust reads `HZ`, `Z` and an empty code, in either version, in `seed_channel`, the `tag` and an index. Any other identifier's channel stays as it is spelled (`HH_S_F`, or `H__Z`, whose source alone is missing), so two identifiers never read as one code. `source_id` keeps the identifier, and so does the key a file's patch is indexed under. Where dasrust leaves a read to dascore's reader, the code is dascore's. The writers take either spelling. A SAC file holds the codes alone, and its reader, as dascore's, gives a channel `HZ` the identifier `FDSN:XX_STA_00_HZ`.
 
 Tests: `tests/io/test_mseed.py::TestWritten::test_short_channels`, `crates/dasrust/tests/write.rs::a_channel_of_up_to_three_characters_is_read_back`.
 

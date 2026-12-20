@@ -2,6 +2,7 @@
 //! through dascore's readers and converted with numpy, on the calling thread.
 
 use dasrust_core::error::Error;
+use dasrust_core::io::kernels::Failure;
 use dasrust_core::kernels::dense::Dense;
 use dasrust_core::kernels::ops::{Float, Step};
 use dasrust_core::lazy::chain_jobs;
@@ -159,12 +160,42 @@ fn read_resource(
         .collect::<PyResult<Vec<_>>>()?;
     // Looked up each time, so a reader dascore's module holds now is used.
     let open = python!(py, "dasrust._borrowed", "live")?.call1(("_open_array_reader",))?;
-    crate::py::within(&open.call1((&sources[0],))?, |load| {
+    let mut at = 0;
+    let read = crate::py::within(&open.call1((&sources[0],))?, |load| {
         for (i, (read, source)) in task.reads.iter().zip(&sources).enumerate() {
+            at = i;
             each(i, &converted(load.call1((source,))?, read)?)?;
         }
         Ok(())
-    })
+    });
+    read.map_err(|raised| why_declined(py, &task.reads[at], &raised).unwrap_or(raised))
+}
+
+/// Why a kernel declined an array dascore's reader then found none of the
+/// key of, as of a miniSEED recording only the kernel joins; None where
+/// dascore's error says it.
+fn why_declined(py: Python<'_>, read: &Read<'_>, raised: &PyErr) -> Option<PyErr> {
+    let Source::Stored(stored) = read.source else {
+        return None;
+    };
+    let class = |name| py.import("dascore.exceptions")?.getattr(name);
+    if !raised.is_instance(py, &class("PatchAttributeError").ok()?) {
+        return None;
+    }
+    let natives = crate::io::natives(py, [(&*stored.format, &*stored.version)]).ok()?;
+    let mut attempt = |windows: &[(i64, i64)]| {
+        let count: i64 = windows.iter().map(|(a, z)| z - a).product();
+        let mut out = vec![0; count as usize * stored.dtype.itemsize()];
+        natives.attempt(stored, windows, &read.extent, &mut out)
+    };
+    // nothing of it, which a kernel that has the key reads
+    attempt(&vec![(0, 0); read.windows.len()]).ok()?;
+    let Err(Failure::Declined(why)) = attempt(&read.windows) else {
+        return None;
+    };
+    let message = format!("{} was not read: {why}", stored.path);
+    let error = class("InvalidFiberFileError").and_then(|c| c.call1((message,)));
+    error.ok().map(PyErr::from_value)
 }
 
 /// Fill a new array with what a recipe describes, read-only once full;

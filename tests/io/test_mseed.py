@@ -16,13 +16,14 @@ import io
 import re
 import struct
 from fractions import Fraction
+from pathlib import Path
 
 import dascore
 import numpy as np
 import obspy
 import pymseed
 import pytest
-from dascore.exceptions import UnknownFiberFormatError
+from dascore.exceptions import InvalidFiberFileError, UnknownFiberFormatError
 from dascore.utils.downloader import fetch
 from pymseed import DataEncoding
 
@@ -31,6 +32,8 @@ from boundary import both, run
 from dasrust import _engine
 from parity import alike, channel_reads, counted, directory
 
+# What the process has read, on Linux: `rchar: <bytes>` first.
+IO = Path("/proc/self/io")
 START = 1_700_000_000_123_456_000
 SID = "FDSN:XX_STA_00_H_S_F"
 SAMPLE_TYPES = {"int32": "i", "float32": "f", "float64": "d", "|S1": "t"}
@@ -317,6 +320,13 @@ WRITTEN = {
 # id spells it, and the code it stands for.
 SHORT = {"padded_channel": ("H_S_", "HS"), "blank_channel": ("__", "")}
 
+# Those whose records lie off one grid by more than a nanosecond and less
+# than half a sample: one recording, where dascore has a patch a stretch.
+DRIFTING = ["fractional_rate_v2", "off_by_-2ns", "off_by_2ns"]
+
+# Those read as dascore reads them.
+ALIKE = sorted(set(WRITTEN) - set(SHORT) - set(DRIFTING))
+
 
 def _crc_table():
     """CRC-32C's table, reflected."""
@@ -454,7 +464,7 @@ def same(path):
 class TestWritten:
     """MiniSEED files read natively, as dascore's reader reads them."""
 
-    @pytest.mark.parametrize("case", sorted(set(WRITTEN) - set(SHORT)))
+    @pytest.mark.parametrize("case", ALIKE)
     def test_parity(self, tmp_path, case):
         """Detection, scans, reads and rows equal dascore's, natively."""
         path = write(tmp_path / f"{case}.mseed", WRITTEN[case]())
@@ -550,8 +560,7 @@ class TestWritten:
         """
         made = tmp_path / "made"
         made.mkdir()
-        cases = sorted(set(WRITTEN) - set(SHORT))
-        paths = [write(made / f"{c}.mseed", WRITTEN[c]()) for c in cases]
+        paths = [write(made / f"{c}.mseed", WRITTEN[c]()) for c in ALIKE]
         # but patches of one key, which fail to index under another
         # exception class than dascore's (the index's, a follow-up)
         declined = sorted(set(DECLINED) - {"keyed_alike"})
@@ -559,7 +568,7 @@ class TestWritten:
         others = ("etna_9n_3chan_10s.mseed", "small_channel_patch.sgy")
         paths += [fetch(name) for name in (*others, "kolsass_dts_netcdf3.nc")]
         decoded, read = directory(tmp_path, paths)
-        assert decoded >= len(cases) + len(others) and read
+        assert decoded >= len(ALIKE) + len(others) and read
 
 
 def stated(raw, factor, multiplier, actual=None):
@@ -600,28 +609,22 @@ class TestRates:
     @pytest.mark.parametrize("version", [2, 3])
     @pytest.mark.parametrize("rate", THIRDS + DECIMALS, ids=str)
     def test_read(self, tmp_path, rate, version):
-        """The step is the rate's, and every sample at its time, in the
-        pieces a version 2 file's microseconds leave; the file is spooled.
+        """The step is the rate's, and every sample at its time in the one
+        patch of the recording; the file is spooled.
         """
         count = 5_000
         raw = station("A", rate=float(rate), count=count, version=version)
         path = write(tmp_path / "x.mseed", raw)
         patches = []
         assert counted(lambda: patches.extend(dasrust.read(path)))[0]
-        step, most = 1 / rate, 501 if version == 2 else 1
-        if version == 2 and rate in RATIOS:
-            # which the samples of a record drift by
-            step, most = 1 / RATIOS[rate], 100_000
-        assert {p.get_coord("time").step_exact for p in patches} == {step}
-        patches.sort(key=lambda p: p.coords.min("time"))
-        data = np.concatenate([np.asarray(p.data)[0] for p in patches])
-        np.testing.assert_array_equal(data, samples("steim2", count))
-        labels = np.concatenate([p.coords.get_array("time") for p in patches])
-        off = np.abs((labels - grid(rate, count)).astype("int64"))
-        assert off.max() <= most
-        assert version == 2 or len(patches) == 1
-        contents = dasrust.spool(path).get_contents()
-        assert len(contents) == len(patches)
+        (patch,) = patches
+        # a ratio near the rate drifts from it by the samples' count
+        stated = RATIOS.get(rate, rate) if version == 2 else rate
+        assert patch.get_coord("time").step_exact == 1 / stated
+        np.testing.assert_array_equal(patch.data[0], samples("steim2", count))
+        off = np.abs(patch.get_array("time") - grid(stated, count))
+        assert off.max().astype("int64") <= 1
+        assert len(dasrust.spool(path).get_contents()) == 1
 
     @pytest.mark.parametrize("rate", THIRDS, ids=str)
     def test_obspy(self, tmp_path, rate):
@@ -680,10 +683,9 @@ class TestRates:
     def test_single_precision(self, tmp_path, rate):
         """A blockette 100's rate is the decimal it was stated as."""
         raw = obspy_written("steim2", 20_000, rate=rate)
-        patches = dasrust.read(write(tmp_path / "x.mseed", raw))
-        steps = {p.get_coord("time").step_exact for p in patches}
-        assert steps == {1 / Fraction(rate)}
-        assert {p.attrs["sample_rate"] for p in patches} == {np.float32(rate)}
+        (patch,) = dasrust.read(write(tmp_path / "x.mseed", raw))
+        assert patch.get_coord("time").step_exact == 1 / Fraction(rate)
+        assert patch.attrs["sample_rate"] == np.float32(rate)
 
     @pytest.mark.parametrize(
         "stated, period",
@@ -697,23 +699,21 @@ class TestRates:
         (patch,) = dasrust.read(write(tmp_path / "x.mseed", raw))
         assert patch.get_coord("time").step_exact == Fraction(period)
 
-    def test_days_joined(self, tmp_path):
-        """Two days of a rate in single precision, read a record a patch,
-        are joined, each record within a microsecond of where it starts.
+    def test_days(self, tmp_path):
+        """Two days of a rate in single precision are one patch, each record
+        within a microsecond of where it starts.
         """
         count = 2 * 8_637_149
         raw = obspy_written("steim2", count, rate=99.967, reclen=2**15)
-        spool = dasrust.spool(write(tmp_path / "x.mseed", raw))
-        (patch,) = spool.chunk(time=None)
+        path = write(tmp_path / "x.mseed", raw)
+        (patch,) = dasrust.spool(path)
         time = patch.get_coord("time")
         assert (len(time), time.step_exact) == (count, Fraction(1000, 99_967))
-        pieces = spool.get_contents().sort_values("time_min")
-        starts = pieces["time_min"].to_numpy()
+        starts = [r.starttime for r in pymseed.MS3Record.from_file(str(path))]
         assert len(starts) > 200
-        away = (starts - starts[0]).astype("int64")
-        samples_before = np.round(away * 99.967e-9).astype("int64")
-        labels = patch.coords.get_array("time")[samples_before]
-        assert np.abs((labels - starts).astype("int64")).max() <= 1_000
+        away = np.array(starts) - starts[0]
+        labels = patch.get_array("time")[np.round(away * 99.967e-9).astype("int64")]
+        assert np.abs(labels.astype("int64") - starts).max() <= 1_000
 
     def test_files_joined(self, tmp_path):
         """Files of a rate of as many digits as a double has are joined."""
@@ -727,20 +727,6 @@ class TestRates:
         (patch,) = dasrust.spool(made).chunk(time=None)
         time = patch.get_coord("time")
         assert (len(time), time.step_exact) == (10_800, Fraction(3, 10**6))
-
-    @pytest.mark.parametrize("off", range(-2, 3))
-    @pytest.mark.parametrize("rate", [1 / 3, 1 / 60, 200 / 3, 100.0])
-    def test_touching(self, tmp_path, rate, off):
-        """Records nanoseconds off each other's ends join where dascore
-        joins them.
-        """
-        ends = START + round(10 * 10**9 / Fraction(rate).limit_denominator(1000))
-        raw = station("A", count=10, rate=rate, version=3)
-        raw += station("A", count=10, rate=rate, version=3, start=ends + off)
-        path = write(tmp_path / "x.mseed", raw)
-        shapes = [[p.shape for p in lib.read(path)] for lib in (dasrust, dascore)]
-        assert shapes[0] == shapes[1]
-        assert len(shapes[0]) == (1 if abs(off) <= (rate != 100.0) else 2)
 
     def test_measured(self, tmp_path):
         """A rate of as many digits as a double has, over many samples: its
@@ -763,22 +749,201 @@ class TestRates:
         assert run(lambda: dascore.spool(path).get_contents()).error
 
 
+def at(*places, sid=SID, **kwargs):
+    """A record of 100 samples at 100 Hz at each of these places, counted in
+    samples from the start.
+    """
+    return b"".join(
+        trace(
+            100, "int32", seed=k, sid=sid, start=START + round(place * ms(10)), **kwargs
+        )
+        for k, place in enumerate(places)
+    )
+
+
+# Files of records, and how many recordings each holds: a record goes on the
+# one before it in the file that ends within half a sample of its start.
+RECORDINGS = {
+    "drifting": (lambda: at(*(100.4 * k for k in range(50))), 1),
+    "drifting_early": (lambda: at(*(99.6 * k for k in range(50))), 1),
+    "jitter": (lambda: at(0, 100.2, 199.9, 300.4, 400.1), 1),
+    "gap": (lambda: at(0, 100, 250, 350), 2),
+    "just_a_gap": (lambda: at(0, 100.6, 200.6), 2),
+    "overlap": (lambda: at(0, 100, 150, 250), 2),
+    "windows": (lambda: at(0, 100, 200, 300, 200, 300, 400), 2),
+    "later_window_first": (lambda: at(200, 300, 400, 0, 100, 200, 300), 2),
+    "windows_apart": (lambda: at(0, 100, 200, 100.01, 200.01, 300.01), 2),
+    "windows_early": (lambda: at(0, 100, 200, 99.99, 199.99, 299.99), 2),
+    "stations": (
+        lambda: interleaved(
+            at(0, 100.3, 200.3), at(0, 100.2, 200.1, sid="FDSN:XX_B_00_H_S_F")
+        ),
+        2,
+    ),
+    "rates": (
+        lambda: at(0, 100) + trace(100, "int32", start=START + ms(2000), rate=100.1),
+        2,
+    ),
+    "encodings": (lambda: at(0) + trace(100, start=START + ms(1000)), 1),
+    "lengths": (lambda: at(0) + at(100, reclen=1024), 1),
+}
+
+
+class TestRecordings:
+    """A recording is one patch, its records joined as ObsPy joins them,
+    where dascore has a patch for each stretch on one grid.
+    """
+
+    @pytest.mark.parametrize("case", sorted(RECORDINGS))
+    def test_obspy(self, tmp_path, case):
+        """The recordings, their starts, rates and samples are ObsPy's."""
+        made, count = RECORDINGS[case]
+        path = write(tmp_path / "x.mseed", made())
+        stream = obspy.read(str(path))
+        theirs = sorted(
+            (t.stats.station, t.stats.starttime.ns, t.stats.delta, t.data.tolist())
+            for t in stream
+        )
+        ours = sorted(
+            (station, int(p.coords.min("time").astype("int64")), step, row.tolist())
+            for p in dasrust.read(path)
+            for step in [p.coords.step("time") / np.timedelta64(1, "s")]
+            for station, row in zip(p.get_array("station"), p.data, strict=True)
+        )
+        assert ours == theirs
+        assert len(ours) == count
+
+    @pytest.mark.parametrize("case", DRIFTING)
+    def test_dascore(self, tmp_path, case):
+        """The patch is the one dascore's pieces merge into."""
+        path = write(tmp_path / "x.mseed", WRITTEN[case]())
+        pieces = dascore.read(path)
+        assert len(pieces) > 1
+        (merged,) = pieces.chunk(time=None)
+        (patch,) = dasrust.read(path)
+        np.testing.assert_array_equal(patch.data, merged.data)
+        off = patch.get_array("time") - merged.get_array("time")
+        assert np.abs(off.astype("int64")).max() <= 1_000
+        same_codes = {"source_id", "network", "station", "location", "seed_channel"}
+        for name in same_codes:
+            assert patch.get_array(name).tolist() == merged.get_array(name).tolist()
+
+    def test_half_a_sample(self, tmp_path):
+        """Half a sample off the last end is on; a microsecond more is not."""
+        for sign in (-1, 1):
+            for off, count in ((0.5, 1), (0.5001, 2)):
+                path = write(tmp_path / "x.mseed", at(0, 100 + sign * off))
+                assert len(dasrust.read(path)) == count
+
+    def test_out_of_order(self, tmp_path):
+        """Records in no order of time are the recording still, as dascore
+        sorts them, where ObsPy has a trace for each.
+        """
+        order = [3, 0, 4, 1, 2]
+        parts = split(at(*(100 * k for k in range(5))))
+        raw = b"".join(parts[k] for k in order)
+        path = write(tmp_path / "x.mseed", raw)
+        both(lambda dc: dc.read(path))
+        (patch,) = dasrust.read(path)
+        data = np.concatenate([samples("int32", 100, seed=k) for k in range(5)])
+        np.testing.assert_array_equal(patch.data[0], data)
+
+    def test_packing(self, tmp_path):
+        """An encoding that changes within the recording is not stated; the
+        record length is the longest.
+        """
+        stated = {}
+        for case in ("drifting", "encodings", "lengths"):
+            path = write(tmp_path / "x.mseed", RECORDINGS[case][0]())
+            (patch,) = dasrust.read(path)
+            attrs = dict(patch.attrs)
+            stated[case] = [
+                attrs.get(f"mseed_{name}") for name in ("encoding", "record_length")
+            ]
+        assert stated == {
+            "drifting": ["3", 512],
+            "encodings": [None, 512],
+            "lengths": ["3", 1024],
+        }
+
+    def test_windows_in_time(self, tmp_path):
+        """A window of a recording is read natively, and is its part of the
+        whole; as is a spool's, from its index.
+        """
+        raw = station("A", rate=99.98, count=50_000)
+        path = write(tmp_path / "x.mseed", raw)
+        (whole,) = dasrust.read(path)
+        found = []
+        window = {"time": (40_000, 40_100), "samples": True}
+        _, read = counted(lambda: found.extend(dasrust.read(path, **window)))
+        assert read
+        spool = dasrust.spool(tmp_path).update()
+        assert len(spool) == 1
+        ends = tuple(whole.get_array("time")[[40_000, 40_099]])
+        found.extend(spool.select(time=ends))
+        assert len(found) == 2
+        for patch in found:
+            np.testing.assert_array_equal(patch.data, whole.data[:, 40_000:40_100])
+            np.testing.assert_array_equal(
+                patch.get_array("time"), whole.get_array("time")[40_000:40_100]
+            )
+
+    @pytest.mark.skipif(not IO.exists(), reason="the system counts no bytes read")
+    def test_bytes_of_a_window(self, tmp_path):
+        """A window of a recording reads the records that hold it alone, as
+        one on a whole grid does.
+        """
+        bytes_read = {}
+        for rate in (100.0, 99.98):
+            raw = station("A", rate=rate, count=400_000)
+            path = write(tmp_path / f"{rate}.mseed", raw)
+            (patch,) = dasrust.read(path)
+            part = patch.select(time=(200_000, 200_100), samples=True)
+            before = int(IO.read_text().split()[1])
+            part = np.asarray(part.data)
+            bytes_read[rate] = int(IO.read_text().split()[1]) - before
+            np.testing.assert_array_equal(
+                part[0], samples("steim2", 400_000)[200_000:200_100]
+            )
+        assert len(raw) > 400_000
+        assert max(bytes_read.values()) < 5_000, bytes_read
+
+    def test_damaged_record(self, tmp_path):
+        """A record that cannot unpack is named by a read of the recording;
+        a window beside it reads.
+        """
+        parts = split(station("A", rate=99.98, count=50_000))
+        parts[20] = unpackable(parts[20])
+        path = write(tmp_path / "x.mseed", b"".join(parts))
+        (patch,) = dasrust.read(path)
+        assert patch.shape == (1, 50_000)
+        with pytest.raises(
+            InvalidFiberFileError, match=f"{path} was not read: .*Steim"
+        ):
+            np.asarray(patch.data)
+        first = patch.select(time=(0, 100), samples=True)
+        np.testing.assert_array_equal(first.data[0], samples("steim2", 50_000)[:100])
+
+
 def random_file(seed):
     """
     A file of a few sources, each a run of traces with gaps and overlaps
     between, their records shuffled: rates, counts, starts, encodings,
-    versions and record lengths drawn so that some sources merge.
+    versions and record lengths drawn so that some sources merge. And the
+    recordings in it: a source, a start, and the samples from it on.
     """
     rng = np.random.default_rng(seed)
-    out = []
+    out, recordings = [], []
     for name in rng.choice(list("ABCDEFG"), rng.integers(1, 5), replace=False):
         rate = float(rng.choice([1.0, 100.0, 250.0, 1000.0, 1024.0]))
         version = int(rng.choice([2, 3]))
         encoding = str(rng.choice(["steim1", "steim2", "int32", "float32"]))
         start = START + ms(int(rng.choice([0, 0, 0, 40])))
+        apart = True
         for _ in range(rng.integers(1, 4)):
             count = int(rng.choice([1, 300, 600, 1200]))
             reclen = int(rng.choice([256, 512, 1024]))
+            drawn = int(rng.integers(1000))
             raw = station(
                 name,
                 count=count,
@@ -787,23 +952,42 @@ def random_file(seed):
                 version=version,
                 reclen=reclen,
                 start=start,
-                seed=int(rng.integers(1000)),
+                seed=drawn,
             )
             out.extend(split(raw))
+            if apart:
+                recordings.append([name, start, []])
+            recordings[-1][2].extend(samples(encoding, count, drawn))
             step = round(count * 1e9 / rate)
-            start += step + int(rng.choice([0, 0, step // 3, -step // 2]))
+            off = int(rng.choice([0, 0, step // 3, -step // 2]))
+            start += step + off
+            apart = abs(off) * rate > 0.5e9
     order = rng.permutation(len(out))
-    return b"".join(out[i] for i in order)
+    return b"".join(out[i] for i in order), recordings
 
 
 class TestRandom:
-    """Seeded files of sources merging or not, read as dascore reads them."""
+    """Seeded files of sources merging or not."""
 
     @pytest.mark.parametrize("drawn", range(12))
-    def test_parity(self, tmp_path, drawn):
-        """Each seed's file through every scan and read form."""
-        path = write(tmp_path / f"random_{drawn}.mseed", random_file(drawn))
-        same(path)
+    def test_recordings(self, tmp_path, drawn):
+        """Each seed's file holds its recordings, to every scan and read."""
+        raw, recordings = random_file(drawn)
+        path = write(tmp_path / f"random_{drawn}.mseed", raw)
+        spool = dasrust.read(path)
+        found = [
+            [name[0], int(start), row.tolist()]
+            for patch in spool
+            for name, row in zip(patch.get_array("station"), patch.data, strict=True)
+            for start in [patch.coords.min("time").astype("int64")]
+        ]
+        near = [[name, round(start, -4), list(row)] for name, start, row in found]
+        stated = [
+            [name, round(start, -4), list(row)] for name, start, row in recordings
+        ]
+        assert sorted(near) == sorted(stated)
+        assert [p.shape for p in spool] == [p.shape for p in dasrust.scan(path)]
+        assert list(dasrust.spool(path)) == list(spool)
 
 
 def mutated(seed):

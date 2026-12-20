@@ -131,25 +131,34 @@ fn patch(
     )?;
     let channel = joined(&first.seed_channel);
     let tag = [&first.network, &first.location, &channel].map(String::as_str);
-    let fields = vec![
-        ("data_type", Field::Text(String::new())),
-        ("tag", Field::Text(tag.join("."))),
-        ("sample_rate", Field::Float(first.rate)),
-        ("sample_type", Field::Text(first.kind.code().into())),
-        ("mseed_encoding", Field::Text(first.encoding.to_string())),
+    let text = |text: String| Some(Field::Text(text));
+    let fields = [
+        ("data_type", text(String::new())),
+        ("tag", text(tag.join("."))),
+        ("sample_rate", Some(Field::Float(first.rate))),
+        ("sample_type", text(first.kind.code().into())),
+        // none where it changes within the recording
+        (
+            "mseed_encoding",
+            segment.encoding.and_then(|e| text(e.to_string())),
+        ),
         (
             "mseed_publication_version",
-            Field::Int(first.publication.into()),
+            Some(Field::Int(first.publication.into())),
         ),
-        ("mseed_record_length", Field::Int(segment.length as i128)),
+        (
+            "mseed_record_length",
+            Some(Field::Int(segment.length as i128)),
+        ),
     ];
+    let fields = fields.into_iter().filter_map(|(n, v)| Some((n.into(), v?)));
     let made = Patch {
         coords,
         dtype: kind_of(&rows)?.dtype().into(),
         attrs: Payload {
             class: "PatchAttrs",
             make: Make::Dict,
-            fields: Fields(fields.into_iter().map(|(n, v)| (n.into(), v)).collect()),
+            fields: Fields(fields.collect()),
             known: false,
         },
         source: Named::Key(key),

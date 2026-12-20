@@ -11,6 +11,7 @@ use dasrust_core::manager::update::{Update, update};
 use dasrust_core::values::text::py_repr;
 
 use super::call::{Arg, Call};
+use super::dims::Dims;
 use super::refused;
 use crate::coords::MAX_INDEX_RUNS;
 use crate::error::Result;
@@ -18,26 +19,39 @@ use crate::patch::Patch;
 
 /// What `Patch::update_coords` makes of a coordinate.
 #[derive(Clone, Debug)]
-pub enum CoordChange<'a> {
+pub enum CoordChange {
     /// The labels of the dimension of its name.
     Own(Coord),
-    /// Labels along these dimensions, one for each axis of them: along none,
-    /// labels of the patch as a whole.
-    Along(&'a [&'a str], Coord),
+    /// Labels along these dimensions, one for each axis of them.
+    Along(Dims, Coord),
+    /// Labels of the patch as a whole, along no dimension.
+    Whole(Coord),
     Drop,
 }
 
-impl CoordChange<'_> {
-    /// As a Python caller spells it.
-    fn spelled(&self) -> Result<Arg> {
-        let on = |dims: &[&str]| match dims {
-            [] => Arg::Null,
-            [dim] => (*dim).into(),
-            dims => Arg::Tuple(dims.iter().map(|dim| (*dim).into()).collect()),
-        };
+impl CoordChange {
+    /// Labels along one dimension, or several.
+    ///
+    /// ```
+    /// use dasrust::{CoordChange, labels};
+    ///
+    /// let station = CoordChange::along("channel", labels(&["ABC", "DEF"])?);
+    /// # Ok::<(), dasrust::Error>(())
+    /// ```
+    pub fn along(dims: impl Into<Dims>, coord: Coord) -> CoordChange {
+        CoordChange::Along(dims.into(), coord)
+    }
+
+    /// As a Python caller spells it, for a patch of dimensions `held`.
+    fn spelled(&self, held: &[String]) -> Result<Arg> {
         Ok(match self {
             CoordChange::Own(coord) => Arg::of_coord(coord)?,
-            CoordChange::Along(dims, coord) => Arg::Tuple(vec![on(dims), Arg::of_coord(coord)?]),
+            CoordChange::Along(Dims::All, coord) => {
+                let every = Dims::Each(held.to_vec());
+                Arg::Tuple(vec![every.arg(), Arg::of_coord(coord)?])
+            }
+            CoordChange::Along(dims, coord) => Arg::Tuple(vec![dims.arg(), Arg::of_coord(coord)?]),
+            CoordChange::Whole(coord) => Arg::Tuple(vec![Arg::Null, Arg::of_coord(coord)?]),
             CoordChange::Drop => Arg::Null,
         })
     }
@@ -61,16 +75,16 @@ impl Patch {
     /// let data = Data::from_vec::<f64>(vec![1.0, 2.0], vec![2])?;
     /// let patch = Patch::new(data, coords, Attrs::new())?;
     /// let named = patch.update_coords(&[
-    ///     ("station", CoordChange::Along(&["channel"], labels(&["ABC", "DEF"])?)),
-    ///     ("network", CoordChange::Along(&[], labels(&["XX"])?)),
+    ///     ("station", CoordChange::along("channel", labels(&["ABC", "DEF"])?)),
+    ///     ("network", CoordChange::Whole(labels(&["XX"])?)),
     /// ])?;
     /// assert_eq!(named.coordinate("station")?.dims(), ["channel"]);
     /// let fewer = named.update_coords(&[("network", CoordChange::Drop)])?;
     /// assert!(fewer.coordinate("network").is_err());
     /// # Ok::<(), dasrust::Error>(())
     /// ```
-    pub fn update_coords(&self, changes: &[(&str, CoordChange<'_>)]) -> Result<Patch> {
-        let mut last: Vec<(&str, &CoordChange<'_>)> = vec![];
+    pub fn update_coords(&self, changes: &[(&str, CoordChange)]) -> Result<Patch> {
+        let mut last: Vec<(&str, &CoordChange)> = vec![];
         for (name, change) in changes {
             match last.iter_mut().find(|(held, _)| held == name) {
                 Some(held) => held.1 = change,
@@ -88,7 +102,7 @@ impl Patch {
                 );
                 return Err(refused(Kind::Parameter, message));
             }
-            call = call.given(name, change.spelled()?);
+            call = call.given(name, change.spelled(self.dims())?);
             match change {
                 CoordChange::Own(coord) => asked.adds.push(Input {
                     name: name.into(),
@@ -96,15 +110,16 @@ impl Patch {
                     coord: Some(coord.clone()),
                 }),
                 CoordChange::Along(dims, coord) => {
-                    let dims = dims.iter().map(|dim| dim.to_string()).collect();
+                    let dims = dims.names(self.dims());
                     asked.adds.push(nested(name, dims, coord.clone()));
                 }
+                CoordChange::Whole(coord) => asked.adds.push(nested(name, vec![], coord.clone())),
                 CoordChange::Drop => asked.drops.push(name.into()),
             }
         }
         let held = Arc::new(self.coords().clone());
         let coords = Arc::unwrap_or_clone(update(&held, asked, MAX_INDEX_RUNS)?);
-        coords.holds(&self.shape())?;
+        coords.holds(self.shape())?;
         self.processed(self.attrs(), coords, self.data().clone(), &call)
     }
 
@@ -140,14 +155,14 @@ mod tests {
             }
         }
         // of no dimension, a name like any other
-        let phase = CoordChange::Along(&[], labels(&["a"]).unwrap());
+        let phase = CoordChange::Whole(labels(&["a"]).unwrap());
         let out = patch().update_coords(&[("phase_min", phase)]).unwrap();
         assert!(out.coordinate("phase_min").is_ok());
     }
 
     #[test]
     fn the_last_change_of_a_name_counts() {
-        let code = |text| CoordChange::Along(&[], labels(&[text]).unwrap());
+        let code = |text| CoordChange::Whole(labels(&[text]).unwrap());
         let out = patch().update_coords(&[("code", CoordChange::Drop), ("code", code("a"))]);
         assert!(out.unwrap().coordinate("code").is_ok());
         let out = patch().update_coords(&[("code", code("a")), ("code", CoordChange::Drop)]);

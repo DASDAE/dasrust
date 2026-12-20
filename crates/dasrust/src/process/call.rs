@@ -5,7 +5,7 @@ use dasrust_core::coords::Coord;
 use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::Column;
 use dasrust_core::values::ids::Json;
-use dasrust_core::values::listed::{listed, listed_of, places};
+use dasrust_core::values::listed::{listed, listed_of};
 use dasrust_core::values::text::py_repr;
 
 use super::amount::Amount;
@@ -68,10 +68,9 @@ impl Arg {
                 Arg::Coord("NumericCoord...".into(), held.id()?.into())
             }
             Coord::Numeric(held) => {
-                let n = held.size();
-                let places: Vec<i64> = places(n).into_iter().map(|at| at as i64).collect();
-                let shown = held.index_values(&places)?;
-                Arg::Coord(listed_of(n, shown.nums()), held.id()?.into())
+                let at = |places: &[i64]| Ok(held.index_values(places)?.nums().collect());
+                let shown: Result<String> = listed_of(held.size(), at);
+                Arg::Coord(shown?, held.id()?.into())
             }
         })
     }

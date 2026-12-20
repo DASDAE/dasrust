@@ -1264,6 +1264,7 @@ def _riders(patch):
     """Labels along each dimension, along all of them and along none."""
     out = {
         "run": (None, _labels([3, 1, 2])),
+        "well": ((), _labels(np.array([2.1, 1.23], "float32") * 1e5, "m")),
         "grid": (patch.dims, _labels(np.zeros(patch.shape))),
     }
     for dim, n in zip(patch.dims, patch.shape, strict=True):

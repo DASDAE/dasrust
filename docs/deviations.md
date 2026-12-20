@@ -184,7 +184,7 @@ Tests: `tests/rust_api/test_patch.py::TestDeviations::test_update_attrs_takes_va
 
 ### `update_coords` takes coordinates, and no limits
 
-`Patch::update_coords` takes a coordinate where dascore takes one or what makes one, and its id names the coordinate, as dascore's does. The history shows an array of its labels, as dascore's does where it is given the array (`update_coords(distance='[0. 2. 4.]')`), not the coordinate's own text; a coordinate of text, of no labels, or of other than one axis it shows as `CoordString...` or `NumericCoord...`, as dascore shows an argument whose text is long. Labels along no dimension are spelled `None`, where a Python caller may also pass `()`. The names that move a limit of a dimension (`time_min`, `time_max`, `time_step`) are refused; dascore moves the labels by them.
+`Patch::update_coords` takes a coordinate where dascore takes one or what makes one, and its id names the coordinate, as dascore's does. The history shows an array of its labels, as dascore's does where it is given the array (`update_coords(distance='[0. 2. 4.]')`), not the coordinate's own text; a coordinate of text, of no labels, or of other than one axis it shows as `CoordString...` or `NumericCoord...`, as dascore shows an argument whose text is long. The names that move a limit of a dimension (`time_min`, `time_max`, `time_step`) are refused; dascore moves the labels by them. Any other name that ends in `_min`, `_max` or `_step`, or holds one, is a coordinate's like the rest: dascore takes `x_cal_min` for the limit of a dimension `x_cal` and fails for want of it.
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `crates/dasrust/src/process/coords.rs::tests::limits_of_a_dimension_are_refused_by_name`.
 

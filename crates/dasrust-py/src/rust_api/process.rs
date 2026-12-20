@@ -10,7 +10,7 @@ use dasrust_core::kernels::design;
 use dasrust_core::kernels::filter::Sections;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFloat, PyInt, PyString, PyTuple};
+use pyo3::types::{PyDict, PyFloat, PyInt, PyTuple};
 
 use super::patch::{answer, patch_in, raised};
 use crate::errors::to_py;
@@ -530,7 +530,7 @@ fn amount_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Amount>> {
 /// `patch.update_coords(**changes)`, each None, a coordinate, or the
 /// dimensions it lies along (None, a name or a tuple of them) and one.
 #[pyfunction]
-#[pyo3(signature = (patch, **changes))]
+#[pyo3(signature = (patch, /, **changes))]
 fn update_coords<'py>(
     patch: &Bound<'py, PyAny>,
     changes: Option<&Bound<'py, PyDict>>,
@@ -538,36 +538,22 @@ fn update_coords<'py>(
     let read = |coord: &Bound<'py, PyAny>| Known::default().add(&managed::coordinate(coord)?);
     let mut given = vec![];
     for (name, change) in changes.into_iter().flat_map(|changes| changes.iter()) {
-        let change = match change.cast::<PyTuple>() {
-            Ok(pair) => {
-                let on = pair.get_item(0)?;
-                let on: Vec<String> = match on.is_instance_of::<PyString>() {
-                    true => vec![on.extract()?],
-                    false => on.extract::<Option<_>>()?.unwrap_or_default(),
-                };
-                Some((Some(on), read(&pair.get_item(1)?)?))
+        let change = if change.is_none() {
+            CoordChange::Drop
+        } else if change.is_instance_of::<PyTuple>() {
+            let (on, coord): (Option<Bound<'py, PyAny>>, Bound<'py, PyAny>) = change.extract()?;
+            match on {
+                None => CoordChange::Whole(read(&coord)?),
+                Some(on) => CoordChange::Along(dims_in(&on)?, read(&coord)?),
             }
-            Err(_) if change.is_none() => None,
-            Err(_) => Some((None, read(&change)?)),
+        } else {
+            CoordChange::Own(read(&change)?)
         };
         given.push((name.extract::<String>()?, change));
     }
     run(patch, |patch| {
-        let dims: Vec<Vec<&str>> = (given.iter())
-            .map(|(_, change)| match change {
-                Some((Some(on), _)) => on.iter().map(String::as_str).collect(),
-                _ => vec![],
-            })
-            .collect();
-        let changes: Vec<(&str, CoordChange<'_>)> = (given.iter().zip(&dims))
-            .map(|((name, change), dims)| {
-                let change = match change {
-                    None => CoordChange::Drop,
-                    Some((None, coord)) => CoordChange::Own(coord.clone()),
-                    Some((Some(_), coord)) => CoordChange::Along(dims, coord.clone()),
-                };
-                (&**name, change)
-            })
+        let changes: Vec<_> = (given.iter())
+            .map(|(name, change)| (&**name, change.clone()))
             .collect();
         patch.update_coords(&changes)
     })

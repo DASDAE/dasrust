@@ -45,7 +45,7 @@ pub fn step_ns(hz: Frac) -> Option<Frac> {
 
 /// Whether two steps in nanoseconds place each of `count` samples within
 /// a nanosecond.
-pub fn agree(a: Frac, b: Frac, count: u64) -> bool {
+fn agree(a: Frac, b: Frac, count: u64) -> bool {
     let off = (a.checked_sub(b)).and_then(|x| x.abs().checked_mul(Frac::int(count.into())));
     off.is_some_and(|x| x.num < x.den)
 }
@@ -69,7 +69,7 @@ fn held(ns: Frac, count: u64) -> Option<Frac> {
 }
 
 /// The step in seconds of `count` samples at a rate (`held`).
-pub fn step(hz: Frac, count: u64) -> Frac {
+fn step(hz: Frac, count: u64) -> Frac {
     (step_ns(hz).and_then(|ns| held(ns, count))).unwrap_or_else(|| hz.recip())
 }
 

@@ -13,7 +13,7 @@ from dasrust._borrowed import (
     on_stretch_grid,
 )
 from dasrust._helpers import fully_open, suppress_warnings
-from dasrust.core._assembly import descending, merged_coord
+from dasrust.core._assembly import merged_coord
 from dasrust.core.patch import Patch
 
 
@@ -66,12 +66,10 @@ def on_grid(patch, dim, row):
     return out
 
 
-def joined_managers(managers, dim, options, descends):
+def joined_managers(managers, dim, options):
     """Join recovered coordinates without the load's merge warnings."""
     if len(managers) == 1:
         return managers[0]
-    if descends:
-        managers = descending(managers, dim)
     _, options = _split_coord_merge_kwargs(options)
     options["warn"] = False
     return _engine.get_coord_manager(merged_coord(dim, managers, options))

@@ -36,7 +36,7 @@ def _aligned(patches, dim):
     return aligned, dims
 
 
-def descending(managers, dim):
+def _descending(managers, dim):
     """Have the first of an output's members state that its labels run down.
 
     A merge joins from the top where a member runs down, which members of one
@@ -74,7 +74,7 @@ def prepare_merge(dim, patches, streamed, descends):
     _refuse_mixed([p._data for p in aligned], "Merging patches")
     coords = [p.coords for p in aligned]
     if descends:
-        coords = descending(coords, dim)
+        coords = _descending(coords, dim)
     order = _order(coords, dim)
     data = yield _engine.assembly_join, ([aligned[k] for k in order], axis, streamed)
     attrs = [p.attrs for p in aligned]

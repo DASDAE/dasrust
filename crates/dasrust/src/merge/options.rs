@@ -134,6 +134,7 @@ impl Merge {
     }
 
     /// Whether to keep the last window of a stretch where it is shorter.
+    /// That of labels with no step is kept either way, as dascore keeps it.
     pub fn keep_partial(mut self, keep: bool) -> Merge {
         self.keep_partial = keep;
         self

@@ -661,10 +661,32 @@ fn windows_are_cut_of_what_joins() {
     let reaching = windows.clone().overlap((100, "ms")).keep_partial(true);
     let held = [(0.0, 59.0), (50.0, 109.0), (100.0, 149.0), (200.0, 229.0)];
     assert_eq!(spans(&reaching), held);
-    let sized = Merge::default().length((400, "byte")); // of float32
-    assert_eq!(spans(&sized), [(0.0, 99.0)]);
+    for sized in [(400, "byte"), (50, "8 byte")] {
+        // (of float32)
+        assert_eq!(spans(&Merge::default().length(sized)), [(0.0, 99.0)]);
+    }
+    assert_eq!(
+        spans(&Merge::default().length((1, "0.6 s"))),
+        spans(&windows)
+    );
     let Err(error) = merge_by(&parts, &Merge::default().length((3, "m"))) else {
         panic!("a length in metres along time");
     };
     assert_eq!(error.kind(), Some(Kind::Unit));
+    let Err(error) = merge_by(&parts, &Merge::default().length((1e11, "s"))) else {
+        panic!("a length past nanoseconds");
+    };
+    assert_eq!(error.kind(), Some(Kind::Parameter));
+}
+
+/// Text is refused as the planner refuses it, not cut by its labels.
+#[test]
+fn windows_along_text_are_refused() {
+    let codes = vec![("channel", None, labels(&["A", "B"]).unwrap())];
+    let coords = manager(&["channel"], codes).unwrap();
+    let data = Data::from_vec(vec![0f32; 2], vec![2]).unwrap();
+    let patch = Patch::new(data, coords, Attrs::new()).unwrap();
+    let spool = Spool::new([patch]).unwrap();
+    let windows = Merge::default().length(1);
+    assert!(spool.merge_with("channel", &windows).is_err());
 }

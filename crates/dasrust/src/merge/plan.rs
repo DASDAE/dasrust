@@ -140,7 +140,8 @@ pub(crate) fn planned(
 }
 
 /// The labels of the rows that state no step along `dim`, which a window is
-/// cut by: of each member, as it is read.
+/// cut by: of each member, as it is read. Text has none, and the planner
+/// refuses it.
 fn unstepped(
     over: &Over<()>,
     parent: &Spool,
@@ -150,11 +151,13 @@ fn unstepped(
     let rows = stepless_rows(&over.rel, dim, cut, runs);
     let read = |row| {
         let member = parent.member(&over.rel, row)?;
-        let coord = member.coords().coord(dim)?.numeric();
-        let held = coord.expect("the planner refuses chunking along text");
-        Ok((row, held.labels()?.clone()))
+        let held = member.coords().coord(dim)?.numeric();
+        held.map(|held| Ok((row, held.labels()?.clone())))
+            .transpose()
     };
-    rows.into_iter().map(read).collect()
+    rows.into_iter()
+        .filter_map(|row| read(row).transpose())
+        .collect()
 }
 
 /// The planner's host without Python: dascore's defaults, and units read

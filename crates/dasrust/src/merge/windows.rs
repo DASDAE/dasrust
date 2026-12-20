@@ -43,7 +43,7 @@ impl Windows {
     /// stretches; refused where dascore's `build_chunk_plan` refuses them.
     pub fn of(merge: &Merge, dim: &str) -> CoreResult<Option<Windows>> {
         let refused = |message: String| Err(CoreError::text(Kind::Parameter, message));
-        let overlap = merge.overlap.as_ref().filter(|o| !bare_nan(o));
+        let overlap = merge.overlap.as_ref();
         for (label, given) in [("chunk value", merge.length.as_ref()), ("overlap", overlap)] {
             let Some(amount) = given.filter(|a| a.parts().1.is_some()) else {
                 continue;
@@ -121,15 +121,16 @@ fn is_data_size(text: &str) -> bool {
     base.flatten().as_deref() == Some("bit")
 }
 
-/// A length of units as a number of others, one's offset of no account
-/// (20 degC are 36 degF); None where they are not of one dimension.
+/// A length of units, whose text may hold a number too (`2 s`), as a number
+/// of others, one's offset of no account (20 degC are 36 degF); None where
+/// they are not of one dimension.
 fn scaled(number: Number, from: &str, to: &str) -> Option<f64> {
-    Some(
-        match units::factors(Some(from), Some(to), &mut Reads::default())? {
-            None => number.float(),
-            Some([mult, _, then]) => number.float() * mult.float() * then.float(),
-        },
-    )
+    let mut reads = Reads::default();
+    let (number, from) = units::times(number, from, &mut reads)?;
+    Some(match units::factors(Some(&from), Some(to), &mut reads)? {
+        None => number.float(),
+        Some([mult, _, then]) => number.float() * mult.float() * then.float(),
+    })
 }
 
 /// A length or an overlap as the planner takes it: nanoseconds along times,
@@ -154,16 +155,17 @@ fn length(amount: &Amount, dim: &str, part: &PartInfo<'_>) -> Result<Length, Unr
         return Ok(Length::Bytes(bytes));
     }
     let (named, shown) = (py_repr(dim), amount.shown());
-    let refused = |why: String| {
+    let of_kind = |kind, why: String| {
         let message = format!("Cannot chunk {named} by {shown}: {why}");
-        Unread::Refused(CoreError::text(Kind::Unit, message))
+        Unread::Refused(CoreError::text(kind, message))
     };
+    let refused = |why| of_kind(Kind::Unit, why);
     let Some(base) = units::simplest(Some(text), &mut Reads::default()) else {
         return Err(Unread::Pint(format!(
             "a length in {text:?}, which pint reads"
         )));
     };
-    if base.is_none_or(|base| base.is_empty() || base == "dimensionless") {
+    if base.is_none() || scaled(number, text, "dimensionless").is_some() {
         return Err(refused(
             "a dimensionless quantity has no meaning as a length. Use a data size (eg '25 MB') \
              or the coordinate's units."
@@ -174,7 +176,10 @@ fn length(amount: &Amount, dim: &str, part: &PartInfo<'_>) -> Result<Length, Unr
         let seconds = scaled(number, text, "s").ok_or_else(|| {
             refused("the coordinate is time-like, so the value must have units of time.".into())
         })?;
-        return Ok(ticks(Num::f64(seconds))?);
+        return ticks(Num::f64(seconds)).map_err(|_| {
+            let why = "it is too large to express as a time.";
+            of_kind(Kind::Parameter, why.into())
+        });
     }
     let Some(own) = part.units.filter(|own| !own.is_empty()) else {
         return Err(refused(

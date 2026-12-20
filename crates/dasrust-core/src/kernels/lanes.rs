@@ -239,8 +239,10 @@ pub fn map_lanes<T: Sample>(
 ) -> ArrayD<T> {
     let mut out = like(x);
     let (n, step) = (x.shape()[axis], x.strides()[axis].unsigned_abs());
-    // shorter lanes are soon read, and are so many that a view of each adds up
-    if n >= GATHERED && step > 1 && share(x.len() / n, n) > 1 {
+    let lanes = x.len() / n.max(1);
+    // shorter lanes are soon read, and are so many that a view of each adds
+    // up; fewer are read as fast apart
+    if n >= GATHERED && step > 1 && lanes >= LINE && share(lanes, n) > 1 {
         let of = |_: &mut (), lane: &[T], out: &mut [T]| f(lane.into(), out.into());
         slices_into(x, &mut out, axis, || (), of);
         return out;
@@ -271,6 +273,9 @@ pub fn lanes_into<T: Sync, U: Send>(
 /// Lanes strided in memory a thread gathers at once, at most.
 const GATHERED: usize = 64;
 
+/// Lanes a line of memory holds a sample of each of, of float64 ones.
+const LINE: usize = 8;
+
 /// How many of `lanes` of `n` samples a thread takes at a time: several, so
 /// that its buffers serve them all and a line of memory read serves every
 /// lane it holds; few enough that every thread has some, and that they hold
@@ -280,7 +285,7 @@ fn share(lanes: usize, n: usize) -> usize {
         true => crate::pool::threads(),
         false => 1,
     };
-    let room = ((1 << 22) / n.max(1)).clamp(8, GATHERED);
+    let room = ((1 << 22) / n.max(1)).clamp(LINE, GATHERED);
     lanes.div_ceil(threads).clamp(1, room)
 }
 

@@ -167,7 +167,8 @@ impl Patch {
         let out = by_float!(float, T => {
             let x = lanes::view::<T>(&dense).expect(PLACED);
             let shape = op.shape(x.shape());
-            let spectra = x.len() / samples.max(1) * (length + 2);
+            let bins = op.transformed(samples.max(1)) / 2 + 1;
+            let spectra = x.len() / samples.max(1) * 2 * bins;
             roomy(&shape, 1, spectra)?;
             lanes::dense_of::<T>(match shape.contains(&0) {
                 true => ArrayD::default(IxDyn(&shape)),

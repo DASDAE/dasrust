@@ -958,7 +958,8 @@ fn whiten_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult
 /// The engine's step for `correlate` with sources among the traces: the
 /// correlation's padding and the transform's along the axis correlated,
 /// the one-sided transform, the sources' indices, unit energies where
-/// asked, the inverse to the padded length, and the lags rolled, divided
+/// asked, the inverse (to the padded length, which the kernel may make
+/// otherwise), and the lags rolled, divided
 /// by the step or not; None for another patch's traces (`other`), a
 /// spectrum given, or any other plan.
 fn correlate_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {

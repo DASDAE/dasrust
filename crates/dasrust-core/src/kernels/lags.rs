@@ -49,12 +49,24 @@ impl Lags {
     }
 
     /// The length traces of `n` samples are transformed at: one that is
-    /// quick and holds every lag they share samples at; else, where the
-    /// padding does not, their own, around which those lags wrap.
-    fn transformed(&self, n: usize) -> usize {
-        match self.size(n) {
-            lags if lags < 2 * n - 1 => lags,
-            _ => transform_length(2 * n - 1),
+    /// quick and holds every lag they share samples at. The padded length
+    /// where it holds fewer, which then wrap around it, and where energies
+    /// are summed over the bins in turn, whose rounding is dascore's only
+    /// over as many.
+    pub fn transformed(&self, n: usize) -> usize {
+        let (lags, shared) = (self.size(n), 2 * n - 1);
+        match lags < shared || self.normalize && self.order() == Order::InOrder {
+            true => lags,
+            false => transform_length(shared),
+        }
+    }
+
+    /// numpy's order of a sum along dascore's spectra, which lie C-ordered,
+    /// the axis last or first.
+    fn order(&self) -> Order {
+        match self.axis == 1 {
+            true => Order::Pairwise,
+            false => Order::InOrder,
         }
     }
 
@@ -155,11 +167,7 @@ impl Lags {
         let scratch = forward.get_scratch_len();
         let zero = Complex::new(T::zero(), T::zero());
         let init = || (vec![T::zero(); m], vec![zero; scratch]);
-        // dascore's spectra lie C-ordered, the axis last or first
-        let order = match self.axis == 1 {
-            true => Order::Pairwise,
-            false => Order::InOrder,
-        };
+        let order = self.order();
         in_blocks(
             x,
             &mut spectra,
@@ -174,8 +182,14 @@ impl Lags {
                 (forward.process_with_scratch(input, out, scratch)).expect("the lengths");
                 if self.normalize {
                     unit_energy(out, m, order, self.step, any);
-                } else if !any
-                    && !scaled_fits(largest_magnitude(ArrayView1::from(lane)), n, self.step)
+                    return;
+                }
+                // with dascore's step, and without as here
+                let top = largest_magnitude(ArrayView1::from(lane));
+                if !any
+                    && ![self.step, 1.0]
+                        .iter()
+                        .all(|&step| scaled_fits(top, n, step))
                 {
                     out.fill(Complex::new(T::nan(), T::nan()));
                 }
@@ -249,12 +263,15 @@ fn scaled_fits<T: Sample>(top: T, n: usize, step: f64) -> bool {
 }
 
 /// The lags of a transform, each times `norm`, into `out` with lag zero in
-/// its middle, as dascore rolls them; a lag past the transform's is left
-/// zero, as no samples share it.
+/// its middle, as dascore rolls them; a lag past the transform's is of no
+/// samples, so zero (or NaN, where the lags are).
 fn centred<T: Sample>(lane: &[T], mut out: ArrayViewMut1<'_, T>, norm: T) {
     let (m, lags) = (lane.len(), out.len());
     let (zero, before) = (lags / 2, (lags / 2).min(m / 2));
     let after = (lags - zero).min(m - m / 2);
+    if before + after < lags {
+        out.fill(lane[0] * T::zero());
+    }
     let found = lane[m - before..].iter().chain(&lane[..after]);
     let room = out.iter_mut().skip(zero - before);
     room.zip(found).for_each(|(o, v)| *o = *v * norm);
@@ -299,7 +316,7 @@ fn unit_energy<T: Sample>(
             && T::narrow(unit).is_normal()
             && T::narrow(unit * unit).is_normal()))
         && (2.0 * theirs).is_finite()
-        && (total == 0.0 || theirs.is_normal())
+        && (total == 0.0 || total.is_normal() && theirs.is_normal())
         && (m as f64 * squared).is_normal();
     if !(norm.is_finite() && (fits || any)) {
         spectrum.fill(Complex::new(T::nan(), T::nan()));
@@ -323,7 +340,13 @@ mod tests {
         let n = 7;
         let x = Array2::from_shape_fn((2, n), |(t, k)| ((t * 5 + k) as f64 * 1.3).sin());
         // no padding, too little for every lag, just enough, odd, and more
-        for pad in [(0, 0), (1, 2), (0, 6), (4, 4), (3, 30)] {
+        for (pad, transformed) in [
+            ((0, 0), 7),
+            ((1, 2), 10),
+            ((0, 6), 16),
+            ((4, 4), 16),
+            ((3, 30), 16),
+        ] {
             let length = pad.0 + n + pad.1;
             let op = Lags {
                 axis: 1,
@@ -335,6 +358,11 @@ mod tests {
                 step: 1.0,
                 scale: 1.0,
             };
+            assert_eq!(op.transformed(n), transformed);
+            let mut holed = x.clone();
+            holed[[0, 2]] = f64::NAN;
+            let lost = op.correlated_any(&holed.view().into_dyn()).expect("lags");
+            assert!(lost.index_axis(Axis(0), 0).iter().all(|v| v.is_nan()));
             let out = op.correlated_any(&x.view().into_dyn()).expect("lags");
             for ((t, lag, _), v) in out.into_dimensionality::<Ix3>().unwrap().indexed_iter() {
                 // the trace about the circle the padding makes

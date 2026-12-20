@@ -228,15 +228,23 @@ fn zeros<T: Plain>(n: usize) -> Vec<T> {
 }
 
 /// `f(lane, out)` for each lane along `axis`, into a new array laid out as
-/// the input is (`like`); on the engine's pool once the array is large. A lane
-/// keeps the input's strides, so numpy's order, which follows memory, is
-/// read from them.
+/// the input is (`like`); on the engine's pool once the array is large. Lanes
+/// strided in memory, as many as a thread takes several of, are gathered
+/// (`slices_into`), so numpy's order, which follows memory, is the array's
+/// (`Order::along`), not a lane's. `f` writes every sample of `out`.
 pub fn map_lanes<T: Sample>(
     x: &ArrayViewD<'_, T>,
     axis: usize,
     f: impl Fn(ArrayView1<'_, T>, ArrayViewMut1<'_, T>) + Sync + Send,
 ) -> ArrayD<T> {
     let mut out = like(x);
+    let (n, step) = (x.shape()[axis], x.strides()[axis].unsigned_abs());
+    // shorter lanes are soon read, and are so many that a view of each adds up
+    if n >= GATHERED && step > 1 && share(x.len() / n, n) > 1 {
+        let of = |_: &mut (), lane: &[T], out: &mut [T]| f(lane.into(), out.into());
+        slices_into(x, &mut out, axis, || (), of);
+        return out;
+    }
     lanes_into(x, &mut out, axis, f);
     out
 }
@@ -526,6 +534,20 @@ mod tests {
         ];
         assert!(all && seen == blocks);
         assert!(!in_blocks(&mut lanes, 4, 10, |first, _| first != 4));
+    }
+
+    #[test]
+    fn strided_lanes_are_gathered() {
+        // one more lane than a block holds
+        let shape = [GATHERED, GATHERED + 1];
+        let x = ndarray::Array2::from_shape_fn(shape, |(k, lane)| (1000 * lane + k) as f64);
+        let out = map_lanes(&x.view().into_dyn(), 0, |lane, mut out| {
+            assert!(lane.as_slice().is_some() && out.as_slice().is_some());
+            let reversed = lane.iter().rev().map(|v| v + 0.5);
+            out.iter_mut().zip(reversed).for_each(|(o, v)| *o = v);
+        });
+        let turned = x.slice(ndarray::s![..;-1, ..]).mapv(|v| v + 0.5);
+        assert_eq!(out, turned.into_dyn());
     }
 
     #[test]

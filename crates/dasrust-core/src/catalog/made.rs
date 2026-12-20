@@ -44,12 +44,12 @@ use crate::values::ids::read::Ids;
 use crate::values::{Num, NumTy};
 
 /// The formats whose reads say what their rows cannot: DASDAE's class,
-/// history, ids and key are its file's; TDMS, GDR and SEG-Y warn of a file's
-/// header disagreeing with itself on every read.
-const FROM_FILES: [&str; 4] = ["DASDAE", "TDMS", "GDR_DAS", "segy"];
+/// history, ids and key are its file's, as are whatever attrs and ids a
+/// simple HDF5 file states; TDMS, GDR and SEG-Y warn of a file's header
+/// disagreeing with itself on every read.
+const FROM_FILES: [&str; 5] = ["DASDAE", "H5Simple", "TDMS", "GDR_DAS", "segy"];
 
-/// How many labels (or runs of them) are held for later rows before the
-/// ones held are let go.
+/// How many labels are held for later rows before the ones held are let go.
 const HELD: usize = 1 << 19;
 
 /// The runs of a base, by key, each with what a host makes its rows with.
@@ -306,17 +306,29 @@ impl<T> Runs<T> {
             Some(Made::Learned(t, first)) if *first != row.id() => Some(t.clone()),
             Some(_) => return Ok(()),
         };
-        let next = match first {
+        let next = match &first {
             None => match template()? {
                 Some(t) => Made::Learned(Arc::new(t), row.id()),
                 None => Made::File,
             },
-            Some(t) => match same(&t)? {
-                true => Made::Kept(t),
+            Some(t) => match same(t)? {
+                true => Made::Kept(t.clone()),
                 false => Made::File,
             },
         };
-        locked(&self.runs).insert(row.run.clone(), next);
+        // another thread may have told the run more since: one that reads its
+        // files goes on doing so, and a template is kept where it still is
+        // the run's
+        let mut runs = locked(&self.runs);
+        let now = runs.get(&row.run);
+        let tells = match &next {
+            Made::File => true,
+            Made::Learned(..) => now.is_none(),
+            Made::Kept(t) => matches!(now, Some(Made::Learned(x, _)) if Arc::ptr_eq(x, t)),
+        };
+        if tells {
+            runs.insert(row.run.clone(), next);
+        }
         Ok(())
     }
 
@@ -383,10 +395,10 @@ impl<T> Runs<T> {
             let (is, size) = match &entry.coord {
                 Coord::Text(t) => (t.id() == id, t.shape().iter().product()),
                 Coord::Numeric(_) if col.family == Family::Time => continue,
-                Coord::Numeric(c) => (c.id().is_ok_and(|x| x == id), c.runs().len()),
+                Coord::Numeric(c) => (c.id().is_ok_and(|x| x == id), c.size()),
             };
             let mut held = locked(&self.held);
-            if !is || held.coords.contains_key(id) {
+            if !is || size > HELD || held.coords.contains_key(id) {
                 continue;
             }
             if held.size + size > HELD {
@@ -398,8 +410,8 @@ impl<T> Runs<T> {
     }
 }
 
-/// A coordinate its definition rebuilds: a grid's, its labels the file's
-/// own, or text of one label.
+/// A coordinate its definition rebuilds, which has the identity it states: a
+/// grid's, or text of one label.
 fn rebuilt<E>(
     col: &CoordCol,
     i: usize,
@@ -418,7 +430,9 @@ fn rebuilt<E>(
     // a float's labels rebuild only from its grid's own terms
     let float = coord.num_dtype().is_float();
     let own = matches!((def.float_grid(), coord.runs()), (Some(g), [Run::Float(r)]) if g.same(r));
-    Ok((!float || own).then_some(Coord::Numeric(coord)))
+    // (a row's bounds are floats, which hold integers up to 2^53)
+    let same = (!float || own) && coord.id().is_ok_and(|id| def.data_id() == Some(id));
+    Ok(same.then_some(Coord::Numeric(coord)))
 }
 
 /// Text all of one label, where its definition's identity is its.
@@ -557,6 +571,47 @@ mod tests {
         assert!(made(&runs, &row(1), &reads[0]).is_none());
     }
 
+    /// Integers past 2^53, which a row's bounds round, are those of a read;
+    /// more labels than are held at all are not held.
+    #[test]
+    fn a_grid_its_bounds_round_is_not_made() {
+        let past = (1 << 53) - 1;
+        let reads = [read(0, &["A"; 3], &[past, past + 1, past + 2])];
+        let rel = rows(&reads, "X");
+        let (runs, row) = (Runs::default(), Row::of(&rel, 0).unwrap());
+        assert!(made(&runs, &row, &reads[0]).is_none());
+        runs.hold(&row, &reads[0]);
+        assert_same(made(&runs, &row, &reads[0]), &reads[0]);
+        let squares: Vec<i64> = (0..=HELD as i64).map(|k| k * k).collect();
+        let reads = [read(0, &vec!["A"; squares.len()], &squares)];
+        let rel = rows(&reads, "X");
+        let row = Row::of(&rel, 0).unwrap();
+        runs.hold(&row, &reads[0]);
+        assert!(made(&runs, &row, &reads[0]).is_none());
+    }
+
+    /// What other threads told a run while a read was looked at stands.
+    #[test]
+    fn a_run_told_at_once_keeps_what_it_was_told_first() {
+        let reads = [0, 1, 2].map(|k| read(k, &["A"], &[0]));
+        let rel = rows(&reads, "X");
+        let row = |i| Row::of(&rel, i).unwrap();
+        let none = || -> Result<Option<i32>, ()> { unreachable!("it has a template") };
+        let runs = Runs::<i32>::default();
+        let first = || {
+            runs.learn(&row(1), || Ok(Some(1)), |_| Ok(true))?;
+            Ok::<_, ()>(Some(2))
+        };
+        runs.learn(&row(0), first, |_| Ok(true)).unwrap();
+        let differs = |t: &i32| {
+            assert_eq!(*t, 1);
+            runs.learn(&row(0), none, |_| Ok(false))?;
+            Ok(true)
+        };
+        runs.learn(&row(2), none, differs).unwrap();
+        assert!(runs.read(&row(2)));
+    }
+
     /// A run is made from its rows once a second row's read is as the first
     /// told, and read from its files where one is not, or cannot tell.
     #[test]
@@ -608,7 +663,7 @@ mod tests {
     #[test]
     fn some_rows_are_read_from_their_files() {
         let reads = [read(0, &["A"], &[0])];
-        for format in ["DASDAE", "TDMS", "GDR_DAS", "SEGY", ""] {
+        for format in ["DASDAE", "H5Simple", "TDMS", "GDR_DAS", "SEGY", ""] {
             assert!(Row::of(&rows(&reads, format), 0).is_none(), "{format}");
         }
         let mut incomplete = rows(&reads, "X");

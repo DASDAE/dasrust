@@ -2,6 +2,7 @@
 //! it, its file opened when its samples are used (the core's
 //! `catalog::made`, whose rules dasrust's Python makes its members by too).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -19,7 +20,7 @@ use super::records;
 use crate::attrs::{Attrs, Value, base_attrs};
 use crate::error::Result;
 use crate::patch::Patch;
-use crate::read::{self, Found, Read, Shift};
+use crate::read::{self, Found, Read, Shift, load};
 
 /// The runs of an index's rows, and the directory its ids name.
 #[derive(Default)]
@@ -144,6 +145,8 @@ impl Rows {
             "" => &*key,
             key => key,
         };
+        // a file read before it was indexed as it is now
+        load::NATIVES.forget_replaced(&path, row.stat);
         let dtype = text_at(&row.rel.rows.dtype, row.i);
         let named = (dtype, ids.data_id.as_str());
         let Some(array) = read::array(&path, row.stat, row.reader, stored, named) else {
@@ -202,15 +205,25 @@ impl Rows {
             return Ok(());
         }
         let path = |j: usize| text_at(&rows.rows.source_path, j);
-        let others = (0..rows.len()).filter(|&j| j != i && path(j) == path(i));
+        let alone = read.found.len() == 1;
+        let others = (0..rows.len()).filter(|&j| !alone && j != i && path(j) == path(i));
+        // each patch by its key; None for a key of several
+        let mut keyed: HashMap<String, Option<&Found>> = HashMap::new();
+        for (k, found) in read.found.iter().enumerate() {
+            let place = keyed.entry(records::keeps(found, k));
+            place.and_modify(|one| *one = None).or_insert(Some(found));
+        }
         for j in std::iter::once(i).chain(others) {
             let Some(row) = Row::of(rows, j) else {
                 continue;
             };
-            let [k] = records::keyed(&read.found, row.key)[..] else {
+            let found = match row.key {
+                "" => alone.then(|| &read.found[0]),
+                key => keyed.get(key).copied().flatten(),
+            };
+            let Some(found) = found else {
                 continue;
             };
-            let found = &read.found[k];
             self.runs.hold(&row, found.patch.coords());
             let id = |name: &str| match found.patch.attrs().get(name) {
                 Some(Value::Str(id)) => id.to_string(),

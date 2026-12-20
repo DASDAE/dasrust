@@ -6,6 +6,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use dasrust_core::assemble::Trim;
 use dasrust_core::catalog::replay::hints::{self, Hint, Hints};
@@ -46,7 +47,7 @@ impl Source for Indexed {
     ) -> Result<Patch> {
         let held = Held::of(rows, i);
         let whole = view.matched()?;
-        let row = untrimmed(&whole, rows, i).map(|i| (&*whole, i));
+        let row = untrimmed(&whole, rows, i, &self.last).map(|i| (&*whole, i));
         let read = Indexed::patch(self, &held, row)?.on(backend);
         let found = match cut {
             Some(_) => Hints::default(),
@@ -120,15 +121,16 @@ impl Source for Indexed {
 
 /// The row of `whole`, a view's rows before its selections, that `rows`'
 /// row `i` was made of. A view keeps the order of the rows it keeps, so it
-/// is the first looked for from there on.
-fn untrimmed(whole: &Relation, rows: &Relation, i: usize) -> Option<usize> {
+/// is first looked for from there on, or from the `last` one found.
+fn untrimmed(whole: &Relation, rows: &Relation, i: usize, last: &AtomicUsize) -> Option<usize> {
     let (row, ids) = (rows.rows.patch_row.value(i), whole.rows.patch_row.values());
-    let from = i.min(ids.len());
-    let found = ids[from..].iter().position(|&id| id == row);
-    match found {
-        Some(at) => Some(from + at),
-        None => ids.iter().position(|&id| id == row),
-    }
+    let from = i.max(last.load(Relaxed)).min(ids.len());
+    let at = match ids[from..].iter().position(|&id| id == row) {
+        Some(at) => from + at,
+        None => ids.iter().position(|&id| id == row)?,
+    };
+    last.store(at, Relaxed);
+    Some(at)
 }
 
 /// A trim's range: a time or a duration for ticks, a float for a number.

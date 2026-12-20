@@ -19,6 +19,7 @@ import re
 import shutil
 import sqlite3
 import warnings
+from itertools import pairwise
 from pathlib import Path
 
 import dascore as dc
@@ -409,7 +410,9 @@ class TestMadeFromRows:
             lambda: RUST.open_spool(stations, [], False, maps, after, "iter")
         )
         assert decoded == len(set(STATIONS))
-        assert rust["len"] == (3 * len(STATIONS) if by == "iter" else 6)
+        # a set's files join where no file of the other set is between them
+        changes = sum(a != b for a, b in pairwise(STATIONS))
+        assert rust["len"] == 3 * (len(STATIONS) if by == "iter" else changes + 1)
 
     def test_a_moved_directory(self, stations):
         """The ids of a file hash its path, so every patch has others where

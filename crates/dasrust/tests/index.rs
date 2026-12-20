@@ -797,6 +797,27 @@ fn patches_are_made_from_their_rows() {
     }
 }
 
+/// A file that was another when it was read before is read as it is now.
+#[test]
+fn an_earlier_read_of_a_file_is_let_go() {
+    let dir = seconds("earlier", &["AB", "AB", "AB"], &["HHE", "HHZ"]);
+    Spool::open(&dir).unwrap();
+    let last = dir.join("2.mseed");
+    let expected: Vec<Patch> = read(&last).unwrap();
+    let expected: Vec<Patch> = expected.iter().map(|p| p.load().unwrap()).collect();
+    let (bytes, at) = (fs::read(&last).unwrap(), fs::metadata(&last).unwrap());
+    fs::copy(dir.join("0.mseed"), &last).unwrap();
+    read(&last).unwrap()[0].load().unwrap();
+    fs::write(&last, bytes).unwrap();
+    let file = fs::File::options().write(true).open(&last).unwrap();
+    file.set_modified(at.modified().unwrap()).unwrap();
+    let spool = Spool::open(&dir).unwrap();
+    assert_eq!(spool.scanned(), 0);
+    for (made, read) in spool.iter().skip(4).zip(&expected) {
+        same_samples(&made.unwrap().load().unwrap(), read);
+    }
+}
+
 /// A directory moved since it was indexed, its index with it: every file
 /// has another path and its patches other ids, which are made again, the
 /// files opened no more than where the directory was.

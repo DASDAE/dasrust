@@ -109,7 +109,7 @@ fn patch(
     }
     let segment = &parsed.segments[group.rows[0]];
     let count = segment.count;
-    let step = Step::Frac(traces::step(segment.hz, count));
+    let step = Step::Frac(group.step);
     let time = build::sampled(Num::ns(first.start_ns, false), step, count as usize, None)?;
     let along = |name, label: fn(&Header) -> String| -> Result<_> {
         let labels: Vec<String> = rows.iter().map(|h| label(h)).collect();
@@ -287,6 +287,10 @@ impl Kernel for Mseed {
 
     fn stands_for(&self) -> &'static [(&'static str, &'static str)] {
         &[("MSEED", "2"), ("MSEED", "3")]
+    }
+
+    fn own_keys(&self) -> bool {
+        true
     }
 
     fn found(&self, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {

@@ -8,17 +8,40 @@ time. `--shard K/N` keeps every Nth collected test from the Kth, so the
 shards stay even without stored durations. Each test's incidental counts
 ride on its report, so they add up across xdist workers; the summary prints
 them, and `--ledger PATH` writes them as JSON.
+
+dascore's miniSEED reader writes its keys as dasrust's kernel does, with the
+step after them, so the keys and the ids made of them compare, but in a test
+that uses `dascores_keys` (docs/deviations.md).
 """
 
 import json
 from collections import Counter
+from fractions import Fraction
 
 import pytest
+from dascore.io.mseed import utils as mseed
 
 import boundary
 
 # Seed counts per fixture name: (default, --deep).
 SEEDS = {"seed": (2_000, 100_000), "spool_seed": (1_000, 2_000)}
+
+DASCORES_KEY = mseed._source_patch_key
+
+
+def _with_step(group):
+    """The key dascore gives a group, and its step in nanoseconds."""
+    step = (10**9 / Fraction(group.sample_rate)).limit_denominator(10**8)
+    return f"{DASCORES_KEY(group)}@{step.numerator}/{step.denominator}"
+
+
+mseed._source_patch_key = _with_step
+
+
+@pytest.fixture
+def dascores_keys(monkeypatch):
+    """Let dascore's miniSEED reader write the keys it writes."""
+    monkeypatch.setattr(mseed, "_source_patch_key", DASCORES_KEY)
 
 
 def pytest_addoption(parser):

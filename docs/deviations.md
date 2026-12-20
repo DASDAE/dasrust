@@ -942,15 +942,30 @@ Test: `tests/io/test_mseed.py::TestRates`.
 
 dascore joins records into a trace where one starts within a nanosecond of where the trace's step puts it, or exactly there for a step of whole nanoseconds. Version 2 states a start to the microsecond, or to 100 without a blockette 1001, and a digitizer's clock drifts from the rate it states, so a continuous recording is often about a patch a record: a day at 99.98 Hz in records of 512 bytes is tens of thousands of patches, which `spool(path).chunk(time=None)` joins.
 
-dasrust joins them as it reads: a record goes on the recording of its source, rate and sample type that ends within half a sample of its start, and otherwise, after a gap or an overlap of more, starts one of its own. The patch has the first record's start and the step the file states; none is fitted to the records' starts, so a label is off its record's start by what the clock has drifted since the recording's start, as it is of a trace ObsPy reads. dascore's patches keep each record's own start. Files are never joined by a read: that is `chunk`'s, within its tolerance.
+dasrust joins them as it reads: a record goes on the recording of its source, rate and sample type that ends within half a sample of its start, and otherwise, after a gap or an overlap of more, starts one of its own. The records must state one rate: a digitizer that writes the rate it measures into each record, changing in the fifth digit, still gives a patch a record, where ObsPy joins rates less than 1e-4 apart.
+
+The patch has the first record's start, and one of two steps:
+
+- The step the file states, where the last record ends within a fifth of a step (the default `max_shift`) of where that step puts it. An ordinary file keeps its exact rate, and a label is off its record's start by what the clock has drifted since the recording's start, at most that fifth.
+- Else the even step from the first record's start to the last record's end. A clock that drifts evenly by 5 samples in a file of 20,000 has labels within 0.2 of a sample, where the stated step would leave them 5 off, as ObsPy's are. A single jump in the records' starts is spread over the recording, its labels off by less than the jump. The attr `sample_rate` keeps the stated rate.
+
+Of 87,000 recordings in files of seismic networks, 21 had the second kind. The channels of a patch have the step of its first row: one whose own last record ends more than a fifth of a step off it is in a patch of its own. dascore's patches keep each record's own start.
+
+Files are never joined by a read: that is `chunk`'s, within its tolerance. It joins the files of a drifting recording as it joins dascore's patches of them, with no sample lost, and labels within 0.4 of a sample where the files drift alike. Two files that drift in opposite directions by 0.6 of a sample each were the worst measured, 0.59 of a sample off at their seam.
+
+Version 2 does not hold a step fitted so, and the Rust API's `write_mseed` refuses the patch by default: version 3 holds it, and `round_times` writes version 2 where the recording is less than half a sample off its stated rate at its end.
 
 Records are taken in the file's order: where two windows of one recording overlap, and their records could go on either, each goes on the one whose last record is the last before it in the file. Records in no order of time, which follow none before them, are joined by their times after. A recording whose records change their encoding has no `mseed_encoding`; `mseed_record_length` is the longest record's, as dascore's is of a trace.
 
-Where the kernel leaves a file to dascore's reader, and in `dasrust.read_array`, which is dascore's, the patches and their keys are dascore's. A load the kernel fails, as of a record that does not unpack, is not asked of dascore's reader, which may have other rows under the patch's key: it raises `InvalidFiberFileError` with the file and what the kernel found, where dascore raises pymseed's `MiniSEEDError`. Parts of the recording beside such a record load.
+A patch's `source_patch_key` is dascore's key with the step in nanoseconds after it (`v2:XX.00.HHZ:1700000000000000000:100:8640000@10000000/1`), so its `origin_id` and `data_id` are not dascore's either. dascore's reader joins fewer records, and could have other rows by the same key: it refuses this one (`PatchAttributeError`: "No patch named ..."). For the same reason a spool set to dascore's lazy backend holds a MiniSEED patch as dasrust's lazy array, as `Patch.set_backend` does.
+
+Where the kernel leaves a file to dascore's reader, and in `dasrust.read_array`, which is dascore's, the patches and their keys are dascore's. An index records which of the two made its MiniSEED rows (`meta_data.own_keys`), as dascore's reads them all where the installed dascore is not the release dasrust is pinned to, or under `native_readers(False)`. Opened with the other, it scans those files again, once, and no others, and brings the index up to date with the directory. One that cannot be written stays as it is, and the rows of the other reader do not load.
+
+A load the kernel fails, as of a record that does not unpack, is not asked of dascore's reader: it raises `InvalidFiberFileError` with the file, the record's start and place in it, and what the kernel found, where dascore raises pymseed's `MiniSEEDError`. Parts of the recording beside such a record load.
 
 Two recordings of one channel over the same window, as of a file that holds its records twice, are two rows of one patch, as dascore has records held twice.
 
-Tests: `tests/io/test_mseed.py::TestRecordings` (against ObsPy's traces, and against dascore's patches joined by `chunk`) and `::TestRandom`.
+Tests: `tests/io/test_mseed.py::TestRecordings` (against ObsPy's traces, and against dascore's patches joined by `chunk`), `::TestDrift`, `::TestKeys` and `::TestRandom`. The other tests compare keys and ids with those of a dascore that writes the step after its keys (`tests/conftest.py`).
 
 ### A MiniSEED 2 file may lack a station or a network
 

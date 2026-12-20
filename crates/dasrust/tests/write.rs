@@ -369,19 +369,30 @@ fn a_rounded_rate_keeps_every_sample_in_place() {
 #[cfg(feature = "spool")]
 #[test]
 fn members_of_a_rounded_rate_keep_their_place_joined() {
+    let dir = Dir::new();
+    let path = dir.file("out.mseed");
     let write = |members: [Patch; 2]| {
         let spool = dasrust::Spool::new(members).unwrap();
-        spool.write_mseed_to(&mut vec![], &Mseed::default().round_times(true))
+        (spool.write_mseed(&path, &Mseed::default().round_times(true))).unwrap();
     };
-    let refused = why(write([fast(300_000, 300_000), fast(0, 300_000)]));
-    assert!(refused.contains("read back in one patch"), "{refused}");
-    // four milliseconds off at its first sample, and seven at its last
-    let one = trace(vec![0i32], A, START - 6_000_000, hz(100));
-    let refused = why(write([one, fast(0, 300_000)]));
-    assert!(refused.contains("read back in one patch"), "{refused}");
-    write([fast(0, 200_000), fast(200_000, 200_000)]).unwrap();
+    // by the rounded rate half a step or more off at their last samples, and
+    // within it by the step the reader takes to the end: two members in no
+    // order, and one sample that is six milliseconds early
+    let early = trace(vec![0i32], A, START - 6_000_000, hz(100));
+    for members in [
+        [fast(0, 300_000), fast(300_000, 300_000)],
+        [early, fast(0, 300_000)],
+    ] {
+        let given = members.each_ref().map(times).concat();
+        let [first, second] = members;
+        write([second, first]);
+        let off = std::iter::zip(times(&lone(&path)), given).map(|(a, b)| a.abs_diff(b));
+        assert!(off.max().unwrap() <= 5_000_000);
+    }
+    write([fast(0, 200_000), fast(200_000, 200_000)]);
     // ten samples missing: not joined
-    write([fast(0, 300_000), fast(300_010, 300_000)]).unwrap();
+    write([fast(0, 300_000), fast(300_010, 300_000)]);
+    assert_eq!(read(&path).unwrap().len(), 2);
 }
 
 #[cfg(feature = "spool")]
@@ -407,10 +418,10 @@ fn patches_read_back_as_one_are_on_one_grid() {
     let refused = why(write(4_000_000, &exact));
     assert!(
         refused.contains(
-            "FDSN:XX_STA_00_H_H_Z: its samples from 2024-01-02 03:04:08.504000 on follow others of \
-             the source within half a step, and would be read back in one patch with them, \
-             4000000 ns off their times; round_times takes up to half a step, or write the \
-             patches to files of their own"
+            "FDSN:XX_STA_00_H_H_Z: its samples from 2024-01-02 03:04:05.500000 on and others of \
+             the source within half a step of them would be read back in one patch, -2392000 ns \
+             off their times; round_times takes up to half a step, or write the patches to files \
+             of their own"
         ),
         "{refused}"
     );

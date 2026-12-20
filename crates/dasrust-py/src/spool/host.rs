@@ -12,6 +12,7 @@ use dasrust_core::index::fetch::bounds_of;
 use dasrust_core::index::host::{Host, Scan, Unit};
 use dasrust_core::index::records::{Attr, Coord, Patch, Source as Record, Value};
 use dasrust_core::index::walk::Problem;
+use dasrust_core::io::kernels::KERNELS;
 use dasrust_core::relation::defs::{Def, RunRow};
 use dasrust_core::relation::{Family, Kind};
 use pyo3::exceptions::{PyOSError, PyValueError};
@@ -259,6 +260,14 @@ impl Host for PyHost<'_> {
         })()
         .map_err(host)
     }
+
+    fn own_keys(&mut self) -> Result<bool> {
+        let own = KERNELS.iter().filter(|k| k.own_keys());
+        let formats = own.flat_map(|k| k.stands_for()).copied();
+        let natives = crate::io::natives(self.py, formats).map_err(host)?;
+        Ok(!natives.formats.is_empty())
+    }
+
     fn start_scan(&mut self, total: usize) -> Result<()> {
         let py = self.py;
         let started = (|| -> PyResult<()> {

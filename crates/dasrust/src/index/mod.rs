@@ -148,7 +148,7 @@ impl Indexed {
         let mut indexed = Indexed::unread(root, how, decode)?;
         indexed.note()?;
         // one that exists is read as it stands, nothing written to it
-        if !indexed.dir.standing().exists() {
+        if !indexed.dir.exists()? {
             indexed.update_in_place()?;
         }
         Ok(indexed)
@@ -232,7 +232,7 @@ impl Indexed {
         let mut dir = Directory::open(&root, &path, false, &fresh)?;
         let meta = dir.metadata()?;
         dir.decode = adopted(&dir, &meta, decode)?;
-        dir.set_standing(update::standing_of(&meta, &dir.decode, true).0);
+        dir.set_standing(update::standing_of(&meta, &dir.decode, (true, true)).0);
         dir.shown = Shown::Formats(read::readable());
         let host = Native::new(how.map_dir.clone(), &dir.decode);
         let shift = host.shift.clone();

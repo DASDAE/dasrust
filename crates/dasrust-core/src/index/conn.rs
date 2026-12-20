@@ -579,7 +579,7 @@ impl Conn {
     /// another version rebuilt the index.
     pub fn metadata(&self) -> Result<Metadata> {
         let sql = "SELECT last_indexed_ns, patch_count, snap, max_shift, index_version, \
-                   min_reader_version, native_indexed_ns FROM meta_data";
+                   min_reader_version, native_indexed_ns, own_keys FROM meta_data";
         let (meta, version, read_by) = self.conn.query_row(sql, [], |r| {
             let meta = Metadata {
                 last_indexed_ns: r.get::<_, Option<i64>>(0)?.unwrap_or(0),
@@ -587,6 +587,7 @@ impl Conn {
                 patch_count: r.get::<_, Option<i64>>(1)?.unwrap_or(0),
                 snap: r.get::<_, Option<String>>(2)?,
                 max_shift: r.get::<_, Option<f64>>(3)?,
+                own_keys: r.get(7)?,
             };
             Ok((
                 meta,
@@ -634,6 +635,9 @@ pub struct Metadata {
     pub patch_count: i64,
     pub snap: Option<String>,
     pub max_shift: Option<f64>,
+    /// Whether the kernel made the rows of the format with keys of its own
+    /// (`sync::OWN_KEYS`) or dascore's reader; None where it holds none.
+    pub own_keys: Option<bool>,
 }
 
 #[cfg(test)]

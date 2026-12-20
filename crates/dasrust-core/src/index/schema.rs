@@ -74,6 +74,9 @@ pub const TABLES: &[Table] = &[
             // when a native-only host's first update finished: the mark
             // that host reads, where a full host reads `last_indexed_ns`
             ("native_indexed_ns", Int),
+            // whether the kernel made the miniSEED rows or dascore's
+            // reader, whose keys differ; NULL where it holds none
+            ("own_keys", Bool),
         ],
         constraints: &[
             "PRIMARY KEY (what_is_this)",
@@ -505,7 +508,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute_batch(
-            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 1, 0);\
+            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 1, 0, NULL);\
              INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a')",
         )
         .unwrap();

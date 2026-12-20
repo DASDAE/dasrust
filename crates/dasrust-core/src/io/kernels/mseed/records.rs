@@ -13,6 +13,7 @@ use crate::io::bytes::{self, Stored};
 use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
 use crate::values::Frac;
+use crate::values::text::pd_time;
 
 /// What a record's samples decode to (`_record_dtype`, by its encoding).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -407,13 +408,26 @@ fn nslc(sid: &str) -> Option<[String; 4]> {
     Some([network, station, location, channel].map(|c| c[..c.len().min(CODE)].to_string()))
 }
 
-/// The samples of a record a scan found, decoded; declined where pymseed
-/// would decode none or others than its header states (`kind`, its
-/// segment's).
+/// The samples of a record a scan found (`unpacked`); one it declines is
+/// named by its place in the file and the start its header states.
 pub fn samples(file: &File, piece: &Piece, kind: Kind) -> Result<Samples> {
     let raw = bytes::read(file, piece.offset, piece.length)?;
+    unpacked(&raw, piece, kind).map_err(|why| {
+        let starts = Record::parse(&raw, ParseFlags::empty()).map_or(String::new(), |record| {
+            format!(" of {}", pd_time(record.start_time.as_nanos(), false))
+        });
+        Decline::new(format!(
+            "the record{starts} at byte {}: {}",
+            piece.offset, why.0
+        ))
+    })
+}
+
+/// A record's samples, decoded; declined where pymseed would decode none or
+/// others than its header states (`kind`, its segment's).
+fn unpacked(raw: &[u8], piece: &Piece, kind: Kind) -> Result<Samples> {
     let flags = ParseFlags::VALIDATE_CRC | ParseFlags::UNPACK_DATA;
-    let record = Record::parse(&raw, flags).map_err(refused)?;
+    let record = Record::parse(raw, flags).map_err(refused)?;
     let samples = record
         .samples
         .ok_or_else(|| Decline::new("a record of no samples"))?;

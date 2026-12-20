@@ -9,7 +9,7 @@ pub mod sac;
 pub mod segy;
 pub mod tdms;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -33,6 +33,11 @@ pub trait Kernel: Sync {
     fn name(&self) -> &'static str;
     /// The dascore (format, version) pairs the kernel stands for.
     fn stands_for(&self) -> &'static [(&'static str, &'static str)];
+    /// Whether its patches have keys of its own, as it makes other patches
+    /// of a file than dascore's reader, which finds none of them by those.
+    fn own_keys(&self) -> bool {
+        false
+    }
     /// The patches of a file, as the reader's `get_metadata` describes them;
     /// DASDAE's own groups are decoded by `dasdae::metadata`.
     fn found(&self, _file: &File, _ctx: &mut Ctx<'_>) -> Result<Found> {
@@ -168,6 +173,12 @@ pub fn kernel(format: &str, version: &str) -> Option<&'static dyn Kernel> {
             .iter()
             .any(|(f, v)| f.eq_ignore_ascii_case(format) && *v == version)
     })
+}
+
+/// Whether the kernel of a dascore format and version gives patches keys of
+/// its own (`Kernel::own_keys`).
+pub fn own_keys(format: &str, version: &str) -> bool {
+    kernel(format, version).is_some_and(|k| k.own_keys())
 }
 
 /// A file a fill reads, opened at most once each way while it is held: as
@@ -381,71 +392,6 @@ impl Readers for Natives {
         out: &mut [u8],
     ) -> bool {
         self.attempt(stored, windows, extent, out).is_ok()
-    }
-}
-
-/// One fill's reads through the kernels, with why those that failed did:
-/// the first window of them is named, whichever thread met it.
-pub struct Attempts<'a> {
-    natives: &'a Natives,
-    failed: Mutex<BTreeMap<Window, Failure>>,
-}
-
-/// A window of a stored array: its file's path, its key there, and the
-/// samples along each axis.
-type Window = (Arc<str>, Arc<str>, Vec<(i64, i64)>);
-
-impl<'a> Attempts<'a> {
-    pub fn new(natives: &'a Natives) -> Attempts<'a> {
-        Attempts {
-            natives,
-            failed: Mutex::default(),
-        }
-    }
-
-    /// The path and the failure of the first window that failed.
-    pub fn failure(self) -> Option<(Arc<str>, Failure)> {
-        let failed = self.failed.into_inner().unwrap_or_else(|e| e.into_inner());
-        let ((path, ..), why) = failed.into_iter().next()?;
-        Some((path, why))
-    }
-
-    /// Why a kernel declined samples of an array it has; None where it read
-    /// what it was asked of it, or has none of that key.
-    pub fn declined(&self, stored: &Stored, extent: &[i64]) -> Option<String> {
-        let from = (stored.path.clone(), stored.key.clone(), vec![]);
-        let why = match locked(&self.failed).range(from..).next()? {
-            ((path, key, _), Failure::Declined(why))
-                if (path, key) == (&stored.path, &stored.key) =>
-            {
-                why.clone()
-            }
-            _ => return None,
-        };
-        let none = vec![(0, 0); extent.len()];
-        let has = self.natives.attempt(stored, &none, extent, &mut []);
-        has.is_ok().then_some(why)
-    }
-}
-
-impl Readers for Attempts<'_> {
-    fn claims(&self, stored: &Stored) -> bool {
-        self.natives.claims(stored)
-    }
-
-    fn read(
-        &self,
-        stored: &Stored,
-        windows: &[(i64, i64)],
-        extent: &[i64],
-        out: &mut [u8],
-    ) -> bool {
-        let read = self.natives.attempt(stored, windows, extent, out);
-        read.map_err(|why| {
-            let window = (stored.path.clone(), stored.key.clone(), windows.to_vec());
-            locked(&self.failed).insert(window, why)
-        })
-        .is_ok()
     }
 }
 

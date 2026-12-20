@@ -12,8 +12,11 @@ bad CRC, seeded changes to header bytes). Each goes through
 native where the kernel reads the file, dascore's results where it declines.
 """
 
+import contextlib
 import io
 import re
+import shutil
+import sqlite3
 import struct
 import sys
 from fractions import Fraction
@@ -21,9 +24,14 @@ from fractions import Fraction
 import dascore
 import numpy as np
 import obspy
+import pandas as pd
 import pymseed
 import pytest
-from dascore.exceptions import InvalidFiberFileError, UnknownFiberFormatError
+from dascore.exceptions import (
+    InvalidFiberFileError,
+    PatchAttributeError,
+    UnknownFiberFormatError,
+)
 from dascore.extensions import ArraySource, Recipe
 from dascore.utils.downloader import fetch
 from pymseed import DataEncoding
@@ -805,6 +813,15 @@ RECORDINGS = {
 }
 
 
+# The samples each recording's records span, where that is more than a fifth
+# of a sample from what they hold, and what they hold.
+SPANS = {
+    "drifting": (100.4 * 49 + 100, 5000),
+    "drifting_early": (99.6 * 49 + 100, 5000),
+    "stations": (300.3, 300),
+}
+
+
 def recordings(patches):
     """Of each row of patches, the station, the start, the step in seconds and
     the samples.
@@ -821,6 +838,18 @@ def recordings(patches):
     ]
 
 
+def pymseed_place(path, k):
+    """The start record `k` of a file states, as messages show it, and its
+    place in the file.
+    """
+    place = 0
+    for i, record in enumerate(pymseed.MS3Record.from_file(str(path))):
+        if i == k:
+            return pd.Timestamp(record.starttime), place
+        place += record.reclen
+    raise AssertionError(k)
+
+
 class TestRecordings:
     """A recording is one patch, its records joined as ObsPy joins them,
     where dascore has a patch for each stretch on one grid.
@@ -828,7 +857,9 @@ class TestRecordings:
 
     @pytest.mark.parametrize("case", sorted(RECORDINGS))
     def test_obspy(self, tmp_path, case):
-        """The recordings, their starts, rates and samples are ObsPy's."""
+        """The recordings, their starts and samples are ObsPy's, and their
+        rates where the recording ends on the grid of it.
+        """
         made, count = RECORDINGS[case]
         path = write(tmp_path / "x.mseed", made())
         stream = obspy.read(str(path))
@@ -838,8 +869,9 @@ class TestRecordings:
         )
         ours = sorted(recordings(dasrust.read(path)))
         assert [x[:2] + x[3:] for x in ours] == [x[:2] + x[3:] for x in theirs]
-        steps = [[x[2] for x in found] for found in (ours, theirs)]
-        np.testing.assert_allclose(*steps, rtol=0, atol=1e-9)
+        span, held = SPANS.get(case, (1, 1))
+        steps = [x[2] * span / held for x in theirs]
+        np.testing.assert_allclose([x[2] for x in ours], steps, rtol=0, atol=1e-9)
         assert len(ours) == count
 
     @pytest.mark.parametrize("case", JOINED)
@@ -932,7 +964,9 @@ class TestRecordings:
         parts = split(station("A", rate=99.98, count=50_000))
         parts[20] = unpackable(parts[20])
         path = write(tmp_path / "x.mseed", b"".join(parts))
-        message = f"{re.escape(str(path))} was not read: .*XX_A_00_H_S_F.*Steim2"
+        start, place = pymseed_place(path, 20)
+        named = f"the record of {start} at byte {place}: "
+        message = f"{re.escape(f'{path} was not read: {named}')}.*XX_A_00_H_S_F.*Steim2"
         with pytest.raises(InvalidFiberFileError, match=message):
             dasrust.read(path)
         (patch,) = dasrust.scan(path)
@@ -942,6 +976,7 @@ class TestRecordings:
             expected = samples("steim2", 50_000)[slice(*rest)]
             np.testing.assert_array_equal(window.data[0], expected)
 
+    @pytest.mark.usefixtures("dascores_keys")
     def test_damaged_beside(self, tmp_path):
         """Nor is another patch's row read in its place: dascore, where the
         damaged source drifts, has the one beside under the patch's key.
@@ -954,6 +989,7 @@ class TestRecordings:
         with pytest.raises(InvalidFiberFileError, match="XX_A_00_H_S_F"):
             dasrust.read(path, channel=(0, 1), samples=True)
 
+    @pytest.mark.usefixtures("dascores_keys")
     @pytest.mark.parametrize("dtype", ["float32", "bool"])
     def test_converted(self, tmp_path, dtype):
         """An array recorded with a conversion numpy makes is of the recording
@@ -983,6 +1019,192 @@ class TestRecordings:
             array = LazyArray(Recipe.from_sources([source], dtype=dtype))
             expected = stored[slice(*rows)].astype(dtype)
             np.testing.assert_array_equal(np.asarray(array), expected)
+
+
+def late(path, start=START, encoding="int32"):
+    """A file of stations A and B, 200 samples each, the second record of A
+    a microsecond late: dascore's reader has its records apart, and B alone
+    under the key of the two.
+    """
+    raw = b""
+    for k, (name, second) in enumerate((("A", 1_000), ("B", 0))):
+        data = samples(encoding, 200, seed=k + start % 97)
+        kwargs = {"sid": f"FDSN:XX_{name}_00_H_S_F", "encoding": encoding}
+        raw += records(data[:100], start=start, **kwargs)
+        raw += records(data[100:], start=start + ms(1000) + second, **kwargs)
+    return write(path, raw)
+
+
+def indexed_rows(root):
+    """The row of each source in a directory's index: a new one where it is
+    scanned again.
+    """
+    with contextlib.closing(sqlite3.connect(root / ".dasrust_index.sqlite3")) as conn:
+        return dict(conn.execute("SELECT source_path, source_row FROM sources"))
+
+
+@pytest.mark.usefixtures("dascores_keys")
+class TestKeys:
+    """The kernel's patches have keys of their own, by which dascore's reader
+    has none, whatever asks it: it would have other rows by its own.
+    """
+
+    @pytest.mark.parametrize("backend", ["lazy", "lazy[numpy]"])
+    def test_lazy_spool(self, tmp_path, backend):
+        """A spool on another lazy backend hands out the kernel's rows."""
+        for k in range(2):
+            late(tmp_path / f"{k}.mseed", START + k * ms(2000))
+        files = [dasrust.read(tmp_path / f"{k}.mseed")[0] for k in range(2)]
+        whole = np.concatenate([p.data for p in files], axis=1)
+        for spool, n in (
+            (dasrust.spool(tmp_path / "0.mseed"), 1),
+            (dasrust.spool(tmp_path).update(), 2),
+        ):
+            on = spool.set_backend(backend)
+            assert [np.asarray(p.data).tolist() for p in on] == [
+                p.data.tolist() for p in files[:n]
+            ]
+            row = on.select(channel=(0, 1), samples=True)[0]
+            assert row.get_array("station").tolist() == ["A"]
+            np.testing.assert_array_equal(np.asarray(row.data), files[0].data[:1])
+            for time in (1, 2, None):
+                pieces = [np.asarray(p.data) for p in on.chunk(time=time)]
+                found = np.concatenate(pieces, axis=1)
+                np.testing.assert_array_equal(found, whole[:, : n * 200])
+                assert len(pieces) == (1 if time is None else n * 2 // time)
+
+    def test_text_joined(self, tmp_path):
+        """Files of text join, which dascore's reader reads to join them."""
+        for k in range(2):
+            late(tmp_path / f"{k}.mseed", START + k * ms(2000), encoding="text")
+        parts = [dasrust.read(tmp_path / f"{k}.mseed")[0].data for k in range(2)]
+        (merged,) = dasrust.spool(tmp_path).update().chunk(time=None)
+        np.testing.assert_array_equal(merged.data, np.concatenate(parts, axis=1))
+
+    def test_dascores_reader(self, tmp_path):
+        """Asked by the kernel's key, it refuses; the kernel by dascore's
+        leaves the patch to it.
+        """
+        path = late(tmp_path / "x.mseed")
+        (ours,), theirs = dasrust.scan(path), dascore.scan(path)
+        assert len(theirs) == 3
+        assert ours.source_patch_key not in {x.source_patch_key for x in theirs}
+        with pytest.raises(PatchAttributeError, match="No patch named"):
+            dascore.read(path, source_patch_key=ours.source_patch_key)
+        for key in [x.source_patch_key for x in theirs]:
+            both(lambda dc, key=key: dc.read(path, source_patch_key=key))
+
+    @pytest.mark.parametrize("native", [True, False])
+    def test_index_of_the_other_reader(self, tmp_path, native):
+        """An index one reader made is read by the other: its miniSEED files
+        are scanned again once, and the others are not.
+        """
+        late(tmp_path / "0.mseed")
+        shutil.copy(fetch("h5_simple_1.h5"), tmp_path / "x.h5")
+        shutil.copy(fetch("h5_simple_1.h5"), tmp_path / "y.h5")
+        with dasrust.native_readers(native):
+            first = dasrust.spool(tmp_path).update()
+            assert len(first) == (3 if native else 5)
+        made, scans = indexed_rows(tmp_path), []
+        for _ in range(2):
+            with dasrust.native_readers(not native):
+                spool = dasrust.spool(tmp_path)
+                rows = [p for p in spool if "station" in p.coords.coord_map]
+                alone = dasrust.read(tmp_path / "0.mseed")
+                assert len(alone) == (3 if native else 1)
+                for found in (rows, alone):
+                    found.sort(key=lambda p: p.data.tolist())
+                for one, other in zip(rows, alone, strict=True):
+                    np.testing.assert_array_equal(one.data, other.data)
+            now = indexed_rows(tmp_path)
+            scans.append([path for path, row in now.items() if made[path] != row])
+            made = now
+        assert scans == [["0.mseed"], []]
+
+
+# Two files of 50 records of 400 samples at 100 Hz, each this many samples
+# off the grid of that rate at its end.
+DRIFTS = [0.1, 0.19, -0.19, 0.25, -0.25, 0.6, -0.6, 1.2, -1.2, 5, -5]
+
+
+def drifting(path, drift, ends, sid=SID, start=START):
+    """A recording in records that end at these samples, whose clock drifts
+    evenly by `drift` samples to its end; with the true time of each sample.
+    """
+    count = ends[-1]
+    times = start + np.arange(count) * ms(10) * (1 + drift / count)
+    raw = b""
+    for a, z in zip([0, *ends[:-1]], ends, strict=True):
+        at_ = round(times[a] / 1000) * 1000
+        raw += records(np.arange(a, z, dtype="int32"), sid, at_, reclen=4096)
+    with open(path, "ab") as file:
+        file.write(raw)
+    return times
+
+
+class TestDrift:
+    """A recording whose last record ends more than a fifth of a sample from
+    the grid of the rate it states has the step from its start to its end.
+    """
+
+    @pytest.mark.parametrize("drift", DRIFTS)
+    def test_files_joined(self, tmp_path, drift):
+        """Files of a drifting recording join as before, no sample lost, each
+        labelled to a fraction of a sample.
+        """
+        ends, start, times = list(range(400, 20_001, 400)), START, []
+        for k in range(2):
+            path = tmp_path / f"{k}.mseed"
+            times.append(drifting(path, drift, ends, start=start))
+            start = times[-1][-1] + times[-1][1] - times[-1][0]
+            (patch,) = dasrust.read(path)
+            stated = np.timedelta64(10, "ms")
+            assert (patch.coords.step("time") == stated) == (abs(drift) <= 0.2)
+            assert patch.attrs.sample_rate == 100.0
+        (joined,) = dasrust.spool(tmp_path).update().chunk(time=None)
+        assert joined.shape == (1, 40_000)
+        np.testing.assert_array_equal(joined.data[0], np.tile(np.arange(20_000), 2))
+        off = joined.get_array("time").astype("int64") - np.concatenate(times)
+        # the records of a fitted one start on the microsecond
+        most = 0.4 if abs(drift) <= 0.2 else 0.25
+        assert np.abs(off).max() < most * ms(10)
+
+    def test_channels(self, tmp_path):
+        """The components of one digitizer, whose last records differ in
+        length, are one patch; one that does not drift with them is its own,
+        by a key of its own.
+        """
+        path = tmp_path / "x.mseed"
+        for k, name in enumerate("ABCD"):
+            ends = [*range(390 + 7 * k, 20_000, 390 + 7 * k), 20_000]
+            drift = 5 if name != "C" else 0
+            drifting(path, drift, ends, sid=f"FDSN:XX_{name}_00_H_S_F")
+        patches = {
+            tuple(p.get_array("station")): p.coords.step("time")
+            for p in dasrust.read(path)
+        }
+        assert set(patches) == {("A", "B", "D"), ("C",)}
+        off = patches["A", "B", "D"] - np.timedelta64(10_002_500, "ns")
+        assert abs(off) <= np.timedelta64(1, "ns")
+        assert patches[("C",)] == np.timedelta64(10, "ms")
+        keys = {p.source_patch_key for p in dasrust.scan(path)}
+        assert len(keys) == 2
+        for patch in dasrust.spool(path):
+            assert tuple(patch.get_array("station")) in patches
+            np.testing.assert_array_equal(patch.data[0], np.arange(20_000))
+
+    def test_written_again(self, tmp_path):
+        """Version 2 does not hold the step, and says what does."""
+        drifting(tmp_path / "x.mseed", 5, list(range(400, 20_001, 400)))
+        (there,) = dasrust.read(tmp_path / "x.mseed")
+        write_mseed, again = _engine._rust_api.write_mseed, tmp_path / "y.mseed"
+        with pytest.raises(Exception, match=r"version 3 holds .* round_times"):
+            write_mseed(there, again)
+        write_mseed(there, again, version=3)
+        (back,) = dasrust.read(again)
+        np.testing.assert_array_equal(there.data, back.data)
+        off = there.get_array("time") - back.get_array("time")
+        assert np.abs(off.astype("int64")).max() <= 1
 
 
 def random_file(seed):

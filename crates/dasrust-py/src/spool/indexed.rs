@@ -20,6 +20,7 @@ use dasrust_core::coords::index::{Span, sliced};
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::select::{Bound as End, Chosen, Indexer, select_range};
 use dasrust_core::index::base::Directory;
+use dasrust_core::io::kernels::own_keys;
 use dasrust_core::lazy::chunk::{Kept, Stores};
 use dasrust_core::lazy::columns::{Coded, Ints};
 use dasrust_core::lazy::laid::Laid;
@@ -835,7 +836,10 @@ fn data<'py>(
         sources.push(source);
     }
     let ndim = first.len();
-    if backend.is_some() {
+    // dascore's reader, and a backend's recipe through it, finds no array
+    // by a key its kernel alone gives
+    let own = (sources.iter()).any(|s| own_keys(&s.format, &s.version));
+    if backend.is_some() && !own {
         let dtypes = sources
             .iter()
             .map(|s| crate::convert::dtype_out(py, &s.dtype))
@@ -861,6 +865,9 @@ fn data<'py>(
                 .map(|s| crate::convert::dtype_out(py, &s.dtype))
                 .collect::<PyResult<Vec<_>>>()?;
             let (dtype, casts) = cast_chain(py, each)?;
+            if text && own {
+                return Ok(None);
+            }
             if text {
                 return recipe_data(py, &sources, sized, axis, &dtype, &casts, None);
             }

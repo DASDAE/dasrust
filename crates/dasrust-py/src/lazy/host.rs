@@ -2,7 +2,7 @@
 //! through dascore's readers and converted with numpy, on the calling thread.
 
 use dasrust_core::error::Error;
-use dasrust_core::io::kernels::{Attempts, Natives};
+use dasrust_core::io::kernels::{Failure, Natives, own_keys};
 use dasrust_core::kernels::dense::Dense;
 use dasrust_core::kernels::ops::{Float, Step};
 use dasrust_core::lazy::chain_jobs;
@@ -23,8 +23,8 @@ use crate::errors::Raised;
 /// Reads members through dascore: stored arrays by their FiberIO, and
 /// conversions the engine does not make with numpy.
 struct PyHost<'a> {
-    /// What the kernels were asked for before.
-    tried: &'a Attempts<'a>,
+    /// The kernels that read what they can first.
+    natives: &'a Natives,
 }
 
 /// The array a member the engine cannot convert reads, in its source dtype.
@@ -90,7 +90,7 @@ impl Host for PyHost<'_> {
                 let array = converted(unconverted(py, read)?, read)?;
                 return place_array(py, 0, &array, place);
             };
-            read_resource(py, task, self.tried, |i, array| {
+            read_resource(py, task, self.natives, |i, array| {
                 place_array(py, i, array, place)
             })
         })
@@ -100,7 +100,7 @@ impl Host for PyHost<'_> {
     fn whole(&mut self, task: &Task<'_>) -> Result<Option<Dense>, Error> {
         Python::attach(|py| {
             let mut held = None;
-            read_resource(py, task, self.tried, |_, array| {
+            read_resource(py, task, self.natives, |_, array| {
                 held = Some(array.clone().unbind());
                 Ok(())
             })?;
@@ -153,7 +153,7 @@ fn alone(array: &Bound<'_, PyAny>) -> PyResult<bool> {
 fn read_resource(
     py: Python<'_>,
     task: &Task<'_>,
-    tried: &Attempts<'_>,
+    natives: &Natives,
     mut each: impl FnMut(usize, &Bound<'_, PyAny>) -> PyResult<()>,
 ) -> PyResult<()> {
     let (mut rest, mut sources) = (vec![], vec![]);
@@ -161,7 +161,7 @@ fn read_resource(
         let Source::Stored(stored) = read.source else {
             unreachable!("one resource's members are stored");
         };
-        match joined(py, read, stored, tried)? {
+        match own(py, read, stored, natives)? {
             Some(array) => each(i, &converted(array, read)?)?,
             None => {
                 rest.push((i, read));
@@ -182,39 +182,43 @@ fn read_resource(
     })
 }
 
-/// An array of a miniSEED file as its kernel reads it, where numpy alone
-/// makes the conversion asked; None where the kernel has no such array, and
-/// refused where it has it and cannot read it: dascore's reader joins fewer
-/// records, and may have other rows under its key.
-fn joined<'py>(
+/// A stored array as its kernel reads it, for numpy to convert, where the
+/// kernel gives patches keys of its own (`Kernel::own_keys`): dascore's
+/// reader has none of them. None where the kernel has not the array, which
+/// is dascore's to read; refused where it has it and cannot read it.
+fn own<'py>(
     py: Python<'py>,
     read: &Read<'_>,
     stored: &Stored,
-    tried: &Attempts<'_>,
+    natives: &Natives,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    if !stored.format.eq_ignore_ascii_case("MSEED") {
+    if !natives.claims(stored) || !own_keys(&stored.format, &stored.version) {
         return Ok(None);
     }
-    let mut declined = tried.declined(stored, &read.extent);
-    if declined.is_none() {
-        let shape = PyTuple::new(py, read.windows.iter().map(|(a, z)| z - a))?;
-        let zeros = numpy(py)?.getattr("zeros")?;
-        let out = zeros.call1((shape, dtype_out(py, &stored.dtype)?))?;
-        let len: usize = out.getattr("nbytes")?.extract()?;
-        let ptr = layout(&out)?.0 as usize;
-        // SAFETY: the new array is C-contiguous, and no one else holds it.
-        let bytes = || unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, len) };
-        if py.detach(|| tried.read(stored, &read.windows, &read.extent, bytes())) {
-            return Ok(Some(out));
+    let shape = PyTuple::new(py, read.windows.iter().map(|(a, z)| z - a))?;
+    let zeros = numpy(py)?.getattr("zeros")?;
+    let out = zeros.call1((shape, dtype_out(py, &stored.dtype)?))?;
+    let len: usize = out.getattr("nbytes")?.extract()?;
+    let ptr = layout(&out)?.0 as usize;
+    // SAFETY: the new array is C-contiguous, and no one else holds it.
+    let bytes = || unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, len) };
+    let none = vec![(0, 0); read.extent.len()];
+    let failed = py.detach(|| {
+        let why = (natives.attempt(stored, &read.windows, &read.extent, bytes())).err()?;
+        let has = natives
+            .attempt(stored, &none, &read.extent, &mut [])
+            .is_ok();
+        Some((why, has))
+    });
+    match failed {
+        None => Ok(Some(out)),
+        Some((Failure::Declined(why), true)) => {
+            let message = format!("{} was not read: {why}", stored.path);
+            let class = python!(py, "dascore.exceptions", "InvalidFiberFileError")?;
+            Err(PyErr::from_value(class.call1((message,))?))
         }
-        declined = tried.declined(stored, &read.extent);
+        Some(_) => Ok(None),
     }
-    let Some(why) = declined else {
-        return Ok(None);
-    };
-    let message = format!("{} was not read: {why}", stored.path);
-    let class = python!(py, "dascore.exceptions", "InvalidFiberFileError")?;
-    Err(PyErr::from_value(class.call1((message,))?))
 }
 
 /// Fill a new array with what a recipe describes, read-only once full;
@@ -243,16 +247,15 @@ pub fn fill_running(
     let prepared = prepared(py, recipe)?;
     let formats = prepared.stored().map(|s| (&*s.format, &*s.version));
     let natives = crate::io::natives(py, formats)?;
-    let tried = Attempts::new(&natives);
     let free = chain_jobs::free_axis(steps, recipe.ndim());
     if let (Some(float), Some((axis, n))) = (float, free) {
         let leading = &steps[..n];
-        let ran = py.detach(|| chain_jobs::run(recipe, &prepared, &tried, leading, axis, float));
+        let ran = py.detach(|| chain_jobs::run(recipe, &prepared, &natives, leading, axis, float));
         if let Some(dense) = ran.raised(py)? {
             return Ok((n, dense));
         }
     }
-    let dense = py.detach(|| prepared.dense(&mut PyHost { tried: &tried }, &tried));
+    let dense = py.detach(|| prepared.dense(&mut PyHost { natives: &natives }, &natives));
     Ok((0, dense.raised(py)?))
 }
 
@@ -287,8 +290,7 @@ fn run<'py>(
     // SAFETY: the new array is C-contiguous, aligned for its dtype, and no
     // one else holds it until the fill returns.
     let dest = unsafe { Dest::new(ptr as *mut u8, len) };
-    let tried = Attempts::new(natives);
-    py.detach(|| prepared.run_with(&dest, &mut PyHost { tried: &tried }, &tried))
+    py.detach(|| prepared.run_with(&dest, &mut PyHost { natives }, natives))
         .raised(py)?;
     out.getattr("flags")?.setattr("writeable", false)?;
     Ok(out)

@@ -198,8 +198,12 @@ fn a_damaged_record_is_named_and_windows_beside_it_read() {
     };
     assert_eq!(whole.shape(), [1, 5_001]);
     let alone = whole.load().unwrap_err().to_string();
-    let named = format!("{} was not read: invalid Steim data", path.display());
+    let named = format!("{} was not read: the record of 20", path.display());
     assert!(alone.starts_with(&named), "{alone}");
+    assert!(
+        alone.contains(" at byte 512: invalid Steim data"),
+        "{alone}"
+    );
     let window = |from, to| {
         let range = dasrust::Samples::Range(from, to);
         whole.iselect(&[("time", range)]).unwrap()

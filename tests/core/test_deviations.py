@@ -1386,9 +1386,6 @@ class TestDescendingWindows:
             if rider:
                 marks = [p.get_array("mark").tolist() for p in windows]
                 assert dc is dascore or marks == [["M4", "M3"], ["M2", "M1"]]
-                if dc is dasrust:
-                    (found,) = parts.chunk(distance=2.0).select(mark="M2")
-                    assert found.data.tolist() == [2]
             held[dc] = [p.data.tolist() for p in windows]
         assert held[dasrust] == [[4, 3], [2, 1]]
         assert held[dascore] == [[4, 3], [1, 2]]

@@ -24,6 +24,7 @@ pub mod missing;
 pub mod ops;
 pub mod pointwise;
 pub mod rank;
+mod recursive;
 pub mod rows;
 pub mod samples;
 pub mod slope;

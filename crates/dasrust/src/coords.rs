@@ -64,7 +64,7 @@ pub fn exact_time(start_ns: i64, step_ns: Ratio<i128>, count: usize) -> Result<C
 /// `count` numbers from `start`, `step` apart, in `units` where given
 /// (`get_coord(start=, step=, shape=(count,))`).
 pub fn range<N: Number>(start: N, step: N, count: usize, units: Option<&str>) -> Result<Coord> {
-    let units = units.map(Arc::from);
+    let units = units.and_then(spelled);
     Ok(build::sampled(
         start.num(),
         Step::Num(step.num()),

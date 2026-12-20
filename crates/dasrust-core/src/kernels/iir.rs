@@ -13,20 +13,23 @@ use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis};
 
 use super::dense::Dense;
 use super::design::steady;
-use super::lanes::{Sample, in_blocks, laid, narrowed, width};
-use super::ops::finite;
+use super::lanes::{Sample, all_finite, dense_of, laid};
+use super::recursive::{self, Recurrence};
 
 /// The samples through each filter in turn, in float64 between them and
 /// stored in their own float at the end. None where there is no filter, or
 /// where a lane is not finite, unless `any` may be: such a sample is one to
 /// the recurrence as it is to scipy's, and the result is C-ordered.
 pub fn in_turn<T: Sample>(filters: &[Filtfilt], x: &ArrayViewD<'_, T>, any: bool) -> Option<Dense> {
-    let (first, rest) = filters.split_first()?;
-    let mut held = first.made(x, any)?;
-    for filter in rest {
+    let (last, before) = filters.split_last()?;
+    let Some((first, between)) = before.split_first() else {
+        return last.made::<T, T>(x, any).map(dense_of);
+    };
+    let mut held: ArrayD<f64> = first.made(x, any)?;
+    for filter in between {
         held = filter.made(&held.view(), any)?;
     }
-    Some(narrowed::<T>(held))
+    last.made::<f64, T>(&held.view(), any).map(dense_of)
 }
 
 /// A filter's coefficients and start states.
@@ -74,35 +77,32 @@ impl Filtfilt {
 
     /// Each lane filtered forward and back, in float64, laid out as scipy's
     /// result is: C-ordered with the filtered axis reversed in memory (the
-    /// second pass's output read backwards); None where a lane is not
-    /// finite. `LANES` lanes run side by side, their samples interleaved,
-    /// so each step of the recurrence is one vector operation over them.
+    /// second pass's output read backwards); None where a lane or its result
+    /// is not finite, or does not fit.
     pub fn filtered<T: Sample>(&self, x: &ArrayViewD<'_, T>) -> Option<ArrayD<f64>> {
         self.made(x, false)
     }
 
-    fn made<T: Sample>(&self, x: &ArrayViewD<'_, T>, any: bool) -> Option<ArrayD<f64>> {
+    fn made<T: Sample, O: Sample>(&self, x: &ArrayViewD<'_, T>, any: bool) -> Option<ArrayD<O>> {
+        if !self.fits(x.shape()) {
+            return None;
+        }
         let order: Vec<usize> = (0..x.ndim()).collect();
-        let mut out: ArrayD<f64> = laid(x.shape(), &order);
+        let mut out: ArrayD<O> = laid(x.shape(), &order);
         // scipy's layout, which only the bindings have a use for
         if !any {
             out.invert_axis(Axis(self.axis));
         }
-        let (b, a) = (self.normalized(&self.b), self.normalized(&self.a));
         let axis = Axis(self.axis);
         let ins: Vec<ArrayView1<'_, T>> = x.lanes(axis).into_iter().collect();
-        let mut outs: Vec<ArrayViewMut1<'_, f64>> = out.lanes_mut(axis).into_iter().collect();
-        let fine = in_blocks(&mut outs, LANES, x.len(), |at, block| {
-            let lanes = &ins[at..at + block.len()];
-            let fine = match width(lanes.len()) {
-                1 => self.block::<T, 1>(&b, &a, lanes, block),
-                2 => self.block::<T, 2>(&b, &a, lanes, block),
-                4 => self.block::<T, 4>(&b, &a, lanes, block),
-                _ => self.block::<T, LANES>(&b, &a, lanes, block),
-            };
-            fine || any
-        });
-        fine.then_some(out)
+        let mut outs: Vec<ArrayViewMut1<'_, O>> = out.lanes_mut(axis).into_iter().collect();
+        let direct = Direct {
+            b: self.normalized(&self.b),
+            a: self.normalized(&self.a),
+            zi: &self.zi,
+        };
+        let fine = recursive::filtered(&direct, Some(self.edge()), Some(&ins), &mut outs, any);
+        (fine && (any || all_finite(&out.view()))).then_some(out)
     }
 
     /// Coefficients divided by the first denominator coefficient, as scipy
@@ -111,81 +111,47 @@ impl Filtfilt {
         let a0 = self.a[0];
         c.iter().map(|v| v / a0).collect()
     }
-
-    /// A block of lanes forward and back into `outs`; whether each lane and
-    /// its result are finite.
-    fn block<T: Sample, const W: usize>(
-        &self,
-        b: &[f64],
-        a: &[f64],
-        lanes: &[ArrayView1<'_, T>],
-        outs: &mut [ArrayViewMut1<'_, f64>],
-    ) -> bool {
-        let fine = lanes.iter().all(|lane| finite(*lane));
-        let (n, edge) = (lanes[0].len(), self.edge());
-        let len = n + 2 * edge;
-        let two = T::one() + T::one();
-        // each lane's odd extension, in the data's float, interleaved
-        let mut line = vec![[0.0; W]; len];
-        for (l, x) in lanes.iter().enumerate() {
-            let (first, last) = (x[0], x[n - 1]);
-            let ext = (1..=edge).rev().map(|k| (two * first - x[k]).wide());
-            let ext = ext.chain(x.iter().map(|v| v.wide()));
-            let ext = ext.chain((1..=edge).map(|k| (two * last - x[n - 1 - k]).wide()));
-            for (slot, v) in line.iter_mut().zip(ext) {
-                slot[l] = v;
-            }
-        }
-        let start = line[0];
-        run(b, a, &self.zi, start, line.iter_mut());
-        let end = line[len - 1];
-        run(b, a, &self.zi, end, line.iter_mut().rev());
-        for (l, out) in outs.iter_mut().enumerate() {
-            for (o, v) in out.iter_mut().zip(&line[edge..edge + n]) {
-                *o = v[l];
-            }
-        }
-        let used = lanes.len();
-        fine && line.iter().all(|v| v[..used].iter().all(|v| v.is_finite()))
-    }
 }
 
-/// Lanes filtered side by side, where there are as many.
-const LANES: usize = 8;
+/// The normalized coefficients, and the states a step of one settles in.
+struct Direct<'a> {
+    b: Vec<f64>,
+    a: Vec<f64>,
+    zi: &'a [f64],
+}
 
-/// The direct form II transposed recurrence over interleaved `samples` in
-/// place, from the start states times each lane's `x0`, each operation in
-/// scipy's order.
-fn run<'a, const W: usize>(
-    b: &[f64],
-    a: &[f64],
-    zi: &[f64],
-    x0: [f64; W],
-    samples: impl Iterator<Item = &'a mut [f64; W]>,
-) {
-    let mut z: Vec<[f64; W]> = zi.iter().map(|z| x0.map(|x| z * x)).collect();
-    let m = b.len();
-    for v in samples {
-        let x = *v;
-        let mut y = [0.0; W];
+impl Recurrence<f64> for Direct<'_> {
+    type State<const W: usize> = Vec<[f64; W]>;
+
+    fn state<const W: usize>(&self, first: [f64; W]) -> Self::State<W> {
+        self.zi.iter().map(|z| first.map(|x| z * x)).collect()
+    }
+
+    /// The direct form II transposed recurrence, each operation in scipy's
+    /// order.
+    #[inline(always)]
+    fn step<const W: usize>(&self, z: &mut Self::State<W>, row: &mut [f64; W]) {
+        let (x, m) = (*row, self.b.len());
+        let (b, a) = (&self.b[..m], &self.a[..m]);
         for l in 0..W {
-            y[l] = z[0][l] + b[0] * x[l];
+            row[l] = z[0][l] + b[0] * x[l];
         }
         for k in 0..m - 2 {
             for l in 0..W {
-                z[k][l] = z[k + 1][l] + x[l] * b[k + 1] - y[l] * a[k + 1];
+                z[k][l] = z[k + 1][l] + x[l] * b[k + 1] - row[l] * a[k + 1];
             }
         }
         for l in 0..W {
-            z[m - 2][l] = x[l] * b[m - 1] - y[l] * a[m - 1];
+            z[m - 2][l] = x[l] * b[m - 1] - row[l] * a[m - 1];
         }
-        *v = y;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::design::notch;
+    use super::super::lanes::view;
+    use super::recursive::LANES;
     use super::*;
     use ndarray::IxDyn;
 
@@ -211,13 +177,39 @@ mod tests {
         let mut x = ArrayD::from_elem(IxDyn(&[2, 12]), 1.0f64);
         x[[0, 3]] = f64::NAN;
         assert!(filter.filtered(&x.view()).is_none());
-        let out = filter
+        let out: ArrayD<f64> = filter
             .made(&x.view(), true)
             .expect("lanes past its extension");
         assert!(out.as_slice().is_some());
         let lane = |i| out.index_axis(Axis(0), i);
         assert!(lane(0).iter().all(|v| v.is_nan()));
         assert!(lane(1).iter().all(|v| (v - 1.0).abs() < 1e-12));
+    }
+
+    #[test]
+    fn a_result_in_turn_is_c_ordered() {
+        // whose sums a later mean makes in scipy's order
+        let filter = Filtfilt::of_section(0, notch(0.25, 2.0).unwrap()).expect("a notch");
+        let x = ArrayD::from_elem(IxDyn(&[12, 2]), 1.0f64);
+        for filters in [vec![filter.clone()], vec![filter; 2]] {
+            let out = in_turn(&filters, &x.view(), true).expect("lanes past its extension");
+            assert_eq!(view::<f64>(&out).unwrap().strides(), [2, 1]);
+        }
+    }
+
+    #[test]
+    fn a_result_past_the_float_is_declined() {
+        let filter = Filtfilt::of_section(0, notch(0.25, 2.0).unwrap()).expect("a notch");
+        let mut x = ArrayD::from_elem(IxDyn(&[12]), 0.0f64);
+        x[4] = f64::MAX;
+        x[6] = f64::MIN;
+        assert!(filter.filtered(&x.view()).is_none());
+        x.fill(f64::MAX);
+        let short = x.slice_axis(Axis(0), (0..9).into());
+        assert!(
+            filter.filtered(&short).is_none(),
+            "no longer than its extension"
+        );
     }
 
     #[test]

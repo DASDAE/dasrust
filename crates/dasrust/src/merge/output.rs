@@ -15,7 +15,7 @@ use dasrust_core::coords::string::StringCoord;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::build::{Input, get_coord_manager};
 use dasrust_core::manager::{CoordManager, Entry};
-use dasrust_core::plan::output::Member;
+use dasrust_core::plan::output::{Conflict, Member};
 use dasrust_core::relation::defs::Bound;
 use dasrust_core::units::{self, registry::Reads};
 
@@ -139,7 +139,8 @@ fn end(bound: Bound, time: Option<bool>) -> End {
 /// coordinates merged, their data joined in that order, their attrs
 /// combined. Where they lie apart, `dim` is labelled by the grid's slice
 /// at once rather than by their coordinates joined. The planner has
-/// refused members whose attrs, data units among them, differ.
+/// settled which members join: under "raise" none whose attrs differ, and
+/// none whose data would be converted to other units.
 fn merged(
     plan: &Planned,
     (output, regrid): (usize, &Regrid),
@@ -155,6 +156,10 @@ fn merged(
         );
         return Err(Error::unmerged(why));
     }
+    if plan.conflict != Conflict::Raise && !attrs::agree(&members, "data_units") {
+        let why = "its members state unlike data units, or some none, which would be converted";
+        return Err(Error::unmerged(why));
+    }
     let axis = members[0].coords().axis(dim)?;
     let order = data_order(&members, dim)?;
     let mut offsets = vec![0; members.len()];
@@ -167,9 +172,9 @@ fn merged(
     let data = Data::joined(&parts, axis)?;
     let stretched = grid::stretched(plan, output, &members, &order)?;
     let on_grid = stretched.as_ref().map(|(coord, _)| coord);
-    let coords = merged_coords(dim, &members, &order, on_grid)?;
+    let coords = merged_coords(plan, &members, &order, on_grid)?;
     let held: Vec<&Attrs> = members.iter().map(Patch::attrs).collect();
-    let attrs = attrs::combined(&held, dim, &offsets)?;
+    let attrs = attrs::combined(&held, dim, &offsets, plan.conflict)?;
     match stretched {
         Some((coord, moved)) => {
             let regrid = moved.then_some((&coord, regrid));
@@ -201,32 +206,42 @@ fn data_order(members: &[Patch], dim: &str) -> Result<Vec<usize>> {
     Ok(order)
 }
 
-/// The members' coordinates merged along `dim` (`merge_coord_managers`
-/// under `conflict="raise"`), in the first member's order: those not every
-/// member holds on the same dimensions left out, each other one off `dim`
-/// equal across the members, `dim`'s joined (`concat_coords`), and those
-/// riding it joined as their labels in the data's `order`. Where `dim` is
-/// labelled `on_grid`, its cell edges are left out, as a grid's update
-/// drops them (`_update_grid`).
+/// The members' coordinates merged along the plan's dimension
+/// (`merge_coord_managers`), in the first member's order: its own joined
+/// (`concat_coords`), those riding it joined as their labels in the data's
+/// `order`, and each other one carried where the members hold it alike.
+/// One they do not is settled by the plan's `conflict`: refused, left out,
+/// or the first member's kept; a dimension is refused whatever it says.
+/// Under "raise" one not every member holds on the same dimensions is left
+/// out. Where the dimension is labelled `on_grid`, its cell edges are left
+/// out, as a grid's update drops them (`_update_grid`).
 fn merged_coords(
-    dim: &str,
+    plan: &Planned,
     members: &[Patch],
     order: &[usize],
     on_grid: Option<&Arc<NumericCoord>>,
 ) -> Result<CoordManager> {
+    let dim = plan.dim.as_str();
+    let keep_first = plan.conflict == Conflict::KeepFirst;
     let first = members[0].coords();
-    let edges = on_grid.and(first.cell_edges(dim)).map_or(vec![], Vec::from);
     let held = |p: &Patch, e: &Entry| {
         p.coords()
             .entry(&e.name)
             .filter(|o| o.dims == e.dims)
             .cloned()
     };
-    let shared = (first.entries.iter())
+    let shared = |e: &Entry| members[1..].iter().all(|p| held(p, e).is_some());
+    let edges = on_grid.and(first.cell_edges(dim)).filter(|names| {
+        let both = |e: &&Entry| names.contains(&e.name);
+        first.entries.iter().filter(both).all(shared)
+    });
+    let edges = edges.map_or(vec![], Vec::from);
+    let off = |e: &Entry| e.dims.iter().all(|d| d != dim);
+    let carried = (first.entries.iter())
         .filter(|e| !edges.contains(&e.name))
-        .filter(|e| members[1..].iter().all(|p| held(p, e).is_some()));
+        .filter(|e| shared(e) || (keep_first && off(e) && !e.name.starts_with('_')));
     let mut inputs = vec![];
-    for e in shared {
+    for e in carried {
         let coord = match e.dims.iter().position(|d| d == dim) {
             Some(_) if e.name == dim => match on_grid {
                 Some(grid) => Coord::Numeric(grid.clone()),
@@ -234,9 +249,14 @@ fn merged_coords(
             },
             Some(axis) => ridden(e, axis, members, order)?,
             None => {
-                for p in &members[1..] {
-                    if !held(p, e).is_some_and(|o| same(&o.coord, &e.coord)) {
-                        return Err(unequal(&e.name, first.dims.contains(&e.name)));
+                let mut others = members[1..].iter();
+                if !others.all(|p| held(p, e).is_some_and(|o| same(&o.coord, &e.coord))) {
+                    let dimension = first.dims.contains(&e.name);
+                    if dimension || plan.conflict == Conflict::Raise {
+                        return Err(unequal(&e.name, dimension));
+                    }
+                    if !keep_first || e.name.starts_with('_') {
+                        continue;
                     }
                 }
                 e.coord.clone()

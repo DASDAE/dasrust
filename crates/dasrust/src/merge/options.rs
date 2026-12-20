@@ -5,6 +5,7 @@
 //! (`docs/design/rust-api.md`, §2.7).
 
 use dasrust_core::error::{Error as CoreError, Kind, Result as CoreResult};
+use dasrust_core::plan::output::Conflict as Policy;
 use dasrust_core::plan::seams::Tolerance as Seams;
 use dasrust_core::values::text::{py_float, py_repr};
 use dasrust_core::values::tolerance::MAX_SHIFT;
@@ -104,15 +105,17 @@ impl Merge {
     /// merges by them. What dascore refuses of them is refused as its
     /// planner reads them (`checked`).
     pub(crate) fn resolved(&self) -> Result<Resolved> {
-        if self.conflict != Conflict::Raise {
-            return Err(needs("a conflict other than \"raise\""));
-        }
         let steps = match &self.tolerance {
             None => None,
             Some(Tolerance::Steps(steps)) => Some(*steps),
             Some(Tolerance::Quantity(_)) => return Err(needs("a tolerance that is a quantity")),
         };
         Ok(Resolved {
+            conflict: match self.conflict {
+                Conflict::Raise => Policy::Raise,
+                Conflict::Drop => Policy::Drop,
+                Conflict::KeepFirst => Policy::KeepFirst,
+            },
             steps,
             max_shift: self.max_shift,
             group: self.group.clone(),
@@ -125,6 +128,7 @@ impl Merge {
 pub(crate) struct Resolved {
     steps: Option<f64>,
     max_shift: Option<f64>,
+    pub conflict: Policy,
     pub group: Option<Vec<String>>,
     pub raise_missing: bool,
 }

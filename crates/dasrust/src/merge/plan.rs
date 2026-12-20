@@ -13,7 +13,7 @@ use dasrust_core::error::{Error as CoreError, Kind, Result as CoreResult};
 use dasrust_core::plan::along::Units;
 use dasrust_core::plan::chunk::{self, Args, Host, Length, PartInfo};
 use dasrust_core::plan::derived;
-use dasrust_core::plan::output::{Conflict, Mode};
+use dasrust_core::plan::output::Mode;
 use dasrust_core::plan::report::{LabelKind, Tolerances};
 use dasrust_core::plan::seams::Tolerance;
 use dasrust_core::relation::Relation;
@@ -60,7 +60,7 @@ pub(crate) fn planned(
         name: dim,
         merge: true,
         keep_partial: false,
-        conflict: Conflict::Raise,
+        conflict: options.conflict,
         group: options.group.as_deref(),
         kind_names: &kinds,
         sampling_tolerance: SAMPLING_TOLERANCE,
@@ -106,12 +106,12 @@ pub(crate) fn planned(
         &stale,
         ranged,
         &token(),
-        Conflict::Raise,
+        options.conflict,
     )?;
     let planned = assemble::Planned {
         mode: Mode::Chunk,
         count: None,
-        conflict: Conflict::Raise,
+        conflict: options.conflict,
         rows: over.rel,
         dim: dim.to_string(),
         raw: over.raw,
@@ -184,8 +184,8 @@ impl Tolerances for Plain<'_> {
 }
 
 impl Host for Plain<'_> {
-    /// Asked only of a policy other than "raise", which a merge here never
-    /// is.
+    /// Asked of a policy other than "raise", under which dascore converts
+    /// members of several data units to the first one's.
     fn converted_dtype(&mut self, _: &str, from: &str, to: &str) -> CoreResult<Option<Arc<str>>> {
         Err(self.decline(format!("data in {from:?} would be converted to {to:?}")))
     }

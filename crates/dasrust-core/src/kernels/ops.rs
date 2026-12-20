@@ -34,13 +34,31 @@ use super::stft::{Istft, Stft};
 use super::sum::{self, Order};
 use super::windows::{self, Tiling, Windows};
 
-/// A norm a slice is divided by (`Patch.normalize`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What `Patch.normalize` divides by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Norm {
+    /// The sum of the magnitudes, or over windows their mean.
     L1,
+    /// The root of the sum of the squares, or over windows their root mean.
+    #[default]
     L2,
+    /// The largest magnitude.
     Max,
+    /// Each sample's own magnitude, which leaves its sign.
     Bit,
+}
+
+impl Norm {
+    /// The name dascore takes.
+    pub fn name(self) -> &'static str {
+        match self {
+            Norm::L1 => "l1",
+            Norm::L2 => "l2",
+            Norm::Max => "max",
+            Norm::Bit => "bit",
+        }
+    }
 }
 
 /// An operation along one axis that keeps the array's shape.

@@ -2,11 +2,11 @@
 //! them.
 
 use dasrust_core::error::Kind;
-use dasrust_core::manager::CoordManager;
+use dasrust_core::manager::{CoordManager, update::cut};
 use dasrust_core::units::num::Num;
 use dasrust_core::values::text::py_repr;
 
-use super::along::{percent, samples, whole};
+use super::along::{percent, samples};
 use super::amount::Amount;
 use super::rate::step_shown;
 use super::{fits, refused};
@@ -32,7 +32,7 @@ fn spanned(
         }
         true => match number {
             Num::Int(count) => count,
-            number => whole(number.float())?,
+            number => cut(number.float())?,
         },
         false => {
             let numeric = coord.numeric().ok_or_else(|| {
@@ -138,7 +138,7 @@ pub(super) fn stride(
             );
             return Err(refused(Kind::Parameter, message));
         }
-        Some(part) => whole((part / 100.0 * size as f64).round_ties_even())?,
+        Some(part) => cut((part / 100.0 * size as f64).round_ties_even())?,
         None if overlap.parts().0.float() < 0.0 => {
             return Err(refused(Kind::Parameter, "overlap must be non-negative"));
         }

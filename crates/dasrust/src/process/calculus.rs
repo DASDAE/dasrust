@@ -18,10 +18,10 @@ use dasrust_core::values::reduce;
 use dasrust_core::values::{Column, DType, Num};
 use ndarray::ArrayD;
 
-use super::call::{Arg, Call};
+use super::call::Call;
 use super::dims::Dims;
 use super::rate::{Spaced, spaced, unsegmented};
-use super::{PLACED, refused};
+use super::{PLACED, by_float, refused};
 use crate::attrs::{Attrs, Value};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
@@ -95,6 +95,10 @@ impl Patch {
         }
         let step = options.step.max(1);
         let attrs = self.calculated(&axes, true)?;
+        let call = Call::new("differentiate", "1.3")
+            .given("dim", dims.arg())
+            .option("order", 2_usize, 2)
+            .option("step", options.step, 1);
         let shape = self.shape();
         for along in &axes {
             let n = shape[along.axis];
@@ -109,6 +113,9 @@ impl Patch {
                 return Err(refused(Kind::Value, message));
             }
         }
+        if axes.is_empty() {
+            return self.processed(&attrs, self.coords().clone(), self.data().apart()?, &call);
+        }
         let (mut dense, float) = self.data().floats()?;
         for Along1 { axis, spaced, .. } in &axes {
             let out = match (spaced, float) {
@@ -117,21 +124,20 @@ impl Patch {
                     let op = Along::Differentiate { spacing, step };
                     missing::along(&op, *axis, &dense, float)
                 }
-                (Spaced::Labels(labels), Float::F32) => lanes::view::<f32>(&dense)
-                    .map(|x| calculus::derivative_over(&x, *axis, labels, step))
-                    .map(lanes::dense_of),
-                (Spaced::Labels(labels), _) => lanes::view::<f64>(&dense)
-                    .map(|x| calculus::derivative_over(&x, *axis, labels, step))
-                    .map(lanes::dense_of),
+                (Spaced::Labels(labels), _) => by_float!(float, T => {
+                    lanes::view::<T>(&dense)
+                        .map(|x| calculus::derivative_over(&x, *axis, labels, step))
+                        .map(lanes::dense_of)
+                }),
             };
             dense = out.expect(PLACED);
         }
-        let data = Data::made(dense, float)?;
-        let call = Call::new("differentiate", "1.3")
-            .given("dim", dims.arg())
-            .option("order", Arg::Int(2), Arg::Int(2))
-            .option("step", Arg::Int(options.step as i64), Arg::Int(1));
-        self.processed(&attrs, self.coords().clone(), data, &call)
+        self.processed(
+            &attrs,
+            self.coords().clone(),
+            Data::made(dense, float)?,
+            &call,
+        )
     }
 
     /// The integral along a dimension, or along several in turn, by the
@@ -151,10 +157,13 @@ impl Patch {
             false => self.coords().clone(),
         };
         let attrs = self.calculated(&axes, false)?;
-        let data = integrated(self.data(), &axes, options.definite)?;
+        let data = match axes.is_empty() {
+            true => self.data().apart()?,
+            false => integrated(self.data(), &axes, options.definite)?,
+        };
         let call = Call::new("integrate", "1.4")
             .given("dim", dims.arg())
-            .option("definite", Arg::Bool(options.definite), Arg::Bool(false));
+            .option("definite", options.definite, false);
         self.processed(&attrs, coords, data, &call)
     }
 

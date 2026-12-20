@@ -384,13 +384,13 @@ Test: `tests/rust_api/test_merge.py::TestDeviations::test_differing_histories_me
 
 dascore filters with sections scipy designs. The Rust API designs the same Butterworth sections itself (`kernels::design`), so their coefficients differ from scipy's in the last bits: each by less than 1e-13 (2e-12 for a band that reaches close to both ends of the spectrum), the gain by 1e-11 of itself. Where a band lies evenly about the middle of the spectrum, the sections may also stand in another order, which scipy leaves to the last bits of its poles. The kernel then runs them as scipy does. A float64 sample then differs from dascore's, as a fraction of the data's largest, by at most 2e-13 where the corners lie between a hundredth and 99 hundredths of the Nyquist frequency (5e-12 at a thousandth, 3e-10 at a ten-thousandth, where the filter itself amplifies the rounding of its coefficients), over 728 filters of 1 to 10 corners; a band that reaches close to both ends, as from 0.0002 to 0.9998 of it, differs by up to 1e-9. There the difference is scipy's rounding: against 40-digit arithmetic the engine's denominators are within 6e-16 and scipy's within 6e-13. A float32 sample differs by at most 2e-7 of the data's largest, about one rounding of it to float32. Past the tested orders the recurrence itself amplifies rounding, in dascore as here: passing 1 to 10 Hz of 100 Hz data, the two agree to 3e-11 with 40 corners and 1e-5 with 80, and from about 100 neither answer holds. A band so narrow or so low that float64 does not hold its poles is refused, in other words than scipy's. `notch_filter` designs its section too, in scipy's order of operations, so it is scipy's bit for bit wherever the platform's `cos` and `tan` are those Python's `math` calls.
 
-Tests: `tests/rust_api/test_process.py::TestDesign`; `tests/rust_api/test_process.py::TestPassFilter::test_options`; `tests/rust_api/test_process.py::TestPassFilter::test_corners_near_zero`; `tests/rust_api/test_process.py::TestPassFilter::test_a_band_below_the_floats`; `tests/rust_api/test_process.py::TestNotchFilter::test_scipys_section`.
+Tests: `tests/rust_api/test_process.py::TestDesign`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestPassFilter::test_corners_near_zero`; `tests/rust_api/test_process.py::TestPassFilter::test_a_band_below_the_floats`; `tests/rust_api/test_process.py::TestNotchFilter::test_scipys_section`.
 
 ### Filters take integers as float64 throughout
 
 dascore hands integers to scipy, which, in `pass_filter`, `notch_filter` and `decimate`'s recursive filter, extends each lane at its ends in their own dtype, where the extension wraps once the data use more than half of its range (#24). The Rust API converts integers to float64 first, so its result is that of the same samples as float64.
 
-Tests: `tests/rust_api/test_process.py::TestPassFilter::test_integers_are_filtered_as_float64`; `tests/rust_api/test_process.py::TestNotchFilter::test_integers_are_filtered_as_float64`; `tests/rust_api/test_process.py::TestDecimate::test_integers`.
+Tests: `tests/rust_api/test_process.py::TestPassFilter::test_integers_are_filtered_as_float64`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
 ### `pass_filter` refuses an order float64 cannot hold
 
@@ -402,19 +402,19 @@ Test: `tests/rust_api/test_process.py::TestPassFilter::test_past_what_is_designe
 
 `Patch::detrend` takes the line the engine fits for the bindings (below, "A linear detrend fits its line in closed form"), for data holding NaN too, where dascore fits each lane's samples but NaN itself: within 16 epsilons of the dtype times the data's largest magnitude of dascore's. An array of no samples comes back as it is, where scipy's solver raises.
 
-Tests: `tests/rust_api/test_process.py::TestDetrend`.
+Test: `tests/rust_api/test_process.py::TestDetrend`.
 
 ### A taper's windows are the engine's
 
 dascore tapers with scipy's windows. The Rust API computes them itself (`kernels::tapers`), each sample within 3e-15 of scipy's.
 
-Tests: `tests/rust_api/test_process.py::TestTaper::test_windows_are_scipys`; `tests/rust_api/test_process.py::TestTaper::test_window_types`.
+Tests: `tests/rust_api/test_process.py::TestTaper::test_windows_are_scipys`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
 ### A derivative is of the second order, by labels that are numbers
 
-`Patch::differentiate` gives dascore's `order=2`, numpy's gradient. Its other orders of accuracy, which the optional package findiff makes, are not offered. It and `integrate` refuse a dimension labelled by text (`Kind::Type`), which dascore reads as numbers where it can.
+`Patch::differentiate` gives dascore's `order=2`, numpy's gradient. Its other orders of accuracy, which the optional package findiff makes, are not offered. It and `integrate` refuse a dimension labelled by text (`Kind::Type`), which dascore reads as numbers where it can. Along no dimension (`()`) a `step` of two or more means nothing and the samples come back as they are, where dascore raises an `IndexError`.
 
-Test: `tests/rust_api/test_process.py::TestCalculus::test_text_labels`.
+Tests: `tests/rust_api/test_process.py::TestCalculus::test_text_labels`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
 ### A taper refuses labels in no order
 
@@ -437,7 +437,7 @@ By the weights, the two are within 5 epsilons of float32 times the root of their
 
 scipy pads the weights with zeros, so one sample of its result may read a sample by a weight of zero, and is NaN where that one is NaN or infinite. The Rust API sums only the weights there are, so such a sample is the sum of the others.
 
-Tests: `tests/rust_api/test_process.py::TestDecimate::test_scipys_designs`; `tests/rust_api/test_process.py::TestDecimate::test_factors`; `tests/rust_api/test_process.py::TestDecimate::test_dtypes`; `tests/rust_api/test_process.py::TestDecimate::test_single_samples_are_filtered_in_float64`; `tests/rust_api/test_process.py::TestDecimate::test_a_missing_sample_reaches_its_weights`.
+Tests: `tests/rust_api/test_process.py::TestDecimate::test_scipys_designs`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestDecimate::test_single_samples_are_filtered_in_float64`; `tests/rust_api/test_process.py::TestDecimate::test_a_missing_sample_reaches_its_weights`.
 
 ### Interpolation is linear, between distinct labels
 
@@ -449,7 +449,7 @@ Tests: `tests/rust_api/test_process.py::TestInterpolate::test_refusals`; `tests/
 
 `interpolate`, and the interpolation `resample` ends with, count times in nanoseconds from the dimension's first label. dascore hands scipy nanoseconds since 1970, which float64 holds to 256 ns today, so its positions are rounded by up to 128 ns and the samples' own times do not give the samples back. On 100,000 samples of white noise of deviation 1, dascore's largest error is 1e-4 at 100 Hz, 9e-4 at 1 kHz, 8e-3 at 10 kHz and 0.9 at 1 MHz; the Rust API's is float64's rounding.
 
-Tests: `tests/rust_api/test_process.py::TestInterpolate::test_the_samples_at_their_own_times`; `tests/rust_api/test_process.py::TestInterpolate::test_dtypes`.
+Tests: `tests/rust_api/test_process.py::TestInterpolate::test_the_samples_at_their_own_times`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
 ### `resample` keeps the fractions of a nanosecond
 
@@ -480,7 +480,7 @@ The bindings leave float32 data along any axis but the last to scipy (below, "Tr
 
 A dimension of one sample has no period, and is refused as `Kind::Index` in other words than dascore's.
 
-Tests: `tests/rust_api/test_process.py::TestResample::test_periods`; `tests/rust_api/test_process.py::TestResample::test_not_finite`; `tests/rust_api/test_process.py::TestResample::test_one_sample`.
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestResample::test_not_finite`.
 
 ### A period against the labels is one refusal
 
@@ -560,7 +560,7 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_
 
 `Data` of times and text is refused (`Kind::Type`), and so are complex samples but by `dft`, `idft` and `istft`: dascore filters complex data too. A limit in units the units core leaves to pint, those of an offset or a logarithm such as `°C` and `dB`, is refused as `Error::NeedsDascore`, and so are the methods that change the units of data in them, such as `integrate` and `dft`.
 
-Tests: `crates/dasrust/src/process/filter.rs`, `what_is_not_filtered_is_refused`; `tests/rust_api/test_process.py::TestCalculus::test_units_left_to_pint`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+Tests: `crates/dasrust/src/process/filter.rs`, `what_is_not_filtered_is_refused`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
 ## Errors and warnings
 

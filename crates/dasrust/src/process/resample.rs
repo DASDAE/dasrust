@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use dasrust_core::coords::build::{Range, Snap, from_data, grid_coord};
+use dasrust_core::coords::build::{Range, Snap, grid_coord};
 use dasrust_core::coords::exact_grid::{ExactGrid, to_tick};
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::run::Run;
@@ -12,20 +12,20 @@ use dasrust_core::error::Kind;
 use dasrust_core::kernels::{lanes, spectral};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::nested;
-use dasrust_core::manager::update::{Update, drop_associated, update};
+use dasrust_core::manager::update::{Update, cut, drop_associated, update};
 use dasrust_core::units::{bounds, registry::Reads};
 use dasrust_core::values::tolerance::NS_PER_S;
-use dasrust_core::values::{Column, DType, Frac, Num, Store};
+use dasrust_core::values::{Column, DType, Frac, Num, TimeTy};
 
-use super::along::whole;
 use super::amount::Amount;
-use super::call::{Arg, Call};
-use super::interpolate::{numbers, placed};
+use super::call::Call;
+use super::interpolate::{numbers, of_labels, placed};
 use super::rate::even;
+use super::units::pints_along;
 use super::{PLACED, by_float, fits, refused};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::patch::Patch;
 
 /// The options of `Patch::resample`, dascore's defaults by `Default`.
@@ -108,9 +108,9 @@ impl Patch {
         });
         let data = Data::made(out, float)?;
         let call = Call::new("resample", "1.1")
-            .given(dim, to.into())
-            .option("interp_kind", "linear".into(), "linear".into())
-            .option("samples", Arg::Bool(options.samples), Arg::Bool(false));
+            .given(dim, to)
+            .option("interp_kind", "linear", "linear")
+            .option("samples", options.samples, false);
         self.processed(self.attrs(), coords, data, &call)
     }
 }
@@ -163,13 +163,19 @@ fn along_times(coord: &NumericCoord, length: usize, asked: Asked, lanes: usize) 
     };
     let delta = matches!(coord.num_dtype(), DType::Time(ty) if ty.delta);
     let labels = |grid: ExactGrid| {
+        if grid.count < 2 {
+            // no step, as of any label alone
+            let ns = (0..grid.count.into()).map(|k| grid.tick(k) as i64);
+            let labels = Column::times(ns.collect(), TimeTy::ns(delta));
+            return of_labels(labels, Snap::Exact);
+        }
         let range = Range {
             start: Some(Num::ns(grid.origin as i64, delta)),
             shape: Some(vec![grid.count as usize]),
             terms: Some((grid.num, grid.den, grid.phase)),
             ..Range::default()
         };
-        grid_coord(range, None, None).map(Arc::new)
+        Ok(Arc::new(grid_coord(range, None, None)?))
     };
     Ok(Sampled {
         num,
@@ -251,20 +257,14 @@ fn along_numbers(
     let at = period.filter(|_| !met).map(|period| {
         let ends = [0, num - 1].map(|k| Num::f64(label(k)));
         let made = intervals::between(ends[0], ends[1], period)?;
-        of_floats(made.iter().map(|x| x.as_f64()).collect(), Snap::Released)
+        let made = made.iter().map(|x| x.as_f64()).collect();
+        of_labels(Column::f64s(made), Snap::Released)
     });
     Ok(Sampled {
         num,
-        even: of_floats((0..num).map(label).collect(), Snap::Exact)?,
+        even: of_labels(Column::f64s((0..num).map(label).collect()), Snap::Exact)?,
         at: at.transpose()?,
     })
-}
-
-/// The coordinate of these labels.
-fn of_floats(labels: Vec<f64>, snap: Snap) -> Result<Arc<NumericCoord>> {
-    let shape = vec![labels.len()];
-    let store = Arc::new(Store::from_column(&Column::f64s(labels), shape));
-    Ok(from_data(store, None, snap, None, None, MAX_INDEX_RUNS)?)
 }
 
 /// The samples asked for.
@@ -288,10 +288,7 @@ fn period(coord: &NumericCoord, dim: &str, to: &Amount) -> Result<Num> {
             let inverse = coord.units.as_ref().map(|units| format!("1/({units})"));
             let read =
                 bounds::inverted([given, None], inverse.as_deref(), "", &mut Reads::default());
-            let read = read.ok_or_else(|| Error::NeedsDascore {
-                why: format!("the units of a period along {dim} are pint's to read"),
-            })?;
-            let [low, high] = read?;
+            let [low, high] = read.ok_or_else(|| pints_along("a period", dim))??;
             low.or(high).expect("a bound is given")
         }
     };
@@ -304,7 +301,7 @@ fn period(coord: &NumericCoord, dim: &str, to: &Amount) -> Result<Num> {
 /// thousandth of the number, which is whole samples of a long record.
 fn nearest(made: f64, lanes: usize) -> Result<(usize, bool)> {
     let num = made.round_ties_even();
-    whole(num)?;
+    cut(num)?;
     if num == 0.0 {
         return Err(refused(Kind::ZeroDivision, "division by zero"));
     }

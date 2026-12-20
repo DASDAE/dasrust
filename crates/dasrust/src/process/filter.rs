@@ -1,11 +1,9 @@
 //! `Patch.pass_filter`.
 
 use dasrust_core::error::Kind;
-use dasrust_core::kernels::dense::Dense;
 use dasrust_core::kernels::design::{self, butterworth};
 use dasrust_core::kernels::filter::Sections;
-use dasrust_core::kernels::lanes::{self, Sample};
-use dasrust_core::kernels::ops::Float;
+use dasrust_core::kernels::lanes;
 use dasrust_core::units::num::Num;
 use dasrust_core::units::{bounds, registry::Reads};
 use dasrust_core::values::text::py_float;
@@ -13,7 +11,8 @@ use dasrust_core::values::text::py_float;
 use super::amount::{Amount, Band};
 use super::call::{Arg, Call};
 use super::rate::{Rate, sampling_rate};
-use super::refused;
+use super::units::pints_along;
+use super::{PLACED, by_float, refused};
 use crate::data::Data;
 use crate::error::{Error, Result};
 use crate::patch::Patch;
@@ -60,15 +59,10 @@ impl PassFilter {
     fn call(&self, dim: &str, band: &Band) -> Call {
         let ends = [&band.low, &band.high].map(|end| Arg::from(end.as_ref()));
         let default = PassFilter::default();
-        let corners = |of: &PassFilter| Arg::Int(of.corners as i64);
         Call::new("pass_filter", "1.2")
             .given(dim, Arg::Tuple(ends.into()))
-            .option("corners", corners(self), corners(&default))
-            .option(
-                "zerophase",
-                Arg::Bool(self.zerophase),
-                Arg::Bool(default.zerophase),
-            )
+            .option("corners", self.corners, default.corners)
+            .option("zerophase", self.zerophase, default.zerophase)
     }
 }
 
@@ -136,12 +130,8 @@ impl Patch {
         }
         let given = given.map(|end| end.map(|(n, units)| (n, units.unwrap_or("dimensionless"))));
         let to = self.coords().coord(dim)?.units().map(|u| &**u);
-        match bounds::inverted(given, to, dim, &mut Reads::default()) {
-            Some(limits) => Ok(limits?),
-            None => Err(Error::NeedsDascore {
-                why: format!("the units of a filter along {dim} are pint's to read"),
-            }),
-        }
+        let limits = bounds::inverted(given, to, dim, &mut Reads::default());
+        Ok(limits.ok_or_else(|| pints_along("a filter", dim))??)
     }
 }
 
@@ -204,14 +194,10 @@ pub(super) fn filtered(data: &Data, axis: usize, sections: &Sections) -> Result<
     if dense.size() == 0 {
         return Data::made(dense, float);
     }
-    fn run<T: Sample>(dense: &Dense, axis: usize, sections: &Sections) -> Option<Dense> {
-        let x = lanes::view::<T>(dense)?;
+    let out = by_float!(float, T => {
+        let x = lanes::view::<T>(&dense).expect(PLACED);
         sections.filtered_any(&x, axis).map(lanes::dense_of)
-    }
-    let out = match float {
-        Float::F32 => run::<f32>(&dense, axis, sections),
-        _ => run::<f64>(&dense, axis, sections),
-    };
+    });
     Data::made(out.expect("lanes the sections run on"), float)
 }
 

@@ -121,7 +121,7 @@ impl Patch {
         let call = Call::new("decimate", "1.0")
             .given(dim, given)
             .option("filter_type", filter(options), filter(&Decimate::default()))
-            .option("copy", Arg::Bool(true), Arg::Bool(true));
+            .option("copy", true, true);
         self.processed(self.attrs(), coords, data, &call)
     }
 }

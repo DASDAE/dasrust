@@ -13,6 +13,13 @@ pub(super) fn pints(units: &str) -> Error {
     }
 }
 
+/// What the core leaves to pint of `what` given along a dimension.
+pub(super) fn pints_along(what: &str, dim: &str) -> Error {
+    Error::NeedsDascore {
+        why: format!("the units of {what} along {dim} are pint's to read"),
+    }
+}
+
 /// The attrs with their data units, where they have any, over others or
 /// times them.
 pub(super) fn with_units(attrs: &Attrs, over: bool, others: &[&str]) -> Result<Attrs> {

@@ -143,9 +143,9 @@ impl Patch {
         let call = Call::new("dft", "1.1")
             .given("dim", given.arg())
             .option("real", shown, Arg::Null)
-            .option("pad", Arg::Bool(options.pad), Arg::Bool(true))
-            .option("output", "FFT".into(), "FFT".into())
-            .option("db", Arg::Bool(false), Arg::Bool(false));
+            .option("pad", options.pad, true)
+            .option("output", "FFT", "FFT")
+            .option("db", false, false);
         dims.retain(|dim| held.dims.contains(dim) || !held.dims.contains(&format!("ft_{dim}")));
         let real = real.filter(|real| dims.contains(real));
         if dims.is_empty() {

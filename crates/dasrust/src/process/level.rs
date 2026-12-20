@@ -2,13 +2,14 @@
 //! `Patch.demean`, `Patch.standardize` and `Patch.normalize`.
 
 use dasrust_core::error::Kind;
-use dasrust_core::kernels::ops::{Along, Norm as Kernel};
+use dasrust_core::kernels::ops::Along;
+pub use dasrust_core::kernels::ops::Norm;
 use dasrust_core::kernels::{agc, lanes, missing};
 use dasrust_core::values::text::py_tuple;
 
 use super::along::along;
 use super::amount::Amount;
-use super::call::{Arg, Call};
+use super::call::Call;
 use super::window::window;
 use super::{PLACED, by_float, refused};
 use crate::data::Data;
@@ -38,41 +39,6 @@ impl Detrend {
     pub fn trend(mut self, trend: Trend) -> Detrend {
         self.trend = trend;
         self
-    }
-}
-
-/// What `Patch::normalize` divides by.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Norm {
-    /// The sum of the magnitudes, or over windows their mean.
-    L1,
-    /// The root of the sum of the squares, or over windows their root mean.
-    #[default]
-    L2,
-    /// The largest magnitude.
-    Max,
-    /// Each sample's own magnitude, which leaves its sign.
-    Bit,
-}
-
-impl Norm {
-    fn name(self) -> &'static str {
-        match self {
-            Norm::L1 => "l1",
-            Norm::L2 => "l2",
-            Norm::Max => "max",
-            Norm::Bit => "bit",
-        }
-    }
-
-    fn kernel(self) -> Kernel {
-        match self {
-            Norm::L1 => Kernel::L1,
-            Norm::L2 => Kernel::L2,
-            Norm::Max => Kernel::Max,
-            Norm::Bit => Kernel::Bit,
-        }
     }
 }
 
@@ -129,11 +95,9 @@ impl Patch {
             Trend::Linear => (Along::Detrend, "linear"),
             Trend::Constant => (Along::Demean, "constant"),
         };
-        let call = Call::new("detrend", "1.1").given("dim", dim.into()).option(
-            "type",
-            name.into(),
-            "linear".into(),
-        );
+        let call = Call::new("detrend", "1.1")
+            .given("dim", dim)
+            .option("type", name, "linear");
         let data = trended(self.data(), axis, &op)?;
         self.processed(self.attrs(), self.coords().clone(), data, &call)
     }
@@ -143,7 +107,7 @@ impl Patch {
     pub fn demean(&self, dim: &str) -> Result<Patch> {
         let axis = self.coords().axis(dim)?;
         let data = along(self.data(), axis, &Along::Demean)?;
-        let call = Call::new("demean", "1.0").option("dim", dim.into(), "time".into());
+        let call = Call::new("demean", "1.0").option("dim", dim, "time");
         self.processed(self.attrs(), self.coords().clone(), data, &call)
     }
 
@@ -153,7 +117,7 @@ impl Patch {
     pub fn standardize(&self, dim: &str) -> Result<Patch> {
         let axis = self.coords().axis(dim)?;
         let data = along(self.data(), axis, &Along::Standardize)?;
-        let call = Call::new("standardize", "1.0").given("dim", dim.into());
+        let call = Call::new("standardize", "1.0").given("dim", dim);
         let attrs = self.attrs().restated("data_type", "".into());
         self.processed(&attrs, self.coords().clone(), data, &call)
     }
@@ -169,7 +133,7 @@ impl Patch {
                 let message = "zero-size array to reduction operation fmax which has no identity";
                 return Err(refused(Kind::Value, message));
             }
-            None => along(self.data(), axis, &Along::Normalize(options.norm.kernel()))?,
+            None => along(self.data(), axis, &Along::Normalize(options.norm))?,
             Some(held) => {
                 if options.norm == Norm::Bit {
                     let message = "normalize(norm='bit') scales each sample by its own \
@@ -189,10 +153,10 @@ impl Patch {
             }
         };
         let call = Call::new("normalize", "1.0")
-            .given("dim", dim.into())
-            .option("norm", options.norm.name().into(), "l2".into())
-            .option("window", options.window.as_ref().into(), Arg::Null)
-            .option("samples", Arg::Bool(options.samples), Arg::Bool(false));
+            .given("dim", dim)
+            .option("norm", options.norm.name(), "l2")
+            .option("window", options.window.as_ref(), None)
+            .option("samples", options.samples, false);
         let attrs = self.attrs().restated("data_type", "".into());
         self.processed(&attrs, self.coords().clone(), data, &call)
     }
@@ -226,7 +190,7 @@ fn gained(data: &Data, axis: usize, norm: Norm, window: usize) -> Result<Data> {
     }
     let out = by_float!(float, T => {
         let x = lanes::view::<T>(&dense).expect(PLACED);
-        agc::scaled(&x, axis, norm.kernel(), window).map(lanes::dense_of)
+        agc::scaled(&x, axis, norm, window).map(lanes::dense_of)
     });
     Data::made(out.expect("a window the lanes hold"), float)
 }

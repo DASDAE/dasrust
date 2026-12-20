@@ -193,7 +193,7 @@ Cost (2026-12-19, release, best of 25, a shared 24-core machine): a spool of sei
 
 A whole-array step runs as `Step::Along` does for the bindings. What `Step::run` leaves to numpy there (an array holding NaN or an infinity, or no sample, and lanes whose fit leaves float64) `kernels::missing` computes, as dascore's numpy kernels do.
 
-`tests/rust_api/test_process.py` runs each method through the test hooks beside dasrust's Python patch: along each axis, for each dtype, option, unit and refusal, message included, and compares the design with scipy's sections over orders and corners.
+`tests/rust_api/test_process.py` runs each method through the test hooks beside dasrust's Python patch, in one table: a line of `CALLS` for each way to call a method, made on every patch of `PATCHES` (the dtypes, shapes, orders, units and coordinates), and one of `GIVEN` for each way to state an argument, made on a few. Data, coordinates, attrs, history, ids and refusals, messages included, are compared. A new method adds its lines there. What no call can show is tested apart, as the filters' designs against scipy's over orders and corners.
 
 ### 2.9 Directory spools
 

@@ -4,7 +4,6 @@ use dasrust_core::error::Kind;
 use dasrust_core::kernels::design;
 use dasrust_core::kernels::iir::{self, Filtfilt};
 use dasrust_core::kernels::lanes;
-use dasrust_core::kernels::ops::Float;
 use dasrust_core::units::{bounds, registry::Reads};
 use dasrust_core::values::text::{py_float, py_repr};
 
@@ -12,10 +11,11 @@ use super::amount::Amount;
 use super::call::Call;
 use super::filter::{padded, unstable};
 use super::rate::sampling_rate;
-use super::refused;
+use super::units::pints_along;
+use super::{PLACED, by_float, refused};
 use crate::coords::Number;
 use crate::data::Data;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::patch::Patch;
 
 /// The samples a section run forward and back reads past each end
@@ -63,15 +63,21 @@ impl Patch {
         let q: Amount = q.into();
         let quality = q.parts().0.float();
         let each = given.iter().map(|(dim, at)| self.notch(dim, at, quality));
-        let filters: Vec<Filtfilt> = each.collect::<Result<_>>()?;
+        // dascore designs every notch before it runs one
+        let sections = each.collect::<Result<Vec<_>>>()?.into_iter();
+        let filters = sections.map(|(axis, section)| {
+            padded(self.shape()[axis], EDGE)?;
+            Filtfilt::of_section(axis, section).ok_or_else(unstable)
+        });
+        let filters = filters.collect::<Result<Vec<_>>>()?;
         let data = notched(self.data(), &filters)?;
-        let call = Call::new("notch_filter", "1.1").given("q", q.into());
-        let call = (given.into_iter()).fold(call, |call, (dim, at)| call.given(dim, at.into()));
+        let call = Call::new("notch_filter", "1.1").given("q", q);
+        let call = (given.into_iter()).fold(call, |call, (dim, at)| call.given(dim, at));
         self.processed(self.attrs(), self.coords().clone(), data, &call)
     }
 
-    /// The filter of a notch along a dimension.
-    fn notch(&self, dim: &str, at: &Amount, q: f64) -> Result<Filtfilt> {
+    /// The axis of a dimension, and the section of a notch along it.
+    fn notch(&self, dim: &str, at: &Amount, q: f64) -> Result<(usize, [f64; 5])> {
         let hertz = match (at.parts(), self.coords().coord(dim)?.units()) {
             ((number, None), _) => number.float(),
             (_, None) => {
@@ -85,10 +91,9 @@ impl Patch {
             }
             ((number, Some(units)), Some(to)) => {
                 let inverted = bounds::inverse((number, units), to, &mut Reads::default());
-                let number = inverted.ok_or_else(|| Error::NeedsDascore {
-                    why: format!("the units of a filter along {dim} are pint's to read"),
-                })?;
-                number?.float()
+                inverted
+                    .ok_or_else(|| pints_along("a filter", dim))??
+                    .float()
             }
         };
         let rate = sampling_rate(self.coords(), dim, "notch_filter")?;
@@ -99,9 +104,7 @@ impl Patch {
             return Err(refused(Kind::FilterValue, message));
         }
         let section = design::notch(2.0 * hertz / rate.hertz, q)?;
-        let axis = self.coords().axis(dim)?;
-        padded(self.shape()[axis], EDGE)?;
-        Filtfilt::of_section(axis, section).ok_or_else(unstable)
+        Ok((self.coords().axis(dim)?, section))
     }
 }
 
@@ -113,9 +116,9 @@ fn notched(data: &Data, filters: &[Filtfilt]) -> Result<Data> {
         return Data::made(dense, float);
     }
     debug_assert!(filters.iter().all(|filter| filter.edge() == EDGE));
-    let out = match float {
-        Float::F32 => lanes::view::<f32>(&dense).and_then(|x| iir::in_turn(filters, &x, true)),
-        _ => lanes::view::<f64>(&dense).and_then(|x| iir::in_turn(filters, &x, true)),
-    };
+    let out = by_float!(float, T => {
+        let x = lanes::view::<T>(&dense).expect(PLACED);
+        iir::in_turn(filters, &x, true)
+    });
     Data::made(out.expect("lanes past each filter's extension"), float)
 }

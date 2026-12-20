@@ -5,16 +5,16 @@
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::query;
 use dasrust_core::coords::select::{Bound, seconds};
-use dasrust_core::error::Kind;
 use dasrust_core::kernels::missing;
 use dasrust_core::kernels::ops::Along;
 use dasrust_core::units::{self, bounds, num::Num as Number, registry::Reads};
 use dasrust_core::values::Num;
 
+use super::PLACED;
 use super::amount::Amount;
-use super::{PLACED, refused};
+use super::units::pints_along;
 use crate::data::Data;
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 /// `op` run along an axis of the data, in the data's float.
 pub(super) fn along(data: &Data, axis: usize, op: &Along) -> Result<Data> {
@@ -38,10 +38,7 @@ pub(super) fn converted(coord: &NumericCoord, dim: &str, amount: &Amount) -> Res
     };
     let held = coord.units.as_deref();
     let read = bounds::converted((number, text), held, &mut Reads::default());
-    let read = read.ok_or_else(|| Error::NeedsDascore {
-        why: format!("the units of an amount along {dim} are pint's to read"),
-    });
-    Ok(read??)
+    Ok(read.ok_or_else(|| pints_along("an amount", dim))??)
 }
 
 /// An amount along a coordinate as the engine reads one counted from its
@@ -56,18 +53,6 @@ pub(super) fn bound(coord: &NumericCoord, dim: &str, amount: &Amount) -> Result<
         number if coord.is_time() => Bound::Value(seconds(number)?),
         number => Bound::Value(number),
     })
-}
-
-/// A number as Python's `int` cuts it, refused as it refuses one.
-pub(super) fn whole(x: f64) -> Result<i128> {
-    match x {
-        x if x.is_nan() => Err(refused(Kind::Value, "cannot convert float NaN to integer")),
-        x if x.is_infinite() => {
-            let message = "cannot convert float infinity to integer";
-            Err(refused(Kind::Overflow, message))
-        }
-        x => Ok(x as i128),
-    }
 }
 
 /// The samples an amount spans along a dimension, rounded away from zero

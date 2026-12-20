@@ -17,7 +17,7 @@ use super::coalesce::coalesce;
 use super::jobs::{self, Native, Piece, RUN_BYTES, Task, for_rows};
 use super::output;
 use super::recipe::Recipe;
-use super::source::{OnChange, Source, Stat, Stored, stat_from};
+use super::source::{OnChange, Source, Stat, Stored, changed, stat_from};
 use super::validate::validate;
 use crate::error::{Error, Kind};
 use crate::kernels::dense::{Dense, advise_huge};
@@ -371,11 +371,7 @@ fn check_stats(block: &Block) -> Result<(), Error> {
             continue;
         };
         if now != Some(stat) {
-            let msg = format!(
-                "{} changed after the patch was read from it; read the patch again.",
-                stored.path
-            );
-            return Err(Error::text(Kind::Patch, msg));
+            return Err(changed(&stored.path));
         }
     }
     Ok(())

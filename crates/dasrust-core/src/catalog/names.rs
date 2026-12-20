@@ -6,6 +6,10 @@ use crate::relation::Kind;
 /// Names the index never holds: lineage carried apart, and structure.
 pub const SKIPPED: &[&str] = &["history", "segy_text_header", "dims", "coords"];
 
+/// The ids an index row states of its patch, under their names now and the
+/// ones they had before.
+pub const IDS: &[&str] = &["origin_id", "data_id", "patch_id", "processing_id"];
+
 /// Names a structural index column owns.
 pub const RESERVED: &[&str] = &[
     "source_row",

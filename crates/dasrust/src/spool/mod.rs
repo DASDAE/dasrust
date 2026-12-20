@@ -366,7 +366,7 @@ impl Spool {
     /// times of no step whose gap the selection falls in), as dascore's
     /// `spool[i]` raises, and naming the file and the patch where its file,
     /// rewritten in its format since its index was updated, no longer holds
-    /// it. A file of another format now is `Error::Declined`.
+    /// it. What else a directory's changed files give is with `Spool::open`.
     ///
     /// The samples of a member of a file are kept by the patch returned,
     /// not by the spool: the next `get` gives a patch that reads them again

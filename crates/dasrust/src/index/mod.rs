@@ -11,12 +11,14 @@
 
 mod host;
 mod key;
+mod made;
 mod records;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use dasrust_core::catalog::made::Row;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::index::base::{Directory, Shown};
 use dasrust_core::index::conn::{Fresh, Metadata, outdated};
@@ -30,7 +32,7 @@ use dasrust_core::relation::{Relation, text_at};
 
 use crate::error::{Error, Result};
 use crate::patch::Patch;
-use crate::read::{self, Shift};
+use crate::read::{self, Read, Shift};
 use dasrust_core::values::tolerance::MAX_SHIFT;
 use host::Native;
 
@@ -126,6 +128,8 @@ pub(crate) struct Indexed {
     /// records a snap other than the formats' defaults, which no kernel
     /// reads under.
     shift: Option<Shift>,
+    /// What its rows' patches are made with, where no file is opened.
+    rows: made::Rows,
     /// What `skipped` found, once asked.
     skipped: OnceLock<Vec<Skipped>>,
 }
@@ -241,6 +245,7 @@ impl Indexed {
             host,
             opened: (root, how),
             shift,
+            rows: made::Rows::default(),
             skipped: OnceLock::new(),
         })
     }
@@ -306,6 +311,28 @@ impl Indexed {
         Ok(out)
     }
 
+    /// The patch of a row: made from the row, its file opened when its
+    /// samples are used, or read from its file. `row` is the row of `held`
+    /// before any selection: the first of each kind is read from its file,
+    /// as are those whose rows do not state all of it (the core's
+    /// `catalog::made`). A file whose patches are made from their rows is
+    /// refused where it changed since it was indexed.
+    pub fn patch(&self, held: &Held, row: Option<(&Relation, usize)>) -> Result<Patch> {
+        let (Some((rows, i)), Some(shift)) = (row, &self.shift) else {
+            return self.read(held)?.1;
+        };
+        let Some(row) = Row::of(rows, i) else {
+            return self.read(held)?.1;
+        };
+        if let Some(patch) = self.rows.patch(&self.dir, &row, shift)? {
+            return Ok(patch);
+        }
+        made::unchanged(&self.dir.file_path(held.path), row.stat)?;
+        let (read, patch) = self.read(held)?;
+        self.rows.learn(&self.dir, (rows, i), &read, shift)?;
+        patch
+    }
+
     /// The patch of a row, read from its file now: the patch it holds under
     /// the row's key. Its file is held, so its data loads from the parse
     /// this read made. A row of an index that records no reader of its
@@ -317,7 +344,7 @@ impl Indexed {
     /// several patches where the row records one, which dascore's resolver
     /// refuses. One that states another version of its format is read as the
     /// version recorded, as there.
-    pub fn patch(&self, held: &Held) -> Result<Patch> {
+    fn read(&self, held: &Held) -> Result<(Read, Result<Patch>)> {
         let path = self.dir.file_path(held.path);
         let shift = self.shift.clone().unwrap_or_default();
         let recorded = Some((held.format, held.version));
@@ -342,8 +369,8 @@ impl Indexed {
             );
             return Err(Error::Declined { path, why });
         }
-        match records::keyed(&read.found, held.key)[..] {
-            [k] => Ok(read.found.into_iter().nth(k).expect("a patch read").patch),
+        let patch = match records::keyed(&read.found, held.key)[..] {
+            [k] => Ok(read.found[k].patch.clone()),
             [] => {
                 let msg = format!(
                     "{} no longer holds the {} {} patch {:?} its index recorded; update the \
@@ -363,7 +390,8 @@ impl Indexed {
                 );
                 Err(Error::Declined { path, why })
             }
-        }
+        };
+        Ok((read, patch))
     }
 
     /// A row's member, once selected: the hive pairs its path states over
@@ -736,7 +764,7 @@ mod tests {
         let indexed = Indexed::open(&dir, &Open::default()).unwrap();
         let rows = rows(&indexed);
         fs::remove_file(dir.join("a.mseed")).unwrap();
-        let Err(Error::Io(e)) = indexed.patch(&Held::of(&rows, 0)) else {
+        let Err(Error::Io(e)) = indexed.patch(&Held::of(&rows, 0), Some((&rows, 0))) else {
             panic!("a member whose file is gone");
         };
         assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
@@ -771,18 +799,25 @@ mod tests {
     }
 
     #[test]
-    fn a_row_loads_its_file_as_it_is_now() {
+    fn a_file_changed_since_its_row_was_made_is_refused() {
         let dir = folder("changed");
         fs::copy(MSEED, dir.join("a.mseed")).unwrap();
         let indexed = Indexed::open(&dir, &Open::default()).unwrap();
         let rows = rows(&indexed);
-        let first = indexed.patch(&Held::of(&rows, 0)).unwrap();
+        let first = indexed
+            .patch(&Held::of(&rows, 0), Some((&rows, 0)))
+            .unwrap();
         assert_eq!(
             first.attrs(),
             crate::read(dir.join("a.mseed")).unwrap()[0].attrs()
         );
         fs::write(dir.join("a.mseed"), "not data").unwrap();
-        let refused = indexed.patch(&Held::of(&rows, 0));
+        let refused = indexed
+            .patch(&Held::of(&rows, 0), Some((&rows, 0)))
+            .unwrap_err();
+        assert!(refused.to_string().contains("`update()`"), "{refused:?}");
+        // a row of none that can say is read from its file as it is now
+        let refused = indexed.patch(&Held::of(&rows, 0), None);
         assert!(
             matches!(refused, Err(Error::Undecided { .. })),
             "{refused:?}"
@@ -796,7 +831,9 @@ mod tests {
         fs::copy(MSEED, dir.join("network=YY/kind=raw/a.mseed")).unwrap();
         let indexed = Indexed::open(&dir, &Open::default()).unwrap();
         let (rows, at) = (rows(&indexed), 0);
-        let read = indexed.patch(&Held::of(&rows, at)).unwrap();
+        let read = indexed
+            .patch(&Held::of(&rows, at), Some((&rows, at)))
+            .unwrap();
         let patch = indexed.stated(&Held::of(&rows, at), read).unwrap();
         let read = &crate::read(dir.join("network=YY/kind=raw/a.mseed")).unwrap()[0];
         let pairs = [("kind", "raw"), ("network", "YY")];

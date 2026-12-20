@@ -9,7 +9,8 @@ use std::path::PathBuf;
 
 use dasrust::{Attrs, Data, Element, End, Error, Patch, Query, Range, Samples, Value};
 use dasrust_core::error::Error as CoreError;
-use numpy::{PyArray, PyArrayDyn, PyArrayMethods};
+use dasrust_core::values::DType;
+use numpy::{Complex32, Complex64, PyArray, PyArrayDyn, PyArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple};
@@ -180,7 +181,9 @@ fn data_in(array: &Bound<'_, PyAny>) -> PyResult<Data> {
             }
         )*};
     }
-    first_of!(f64, f32, i64, i32, i16, i8, u64, u32, u16, u8);
+    first_of!(
+        f64, f32, i64, i32, i16, i8, u64, u32, u16, u8, Complex64, Complex32
+    );
     Err(PyTypeError::new_err(
         "data of a dtype the Rust API does not view",
     ))
@@ -340,7 +343,11 @@ fn data_out<'py>(py: Python<'py>, patch: &Patch) -> PyResult<Bound<'py, PyAny>> 
     dasrust::by_number!(
         dtype,
         T => copied::<T>(py, patch),
-        _ => Err(PyTypeError::new_err(format!("data of {dtype:?}"))),
+        _ => match dtype {
+            DType::Opaque(held) if &*held.name == "complex64" => copied::<Complex32>(py, patch),
+            DType::Opaque(held) if &*held.name == "complex128" => copied::<Complex64>(py, patch),
+            _ => Err(PyTypeError::new_err(format!("data of {dtype:?}"))),
+        },
     )
 }
 

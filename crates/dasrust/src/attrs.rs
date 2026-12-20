@@ -128,6 +128,22 @@ impl Attrs {
         out
     }
 
+    /// These attributes with a field of an operation's own, as complete as
+    /// they were, as `stamped`.
+    pub(crate) fn noted(&self, name: &str, value: Value) -> Attrs {
+        let mut out = self.clone();
+        out.insert(name, value);
+        out.complete = self.complete;
+        out
+    }
+
+    /// These attributes without the fields an operation noted.
+    pub(crate) fn without(&self, names: &[&str]) -> Attrs {
+        let mut out = self.clone();
+        Arc::make_mut(&mut out.entries).retain(|(name, _)| !names.contains(&&**name));
+        out
+    }
+
     /// These attributes with a line added to their history, as complete as
     /// they were, as `stamped`.
     pub(crate) fn recorded(&self, line: String) -> Attrs {

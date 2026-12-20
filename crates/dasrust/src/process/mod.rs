@@ -7,17 +7,23 @@
 
 mod along;
 mod amount;
+mod analytic;
 mod calculus;
 mod call;
 mod decimate;
 mod dims;
 mod filter;
+mod grown;
 mod interpolate;
 mod level;
 mod notch;
 mod rate;
 mod resample;
+mod spectrum;
+mod stalta;
 mod taper;
+mod units;
+mod window;
 
 pub use amount::{Amount, Band};
 pub use calculus::{Differentiate, Integrate};
@@ -26,6 +32,8 @@ pub use dims::Dims;
 pub use filter::PassFilter;
 pub use level::{Detrend, Norm, Normalize, Trend};
 pub use resample::Resample;
+pub use spectrum::Dft;
+pub use stalta::Stalta;
 pub use taper::{Edges, Taper};
 
 pub use dasrust_core::kernels::tapers::Window;
@@ -64,17 +72,40 @@ impl Patch {
     /// The axis of the one dimension a call names, `given` for it
     /// (`get_dim_axis_value`).
     fn one_axis(&self, dim: &str, given: &Arg) -> Result<usize> {
-        let dims = self.dims();
-        dims.iter().position(|held| held == dim).ok_or_else(|| {
-            let message = format!(
-                "You must specify exactly one dimension name in args or kwargs. You passed the \
-                 following kwargs: {{{}: {}}} args: () to a patch with dimensions {}",
-                py_repr(dim),
-                given.repr(),
-                py_tuple(dims)
-            );
-            refused(Kind::Parameter, message)
-        })
+        let at = self.dims().iter().position(|held| held == dim);
+        at.ok_or_else(|| self.undimensioned(&[(dim, given.clone())], "exactly one"))
+    }
+
+    /// Refused unless every name is a dimension's, and there is one
+    /// (`get_dim_axis_value`).
+    fn named(&self, given: &[(&str, Arg)]) -> Result<()> {
+        let known = |dim: &str| self.dims().iter().any(|held| held == dim);
+        if !given.iter().any(|(dim, _)| known(dim)) {
+            return Err(self.undimensioned(given, "at least one"));
+        }
+        let unknown: Vec<String> = (given.iter().filter(|(dim, _)| !known(dim)))
+            .map(|(dim, _)| py_repr(dim))
+            .collect();
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        let message = format!(
+            "The following input dimensions are not found in the patch. {{{}}}",
+            unknown.join(", ")
+        );
+        Err(refused(Kind::PatchCoordinate, message))
+    }
+
+    /// What dascore says of a call that names none of the dimensions.
+    fn undimensioned(&self, given: &[(&str, Arg)], many: &str) -> Error {
+        let shown = |(dim, given): &(&str, Arg)| format!("{}: {}", py_repr(dim), given.repr());
+        let message = format!(
+            "You must specify {many} dimension name in args or kwargs. You passed the following \
+             kwargs: {{{}}} args: () to a patch with dimensions {}",
+            given.iter().map(shown).collect::<Vec<_>>().join(", "),
+            py_tuple(self.dims())
+        );
+        refused(Kind::Parameter, message)
     }
 }
 

@@ -326,6 +326,18 @@ pub fn in_blocks<L: Send>(
     !declined.into_inner()
 }
 
+/// The lanes a block of `lanes` is run over side by side: as many, or up to
+/// the next power of two, so that a lane alone has a buffer of its own
+/// length.
+pub fn width(lanes: usize) -> usize {
+    lanes.next_power_of_two()
+}
+
+/// Whether both parts of a complex sample are finite.
+pub fn finite<T: Sample>(c: &Complex<T>) -> bool {
+    c.re.is_finite() && c.im.is_finite()
+}
+
 /// Samples a finite-check reads at a time, with no early exit, so it runs
 /// as vector instructions.
 const CHECKED: usize = 1 << 16;

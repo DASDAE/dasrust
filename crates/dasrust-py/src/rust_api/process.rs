@@ -2,8 +2,8 @@
 //! calls them and answered as `patch` answers.
 
 use dasrust::{
-    Amount, Antialias, Band, Decimate, Detrend, Differentiate, Dims, Edges, Integrate, Labels,
-    Norm, Normalize, PassFilter, Patch, Resample, Taper, Trend, Window,
+    Amount, Antialias, Band, Decimate, Detrend, Dft, Differentiate, Dims, Edges, Integrate, Labels,
+    Norm, Normalize, PassFilter, Patch, Resample, Stalta, Taper, Trend, Window,
 };
 use dasrust_core::kernels::design;
 use dasrust_core::kernels::filter::Sections;
@@ -29,6 +29,11 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(decimate, m)?)?;
     m.add_function(wrap_pyfunction!(interpolate, m)?)?;
     m.add_function(wrap_pyfunction!(resample, m)?)?;
+    m.add_function(wrap_pyfunction!(hilbert, m)?)?;
+    m.add_function(wrap_pyfunction!(envelope, m)?)?;
+    m.add_function(wrap_pyfunction!(stalta, m)?)?;
+    m.add_function(wrap_pyfunction!(dft, m)?)?;
+    m.add_function(wrap_pyfunction!(idft, m)?)?;
     m.add_function(wrap_pyfunction!(chebyshev, m)?)?;
     m.add_function(wrap_pyfunction!(windowed_sinc, m)?)?;
     m.add_function(wrap_pyfunction!(butterworth, m)?)
@@ -322,6 +327,70 @@ fn resample<'py>(
     let to = amount_in(&to)?.ok_or_else(|| unstated("a period"))?;
     let options = samples.map_or(Resample::default(), |s| Resample::default().samples(s));
     run(patch, |patch| patch.resample(&dim, to, &options))
+}
+
+/// `patch.hilbert(dim)`.
+#[pyfunction]
+fn hilbert<'py>(patch: &Bound<'py, PyAny>, dim: &str) -> PyResult<Bound<'py, PyDict>> {
+    run(patch, |patch| patch.hilbert(dim))
+}
+
+/// `patch.envelope(dim)`.
+#[pyfunction]
+fn envelope<'py>(patch: &Bound<'py, PyAny>, dim: &str) -> PyResult<Bound<'py, PyDict>> {
+    run(patch, |patch| patch.envelope(dim))
+}
+
+/// `patch.stalta(samples=samples, **windows)`.
+#[pyfunction]
+#[pyo3(signature = (patch, samples=None, **windows))]
+fn stalta<'py>(
+    patch: &Bound<'py, PyAny>,
+    samples: Option<bool>,
+    windows: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (dim, windows) = along(windows)?;
+    let (short, long): (Bound<'_, PyAny>, Bound<'_, PyAny>) = windows.extract()?;
+    let (Some(short), Some(long)) = (amount_in(&short)?, amount_in(&long)?) else {
+        return Err(unstated("an open window"));
+    };
+    let options = samples.map_or(Stalta::default(), |s| Stalta::default().samples(s));
+    run(patch, |patch| patch.stalta(&dim, (short, long), &options))
+}
+
+/// `patch.dft(dim, real=real, pad=pad)`.
+#[pyfunction]
+#[pyo3(signature = (patch, dim, real=None, pad=None))]
+fn dft<'py>(
+    patch: &Bound<'py, PyAny>,
+    dim: &Bound<'py, PyAny>,
+    real: Option<&Bound<'py, PyAny>>,
+    pad: Option<bool>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let mut options = Dft::default();
+    if let Some(real) = real {
+        options = match real.extract::<bool>() {
+            Ok(true) => options.real(),
+            Ok(false) => return Err(PyValueError::new_err("the Rust API has no real=False")),
+            Err(_) => options.real_along(&real.extract::<String>()?),
+        };
+    }
+    if let Some(pad) = pad {
+        options = options.pad(pad);
+    }
+    let dims = dims_in(dim)?;
+    run(patch, |patch| patch.dft(dims, &options))
+}
+
+/// `patch.idft(dim)`.
+#[pyfunction]
+#[pyo3(signature = (patch, dim=None))]
+fn idft<'py>(
+    patch: &Bound<'py, PyAny>,
+    dim: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dims = dim.map_or(Ok(Dims::All), dims_in)?;
+    run(patch, |patch| patch.idft(dims))
 }
 
 /// An array of one axis: whole numbers, floats, or nanoseconds.

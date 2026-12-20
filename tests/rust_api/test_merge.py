@@ -867,11 +867,11 @@ class TestWindows:
             for got, patch in zip(outputs, spool, strict=True):
                 _assert_same(got, patch)
 
-    @pytest.mark.parametrize("seed", range(60))
-    def test_seeded(self, seed):
+    @pytest.mark.parametrize("case", range(60))
+    def test_seeded(self, case):
         """Windows of members joined, overlapping and apart."""
-        patches, dim, _ = merge_case(seed)
-        rng = np.random.default_rng(1000 + seed)
+        patches, dim, _ = merge_case(case)
+        rng = np.random.default_rng(1000 + case)
         step = 1.0 if dim == "distance" else 0.01
         length = float(step * rng.integers(2, 40) * rng.choice([1.0, 0.97]))
         overlap = float(length * rng.choice([0.0, 0.1, 0.5, -0.2]))

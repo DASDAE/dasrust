@@ -296,8 +296,10 @@ impl Patch {
         self.0.data.view()
     }
 
-    /// This patch, its data read into memory, or computed there. A patch of
-    /// the lazy backend is on that of memory once loaded, as dascore's is.
+    /// This patch, its data read into memory, or computed there, and kept by
+    /// it and its clones: not by the spool that gave it, whose next `get`
+    /// gives a patch to load again. A patch of the lazy backend is on that of
+    /// memory once loaded, as dascore's is.
     pub fn load(&self) -> Result<Patch> {
         self.0.data.load()?;
         Ok(self.set_backend(Backend::Memory))

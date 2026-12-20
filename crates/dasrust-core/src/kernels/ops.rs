@@ -1235,7 +1235,11 @@ fn detrend<T: Sample>(x: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, T>) {
     };
     let at = |k: usize| [values[k]];
     match out.as_slice_mut() {
-        Some(out) => level::detrended(n, at, |k, [v]| out[k] = v),
+        Some(out) => {
+            // as long as the samples, so no place is checked
+            let out = &mut out[..n];
+            level::detrended(n, at, |k, [v]| out[k] = v);
+        }
         None => level::detrended(n, at, |k, [v]| out[k] = v),
     }
 }

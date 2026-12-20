@@ -9,7 +9,7 @@ use std::ops::{Add, Neg};
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis};
 use num_traits::Zero;
 
-use super::lanes::{Sample, in_blocks, like};
+use super::lanes::{Sample, faulted, in_blocks, like};
 use super::sum::{self, Order};
 
 /// Lanes run side by side, where there are as many: those a line of memory
@@ -25,6 +25,7 @@ pub(super) fn across<T: Sample>(
 ) -> Option<ArrayD<T>> {
     let order = Order::along(x, axis);
     let mut out = like(x);
+    faulted(&mut out);
     let ins: Vec<_> = x.lanes(Axis(axis)).into_iter().collect();
     let mut outs: Vec<_> = out.lanes_mut(Axis(axis)).into_iter().collect();
     let all = in_blocks(&mut outs, LANES, x.len(), |first, outs| {

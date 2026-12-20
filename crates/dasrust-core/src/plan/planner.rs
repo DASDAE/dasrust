@@ -530,17 +530,7 @@ impl<T: Label> Planner<T> {
         let width = lat.width[k];
         let free = lat.stride_f[k] == 0.0;
         let inside = num_max(first, start);
-        let tick = |x: Num| -> T {
-            if T::TICKS {
-                match x {
-                    Num::Int(v, _) | Num::PyInt(v) => T::from_i64(v as i64),
-                    _ => T::from_f64(x.as_f64().ceil()),
-                }
-            } else {
-                T::from_f64(x.as_f64())
-            }
-        };
-        let (low, end_t) = (tick(inside), tick(end));
+        let (low, end_t) = (edge::<T>(inside), edge::<T>(end));
         let bump = if T::TICKS {
             T::from_i64(1)
         } else {
@@ -579,6 +569,16 @@ impl<T: Label> Planner<T> {
             hi = T::from_f64(hi_f);
         }
         Ok((lo, hi))
+    }
+}
+
+/// A window's edge as a label: an integer label is in a window from the
+/// first at or past it.
+fn edge<T: Label>(x: Num) -> T {
+    match x {
+        Num::Int(v, _) | Num::PyInt(v) if T::TICKS => T::from_i64(v as i64),
+        _ if T::TICKS => T::from_f64(x.as_f64().ceil()),
+        _ => T::from_f64(x.as_f64()),
     }
 }
 
@@ -687,7 +687,7 @@ impl<T: Label> Planner<T> {
                 };
                 // a member whose row holds its labels is placed by them
                 if let Some(held) = &self.rows.labels[self.kept.rows[src]] {
-                    let window = (T::from_num(starts[w]), T::from_num(stops[w]));
+                    let window = (edge::<T>(starts[w]), edge::<T>(stops[w]));
                     match super::labels::placed(held, lo_of(src), window.0, window.1) {
                         Some(found) => (l, h) = found,
                         None => none[lo.len()] = true,

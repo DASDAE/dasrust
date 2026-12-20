@@ -18,6 +18,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
 
 use super::patch::{answer, end_in, patch_in, raised, samples_in, value_in};
+use super::process::amount_in;
 use crate::spool::memory;
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -164,8 +165,9 @@ fn selected(
     })
 }
 
-/// `chunk`'s merge options as Rust ones: a tolerance a number of steps or
-/// a quantity's text, `group` a name or several; None the default.
+/// `chunk`'s options as Rust ones, the dimension's own as `length`: a
+/// tolerance a number of steps or a quantity's text, `group` a name or
+/// several; None the default.
 fn merge_in(options: &Bound<'_, PyDict>) -> PyResult<Merge> {
     let mut merge = Merge::default();
     for (name, value) in options.iter().filter(|(_, v)| !v.is_none()) {
@@ -188,6 +190,12 @@ fn merge_in(options: &Bound<'_, PyDict>) -> PyResult<Merge> {
                 _ => Missing::Drop,
             }),
             "max_shift" => merge.max_shift(value.extract()?),
+            given @ ("length" | "overlap") => match (given, amount_in(&value)?) {
+                (_, None) => merge,
+                ("length", Some(length)) => merge.length(length),
+                (_, Some(overlap)) => merge.overlap(overlap),
+            },
+            "keep_partial" => merge.keep_partial(value.extract()?),
             other => return Err(PyTypeError::new_err(format!("no merge option {other:?}"))),
         };
     }

@@ -1,7 +1,8 @@
 //! A spool's members merged along a dimension, as dascore's
 //! `spool.chunk(dim=None)` merges them: members that touch or overlap
 //! along it, of one kind and with equal other coordinates, become one
-//! patch; a gap starts another. The core's planner decides what each
+//! patch, or one for each window of it (`chunk(dim=length)`); a gap starts
+//! another. The core's planner decides what each
 //! output reads and in what order; each output is assembled here when a
 //! read of the merged spool reaches it, its data joined lazily, so its
 //! samples are read only when viewed or loaded. What this crate does not
@@ -14,6 +15,7 @@ mod labels;
 mod options;
 mod output;
 mod plan;
+mod windows;
 
 pub use options::{Conflict, Merge, Missing, Tolerance};
 pub use plan::{KINDS, SAMPLING_TOLERANCE};
@@ -79,14 +81,14 @@ impl Source for Merged {
 }
 
 /// The spool's members merged along `dim` by these options: the outputs,
-/// an output a stretch of members that touch or overlap, and their rows,
-/// in the planner's order. Planning refuses what dascore's planning
+/// an output a stretch of members that touch or overlap, or a window of
+/// one, and their rows, in the planner's order. Planning refuses what dascore's planning
 /// refuses.
 pub(crate) fn merged(spool: &Spool, dim: &str, options: &Merge) -> Result<(Merged, Relation)> {
-    let options = options.resolved()?;
+    let resolved = options.resolved()?;
     let planning = spool.planning(dim)?;
     let (parent, outer) = (planning.parent.clone(), planning.over.outer.clone());
-    let (plan, rows) = plan::planned(planning, dim, &options)?;
+    let (plan, rows) = plan::planned(planning, dim, (&resolved, options))?;
     let regrids = plan.members.iter().map(|_| Default::default()).collect();
     let merged = Merged {
         plan,

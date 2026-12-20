@@ -8,7 +8,7 @@ use super::call::Call;
 use super::rate::even;
 use super::refused;
 use super::spectrum::transformed;
-use crate::data::Data;
+use crate::data::dtype_of;
 use crate::error::Result;
 use crate::patch::Patch;
 
@@ -19,7 +19,7 @@ impl Patch {
     /// A sample not finite leaves its trace NaN. The attrs no longer name a
     /// `data_type`.
     pub fn hilbert(&self, dim: &str) -> Result<Patch> {
-        self.analytic(dim, "hilbert", &Spectral::Hilbert, "")
+        self.analytic(dim, "hilbert", Spectral::Hilbert, "")
     }
 
     /// The patch with the envelope of each trace along a dimension
@@ -37,20 +37,21 @@ impl Patch {
     /// # Ok::<(), dasrust::Error>(())
     /// ```
     pub fn envelope(&self, dim: &str) -> Result<Patch> {
-        self.analytic(dim, "envelope", &Spectral::Envelope, "envelope")
+        self.analytic(dim, "envelope", Spectral::Envelope, "envelope")
     }
 
-    fn analytic(&self, dim: &str, name: &'static str, op: &Spectral, kind: &str) -> Result<Patch> {
+    fn analytic(&self, dim: &str, name: &'static str, op: Spectral, kind: &str) -> Result<Patch> {
         even(self.coords(), dim, name)?;
         let axis = self.coords().axis(dim)?;
-        let (dense, float) = self.data().numbers()?;
+        let float = self.data().number()?;
         if float.is_complex() {
             return Err(refused(Kind::Value, "x must be real."));
         }
-        let (dense, float) = transformed(&dense, float, axis, op)?;
+        let made = dtype_of(op.float_out(float));
         let call = Call::new(name, "1.0").given("dim", dim);
         let attrs = self.attrs().restated("data_type", kind.into());
-        let data = Data::made(dense, float)?;
-        self.processed(&attrs, self.coords().clone(), data, &call)
+        self.processed(&attrs, self.coords().clone(), &call, made, move |data| {
+            transformed(data.numbers()?, &[(axis, op.clone())])
+        })
     }
 }

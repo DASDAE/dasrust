@@ -7,12 +7,11 @@ pub use dasrust_core::kernels::ops::Norm;
 use dasrust_core::kernels::{agc, lanes, missing};
 use dasrust_core::values::text::py_tuple;
 
-use super::along::along;
 use super::amount::Amount;
 use super::call::Call;
 use super::window::window;
 use super::{PLACED, by_float, refused};
-use crate::data::Data;
+use crate::data::{Data, dtype_of};
 use crate::error::Result;
 use crate::patch::Patch;
 
@@ -98,17 +97,18 @@ impl Patch {
         let call = Call::new("detrend", "1.1")
             .given("dim", dim)
             .option("type", name, "linear");
-        let data = trended(self.data(), axis, &op)?;
-        self.processed(self.attrs(), self.coords().clone(), data, &call)
+        let (coords, made) = (self.coords().clone(), dtype_of(self.data().float()?));
+        self.processed(self.attrs(), coords, &call, made, move |data| {
+            trended(data, axis, &op)
+        })
     }
 
     /// The patch with the mean of each trace along a dimension taken out
     /// (`Patch.demean`), NaN left out of it.
     pub fn demean(&self, dim: &str) -> Result<Patch> {
         let axis = self.coords().axis(dim)?;
-        let data = along(self.data(), axis, &Along::Demean)?;
         let call = Call::new("demean", "1.0").option("dim", dim, "time");
-        self.processed(self.attrs(), self.coords().clone(), data, &call)
+        self.along(self.attrs(), &call, axis, Along::Demean)
     }
 
     /// The patch with each trace along a dimension less its mean, over its
@@ -116,10 +116,9 @@ impl Patch {
     /// attrs no longer name a `data_type`.
     pub fn standardize(&self, dim: &str) -> Result<Patch> {
         let axis = self.coords().axis(dim)?;
-        let data = along(self.data(), axis, &Along::Standardize)?;
         let call = Call::new("standardize", "1.0").given("dim", dim);
         let attrs = self.attrs().restated("data_type", "".into());
-        self.processed(&attrs, self.coords().clone(), data, &call)
+        self.along(&attrs, &call, axis, Along::Standardize)
     }
 
     /// The patch with each trace along a dimension over its norm, or each
@@ -128,12 +127,13 @@ impl Patch {
     /// The attrs no longer name a `data_type`.
     pub fn normalize(&self, dim: &str, options: &Normalize) -> Result<Patch> {
         let axis = self.coords().axis(dim)?;
-        let data = match &options.window {
+        let norm = options.norm;
+        let count = match &options.window {
             None if options.norm == Norm::Max && self.shape()[axis] == 0 => {
                 let message = "zero-size array to reduction operation fmax which has no identity";
                 return Err(refused(Kind::Value, message));
             }
-            None => along(self.data(), axis, &Along::Normalize(options.norm))?,
+            None => None,
             Some(held) => {
                 if options.norm == Norm::Bit {
                     let message = "normalize(norm='bit') scales each sample by its own \
@@ -149,7 +149,7 @@ impl Patch {
                     );
                     return Err(refused(Kind::Parameter, message));
                 }
-                gained(self.data(), axis, options.norm, count)?
+                Some(count)
             }
         };
         let call = Call::new("normalize", "1.0")
@@ -158,7 +158,13 @@ impl Patch {
             .option("window", options.window.as_ref(), None)
             .option("samples", options.samples, false);
         let attrs = self.attrs().restated("data_type", "".into());
-        self.processed(&attrs, self.coords().clone(), data, &call)
+        let Some(count) = count else {
+            return self.along(&attrs, &call, axis, Along::Normalize(norm));
+        };
+        let (coords, made) = (self.coords().clone(), dtype_of(self.data().float()?));
+        self.processed(&attrs, coords, &call, made, move |data| {
+            gained(data, axis, norm, count)
+        })
     }
 }
 

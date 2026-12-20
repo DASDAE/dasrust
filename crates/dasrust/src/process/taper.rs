@@ -15,6 +15,7 @@ use super::call::{Arg, Call};
 use super::interpolate::numbers;
 use super::rate::unsegmented;
 use super::refused;
+use crate::data::dtype_of;
 use crate::error::Result;
 use crate::patch::Patch;
 
@@ -157,17 +158,23 @@ impl Patch {
         {
             return Err(refused(Kind::Parameter, "Taper windows cannot overlap"));
         }
-        let ramp = |samples: i64| options.window.ramp(samples as usize);
-        let head = start.map_or(vec![], ramp);
-        let mut tail = stop.map_or(vec![], |at| ramp(length as i64 - at));
-        tail.reverse();
-        let data = along(self.data(), axis, &Along::Taper(Ramps { head, tail }))?;
+        let (window, length) = (options.window, length as i64);
+        let ramps = move || {
+            let ramp = |samples: i64| window.ramp(samples as usize);
+            let head = start.map_or(vec![], ramp);
+            let mut tail = stop.map_or(vec![], |at| ramp(length - at));
+            tail.reverse();
+            Ramps { head, tail }
+        };
         let call = Call::new("taper", "1.0").given(dim, edges.arg()).option(
             "window_type",
             options.window.name(),
             Window::default().name(),
         );
-        self.processed(self.attrs(), self.coords().clone(), data, &call)
+        let (coords, made) = (self.coords().clone(), dtype_of(self.data().float()?));
+        self.processed(self.attrs(), coords, &call, made, move |data| {
+            along(data, axis, &Along::Taper(ramps()))
+        })
     }
 }
 

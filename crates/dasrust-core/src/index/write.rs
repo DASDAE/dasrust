@@ -734,7 +734,8 @@ pub fn clear(conn: &Connection) -> Result<()> {
     floor(conn)?;
     conn.execute_batch(
         "DELETE FROM sources; DELETE FROM coord_runs; DELETE FROM coord_defs; \
-         UPDATE meta_data SET last_indexed_ns = -1, native_indexed_ns = 0, max_time_span = 0;",
+         UPDATE meta_data SET last_indexed_ns = -1, native_indexed_ns = 0, max_time_span = 0, \
+         own_keys = NULL;",
     )?;
     Ok(())
 }
@@ -745,6 +746,13 @@ pub fn set_decode(conn: &Connection, snap: &str, max_shift: f64) -> Result<()> {
         "UPDATE meta_data SET snap = ?, max_shift = ?",
         rusqlite::params![snap, max_shift],
     )?;
+    Ok(())
+}
+
+/// Record which reader made the rows of keys of their own
+/// (`Metadata::own_keys`).
+pub fn set_own_keys(conn: &Connection, kernel: Option<bool>) -> Result<()> {
+    conn.execute("UPDATE meta_data SET own_keys = ?", [kernel])?;
     Ok(())
 }
 
@@ -788,7 +796,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute(
-            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 1, 0)",
+            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 1, 0, NULL)",
             [],
         )
         .unwrap();

@@ -35,12 +35,11 @@ impl Parsed {
     /// The file's records parsed once while it is held, for its scan and
     /// every read of it.
     fn of(file: &File) -> Result<Arc<Parsed>> {
-        file.parsed(|file| Parsed::from(records::scan(file)?))
+        file.parsed(|file| Parsed::from(traces::segments(records::scan(file)?)?))
     }
 
-    /// What a file of these records is read as.
-    fn from(headers: Vec<Header>) -> Result<Parsed> {
-        let segments = traces::segments(headers)?;
+    /// What a file of these segments is read as.
+    fn from(segments: Vec<Segment>) -> Result<Parsed> {
         let groups = traces::groups(&segments);
         let keys = groups.iter().map(|g| g.key(&segments));
         let keyed: HashMap<_, _> = keys.zip(0..).collect();
@@ -110,7 +109,7 @@ fn patch(
     }
     let segment = &parsed.segments[group.rows[0]];
     let count = segment.count;
-    let step = Step::Frac(traces::step(segment.hz, count));
+    let step = Step::Frac(group.step);
     let time = build::sampled(Num::ns(first.start_ns, false), step, count as usize, None)?;
     let along = |name, label: fn(&Header) -> String| -> Result<_> {
         let labels: Vec<String> = rows.iter().map(|h| label(h)).collect();
@@ -131,25 +130,34 @@ fn patch(
     )?;
     let channel = joined(&first.seed_channel);
     let tag = [&first.network, &first.location, &channel].map(String::as_str);
-    let fields = vec![
-        ("data_type", Field::Text(String::new())),
-        ("tag", Field::Text(tag.join("."))),
-        ("sample_rate", Field::Float(first.rate)),
-        ("sample_type", Field::Text(first.kind.code().into())),
-        ("mseed_encoding", Field::Text(first.encoding.to_string())),
+    let text = |text: String| Some(Field::Text(text));
+    let fields = [
+        ("data_type", text(String::new())),
+        ("tag", text(tag.join("."))),
+        ("sample_rate", Some(Field::Float(first.rate))),
+        ("sample_type", text(first.kind.code().into())),
+        // none where it changes within the recording
+        (
+            "mseed_encoding",
+            segment.encoding.and_then(|e| text(e.to_string())),
+        ),
         (
             "mseed_publication_version",
-            Field::Int(first.publication.into()),
+            Some(Field::Int(first.publication.into())),
         ),
-        ("mseed_record_length", Field::Int(segment.length as i128)),
+        (
+            "mseed_record_length",
+            Some(Field::Int(segment.length as i128)),
+        ),
     ];
+    let fields = fields.into_iter().filter_map(|(n, v)| Some((n.into(), v?)));
     let made = Patch {
         coords,
         dtype: kind_of(&rows)?.dtype().into(),
         attrs: Payload {
             class: "PatchAttrs",
             make: Make::Dict,
-            fields: Fields(fields.into_iter().map(|(n, v)| (n.into(), v)).collect()),
+            fields: Fields(fields.collect()),
             known: false,
         },
         source: Named::Key(key),
@@ -252,22 +260,16 @@ fn read(
     }
     let chosen = &group.rows[c0 as usize..c1 as usize];
     for (&s, out) in chosen.iter().zip(out.chunks_exact_mut(row)) {
-        let mut at = 0;
         let segment = &parsed.segments[s];
-        for piece in &segment.records {
-            let (from, to) = (t0.max(at), t1.min(at + piece.count));
-            if from < to {
-                let samples = records::samples(file, piece, segment.first.kind)?;
-                let size = kind.size();
-                let into = &mut out[(from - t0) as usize * size..(to - t0) as usize * size];
-                place(
-                    &samples,
-                    ((from - at) as usize, (to - at) as usize),
-                    kind,
-                    into,
-                )?;
-            }
-            at += piece.count;
+        let reached = segment.records.partition_point(|p| p.at + p.count <= t0);
+        let pieces = segment.records[reached..].iter();
+        for piece in pieces.take_while(|p| p.at < t1) {
+            let (from, to) = (t0.max(piece.at), t1.min(piece.at + piece.count));
+            let samples = records::samples(file, piece, segment.first.kind)?;
+            let size = kind.size();
+            let into = &mut out[(from - t0) as usize * size..(to - t0) as usize * size];
+            let of = ((from - piece.at) as usize, (to - piece.at) as usize);
+            place(&samples, of, kind, into)?;
         }
     }
     Ok(())
@@ -285,6 +287,10 @@ impl Kernel for Mseed {
 
     fn stands_for(&self) -> &'static [(&'static str, &'static str)] {
         &[("MSEED", "2"), ("MSEED", "3")]
+    }
+
+    fn own_keys(&self) -> bool {
+        true
     }
 
     fn found(&self, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {

@@ -20,6 +20,10 @@ use crate::index::hive::Rules;
 use crate::index::host::Host;
 use crate::index::walk::{Entry, Listing};
 
+/// The one format whose kernel gives patches keys of its own
+/// (`kernels::own_keys`), by which dascore's reader finds none of them.
+const OWN_KEYS: &str = "source_format = 'MSEED'";
+
 /// A stored source, as the diff reads it.
 #[derive(Clone, Debug)]
 pub struct Stored {
@@ -32,14 +36,18 @@ pub struct Stored {
     /// Of no recorded reader: made before an index recorded which reader
     /// made a source's rows, by version 3.
     pub unknown: bool,
+    /// Of a format whose kernel gives keys of its own, whether the kernel
+    /// made its rows.
+    pub own_keys: Option<bool>,
 }
 
 /// Every stored source, in table order.
 pub fn stored(conn: &Connection) -> Result<Vec<Stored>> {
-    let mut stmt = conn.prepare_cached(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT source_path, mtime_ns, size_bytes, COALESCE(source_format, '') = '', \
-         provisional IS 1, native IS NULL FROM sources WHERE base_uri = ''",
-    )?;
+         provisional IS 1, native IS NULL, CASE WHEN {OWN_KEYS} THEN native END \
+         FROM sources WHERE base_uri = ''",
+    ))?;
     let rows = stmt.query_map([], |row| {
         let mtime: Option<i64> = row.get(1)?;
         let size: Option<i64> = row.get(2)?;
@@ -49,6 +57,7 @@ pub fn stored(conn: &Connection) -> Result<Vec<Stored>> {
             unread: row.get(3)?,
             provisional: row.get(4)?,
             unknown: row.get(5)?,
+            own_keys: row.get(6)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -60,6 +69,17 @@ pub fn reader_unknown(conn: &Connection, path: &str) -> Result<bool> {
     let sql = "SELECT EXISTS (SELECT 1 FROM sources WHERE base_uri = '' AND source_path = ? \
                AND native IS NULL)";
     Ok(conn.query_row(sql, [path], |r| r.get(0))?)
+}
+
+/// Whether the index holds a source of the format with keys of its own.
+pub fn holds_own_keys(conn: &Connection) -> Result<bool> {
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM sources WHERE {OWN_KEYS})");
+    Ok(conn.query_row(&sql, [], |r| r.get(0))?)
+}
+
+/// Which reader made its rows of that format (`Metadata::own_keys`).
+pub fn own_keys(conn: &Connection) -> Result<Option<bool>> {
+    Ok(conn.query_row("SELECT own_keys FROM meta_data", [], |r| r.get(0))?)
 }
 
 /// Whether the index holds any source.
@@ -82,6 +102,10 @@ pub struct Rescan {
     /// Those of no recorded reader (`Stored::unknown`), once, so the
     /// update records it.
     pub unknown: bool,
+    /// Where the index does not record that this host's reader of the
+    /// format with keys of its own made its rows, those the other made:
+    /// the host's is the kernel, or dascore's.
+    pub own_keys: Option<bool>,
 }
 
 impl Rescan {
@@ -90,6 +114,7 @@ impl Rescan {
             || (self.unread && s.unread)
             || (self.provisional && s.provisional)
             || (self.unknown && s.unknown)
+            || (self.own_keys.zip(s.own_keys)).is_some_and(|(ours, made)| ours != made)
     }
 }
 
@@ -271,6 +296,7 @@ mod tests {
             unread: false,
             provisional: false,
             unknown: false,
+            own_keys: None,
         };
         let stored = [stored("a.h5", None), stored(".", Some((1, 2)))];
         let entry = Entry {
@@ -305,6 +331,7 @@ mod tests {
             unread,
             provisional: false,
             unknown: false,
+            own_keys: None,
         }
     }
 
@@ -363,6 +390,7 @@ mod tests {
             provisional: false,
             all: false,
             unknown: false,
+            own_keys: None,
         };
         let plan = planned(&stored, entries(), retry);
         let want = ["grown.h5", "touched.h5", "unread.txt", "new.h5"];
@@ -393,6 +421,7 @@ mod tests {
             provisional: true,
             all: false,
             unknown: false,
+            own_keys: None,
         };
         let plan = planned(&stored, entries(), full);
         assert_eq!(rels(&plan.changed), ["raw.h5", "notes.txt"]);
@@ -409,6 +438,37 @@ mod tests {
         // a native-only host renames it, still provisional
         let plan = planned(&stored, moved, Rescan::default());
         assert_eq!(plan.moves.len(), 1);
+    }
+
+    #[test]
+    fn rows_of_the_other_readers_keys_are_scanned_again() {
+        let made = |path, own_keys| Stored {
+            own_keys,
+            ..held(path, (1, 2), false)
+        };
+        let stored = [
+            made("kernels.mseed", Some(true)),
+            made("dascores.mseed", Some(false)),
+            made("other.h5", None),
+        ];
+        let entries = || stored.iter().map(|s| entry(&s.path, 1, 2)).collect();
+        for (own_keys, path) in [(true, "dascores.mseed"), (false, "kernels.mseed")] {
+            let other = Rescan {
+                own_keys: Some(own_keys),
+                ..Rescan::default()
+            };
+            let plan = planned(&stored, entries(), other);
+            assert_eq!(rels(&plan.changed), [path]);
+        }
+    }
+
+    #[cfg(feature = "readers")]
+    #[test]
+    fn one_kernel_gives_keys_of_its_own() {
+        let own = crate::io::kernels::KERNELS.iter().filter(|k| k.own_keys());
+        let mut formats: Vec<&str> = own.flat_map(|k| k.stands_for()).map(|x| x.0).collect();
+        formats.dedup();
+        assert_eq!(OWN_KEYS, format!("source_format = '{}'", formats.join("")));
     }
 
     #[test]

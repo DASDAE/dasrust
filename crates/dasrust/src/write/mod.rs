@@ -132,7 +132,9 @@ impl Spool {
     /// `Patch::write_mseed` writes it, whole or not at all.
     ///
     /// Members of one source that touch in time are read back as one
-    /// stretch, and those that overlap in pieces, every sample there.
+    /// recording, and those that overlap as one each, every sample there.
+    /// Those less than half a step from touching are refused unless
+    /// `round_times` is set: read as one, the later is off its times.
     /// Each member's samples are read when it is written, and let go. One
     /// whose selection left it no sample is passed over, as `iter` does,
     /// but one a directory's file no longer holds is an error.
@@ -225,14 +227,16 @@ fn mseed_spool(spool: &Spool, options: &Mseed, out: &mut dyn Write) -> Result<()
     if format.member.take().is_none() {
         return refused("the spool has no members").map_err(|e| format.unwritten(e));
     }
-    file.check().map_err(|e| format.unwritten(e))
+    file.check(&options.layout())
+        .map_err(|e| format.unwritten(e))
 }
 
 fn mseed_patch(patch: &Patch, options: &Mseed, out: &mut dyn Write) -> Result<()> {
     let format = Format::mseed(options)?;
     let mut file = Stretches::default();
     mseed_member(patch, options, &format, (&mut file, out))?;
-    file.check().map_err(|e| format.unwritten(e))
+    file.check(&options.layout())
+        .map_err(|e| format.unwritten(e))
 }
 
 /// What a miniSEED file is written to, with what is in it so far.
@@ -253,7 +257,7 @@ fn mseed_member(patch: &Patch, options: &Mseed, format: &Format, out: Sink<'_>) 
 }
 
 /// Each trace's source id, refused where two share one: they would be read
-/// back as pieces of one source.
+/// back as recordings of one source.
 fn source_ids(traces: &Traces<'_>, version: u8, format: &Format) -> Result<Vec<String>> {
     let mut seen = HashMap::new();
     let mut out = vec![];

@@ -1009,6 +1009,10 @@ class TestDatetimeEnds:
         assert_same(expected, run(dasrust.get_coord, start=start, stop=stop, step=step))
 
 
+# numpy's long double is a float64 on Windows and on ARM Macs.
+FLOAT128 = pytest.mark.skipif(not hasattr(np, "float128"), reason="numpy has none")
+
+
 class TestLogged:
     """The scope items left out, as they stand (docs/deviations.md)."""
 
@@ -1046,6 +1050,7 @@ class TestLogged:
             with pytest.raises(NotImplementedError, match=f"{named} support values"):
                 compute()
 
+    @FLOAT128
     def test_float128_scalars_refused(self):
         """A float128 number is not read."""
         ends = (np.float128(x) for x in (0, 5, 1))
@@ -1074,7 +1079,7 @@ class TestLogged:
         "labels",
         [
             np.array([0, 1, 2, 4], dtype="float16"),
-            np.array([0, 1, 2, 4], dtype="longdouble"),
+            pytest.param(np.array([0, 1, 2, 4], dtype="longdouble"), marks=FLOAT128),
         ],
         ids=["float16", "float128"],
     )

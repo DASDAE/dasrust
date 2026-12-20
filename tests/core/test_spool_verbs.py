@@ -229,6 +229,22 @@ class TestUnion:
         """A patch in both spools is one row."""
         both(lambda dc: _shown(_gappy(dc) + _gappy(dc)[1:]))
 
+    def test_files(self, tmp_path, monkeypatch):
+        """A spool of one file states its path as it was given, relative or
+        not, and a selection finds it by that.
+        """
+        monkeypatch.chdir(tmp_path)
+        for name in ("a.h5", "sub/b.h5", "dir/c.h5"):
+            dascore.get_example_patch().io.write(name, "DASDAE")
+
+        def union(dc):
+            joined = dc.spool("sub/b.h5") + dc.spool("a.h5")
+            joined = joined + dc.spool(tmp_path / "a.h5") + dc.spool("dir")
+            return _shown(joined), _shown(joined.select(source_path="a.h5"))
+
+        shown, found = both(union).value
+        assert (shown[0], found[0]) == (4, 1)
+
     def test_not_a_spool(self):
         """Anything but a spool is not added."""
         both(lambda dc: _gappy(dc) + 1)

@@ -88,14 +88,18 @@ class TestPinChanges:
 
     def test_recorded_files_exist(self):
         """The installed pin still contains every recorded source file."""
-        record = tomllib.loads((SCRIPT.parents[1] / "docs/follows.toml").read_text())
+        record = tomllib.loads(
+            (SCRIPT.parents[1] / "docs/follows.toml").read_text(encoding="utf-8")
+        )
         root = Path(dascore.__file__).parent.parent
         paths = {path for group in record["follows"].values() for path in group}
         assert not sorted(path for path in paths if not (root / path).is_file())
 
     def test_dependency_pins_agree(self):
         """Optional reader extras require the runtime dependency's release."""
-        project = tomllib.loads((SCRIPT.parents[1] / "pyproject.toml").read_text())
+        project = tomllib.loads(
+            (SCRIPT.parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+        )
         project = project["project"]
         groups = [project["dependencies"], *project["optional-dependencies"].values()]
         named = [Requirement(x) for g in groups for x in g]

@@ -14,6 +14,9 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: a process whose `scan` or `scan_to_df` raised while its progress bar was showing no longer hangs at exit (#19).
 - Fixed: MiniSEED files of rates such as 1/60, 1/3 and 200/3 Hz are read and indexed, whatever their length (#30). The step is the fraction the file states, by factor and multiplier, as the rate or period in floating point stands for it, or as the decimal of a blockette 100's single precision, where it was the decimal of the double, which a grid has no room to count; one such channel made a whole file unreadable, as it does in dascore. A measured rate of many digits is stepped by to within a nanosecond over the trace.
 - Fixed: a MiniSEED 2 file whose station or network code is blank, named `.mseed`, `.msd` or `.miniseed`, is read without being told its format (#29). Its codes are empty.
+- Fixed: on Windows, a directory spool's patches and `get_contents` rows carry the `origin_id` and `data_id` that `read`, `scan` and dascore give the same file. The engine hashed each file's verbatim path (`\\?\C:\data\a.h5`) where dascore hashes the path Python resolves (`C:\data\a.h5`, and `\\server\share\a.h5` on a share or a network drive). An index 0.0.1 wrote there keeps its ids until `update()`, which reads each file again.
+- Fixed: on Windows, paths are spelled as dascore spells them: the `get_contents` of spools added together states each file's path with `/` (`C:/data/a.h5`), and a warning about a file names it with `\`. A `file:///C:/...` source is checked against its file; its read was refused as changed. `update(paths=...)` takes a path under the spool's folder whatever its case.
+- Fixed: spools added together list a spool of one file by the path it was given, as dascore does, and `select(source_path=...)` finds it by that. The file's folder was put before it (`sub/sub/a.h5` for `sub/a.h5`).
 - Fixed: a MiniSEED channel code of one or two letters, or none, is read as the file holds it, `HZ`, `Z` or empty, in `seed_channel`, the `tag` and an index, where dascore has `H_Z_`, `Z__` and `__`. `source_id` is as before.
 
 ### Rust API
@@ -44,6 +47,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `set_threads`: the size of the engine's pool, set before it starts (#35).
 - Fixed: `read`, `scan` and directory spools take MiniSEED's exact rates, as the Python package does, and `write_mseed` writes them (#30). It refuses a rate that would be read back moving a sample by a nanosecond or more, which a trace of one record was let by.
 - `Data::in_place` asks only that nothing writes the samples while they are read: during a call on what is made of them, or while a view lives. It asked that nothing write them for as long as any patch made of them lived, which no holder of another library's array can promise.
+- Fixed: on Windows, `read`, `scan` and directory spools give the ids dascore gives, hashed from the path Python resolves, not the verbatim one (`\\?\C:\data\a.h5`). Of an index 0.0.1 wrote, the rows `Spool::update` keeps show the ids they had until dasrust's Python updates it.
 
 ## [0.0.1] - 2026-12-19
 

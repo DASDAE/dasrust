@@ -42,8 +42,10 @@ class TestScanProgress:
     @pytest.mark.parametrize("scan_directory", [24], indirect=True)
     def test_large_update(self, tmp_path, scan_directory):
         """One bar spans index write batches, including a short final batch."""
+        # Windows takes 1023 links of one file
         for i in range(24, 2005):
-            (scan_directory / f"large_{i}.h5").hardlink_to(scan_directory / "native.h5")
+            made = scan_directory / f"native_{i % 23}.h5"
+            (scan_directory / f"large_{i}.h5").hardlink_to(made)
         work = tmp_path / "work"
 
         def run(lib):

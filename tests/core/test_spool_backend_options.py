@@ -96,7 +96,8 @@ def _halves(dc, second_on=None):
 
 def _directory(dc, root):
     """A spool of the example spool's files, copied afresh from the same
-    files for each library, so paths, stats and ids are alike.
+    files for each library, so paths, stats and ids are alike. An index the
+    other library's result still holds open stays there on Windows.
     """
     pristine, work = root / "pristine", root / "work"
     if not pristine.exists():
@@ -104,7 +105,7 @@ def _directory(dc, root):
         dascore.examples.spool_to_directory(spool, pristine)
         (pristine / ".dascore_index.sqlite3").unlink(missing_ok=True)
     shutil.rmtree(work, ignore_errors=True)
-    shutil.copytree(pristine, work)
+    shutil.copytree(pristine, work, dirs_exist_ok=True)
     return dc.spool(work).update(progress=None)
 
 
@@ -221,7 +222,7 @@ def _wacky_dir(root):
             path = pristine / f"{k}.h5"
             dascore.write(patch.update_attrs(tag=str(k)), path, "DASDAE")
     shutil.rmtree(work, ignore_errors=True)
-    shutil.copytree(pristine, work)
+    shutil.copytree(pristine, work, dirs_exist_ok=True)
     return work
 
 

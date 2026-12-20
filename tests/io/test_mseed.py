@@ -1082,17 +1082,14 @@ class TestKeys:
         np.testing.assert_array_equal(merged.data, np.concatenate(parts, axis=1))
 
     def test_dascores_reader(self, tmp_path):
-        """Asked by the kernel's key, it has none; the kernel by dascore's
-        leaves the patch to it.
-        """
+        """Neither has a patch by a key of the other's."""
         path = late(tmp_path / "x.mseed")
         (ours,), theirs = dasrust.scan(path), dascore.scan(path)
         assert len(theirs) == 3
         assert ours.source_patch_key not in {x.source_patch_key for x in theirs}
-        key = ours.source_patch_key
-        assert len(dascore.read(path, source_patch_key=key)) == 0
-        for key in [x.source_patch_key for x in theirs]:
-            both(lambda dc, key=key: dc.read(path, source_patch_key=key))
+        assert len(dascore.read(path, source_patch_key=ours.source_patch_key)) == 0
+        for one in theirs:
+            assert len(dasrust.read(path, source_patch_key=one.source_patch_key)) == 0
 
     @pytest.mark.parametrize("native", [True, False])
     def test_index_of_the_other_reader(self, tmp_path, native):

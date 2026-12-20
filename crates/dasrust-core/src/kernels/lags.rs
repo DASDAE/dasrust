@@ -12,9 +12,8 @@ use realfft::num_complex::Complex;
 use realfft::{FftNum, RealFftPlanner};
 
 use super::describe::magnitude;
-use super::lanes::{Sample, all_finite, laid};
+use super::lanes::{Sample, all_finite, laid, slices_into};
 use super::ops::largest_magnitude;
-use super::spectral::in_blocks;
 use super::sum::{self, Order};
 
 /// A correlation of each trace with sources along `source_axis`, of two-axis
@@ -149,7 +148,7 @@ impl Lags {
             true => Order::Pairwise,
             false => Order::InOrder,
         };
-        in_blocks(
+        slices_into(
             x,
             &mut spectra,
             self.axis,

@@ -9,7 +9,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis};
+use ndarray::{ArrayD, ArrayViewD};
 use realfft::num_complex::Complex;
 use realfft::num_traits::Zero;
 use realfft::{FftNum, RealFftPlanner, RealToComplex};
@@ -18,7 +18,8 @@ use rustfft::{Fft, FftPlanner};
 use super::dense::Dense;
 use super::interpolate::Linear;
 use super::lanes::{
-    Sample, all_below, all_finite, complex_dense_of, dense_of, finite, laid, narrowed, view,
+    Sample, all_below, all_finite, complex_dense_of, dense_of, finite, laid, narrowed, slices_into,
+    view,
 };
 use super::ops::Float;
 use super::whiten::Whitening;
@@ -506,7 +507,7 @@ fn resampled<T: Sample + FftNum>(x: &ArrayViewD<'_, T>, axis: usize, num: usize)
     let scale = T::narrow(if num < n { 2.0 } else { 0.5 });
     let reciprocal = T::one() / T::narrow(n as f64 / num as f64);
     let norm = T::narrow(1.0 / num as f64);
-    in_blocks(x, &mut out, axis, init, |b, lane, out| {
+    slices_into(x, &mut out, axis, init, |b, lane, out| {
         let Buffers {
             input,
             half,
@@ -562,10 +563,6 @@ impl<T: Sample> Buffers<T> {
     }
 }
 
-/// Lanes a task takes together, so its buffers serve many, and lanes
-/// strided in memory are read and written a block at a time.
-const BLOCK: usize = 64;
-
 /// A sample, real or complex, as what is missing is told and made.
 trait Blank: Copy {
     fn finite(&self) -> bool;
@@ -597,7 +594,7 @@ impl<T: Sample> Blank for Complex<T> {
     }
 }
 
-/// `in_blocks`, but where `any` a lane not finite comes out NaN throughout.
+/// `slices_into`, but where `any` a lane not finite comes out NaN throughout.
 fn each_lane<T, U, B>(
     x: &ArrayViewD<'_, T>,
     out: &mut ArrayD<U>,
@@ -609,93 +606,12 @@ fn each_lane<T, U, B>(
     T: Blank + Zero + Sync,
     U: Blank + Zero + Send,
 {
-    in_blocks(x, out, axis, init, |buffers, lane, out| {
+    slices_into(x, out, axis, init, |buffers, lane, out| {
         match any && !lane.iter().all(Blank::finite) {
             true => out.fill(U::nan()),
             false => f(buffers, lane, out),
         }
     });
-}
-
-/// `f(buffers, lane, out)` for each lane of `x` along `axis` and the lane
-/// of `out` beside it, both as slices, each task's buffers made once by
-/// `init`; on the
-/// engine's pool once the array is large. Lanes strided in memory (an axis
-/// not innermost) are gathered a block at a time into contiguous ones, a
-/// sample of each in turn, so a row of memory is read once for the block,
-/// and so are the results written back.
-pub(super) fn in_blocks<T: Copy + Zero + Sync, U: Copy + Zero + Send, B>(
-    x: &ArrayViewD<'_, T>,
-    out: &mut ArrayD<U>,
-    axis: usize,
-    init: impl Fn() -> B + Sync + Send,
-    f: impl Fn(&mut B, &[T], &mut [U]) + Sync + Send,
-) {
-    let (n, made) = (x.shape()[axis], out.shape()[axis]);
-    let ins: Vec<ArrayView1<'_, T>> = x.lanes(Axis(axis)).into_iter().collect();
-    let gathers = ins.first().is_some_and(|l| l.as_slice().is_none());
-    let scatters = made > 1 && out.strides()[axis] != 1;
-    #[cfg(threaded)]
-    if scatters && crate::pool::splits(x.len()) {
-        // every task writes across all of the output's pages: fault them
-        // in first, a stretch a thread, or the tasks wait on each other's
-        use rayon::prelude::*;
-        let all = out.as_slice_memory_order_mut().expect("a new array");
-        let part = all.len().div_ceil(crate::pool::threads()).max(1);
-        crate::pool::install(|| all.par_chunks_mut(part).for_each(|c| c.fill(U::zero())));
-    }
-    let mut outs: Vec<ArrayViewMut1<'_, U>> = out.lanes_mut(Axis(axis)).into_iter().collect();
-    let staged = || {
-        let input = vec![T::zero(); if gathers { BLOCK * n } else { 0 }];
-        let output = vec![U::zero(); if scatters { BLOCK * made } else { 0 }];
-        (init(), input, output)
-    };
-    let block = |(buffers, input, output): &mut (B, Vec<T>, Vec<U>),
-                 (outs, ins): (&mut [ArrayViewMut1<'_, U>], &[ArrayView1<'_, T>])| {
-        if gathers {
-            let step = ins[0].strides()[0];
-            let firsts: Vec<*const T> = ins.iter().map(|l| l.as_ptr()).collect();
-            for k in 0..n {
-                for (g, first) in firsts.iter().enumerate() {
-                    // SAFETY: sample k of lane g, inside the array it views.
-                    input[g * n + k] = unsafe { *first.offset(k as isize * step) };
-                }
-            }
-        }
-        for (g, (o, i)) in outs.iter_mut().zip(ins).enumerate() {
-            let lane = match gathers {
-                true => &input[g * n..(g + 1) * n],
-                false => i.as_slice().expect("a contiguous lane"),
-            };
-            match scatters {
-                true => f(buffers, lane, &mut output[g * made..(g + 1) * made]),
-                false => f(buffers, lane, o.as_slice_mut().expect("a contiguous lane")),
-            }
-        }
-        if scatters {
-            let step = outs[0].strides()[0];
-            let firsts: Vec<*mut U> = outs.iter_mut().map(|l| l.as_mut_ptr()).collect();
-            for k in 0..made {
-                for (g, first) in firsts.iter().enumerate() {
-                    // SAFETY: sample k of lane g, inside the array it views,
-                    // which no other lane holds.
-                    unsafe { *first.offset(k as isize * step) = output[g * made + k] };
-                }
-            }
-        }
-    };
-    #[cfg(threaded)]
-    if crate::pool::splits(x.len()) {
-        use rayon::prelude::*;
-        crate::pool::install(|| {
-            (outs.par_chunks_mut(BLOCK).zip(ins.par_chunks(BLOCK))).for_each_init(staged, block)
-        });
-        return;
-    }
-    let mut buffers = staged();
-    for chunk in outs.chunks_mut(BLOCK).zip(ins.chunks(BLOCK)) {
-        block(&mut buffers, chunk);
-    }
 }
 
 /// A complex sample's magnitude: the root of its sum of squares, `hypot`
@@ -741,6 +657,7 @@ fn analytic<T: Sample + FftNum>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ndarray::Axis;
 
     fn lanes(values: Vec<f64>, shape: Vec<usize>) -> Dense {
         Dense::from_values(values, shape)

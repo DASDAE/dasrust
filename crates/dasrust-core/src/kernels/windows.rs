@@ -216,9 +216,9 @@ fn reduce_lane<T: Sample>(
             settled(lane, out, w, runs.joins(f64::min))
         }
         _ => {
-            let held = lane.as_slice().is_none().then(|| lane.to_vec());
-            let values = held.as_deref().or(lane.as_slice()).expect("one of them");
-            let size = w.size.min(n);
+            let held = lane.as_standard_layout();
+            let values = held.as_slice().expect("in standard layout");
+            let size = w.size.clamp(1, n.max(1));
             let mut sums = Sums::new(values, size);
             let placed = windows_of(n, out, w, |low, high| match high < n {
                 true => sums.ending(high - 1),
@@ -666,6 +666,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_lane_of_no_samples_has_no_sums() {
+        let mut none = complete(Reduction::Sum, 1, 1, 1);
+        (none.valid, none.total) = (0, 0);
+        let empty = ndarray::arr1::<f64>(&[]).into_dyn();
+        assert_eq!(reduce(&empty.view(), 0, &none).expect("finite").len(), 0);
     }
 
     /// Windows of `size` every `step` from the first sample, all complete.

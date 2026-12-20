@@ -11,8 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis};
 
-use super::lanes::{Sample, all_finite, k_order, laid, lanes_into};
-use super::spectral::in_blocks;
+use super::lanes::{Sample, all_finite, k_order, laid, lanes_into, slices_into};
 use super::sum::{self, Order};
 use super::windows::{self, MADE, Sums, rolling};
 
@@ -34,16 +33,13 @@ impl Stalta {
     /// long-term mean lies within its own bound of zero: numpy's mean may be
     /// zero there, which it divides by, and warns.
     pub fn ratio<T: Sample>(&self, x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<T>> {
-        if !all_finite(x) {
-            return None;
-        }
-        let (ratio, largest, least) = self.ratios(x, axis, false)?;
+        let (ratio, seen) = self.ratios(x, axis, false)?;
         // the window means' bound (§5): log2 of the length plus three
         // epsilons of the data's float times their largest magnitude
         let scale = self.scale.unwrap_or(1.0).abs();
-        let floor = ((self.long as f64).log2() + 3.0) * T::epsilon().wide() * largest * scale;
-        let summed = largest * self.longest() as f64 <= T::max_value().wide();
-        (summed && least > floor).then_some(ratio)
+        let floor = ((self.long as f64).log2() + 3.0) * T::epsilon().wide() * seen.largest * scale;
+        let summed = seen.largest * self.longest() as f64 <= T::max_value().wide();
+        (seen.finite && summed && seen.least > floor).then_some(ratio)
     }
 
     /// `ratio` of what it leaves to numpy too, for a caller with none. The
@@ -59,39 +55,47 @@ impl Stalta {
         axis: usize,
         alone: bool,
     ) -> Option<ArrayD<T>> {
-        let (ratio, largest, _) = self.ratios(x, axis, alone)?;
-        (largest * self.longest() as f64 <= f64::MAX).then_some(ratio)
+        let (ratio, seen) = self.ratios(x, axis, alone)?;
+        (seen.largest * self.longest() as f64 <= f64::MAX).then_some(ratio)
     }
 
     fn longest(&self) -> usize {
         self.short.max(self.long)
     }
 
-    /// The ratio of every lane, laid out as dascore's rolling mean of the
-    /// short windows, the largest magnitude of the finite samples, and the
-    /// least of the long-term means; None where a window fits no lane.
+    /// The ratio of every lane, laid out as a rolling mean of the longest
+    /// windows, and what was seen on the way; None where a window fits no
+    /// lane.
     fn ratios<T: Sample>(
         &self,
         x: &ArrayViewD<'_, T>,
         axis: usize,
         alone: bool,
-    ) -> Option<(ArrayD<T>, f64, f64)> {
+    ) -> Option<(ArrayD<T>, Seen)> {
         let n = *x.shape().get(axis)?;
-        rolling(n, self.long, 1)?;
-        let mut out = windows::made(x, axis, &rolling(n, self.short, 1)?);
-        let seen = Mutex::new((0.0f64, f64::INFINITY));
-        let buffers = || ();
-        in_blocks(x, &mut out, axis, buffers, |(), lane, out| {
-            let (largest, least) = self.lane(lane, out, alone);
-            let mut seen = seen.lock().expect("no lane panics");
-            *seen = (seen.0.max(largest), seen.1.min(least));
+        rolling(n, self.short.min(self.long), 1)?;
+        // dascore divides one mean by the other: C-ordered where either is
+        let mut out = windows::made(x, axis, &rolling(n, self.longest(), 1)?);
+        let seen = Mutex::new(Seen {
+            finite: true,
+            largest: 0.0,
+            least: f64::INFINITY,
         });
-        let (largest, least) = seen.into_inner().expect("no lane panics");
-        Some((out, largest, least))
+        let buffers = || ();
+        slices_into(x, &mut out, axis, buffers, |(), lane, out| {
+            let lane = self.lane(lane, out, alone);
+            let mut seen = seen.lock().expect("no lane panics");
+            *seen = Seen {
+                finite: seen.finite && lane.finite,
+                largest: seen.largest.max(lane.largest),
+                least: seen.least.min(lane.least),
+            };
+        });
+        Some((out, seen.into_inner().expect("no lane panics")))
     }
 
-    /// One lane's ratio into `out`, and what `ratios` tells of it.
-    fn lane<T: Sample>(&self, lane: &[T], out: &mut [T], alone: bool) -> (f64, f64) {
+    /// One lane's ratio into `out`.
+    fn lane<T: Sample>(&self, lane: &[T], out: &mut [T], alone: bool) -> Seen {
         let finite = lane.iter().fold(true, |all, v| all & v.is_finite());
         let zeroed = |v: &T| if v.is_finite() { *v } else { T::zero() };
         let held: Option<Vec<T>> = (!finite).then(|| lane.iter().map(zeroed).collect());
@@ -117,8 +121,21 @@ impl Stalta {
             let full = &long[unfilled..out.len()];
             least = full.iter().fold(least, |least, v| least.min(v.abs()));
         }
-        (long.sums.largest, least)
+        Seen {
+            finite,
+            largest: long.sums.largest,
+            least,
+        }
     }
+}
+
+/// What a lane's ratio, or every lane's, showed: whether its samples are
+/// finite, the largest magnitude of those that are, and the least of its
+/// long-term means.
+struct Seen {
+    finite: bool,
+    largest: f64,
+    least: f64,
 }
 
 /// The means of a lane's windows of `size` samples, times `scale`.
@@ -357,7 +374,7 @@ fn recursion<T: Sample>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::{Array2, arr2};
+    use ndarray::{Array2, ShapeBuilder, arr2};
 
     #[test]
     fn samples_not_finite_reach_their_windows() {
@@ -381,6 +398,24 @@ mod tests {
         assert_eq!(shown(true), format!("{:?}", Some(&expected[..])));
         let none = Stalta { long: 8, ..op };
         assert!(none.ratio_any(&x.view(), 1, false).is_none());
+    }
+
+    #[test]
+    fn the_ratio_lies_as_dascores() {
+        // numpy divides a mean whose first windows are incomplete, so C-ordered
+        let x = Array2::from_shape_fn((3, 4).f(), |(i, j)| (i + j) as f64).into_dyn();
+        let strides = |long| {
+            let op = Stalta {
+                short: 1,
+                long,
+                scale: None,
+            };
+            op.ratio_any(&x.view(), 1, false)
+                .unwrap()
+                .strides()
+                .to_vec()
+        };
+        assert_eq!((strides(2), strides(1)), (vec![4, 1], vec![1, 3]));
     }
 
     #[test]

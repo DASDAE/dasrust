@@ -128,6 +128,10 @@ impl Call {
         }
     }
 
+    pub(super) fn name(&self) -> &'static str {
+        self.name
+    }
+
     /// An argument dascore has no default for.
     pub(super) fn given(mut self, name: &str, value: impl Into<Arg>) -> Call {
         self.args.push((name.into(), value.into(), false));

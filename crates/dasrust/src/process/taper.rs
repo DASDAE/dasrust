@@ -9,7 +9,7 @@ use dasrust_core::kernels::samples::Ramps;
 use dasrust_core::kernels::tapers::Window;
 use dasrust_core::values::Num;
 
-use super::along::{along, bound};
+use super::along::bound;
 use super::amount::Amount;
 use super::call::{Arg, Call};
 use super::interpolate::numbers;
@@ -161,13 +161,17 @@ impl Patch {
         let head = start.map_or(vec![], ramp);
         let mut tail = stop.map_or(vec![], |at| ramp(length as i64 - at));
         tail.reverse();
-        let data = along(self.data(), axis, &Along::Taper(Ramps { head, tail }))?;
         let call = Call::new("taper", "1.0").given(dim, edges.arg()).option(
             "window_type",
             options.window.name(),
             Window::default().name(),
         );
-        self.processed(self.attrs(), self.coords().clone(), data, &call)
+        self.along(
+            self.attrs(),
+            &call,
+            axis,
+            Along::Taper(Ramps { head, tail }),
+        )
     }
 }
 

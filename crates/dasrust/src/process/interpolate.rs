@@ -19,6 +19,7 @@ use ndarray::{ArrayD, IxDyn};
 use super::call::{Arg, Call};
 use super::{PLACED, by_float, refused};
 use crate::coords::{Labels, MAX_INDEX_RUNS};
+use crate::data::{Data, dtype_of};
 use crate::error::Result;
 use crate::patch::Patch;
 
@@ -67,16 +68,18 @@ impl Patch {
         };
         let new = of_labels(positions, Snap::Released)?;
         let (coords, linear) = placed(self.coords(), dim, axis, new)?;
-        let (dense, float) = self.data().floats()?;
-        let out = by_float!(float, T => {
-            let x = lanes::view::<T>(&dense).expect(PLACED);
-            lanes::narrowed::<T>(linear.interpolated_any(&x))
-        });
-        let data = crate::data::Data::made(out, float)?;
+        let made = dtype_of(self.data().float()?);
         let call = Call::new("interpolate", "1.1")
             .given(dim, given)
             .option("kind", "linear", "linear");
-        self.processed(self.attrs(), coords, data, &call)
+        self.processed(self.attrs(), coords, &call, made, move |data| {
+            let (dense, float) = data.floats()?;
+            let out = by_float!(float, T => {
+                let x = lanes::view::<T>(&dense).expect(PLACED);
+                lanes::narrowed::<T>(linear.interpolated_any(&x))
+            });
+            Data::made(out, float)
+        })
     }
 }
 

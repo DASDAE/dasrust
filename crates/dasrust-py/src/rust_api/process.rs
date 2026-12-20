@@ -2,9 +2,9 @@
 //! calls them and answered as `patch` answers.
 
 use dasrust::{
-    Amount, Antialias, Band, Correlate, Decimate, Detrend, Dft, Differentiate, Dims, Edges,
-    Integrate, Labels, Norm, Normalize, PassFilter, Patch, Resample, Sources, Stalta, Stft, Taper,
-    Trend, Window,
+    Amount, Antialias, Backend, Band, Correlate, Data, Decimate, Detrend, Dft, Differentiate, Dims,
+    Edges, Error, Integrate, Labels, Norm, Normalize, PassFilter, Patch, Resample, Sources, Stalta,
+    Stft, Taper, Trend, Window, same_coords,
 };
 use dasrust_core::kernels::design;
 use dasrust_core::kernels::filter::Sections;
@@ -96,13 +96,76 @@ fn pass_filter<'py>(
     run(patch, |patch| patch.pass_filter(&dim, band, &options))
 }
 
-/// What a method gives of the patch.
+/// What a method gives of the patch, checked to be what it gives on the
+/// lazy backend (`alike`).
 fn run<'py>(
     patch: &Bound<'py, PyAny>,
-    method: impl FnOnce(Patch) -> dasrust::Result<Patch>,
+    method: impl FnOnce(Patch) -> dasrust::Result<Patch> + Clone,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let out = method(patch_in(patch)?);
-    answer(patch.py(), &out.map_err(|e| raised(patch.py(), e))?)
+    let py = patch.py();
+    let patch = patch_in(patch)?;
+    let out = method.clone()(patch.clone());
+    let lazy = method(pending(&patch).expect("a step that gives its samples back"));
+    alike(py, &out, lazy)?;
+    answer(py, &out.map_err(|e| raised(py, e))?)
+}
+
+/// The patch on the lazy backend, its samples a step's still to be run.
+fn pending(patch: &Patch) -> dasrust::Result<Patch> {
+    let lazy = patch.set_backend(Backend::Lazy);
+    let (coords, attrs) = (patch.coords().clone(), patch.attrs().clone());
+    let given = |data: &Data| Ok(data.clone());
+    lazy.computed("given", coords, attrs, patch.dtype().clone(), given)
+}
+
+/// What only the samples tell a method to refuse, so that a lazy patch's
+/// waits until they are made.
+const TOLD_BY_SAMPLES: [&str; 2] = [
+    "array must not contain infs or NaNs",
+    "The sum of a window is past float64.",
+];
+
+/// A call on the lazy backend gives what it gives at once: the coordinates,
+/// the attrs and the dtype when it is called, the samples waiting, and the
+/// same ones when they are asked for; and it refuses the same when it is
+/// called, or where the samples tell, when they are asked for.
+fn alike(
+    py: Python<'_>,
+    at_once: &dasrust::Result<Patch>,
+    lazy: dasrust::Result<Patch>,
+) -> PyResult<()> {
+    let (made, lazy) = match (at_once, lazy) {
+        (Ok(made), Ok(lazy)) => (made, lazy),
+        (Err(why), Err(lazy)) => {
+            assert_eq!(why.to_string(), lazy.to_string());
+            return Ok(());
+        }
+        (Err(why), Ok(lazy)) => match lazy.load() {
+            Err(Error::Step { why: late, .. }) => {
+                assert_eq!(why.to_string(), late.to_string());
+                let told = TOLD_BY_SAMPLES
+                    .iter()
+                    .any(|said| late.to_string().contains(said));
+                assert!(told, "refused only once computed: {late}");
+                return Ok(());
+            }
+            other => panic!("{why} at once, and {other:?} lazily"),
+        },
+        (Ok(_), Err(why)) => panic!("refused on the lazy backend alone: {why}"),
+    };
+    assert!(lazy.is_pending() && !made.is_pending());
+    assert_eq!((lazy.dtype(), lazy.shape()), (made.dtype(), made.shape()));
+    assert!(same_coords(lazy.coords(), made.coords()).map_err(|e| raised(py, e))?);
+    assert_eq!(lazy.attrs(), made.attrs());
+    let bytes = |patch: &Patch| {
+        let data = answer(py, patch)?.get_item("data")?;
+        data.expect("the samples").call_method0("tobytes")
+    };
+    assert!(
+        bytes(&lazy)?.eq(bytes(made)?)?,
+        "other samples on the lazy backend"
+    );
+    Ok(())
 }
 
 /// The section of a notch at a fraction of the Nyquist frequency.

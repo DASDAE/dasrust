@@ -24,7 +24,7 @@ use super::rate::even;
 use super::units::pints_along;
 use super::{PLACED, by_float, fits, refused};
 use crate::coords::MAX_INDEX_RUNS;
-use crate::data::Data;
+use crate::data::{Data, dtype_of};
 use crate::error::Result;
 use crate::patch::Patch;
 
@@ -101,17 +101,19 @@ impl Patch {
             let (new, linear) = placed(&coords, dim, axis, at)?;
             (coords, then) = (new, Some(linear));
         }
-        let (dense, float) = self.data().floats()?;
-        let out = by_float!(float, T => {
-            let x = lanes::view::<T>(&dense).expect(PLACED);
-            spectral::resampled_any(&x, axis, num, then.as_ref())
-        });
-        let data = Data::made(out, float)?;
+        let made = dtype_of(self.data().float()?);
         let call = Call::new("resample", "1.1")
             .given(dim, to)
             .option("interp_kind", "linear", "linear")
             .option("samples", options.samples, false);
-        self.processed(self.attrs(), coords, data, &call)
+        self.processed(self.attrs(), coords, &call, made, move |data| {
+            let (dense, float) = data.floats()?;
+            let out = by_float!(float, T => {
+                let x = lanes::view::<T>(&dense).expect(PLACED);
+                spectral::resampled_any(&x, axis, num, then.as_ref())
+            });
+            Data::made(out, float)
+        })
     }
 }
 

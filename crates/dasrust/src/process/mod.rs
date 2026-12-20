@@ -4,6 +4,9 @@
 //! kernel: the arithmetic is all in `dasrust_core::kernels`. A patch not
 //! yet read is read for the method alone: the result is in memory, and the
 //! patch stays lazy. One several methods are called on is best loaded first.
+//! On the lazy backend the kernel waits (`Data::then`), so a method refuses
+//! at the call what the coordinates, the shape and the dtype tell, and
+//! leaves to its kernel what only the samples do.
 
 mod along;
 mod amount;
@@ -48,30 +51,32 @@ use std::sync::Arc;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::drop_coords;
+use dasrust_core::values::CoordDType;
 use dasrust_core::values::text::{py_ints, py_repr, py_tuple};
 
 use crate::attrs::Attrs;
 use crate::data::Data;
 use crate::error::{Error, Result};
 use crate::ids;
-use crate::patch::{Patch, shaped};
+use crate::patch::Patch;
 use call::{Arg, Call};
 
 impl Patch {
-    /// The patch an operation made of this one (`PatchProcessor._record`):
+    /// The patch an operation makes of this one (`PatchProcessor._record`):
     /// the attrs the operation leaves, the call's line added to their
-    /// history, and the data id it derives.
+    /// history, and the data id it derives. `run` makes its samples, of
+    /// `dtype`.
     fn processed(
         &self,
         attrs: &Attrs,
         coords: CoordManager,
-        data: Data,
         call: &Call,
+        dtype: CoordDType,
+        run: impl Fn(&Data) -> Result<Data> + Send + Sync + 'static,
     ) -> Result<Patch> {
-        shaped(&data, &coords)?;
         let attrs = attrs.recorded(call.line());
         let attrs = ids::restamped(&attrs, |base| ids::derived(base, &call.operation()));
-        Ok(self.made(coords, attrs, data))
+        self.computed(call.name(), coords, attrs, dtype, run)
     }
 
     /// The axis of the one dimension a call names, `given` for it.

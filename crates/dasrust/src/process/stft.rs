@@ -11,7 +11,6 @@ use dasrust_core::coords::numbers::zero;
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::Complex;
-use dasrust_core::kernels::dense::Dense;
 use dasrust_core::kernels::ops::Float;
 use dasrust_core::kernels::stft as windows;
 use dasrust_core::kernels::{lanes, tapers};
@@ -34,7 +33,7 @@ use super::window::{held, stride, too_small, window};
 use super::{PLACED, by_float, fits, refused, roomy};
 use crate::attrs::{Attrs, Value};
 use crate::coords::MAX_INDEX_RUNS;
-use crate::data::Data;
+use crate::data::{Data, dtype_of};
 use crate::error::{Error, Result};
 use crate::patch::Patch;
 
@@ -159,7 +158,8 @@ impl Patch {
         (frequencies, op.cycles) = windows::frequencies(nfft, step.as_f64());
         let coords = stacked(held, dim, &op, frequencies)?;
         let attrs = self.stacked_attrs(dim, &op)?;
-        let data = spectra(self.data(), &op)?;
+        let made = dtype_of(windowed(self.data())?.complex());
+        stackable(self.shape())?;
         let call = Call::new("stft", "2.2")
             .given(dim, given)
             .option("taper_window", options.taper.name(), "hann")
@@ -167,7 +167,7 @@ impl Patch {
             .option("samples", options.samples, false)
             .option("detrend", false, false)
             .option("nfft", options.nfft.as_ref(), None);
-        self.processed(&attrs, coords, data, &call)
+        self.processed(&attrs, coords, &call, made, move |data| spectra(data, &op))
     }
 
     /// The inverse of `stft` (`Patch.istft`): each window transformed back
@@ -250,7 +250,17 @@ impl Patch {
         }
         let starts = held.coord(&format!("_tile_index_{dim}"))?;
         let starts = starts.labels()?.f64_values().into_owned();
-        let data = blended(self.data(), &op, &starts, held.axis(&dim)?)?;
+        let made = dtype_of(self.data().number()?.real());
+        stackable(self.shape())?;
+        let places = op
+            .places(&starts)
+            .ok_or_else(|| uncut("has windows stft did not cut, or one of them twice"))?;
+        // the windows last, as the engine takes them
+        let along = held.axis(&dim)?;
+        let mut order: Vec<usize> = (0..self.shape().len()).filter(|a| *a != along).collect();
+        order.push(along);
+        let shape: Vec<usize> = order.iter().map(|&axis| self.shape()[axis]).collect();
+        roomy(&op.shape(&shape), 1, 0)?;
         let mut attrs = self.attrs_along(std::iter::once(&dim), true)?;
         let kind = attrs.get("_pre_stft_data_type").cloned();
         let private: Vec<String> = (attrs.iter().map(|(name, _)| name.to_string()))
@@ -259,7 +269,10 @@ impl Patch {
         let private: Vec<&str> = private.iter().map(String::as_str).collect();
         attrs = attrs.without(&private);
         attrs = attrs.restated("data_type", kind.unwrap_or_else(|| "".into()));
-        self.processed(&attrs, restored, data, &Call::new("istft", "2.1"))
+        let call = Call::new("istft", "2.1");
+        self.processed(&attrs, restored, &call, made, move |data| {
+            blended(data, &op, &places, &order)
+        })
     }
 
     /// The attrs of the spectra of the windows of `op`.
@@ -472,24 +485,30 @@ fn cells(coord: &Arc<NumericCoord>, starts: &[i64], size: usize) -> Result<(Colu
 }
 
 /// Refuses data of no samples, as numpy's `stack` refuses no windows.
-fn stackable(dense: &Dense) -> Result<()> {
-    match dense.size() {
-        0 => Err(refused(Kind::Value, "need at least one array to stack")),
-        _ => Ok(()),
+fn stackable(shape: &[usize]) -> Result<()> {
+    match shape.contains(&0) {
+        true => Err(refused(Kind::Value, "need at least one array to stack")),
+        false => Ok(()),
     }
 }
 
-/// The spectra of the windows of `op`, complex64 where float32 holds the
-/// data, as numpy promotes it with complex64.
-fn spectra(data: &Data, op: &windows::Stft) -> Result<Data> {
-    let (mut dense, mut float) = data.floats()?;
-    if let DType::Bool | DType::Int(IntTy::I8 | IntTy::I16 | IntTy::U8 | IntTy::U16) =
-        data.dtype().dtype
-    {
-        let held = lanes::view::<f64>(&dense).expect(PLACED).to_owned();
-        (dense, float) = (lanes::narrowed::<f32>(held), Float::F32);
+/// The float samples are cut into windows in: float32 where it holds them,
+/// as numpy promotes them with complex64.
+fn windowed(data: &Data) -> Result<Float> {
+    match data.dtype().dtype {
+        DType::Bool | DType::Int(IntTy::I8 | IntTy::I16 | IntTy::U8 | IntTy::U16) => Ok(Float::F32),
+        _ => data.float(),
     }
-    stackable(&dense)?;
+}
+
+/// The spectra of the windows of `op`.
+fn spectra(data: &Data, op: &windows::Stft) -> Result<Data> {
+    let (mut dense, held) = data.floats()?;
+    let float = windowed(data)?;
+    if held != float {
+        let wide = lanes::view::<f64>(&dense).expect(PLACED).to_owned();
+        dense = lanes::narrowed::<f32>(wide);
+    }
     let out = by_float!(float, T => {
         let x = lanes::view::<T>(&dense).expect(PLACED);
         op.of_any(&x).expect("windows that tile the dimension")
@@ -497,23 +516,15 @@ fn spectra(data: &Data, op: &windows::Stft) -> Result<Data> {
     Data::made(out, float.complex())
 }
 
-/// The windows of `op` transformed back and blended, those that start at
-/// `starts`, the windows along the axis `along` of the data.
-fn blended(data: &Data, op: &windows::Istft, starts: &[f64], along: usize) -> Result<Data> {
+/// The windows of `op` at these places transformed back and blended, the
+/// data's axes taken in `order`.
+fn blended(data: &Data, op: &windows::Istft, places: &[usize], order: &[usize]) -> Result<Data> {
     let (complex, float) = complexes(data)?;
-    stackable(&complex)?;
-    let places = op
-        .places(starts)
-        .ok_or_else(|| uncut("has windows stft did not cut, or one of them twice"))?;
     let real = float.real();
     let out = by_float!(real, T => {
         let x = lanes::view::<Complex<T>>(&complex).expect(PLACED);
-        // the windows last, as the engine takes them
-        let mut order: Vec<usize> = (0..x.ndim()).filter(|a| *a != along).collect();
-        order.push(along);
-        let x = x.permuted_axes(IxDyn(&order));
-        roomy(&op.shape(x.shape()), 1, 0)?;
-        op.of_any(&x, &places).expect("windows stft cut")
+        let x = x.permuted_axes(IxDyn(order));
+        op.of_any(&x, places).expect("windows stft cut")
     });
     Data::made(out, real)
 }

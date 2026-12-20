@@ -15,7 +15,7 @@ use ndarray::ArrayViewD;
 
 use crate::attrs::{Attrs, Value};
 use crate::coords::{Coordinate, coordinate, coordinates};
-use crate::data::{Data, Element};
+use crate::data::{Backend, Data, Element};
 use crate::error::{Error, Result};
 use crate::ids;
 use crate::select::{Indexer, Query, Samples, iselect_indexers, select_indexers};
@@ -46,7 +46,8 @@ static INSTANCES: AtomicU64 = AtomicU64::new(0);
 /// What makes a patch's attrs when they are first read: a merged
 /// output's, whose data id hashes every label of the grid it moved onto,
 /// which nothing that reads its samples asks for.
-struct Stamp(Box<dyn Fn() -> Attrs + Send + Sync>);
+#[derive(Clone)]
+struct Stamp(Arc<dyn Fn() -> Attrs + Send + Sync>);
 
 impl std::fmt::Debug for Stamp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -114,7 +115,7 @@ impl Patch {
         stamp: impl Fn() -> Attrs + Send + Sync + 'static,
     ) -> Result<Patch> {
         shaped(&data, &coords)?;
-        let attrs = (OnceLock::new(), Some(Stamp(Box::new(stamp))));
+        let attrs = (OnceLock::new(), Some(Stamp(Arc::new(stamp))));
         Ok(Patch(Arc::new(Inner::of(coords, attrs, data, None))))
     }
 
@@ -128,7 +129,94 @@ impl Patch {
         }
         // nor that they are a window of the array a read stored
         let (coords, source) = (self.0.coords.clone(), self.0.source_key.clone());
-        Patch::checked(data.unstored(), coords, attrs, source)
+        let data = data.unstored().on(self.backend());
+        Patch::checked(data, coords, attrs, source)
+    }
+
+    /// The patch whose samples `run` makes of this one's, at these
+    /// coordinates and with these attrs: for a step of a caller's own, as
+    /// the methods of a patch are made. It computes when they do
+    /// (`set_backend`): on the lazy backend `run` waits, and what it refuses
+    /// is an `Error::Step` naming `step`. Refused where what it makes is not
+    /// of the coordinates' shape and of `dtype`.
+    ///
+    /// ```
+    /// # use dasrust::{Attrs, Backend, Patch, manager, range};
+    /// use dasrust::Data;
+    /// # let x = range(0, 1, 3, None)?;
+    /// # let patch = Patch::new(
+    /// #     Data::from_vec(vec![1.0, 2.0, 3.0], vec![3])?,
+    /// #     manager(&["x"], vec![("x", None, x)])?,
+    /// #     Attrs::new(),
+    /// # )?;
+    ///
+    /// let lazy = patch.set_backend(Backend::Lazy);
+    /// let (coords, attrs) = (lazy.coords().clone(), lazy.attrs().clone());
+    /// let squares = lazy.computed("square", coords, attrs, lazy.dtype().clone(), |data| {
+    ///     let squares = data.view::<f64>()?.mapv(|v| v * v);
+    ///     Data::from_vec(squares.iter().copied().collect(), data.shape().to_vec())
+    /// })?;
+    /// assert!(squares.is_pending());
+    /// assert_eq!(squares.view::<f64>()?[[2]], 9.0);
+    /// # Ok::<(), dasrust::Error>(())
+    /// ```
+    pub fn computed(
+        &self,
+        step: &str,
+        coords: CoordManager,
+        attrs: Attrs,
+        dtype: CoordDType,
+        run: impl Fn(&Data) -> Result<Data> + Send + Sync + 'static,
+    ) -> Result<Patch> {
+        let data = self.0.data.then(step, (coords.shape()?, dtype), run)?;
+        Ok(self.made(coords, attrs, data))
+    }
+
+    /// This patch with its methods computing as `backend` says
+    /// (`Patch.set_backend`): at once, as a patch is made, or when the
+    /// samples they give are first used. What is made of it (by a method, a
+    /// selection, a merge) is on the same backend. Samples waiting already
+    /// go on doing so.
+    pub fn set_backend(&self, backend: Backend) -> Patch {
+        match self.backend() == backend {
+            true => self.clone(),
+            false => self.over(self.0.data.clone().on(backend)),
+        }
+    }
+
+    /// This patch on the backend of the spool that hands it out, or as it is
+    /// where that has none.
+    #[cfg(feature = "spool")]
+    pub(crate) fn on(self, backend: Option<Backend>) -> Patch {
+        match backend {
+            Some(backend) => self.set_backend(backend),
+            None => self,
+        }
+    }
+
+    /// When the methods of this patch compute.
+    pub fn backend(&self) -> Backend {
+        self.0.data.backend()
+    }
+
+    /// Whether the samples are still to be computed, by the first use of
+    /// them: after a method on the lazy backend. Those of a file not read
+    /// yet are not (`is_loaded`).
+    pub fn is_pending(&self) -> bool {
+        self.0.data.is_pending()
+    }
+
+    /// The same patch over `data`, the same samples held another way.
+    fn over(&self, data: Data) -> Patch {
+        Patch(Arc::new(Inner {
+            coords: self.0.coords.clone(),
+            attrs: self.0.attrs.clone(),
+            stamp: self.0.stamp.clone(),
+            data,
+            #[cfg(feature = "spool")]
+            instance: self.0.instance,
+            source_key: self.0.source_key.clone(),
+        }))
     }
 
     /// Another patch made of this one, its source kept.
@@ -177,10 +265,11 @@ impl Patch {
         self.0.data.view()
     }
 
-    /// This patch, its data read into memory.
+    /// This patch, its data read into memory, or computed there. A patch of
+    /// the lazy backend is on that of memory once loaded, as dascore's is.
     pub fn load(&self) -> Result<Patch> {
         self.0.data.load()?;
-        Ok(self.clone())
+        Ok(self.set_backend(Backend::Memory))
     }
 
     pub fn is_loaded(&self) -> bool {
@@ -196,21 +285,15 @@ impl Patch {
     }
 
     /// This patch as a spool that holds it hands it out: the same one, but
-    /// where its samples are in a file still, what is read of them is kept
-    /// by the patch handed out and its clones, not by the spool's.
+    /// where its samples are in a file still, or to be computed, what is
+    /// made of them is kept by the patch handed out and its clones, not by
+    /// the spool's.
     #[cfg(feature = "spool")]
     pub(crate) fn handed_out(&self) -> Patch {
-        let Some(data) = self.0.data.unshared() else {
-            return self.clone();
-        };
-        Patch(Arc::new(Inner {
-            coords: self.0.coords.clone(),
-            attrs: OnceLock::from(self.attrs().clone()),
-            stamp: None,
-            data,
-            instance: self.0.instance,
-            source_key: self.0.source_key.clone(),
-        }))
+        match self.0.data.unshared() {
+            Some(data) => self.over(data),
+            None => self.clone(),
+        }
     }
 
     /// The key of the patch a read found these samples as, None for any

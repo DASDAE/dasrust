@@ -11,7 +11,7 @@ use super::units::{pints, with_units};
 use super::window::window;
 use super::{PLACED, by_float, refused, regridded};
 use crate::attrs::Value;
-use crate::data::Data;
+use crate::data::{Data, dtype_of};
 use crate::error::Result;
 use crate::patch::Patch;
 
@@ -85,22 +85,24 @@ impl Patch {
         let coords = regridded(self.coords().clone(), dim)?;
         // dascore rolls a lone trace with pandas, to which infinity is NaN
         let alone = self.shape().iter().filter(|n| **n != 1).count() < 2;
-        let (dense, float) = self.data().floats()?;
-        let out = match dense.size() {
-            0 => dense,
-            _ => by_float!(float, T => {
-                let x = lanes::view::<T>(&dense).expect(PLACED);
-                let ratio = op.ratio_any(&x, axis, alone).ok_or_else(|| {
-                    refused(Kind::Overflow, "The sum of a window is past float64.")
-                })?;
-                lanes::narrowed::<T>(ratio)
-            }),
-        };
-        let data = Data::made(out, float)?;
+        let made = dtype_of(self.data().float()?);
         let call = Call::new("stalta", "1.1")
             .given(dim, Arg::Tuple(vec![short.into(), long.into()]))
             .option("samples", options.samples, false);
-        self.processed(&attrs, coords, data, &call)
+        self.processed(&attrs, coords, &call, made, move |data| {
+            let (dense, float) = data.floats()?;
+            let out = match dense.size() {
+                0 => dense,
+                _ => by_float!(float, T => {
+                    let x = lanes::view::<T>(&dense).expect(PLACED);
+                    let ratio = op.ratio_any(&x, axis, alone).ok_or_else(|| {
+                        refused(Kind::Overflow, "The sum of a window is past float64.")
+                    })?;
+                    lanes::narrowed::<T>(ratio)
+                }),
+            };
+            Data::made(out, float)
+        })
     }
 }
 

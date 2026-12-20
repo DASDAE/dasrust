@@ -31,7 +31,7 @@ use super::units::{pints, with_units};
 use super::{PLACED, by_float, refused, roomy};
 use crate::attrs::{Attrs, Value};
 use crate::coords::{Labels, MAX_INDEX_RUNS};
-use crate::data::Data;
+use crate::data::{Data, dtype_of};
 use crate::error::{Error, Result};
 use crate::patch::Patch;
 
@@ -163,25 +163,27 @@ impl Patch {
             step: steps(held, std::slice::from_ref(lag))?[0].as_f64(),
             scale: 1.0,
         };
-        let (dense, float) = self.data().floats()?;
-        let out = by_float!(float, T => {
-            let x = lanes::view::<T>(&dense).expect(PLACED);
-            let shape = op.shape(x.shape());
-            let spectra = x.len() / samples.max(1) * (length + 2);
-            roomy(&shape, 1, spectra)?;
-            lanes::dense_of::<T>(match shape.contains(&0) {
-                true => ArrayD::default(IxDyn(&shape)),
-                false => op.correlated_any(&x).expect("sources among the traces"),
-            })
-        });
-        let data = Data::made(out, float)?;
+        let made = dtype_of(self.data().float()?);
+        let traces = self.shape().iter().product::<usize>() / samples.max(1);
+        roomy(&op.shape(self.shape()), 1, traces * (length + 2))?;
         let lag_dim = options.lag_dim.as_deref().map_or(Arg::Null, Arg::from);
         let call = Call::new("correlate", "1.3")
             .given(dim, given)
             .option("samples", options.samples, false)
             .option("lag_dim", lag_dim, Arg::Null)
             .option("normalize", options.normalize, false);
-        self.processed(&attrs, coords, data, &call)
+        self.processed(&attrs, coords, &call, made, move |data| {
+            let (dense, float) = data.floats()?;
+            let out = by_float!(float, T => {
+                let x = lanes::view::<T>(&dense).expect(PLACED);
+                let shape = op.shape(x.shape());
+                lanes::dense_of::<T>(match shape.contains(&0) {
+                    true => ArrayD::default(IxDyn(&shape)),
+                    false => op.correlated_any(&x).expect("sources among the traces"),
+                })
+            });
+            Data::made(out, float)
+        })
     }
 
     /// The attrs of a correlation: the units of the product of two spectra,

@@ -12,15 +12,35 @@ use dasrust_core::values::Num;
 
 use super::PLACED;
 use super::amount::Amount;
+use super::call::Call;
 use super::units::pints_along;
-use crate::data::Data;
+use crate::attrs::Attrs;
+use crate::data::{Data, dtype_of};
 use crate::error::Result;
+use crate::patch::Patch;
 
 /// `op` run along an axis of the data, in the data's float.
-pub(super) fn along(data: &Data, axis: usize, op: &Along) -> Result<Data> {
+fn along(data: &Data, axis: usize, op: &Along) -> Result<Data> {
     let (dense, float) = data.floats()?;
     let out = missing::along(op, axis, &dense, float);
     Data::made(out.expect(PLACED), float)
+}
+
+impl Patch {
+    /// The patch an operation on each lane of an axis makes of this one, its
+    /// coordinates as they are.
+    pub(super) fn along(
+        &self,
+        attrs: &Attrs,
+        call: &Call,
+        axis: usize,
+        op: Along,
+    ) -> Result<Patch> {
+        let (coords, made) = (self.coords().clone(), dtype_of(self.data().float()?));
+        self.processed(attrs, coords, call, made, move |data| {
+            along(data, axis, &op)
+        })
+    }
 }
 
 /// The number of an amount in percent.

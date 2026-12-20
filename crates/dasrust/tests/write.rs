@@ -278,6 +278,10 @@ fn times_version_two_does_not_hold_are_written_near_them() {
         .unwrap();
     let most = records(&path, 65_536).iter().map(|r| r.1).max();
     assert!((10_000..11_111).contains(&most.unwrap()), "{most:?}");
+    // at 1 MHz, a start between two microseconds is half a step off either
+    let half = trace(vec![1i32, 2, 3], A, START + 500, Ratio::from(1_000));
+    half.write_mseed(&path, &Mseed::default()).unwrap();
+    assert_eq!(values::<i32>(&lone(&path)), [1, 2, 3]);
     // at 2 MHz, a microsecond is two steps
     let round = Mseed::default().round_times(true);
     let quick = trace(vec![0i32; 9], A, START + 499, Ratio::from(500));
@@ -456,6 +460,19 @@ fn patches_read_back_as_one_are_on_one_grid() {
     }
     write(4_000_000, &exact.clone().round_times(true)).unwrap();
     assert_eq!(shapes(), [500]);
+    // samples two microseconds apart, the second 1.5 late: judged by its
+    // time, not by the microsecond it is written at
+    let single = |ns: i64| trace(vec![1i32], A, START + ns, Ratio::from(2_000));
+    let spool = dasrust::Spool::new([0, 3_499, 4_000].map(single)).unwrap();
+    let refused = why(spool.write_mseed(&path, &exact));
+    assert!(refused.contains(", 1499 ns off their times"), "{refused}");
+    // members further apart than an i64 counts in nanoseconds
+    let long = Ratio::from(1_000_000_000_000_000_000);
+    let first = trace(vec![1i32; 10], A, -5_000_000_000_000_000_000, long);
+    let next = trace(vec![2i32], A, 5_000_000_000_000_000_000, long);
+    let spool = dasrust::Spool::new([first, next]).unwrap();
+    spool.write_mseed(&path, &exact.clone().version(3)).unwrap();
+    assert_eq!(shapes(), [11]);
     // a gap, and an overlap
     for off in [6_000_000, -6_000_000] {
         write(off, &exact).unwrap();

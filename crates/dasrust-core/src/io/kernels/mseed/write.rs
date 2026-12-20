@@ -292,8 +292,8 @@ pub struct Stretches {
     written: u64,
 }
 
-/// Where a stretch lies in its file, its start, its samples and the step in
-/// seconds of its trace.
+/// Where a stretch lies in its file, the time of its first sample as its
+/// trace has it, its samples and the step in seconds of its trace.
 struct Made {
     offset: u64,
     start: i64,
@@ -347,7 +347,7 @@ fn on_grid((read, step): (&Segment, Frac), made: &[Made], rounded: bool) -> Resu
             continue;
         };
         let stretch = &made[k];
-        let room = room(stretch.step, rounded) * NS_PER_S as f64;
+        let room = room(stretch.step, rounded);
         let most = match rounded {
             true => room,
             false => step.to_f64() / 5.0 + room,
@@ -366,7 +366,7 @@ fn on_grid((read, step): (&Segment, Frac), made: &[Made], rounded: bool) -> Resu
         let gap = match before.replace(stretch) {
             Some(before) => {
                 let lasts = ns(before.step)?.to_f64() * before.count as f64;
-                (stretch.start - before.start) as f64 - lasts
+                (i128::from(stretch.start) - i128::from(before.start)) as f64 - lasts
             }
             None => 0.0,
         };
@@ -440,7 +440,7 @@ pub fn write(
     if let Some(stretch) = packing.read {
         file.made.push(Made {
             offset: stretch.first.offset,
-            start: stretch.first.start_ns,
+            start: first,
             count: stretch.count,
             step: times.step,
         });

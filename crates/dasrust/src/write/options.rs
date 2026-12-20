@@ -100,9 +100,9 @@ pub struct Sac {
     pub version: u8,
     /// Whether a sample may be read back up to half a step off its time,
     /// rather than a hundredth, or a microsecond where that is more: in
-    /// version 6 the step is the nearest float32, within 6 parts in 10^8,
-    /// a hundredth of a step after some 170,000 samples at the worst. What
-    /// is further off is refused.
+    /// version 6 the step is read back from the nearest float32, within 1.2
+    /// parts in 10^7, a hundredth of a step after some 80,000 samples at the
+    /// worst. What is further off is refused.
     pub round_times: bool,
     /// Whether samples float32 does not hold, float64 ones and integers
     /// past 2^24, are rounded to the nearest it does, rather than refused

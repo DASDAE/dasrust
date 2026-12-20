@@ -129,8 +129,8 @@ impl<'a> Times<'a> {
     /// How many samples `step` apart, from `off` nanoseconds beside where as
     /// many of these start, are each as near them as they must be (`room`).
     pub fn in_place(&self, step: Frac, off: u64, rounded: bool) -> usize {
-        let left = room(self.step, rounded) - off as f64 * 1e-9;
-        let drift = (step.to_f64() - self.step.to_f64()).abs();
+        let left = room(self.step, rounded) - off as f64;
+        let drift = (step.to_f64() - self.step.to_f64()).abs() * NS_PER_S as f64;
         if left < 0.0 {
             0
         } else if drift * (self.count - 1) as f64 <= left {
@@ -141,14 +141,15 @@ impl<'a> Times<'a> {
     }
 }
 
-/// How far in seconds a sample of this step may be written from its time:
-/// half a step where times are rounded, else a hundredth, or a microsecond
-/// where that is more.
+/// How far in nanoseconds a sample of this step in seconds may be written
+/// from its time: half a step where times are rounded, else a hundredth, or
+/// a microsecond where that is more.
 pub fn room(step: Frac, rounded: bool) -> f64 {
-    let step = step.to_f64();
+    // the whole nanoseconds of half a step stay whole
+    let step = step.num as f64 * NS_PER_S as f64 / step.den as f64;
     match rounded {
         true => step / 2.0,
-        false => (step / 100.0).max(1e-6).min(step / 2.0),
+        false => (step / 100.0).max(1e3).min(step / 2.0),
     }
 }
 
@@ -238,7 +239,7 @@ mod tests {
         }
         let rooms =
             [(1, 10), (1, 20_000), (1, 1_000_000)].map(|(n, d)| room(Frac::new(n, d), false));
-        assert_eq!(rooms, [1e-3, 1e-6, 5e-7]);
+        assert_eq!(rooms, [1e6, 1e3, 5e2]);
     }
 
     #[test]

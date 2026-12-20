@@ -12,7 +12,7 @@ use dasrust_core::kernels::dense::Dense;
 use dasrust_core::kernels::lanes;
 use dasrust_core::kernels::ops::Float;
 use dasrust_core::kernels::spectral::Spectral;
-use dasrust_core::manager::build::{Input, get_coord_manager};
+use dasrust_core::manager::build::Input;
 use dasrust_core::manager::index::{Item, index_coord};
 use dasrust_core::manager::reshape::{disassociate, drop_coords, nested};
 use dasrust_core::manager::{CoordManager, Entry};
@@ -21,10 +21,11 @@ use dasrust_core::values::text::{py_repr, py_tuple};
 use dasrust_core::values::{FloatTy, Num};
 use ndarray::{ArrayD, IxDyn};
 
+use super::built::{built, put};
 use super::call::{Arg, Call};
 use super::dims::Dims;
 use super::grown::{about_zero, extended, extra};
-use super::rate::{Spaced, even, spaced};
+use super::rate::{Spaced, even, seconds, spaced};
 use super::units::pints;
 use super::{PLACED, by_float, refused};
 use crate::attrs::{Attrs, Value};
@@ -82,7 +83,7 @@ impl Dft {
 }
 
 /// What dascore calls the frequencies of a dimension.
-fn forward(dim: &str) -> String {
+pub(super) fn forward(dim: &str) -> String {
     match dim.strip_prefix("ift_") {
         Some(held) => held.into(),
         None => format!("ft_{dim}"),
@@ -249,15 +250,19 @@ impl Patch {
             whole(held, real, &dims)?;
         }
         let news: Vec<String> = dims.iter().map(|dim| inverse(dim)).collect();
-        let steps = steps(&coords, &news)?;
-        let mut step: f64 = steps.iter().map(|step| step.as_f64().abs()).product();
-        let (mut dense, mut float) = self.data().numbers()?;
-        if !float.is_complex() && !dims.is_empty() {
-            dense = by_float!(float, T => lanes::complex_dense_of(
-                lanes::view::<T>(&dense).expect(PLACED).mapv(|v| v.into())
-            ));
-            float = float.complex();
+        let mut step = 1.0;
+        for ((dim, new), size) in dims.iter().zip(&news).zip(&sizes) {
+            let own = steps(&coords, std::slice::from_ref(new))?[0].as_f64();
+            let own = match spaced(held, dim)? {
+                Spaced::Step(apart, _) => scaled_by(coords.coord(new)?, own, apart, *size)?,
+                Spaced::Labels(_) => own,
+            };
+            step *= own.abs();
         }
+        let (mut dense, mut float) = match dims.is_empty() {
+            true => self.data().numbers()?,
+            false => complexes(self.data())?,
+        };
         for ((dim, new), size) in dims.iter().zip(&news).zip(&sizes) {
             let op = Spectral::Idft {
                 real: real.as_ref() == Some(dim),
@@ -287,6 +292,19 @@ impl Patch {
     }
 }
 
+/// The samples as complex numbers, real ones beside zeros.
+pub(super) fn complexes(data: &Data) -> Result<(Dense, Float)> {
+    let (dense, float) = data.numbers()?;
+    if float.is_complex() {
+        return Ok((dense, float));
+    }
+    let made = by_float!(float, T => {
+        let held = lanes::view::<T>(&dense).expect(PLACED);
+        lanes::complex_dense_of(held.mapv(|v| v.into()))
+    });
+    Ok((made, float.complex()))
+}
+
 /// `op` run along an axis of samples of `float`, and the float it makes.
 pub(super) fn transformed(
     dense: &Dense,
@@ -313,8 +331,9 @@ pub(super) fn transformed(
 }
 
 /// Refuse to make a dimension the patch has: what `stft` gives has the
-/// windows along the dimension, beside their frequencies.
-fn unheld(coords: &CoordManager, made: &str) -> Result<()> {
+/// windows along the dimension, beside their frequencies, and what
+/// `correlate` gives its sources beside the traces.
+pub(super) fn unheld(coords: &CoordManager, made: &str) -> Result<()> {
     match coords.dims.iter().any(|held| held == made) {
         true => Err(refused(
             Kind::CoordData,
@@ -352,7 +371,7 @@ fn once(dims: &[String]) -> Result<()> {
 
 /// The steps of evenly sampled dimensions as numbers: Python's, or numpy's
 /// seconds along times.
-fn steps(coords: &CoordManager, dims: &[String]) -> Result<Vec<Num>> {
+pub(super) fn steps(coords: &CoordManager, dims: &[String]) -> Result<Vec<Num>> {
     let step = |dim: &String| {
         let step = match spaced(coords, dim)? {
             Spaced::Step(step, true) => Num::Float(step, FloatTy::F64),
@@ -369,12 +388,17 @@ fn steps(coords: &CoordManager, dims: &[String]) -> Result<Vec<Num>> {
     dims.iter().map(step).collect()
 }
 
-/// An input put among others, in the place of one of its name.
-fn put(inputs: &mut Vec<Input>, input: Input) {
-    match inputs.iter_mut().find(|held| held.name == input.name) {
-        Some(held) => *held = input,
-        None => inputs.push(input),
-    }
+/// The step a transform of `size` samples along `coord` was scaled by, as
+/// its frequencies, `apart` from one another, tell: `step`, the coordinate's
+/// own, or the one it shows, cut to whole nanoseconds, which dascore takes.
+pub(super) fn scaled_by(coord: &Coord, step: f64, apart: f64, size: usize) -> Result<f64> {
+    let told = 1.0 / (apart * size as f64);
+    let shown = coord.numeric().and_then(|c| c.step).map(seconds);
+    let shown = shown.transpose()?.unwrap_or(step);
+    Ok(match (told - shown).abs() < (told - step).abs() {
+        true => shown,
+        false => step,
+    })
 }
 
 /// The coordinates of the spectrum along `dims` (`_get_dft_new_coords`),
@@ -434,13 +458,7 @@ fn spectral(
         false => dim.clone(),
     };
     let dims = coords.dims.iter().map(renamed).collect();
-    Ok(get_coord_manager(
-        &inputs,
-        Some(dims),
-        None,
-        &[],
-        MAX_INDEX_RUNS,
-    )?)
+    built(&inputs, dims)
 }
 
 /// Whether frequencies are those of a one-sided transform: from zero up,

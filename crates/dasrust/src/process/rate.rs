@@ -2,12 +2,13 @@
 //! labels as numbers, and what is said of one sampled otherwise.
 
 use dasrust_core::coords::Coord;
+use dasrust_core::coords::exact_grid::ExactGrid;
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::run::Run;
 use dasrust_core::error::Kind;
 use dasrust_core::manager::CoordManager;
 use dasrust_core::values::text::{py_float, py_list};
-use dasrust_core::values::{FloatTy, Num};
+use dasrust_core::values::{FloatTy, Frac, Num};
 
 use super::refused;
 use crate::error::Result;
@@ -51,6 +52,16 @@ pub(super) fn sampling_rate(coords: &CoordManager, dim: &str, caller: &str) -> R
             single: false,
         },
     })
+}
+
+/// The grid of times whose step is no whole number of nanoseconds; dascore
+/// reckons with one cut to whole ones there.
+pub(super) fn fractional(coord: &NumericCoord) -> Option<&ExactGrid> {
+    let (Some(Run::Exact(grid)), true) = (coord.grid(), coord.is_time()) else {
+        return None;
+    };
+    let shown = coord.step?.ns_ticks().map(|ns| Frac::int(ns.into()));
+    (shown != Some(grid.step_ticks())).then_some(grid)
 }
 
 /// A step as a message shows it.
@@ -143,7 +154,7 @@ fn spacing(coord: &NumericCoord, step: Num) -> Result<f64> {
 
 /// A step as a number: a duration in seconds, as numpy divides it by one,
 /// and any other as it is.
-fn seconds(step: Num) -> Result<f64> {
+pub(super) fn seconds(step: Num) -> Result<f64> {
     const SECOND: i128 = 1_000_000_000_000_000_000;
     let Num::Time(ticks, ty) = step else {
         return Ok(step.as_f64());

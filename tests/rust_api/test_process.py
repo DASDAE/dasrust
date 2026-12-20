@@ -16,7 +16,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from dascore.exceptions import CoordError
+from dascore.exceptions import CoordDataError, CoordError
 from dascore.units import get_quantity as q
 from scipy.interpolate import interp1d
 from scipy.signal import (
@@ -92,7 +92,7 @@ def _patch(shape=(3, 400), dtype="float64", seed=0, dims=("distance", "time")):
 
 def _refused_alike(rust, python):
     """A refusal has dascore's class and message, but for the names of its
-    own functions.
+    own functions and how it shows coordinates and arrays.
     """
     if python.error is not None:
         assert type(rust.error) is type(python.error)
@@ -101,7 +101,13 @@ def _refused_alike(rust, python):
             # in a set's order
             assert sorted(str(rust.error)) == sorted(said)
             return
-        assert str(rust.error) == said
+        said = re.sub(r"NumericCoord\(.* \)", "<coordinate>", said)
+        said = re.sub(
+            r"array\((\[.*?\])(,\s+dtype=\S+)?\)",
+            lambda held: f"array({held[1].replace(',', '')})",
+            said,
+        )
+        assert str(rust.error).split() == said.split()
 
 
 def _check(call, patch, bound=1e-12, single=2e-7):
@@ -1236,6 +1242,45 @@ for first, step in ((start, np.timedelta64(10**12, "ns")), (0.0, 1.0)):
 """
 
 
+# Likewise: the lags of one source, as large as the spectra they are made of,
+# and transforms longer than fit.
+NO_ROOM_FOR_TWO = """
+import resource
+
+import numpy as np
+
+import dasrust
+from dasrust import _engine
+
+rust = _engine._rust_api
+
+
+def noise(traces, n):
+    data = np.random.default_rng(0).normal(size=(traces, n))
+    coords = {"distance": np.arange(float(traces)), "time": np.arange(float(n))}
+    return dasrust.Patch(data=data, coords=coords, dims=("distance", "time"))
+
+
+def held():
+    with open("/proc/self/statm") as file:
+        return int(file.read().split()[0]) * resource.getpagesize()
+
+
+many, long = noise(60_000, 1000), noise(1, 10**6)
+rust.correlate(noise(80, 1000), distance=None)
+limit = held() + 1_300_000_000
+resource.setrlimit(resource.RLIMIT_AS, (limit, resource.RLIM_INFINITY))
+for call in (
+    lambda: rust.correlate(many, distance=0, samples=True),
+    lambda: rust.stft(long, time=8, samples=True, nfft=150_000_000),
+):
+    try:
+        call()
+    except MemoryError as error:
+        print(error)
+"""
+
+
 class TestResample:
     """`resample` by a period, a frequency and a number of samples, float32
     samples transformed in float32 along any axis. Where dascore cuts a time
@@ -1581,7 +1626,24 @@ PATCHES |= {
     "magnitudes": NOISE.dft("time", real=True).abs(),
     "amplitudes": NOISE.dft("time", real=True, output="AS"),
     "cut": NOISE.dft("time").select(ft_time=(1, 5), samples=True),
-    "windows": NOISE.stft(time=16, samples=True),
+    "windows": _riding(NOISE).stft(time=16, samples=True),
+    "float32 windows": PATCHES["float32 transposed"].stft(distance=0.3 * q("m") * 20),
+    "holed windows": _with(NOISE.stft(time=5, samples=True), ((2, 1, 3), np.nan)),
+    "abutting windows": NOISE.stft(time=0.1, overlap=None, taper_window="hamming"),
+    "lost windows": NOISE.stft(time=9, samples=True, overlap=None),
+    "windows transposed": NOISE.stft(time=9, samples=True, nfft=16).transpose(),
+    "some windows": NOISE.stft(time=0.2, overlap=0.15).select(
+        time=np.array([1, 2, 5, 9]), samples=True
+    ),
+    "falling windows": _labelled(time=_time(17, -10_000_000))
+    .stft(time=5, samples=True)
+    .sort_coords("time"),
+    "low windows": NOISE.stft(time=12, samples=True).select(
+        ft_time=(0, 4), samples=True
+    ),
+    "magnitudes of windows": NOISE.stft(time=12, samples=True).abs(),
+    "detrended windows": NOISE.stft(time=12, samples=True, detrend=True),
+    "tiles": NOISE.stft(time=12, distance=4, samples=True),
     # a rider of time has no place to wait beside the spectrum
     "taken": NOISE.update_coords(
         x=("time", np.arange(97.0)), _time_associated_x=(None, np.arange(2.0))
@@ -1603,13 +1665,17 @@ def _same_transform(got, expected):
         np.testing.assert_allclose(part(got), part(expected), rtol=0, atol=bound)
 
 
-def _turned(patch, python):
-    """Whether dascore gives a spectrum its sign turned: along an odd number
-    of falling dimensions.
+def _turned(patch, made):
+    """Whether dascore turns the sign of what it made of a patch: the spectrum
+    along an odd number of falling dimensions, or its inverse.
     """
-    gone = set(patch.dims) - set(python.value.dims)
-    labels = [patch.get_array(dim) for dim in gone]
-    return sum(len(x) > 1 and x[-1] < x[0] for x in labels) % 2 == 1
+    turned = False
+    for name in {*patch.dims} ^ {*made.dims}:
+        if name.startswith("ft_"):
+            samples = made if name in patch.dims else patch
+            labels = samples.get_array(name.removeprefix("ft_"))
+            turned ^= len(labels) > 1 and labels[-1] < labels[0]
+    return turned
 
 
 def _negated(same):
@@ -1617,23 +1683,29 @@ def _negated(same):
     return lambda got, expected: same(got, -expected)
 
 
-def _spectrum_met(held, coords):
-    """What a spectrum holds is dascore's but for what docs/deviations.md
-    gives: two-sided frequencies hold zero, and what rode a padded dimension
-    has no blanks after it, the edges of its cells among them.
+def _transform_met(held, coords):
+    """What a transform holds is dascore's but for what docs/deviations.md
+    gives: frequencies and lags about zero hold it, what rode a padded
+    dimension has no blanks after it, the edges of its cells among them, and
+    the taper of the windows is the same on both halves.
     """
     for name in set(held) - set(coords):
         assert re.fullmatch(r"_(.+)_associated_\1_(start|stop)", name)
         del held[name]
     for name, coord in coords.items():
         got, values = held[name], coord.values
-        if name.startswith("ft_") and got["data_id"] != coord.data_id:
+        # an id says nothing of the float its labels are made in
+        if (got["data_id"], repr(got["step"])) == (coord.data_id, repr(coord.step)):
+            continue
+        if name.startswith(("ft_", "lag_")):
             assert (got["values"] == 0).sum() == 1
-            apart = 1e-9 * abs(coord.step)
+            apart = (1e-6 if type(coord.step) is np.float32 else 1e-9) * abs(coord.step)
             np.testing.assert_allclose(got["values"], values, rtol=0, atol=apart)
         elif "_associated_" in name and len(got["values"]) < len(values):
             numbers = got["values"].astype(values.dtype)
             np.testing.assert_array_equal(numbers, values[: len(numbers)])
+        elif name.startswith("_tile_analysis_"):
+            np.testing.assert_allclose(got["values"], values, atol=1e-15)
         else:
             continue
         got |= {"values": values, "data_id": coord.data_id, "step": coord.step}
@@ -1676,13 +1748,12 @@ def _calls(name, same, *calls, over=False, **options):
     """Calls of one method, by what they say, with every mix of options; of
     the magnitudes of the samples where they are divided by (`over`).
     """
-    for args in calls:
+    for given in calls:
         for mix in itertools.product(*options.values()):
             kwargs = dict(zip(options, mix, strict=True))
-            if isinstance(args, dict):
-                kwargs, args = args | kwargs, ()
-            else:
-                args = args if isinstance(args, list) else [args]
+            args = given if isinstance(given, list) else [given]
+            if isinstance(given, dict):
+                args, kwargs = [], given | kwargs
             shown = ", ".join(
                 [*map(repr, args), *(f"{k}={v}" for k, v in kwargs.items())]
             )
@@ -1719,6 +1790,41 @@ CALLS = dict(
             over=True,
             samples=(True,),
         ),
+        *_calls(
+            *("stft", _same_transform, {"time": 8}, {"time": 5}, {"distance": 3}),
+            *({"time": 0.04 * q("s")}, {"time": 1}, {"time": 0}, {"time": 500}),
+            *({"time": 8.0}, {"tim": 8}),
+            samples=(True,),
+            overlap=(50 * q("percent"), None, 3, 0),
+        ),
+        *_calls(
+            *("stft", _same_transform, {"time": 0.08}, {"time": 10 * q("percent")}),
+            *({"distance": 6}, {"distance": 10 * q("ft")}),
+            nfft=(None, 16, 0.2 * q("s"), 2, 16.0),
+        ),
+        *_calls(
+            *("stft", _same_transform, {"time": 8}),
+            samples=(True,),
+            overlap=(0.02 * q("s"), 90 * q("percent"), 101 * q("percent"), -1, 8, 2.0),
+            taper_window=("hann", "boxcar"),
+        ),
+        *_calls("istft", _same_transform, []),
+        *_calls(
+            *("correlate", _same_transform, {"distance": 1}, {"time": 3}, {"shot": 0}),
+            *({"time": np.array([2, 0])}, {"time": -1}, {"distance": 500}, {"tim": 1}),
+            *({"distance": np.array([], "int64")}, {"distance": 1.0}),
+            {"distance": 3 * q("ft")},
+            samples=(True,),
+            normalize=(False, True),
+        ),
+        *_calls(
+            *("correlate", _same_transform, {"distance": 2.0}, {"distance": 2}),
+            *({"distance": np.array([2.0, 4.0])}, {"distance": 2 * q("m")}),
+            *({"distance": None}, {"distance": 5 * q("ft")}, {"distance": 2 * q("s")}),
+            *({"time": _time(5).values[1::2]}, {"time": 0.01}, {"offset": 3.0}),
+            *({dim: 30 * q("percent")} for dim in ("time", "distance")),
+            lag_dim=(None, "time", "distance"),
+        ),
     )
 )
 
@@ -1732,15 +1838,32 @@ LEFT = "|".join(
     )
 )
 COMPLEX = [name for name, held in PATCHES.items() if held.dtype.kind == "c"]
+WINDOWS = [
+    name
+    for name, held in PATCHES.items()
+    if any(f"ft_{dim}" in held.dims for dim in held.dims)
+]
 LEAVES = {
-    *itertools.product(["stalta"], COMPLEX),
-    *itertools.product(("stalta", "dft"), ["celsius"]),
-    *itertools.product(("dft", "idft"), ["windows"]),
+    *itertools.product(("stalta", "stft", "correlate"), COMPLEX),
+    *itertools.product(("stalta", "dft", "stft", "correlate"), ["celsius"]),
+    *itertools.product(["correlate"], ["magnitudes", "amplitudes"]),
+    *itertools.product(("dft", "idft", "stft"), WINDOWS),
+    ("istft", "tiles"),
+}
+# refused for what they are, not for what dascore makes of them first
+# (docs/deviations.md)
+REWORDED = ("cut", "detrended windows")
+# correlated by the Rust API, which transforms no coordinates on the way
+# where dascore fails on them (docs/deviations.md)
+GIVES = {
+    *itertools.product(["correlate"], WINDOWS),
+    *itertools.product(["correlate"], ["taken", "falling", "(1, 97)", "(2, 1, 97)"]),
 }
 
 
+TRANSFORMS = ("dft", "idft", "stft", "istft", "correlate")
 # where the Rust API reckons with the fractions of a nanosecond
-EXACT = {("dft", "thirds")}
+EXACT = {(name, "thirds") for name in ("dft", "stft", "correlate")}
 
 
 class TestAsDascore:
@@ -1758,14 +1881,17 @@ class TestAsDascore:
         rust, python = _both(call, PATCHES[patch])
         if (name, patch) in LEAVES and re.search(LEFT, str(rust.error)):
             return
-        if name == "dft" and python.error is None:
-            _spectrum_met(rust.value["coords"], python.value.coords.coord_map)
-            if _turned(PATCHES[patch], python):
+        if (name, patch) in GIVES and python.error and not rust.error:
+            return
+        if patch == "taken" and name == "correlate" and python.error:
+            # refused for its sources, as without the coordinates dascore fails on
+            python = run(call, None, NOISE)
+        if name in TRANSFORMS and not python.error and not rust.error:
+            _transform_met(rust.value["coords"], python.value.coords.coord_map)
+            if name != "correlate" and _turned(PATCHES[patch], python.value):
                 same = _negated(same)
         _assert_same(rust, python, same)
-        # a spectrum cut short is refused for what it is, not for the shape
-        # of what it makes (docs/deviations.md)
-        if patch != "cut":
+        if patch not in REWORDED:
             _refused_alike(rust, python)
 
     @pytest.mark.parametrize("dtype", FLOATS)
@@ -1817,7 +1943,7 @@ class TestAsDascore:
 
     @pytest.mark.parametrize("rate", [300, 1024, 204800])
     def test_spectra_of_no_whole_nanosecond(self, rate):
-        """The frequencies and the scale are those of the step itself."""
+        """The frequencies, the scale and the lags are those of the step itself."""
         patch, numbers = self._sampled(rate)
         for real in (True, None):
             got = RUST.dft(patch, "time", real=real)
@@ -1826,6 +1952,52 @@ class TestAsDascore:
             bins = np.arange(2049 if real else 4096) - (0 if real else 2048)
             held = got["coords"]["ft_time"]["values"]
             np.testing.assert_allclose(held, bins * (rate / 4096), rtol=1e-14)
+        got = RUST.stft(patch, time=64, samples=True)
+        same = numbers.stft(time=64, samples=True)
+        _same_transform(got["data"], np.asarray(same.data))
+        held = got["coords"]["ft_time"]["values"]
+        np.testing.assert_allclose(held, np.arange(33) * (rate / 64), rtol=1e-14)
+        starts, stops = (
+            np.array(got["coords"][f"time_{end}"]["values"]).astype("int64")
+            for end in ("start", "stop")
+        )
+        first = np.array(got["coords"]["_tile_index_time"]["values"])
+        origin = patch.get_array("time").astype("int64")[0]
+        for edge, at in ((starts, first), (stops, first + 64)):
+            exact = [(2 * int(k) - 1) * 10**9 // (2 * rate) for k in at]
+            np.testing.assert_array_equal(edge - origin, exact)
+        got = RUST.correlate(patch, distance=1, samples=True)
+        same = numbers.correlate(distance=1, samples=True)
+        _same_transform(got["data"], np.asarray(same.data))
+        held = got["coords"]["lag_time"]["values"].astype("int64")
+        lags = range(-(held.size // 2), held.size - held.size // 2)
+        np.testing.assert_array_equal(held, [lag * 10**9 // rate for lag in lags])
+
+    @pytest.mark.parametrize("rate", [30, 1024, 204800, 3_000_000])
+    def test_inverted_by_the_step_a_spectrum_tells(self, rate):
+        """Which dascore cuts to whole nanoseconds and the Rust API does not
+        (docs/deviations.md).
+        """
+        patch, _ = self._sampled(rate)
+        data = np.asarray(patch.data)
+        for real in (True, None):
+            for made in (
+                patch.dft("time", real=real),
+                _taken_up(RUST.dft(patch, "time", real=real)),
+            ):
+                back = RUST.idft(made)["data"]
+                _same_transform(back, data.astype(back.dtype))
+        for size in (16, 64, 256):
+            for made in (
+                patch.stft(time=size, samples=True),
+                _taken_up(RUST.stft(patch, time=size, samples=True)),
+            ):
+                _same_transform(RUST.istft(made)["data"], data)
+                for left in (slice(1, None), slice(None, None, 2)):
+                    bins = np.arange(size // 2 + 1)[left]
+                    other = made.select(ft_time=bins, samples=True)
+                    with pytest.raises(CoordDataError, match="other frequencies"):
+                        RUST.istft(other)
 
     @pytest.mark.parametrize("real", [None, True])
     @pytest.mark.parametrize("step", [10_000_000, -10_000_000])
@@ -1862,6 +2034,32 @@ class TestAsDascore:
             assert back["data"].dtype == "float64"
             _same_transform(back["data"], data)
 
+    @pytest.mark.parametrize("step", [10_000_000, -10_000_000])
+    def test_windows_are_sums(self, step):
+        """Each spectrum that of its window's samples, tapered, about its
+        middle, whichever way the labels run (docs/deviations.md).
+        """
+        patch = _labelled(time=_time(17, step))
+        got = RUST.stft(patch, time=6, samples=True)
+        held = {name: coord["values"] for name, coord in got["coords"].items()}
+        data = np.pad(np.asarray(patch.data), ((0, 0), (6, 6)))
+        offsets = (np.arange(6) - 3) * (step / 1e9)
+        waves = np.exp(-2j * np.pi * np.outer(held["ft_time"], offsets)) * 0.01
+        starts = np.asarray(held["_tile_index_time"])
+        cut = data[:, starts[:, None] + 6 + np.arange(6)] * held["_tile_analysis_time"]
+        _same_transform(got["data"], np.einsum("dwn,fn->dfw", cut, waves))
+        back = RUST.istft(_taken_up(got))["data"]
+        _same_transform(back, np.asarray(patch.data))
+
+    def test_one_sided_windows_are_inverted_last(self):
+        """As one-sided spectra are (docs/deviations.md)."""
+        windows = NOISE.stft(time=16, samples=True).dft("distance")
+        words = "Invert distance before it, or with it"
+        with pytest.raises(dasrust.exceptions.ParameterError, match=words):
+            RUST.istft(windows)
+        back = RUST.istft(_taken_up(RUST.idft(windows, "distance")))["data"]
+        _same_transform(back, np.asarray(NOISE.data))
+
     @pytest.mark.parametrize(
         "patch, dim",
         [
@@ -1889,6 +2087,8 @@ class TestAsDascore:
         assert held["values"][n // 2] == 0
         bins = np.arange(n) - n // 2
         np.testing.assert_allclose(held["values"], bins * held["step"], rtol=1e-15)
+        held = RUST.correlate(patch, distance=0, samples=True)["coords"]["lag_time"]
+        assert (held["values"] == 0).sum() == 1
 
     @pytest.mark.parametrize("real", [None, True])
     def test_riders_keep_their_types(self, real):
@@ -1913,6 +2113,15 @@ class TestAsDascore:
                 assert got["values"].dtype == expected.dtype
                 np.testing.assert_array_equal(got["values"], expected)
 
+    @pytest.mark.skipif(sys.platform != "linux", reason="limits a process's memory")
+    def test_more_than_fits(self):
+        """Refused before any of it is made."""
+        done = subprocess.run(
+            [sys.executable, "-c", NO_ROOM_FOR_TWO], capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.count("do not fit in memory") == 2
+
     def test_a_dimension_named_twice(self):
         """Refused before its samples are transformed twice."""
         for name, patch in (("dft", NOISE), ("idft", NOISE.dft("time"))):
@@ -1925,7 +2134,134 @@ class TestAsDascore:
         patch = NOISE.set_units(distance=units)
         for held in (_called("dft", "distance"), _called("dft", None)):
             rust, python = _both(held, patch)
-            _spectrum_met(rust.value["coords"], python.value.coords.coord_map)
+            _transform_met(rust.value["coords"], python.value.coords.coord_map)
             _assert_same(rust, python, _same_transform)
             rust, python = _both(_called("idft"), python.value)
             _assert_same(rust, python, _same_transform)
+
+    def test_lags_along_falling_times(self):
+        """Dascore refuses them; they are those along rising ones."""
+        falling = PATCHES["falling"]
+        call = _called("correlate", distance=1, samples=True)
+        rust, _ = _both(call, falling)
+        lags = falling.sort_coords("time").correlate(distance=1, samples=True)
+        _same_transform(rust.value["data"][:, ::-1], lags.data)
+        times = rust.value["coords"]["lag_time"]["values"]
+        np.testing.assert_array_equal(times[::-1], lags.get_array("lag_time"))
+
+    def test_every_source_by_position(self):
+        """Every trace is a source however sources are given, where dascore
+        reads the labels as positions (docs/deviations.md).
+        """
+        got = RUST.correlate(NOISE, distance=None, samples=True)
+        expected = RUST.correlate(NOISE, distance=None)
+        np.testing.assert_array_equal(got["data"], expected["data"])
+        labels = got["coords"]["source_distance"]["values"]
+        np.testing.assert_array_equal(labels, NOISE.get_array("distance"))
+
+    def test_a_source_past_an_index(self):
+        """Refused as numpy's cast of it to an index is, whatever that
+        gives.
+        """
+        rust, python = _both(_called("correlate", distance=1e300, samples=True), NOISE)
+        assert type(rust.error) is type(python.error)
+        assert "out of bounds" in str(rust.error)
+
+    def test_windows_not_as_cut(self):
+        """A window held twice and frequencies without the first are refused."""
+        windows = NOISE.stft(time=8, samples=True)
+        starts = np.array(windows.get_array("_tile_index_time"))
+        starts[1] = starts[0]
+        twice = windows.update_coords(_tile_index_time=("time", starts))
+        high = windows.select(ft_time=(1, None), samples=True)
+        for patch, why in ((twice, "twice"), (high, "other frequencies")):
+            with pytest.raises(dasrust.exceptions.CoordDataError, match=why):
+                RUST.istft(patch)
+
+    @pytest.mark.parametrize("sources", [0, -1, [2, 0], 3])
+    def test_text_labels(self, sources):
+        """Traces of text labels are sources by their positions."""
+        labels = np.array(["ST1", "ST2", "ST3"])
+        patch = _patch((3, 40)).update_coords(distance=labels)
+        given = sources if np.ndim(sources) == 0 else np.array(sources)
+        call = _called("correlate", distance=given, samples=True)
+        rust, python = _both(call, patch)
+        _assert_same(rust, python, _same_transform)
+        assert (sources == 3) == (python.error is not None)
+
+    def test_correlated_twice(self):
+        """Two dimensions of sources of one name are refused."""
+        once = NOISE.correlate(distance=0, samples=True)
+        call = _called("correlate", distance=1, samples=True, lag_dim="lag_time")
+        rust, python = _both(call, once)
+        assert type(rust.error) is type(python.error)
+        assert "already has a dimension source_distance" in str(rust.error)
+
+    @pytest.mark.parametrize("kind", ["datetime64[ns]", "timedelta64[ns]"])
+    @pytest.mark.parametrize("given", ["datetime64[ns]", "timedelta64[ns]"])
+    def test_sources_of_the_other_kind_of_time(self, kind, given):
+        """A duration is an instant since 1970, and the other way round."""
+        patch = _patch((3, 40)).update_coords(distance=np.arange(3).astype(kind))
+        call = _called("correlate", distance=np.array([1], given))
+        rust, python = _both(call, patch)
+        assert python.error is None
+        _assert_same(rust, python, _same_transform)
+
+    def test_infinite_sources(self):
+        """No lag of a trace with a source that is not finite is."""
+        patch = _patch((2, 2)).new(data=np.array([[np.inf, 0.0], [1.0, 1.0]]))
+        rust, python = _both(_called("correlate", distance=0.0), patch)
+        assert np.isnan(python.value.data).all()
+        _assert_same(rust, python)
+
+    def test_magnitudes_of_odd_windows(self):
+        """Real spectra are inverted as complex ones, where dascore drops the
+        imaginary part of their phases (docs/deviations.md).
+        """
+        magnitudes = NOISE.stft(time=5, samples=True, nfft=9).abs()
+        got = RUST.istft(magnitudes)["data"]
+        held = magnitudes.new(data=magnitudes.data.astype("complex128"))
+        _same_transform(got, held.istft().data)
+
+    def test_windows_of_no_weight(self):
+        """The two samples of a Hann window are zeros, which dascore divides
+        by (docs/deviations.md).
+        """
+        windows = NOISE.stft(time=2, samples=True)
+        assert np.isnan(windows.istft().data).all()
+        with pytest.raises(dasrust.exceptions.ParameterError, match="no tile weights"):
+            RUST.istft(windows)
+
+    @pytest.mark.parametrize("dim", ["time", "distance"])
+    def test_nothing_to_invert(self, dim):
+        """Spectra of no windows, or of no traces."""
+        none = NOISE.stft(time=8, samples=True).select(**{dim: (0, 0)}, samples=True)
+        rust, python = _both(_called("istft"), none)
+        assert type(rust.error) is type(python.error) is ValueError
+
+    def test_transforms_shorter_than_windows(self):
+        """Attrs no `stft` gives are refused."""
+        windows = NOISE.stft(time=8, samples=True, overlap=None)
+        low = windows.select(ft_time=(0, 1), samples=True)
+        with pytest.raises(dasrust.exceptions.CoordDataError, match="shorter"):
+            RUST.istft(low.update_attrs(_stft_mfft_time=7))
+
+    def test_names_of_the_stack(self):
+        """Names dascore takes on the way to the spectra are refused."""
+        riding = np.arange(NOISE.shape[NOISE.dims.index("time")])
+        for name in ("time_offset", "time_stop", "_tile_index_time"):
+            patch = NOISE.update_coords(**{name: ("time", riding)})
+            rust, python = _both(_called("stft", time=8, samples=True), patch)
+            _refused_alike(rust, python)
+            assert name in str(rust.error)
+
+    @pytest.mark.skipif(
+        sys.platform != "linux", reason="other systems promise memory they lack"
+    )
+    def test_more_than_fits_in_memory(self):
+        """Refused before any of it is made."""
+        long, many = _patch((1, 1_000_000)), _patch((200_000, 2))
+        with pytest.raises(MemoryError, match="do not fit"):
+            RUST.stft(long, time=100_000, overlap=99_999, samples=True)
+        with pytest.raises(MemoryError, match="do not fit"):
+            RUST.correlate(many, distance=None)

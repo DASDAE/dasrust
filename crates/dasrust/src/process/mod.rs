@@ -8,8 +8,10 @@
 mod along;
 mod amount;
 mod analytic;
+mod built;
 mod calculus;
 mod call;
+mod correlate;
 mod decimate;
 mod dims;
 mod filter;
@@ -21,12 +23,14 @@ mod rate;
 mod resample;
 mod spectrum;
 mod stalta;
+mod stft;
 mod taper;
 mod units;
 mod window;
 
 pub use amount::{Amount, Band};
 pub use calculus::{Differentiate, Integrate};
+pub use correlate::{Correlate, Sources};
 pub use decimate::{Antialias, Decimate};
 pub use dims::Dims;
 pub use filter::PassFilter;
@@ -34,6 +38,7 @@ pub use level::{Detrend, Norm, Normalize, Trend};
 pub use resample::Resample;
 pub use spectrum::Dft;
 pub use stalta::Stalta;
+pub use stft::Stft;
 pub use taper::{Edges, Taper};
 
 pub use dasrust_core::kernels::tapers::Window;
@@ -43,7 +48,7 @@ use std::sync::Arc;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::drop_coords;
-use dasrust_core::values::text::{py_repr, py_tuple};
+use dasrust_core::values::text::{py_ints, py_repr, py_tuple};
 
 use crate::attrs::Attrs;
 use crate::data::Data;
@@ -69,11 +74,16 @@ impl Patch {
         Ok(self.made(coords, attrs, data))
     }
 
-    /// The axis of the one dimension a call names, `given` for it
-    /// (`get_dim_axis_value`).
+    /// The axis of the one dimension a call names, `given` for it.
     fn one_axis(&self, dim: &str, given: &Arg) -> Result<usize> {
+        self.axis_of(dim, given, "exactly one")
+    }
+
+    /// The axis of a dimension a call names, `given` for it, of as many as
+    /// dascore's takes (`get_dim_axis_value`).
+    fn axis_of(&self, dim: &str, given: &Arg, many: &str) -> Result<usize> {
         let at = self.dims().iter().position(|held| held == dim);
-        at.ok_or_else(|| self.undimensioned(&[(dim, given.clone())], "exactly one"))
+        at.ok_or_else(|| self.undimensioned(&[(dim, given.clone())], many))
     }
 
     /// Refused unless every name is a dimension's, and there is one
@@ -151,6 +161,14 @@ fn fits(numbers: Option<usize>, what: &str) -> Result<()> {
             format!("{what} do not fit in memory."),
         )),
     }
+}
+
+/// Refuse data of `shape`, each sample of so many numbers, where there is no
+/// memory for them and the numbers made on the way to them.
+fn roomy(shape: &[usize], each: usize, made: usize) -> Result<()> {
+    let numbers = (shape.iter()).try_fold(each, |n, &length| n.checked_mul(length));
+    let numbers = numbers.and_then(|n| n.checked_add(made));
+    fits(numbers, &format!("Data of shape {}", py_ints(shape)))
 }
 
 /// What dascore refuses, raised as `kind` with its message.

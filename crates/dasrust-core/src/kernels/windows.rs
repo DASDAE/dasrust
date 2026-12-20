@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use ndarray::{Array1, ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1};
 
-use super::lanes::{Sample, k_order, laid, lanes_into};
+use super::lanes::{Plain, Sample, k_order, laid, lanes_into};
 use super::ops::{Along, Reduction, along, finite, picked};
 use super::sum::Order;
 use super::window_rows;
@@ -136,21 +136,14 @@ pub fn blend<T: Sample>(
     (!declined.into_inner()).then_some(out)
 }
 
-/// The reduction of each window of each lane along `axis`, in float64 as
-/// dascore's are, laid out as dascore's numpy kernel lays it out: as the
-/// windows it reduces where every output is a complete window, else in C
-/// order. Extremes of windows far enough apart on a contiguous lane are
-/// each read whole (`whole`). Other sums and extremes are taken from runs
-/// within blocks of `size` samples (van Herk and Gil-Werman's way): every
-/// window is the end of one block and the start of the next, so each
-/// output costs two lookups however long the window. None where a lane
-/// is not finite, or its sums could overflow the data's dtype, as numpy's
-/// would.
-pub fn reduce<T: Sample>(
+/// An array for the windows' reductions, laid out as dascore's numpy
+/// kernel lays it out: as the windows it reduces where every output is a
+/// complete window, else in C order.
+pub(super) fn made<T, U: Plain>(
     x: &ArrayViewD<'_, T>,
     axis: usize,
     windows: &Windows,
-) -> Option<ArrayD<f64>> {
+) -> ArrayD<U> {
     let mut shape = x.shape().to_vec();
     shape[axis] = windows.total;
     let order = match windows.total == windows.valid {
@@ -162,7 +155,24 @@ pub fn reduce<T: Sample>(
         }
         false => (0..x.ndim()).collect(),
     };
-    let mut out = laid::<f64>(&shape, &order);
+    laid(&shape, &order)
+}
+
+/// The reduction of each window of each lane along `axis`, in float64 as
+/// dascore's are, laid out as `made` does. Extremes of windows far enough
+/// apart on a contiguous lane are each read whole (`whole`). Other sums
+/// (`Sums`) and extremes are taken from runs
+/// within blocks of `size` samples (van Herk and Gil-Werman's way): every
+/// window is the end of one block and the start of the next, so each
+/// output costs two lookups however long the window. None where a lane
+/// is not finite, or its sums could overflow the data's dtype, as numpy's
+/// would.
+pub fn reduce<T: Sample>(
+    x: &ArrayViewD<'_, T>,
+    axis: usize,
+    windows: &Windows,
+) -> Option<ArrayD<f64>> {
+    let mut out = made::<T, f64>(x, axis, windows);
     if let Some(placed) = window_rows::reduce(x, &mut out, axis, windows) {
         return placed.then_some(out);
     }
@@ -207,14 +217,18 @@ fn reduce_lane<T: Sample>(
             settled(lane, out, w, runs.joins(f64::min))
         }
         _ => {
-            let (runs, largest) = match lane.as_slice() {
-                Some(values) => Runs::sums(values, w.size),
-                None => Runs::sums(&lane.to_vec(), w.size),
-            };
+            let held = lane.as_slice().is_none().then(|| lane.to_vec());
+            let values = held.as_deref().or(lane.as_slice()).expect("one of them");
+            let size = w.size.min(n);
+            let mut sums = Sums::new(values, size);
+            let placed = windows_of(n, out, w, |low, high| match high < n {
+                true => sums.ending(high - 1),
+                // at the lane's end, or cut short there
+                false => sums.ending(low + size - 1),
+            });
             // numpy's sum in the data's dtype could overflow where these
             // do not, or the other way: numpy's to run
-            largest * w.size as f64 <= T::max_value().wide()
-                && windows_of(n, out, w, runs.joins(|a, b| a + b))
+            placed && sums.largest * w.size as f64 <= T::max_value().wide()
         }
     }
 }
@@ -353,9 +367,9 @@ fn windows_of(
     true
 }
 
-/// A sum with the rounding of each addition carried (Neumaier's), for
-/// float64 data; float32 data, summed in float64, need none.
-#[derive(Default)]
+/// A sum with the rounding of each addition carried, for float64 data;
+/// float32 data, summed in float64, need none.
+#[derive(Clone, Copy, Default)]
 struct Compensated {
     sum: f64,
     carried: f64,
@@ -363,22 +377,138 @@ struct Compensated {
 
 impl Compensated {
     /// The sum with `x` added, its rounding carried.
+    #[inline(always)]
     fn add(&mut self, x: f64, carry: bool) -> f64 {
         let next = self.sum + x;
         if carry {
-            self.carried += match self.sum.abs() >= x.abs() {
-                true => (self.sum - next) + x,
-                false => (x - next) + self.sum,
-            };
+            // what the addition rounded off, whichever is the larger
+            let added = next - self.sum;
+            self.carried += (self.sum - (next - added)) + (x - added);
         }
         self.sum = next;
-        next + self.carried
+        self.total()
+    }
+
+    #[inline(always)]
+    fn total(&self) -> f64 {
+        self.sum + self.carried
     }
 }
 
-/// Running sums (or extremes) of a lane, in float64, within blocks of
-/// `size` samples: from each sample to its block's end, and from its
-/// block's start to it.
+/// Sums made at once, few enough to stay in cache.
+pub(super) const MADE: usize = 512;
+
+/// The sums, in float64, of the windows of `size` samples ending at each
+/// sample of a lane in turn, what lies before the lane and past its end
+/// zeros. Each is the sum from the window's first sample to the end of its
+/// block of `size` samples, held for one block at a time, and that from the
+/// next block's start, run as the windows go: so a sum of its own samples
+/// alone, within about two epsilons of float64 times their magnitudes' sum
+/// (compensated for float64 data).
+pub(super) struct Sums<'a, T> {
+    values: &'a [T],
+    /// From each sample of the block before to its end, and a zero.
+    to_end: Vec<f64>,
+    /// From this block's start, `run` samples of it.
+    ahead: Compensated,
+    run: usize,
+    /// The sums made last, the first of the window ending at `from`.
+    made: [f64; MADE],
+    from: usize,
+    /// The largest magnitude of the samples summed so far.
+    pub(super) largest: f64,
+}
+
+impl<'a, T: Sample> Sums<'a, T> {
+    const CARRY: bool = size_of::<T>() == size_of::<f64>();
+
+    pub(super) fn new(values: &'a [T], size: usize) -> Sums<'a, T> {
+        let mut sums = Sums {
+            values,
+            to_end: vec![0.0; size + 1],
+            ahead: Compensated::default(),
+            run: 0,
+            made: [0.0; MADE],
+            from: 0,
+            largest: 0.0,
+        };
+        sums.make();
+        sums
+    }
+
+    /// The sum of the window ending at `end`, no earlier a sample than the
+    /// last asked for.
+    #[inline(always)]
+    fn ending(&mut self, end: usize) -> f64 {
+        while end >= self.from + MADE {
+            self.advance();
+        }
+        self.made[end - self.from]
+    }
+
+    /// The sums made last.
+    pub(super) fn made(&mut self) -> &mut [f64; MADE] {
+        &mut self.made
+    }
+
+    /// The sums of the next `MADE` windows made.
+    pub(super) fn advance(&mut self) {
+        self.from += MADE;
+        self.make();
+    }
+
+    fn make(&mut self) {
+        let size = self.to_end.len() - 1;
+        let mut done = 0;
+        while done < MADE {
+            let at = self.from + done;
+            let count = (size - self.run).min(MADE - done);
+            let made = &mut self.made[done..done + count];
+            let to_end = &self.to_end[self.run + 1..][..count];
+            let samples = within(self.values, at, at + count);
+            let (mut ahead, mut largest) = (self.ahead, self.largest);
+            for ((sum, &rest), x) in made.iter_mut().zip(to_end).zip(samples) {
+                let x = x.wide();
+                largest = largest.max(x.abs());
+                *sum = rest + ahead.add(x, Self::CARRY);
+            }
+            for (sum, &rest) in made.iter_mut().zip(to_end).skip(samples.len()) {
+                *sum = rest + ahead.total();
+            }
+            (self.ahead, self.largest) = (ahead, largest);
+            done += count;
+            self.run += count;
+            if self.run == size {
+                self.turn(at + count);
+                // the window is the block
+                self.made[done - 1] = self.to_end[0];
+            }
+        }
+    }
+
+    /// A new block begun at `start`.
+    fn turn(&mut self, start: usize) {
+        let size = self.to_end.len() - 1;
+        (self.ahead, self.run) = (Compensated::default(), 0);
+        let samples = within(self.values, start - size, start);
+        let (held, past) = self.to_end.split_at_mut(samples.len());
+        past.fill(0.0);
+        let mut back = Compensated::default();
+        for (sum, x) in held.iter_mut().zip(samples).rev() {
+            *sum = back.add(x.wide(), Self::CARRY);
+        }
+    }
+}
+
+/// The samples `[low, high)` of a lane, as many as it has.
+fn within<T>(values: &[T], low: usize, high: usize) -> &[T] {
+    let n = values.len();
+    &values[low.min(n)..high.min(n)]
+}
+
+/// Running extremes of a lane, in float64, within blocks of `size`
+/// samples: from each sample to its block's end, and from its block's
+/// start to it.
 struct Runs {
     size: usize,
     to_end: Vec<f64>,
@@ -411,35 +541,6 @@ impl Runs {
             to_end,
             from_start,
         }
-    }
-
-    /// Running sums, each its samples' sum within about two epsilons of
-    /// float64 times their magnitudes' sum (compensated for float64 data),
-    /// each sample widened as it is read; and the largest magnitude.
-    fn sums<T: Sample>(values: &[T], size: usize) -> (Runs, f64) {
-        let carry = size_of::<T>() == size_of::<f64>();
-        let n = values.len();
-        let (mut to_end, mut from_start) = (vec![0.0; n], vec![0.0; n]);
-        let mut largest = 0.0f64;
-        let blocks = values.chunks(size);
-        let runs = from_start.chunks_mut(size).zip(to_end.chunks_mut(size));
-        for (block, (from_start, to_end)) in blocks.zip(runs) {
-            // the two runs side by side, so neither waits on the other
-            let (mut ahead, mut back) = (Compensated::default(), Compensated::default());
-            let last = block.len() - 1;
-            for k in 0..block.len() {
-                let (x, y) = (block[k].wide(), block[last - k].wide());
-                largest = largest.max(x.abs());
-                from_start[k] = ahead.add(x, carry);
-                to_end[last - k] = back.add(y, carry);
-            }
-        }
-        let runs = Runs {
-            size,
-            to_end,
-            from_start,
-        };
-        (runs, largest)
     }
 
     /// `join` of the runs over each window `[low, high)` asked for, the

@@ -2,6 +2,7 @@
 
 import gc
 import os
+import platform
 import re
 import shutil
 import sqlite3
@@ -1276,8 +1277,6 @@ class TestPast64Bits:
         """2e19 is 0 as numpy casts it on x86, so dascore keeps every label there;
         dasrust none.
         """
-        with np.errstate(invalid="ignore"):
-            cast = np.array([2e19]).astype(np.uint64)[0]
         kept = [
             len(
                 dc.get_coord(data=np.array([0, 1, 2], dtype=np.uint64)).select(
@@ -1286,7 +1285,8 @@ class TestPast64Bits:
             )
             for dc in (dascore, dasrust)
         ]
-        assert kept == [0 if cast else 3, 0]
+        x86 = platform.machine() in ("x86_64", "AMD64")
+        assert kept == [3 if x86 else 0, 0]
 
 
 class TestPlanContents:

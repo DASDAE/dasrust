@@ -706,10 +706,23 @@ def _windows_accident(case, ran, step) -> bool:
     return dim is not None and (sized or _unstepped(case, ran, dim))
 
 
-def _unstepped(case, ran, dim) -> bool:
+def _cut_accident(case, done, step) -> bool:
     """
-    Whether a patch the spool may hold has holes along dim, or, in a
-    directory, no step there (whose labels dascore's planning reads, warning).
+    Whether a step plans along distance once a range of `label`, riding time,
+    has cut times with no step, whose ends dascore's plan states as cut
+    (docs/deviations.md).
+    """
+    cut = any(s[0] == "select" and "label" in s[1] for s in done)
+    everywhere = ("memory", "directory")
+    along = _along(step) == "distance"
+    return along and cut and _unstepped(case, done, "time", everywhere)
+
+
+def _unstepped(case, ran, dim, stating=("directory",)) -> bool:
+    """
+    Whether a patch the spool may hold has holes along dim, or, where its case
+    is kept in one of these places, no step there (whose labels dascore's
+    planning of a directory reads, warning).
     """
     for spec, where in _held(case, ran):
         labels = _labels(spec, dim)
@@ -719,7 +732,7 @@ def _unstepped(case, ran, dim) -> bool:
             return True
         gaps = np.diff(labels).astype(float)
         uneven = len(gaps) and not np.allclose(gaps, gaps[0], rtol=1e-9, atol=0)
-        if where == "directory" and uneven:
+        if where in stating and uneven:
             return True
     return False
 
@@ -750,6 +763,7 @@ def run_spool_chain(dc, case, steps, root=None):
             or _lazy_accident(done, step)
             or _fill_accident(case, done, step)
             or _windows_accident(case, ran, step)
+            or _cut_accident(case, done, step)
         ):
             out.append(_seen(spool))
             continue

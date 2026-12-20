@@ -7,6 +7,7 @@
 use arrow_array::Array;
 use dasrust_core::catalog::replay::hints::{self, Hint};
 use dasrust_core::index::base::Directory;
+use dasrust_core::index::hive;
 use dasrust_core::io::kernels;
 use dasrust_core::relation::Relation;
 use pyo3::prelude::*;
@@ -354,12 +355,17 @@ fn native<'py>(
     let Some(attrs) = hived else {
         return Ok(Some(patch));
     };
-    let attrs = python!(py, "json", "loads")?.call1((attrs,))?;
-    let context = python!(py, "dascore.extensions", "operation_context")?.call0()?;
-    within(&context, |_| {
-        patch.call_method("update_attrs", (), Some(attrs.cast::<PyDict>()?))
-    })
-    .map(Some)
+    let stated = python!(py, "json", "loads")?.call1((attrs,))?;
+    let stated = stated.cast::<PyDict>()?;
+    let update = || patch.call_method("update_attrs", (), Some(stated));
+    if crate::py::ids_enabled(py)? {
+        let context = python!(py, "dascore.extensions", "operation_context")?.call0()?;
+        return within(&context, |_| update()).map(Some);
+    }
+    // with ids off, the update drops those the file states
+    let data_id: String = patch.getattr("attrs")?.getattr("data_id")?.extract()?;
+    stated.set_item("data_id", hive::data_id(&data_id, Some(attrs)))?;
+    update().map(Some)
 }
 
 /// The view's selections applied to a loaded patch, as dascore applies them.

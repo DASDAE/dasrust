@@ -89,10 +89,8 @@ def _assert_same_sign(fn):
 
 
 class TestNegativeZero:
-    """A float bound of -0.0 is stated as dascore's index gives it back from
-    the SQLite its Python links: as 0.0 before SQLite 3.55.0, which stores an
-    integral REAL as an integer, and as -0.0 from it on. A grid fitted from
-    it starts there.
+    """A float bound of -0.0 is stated as 0.0, as dascore's index states it
+    after 1.0.0b1, and a grid fitted from it starts there.
     """
 
     def test_merged(self):

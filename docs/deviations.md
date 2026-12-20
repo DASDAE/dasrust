@@ -262,9 +262,9 @@ Test: `crates/dasrust/tests/merge.rs::riders_in_units_spelled_two_ways_join`.
 
 ### A float bound of -0.0 is 0.0
 
-The Rust API states a float bound or grid term of -0.0 as 0.0, as dascore's index gives it back once dascore writes -0.0 as 0.0 (DASDAE/dascore#1834), and as dascore 1.0.0b1's does on SQLite before 3.55.0, which stores an integral REAL as an integer. On SQLite 3.55.0 or later, 1.0.0b1's index keeps the sign, so a descending float distance whose first label is -0.0 merges there from -0.0, under another id. dasrust's Python follows the SQLite its Python links until the pin includes the fix.
+dasrust states a float bound or grid term of -0.0 as 0.0, as dascore's index does after 1.0.0b1 (DASDAE/dascore#1834), and as 1.0.0b1's does on SQLite before 3.55.0, which stores an integral REAL as an integer. On SQLite 3.55.0 or later, 1.0.0b1's index keeps the sign, so a descending float distance whose first label is -0.0 merges there from -0.0, under another id.
 
-Test: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges_from_zero`.
+Tests: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges_from_zero`, `tests/core/test_distance_envelopes.py::TestNegativeZero`.
 
 ### A spool's selectors are judged at select
 
@@ -708,6 +708,18 @@ A fill of a spool holding times of several kinds (a union of patches timed in nu
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_over_kinds`.
 
+### A plan groups cut patches as they were before the cut
+
+A selection waits until a patch loads, so a spool's rows hold each patch's coordinates as its source has them. dasrust plans a chunk, a concatenation or a fill over a selection by those, as dascore 1.0.0b1 does. dascore after 1.0.0b1 first states the coordinates as the selection cuts them (DASDAE/dascore#1866, `dascore/utils/_cut_coords.py`), so the two differ where patches are unequal before the cut and equal after it, or the other way round (#107):
+
+- dascore joins patches that a selection made alike, and dasrust does not. With two files of ten seconds, of 10 and of 13 channels, `select(channel=(4, 8)).chunk(time=4)` gives five windows in dascore and four in dasrust, which leaves out the incomplete window at the end of each file; `keep_partial=True` gives them. Where such patches overlap in time, a merge holds the overlap twice, once in each output.
+- Patches whose labels differ between equal ends (channels 0, 2, 4, 9 and 0, 3, 5, 9, cut to the inner two) raise `CoordMergeError` in dasrust when their merge is merged again, where dascore keeps them apart.
+- The contents of a plan state a dimension of text, and one with no step, by its ends before the cut. The patches are dascore's.
+
+No sample comes to a wrong label or time, and patches that differ are not joined. The spool chains leave out plans along distance once a range of a rider has cut times with no step (`_cut_accident`).
+
+Test: `tests/core/test_deviations.py::TestPlansOfACut`.
+
 ### Explicit windows' pieces are planned once
 
 dascore's `select` with explicit windows plans its pieces whenever they are first asked for after the source catalog changed, and anew for each view of them (a selection, a sort, a position): a spool of a directory updated after the `select` shows pieces of the new files too, and each view's `source_path` names a plan of its own. dasrust plans the pieces as `select` is called, as it plans a fill, keeping any failure until they are first asked for: an update after the `select` is not seen, and views share the pieces' plan. Following dascore would mean a plan source that re-plans on every change of its parent, which dasrust's plans have nowhere else.
@@ -1087,7 +1099,7 @@ In its default mode (`"interp"`), dascore's `savgol_filter` fits a polynomial to
 
 ### Separate directory index and map
 
-dasrust writes `.dasrust_index.sqlite3`, with identity `dasrust_spool_index` and its own schema version (4, since it records which reader read each source and what the Rust API left provisional). It neither opens nor upgrades dascore's index or legacy `.dascore_index.h5`. An archive already indexed by dascore is indexed again on first use through dasrust, costing one extra scan and index file. PB1 decision 1 separates the formats so dependency index changes no longer force dasrust schema updates.
+dasrust writes `.dasrust_index.sqlite3`, with identity `dasrust_spool_index` and its own schema version (it records which reader read each source and what the Rust API left provisional). It neither opens nor upgrades dascore's index or legacy `.dascore_index.h5`. An archive already indexed by dascore is indexed again on first use through dasrust, costing one extra scan and index file. PB1 decision 1 separates the formats so dependency index changes no longer force dasrust schema updates.
 
 The public `directory_index_map_dir` setting also controls dasrust's cache location, in a hidden `.dasrust` child. Its `.dasrust_index_map.sqlite3` map and `.dasrust_index_<digest>.sqlite3` fallback files are separate. No additional configuration option is needed. If that map directory sits inside an archive, dasrust excludes its non-hidden `<64 hex digits>.json` and `_dascore_index_*` artifacts, while dascore reports them as unread sources at the pin; ordinary files there remain visible. Missing or unreadable map caches are treated as misses, and explicit paths are recorded only after successful index validation. Tests: `tests/core/test_index_coexistence.py::TestIndependentIndexes`.
 

@@ -667,9 +667,12 @@ class TestPlanFamilies:
 
     @pytest.mark.parametrize("op", TEXT_OPS)
     def test_text_dimension(self, op):
-        """A text dimension concatenates, cut or whole, as dascore's."""
+        """A text dimension concatenates, cut or whole, as dascore's. Beside
+        a cut one, the contents of a plan along time differ (#107).
+        """
+        shown = list if "along time" in op else _shown
         both(
-            lambda dc: _shown(TEXT_OPS[op](dc.spool(_halves(_channels(dc), "channel"))))
+            lambda dc: shown(TEXT_OPS[op](dc.spool(_halves(_channels(dc), "channel"))))
         )
 
 
@@ -720,6 +723,30 @@ class TestIndexedViews:
         """Rows whose sizes the envelopes cannot tell count as dascore's."""
         monkeypatch.setattr(dascore.core.spool, "available_memory", lambda: 1)
         both(lambda dc: ODD_LOADS[case](dc.spool(odd[dc.__name__])).load())
+
+    def test_unlabeled_row(self, tmp_path_factory):
+        """A row whose label is NaN is kept as its files merge twice, though
+        no range of labels holds it.
+        """
+        patches = [
+            dascore.Patch(
+                data=np.arange(4.0)[:, None] * 1000 + start + np.arange(100),
+                coords={
+                    "distance": [0, np.nan, 2, 3],
+                    "time": start + np.arange(100.0),
+                },
+                dims=("distance", "time"),
+            )
+            for start in (0, 50)
+        ]
+        roots = _indexed(tmp_path_factory, "unlabeled", patches)
+
+        def merged_twice(dc):
+            once = dc.spool(roots[dc.__name__]).chunk(time=None)
+            return list(once.select(time=(10, 120)).chunk(time=None))
+
+        (patch,) = both(merged_twice).value
+        assert patch.shape == (4, 111)
 
     def test_source_path_pattern(self, folders):
         """A pattern over source paths keeps the rows dascore's does."""

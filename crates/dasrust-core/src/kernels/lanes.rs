@@ -276,6 +276,20 @@ fn share(lanes: usize, n: usize) -> usize {
     lanes.div_ceil(threads).clamp(1, room)
 }
 
+/// The pages of a new array that every task is to write across faulted in, a
+/// stretch a thread, or the tasks wait on each other's.
+pub(super) fn faulted<T: Copy + Zero + Send>(out: &mut ArrayD<T>) {
+    #[cfg(threaded)]
+    if crate::pool::splits(out.len()) {
+        use rayon::prelude::*;
+        let all = out.as_slice_memory_order_mut().expect("a new array");
+        let part = all.len().div_ceil(crate::pool::threads()).max(1);
+        crate::pool::install(|| all.par_chunks_mut(part).for_each(|c| c.fill(T::zero())));
+    }
+    #[cfg(not(threaded))]
+    let _ = out;
+}
+
 /// `f(buffers, lane, out)` for each lane of `x` along `axis` and the lane of
 /// `out` beside it, both as slices, each task's buffers made once by `init`;
 /// on the engine's pool once the array is large. Lanes strided in memory (an
@@ -294,14 +308,8 @@ pub(super) fn slices_into<T: Copy + Zero + Sync, U: Copy + Zero + Send, B>(
     let width = share(ins.len(), n);
     let gathers = ins.first().is_some_and(|l| l.as_slice().is_none());
     let scatters = made > 1 && out.strides()[axis] != 1;
-    #[cfg(threaded)]
-    if scatters && crate::pool::splits(x.len()) {
-        // every task writes across all of the output's pages: fault them
-        // in first, a stretch a thread, or the tasks wait on each other's
-        use rayon::prelude::*;
-        let all = out.as_slice_memory_order_mut().expect("a new array");
-        let part = all.len().div_ceil(crate::pool::threads()).max(1);
-        crate::pool::install(|| all.par_chunks_mut(part).for_each(|c| c.fill(U::zero())));
+    if scatters {
+        faulted(out);
     }
     let mut outs: Vec<ArrayViewMut1<'_, U>> = out.lanes_mut(Axis(axis)).into_iter().collect();
     let staged = || {

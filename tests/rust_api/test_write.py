@@ -37,13 +37,18 @@ def _module(name):
 
 
 # The files those modules write, but the ones of no patch.
+FILES = [_module(name) for name in ("test_mseed", "test_sac")]
 MSEED, SAC = (
-    {k: v for k, v in _module(name).WRITTEN.items() if k != empty}
-    for name, empty in (("test_mseed", "only_empty"), ("test_sac", "no_samples"))
+    {k: v for k, v in module.WRITTEN.items() if k != empty}
+    for module, empty in zip(FILES, ("only_empty", "no_samples"), strict=True)
 )
+# Those of which dascore's first patch is a part of dasrust's.
+JOINED = {*FILES[0].JOINED, *FILES[0].OVERLAPPING}
 # Those of them a version does not hold: text, and in version 2 times, a
 # rate and codes past its fields; in SAC a code not ASCII, and in version 6
-# a step of a third of a second.
+# a step of a third of a second. And a source held twice over a window, whose
+# rows are of one id.
+TWICE = {"repeated", "repeated_record", "repeated_records"}
 REFUSED = {
     ("miniSEED", 2): {
         "v2_text",
@@ -52,8 +57,9 @@ REFUSED = {
         "year_1678",
         "after_nsterror_v3",
         "extended_ids",
+        *TWICE,
     },
-    ("miniSEED", 3): {"v2_text", "v3_text"},
+    ("miniSEED", 3): {"v2_text", "v3_text", *TWICE},
     ("SAC", 6): {"padded_text", "v7_big", "v7_little"},
     ("SAC", 7): {"padded_text"},
 }
@@ -225,6 +231,8 @@ class TestMseed:
         # each library's, as a channel of fewer than three characters is
         # `HS` to one and `H_S_` to the other
         for read, lib in zip(readers(path), (dasrust, dc), strict=True):
+            if lib is dc and case in JOINED:
+                continue
             first = lib.read(source)[0]
             same(read, first)
             for name in ("sample_rate", "mseed_publication_version"):

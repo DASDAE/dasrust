@@ -42,6 +42,11 @@ pub trait Host {
     fn native_only(&self) -> bool {
         false
     }
+    /// Whether it reads the format whose kernel gives keys of its own with
+    /// that kernel, not with dascore's reader.
+    fn own_keys(&mut self) -> Result<bool> {
+        Ok(true)
+    }
     /// The directory-format check, for each directory.
     fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>>;
     /// Why an acquisition key is refused, if it is.

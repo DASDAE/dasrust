@@ -33,9 +33,14 @@ def _restored(spool):
     return pickle.loads(pickle.dumps(spool))
 
 
-def _shown(error: Exception, root) -> tuple[str, str]:
+def _named(text: str, root: Path) -> str:
+    """A text naming a library's folder, in either spelling, named alike."""
+    return text.replace(str(root), "<root>").replace(root.as_posix(), "<root>")
+
+
+def _shown(error: Exception, root: Path) -> tuple[str, str]:
     """An error's class and text, its folder named alike in both libraries."""
-    return type(error).__name__, str(error).replace(str(root), "<root>")
+    return type(error).__name__, _named(str(error), root)
 
 
 @pytest.fixture(scope="module")
@@ -150,7 +155,7 @@ class TestTwoSnaps:
             except Exception as error:
                 return _shown(error, root)
             paths = out.get_contents()["source_path"]
-            return [str(x).replace(str(root), "<root>") for x in paths]
+            return [_named(str(x), root) for x in paths]
 
         both(add)
 

@@ -976,7 +976,7 @@ class TestStepPastU64:
             out = getattr(dc.get_coord(start=0, step=step, shape=(1,)), read)
             return np.asarray(out() if callable(out) else out).tolist()
 
-        with pytest.raises(OverflowError, match="too large to convert"):
+        with pytest.raises(OverflowError, match=r"too (large|big) to convert"):
             got(dascore)
         assert got(dasrust) in ([0], 0)
 
@@ -1273,7 +1273,11 @@ class TestPast64Bits:
             dasrust.get_coord(**kwargs)
 
     def test_a_float_bound_past_uint64(self):
-        """2e19 is 0 as numpy casts it, so dascore keeps every label; dasrust none."""
+        """2e19 is 0 as numpy casts it on x86, so dascore keeps every label there;
+        dasrust none.
+        """
+        with np.errstate(invalid="ignore"):
+            cast = np.array([2e19]).astype(np.uint64)[0]
         kept = [
             len(
                 dc.get_coord(data=np.array([0, 1, 2], dtype=np.uint64)).select(
@@ -1282,7 +1286,7 @@ class TestPast64Bits:
             )
             for dc in (dascore, dasrust)
         ]
-        assert kept == [3, 0]
+        assert kept == [0 if cast else 3, 0]
 
 
 class TestPlanContents:
@@ -1392,6 +1396,8 @@ class TestIndexMtimes:
             for name in ("a.h5", "b.h5"):
                 patch.io.write(root / name, "DASDAE")
             os.utime(root / "b.h5", ns=(2**63 + 3_600_000_000_000,) * 2)
+            if (root / "b.h5").stat().st_mtime_ns < 2**63:
+                pytest.skip("the filesystem keeps no such time")
             if dc is dascore:
                 with pytest.raises(OverflowError, match="SQLite INTEGER"):
                     dc.spool(root).update(progress=None)

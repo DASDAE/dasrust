@@ -789,7 +789,7 @@ class TestMerge:
 
     def test_windows_of_a_file_share_its_scan(self, tmp_path):
         """Each file is scanned for the first window that reads it alone,
-        and again once it changed.
+        and again once it changed, which an update of the index tells first.
         """
         root = tmp_path / "traces"
         paths = [
@@ -814,7 +814,11 @@ class TestMerge:
             MERGE._assert_same(got, patch)
         assert windows()[1] == 0
         os.utime(paths[2], ns=(START, START))
-        assert windows()[1] == 1
+        with pytest.raises(dc.exceptions.PatchError, match=r"4\.mseed.*`update\(\)`"):
+            windows()
+        _rust(root, members=False, update=True)
+        again, scans = windows()
+        assert (len(again), scans) == (len(rust), 1)
 
 
 class TestCategory:

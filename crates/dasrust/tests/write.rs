@@ -853,7 +853,7 @@ fn a_spool_is_written_to_one_file() {
 
 #[cfg(feature = "index")]
 #[test]
-fn a_member_its_file_no_longer_holds_is_not_passed_over() {
+fn a_member_whose_file_changed_is_not_passed_over() {
     use dasrust::{Kind, Range, Spool};
     let dir = Dir::new();
     for (name, codes) in [("a.mseed", A), ("b.mseed", B)] {
@@ -879,11 +879,10 @@ fn a_member_its_file_no_longer_holds_is_not_passed_over() {
         .write_mseed(dir.file("b.mseed"), &Mseed::default())
         .unwrap();
     let error = spool.write_mseed(&path, &Mseed::default()).unwrap_err();
-    let missing = error.kind() == Some(Kind::MissingPatch);
-    assert!(
-        missing || matches!(error, Error::Declined { .. }),
-        "{error}"
-    );
+    assert_eq!(error.kind(), Some(Kind::Patch), "{error}");
+    let error = error.to_string();
+    assert!(error.contains("b.mseed changed after"), "{error}");
+    assert!(error.contains("`update()`"), "{error}");
     assert_eq!(lone(&path).shape(), [2, 11]);
 }
 

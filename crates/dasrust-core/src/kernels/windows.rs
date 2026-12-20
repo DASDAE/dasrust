@@ -400,16 +400,17 @@ pub(super) const MADE: usize = 512;
 /// The sums, in float64, of the windows of `size` samples ending at each
 /// sample of a lane in turn, what lies before the lane and past its end
 /// zeros. Each is the sum from the window's first sample to the end of its
-/// block of `size` samples, held for one block at a time, and that from the
-/// next block's start, run as the windows go: so a sum of its own samples
-/// alone, within about two epsilons of float64 times their magnitudes' sum
-/// (compensated for float64 data).
+/// block of `size` samples, and that from the next block's start, held for
+/// two blocks at a time: so a sum of its own samples alone, within about two
+/// epsilons of float64 times their magnitudes' sum (compensated for float64
+/// data).
 pub(super) struct Sums<'a, T> {
     values: &'a [T],
     /// From each sample of the block before to its end, and a zero.
     to_end: Vec<f64>,
-    /// From this block's start, `run` samples of it.
-    ahead: Compensated,
+    /// From this block's start to each of its samples.
+    from_start: Vec<f64>,
+    /// The samples of this block whose windows are made.
     run: usize,
     /// The sums made last, the first of the window ending at `from`.
     made: [f64; MADE],
@@ -425,12 +426,13 @@ impl<'a, T: Sample> Sums<'a, T> {
         let mut sums = Sums {
             values,
             to_end: vec![0.0; size + 1],
-            ahead: Compensated::default(),
+            from_start: vec![0.0; size],
             run: 0,
             made: [0.0; MADE],
             from: 0,
             largest: 0.0,
         };
+        sums.turn(0);
         sums.make();
         sums
     }
@@ -457,45 +459,43 @@ impl<'a, T: Sample> Sums<'a, T> {
     }
 
     fn make(&mut self) {
-        let size = self.to_end.len() - 1;
+        let size = self.from_start.len();
         let mut done = 0;
         while done < MADE {
-            let at = self.from + done;
             let count = (size - self.run).min(MADE - done);
-            let made = &mut self.made[done..done + count];
-            let to_end = &self.to_end[self.run + 1..][..count];
-            let samples = within(self.values, at, at + count);
-            let (mut ahead, mut largest) = (self.ahead, self.largest);
-            for ((sum, &rest), x) in made.iter_mut().zip(to_end).zip(samples) {
-                let x = x.wide();
-                largest = largest.max(x.abs());
-                *sum = rest + ahead.add(x, Self::CARRY);
-            }
-            for (sum, &rest) in made.iter_mut().zip(to_end).skip(samples.len()) {
-                *sum = rest + ahead.total();
-            }
-            (self.ahead, self.largest) = (ahead, largest);
+            let before = &self.to_end[self.run + 1..][..count];
+            let after = &self.from_start[self.run..][..count];
+            let made = self.made[done..][..count].iter_mut();
+            made.zip(before)
+                .zip(after)
+                .for_each(|((sum, b), a)| *sum = b + a);
             done += count;
             self.run += count;
             if self.run == size {
-                self.turn(at + count);
+                self.turn(self.from + done);
                 // the window is the block
                 self.made[done - 1] = self.to_end[0];
             }
         }
     }
 
-    /// A new block begun at `start`.
+    /// A new block begun at `start`. The sums of the one before and of this
+    /// are run side by side, so neither waits on the other.
     fn turn(&mut self, start: usize) {
-        let size = self.to_end.len() - 1;
-        (self.ahead, self.run) = (Compensated::default(), 0);
-        let samples = within(self.values, start - size, start);
-        let (held, past) = self.to_end.split_at_mut(samples.len());
-        past.fill(0.0);
-        let mut back = Compensated::default();
-        for (sum, x) in held.iter_mut().zip(samples).rev() {
-            *sum = back.add(x.wide(), Self::CARRY);
+        let size = self.from_start.len();
+        let ended = within(self.values, start.saturating_sub(size), start);
+        let begun = within(self.values, start, start + size);
+        let of = |block: &[T], k: usize| block.get(k).map_or(0.0, |x| x.wide());
+        let (mut back, mut ahead) = (Compensated::default(), Compensated::default());
+        let mut largest = self.largest;
+        for (k, sum) in self.from_start.iter_mut().enumerate() {
+            let x = of(begun, k);
+            largest = largest.max(x.abs());
+            *sum = ahead.add(x, Self::CARRY);
+            let k = size - 1 - k;
+            self.to_end[k] = back.add(of(ended, k), Self::CARRY);
         }
+        (self.run, self.largest) = (0, largest);
     }
 }
 

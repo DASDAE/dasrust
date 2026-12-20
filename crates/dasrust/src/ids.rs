@@ -5,8 +5,8 @@
 //! where dascore gives a random one. Marked to move into the core with
 //! select (`manager::query`).
 
-#[cfg(feature = "spool")]
 use dasrust_core::coords::string::StringCoord;
+#[cfg(feature = "spool")]
 use dasrust_core::plan::output::Conflict;
 use dasrust_core::units::{self, num::Num, registry::Reads};
 use dasrust_core::values::Column;

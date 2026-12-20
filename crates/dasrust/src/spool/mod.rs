@@ -619,7 +619,7 @@ impl Spool {
     }
 
     /// The rows the view presents, the runs its ranges clip to given first.
-    fn realized(&self) -> Result<Arc<Relation>> {
+    pub(crate) fn realized(&self) -> Result<Arc<Relation>> {
         self.runs()?;
         Ok(self.0.view.realized()?)
     }

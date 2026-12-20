@@ -71,7 +71,10 @@ pub(crate) fn planned(
         None => HashMap::new(),
     };
     let stale: Vec<String> = over.trimmed(&residuals).into_iter().collect();
-    let (group, texts) = grouped(options.group.as_deref(), &over);
+    let (group, mut texts) = grouped(options.group.as_deref(), &over);
+    if let Some(name) = options.by_label.as_ref().filter(|x| !texts.contains(x)) {
+        texts.push(name.clone());
+    }
     let apart = match texts.is_empty() {
         true => vec![],
         false => told_apart(&over, &parent, (dim, &texts), &stale)?,
@@ -245,7 +248,7 @@ fn told_apart(
 }
 
 /// The refusal of a coordinate no merge groups by.
-fn ungrouped(name: &str, why: &str) -> Error {
+pub(super) fn ungrouped(name: &str, why: &str) -> Error {
     let message = format!(
         "Cannot group by the coordinate {}, which {why}.",
         py_repr(name)

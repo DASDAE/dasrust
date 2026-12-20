@@ -35,6 +35,15 @@ pub struct Merge {
     /// miniSEED patch's `station` is: members merge where they hold the
     /// same labels in the same order. dascore takes attrs alone.
     pub group: Option<Vec<String>>,
+    /// The text coordinate whose labels merge each by itself; None, the
+    /// default and dascore's rule, for members merged whole. Of files that
+    /// hold stations A and B, A alone, and both again, each station then
+    /// makes one patch of its three pieces: a member is cut where its
+    /// labels go on in different others, and labels that go through the
+    /// same members side by side stay together in one patch. A member that
+    /// lacks the coordinate, or holds one label twice, merges whole, with
+    /// those of the same labels.
+    pub by_label: Option<String>,
     /// What a member lacking the dimension does.
     pub on_missing_dim: Missing,
     /// How far, as a fraction of a step, a seam may be from one step and
@@ -114,6 +123,11 @@ impl Merge {
         self
     }
 
+    pub fn by_label(mut self, name: impl Into<String>) -> Merge {
+        self.by_label = Some(name.into());
+        self
+    }
+
     pub fn on_missing_dim(mut self, missing: Missing) -> Merge {
         self.on_missing_dim = missing;
         self
@@ -186,6 +200,7 @@ impl Merge {
             max_shift: self.max_shift,
             max_drift: self.max_drift,
             group: self.group.clone(),
+            by_label: self.by_label.clone(),
             raise_missing: self.on_missing_dim == Missing::Raise,
         })
     }
@@ -198,6 +213,7 @@ pub(crate) struct Resolved {
     pub max_drift: Option<f64>,
     pub conflict: Policy,
     pub group: Option<Vec<String>>,
+    pub by_label: Option<String>,
     pub raise_missing: bool,
 }
 

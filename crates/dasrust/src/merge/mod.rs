@@ -9,6 +9,7 @@
 //! refused with `Error::Unmerged` (`docs/design/rust-api.md`, §2.7).
 
 mod attrs;
+mod by_label;
 mod grid;
 mod labels;
 mod options;
@@ -97,7 +98,11 @@ impl Source for Merged {
 /// refuses.
 pub(crate) fn merged(spool: &Spool, dim: &str, options: &Merge) -> Result<(Merged, Relation)> {
     let resolved = options.resolved()?;
-    let planning = spool.planning(dim)?;
+    let parted = match &options.by_label {
+        Some(name) => &by_label::parted(spool, name, dim, options)?,
+        None => spool,
+    };
+    let planning = parted.planning(dim)?;
     let (parent, outer) = (planning.parent.clone(), planning.over.outer.clone());
     let (plan, rows, shifts) = plan::planned(planning, dim, (&resolved, options))?;
     let regrids = plan.members.iter().map(|_| Default::default()).collect();

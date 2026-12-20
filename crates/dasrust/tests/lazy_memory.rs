@@ -67,18 +67,16 @@ fn recording(channels: usize, samples: usize) -> Patch {
 }
 
 /// A chain of three methods holds two arrays at a time, what a step takes
-/// and what it makes, beside the lane at work; a call that computes nothing
-/// holds none.
+/// and what it makes; a call that computes nothing holds none.
 #[test]
 fn a_chain_holds_a_step_at_a_time() {
-    dasrust::set_threads(Some(1)); // (each thread has a lane at work)
-    let patch = recording(32, SAMPLES);
+    let patch = recording(1, SAMPLES);
     let mut made = None;
     let call = peak(|| made = Some(chain(&patch.set_backend(Backend::Lazy)).unwrap()));
     assert!(call < 0.05, "{call} arrays at the call");
     let made = made.unwrap();
     let run = peak(|| drop(made.load().unwrap()));
-    assert!(run < 2.5, "{run} arrays at the peak");
+    assert!(run < 2.2, "{run} arrays at the peak");
     let again = peak(|| drop(made.load().unwrap()));
     assert!(again < 0.01, "{again} arrays for what is held");
 }

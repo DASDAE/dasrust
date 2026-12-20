@@ -223,12 +223,9 @@ fn a_spool_of_files_keeps_no_samples() {
     let path = written("kept.mseed");
     damaged(&path);
     let mut patches = read(MSEED).unwrap();
-    patches.push(
-        patches[0]
-            .iselect(&[("time", Samples::Range(None, Some(50)))])
-            .unwrap(),
-    );
-    patches.push(read(&path).unwrap().remove(0));
+    let other = read(&path).unwrap().remove(0);
+    let window = [("time", Samples::Range(None, Some(50)))];
+    patches.extend([&patches[0], &other].map(|p| p.iselect(&window).unwrap()));
     let spool = Spool::new(patches).unwrap();
     let count = spool.len().unwrap();
     let none_loaded =

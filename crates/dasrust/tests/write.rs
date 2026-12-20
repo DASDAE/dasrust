@@ -292,15 +292,52 @@ fn times_version_two_does_not_hold_are_refused_or_rounded() {
 }
 
 #[test]
-fn a_rate_that_parts_the_records_says_so() {
-    // a step whose rate, in double precision, is nanoseconds off in a record
-    let slow = Ratio::from(i128::from(SECOND) * 123_457);
-    let patch = trace(vec![0.5f64; 2_000], A, START, slow);
-    let refused = why(patch.write_mseed_to(&mut vec![], &Mseed::default().version(3)));
-    assert!(
-        refused.contains("would not be read back as one stretch with those before"),
-        "{refused}"
-    );
+fn a_rate_nanoseconds_off_is_refused() {
+    // steps that, in double precision, are nanoseconds off by the last
+    // sample, of one record and of several
+    let recurring = Ratio::new(9_000_000_000_000_001, 3);
+    for (step, count) in [
+        (Ratio::from(10_000_000_000_000_001), 300),
+        (recurring, 300),
+        (recurring, 2_000),
+    ] {
+        let patch = trace(vec![0.5f64; count], A, START, step);
+        let refused = why(patch.write_mseed_to(&mut vec![], &Mseed::default().version(3)));
+        assert!(
+            refused.contains("which moves its times by a nanosecond or more over its"),
+            "{step}: {refused}"
+        );
+    }
+}
+
+#[test]
+fn round_steps_and_measured_rates_are_held() {
+    let second = i128::from(SECOND);
+    for (num, den) in [(86_400, 1), (60, 1), (7, 1), (3, 1), (15, 1000), (3, 1000)] {
+        let patch = trace(walk(10_000), A, START, Ratio::new(num * second, den));
+        for version in [2, 3] {
+            round_trip::<i32>(&patch, &Mseed::default().version(version));
+        }
+    }
+    // version 3 states a step past a second as it is
+    for (num, den) in [(123_457, 1), (600_000, 1), (1_234_567, 1000)] {
+        let patch = trace(walk(10_000), A, START, Ratio::new(num * second, den));
+        round_trip::<i32>(&patch, &Mseed::default().version(3));
+    }
+    // version 2 states a rate of no ratio in single precision
+    for (num, den) in [(142_857, 1000), (199_999, 1000), (33_333, 1000)] {
+        let patch = trace(walk(300), A, START, Ratio::new(den * second, num));
+        round_trip::<i32>(&patch, &Mseed::default());
+    }
+    // some 99.9992345679 Hz, of as many digits as a double has
+    let measured = Ratio::new(1_000_007_654_379, 100_000);
+    let patch = trace(walk(100_000), A, START, measured);
+    let dir = Dir::new();
+    let path = dir.file("out.mseed");
+    patch
+        .write_mseed(&path, &Mseed::default().version(3))
+        .unwrap();
+    assert!(apart(&times(&lone(&path)), &times(&patch)) <= 1);
 }
 
 /// `count` samples at 100.00009 Hz, the first sample `from` of a trace.
@@ -666,19 +703,13 @@ fn a_spool_is_written_to_one_file() {
     let bad = Spool::new([later(START, A), later(START + 5, B)]).unwrap();
     let refused = why(bad.write_mseed(&path, &Mseed::default()));
     assert!(refused.starts_with("member 1: channel 0, "), "{refused}");
-    // each is read alone, and the two joined are more than a grid of the
-    // rate, 3.3333333333333335 Hz, counts
-    let slow = |start| trace(walk(1_000), A, start, Ratio::from(300_000_000));
-    slow(START)
-        .write_mseed_to(&mut vec![], &Mseed::default())
-        .unwrap();
-    let joined = Spool::new([slow(START), slow(START + 300 * SECOND)]).unwrap();
-    let refused = why(joined.write_mseed(&path, &Mseed::default()));
-    assert!(
-        refused.starts_with("FDSN:XX_STA_00_H_H_Z: its 2000 samples 0.3 s apart from"),
-        "{refused}"
-    );
     assert_eq!(read(&path).unwrap().len(), 4);
+    // a rate of 3.3333333333333335 Hz, as a double, is 10/3 Hz joined too
+    let slow = |start, count| trace(walk(count), A, start, Ratio::from(300_000_000));
+    let members = [slow(START, 1_000), slow(START + 300 * SECOND, 1_000)];
+    let joined = Spool::new(members).unwrap();
+    joined.write_mseed(&path, &Mseed::default()).unwrap();
+    assert_eq!(times(&lone(&path)), times(&slow(START, 2_000)));
 }
 
 #[cfg(feature = "index")]

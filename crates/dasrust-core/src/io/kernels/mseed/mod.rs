@@ -113,8 +113,9 @@ fn patch(
     if let Some(kept) = channel.kept {
         ctx.kept.push(("channel".into(), kept));
     }
-    let step = Step::Frac(traces::rate(first.rate)?.recip());
-    let count = parsed.count(group);
+    let segment = &parsed.segments[group.rows[0]];
+    let count = segment.count;
+    let step = Step::Frac(traces::step(segment.hz, count));
     let time = build::sampled(Num::ns(first.start_ns, false), step, count as usize, None)?;
     let along = |name, label: fn(&Header) -> &str| -> Result<_> {
         let labels: Vec<String> = rows.iter().map(|h| label(h).to_string()).collect();
@@ -134,7 +135,6 @@ fn patch(
         ctx.limit,
     )?;
     let tag = [&first.network, &first.location, &first.seed_channel].map(String::as_str);
-    let length = parsed.segments[group.rows[0]].length;
     let fields = vec![
         ("data_type", Field::Text(String::new())),
         ("tag", Field::Text(tag.join("."))),
@@ -145,7 +145,7 @@ fn patch(
             "mseed_publication_version",
             Field::Int(first.publication.into()),
         ),
-        ("mseed_record_length", Field::Int(length as i128)),
+        ("mseed_record_length", Field::Int(segment.length as i128)),
     ];
     let made = Patch {
         coords,

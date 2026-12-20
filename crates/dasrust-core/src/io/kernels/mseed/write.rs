@@ -20,7 +20,9 @@ use super::records::{self, Header};
 use super::traces::{self, Segment};
 use crate::io::write::{Codes, Result, Times, Unwritten, check_read, refused, seconds};
 use crate::values::Frac;
+use crate::values::exact::shortest_decimal;
 use crate::values::text::py_float;
+use crate::values::tolerance::NS_PER_S;
 
 /// How integers are encoded.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -316,10 +318,9 @@ impl Stretches {
             ))
         })?;
         for read in &parsed.segments {
-            let rate = traces::rate(read.first.rate).map_err(|e| Unwritten::Refused(e.0))?;
             check_read(
                 read.first.start_ns,
-                rate.recip(),
+                traces::step(read.hz, read.count),
                 read.count as usize,
                 false,
             )
@@ -435,7 +436,11 @@ impl Packing<'_> {
     fn pack(&self, from: usize, to: usize, encoding: Encoding) -> Result<(Vec<u8>, usize)> {
         let start = NsTime::from_nanos(self.trace.times.at(from)?);
         let mut record = Record::new(self.trace.source_id, start);
-        record.sample_rate = self.rate;
+        record.sample_rate = match self.layout.version {
+            // below 1 Hz version 3 states the period
+            3 if self.rate < 1.0 => -self.trace.times.step.to_f64(),
+            _ => self.rate,
+        };
         record.pub_version = self.trace.publication;
         record.samples = Some(self.trace.samples.part(from, to));
         let options = PackOptions {
@@ -496,50 +501,61 @@ impl Packing<'_> {
         }
         let follows = match self.read.last() {
             Some(before) => traces::merges(before, &read).map_err(|e| Unwritten::Refused(e.0))?,
-            None => true,
+            None => false,
         };
         if self.layout.round_times {
             self.check_rounded(&read, start)?;
-        } else {
-            self.check_exact(&read, (from, start), follows)?;
-        }
-        match self.read.last_mut() {
-            Some(before) if follows => before.count += read.count,
-            // the first, or where times are rounded one that stands apart
-            _ => self.read.push(Segment {
-                count: read.count,
-                length: read.length,
-                first: read,
-                records: vec![],
-            }),
-        }
-        Ok(())
-    }
-
-    /// Refuse a record whose start or rate is not read back as it was, or
-    /// that does not follow on the ones before.
-    fn check_exact(&self, read: &Header, (from, start): (usize, i64), follows: bool) -> Result<()> {
-        if read.start_ns != start {
+        } else if read.start_ns != start {
             return refused(format!(
                 "its sample {from} is at {}, off the microsecond version 2 holds; version 3 holds \
                  it, or round_times rounds it",
                 self.trace.times.shown(start)
             ));
         }
-        if self.near(read.rate) {
-            if follows {
-                return Ok(());
-            }
+        if let Some(before) = self.read.last_mut()
+            && follows
+        {
+            before.count += read.count;
+            return Ok(());
+        }
+        // the first, or where times are rounded one that stands apart
+        let apart = !self.read.is_empty();
+        let made = Segment::of(read).map_err(|e| Unwritten::Refused(e.0))?;
+        if !self.layout.round_times && (apart || !self.steps_by(made.hz)) {
+            return self.off(made.hz.to_f64());
+        }
+        self.read.push(made);
+        Ok(())
+    }
+
+    /// Whether the reader, by a rate, places each of the trace's samples
+    /// within a nanosecond.
+    fn steps_by(&self, hz: Frac) -> bool {
+        let times = self.trace.times;
+        let count = times.count as u64;
+        let ns = |step: Frac| step.checked_mul(Frac::int(NS_PER_S));
+        match (ns(traces::step(hz, count)), ns(times.step)) {
+            (Some(read), Some(step)) => traces::agree(read, step, count),
+            _ => false,
+        }
+    }
+
+    /// Refuse a rate read back as another, or as one whose last digit moves
+    /// the trace's samples.
+    fn off(&self, rate: f64) -> Result<()> {
+        let times = self.trace.times;
+        if self.near(rate) {
             return refused(format!(
-                "by its rate of {} Hz as the reader counts it, its samples from {from} on would \
-                 not be read back as one stretch with those before; round_times writes them so",
-                py_float(read.rate)
+                "its rate would be read back as {} Hz, which moves its times by a nanosecond or \
+                 more over its {} samples; round_times writes them so",
+                py_float(rate),
+                times.count
             ));
         }
         refused(format!(
             "its rate of {} Hz would be read back as {} Hz, and its times off the ones it has; {}",
-            seconds(self.trace.times.step.recip()),
-            py_float(read.rate),
+            seconds(times.step.recip()),
+            py_float(rate),
             match self.layout.version {
                 2 => "version 3 holds a rate in double precision, or round_times rounds it",
                 _ => "round_times writes them as they come",
@@ -557,7 +573,7 @@ impl Packing<'_> {
     fn rounded(&self, start: i64) -> Option<Rounded> {
         let read = &self.read.first()?.first;
         let (count, step) = (self.trace.times.count as f64, 1e9 / self.rate);
-        (!self.near(read.rate)).then(|| Rounded {
+        (self.layout.round_times && !self.near(read.rate)).then(|| Rounded {
             source_id: read.source_id.clone(),
             rate: read.rate,
             step,
@@ -572,7 +588,7 @@ impl Packing<'_> {
     /// trace's records and count its times by the rate.
     fn check_rounded(&self, read: &Header, start: i64) -> Result<()> {
         let times = self.trace.times;
-        let step = traces::rate(read.rate).map_or(Frac::int(0), Frac::recip);
+        let step = shortest_decimal(read.rate).map_or(Frac::int(0), Frac::recip);
         if times.keeps_place(step, times.count, read.start_ns.abs_diff(start)) {
             return Ok(());
         }

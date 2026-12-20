@@ -4,6 +4,9 @@
 
 use super::decline::{Decline, Result, declined};
 use super::file::File;
+use crate::coords::stored::exact_fraction;
+use crate::values::Frac;
+use crate::values::exact::decimal;
 
 /// Whether Python's `str.isspace` holds for a character: Unicode's
 /// white space and the four information separators.
@@ -47,6 +50,43 @@ pub fn read_into(file: &File, at: u64, out: &mut [u8]) -> Result<()> {
     }
     file.read_at(out, at)
         .map_err(|e| Decline::new(e.to_string()))
+}
+
+/// A float as a file stores it, for the number it was stored for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stored {
+    Single(f32),
+    Double(f64),
+}
+
+impl Stored {
+    pub fn value(self) -> f64 {
+        match self {
+            Stored::Single(x) => x.into(),
+            Stored::Double(x) => x,
+        }
+    }
+
+    /// The simple fraction the value holds exactly, if there is one.
+    pub fn simple(self) -> Result<Option<Frac>> {
+        match exact_fraction(self.value()) {
+            Some(found) => Ok(found.filter(|x| x.num != 0)),
+            None => declined("a value past the fractions held"),
+        }
+    }
+
+    /// `_exact` of dascore's SAC reader: the simple fraction, else the
+    /// shortest decimal of its precision (`Fraction(str(value))`).
+    pub fn exact(self) -> Result<Frac> {
+        if let Some(simple) = self.simple()? {
+            return Ok(simple);
+        }
+        let text = match self {
+            Stored::Single(x) => format!("{x:e}"),
+            Stored::Double(x) => format!("{x:e}"),
+        };
+        decimal(&text).ok_or_else(|| Decline::new("a decimal past the fractions held"))
+    }
 }
 
 /// A fixed-size value read from bytes in a byte order.
@@ -322,5 +362,12 @@ mod tests {
             to,
             [0, 10, 1, 11, 88, 88, 88, 88, 2, 12, 3, 13, 88, 88, 88, 88]
         );
+    }
+
+    #[test]
+    fn floats_are_the_fractions_or_decimals_stored() {
+        // float32's shortest digits, not its binary value
+        assert_eq!(Stored::Single(0.05).exact().unwrap(), Frac::new(1, 20));
+        assert_eq!(Stored::Double(1.0 / 3.0).exact().unwrap(), Frac::new(1, 3));
     }
 }

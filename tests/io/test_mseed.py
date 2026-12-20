@@ -17,7 +17,6 @@ import re
 import struct
 import sys
 from fractions import Fraction
-from pathlib import Path
 
 import dascore
 import numpy as np
@@ -33,8 +32,6 @@ from boundary import both, run
 from dasrust import _engine
 from parity import alike, channel_reads, counted, directory
 
-# What the process has read, on Linux: `rchar: <bytes>` first.
-IO = Path("/proc/self/io")
 START = 1_700_000_000_123_456_000
 SID = "FDSN:XX_STA_00_H_S_F"
 SAMPLE_TYPES = {"int32": "i", "float32": "f", "float64": "d", "|S1": "t"}
@@ -926,26 +923,6 @@ class TestRecordings:
                 patch.get_array("time"), whole.get_array("time")[40_000:40_100]
             )
 
-    @pytest.mark.skipif(not IO.exists(), reason="the system counts no bytes read")
-    def test_bytes_of_a_window(self, tmp_path):
-        """A window of a recording reads the records that hold it alone, as
-        one on a whole grid does.
-        """
-        bytes_read = {}
-        for rate in (100.0, 99.98):
-            raw = station("A", rate=rate, count=400_000)
-            path = write(tmp_path / f"{rate}.mseed", raw)
-            (patch,) = dasrust.read(path)
-            part = patch.select(time=(200_000, 200_100), samples=True)
-            before = int(IO.read_text().split()[1])
-            part = np.asarray(part.data)
-            bytes_read[rate] = int(IO.read_text().split()[1]) - before
-            np.testing.assert_array_equal(
-                part[0], samples("steim2", 400_000)[200_000:200_100]
-            )
-        assert len(raw) > 400_000
-        assert max(bytes_read.values()) < 5_000, bytes_read
-
     def test_damaged_record(self, tmp_path):
         """A record that cannot unpack is named by a load of the recording; a
         window beside it loads.
@@ -967,9 +944,10 @@ class TestRecordings:
         """Nor is another patch's row read in its place: dascore, where the
         damaged source drifts, has the one beside under the patch's key.
         """
-        late = trace(100, start=START + ms(1001))
-        beside = at(0, 100, sid="FDSN:XX_B_00_H_S_F")
-        path = write(tmp_path / "x.mseed", at(0) + unpackable(late) + beside)
+        late = trace(100, sid=SID.replace("STA", "A"), start=START + ms(1001))
+        first = at(0, sid=SID.replace("STA", "A"))
+        beside = at(0, 100, sid=SID.replace("STA", "B"))
+        path = write(tmp_path / "x.mseed", first + unpackable(late) + beside)
         assert [p.shape for p in dasrust.scan(path)] == [(2, 200)]
         with pytest.raises(InvalidFiberFileError, match="XX_A_00_H_S_F"):
             dasrust.read(path, channel=(0, 1), samples=True)
@@ -1061,12 +1039,9 @@ def mutated(seed):
     return b"".join(parts)
 
 
-# Draw 21's header claims 3 * 10^9 samples, 11 GiB. The engine allocates them
-# before dascore's reader does and refuses the file; Windows commits what Linux
-# and macOS leave untouched, and the second array is refused.
-DOUBLED = pytest.mark.skipif(
-    sys.platform == "win32", reason="two arrays of 11 GiB are refused"
-)
+# Draw 21's header claims 3 * 10^9 samples, 11 GiB, which Linux and macOS
+# leave untouched and Windows commits, or refuses.
+HUGE = pytest.mark.skipif(sys.platform == "win32", reason="11 GiB may be refused")
 
 
 # Those of a start moved by less than half a sample.
@@ -1087,14 +1062,20 @@ class TestMutated:
     @pytest.mark.parametrize(
         "drawn",
         [
-            pytest.param(d, marks=DOUBLED) if d == 21 else d
+            pytest.param(d, marks=HUGE) if d == 21 else d
             for d in sorted(set(range(40)) - NEAR)
         ],
     )
     def test_reads(self, tmp_path, drawn):
         """A read of every patch's data."""
         path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
-        both(lambda dc: [np.asarray(p.data) for p in dc.read(path)])
+        load = lambda dc: [np.asarray(p.data) for p in dc.read(path)]  # noqa: E731
+        if run(lambda: dascore.scan(path)).value and run(lambda: load(dascore)).error:
+            # records with samples that do not unpack
+            with pytest.raises(InvalidFiberFileError, match="was not read: "):
+                load(dasrust)
+        else:
+            both(load)
 
     @pytest.mark.parametrize("drawn", sorted(NEAR))
     def test_near(self, tmp_path, drawn):

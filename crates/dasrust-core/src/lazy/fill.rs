@@ -388,7 +388,7 @@ fn check_stats(block: &Block) -> Result<(), Error> {
 fn measured(path: &str) -> Option<Option<Stat>> {
     let local = match path.strip_prefix("file://") {
         Some(url) if url.contains('%') => return None,
-        Some(url) => url.strip_prefix("localhost").unwrap_or(url),
+        Some(url) => url_path(url.strip_prefix("localhost").unwrap_or(url), cfg!(windows)),
         None if path.contains("://") => return None,
         None => path,
     };
@@ -396,6 +396,15 @@ fn measured(path: &str) -> Option<Option<Stat>> {
         Ok(meta) if meta.is_dir() => None,
         Ok(meta) => Some(stat_from(meta)),
         Err(_) => Some(None),
+    }
+}
+
+/// The local path a `file://` URL's path names, as fsspec takes it: on
+/// Windows, `/C:/data` is `C:/data`.
+fn url_path(path: &str, windows: bool) -> &str {
+    match path.as_bytes() {
+        [b'/', _, b':', ..] if windows => &path[1..],
+        _ => path,
     }
 }
 
@@ -677,5 +686,18 @@ unsafe fn strided_copy(
                 };
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::url_path;
+
+    #[test]
+    fn a_file_url_names_its_drive_on_windows() {
+        assert_eq!(url_path("/C:/data/a.h5", true), "C:/data/a.h5");
+        assert_eq!(url_path("/C:/data/a.h5", false), "/C:/data/a.h5");
+        assert_eq!(url_path("/data/a.h5", true), "/data/a.h5");
+        assert_eq!(url_path("/data/a.h5", false), "/data/a.h5");
     }
 }

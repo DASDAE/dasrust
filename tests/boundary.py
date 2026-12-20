@@ -31,6 +31,7 @@ call runs again pairs with dasrust's, one to one throughout.
 """
 
 import reprlib
+import traceback
 import warnings
 from collections import Counter
 from collections.abc import Callable, Mapping
@@ -114,7 +115,22 @@ def run(fn: Callable, *args, **kwargs) -> Outcome:
         except Exception as exc:
             value, error = None, exc
     issued = tuple((w.category, str(w.message)) for w in caught)
+    _let_go(error)
     return Outcome(value, error, issued)
+
+
+def _let_go(exc: BaseException | None):
+    """Clear the locals of the frames an error and those it chains passed,
+    so what they held open (a spool's index file) closes before the other
+    library's run, which Windows needs before the file can be removed.
+    """
+    seen = set()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ResourceWarning)
+        while exc is not None and id(exc) not in seen:
+            seen.add(id(exc))
+            traceback.clear_frames(exc.__traceback__)
+            exc = exc.__cause__ or exc.__context__
 
 
 def assert_same(

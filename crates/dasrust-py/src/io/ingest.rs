@@ -18,6 +18,7 @@ use dasrust_core::index::host::Scan;
 use dasrust_core::index::records::{Attr, Coord, Patch, Source as Record, Value as AttrValue};
 use dasrust_core::io::h5::{Decline, File};
 use dasrust_core::io::kernels::found::{Make, NameSet, Named};
+use dasrust_core::path::{native, posix};
 use dasrust_core::relation::defs::Def as Defined;
 use dasrust_core::values::ids::read::SnapNames;
 use pyo3::prelude::*;
@@ -289,11 +290,6 @@ fn ahead(
         }
     };
     Some(Ahead::Claimed(format, version, read, warned))
-}
-
-fn posix(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 /// A reader of the detection order, and what the engine makes of it.
@@ -770,11 +766,12 @@ pub(super) fn snaps(patch: &meta::Found<'_>, snap: &Bound<'_, PyAny>) -> PyResul
 /// dascore's warning for a coordinate stored without its runs.
 fn unstored(py: Python<'_>, path: &str, name: &str, count: i64, limit: usize) -> PyResult<()> {
     let msg = format!(
-        "{path}: coordinate '{name}' holds {count} runs, more than \
+        "{}: coordinate '{name}' holds {count} runs, more than \
          dascore.config.max_index_runs ({limit}). The index stores its envelope, so \
          reports and plans read the coordinate from the file each time they need its \
          runs. Raise max_index_runs (dc.set_config) or split the file at its holes \
-         (Patch.split_gaps) to index every run."
+         (Patch.split_gaps) to index every run.",
+        native(path).display()
     );
     let category = py.get_type::<pyo3::exceptions::PyUserWarning>();
     PyErr::warn(py, &category, &std::ffi::CString::new(msg)?, 3)

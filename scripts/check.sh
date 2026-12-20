@@ -11,8 +11,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export VIRTUAL_ENV="$PWD/.venv"
-export PATH="$VIRTUAL_ENV/bin:$PATH"
-export PYO3_PYTHON="$VIRTUAL_ENV/bin/python"
+# a Windows venv keeps its programs in Scripts
+bin="$VIRTUAL_ENV/bin"
+[ -d "$bin" ] || bin="$VIRTUAL_ENV/Scripts"
+export PATH="$bin:$PATH"
+export PYO3_PYTHON="$bin/python"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 unset CONDA_PREFIX
 

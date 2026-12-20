@@ -4,6 +4,8 @@
 //! across rows is summed in order from its first sample, as numpy adds
 //! one row into the next.
 
+use std::ops::Range;
+
 use ndarray::{ArrayView1, ArrayViewD};
 
 use super::lanes::{Sample, k_order};
@@ -31,9 +33,28 @@ pub fn pairwise<T: Sample>(values: &[T]) -> T {
         }
         return res;
     }
-    let mut half = n / 2;
-    half -= half % 8;
+    let half = halved(n);
     pairwise(&values[..half]) + pairwise(&values[half..])
+}
+
+/// Where numpy cuts a sum of `n` values in two.
+fn halved(n: usize) -> usize {
+    n / 2 - n / 2 % 8
+}
+
+/// `pairwise` of `f` of each of these places, which holds no more than a
+/// block of them at a time.
+pub fn pairwise_of<T: Sample>(at: Range<usize>, f: &impl Fn(usize) -> T) -> T {
+    let n = at.len();
+    if n <= BLOCK {
+        let mut held = [T::zero(); BLOCK];
+        for (v, k) in held.iter_mut().zip(at) {
+            *v = f(k);
+        }
+        return pairwise(&held[..n]);
+    }
+    let middle = at.start + halved(n);
+    pairwise_of(at.start..middle, f) + pairwise_of(middle..at.end, f)
 }
 
 /// The order numpy sums a lane in.
@@ -67,13 +88,9 @@ pub fn lane_of<T: Sample>(lane: ArrayView1<'_, T>, order: Order, f: impl Fn(T) -
     match (order, lane.as_slice()) {
         (Order::InOrder, _) => lane.iter().fold(T::zero(), |acc, &x| acc + f(x)),
         (Order::Pairwise, Some(values)) => {
-            let mapped: Vec<T> = values.iter().map(|&x| f(x)).collect();
-            T::zero() + pairwise(&mapped)
+            T::zero() + pairwise_of(0..values.len(), &|k| f(values[k]))
         }
-        (Order::Pairwise, None) => {
-            let mapped: Vec<T> = lane.iter().map(|&x| f(x)).collect();
-            T::zero() + pairwise(&mapped)
-        }
+        (Order::Pairwise, None) => T::zero() + pairwise_of(0..lane.len(), &|k| f(lane[k])),
     }
 }
 
@@ -131,6 +148,18 @@ mod tests {
         let ordered = values.iter().fold(0.0, |a, &x| a + x);
         assert_eq!(ordered, 1.0);
         assert!(pairwise(&values) > 1.0);
+    }
+
+    #[test]
+    fn sums_of_places_are_those_of_their_values() {
+        for n in [0, 5, 8, 127, 128, 129, 1000, 4099] {
+            let of = |k: usize| (k as f64 * 0.7).sin();
+            let values: Vec<f64> = (0..n).map(of).collect();
+            assert_eq!(
+                pairwise_of(0..n, &of).to_bits(),
+                pairwise(&values).to_bits()
+            );
+        }
     }
 
     #[test]

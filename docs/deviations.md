@@ -867,9 +867,18 @@ Tests: `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
 
 ### An index is added to in place, and a newer one read where it says so
 
-dascore builds an index of an older version again and refuses a newer one. dasrust's index records, beside its version, the oldest version that reads and writes it (`meta_data.min_reader_version`). An index of version 3, the last before the Rust API shared the file, is added to in place: the columns and the index version 4 adds, in one write transaction, its rows, row ids and first-update mark kept, so its open reads no file, and its first update reads each file again, once, to record which reader read it (above). One that cannot be written, its file or folder read-only, is read as it stands, nothing added, the columns version 4 adds read as NULL. An older one is built again as dascore's is. A newer index whose `min_reader_version` is 4 or older is read and written as it is, its later columns left be, so dasrust and a newer release can share a directory; one asking a newer reader is refused (`InvalidIndexError`: "Spool index version 5 was written by a newer dasrust, which this version (index version 4) cannot read. Upgrade dasrust, or give this version its own index.").
+dascore builds an index of an older version again and refuses a newer one. dasrust's index records, beside its version, the oldest version that reads and writes it (`meta_data.min_reader_version`). An index of version 3, the last before the Rust API shared the file, is added to in place: the columns and the index version 4 adds, in one write transaction, its rows, row ids and first-update mark kept, so its open reads no file, and its first update reads each file again, once, to record which reader read it (above). On Windows its ids are not dascore's until that update: dasrust 0.0.1 hashed them from each path's verbatim form (`\\?\C:\data\a.h5`). The Rust API's update leaves the rows it keeps for dasrust's to read again. A file that cannot be read in that update, as one another program holds may not be on Windows, loses its rows, as a changed one does, until it changes or `update(retry_unreadable=True)` reads it. One that cannot be written, its file or folder read-only, is read as it stands, nothing added, the columns version 4 adds read as NULL. An older one is built again as dascore's is. A newer index whose `min_reader_version` is 4 or older is read and written as it is, its later columns left be, so dasrust and a newer release can share a directory; one asking a newer reader is refused (`InvalidIndexError`: "Spool index version 5 was written by a newer dasrust, which this version (index version 4) cannot read. Upgrade dasrust, or give this version its own index.").
 
 Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals`, and `crates/dasrust-core/src/index/conn.rs`'s `an_index_of_version_3_is_added_to_in_place` and `a_newer_index_this_version_reads_is_read_and_written_as_it_is`.
+
+### Two Windows paths are taken otherwise
+
+On Windows, dasrust gives a file the ids dascore gives it and takes the paths dascore takes, but for two:
+
+- A file whose whole path passes 260 characters, reached by a shorter one (a junction, a `subst` drive) where Windows' long paths are off: Python's `Path.resolve()` leaves the prefix `\\?\` on that path and the engine takes it off, so its `origin_id` and `data_id` differ.
+- `update(paths=["C:a.h5"])`, a path relative to a drive's current folder: dascore joins it to a spool's folder on that drive; dasrust refuses it as outside the folder (`ValueError`). `"a.h5"` names the file in both.
+
+Test: `tests/core/test_update_batches.py::TestPaths::test_a_path_relative_to_its_drive`; none pins the first, which needs that setting.
 
 ### An update of an index it cannot write names the index
 

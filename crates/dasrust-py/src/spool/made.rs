@@ -387,7 +387,7 @@ pub fn placed(py: Python<'_>, t: &Template, row: &Row<'_>) -> PyResult<Option<Pl
         k if k.chars().all(|c| c.is_ascii_digit()) => ("", k.parse().unwrap_or(0), k),
         k => (k, 0, k),
     };
-    let Ok(canonical) = std::fs::canonicalize(&row.path) else {
+    let Ok(canonical) = dasrust_core::path::canonical(&row.path) else {
         return Ok(None);
     };
     let place = stamp::Place {

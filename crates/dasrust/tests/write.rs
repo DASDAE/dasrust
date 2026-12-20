@@ -875,6 +875,27 @@ fn a_begin_time_float32_moves_goes_to_version_seven() {
 }
 
 #[test]
+fn sac_takes_a_source_id_its_codes_make() {
+    let written = |channel: &str, id: &str| {
+        let patch = trace(vec![0f32; 4], ["XX", "STA", "00", channel], START, hz(100));
+        let patch = patch.update_attrs([("source_id", id)]).unwrap();
+        patch.write_sac_to(&mut vec![], &Sac::default())
+    };
+    // as SAC's reader spells it, and miniSEED's
+    written("HHZ", "FDSN:XX_STA_00_H_H_Z").unwrap();
+    written("HZ", "FDSN:XX_STA_00_HZ").unwrap();
+    written("HZ", "FDSN:XX_STA_00_H_Z_").unwrap();
+    // another of the same codes
+    for (channel, id) in [
+        ("HHZ", "FDSN:custom:XX_STA_00_H_H_Z"),
+        ("HZ", "FDSN:custom:XX_STA_00_H_Z_"),
+    ] {
+        let refused = why(written(channel, id));
+        assert!(refused.contains("SAC holds the codes alone"), "{refused}");
+    }
+}
+
+#[test]
 fn sac_takes_counts_float32_holds() {
     let dir = Dir::new();
     let path = dir.file("out.sac");

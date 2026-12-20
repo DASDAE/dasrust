@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use dasrust_core::io::decline::Decline;
 use dasrust_core::io::file::File;
-use dasrust_core::io::kernels::found::{self, Constant, Ctx, NameSet, Named, Snap};
+use dasrust_core::io::kernels::found::{self, Constant, Ctx, NameSet, Named, Snap, Warned};
 use dasrust_core::io::kernels::{self, Kernel};
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{OnChange, Source, Stored};
@@ -119,13 +119,15 @@ fn unsupported(path: &Path, why: String) -> Error {
 }
 
 /// What a read finds in a file: the format and version it was read as,
-/// its patches, and whether it kept a unit string as stated, which the
-/// units core leaves to pint, so dascore may spell it otherwise.
+/// its patches, what of the file no patch holds, and whether it kept a unit
+/// string as stated, which the units core leaves to pint, so dascore may
+/// spell it otherwise.
 #[cfg_attr(not(feature = "index"), allow(dead_code))]
 pub(crate) struct Read {
     pub format: &'static str,
     pub version: String,
     pub found: Vec<Found>,
+    pub left_out: Option<String>,
     pub unproven: bool,
 }
 
@@ -225,11 +227,12 @@ fn read_as(
         .ok_or_else(|| unsupported(path, format!("{name} {version} is no reader dascore has")))?;
     let unproven = Cell::new(false);
     let default = reader_snap(reader.snap);
-    let found =
+    let (found, warned) =
         found_in(kernel, file, reader.snap, shift, &unproven).map_err(|why| Error::Declined {
             path: path.to_path_buf(),
             why: why.0,
         })?;
+    let mut left_out = warned.into_iter().filter(|(_, site)| site.is_none());
     let reader = (name, version.as_str());
     let count = found.patches.len();
     let mut out = Vec::with_capacity(count);
@@ -272,6 +275,7 @@ fn read_as(
         format: name,
         version,
         found: out,
+        left_out: left_out.next().map(|(why, _)| why),
         unproven: unproven.get(),
     })
 }
@@ -302,14 +306,15 @@ fn reader_snap(snap: Snapped) -> SnapNames {
 /// dascore's default `max_index_runs`, unit text spelled as dascore spells it
 /// (`get_quantity_str`) and TDMS's names in the order dascore states them.
 /// Text the units core leaves to pint, or whose quantity pint may not hash,
-/// is kept as stated, and `unproven` set.
+/// is kept as stated, and `unproven` set. Beside it the warnings dascore's
+/// reader or dasrust's Python gives.
 fn found_in(
     kernel: &dyn Kernel,
     file: &File,
     snap: Snapped,
     shift: &Shift,
     unproven: &Cell<bool>,
-) -> std::result::Result<found::Found, Decline> {
+) -> std::result::Result<(found::Found, Warned), Decline> {
     let mut reads = Reads::default();
     let mut units = |text: &str| {
         let spelled = match units::spelling(text, &mut reads) {
@@ -344,7 +349,8 @@ fn found_in(
         warned: vec![],
         held: false,
     };
-    kernels::found(kernel, file, &mut ctx)
+    let found = kernels::found(kernel, file, &mut ctx)?;
+    Ok((found, ctx.warned))
 }
 
 /// The names of a dascore constant a kernel holds a copy of.
@@ -476,7 +482,8 @@ mod tests {
         let (name, version) = detect(&file, &path).unwrap().unwrap();
         let kernel = kernels::kernel(name, &version).unwrap();
         let snap = reader_of(name, &version).unwrap().snap;
-        let found = found_in(kernel, &file, snap, &Shift::default(), &Cell::new(false)).unwrap();
+        let (found, _) =
+            found_in(kernel, &file, snap, &Shift::default(), &Cell::new(false)).unwrap();
         let patch = &found.patches[0];
         let stored = stored(&file, (name, &version), patch, (0, 1), "").unwrap();
         let dense = fill(&recipe(stored, patch).unwrap(), &load::NATIVES).unwrap();

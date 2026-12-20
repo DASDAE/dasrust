@@ -38,7 +38,8 @@ pub struct Native {
     pub scanned: usize,
     /// What the walk could not read, and why.
     pub unwalked: Vec<Skipped>,
-    /// Why each unit scanned without a patch gave none.
+    /// Why each unit scanned without a patch gave none, and what was left
+    /// out of each that gave some.
     pub unread: Vec<Skipped>,
     /// The `max_shift` it reads under; None where the index records a snap
     /// no kernel reads under, so it reads no file and leaves each to
@@ -53,6 +54,12 @@ pub struct Native {
 /// which the index records as `snap`.
 pub fn under_snap(snap: &str) -> String {
     format!("its index reads files under snap={snap}, which only dascore's readers read under")
+}
+
+/// Why a file read gave no patch.
+pub fn no_patch(read: read::Read) -> String {
+    let left_out = read.left_out;
+    left_out.unwrap_or_else(|| "it holds no patch".into())
 }
 
 impl Native {
@@ -110,23 +117,28 @@ impl Host for Native {
         let reads = pool::each(units.len(), |k| read::file(&units[k].abs, false, &shift));
         let mut out = vec![];
         for (unit, read) in units.iter().zip(reads) {
+            let mut left_out = None;
             // a record the engine cannot make skips its unit as a read would
             let made = match read {
-                Ok(read) if read.found.is_empty() => Err("it holds no patch".to_string()),
+                Ok(read) if read.found.is_empty() => Err(no_patch(read)),
                 Ok(_) if self.shift.is_none() => Err(under_snap(&self.snap)),
-                Ok(read) => {
+                Ok(mut read) => {
+                    left_out = read.left_out.take();
                     let pairs = self.pairs(&unit.rel)?;
                     records::source(unit, read, pairs).map_err(|e| e.to_string())
                 }
                 Err(e) => Err(e.to_string()),
             };
-            match made {
-                Ok(source) => out.push(source),
-                Err(why) => self.unread.push(Skipped {
-                    path: unit.abs.clone(),
-                    why,
-                }),
-            }
+            let (why, partly) = match made {
+                Ok(source) => {
+                    out.push(source);
+                    (left_out, true)
+                }
+                Err(why) => (Some(why), false),
+            };
+            let path = unit.abs.clone();
+            let skipped = why.map(|why| Skipped { path, why, partly });
+            self.unread.extend(skipped);
         }
         Ok(out)
     }
@@ -148,6 +160,7 @@ impl Host for Native {
         self.unwalked.push(Skipped {
             path: path.to_path_buf(),
             why: why.to_string(),
+            partly: false,
         });
         Ok(())
     }

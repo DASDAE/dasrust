@@ -146,10 +146,13 @@ class TestUnits:
                 client.shutdown()
 
 
+WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Windows' paths")
+
+
 class TestPaths:
     """An update of the paths it is given."""
 
-    @pytest.mark.skipif(sys.platform != "win32", reason="paths differ by case")
+    @WINDOWS
     def test_a_folder_in_another_case(self, tmp_path):
         """Windows takes a path whatever its case, so one under the spool's
         folder is, however the folder is spelled.
@@ -163,6 +166,20 @@ class TestPaths:
             return len(spool), list(spool.get_contents()["source_path"])
 
         both(update)
+
+    @WINDOWS
+    def test_a_path_relative_to_its_drive(self, tmp_path):
+        """`C:sub` is refused as outside a spool's folder on that drive, where
+        dascore joins the two.
+        """
+        patch = dascore.get_example_patch()
+        for dc in (dascore, dasrust):
+            patch.io.write(tmp_path / dc.__name__ / "sub" / "a.h5", "DASDAE")
+        given = f"{tmp_path.drive}sub"
+        theirs = dascore.spool(tmp_path / "dascore")
+        assert len(theirs.update(paths=[given], progress=None)) == 1
+        with pytest.raises(ValueError, match="is not inside the spool directory"):
+            dasrust.spool(tmp_path / "dasrust").update(paths=[given], progress=None)
 
 
 class TestInterrupted:

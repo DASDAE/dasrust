@@ -175,12 +175,10 @@ class TestMiniSeed:
             {"sequence": b"00000a"},
             {"quality": b"X"},
             {"reserved": b"!"},
-            {"station": b"     "},
             {"station": b"st01 "},
             {"channel": b"H  "},
             {"channel": b"   "},
             {"channel": b"H S"},
-            {"network": b"  "},
             {"time": struct.pack(">HHBBBBH", 1899, 33, 4, 5, 6, 0, 789)},
             {"time": struct.pack(">HHBBBBH", 2024, 367, 4, 5, 6, 0, 789)},
             {"time": struct.pack(">HHBBBBH", 2024, 33, 24, 5, 6, 0, 789)},
@@ -211,6 +209,15 @@ class TestMiniSeed:
         path.write_bytes(_mseed2(**edits))
         assert _same(path, file_format="MSEED") is not None
         _same(path)
+
+    def test_registry_files_taken(self):
+        """No registry file but the miniSEED one is taken for miniSEED."""
+        taken = [
+            name
+            for name in fetcher.registry
+            if _engine.native_format(fetch(name), "MSEED") not in (None, "unknown")
+        ]
+        assert taken == ["etna_9n_3chan_10s.mseed"]
 
     @pytest.mark.parametrize("head", [b"MS\x03", b"MS\x02", b"MS"])
     def test_version_3(self, tmp_path, head):

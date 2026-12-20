@@ -196,14 +196,20 @@ class TestMseed:
             obspy.read(str(path), format="MSEED")
 
     def test_blank_codes(self, tmp_path):
-        """A blank network is written; the readers' detection of version 2
-        asks for one, so dascore reads it when told the format.
+        """A blank network is written, and read under any name; dascore's
+        detection of version 2 asks for one, so it reads it when told the
+        format.
         """
         path = tmp_path / "out.mseed"
         patch = traces(samples("int32")).update_coords(network=("channel", [""]))
         API.write_mseed(patch, path)
         assert obspy.read(str(path))[0].id == ".STA.00.HHZ"
         same(dc.read(path, file_format="MSEED", file_version="2")[0], patch)
+        same(dasrust.read(path)[0], patch)
+        named = tmp_path / "named"
+        path.rename(named)
+        assert API.get_format(named) == ("MSEED", "2")
+        assert [read["shape"] for read in API.read(named)] == [patch.shape]
         API.write_mseed(patch, path, version=3)
         for read in readers(path):
             same(read, patch)

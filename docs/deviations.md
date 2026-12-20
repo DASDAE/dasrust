@@ -925,6 +925,12 @@ Records join into a trace where dascore joins them: where one starts within a na
 
 Test: `tests/io/test_mseed.py::TestRates`.
 
+### A MiniSEED 2 file may lack a station or a network
+
+dascore takes a file for MiniSEED 2 where its first record has a station and a network, and a channel or none. SEED pads a code that is absent with spaces, and files of synthetic data, of a temporary network or converted from another format often have no network, so dascore's `read` of one raises `UnknownFiberFormatError`, though its reader reads the file when told its format and version, and an index of a directory leaves the file out. dasrust's detector takes a blank station or network as dascore's takes a blank channel, the rest of the header judged as before, and the codes are read empty. The Rust API finds such a file under any name. The Python package does in `get_format`, `read`, `scan` and an index, where the file is named `.mseed`, `.msd` or `.miniseed`. It leaves a file of another name to dascore's detection, as it does an index under a stated snap or with a client, and the functions of `dasrust.io`, and these refuse the file as before. An index that left one out takes it at `update(retry_unreadable=True)`.
+
+Tests: `tests/io/test_mseed.py::TestWritten::test_blank_codes`, `tests/rust_api/test_write.py::TestMseed::test_blank_codes`.
+
 ### A file mid-write is read as it is on disk
 
 h5py's file locking refuses a file another process holds open for writing; the engine sees a writer's mark only from superblock version 2 on, so a version 0 file being written is read as it stands. Not pinned by a test: it needs a second process holding the file open.

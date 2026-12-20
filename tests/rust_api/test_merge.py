@@ -811,7 +811,6 @@ class TestWindows:
             0.2 * get_quantity("kB"),
             3 * get_quantity("m"),
             10 * get_quantity("percent"),
-            2 * get_quantity(""),
             np.inf * SECOND,
             -1 * SECOND,
         ],

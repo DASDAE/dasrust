@@ -338,6 +338,12 @@ dascore's iteration of a spool skips each member whose read raises `MissingPatch
 
 Tests: `tests/rust_api/test_index.py::TestSelect::test_a_member_a_selection_empties`, `::test_a_member_its_file_no_longer_holds`, `::test_a_member_of_a_rewritten_file` and `::test_a_member_whose_file_is_of_another_format`.
 
+### A merge groups by a text coordinate too
+
+dascore's `chunk(group=...)` takes attrs, and refuses another name no patch holds as one ("group attribute(s) ['station'] do not exist on any patch in the spool."). A miniSEED patch names its station along `channel` alone, so stations whose records start within a fifth of a sample of each other merge there as pieces of one recording, their overlap kept once. The Rust API's `Merge::group` takes such a coordinate's name too: members merge where they hold the same labels in the same order, all of a patch's as one. A name that is an attr of some members and a coordinate of others parts them by both. The Python package's `chunk` takes what dascore's does.
+
+Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `::patches_of_several_stations_merge_by_all_their_labels` and `::labels_and_attrs_group_together`, `crates/dasrust/tests/index.rs::files_of_several_stations_merge_by_their_labels`.
+
 ### A merge declines an output whose members it would convert
 
 dascore's planner places the rows of a dimension stated in units of one dimensionality in the units of the member lowest along it, keeping units of other dimensionalities in other outputs, and its assembly converts each member of an output to its output's units. The Rust API plans the same way, reading units with the core's table (`docs/design/units.md`), but converts no labels until L5: an output a member of which it would convert is refused as `Error::Unmerged` when that output is read, and the other outputs merge. Units spelled two ways that read as one quantity, as `m` beside `meter`, merge as dascore merges them. A unit string the core leaves to pint is declined when planning. Units whose magnitude the units themselves make (`km/2`, `m*2`), which the planner reads but the core leaves to pint otherwise, merge, but an output whose grid moves a label and whose members name their data is declined when read, since its id holds the units' quantity (`[0.5, "km"]` in dascore). A number before units (`2 m`) is read.

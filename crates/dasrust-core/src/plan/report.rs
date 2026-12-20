@@ -225,12 +225,13 @@ pub fn adopt(items: &[Item], cells: &[i64]) -> (Vec<f64>, Vec<bool>) {
 }
 
 /// Each item's cell label, as dense codes in order of first appearance:
-/// its kind, structure and sampling (`_cell_labels`).
+/// its kind, structure and sampling (`_cell_labels`), and where it is told
+/// `apart`, that code.
 pub fn cell_labels<T: Label>(
     rel: &Relation,
     read: &Read,
     items: &[Item],
-    group: &[String],
+    (group, apart): (&[String], &[i64]),
     sampling_tolerance: f64,
 ) -> Vec<i64> {
     let positions: Vec<usize> = items.iter().map(|x| x.pos).collect();
@@ -243,6 +244,7 @@ pub fn cell_labels<T: Label>(
     let mut keys = structure(rel, read, &positions);
     for (k, key) in keys.iter_mut().enumerate() {
         key.insert(0, Key::Ticks(kind[k], false));
+        key.extend(apart.get(positions[k]).map(|&code| Key::Ticks(code, false)));
     }
     let base = ngroup(&keys);
     let step: Vec<f64> = items.iter().map(|x| to_float(read, x.env.step)).collect();
@@ -418,9 +420,9 @@ fn cells(
     }
     let ticks = matches!(read.family, Some(Family::Time | Family::Dur));
     let codes = if ticks {
-        cell_labels::<i64>(rel, read, &items, group, args.sampling_tolerance)
+        cell_labels::<i64>(rel, read, &items, (group, &[]), args.sampling_tolerance)
     } else {
-        cell_labels::<f64>(rel, read, &items, group, args.sampling_tolerance)
+        cell_labels::<f64>(rel, read, &items, (group, &[]), args.sampling_tolerance)
     };
     let (steps, _) = adopt(&items, &codes);
     // cells by their least envelope, then what they state

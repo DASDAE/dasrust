@@ -222,16 +222,16 @@ impl Fit {
 
 /// What a row states of a text coordinate's labels: none held, one label
 /// they all are, or labels only its member tells.
-enum Stated<'r> {
+pub(crate) enum Stated<'r> {
     None,
     One(&'r str),
-    Unknown,
+    Unknown(&'r CoordCol),
 }
 
 /// What row `i` of a coordinate's text columns states; one label only
 /// where its text is the label's, not U+FFFD for a code point text cannot
 /// hold.
-fn stated<'r>(cols: &[&'r CoordCol], i: usize) -> Stated<'r> {
+pub(crate) fn stated<'r>(cols: &[&'r CoordCol], i: usize) -> Stated<'r> {
     let Some(col) = cols.iter().find(|c| c.held(i)) else {
         return Stated::None;
     };
@@ -240,10 +240,10 @@ fn stated<'r>(cols: &[&'r CoordCol], i: usize) -> Stated<'r> {
             let label = lo.value(i);
             match label == hi.value(i) && !label.contains(char::REPLACEMENT_CHARACTER) {
                 true => Stated::One(label),
-                false => Stated::Unknown,
+                false => Stated::Unknown(col),
             }
         }
-        _ => Stated::Unknown,
+        _ => Stated::Unknown(col),
     }
 }
 
@@ -447,7 +447,7 @@ impl Spool {
                 let this = match stated(cols, i) {
                     Stated::None => Fit::None,
                     Stated::One(label) => Fit::of(&[labels.matches(label)]),
-                    Stated::Unknown => {
+                    Stated::Unknown(_) => {
                         let made = match &mut member {
                             Some(made) => made,
                             None => member.insert(self.member(&rows, i)?),

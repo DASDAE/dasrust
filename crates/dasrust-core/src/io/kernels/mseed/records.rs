@@ -5,6 +5,7 @@
 //! Whatever pymseed would refuse, or the port might read otherwise than the
 //! C library, declines the file.
 
+use std::collections::BTreeSet;
 use std::io::Read;
 
 use libmseed::{ByteOrder, Encoding, FormatVersion, MsReader, NsTime, ParseFlags, Record, Samples};
@@ -144,16 +145,22 @@ fn refused(e: libmseed::Error) -> Decline {
     Decline::new(e.to_string())
 }
 
-/// The headers of a file's records holding samples, in file order;
-/// declined where pymseed raises reading the file whole (bytes not a
+/// The ids of the sources whose records hold samples at 0 Hz.
+pub type Unrated = BTreeSet<String>;
+
+/// The headers of a file's records holding samples, in file order, but for
+/// those at 0 Hz, whose samples have no times, and whose they are; declined
+/// where pymseed raises reading the file whole (bytes not a
 /// record, a record cut short, a bad CRC), or where a record is one the
 /// engine leaves to dascore.
-pub fn scan(file: &File) -> Result<Vec<Header>> {
+pub fn scan(file: &File) -> Result<(Vec<Header>, Unrated)> {
     let stream = Stream { file, at: 0 };
     let mut reader = MsReader::new(stream, ParseFlags::VALIDATE_CRC);
-    let mut out = vec![];
+    let (mut out, mut unrated) = (vec![], Unrated::new());
     while let Some(record) = reader.next_record().map_err(refused)? {
-        if let Some(header) = header(&record, reader.last_record_offset())? {
+        if record.sample_count > 0 && record.sample_rate_hz() == 0.0 {
+            unrated.insert(record.sid.clone());
+        } else if let Some(header) = header(&record, reader.last_record_offset())? {
             out.push(header);
         }
     }
@@ -162,7 +169,7 @@ pub fn scan(file: &File) -> Result<Vec<Header>> {
     if reader.position() != file.stat.size {
         return declined("bytes past the last record");
     }
-    Ok(out)
+    Ok((out, unrated))
 }
 
 /// A record's header, None where it holds no samples (which dascore

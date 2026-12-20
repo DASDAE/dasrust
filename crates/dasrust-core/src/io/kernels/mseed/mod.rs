@@ -19,14 +19,16 @@ use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
 use crate::values::{Column, CoordDType, DType, Num};
 use libmseed::Samples;
-use records::{Header, Kind, joined};
+use records::{Header, Kind, Unrated, joined};
 pub use records::{codes, source_id};
 use traces::{Group, Segment};
 
 /// A file's segments of records with samples, and the segments' groups,
-/// in group order, with the place of each key's group.
+/// in group order, with the place of each key's group; and whose samples
+/// are left out.
 struct Parsed {
     segments: Vec<Segment>,
+    unrated: Unrated,
     groups: Vec<Group>,
     keyed: HashMap<String, usize>,
 }
@@ -35,7 +37,13 @@ impl Parsed {
     /// The file's records parsed once while it is held, for its scan and
     /// every read of it.
     fn of(file: &File) -> Result<Arc<Parsed>> {
-        file.parsed(|file| Parsed::from(traces::segments(records::scan(file)?)?))
+        file.parsed(|file| {
+            let (headers, unrated) = records::scan(file)?;
+            Ok(Parsed {
+                unrated,
+                ..Parsed::from(traces::segments(headers)?)?
+            })
+        })
     }
 
     /// What a file of these segments is read as.
@@ -49,6 +57,7 @@ impl Parsed {
         }
         Ok(Parsed {
             segments,
+            unrated: Unrated::new(),
             groups,
             keyed,
         })
@@ -166,9 +175,22 @@ fn patch(
 }
 
 /// `_metadata_from_summaries`: each group's patch, in order of their first
-/// channels.
+/// channels. Records at 0 Hz, as a log's, are left out; dascore raises on
+/// them.
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let parsed = Parsed::of(file)?;
+    if !parsed.unrated.is_empty() {
+        let names: Vec<_> = parsed
+            .unrated
+            .iter()
+            .map(|id| codes(id).join("."))
+            .collect();
+        let msg = format!(
+            "records at 0 Hz, whose samples have no times, are left out: {}",
+            names.join(", "),
+        );
+        ctx.warned.push((msg, None));
+    }
     let channels = traces::channels(&parsed.segments);
     let mut patches = vec![];
     for group in &parsed.groups {
@@ -421,7 +443,7 @@ mod tests {
             raw[512 + 76..512 + 80].fill(0);
         };
         let (file, samples) = two_sources(&dir, broken);
-        let headers = records::scan(&file).unwrap();
+        let (headers, _) = records::scan(&file).unwrap();
         let first = headers[0].count;
         let second = first + headers[1].count;
         assert!(second < 1500);

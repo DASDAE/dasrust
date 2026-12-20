@@ -210,8 +210,9 @@ impl Spool {
     /// The files under a directory spool's directory that give it no
     /// member, and why: the folders the walk of the update that built or
     /// updated it could not list, where one ran, then, by path, the files no
-    /// native kernel read and those dascore indexed as a format none reads.
-    /// A memory spool has none.
+    /// native kernel read and those dascore indexed as a format none reads;
+    /// and those that update read and left a part of out (`partly`), as a
+    /// miniSEED file's records at 0 Hz. A memory spool has none.
     pub fn skipped(&self) -> Result<Vec<Skipped>> {
         self.0.source.skipped()
     }

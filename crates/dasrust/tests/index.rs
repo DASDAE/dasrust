@@ -12,6 +12,7 @@ use dasrust::{
     Coordinate, Decode, End, Error, Kind, Merge, Open, Patch, Query, Range, Spool, Tolerance,
     Value, coordinates, read,
 };
+use libmseed::{Encoding, FormatVersion, NsTime, PackOptions, Record, Samples};
 
 /// `tests/data/mseed_small.py` writes it: two stations of 300 samples at
 /// 100 Hz from 2024-01-02T03:04:05.5.
@@ -131,6 +132,36 @@ fn a_directory_opens_as_the_patches_its_files_hold() {
     assert_eq!(skipped.len(), 1);
     assert_eq!(skipped[0].path, dir.join("notes.txt"));
     assert!(skipped[0].why.contains("undecided"), "{}", skipped[0].why);
+}
+
+/// A digitizer's log is in no patch: its file is listed by the open that
+/// reads it, as a file of nothing else is by every open.
+#[test]
+fn what_a_file_is_read_without_is_listed() {
+    let dir = directory("left_out");
+    let mut log = Record::new("FDSN:XX_01_00_L_O_G", NsTime::from_nanos(MSEED_START));
+    log.samples = Some(Samples::Text(b"clock locked".to_vec()));
+    log.encoding = Some(Encoding::TEXT);
+    let options = PackOptions {
+        format: Some(FormatVersion::V2),
+        flush: true,
+        ..Default::default()
+    };
+    let raw = log.pack(&options).unwrap().concat();
+    fs::write(dir.join("log.mseed"), &raw).unwrap();
+    let waves = fs::read(MSEED).unwrap();
+    fs::write(dir.join("small.mseed"), [raw, waves].concat()).unwrap();
+    let listed = |spool: &Spool| -> Vec<(PathBuf, bool)> {
+        let of_logs = (spool.skipped().unwrap().into_iter())
+            .filter(|s| s.why.ends_with("times, are left out: XX.01.00.LOG"));
+        of_logs.map(|s| (s.path, s.partly)).collect()
+    };
+    let spool = Spool::open(&dir).unwrap();
+    assert_eq!(tags(&spool)[2..], ["XX.00.HHZ"]);
+    let logs = (dir.join("log.mseed"), false);
+    let both = [logs.clone(), (dir.join("small.mseed"), true)];
+    assert_eq!(listed(&spool), both);
+    assert_eq!(listed(&Spool::open(&dir).unwrap()), [logs]);
 }
 
 #[test]

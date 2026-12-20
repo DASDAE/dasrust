@@ -104,12 +104,16 @@ impl Decode {
 /// A file a directory's index holds no patch of, and why: the error a read
 /// of it gives, what kept the walk from reading it, the format dasrust's
 /// Python indexed it as, which no native kernel reads, or that dascore's
-/// reader read it.
+/// reader read it; or a file it holds the patches of, and what of the file is
+/// in none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Skipped {
     pub path: PathBuf,
     pub why: String,
+    /// Whether the file gave patches all the same, `why` saying what was
+    /// left out of it.
+    pub partly: bool,
 }
 
 /// A directory's index, as it stood when opened or updated.
@@ -255,7 +259,9 @@ impl Indexed {
     /// read, then, in path order, those no native kernel
     /// read, and those dasrust's Python read with dascore's reader or as a
     /// format none reads. A file the update did not scan is asked again why
-    /// it gave no patch, once: a spool's answer is the one it first gave.
+    /// it gave no patch, once: a spool's answer is the one it first gave. Of
+    /// those the update did scan, also each that gave patches, with what they
+    /// do not hold (`partly`).
     pub fn skipped(&self) -> Result<Vec<Skipped>> {
         if let Some(found) = self.skipped.get() {
             return Ok(found.clone());
@@ -265,8 +271,9 @@ impl Indexed {
     }
 
     fn find_skipped(&self) -> Result<Vec<Skipped>> {
-        let mut found = vec![];
-        let known: HashMap<&Path, &str> = (self.host.unread.iter())
+        let (partly, unread): (Vec<_>, Vec<_>) = self.host.unread.iter().partition(|s| s.partly);
+        let mut found: Vec<Skipped> = partly.into_iter().cloned().collect();
+        let known: HashMap<&Path, &str> = (unread.iter())
             .map(|s| (s.path.as_path(), s.why.as_str()))
             .collect();
         let shift = self.shift.clone().unwrap_or_default();
@@ -278,13 +285,17 @@ impl Indexed {
                                           patch"
                     .into(),
                 None => match read::file(&path, false, &shift) {
-                    Ok(read) if read.found.is_empty() => "it holds no patch".into(),
+                    Ok(read) if read.found.is_empty() => host::no_patch(read),
                     Ok(_) if self.shift.is_none() => host::under_snap(&self.dir.decode.0),
                     Ok(_) => "it held no patch when it was indexed".into(),
                     Err(e) => e.to_string(),
                 },
             };
-            found.push((stored, Skipped { path, why }));
+            found.push(Skipped {
+                path,
+                why,
+                partly: false,
+            });
         }
         let readable = read::readable();
         for (stored, format, version) in self.dir.hidden_sources()? {
@@ -298,11 +309,15 @@ impl Indexed {
                 ),
                 false => format!("it is {format} {version}, which needs dascore's reader"),
             };
-            found.push((stored, Skipped { path, why }));
+            found.push(Skipped {
+                path,
+                why,
+                partly: false,
+            });
         }
-        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found.sort_by(|a, b| a.path.cmp(&b.path));
         let mut out = self.host.unwalked.clone();
-        out.extend(found.into_iter().map(|f| f.1));
+        out.append(&mut found);
         Ok(out)
     }
 

@@ -337,14 +337,28 @@ pub fn codes(sid: &str) -> [String; 4] {
     [network, station, location, joined(&channel)]
 }
 
-/// The channel code a source id's band, source and subsource stand for:
-/// joined where each is one character or none, as `H_Z_` is `HZ`, where
-/// dascore joins three of one alone; else as the id spells it.
+/// The channel code of up to three characters that a source id's band,
+/// source and subsource spell, as `H_Z_` spells `HZ`, where dascore joins
+/// three characters alone; else as the id spells it. One character, or
+/// none, after a missing one (`H__Z`) is no such code's, so no two ids of
+/// one station have one code.
 pub fn joined(channel: &str) -> String {
-    let short = channel.matches('_').count() == 2 && channel.split('_').all(|part| part.len() < 2);
-    match short {
-        true => channel.replace('_', ""),
+    let code = channel.replace('_', "");
+    match code.chars().count() < 4 && spelling(&code) == channel {
+        true => code,
         false => channel.to_string(),
+    }
+}
+
+/// A channel code as a source id spells it: of up to three characters, its
+/// band, source and subsource, those it lacks empty.
+fn spelling(channel: &str) -> String {
+    let mut parts = channel.chars();
+    match [parts.next(), parts.next(), parts.next(), parts.next()] {
+        [band, source, sub, None] => [band, source, sub]
+            .map(|part| part.map(String::from).unwrap_or_default())
+            .join("_"),
+        _ => channel.to_string(),
     }
 }
 
@@ -360,13 +374,9 @@ fn spelled(sid: &str) -> [String; 4] {
 }
 
 /// The FDSN source id of a network, station, location and channel code, a
-/// channel of three characters its band, source and subsource.
+/// channel of up to three characters its band, source and subsource.
 pub fn source_id([network, station, location, channel]: [&str; 4]) -> String {
-    let mut parts = channel.chars();
-    let channel = match [parts.next(), parts.next(), parts.next(), parts.next()] {
-        [Some(band), Some(source), Some(sub), None] => format!("{band}_{source}_{sub}"),
-        _ => channel.to_string(),
-    };
+    let channel = spelling(channel);
     format!("FDSN:{network}_{station}_{location}_{channel}")
 }
 
@@ -455,7 +465,9 @@ mod tests {
         for (spelled, want) in [
             ("H_Z_", "HZ"),
             ("Z__", "Z"),
-            ("__Z", "Z"),
+            ("H__Z", "H__Z"),
+            ("_H_Z", "_H_Z"),
+            ("__Z", "__Z"),
             ("__", ""),
             ("HHZ", "HHZ"),
             ("HH_S_F", "HH_S_F"),

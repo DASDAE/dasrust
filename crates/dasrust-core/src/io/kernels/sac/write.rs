@@ -130,11 +130,13 @@ impl Held {
         Ok(held)
     }
 
-    /// Refuse a source id other than the one the reader makes of the codes.
+    /// Refuse a source id other than the one the reader makes of the codes,
+    /// but one of these codes, whose short channel (`H_Z_`) the reader
+    /// spells `HZ`.
     fn check_id(&self, codes: &Codes) -> Result<()> {
-        let read = source_id(&self.0);
+        let (read, held) = (source_id(&self.0), super::codes(&self.0));
         match &codes.source_id {
-            Some(sid) if *sid != read => refused(format!(
+            Some(sid) if *sid != read && mseed::codes(sid).each_ref() != held => refused(format!(
                 "its source id {sid:?} would be read back as {read:?}: SAC holds the codes alone, \
                  and is written without a source_id"
             )),

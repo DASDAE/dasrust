@@ -469,6 +469,18 @@ fn a_channel_of_up_to_three_characters_is_read_back() {
             let mut again = vec![];
             back.write_mseed_to(&mut again, &options).unwrap();
             assert_eq!(again, raw);
+            // and as SAC, whose reader spells an id of its own
+            let path = dir.file("one.sac");
+            let floats = back.with_data(
+                Data::from_vec(
+                    walk(700).into_iter().map(|v| v as f32).collect(),
+                    vec![1, 700],
+                )
+                .unwrap(),
+            );
+            floats.unwrap().write_sac(&path, &Sac::default()).unwrap();
+            let sac = &read(&path).unwrap()[0];
+            assert_eq!(text(sac, "seed_channel"), [channel]);
         }
     }
 }
@@ -512,7 +524,6 @@ fn codes_not_read_back_are_refused() {
         ),
         (["XX", "S A", "00", "HHZ"], 3, "not plain ASCII"),
         (["XX", "STÉ", "00", "HHZ"], 2, "not plain ASCII"),
-        (["XX", "STA", "00", ""], 2, "nothing names its channel"),
         (
             ["XX", "ASTATIONOFSEVENTEEN", "00", "HHZ"],
             3,

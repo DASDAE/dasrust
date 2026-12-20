@@ -163,14 +163,24 @@ fn start(header: &Header) -> Result<Num> {
     Ok(Num::ns(ns, relative))
 }
 
-/// `_source_id`: the FDSN source id of a header's codes.
-fn source_id(header: &Header) -> String {
-    mseed::source_id([
+/// A header's network, station, location and channel codes.
+fn codes(header: &Header) -> [&str; 4] {
+    [
         &header.network,
         &header.station,
         &header.location,
         &header.seed_channel,
-    ])
+    ]
+}
+
+/// `_source_id`: the FDSN source id of a header's codes, its channel taken
+/// apart where it has three characters alone.
+fn source_id(header: &Header) -> String {
+    let codes = codes(header);
+    match codes[3].chars().count() {
+        3 => mseed::source_id(codes),
+        _ => format!("FDSN:{}", codes.join("_")),
+    }
 }
 
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
@@ -195,12 +205,6 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     }
     let step = Step::Frac(header.delta.exact()?);
     let time = build::sampled(start(&header)?, step, header.npts, None)?;
-    let codes = [
-        &header.network,
-        &header.station,
-        &header.location,
-        &header.seed_channel,
-    ];
     let along = |name, label: &str| -> Result<_> {
         Ok((name, Some("channel"), text_coord(&[label.to_string()])?))
     };
@@ -217,7 +221,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         &["channel", "time"],
         ctx.limit,
     )?;
-    let tag = codes.map(String::as_str).join(".");
+    let tag = codes(&header).join(".");
     Ok(Found {
         patches: vec![Patch {
             coords,

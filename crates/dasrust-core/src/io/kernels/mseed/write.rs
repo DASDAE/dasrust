@@ -132,9 +132,13 @@ impl Layout {
 /// the codes would not be read back from it as they are, or the version
 /// does not hold them.
 pub fn source_id(codes: &Codes, version: u8) -> Result<String> {
+    // a channel that dascore's readers leave as an id spells it, `H_Z_`, is
+    // the code it spells
+    let mut codes = codes.clone();
+    codes.codes[3] = codes.codes[3].take().map(|c| records::joined(&c));
     let sid = match &codes.source_id {
         Some(sid) => sid.clone(),
-        None => made(codes)?,
+        None => made(&codes)?,
     };
     if sid.len() > SOURCE_ID {
         return refused(format!(
@@ -170,7 +174,7 @@ pub fn source_id(codes: &Codes, version: u8) -> Result<String> {
 /// it.
 fn made(codes: &Codes) -> Result<String> {
     let held = codes.plain();
-    let [network, station, location, channel] = held;
+    let [.., channel] = held;
     for (name, code) in Codes::NAMES.iter().zip(&held[..3]) {
         if code.contains(['_', ':']) {
             return refused(format!(
@@ -195,31 +199,12 @@ fn made(codes: &Codes) -> Result<String> {
              nor band_source_subsource codes"
         ));
     }
-    Ok(records::source_id([
-        network,
-        station,
-        location,
-        &spelling(channel),
-    ]))
-}
-
-/// A channel code as a source id spells it: one of up to three characters
-/// its band, source and subsource, those it lacks empty.
-fn spelling(channel: &str) -> String {
-    let mut held = channel.chars();
-    match [held.next(), held.next(), held.next(), held.next()] {
-        [band, source, sub, None] => {
-            let part = |code: Option<char>| code.map(String::from).unwrap_or_default();
-            [band, source, sub].map(part).join("_")
-        }
-        _ => channel.to_string(),
-    }
+    Ok(records::source_id(held))
 }
 
 /// Refuse codes longer than version 2's fields, and a source id that is
 /// not the one they make, which is the one read back.
 fn held_by_two(sid: &str, read: &[String; 4]) -> Result<()> {
-    let [network, station, location, channel] = read;
     for ((name, code), most) in Codes::NAMES.iter().zip(read).zip(CODES) {
         if code.len() > most {
             return refused(format!(
@@ -227,7 +212,7 @@ fn held_by_two(sid: &str, read: &[String; 4]) -> Result<()> {
             ));
         }
     }
-    if records::source_id([network, station, location, &spelling(channel)]) != sid {
+    if records::source_id(read.each_ref().map(String::as_str)) != sid {
         return refused(format!(
             "version 2 holds the codes of its source id {sid:?}, not the id; version 3 holds it"
         ));
@@ -738,10 +723,20 @@ mod tests {
         assert_eq!(source_id(&codes("HZ"), 2).unwrap(), "FDSN:XX___H_Z_");
         assert_eq!(source_id(&codes("Z"), 3).unwrap(), "FDSN:XX___Z__");
         assert_eq!(source_id(&codes(""), 2).unwrap(), "FDSN:XX_____");
-        // read back as the three characters it spells
+        // spelled as an id spells them, as dascore's readers leave a short one
+        assert_eq!(source_id(&codes("H_H_Z"), 3).unwrap(), "FDSN:XX___H_H_Z");
+        for version in [2, 3] {
+            let stated = Codes {
+                source_id: Some("FDSN:XX___H_Z_".into()),
+                ..codes("H_Z_")
+            };
+            assert_eq!(source_id(&stated, version).unwrap(), "FDSN:XX___H_Z_");
+            assert_eq!(source_id(&codes("Z__"), version).unwrap(), "FDSN:XX___Z__");
+        }
+        // a channel of none is one, but not where no code states it
         assert!(matches!(
-            source_id(&codes("H_H_Z"), 3),
-            Err(Unwritten::Refused(why)) if why.contains("read back as \"HHZ\"")
+            source_id(&Codes::default(), 2),
+            Err(Unwritten::Refused(why)) if why.starts_with("nothing names its channel")
         ));
         let stated = Codes {
             source_id: Some("XFDSN:other".into()),

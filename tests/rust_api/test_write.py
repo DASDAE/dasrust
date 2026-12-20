@@ -220,10 +220,12 @@ class TestMseed:
         """
         source, path = tmp_path / "in.mseed", tmp_path / "out.mseed"
         source.write_bytes(MSEED[case]())
-        first = dc.read(source)[0]
         if refused(API.write_mseed, source, path, "miniSEED", version, case):
             return
-        for read in readers(path):
+        # each library's, as a channel of fewer than three characters is
+        # `HS` to one and `H_S_` to the other
+        for read, lib in zip(readers(path), (dasrust, dc), strict=True):
+            first = lib.read(source)[0]
             same(read, first)
             for name in ("sample_rate", "mseed_publication_version"):
                 assert getattr(read.attrs, name) == getattr(first.attrs, name)

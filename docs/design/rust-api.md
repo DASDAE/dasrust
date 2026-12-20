@@ -242,6 +242,7 @@ The formats are the core's, beside their readers (`io::kernels::mseed::write`, `
 
 **What is not read back.** The samples, times and codes are read as they were, but for these:
 
+- the identifier of a channel of fewer than three characters in SAC, which holds the codes alone: `HZ` of `FDSN:XX_STA_00_H_Z_` is read with `FDSN:XX_STA_00_HZ`. A `seed_channel` spelled as an identifier spells it (`H_Z_`, as dascore reads it) is written to miniSEED as the code, `HZ`;
 - channel numbers and their order: a read numbers a file's sources from 0 by station and source id;
 - grouping: miniSEED is read into a patch for each network, location and channel code, with a row a station; a source's contiguous members are read as one stretch where they share a step, an encoding and a type; members that overlap are read in pieces, every sample there;
 - sample types: integers are read as int32 in miniSEED and as float32 in SAC, and stations of one network, location and channel code whose types differ, such as int32 and float32, as one float64 patch of the same values;

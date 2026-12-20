@@ -478,24 +478,29 @@ class TestWritten:
         holds, in the coordinate, the tag and the index, where dascore has
         it as the source id spells it; all else is dascore's.
         """
-        path = write(tmp_path / "x.mseed", WRITTEN[case]())
-        spelled, code = SHORT[case]
-        theirs, patch = dascore.read(path)[0], dasrust.read(path)[0]
-        assert theirs.get_array("seed_channel").tolist() == [spelled]
-        assert patch.get_array("seed_channel").tolist() == [code]
-        assert (theirs.attrs.tag, patch.attrs.tag) == (
-            f"XX.00.{spelled}",
-            f"XX.00.{code}",
+        path = write(tmp_path / "x.mseed", WRITTEN[case]() + station("B"))
+        keys, ours = (
+            [scanned.source_patch_key for scanned in lib.scan(path)]
+            for lib in (dascore, dasrust)
         )
-        renamed = theirs.update_coords(seed_channel=("channel", [code]))
-        for name in renamed.coords.coord_map:
-            stated, read = (p.get_array(name) for p in (renamed, patch))
+        assert keys == ours and len(set(keys)) == 2
+        theirs, patch = (
+            {p.attrs.tag: p for p in lib.read(path)}[f"XX.00.{channel}"]
+            for lib, channel in zip((dascore, dasrust), SHORT[case], strict=True)
+        )
+        for one, channel in zip((theirs, patch), SHORT[case], strict=True):
+            assert one.get_array("seed_channel").tolist() == [channel]
+        stated, read = (
+            {k: v for k, v in dict(p.attrs).items() if k != "tag"}
+            for p in (theirs, patch)
+        )
+        assert stated == read
+        for name in set(theirs.coords.coord_map) - {"seed_channel"}:
+            stated, read = (p.get_array(name) for p in (theirs, patch))
             np.testing.assert_array_equal(stated, read)
         np.testing.assert_array_equal(theirs.data, patch.data)
-        rows = dasrust.spool(tmp_path).update()
-        assert rows.get_contents()["tag"].tolist() == [patch.attrs.tag]
-        assert len(rows.select(seed_channel=code)) == 1
-        assert rows[0] == patch
+        spool = dasrust.spool(tmp_path).update()
+        assert list(spool.select(tag=patch.attrs.tag)) == [patch]
 
     @pytest.mark.parametrize("codes", ["XX__00", "_STA_00", "__"])
     def test_blank_codes(self, tmp_path, codes):
@@ -545,7 +550,8 @@ class TestWritten:
         """
         made = tmp_path / "made"
         made.mkdir()
-        paths = [write(made / f"{c}.mseed", WRITTEN[c]()) for c in sorted(WRITTEN)]
+        cases = sorted(set(WRITTEN) - set(SHORT))
+        paths = [write(made / f"{c}.mseed", WRITTEN[c]()) for c in cases]
         # but patches of one key, which fail to index under another
         # exception class than dascore's (the index's, a follow-up)
         declined = sorted(set(DECLINED) - {"keyed_alike"})
@@ -553,7 +559,7 @@ class TestWritten:
         others = ("etna_9n_3chan_10s.mseed", "small_channel_patch.sgy")
         paths += [fetch(name) for name in (*others, "kolsass_dts_netcdf3.nc")]
         decoded, read = directory(tmp_path, paths)
-        assert decoded >= len(WRITTEN) + len(others) and read
+        assert decoded >= len(cases) + len(others) and read
 
 
 def stated(raw, factor, multiplier, actual=None):

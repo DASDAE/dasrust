@@ -44,6 +44,15 @@ pub fn alone<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Whether this thread is of a pool: one that waits for another thread
+/// takes no jobs, also not those the other waits for.
+pub fn worker() -> bool {
+    #[cfg(threaded)]
+    return rayon::current_thread_index().is_some();
+    #[cfg(not(threaded))]
+    false
+}
+
 /// Whether a kernel splits `n` items across the pool: past `PARALLEL`,
 /// outside a job kept to its thread, and where the pool has threads to
 /// split them across, started (rayon's own pool would take them otherwise).

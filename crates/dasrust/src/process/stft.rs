@@ -250,6 +250,9 @@ impl Patch {
         }
         let starts = held.coord(&format!("_tile_index_{dim}"))?;
         let starts = starts.labels()?.f64_values().into_owned();
+        if starts.len() != held.coord(&dim)?.length()? {
+            return Err(uncut("has not one start for each window"));
+        }
         let made = dtype_of(self.data().number()?.real());
         stackable(self.shape())?;
         let places = op

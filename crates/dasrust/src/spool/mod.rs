@@ -300,7 +300,7 @@ impl Spool {
         }
         #[cfg(feature = "index")]
         if let Some(updated) = self.0.source.updated() {
-            return Ok(updated?.set_backend(self.1));
+            return Ok(updated?.on(self.1));
         }
         Ok(self.clone())
     }
@@ -315,9 +315,9 @@ impl Spool {
         Spool(Arc::new(inner), None)
     }
 
-    /// This spool handing out its patches on `backend`, or as they are with
-    /// None, as a spool is made (`Spool.set_backend`). What is made of it, by
-    /// a selection, a merge or an update, is on the same backend. On
+    /// This spool handing out its patches on `backend` (`Spool.set_backend`),
+    /// where one just made gives each on its own. What is made of it, by a
+    /// selection, a merge or an update, is on the same backend. On
     /// `Backend::Lazy` a patch's methods wait until its samples are first
     /// used, so a step over every member of a spool computes none, and each
     /// is computed, and let go, as a loop reaches it.
@@ -335,8 +335,13 @@ impl Spool {
     /// assert_eq!(demeaned.view::<f64>()?[[0]], -1.0);
     /// # Ok::<(), dasrust::Error>(())
     /// ```
-    pub fn set_backend(&self, backend: impl Into<Option<Backend>>) -> Spool {
-        Spool(self.0.clone(), backend.into())
+    pub fn set_backend(&self, backend: Backend) -> Spool {
+        self.clone().on(Some(backend))
+    }
+
+    /// This spool handing out its patches as another does.
+    fn on(self, backend: Option<Backend>) -> Spool {
+        Spool(self.0, backend)
     }
 
     /// The backend the spool hands out its patches on, None where it hands
@@ -402,14 +407,19 @@ impl Spool {
         let rows = self.realized()?;
         let alone = rows.len() >= pool::threads();
         let loaded = pool::each(rows.len(), |k| {
-            let load = || self.member(&rows, k)?.load();
+            let member = || self.member(&rows, k);
             match alone {
-                true => pool::alone(load),
-                false => load(),
+                true => pool::alone(|| member()?.load()),
+                false => match member()? {
+                    waiting if waiting.is_pending() => Ok(waiting),
+                    member => member.load(),
+                },
             }
         });
         (loaded.into_iter())
             .filter(|made| !matches!(made, Err(e) if missing(e)))
+            // few that wait for a step: one after another, each on all threads
+            .map(|made| made?.load())
             .collect()
     }
 
@@ -434,7 +444,7 @@ impl Spool {
     /// §2.7).
     pub fn merge_with(&self, dim: &str, options: &Merge) -> Result<Spool> {
         let (merged, rows) = crate::merge::merged(self, dim, options)?;
-        Ok(Spool::based(Arc::new(merged), rows).set_backend(self.1))
+        Ok(Spool::based(Arc::new(merged), rows).on(self.1))
     }
 
     /// The spool of the members these queries select (`Spool.select`): a
@@ -526,7 +536,7 @@ impl Spool {
             paths.push(rows.rows.source_path.value(i));
         }
         let rows = memory::rows(&patches, &paths)?;
-        Ok(Spool::based(Arc::new(Patches(patches)), rows).set_backend(self.1))
+        Ok(Spool::based(Arc::new(Patches(patches)), rows).on(self.1))
     }
 
     /// This spool over another view of its patches, their members taking
@@ -610,7 +620,7 @@ impl Spool {
         let source = Restated {
             spool: self.clone(),
         };
-        Ok(Spool::based(Arc::new(source), restated).set_backend(self.1))
+        Ok(Spool::based(Arc::new(source), restated).on(self.1))
     }
 
     fn narrowed(&self, narrowing: Narrowing) -> Spool {

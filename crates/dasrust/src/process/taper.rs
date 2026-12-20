@@ -9,12 +9,13 @@ use dasrust_core::kernels::samples::Ramps;
 use dasrust_core::kernels::tapers::Window;
 use dasrust_core::values::Num;
 
-use super::along::bound;
+use super::along::{along, bound};
 use super::amount::Amount;
 use super::call::{Arg, Call};
 use super::interpolate::numbers;
 use super::rate::unsegmented;
 use super::refused;
+use crate::data::dtype_of;
 use crate::error::Result;
 use crate::patch::Patch;
 
@@ -157,21 +158,23 @@ impl Patch {
         {
             return Err(refused(Kind::Parameter, "Taper windows cannot overlap"));
         }
-        let ramp = |samples: i64| options.window.ramp(samples as usize);
-        let head = start.map_or(vec![], ramp);
-        let mut tail = stop.map_or(vec![], |at| ramp(length as i64 - at));
-        tail.reverse();
+        let (window, length) = (options.window, length as i64);
+        let ramps = move || {
+            let ramp = |samples: i64| window.ramp(samples as usize);
+            let head = start.map_or(vec![], ramp);
+            let mut tail = stop.map_or(vec![], |at| ramp(length - at));
+            tail.reverse();
+            Ramps { head, tail }
+        };
         let call = Call::new("taper", "1.0").given(dim, edges.arg()).option(
             "window_type",
             options.window.name(),
             Window::default().name(),
         );
-        self.along(
-            self.attrs(),
-            &call,
-            axis,
-            Along::Taper(Ramps { head, tail }),
-        )
+        let (coords, made) = (self.coords().clone(), dtype_of(self.data().float()?));
+        self.processed(self.attrs(), coords, &call, made, move |data| {
+            along(data, axis, &Along::Taper(ramps()))
+        })
     }
 }
 

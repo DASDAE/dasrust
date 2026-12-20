@@ -4,7 +4,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use dasrust::{Attrs, Backend, Data, Patch, Ratio, Result, exact_time, manager, range};
+use dasrust::{Attrs, Backend, Data, Decimate, Patch, Ratio, Result, exact_time, manager, range};
 
 /// The system's allocator, counting the bytes held and the most ever held.
 struct Counting;
@@ -79,6 +79,38 @@ fn a_chain_holds_a_step_at_a_time() {
     assert!(run < 2.2, "{run} arrays at the peak");
     let again = peak(|| drop(made.load().unwrap()));
     assert!(again < 0.01, "{again} arrays for what is held");
+    for (name, step) in heavy() {
+        let held = HELD.load(Relaxed);
+        let made = step(&patch.set_backend(Backend::Lazy)).unwrap();
+        assert!(made.is_pending(), "{name}");
+        let waits = (HELD.load(Relaxed) - held) as f64 / (8 * SAMPLES) as f64;
+        assert!(waits < 0.01, "{name}: {waits} arrays while it waits");
+    }
+    // one sample of a step does not keep the others
+    let held = HELD.load(Relaxed);
+    let one = patch.set_backend(Backend::Lazy).demean("time").unwrap();
+    let whole = Decimate::default().filter(None);
+    let one = one.decimate("time", SAMPLES, &whole).unwrap();
+    one.load().unwrap();
+    let keeps = (HELD.load(Relaxed) - held) as f64 / (8 * SAMPLES) as f64;
+    assert!(keeps < 0.01, "{keeps} arrays kept for one sample");
+}
+
+type Method = (&'static str, fn(&Patch) -> Result<Patch>);
+
+/// Methods that work with weights, positions or a window as long as the
+/// patch, which none is to hold until it runs.
+fn heavy() -> Vec<Method> {
+    vec![
+        ("interpolate", |p| p.interpolate("time", None)),
+        ("resample", |p| {
+            p.resample("time", (0.0123, "s"), &Default::default())
+        }),
+        ("decimate", |p| {
+            p.decimate("time", 2, &Decimate::default().filter(None))
+        }),
+        ("taper", |p| p.taper("time", 0.5, &Default::default())),
+    ]
 }
 
 /// The peaks that `docs/design/rust-api.md` (2.11) states.

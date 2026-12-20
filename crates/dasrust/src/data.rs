@@ -9,10 +9,11 @@
 //! cache, and runs once, when they are first viewed or loaded.
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::fmt::Debug;
 use std::panic::AssertUnwindSafe;
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use arrow_buffer::{Buffer, MutableBuffer};
 use dasrust_core::error::{Error as CoreError, Kind};
@@ -29,7 +30,7 @@ use dasrust_core::lazy::join;
 use dasrust_core::lazy::output;
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{Memory, Region, Source};
-use dasrust_core::pool::locked;
+use dasrust_core::pool::{self, locked};
 use dasrust_core::values::{CoordDType, DType, FloatTy, IntTy, Opaque, Prim};
 use ndarray::{ArrayD, ArrayViewD, Axis, IxDyn, ShapeBuilder};
 
@@ -194,9 +195,8 @@ impl Step {
             input.load()?;
         }
         let made = || {
-            stated((self.run)(&self.inputs)?, shape, dtype)?
-                .loaded()
-                .cloned()
+            let made = stated((self.run)(&self.inputs)?, shape, dtype)?;
+            compact(made.loaded()?, dtype)
         };
         made().map_err(|why| why.in_step(&self.name))
     }
@@ -210,6 +210,23 @@ impl Step {
             run: self.run.clone(),
         }
     }
+}
+
+/// The array a step keeps: of a window of a larger one a copy, which lets
+/// the larger go. Its axes lie in memory in the order they did, which the
+/// kernels' sums follow, so that they add up to the same.
+fn compact(dense: &Dense, dtype: &CoordDType) -> Result<Dense> {
+    if dense.buffer().len() <= dense.size() * dense.itemsize() {
+        return Ok(dense.clone());
+    }
+    let mut order: Vec<usize> = (0..dense.shape().len()).collect();
+    order.sort_by_key(|&axis| Reverse(dense.strides()[axis].unsigned_abs()));
+    let mut back = order.clone();
+    (order.iter().enumerate()).for_each(|(at, &axis)| back[axis] = at);
+    let window = Data::of_dense(dense.clone(), dtype.clone())?;
+    let copy = Data::lazy(window.transposed(&order)?.recipe()?)?;
+    copy.load()?;
+    copy.transposed(&back)?.loaded().cloned()
 }
 
 /// What a step made, refused where it is not what was stated of it.
@@ -328,10 +345,56 @@ impl Debug for Data {
 #[derive(Default)]
 struct Cache {
     dense: OnceLock<Dense>,
-    /// Held while the array is made, so clones viewing at once make it once.
-    filling: Mutex<()>,
+    /// Who makes the array, so clones viewing at once make it once.
+    maker: Mutex<Option<Maker>>,
+    /// Told when a maker is done.
+    done: Condvar,
     /// The step that makes the array, let go with its inputs once it has.
     step: Mutex<Option<Arc<Step>>>,
+}
+
+/// A thread that makes an array: one of a pool, which makes it alone, or
+/// another, whose kernels may wait for a pool's threads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Maker {
+    Worker,
+    Other,
+}
+
+/// A cache's array to be made by this thread, until dropped.
+struct Making<'a>(&'a Cache, Maker);
+
+impl Cache {
+    /// This thread as the maker of the array, or None once another has made
+    /// it. A thread of a pool does not wait for one that is of none, which
+    /// may need it: it makes the array too, and the others of the pool wait
+    /// for it.
+    fn making(&self) -> Option<Making<'_>> {
+        let this = match pool::worker() {
+            true => Maker::Worker,
+            false => Maker::Other,
+        };
+        let mut maker = locked(&self.maker);
+        while self.dense.get().is_none() {
+            if maker.is_none() || (*maker, this) == (Some(Maker::Other), Maker::Worker) {
+                *maker = Some(this);
+                return Some(Making(self, this));
+            }
+            let waited = self.done.wait(maker);
+            maker = waited.unwrap_or_else(|e| e.into_inner());
+        }
+        None
+    }
+}
+
+impl Drop for Making<'_> {
+    fn drop(&mut self) {
+        let mut maker = locked(&self.0.maker);
+        if *maker == Some(self.1) {
+            *maker = None;
+        }
+        self.0.done.notify_all();
+    }
 }
 
 thread_local! {
@@ -457,7 +520,7 @@ impl Data {
     /// operation read. What a step makes is kept, for as long as a patch
     /// holds it: it is the step's work, not a read, that would be repeated.
     pub(crate) fn apart(&self) -> Result<Data> {
-        if self.is_loaded() || self.is_pending() {
+        if self.is_loaded() || matches!(self.origin, Origin::Step(_)) {
             self.load()?;
             return Ok(self.clone());
         }
@@ -485,12 +548,10 @@ impl Data {
         }
     }
 
-    /// These data apart from the cache they share, where they are a read's
-    /// or a step's not in memory; None where sharing them keeps no more in
-    /// memory.
+    /// These data apart from the cache they share; None where they are in
+    /// memory, so that sharing them keeps no more there.
     pub(crate) fn unshared(&self) -> Option<Data> {
-        let grows = self.readers.is_some() || self.is_pending();
-        (grows && !self.is_loaded()).then(|| self.uncached())
+        (!self.is_loaded()).then(|| self.uncached())
     }
 
     /// What `run` makes of these samples, of this shape and dtype: at once,
@@ -503,7 +564,13 @@ impl Data {
         run: impl Fn(&Data) -> Result<Data> + Send + Sync + 'static,
     ) -> Result<Data> {
         match self.backend {
-            Backend::Memory => stated(run(self)?, &shape, &dtype),
+            Backend::Memory => {
+                let made = stated(run(self)?, &shape, &dtype)?.on(Backend::Memory);
+                if made.is_pending() {
+                    made.load()?;
+                }
+                Ok(made)
+            }
             Backend::Lazy => {
                 let run: Run = Arc::new(move |data| run(&data[0]));
                 Ok(Data::pending(name, vec![self.clone()], (shape, dtype), run))
@@ -736,7 +803,8 @@ impl Data {
         let windows: Vec<(i64, i64)> = spans.iter().map(|&(a, z)| (a as i64, z as i64)).collect();
         let shape: Vec<usize> = spans.iter().map(|(a, z)| z - a).collect();
         if self.is_pending() {
-            let run: Run = Arc::new(move |data| Data::lazy(data[0].recipe()?.slice(&windows)));
+            let spans = spans.to_vec();
+            let run: Run = Arc::new(move |data| data[0].sliced(&spans));
             let made = (shape, self.dtype().clone());
             return Ok(Data::pending("select", vec![self.clone()], made, run).on(self.backend));
         }
@@ -895,15 +963,20 @@ impl Data {
             return Ok(dense);
         }
         let _entered = self.entered()?;
-        let _filling = locked(&self.loaded.filling);
-        if let Some(dense) = self.loaded.dense.get() {
-            return Ok(dense);
-        }
+        let made = || self.loaded.dense.get().expect("an array made");
+        let Some(_making) = self.loaded.making() else {
+            return Ok(made());
+        };
         let dense = match (&self.origin, &self.readers) {
             (Origin::Step(dtype), _) => {
-                let step = locked(&self.loaded.step).clone();
-                let step = step.expect("a step held until its array is");
-                step.ran(&self.shape, dtype)?
+                let Some(step) = locked(&self.loaded.step).clone() else {
+                    return Ok(made()); // by another maker meanwhile
+                };
+                let ran = || step.ran(&self.shape, dtype);
+                match pool::worker() {
+                    true => pool::alone(ran)?,
+                    false => ran()?,
+                }
             }
             #[cfg(feature = "readers")]
             (Origin::Recipe(recipe), Some(natives)) => crate::read::fill(recipe, natives)?,

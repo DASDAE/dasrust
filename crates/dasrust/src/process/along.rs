@@ -20,7 +20,7 @@ use crate::error::Result;
 use crate::patch::Patch;
 
 /// `op` run along an axis of the data, in the data's float.
-fn along(data: &Data, axis: usize, op: &Along) -> Result<Data> {
+pub(super) fn along(data: &Data, axis: usize, op: &Along) -> Result<Data> {
     let (dense, float) = data.floats()?;
     let out = missing::along(op, axis, &dense, float);
     Data::made(out.expect(PLACED), float)

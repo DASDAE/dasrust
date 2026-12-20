@@ -100,9 +100,12 @@ impl Patch {
         let held = Arc::new(self.coords().clone());
         let coords = reshape::decimate(&held, &[(dim.into(), step)], MAX_INDEX_RUNS)?;
         let mut coords = CoordManager::clone(&coords);
-        let whole = self.shape().iter().map(|&n| Indexer::Span(0..n));
-        let mut every: Vec<Indexer> = whole.collect();
-        every[axis] = Indexer::Positions((0..self.shape()[axis]).step_by(factor).collect());
+        let every = move |data: Data| {
+            let whole = data.shape().iter().map(|&n| Indexer::Span(0..n));
+            let mut every: Vec<Indexer> = whole.collect();
+            every[axis] = Indexer::Positions((0..data.shape()[axis]).step_by(factor).collect());
+            data.taken(&every)
+        };
         if options.filter.is_some() {
             unsegmented(self.coords(), dim, "filtered decimate")?;
             coords = regridded(coords, dim)?;
@@ -116,13 +119,13 @@ impl Patch {
         match options.filter {
             None => {
                 let made = self.dtype().clone();
-                self.processed(attrs, coords, &call, made, move |data| data.taken(&every))
+                self.processed(attrs, coords, &call, made, move |data| every(data.clone()))
             }
             Some(Antialias::Iir) => {
                 let sections = smoothing(length, factor)?;
                 let made = dtype_of(self.data().float()?);
                 self.processed(attrs, coords, &call, made, move |data| {
-                    filtered(data, axis, &sections)?.taken(&every)
+                    every(filtered(data, axis, &sections)?)
                 })
             }
             Some(Antialias::Fir) => {

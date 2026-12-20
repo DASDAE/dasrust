@@ -3,6 +3,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
+#[cfg(feature = "spool")]
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 use dasrust::{
@@ -211,6 +213,56 @@ fn a_step_gives_what_was_stated_of_it() {
     }
 }
 
+/// Rows that cancel but for what rounding leaves, which tells the order
+/// numbers are added up in: that of a selection of a step is the one of a
+/// selection of what it made.
+#[test]
+fn a_part_of_a_step_adds_up_as_the_step_does() {
+    let x = [1e16, 1.0, -1e16, 1.0, 0.0, 0.0, 0.0, 0.0];
+    let rows = x
+        .iter()
+        .copied()
+        .chain(x.iter().map(|v| -v))
+        .chain([0.0; 8]);
+    let data = Data::from_vec(rows.collect(), vec![3, 8]).unwrap();
+    let patch = patch(8).with_data(data).unwrap();
+    let mean = |patch: &Patch| {
+        let part = (patch.demean("channel").unwrap())
+            .transpose(&["time", "channel"])
+            .unwrap();
+        let part = part.iselect(&[("channel", Samples::Range(Some(0), Some(2)))]);
+        listed(&part.unwrap().demean("time").unwrap())
+    };
+    assert_eq!(mean(&patch), mean(&patch.set_backend(Backend::Lazy)));
+}
+
+/// What a step of a caller's gives is on the backend of the patch it is of.
+#[test]
+fn a_callers_step_does_not_change_the_backend() {
+    let patch = patch(8);
+    let waiting = patch.set_backend(Backend::Lazy).demean("time").unwrap();
+    let (coords, attrs) = (patch.coords().clone(), patch.attrs().clone());
+    let made = patch.computed("other", coords, attrs, waiting.dtype().clone(), move |_| {
+        Ok(waiting.data().clone())
+    });
+    let made = made.unwrap();
+    assert!(made.is_loaded() && made.backend() == Backend::Memory);
+}
+
+#[test]
+fn istft_is_refused_windows_without_a_start_each() {
+    let spectra = patch(64)
+        .stft("time", (0.16, "s"), &Default::default())
+        .unwrap();
+    let one = CoordChange::Whole(range(0, 1, 1, None).unwrap());
+    let spectra = spectra.update_coords(&[("_tile_index_time", one)]).unwrap();
+    let why = spectra.istft().unwrap_err();
+    assert!(
+        why.to_string().contains("one start for each window"),
+        "{why}"
+    );
+}
+
 #[cfg(feature = "readers")]
 type Method = (&'static str, fn(&Patch) -> Result<Patch>);
 
@@ -360,7 +412,7 @@ mod spools {
                 assert!(patch.demean("time").unwrap().is_pending());
             }
         }
-        let back = lazy.set_backend(None);
+        let back = lazy.merge("time").unwrap().set_backend(Backend::Memory);
         assert_eq!(back.get(0).unwrap().backend(), Backend::Memory);
         let loaded = lazy.load_all().unwrap();
         assert!(loaded.iter().all(|p| p.backend() == Backend::Memory));
@@ -384,6 +436,69 @@ mod spools {
             assert_eq!(runs.load(Ordering::SeqCst), 2 * round);
             assert!(made.iter().all(|patch| patch.unwrap().is_pending()));
         }
+    }
+
+    /// A thread of none of the pool's makes what the pool's threads are all
+    /// waiting for, with a kernel that needs them.
+    #[test]
+    fn loads_at_once_do_not_wait_for_each_other_for_ever() {
+        let (begun, begins) = mpsc::channel();
+        let begun = Mutex::new(begun);
+        let many = patch(1 << 17).set_backend(Backend::Lazy);
+        let f64s = Data::from_vec(vec![0f64], vec![1]).unwrap().dtype().clone();
+        let (coords, attrs) = (many.coords().clone(), many.attrs().clone());
+        let shared = many.computed("shared", coords, attrs, f64s.clone(), move |data| {
+            let _ = begun.lock().unwrap().send(());
+            std::thread::sleep(Duration::from_millis(100));
+            let data = data.view::<i32>()?.iter().copied().collect();
+            let copy = Data::from_vec(data, vec![3, 1 << 17])?;
+            let time = exact_time(0, Ratio::from_integer(10_000_000), 1 << 17)?;
+            let channel = range(0, 1, 3, None)?;
+            let coords = vec![("channel", None, channel), ("time", None, time)];
+            let coords = manager(&["channel", "time"], coords)?;
+            let patch = Patch::new(copy, coords, Attrs::new())?;
+            Ok(patch.demean("time")?.data().clone())
+        });
+        let shared = shared.unwrap();
+        let threads = std::thread::available_parallelism().unwrap().get();
+        let members = (0..2 * threads).map(|_| {
+            let waits = shared.data().clone();
+            let small = patch(1).set_backend(Backend::Lazy);
+            let (coords, attrs) = (small.coords().clone(), small.attrs().clone());
+            let one = small.computed("one", coords, attrs, f64s.clone(), move |_| {
+                let first = waits.view::<f64>()?[[0, 0]];
+                Data::from_vec(vec![first; 3], vec![3, 1])
+            });
+            one.unwrap()
+        });
+        let spool = Spool::new(members).unwrap();
+        let (done, ends) = mpsc::channel();
+        let outside = {
+            let (shared, done) = (shared.clone(), done.clone());
+            std::thread::spawn(move || done.send(shared.load().map(drop)).unwrap())
+        };
+        begins.recv().unwrap();
+        std::thread::spawn(move || done.send(spool.load_all().map(drop)).unwrap());
+        for _ in 0..2 {
+            let ended = ends.recv_timeout(Duration::from_secs(60));
+            ended.expect("a load that ends").unwrap();
+        }
+        outside.join().unwrap();
+    }
+
+    /// What a step's input joins in memory is not kept by the spool either.
+    #[test]
+    fn a_spool_keeps_no_input_of_a_step() {
+        let whole = spool().merge("time").unwrap().get(0).unwrap();
+        assert!(!whole.is_loaded());
+        let runs = Arc::new(AtomicUsize::new(0));
+        let made = counted(&whole.set_backend(Backend::Lazy), &runs);
+        let made = Spool::new([made]).unwrap();
+        for _ in 0..2 {
+            made.get(0).unwrap().load().unwrap();
+            assert!(!whole.is_loaded());
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
     }
 
     #[test]

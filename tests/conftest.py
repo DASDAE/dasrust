@@ -72,5 +72,5 @@ def pytest_terminal_summary(terminalreporter, config):
         terminalreporter.section("incidental differences")
         terminalreporter.line(f"{tests} tests: {dict(sorted(total.items()))}")
     if path := config.getoption("ledger"):
-        with open(path, "w") as file:
+        with open(path, "w", encoding="utf-8") as file:
             json.dump({"tests": tests, "counts": dict(sorted(total.items()))}, file)

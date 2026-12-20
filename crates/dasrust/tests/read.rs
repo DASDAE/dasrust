@@ -217,6 +217,50 @@ fn a_damaged_record_in_a_joined_patch_is_named() {
     );
 }
 
+#[cfg(feature = "spool")]
+#[test]
+fn a_spool_of_files_keeps_no_samples() {
+    use dasrust::{Query, Samples, Spool};
+    let path = written("kept.mseed");
+    damaged(&path);
+    let mut patches = read(MSEED).unwrap();
+    patches.push(
+        patches[0]
+            .iselect(&[("time", Samples::Range(None, Some(50)))])
+            .unwrap(),
+    );
+    patches.push(read(&path).unwrap().remove(0));
+    let spool = Spool::new(patches).unwrap();
+    let count = spool.len().unwrap();
+    let none_loaded =
+        |spool: &Spool| (0..spool.len().unwrap()).all(|k| !spool.get(k).unwrap().is_loaded());
+    for patch in spool.iter() {
+        assert!(patch.unwrap().load().unwrap().is_loaded());
+    }
+    assert!(none_loaded(&spool));
+    assert_eq!(spool.load_all().unwrap().len(), count);
+    assert!(none_loaded(&spool));
+    // nor does a spool of its members, or one selected from it
+    let stations = spool
+        .select(&[("station", Query::Glob("*".into()))])
+        .unwrap();
+    for patch in stations.iter() {
+        patch.unwrap().view::<i32>().unwrap();
+    }
+    assert!(none_loaded(&stations) && none_loaded(&spool));
+    // a patch handed out keeps what it read, its clones with it, and is
+    // the member it was
+    let patch = spool.get(0).unwrap();
+    let clone = patch.clone();
+    patch.load().unwrap();
+    assert!(clone.is_loaded());
+    let again = Spool::new([patch.clone(), spool.get(0).unwrap()]).unwrap();
+    assert_eq!(again.len().unwrap(), 1);
+    // and a member in memory is shared, not read again
+    let at = |patch: &Patch| patch.view::<i32>().unwrap().as_ptr();
+    assert_eq!(at(&again.get(0).unwrap()), at(&patch));
+}
+
 #[test]
 fn a_scan_loads_no_data() {
     let patch = &scan(MSEED).unwrap()[0];

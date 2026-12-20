@@ -349,12 +349,24 @@ impl Data {
             return Ok(self.clone());
         }
         let _entered = self.entered()?;
-        let read = Data {
-            loaded: Arc::default(),
-            ..self.clone()
-        };
+        let read = self.uncached();
         read.load()?;
         Ok(read)
+    }
+
+    /// These data with a cache of their own, nothing read into it yet.
+    fn uncached(&self) -> Data {
+        Data {
+            loaded: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    /// These data apart from the cache they share, where they are a read's
+    /// not in memory; None where sharing them keeps no more in memory.
+    #[cfg(feature = "spool")]
+    pub(crate) fn unshared(&self) -> Option<Data> {
+        (self.readers.is_some() && !self.is_loaded()).then(|| self.uncached())
     }
 
     /// `floats`, and complex samples as they are.

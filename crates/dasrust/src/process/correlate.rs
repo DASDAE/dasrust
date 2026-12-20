@@ -10,7 +10,7 @@ use dasrust_core::coords::select::{Bound, compatible, seconds};
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::lags::Lags;
 use dasrust_core::kernels::lanes;
-use dasrust_core::kernels::spectral::fast_length;
+use dasrust_core::kernels::spectral::{fast_length, transform_length};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::build::Input;
 use dasrust_core::manager::reshape::nested;
@@ -165,7 +165,9 @@ impl Patch {
         };
         let made = dtype_of(self.data().float()?);
         let traces = self.shape().iter().product::<usize>() / samples.max(1);
-        roomy(&op.shape(self.shape()), 1, traces * (length + 2))?;
+        // the spectra, at the length the kernel transforms at
+        let bins = transform_length((2 * samples).saturating_sub(1)) / 2 + 1;
+        roomy(&op.shape(self.shape()), 1, traces * 2 * bins)?;
         let lag_dim = options.lag_dim.as_deref().map_or(Arg::Null, Arg::from);
         let call = Call::new("correlate", "1.3")
             .given(dim, given)

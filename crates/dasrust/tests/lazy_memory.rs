@@ -88,9 +88,11 @@ fn a_chain_holds_a_step_at_a_time() {
     }
     // one sample of a step does not keep the others
     let held = HELD.load(Relaxed);
-    let one = patch.set_backend(Backend::Lazy).demean("time").unwrap();
-    let whole = Decimate::default().filter(None);
-    let one = one.decimate("time", SAMPLES, &whole).unwrap();
+    let one = {
+        let all = patch.set_backend(Backend::Lazy).demean("time").unwrap();
+        let whole = Decimate::default().filter(None);
+        all.decimate("time", SAMPLES, &whole).unwrap()
+    };
     one.load().unwrap();
     let keeps = (HELD.load(Relaxed) - held) as f64 / (8 * SAMPLES) as f64;
     assert!(keeps < 0.01, "{keeps} arrays kept for one sample");

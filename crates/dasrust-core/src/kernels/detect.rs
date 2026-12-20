@@ -68,9 +68,11 @@ impl Stalta {
     }
 
     /// `of_squares` with the short windows over one lane and the long ones
-    /// over another, as long. Of two parts of a lane the windows end apart:
-    /// with `&x[gap..]` and `&x[..x.len() - gap]` the long one ends `gap`
-    /// samples before the short one, as in the delayed STA/LTA.
+    /// over another; both are as long as `out`. Of two parts of a lane the
+    /// windows end apart: with `&x[gap..]`, `&x[..x.len() - gap]` and
+    /// `&mut out[gap..]` each sample of `out` has the short window that ends
+    /// at it and the long one that ends `gap` samples before, as in the
+    /// delayed STA/LTA.
     pub fn of_squares_apart<T: Sample>(&self, short: &[T], long: &[T], out: &mut [T]) -> bool {
         assert_eq!(short.len(), out.len());
         assert_eq!(long.len(), out.len());

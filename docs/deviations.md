@@ -861,7 +861,7 @@ Tests: `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
 
 ### A newer index is read where it says so
 
-dascore builds an index of an older version again and refuses a newer one. dasrust's index records, beside its version, the oldest version that reads and writes it (`meta_data.min_reader_version`). An index of any earlier version is built again at its first use, as dascore's is: since version 5 a MiniSEED recording is one patch, whose key the rows of earlier versions do not hold. (A version that only adds columns adds them to an earlier index in place, `MIGRATES_FROM`; there is none now.) A newer index whose `min_reader_version` is 5 or older is read and written as it is, its later columns left be, so dasrust and a newer release can share a directory; one asking a newer reader is refused (`InvalidIndexError`: "Spool index version 6 was written by a newer dasrust, which this version (index version 5) cannot read. Upgrade dasrust, or give this version its own index.").
+dascore builds an index of an older version again and refuses a newer one. dasrust's index records, beside its version, the oldest version that reads and writes it (`meta_data.min_reader_version`). An index of any earlier version is built again at its first use, as dascore's is: since version 5 a MiniSEED recording is one patch, whose key the rows of earlier versions do not hold. In a folder that cannot be written that raises, naming the index, and `spool(path, index_path=...)` keeps one elsewhere. (A version that only adds columns adds them to an earlier index in place, `MIGRATES_FROM`; there is none now.) A newer index whose `min_reader_version` is 5 or older is read and written as it is, its later columns left be, so dasrust and a newer release can share a directory; one asking a newer reader is refused (`InvalidIndexError`: "Spool index version 6 was written by a newer dasrust, which this version (index version 5) cannot read. Upgrade dasrust, or give this version its own index.").
 
 Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals` and `crates/dasrust-core/src/index/conn.rs`'s `a_newer_index_this_version_reads_is_read_and_written_as_it_is`.
 
@@ -931,7 +931,9 @@ dasrust joins them as it reads: a record goes on the recording of its source, ra
 
 Records are taken in the file's order: where two windows of one recording overlap, and their records could go on either, each goes on the one whose last record is the last before it in the file. Records in no order of time, which follow none before them, are joined by their times after. A recording whose records change their encoding has no `mseed_encoding`; `mseed_record_length` is the longest record's, as dascore's is of a trace.
 
-Where the kernel leaves a file to dascore's reader, and in `dasrust.read_array`, which is dascore's, the patches and their keys are dascore's. A load the kernel fails, as of a record that does not unpack, is asked of dascore's reader, which knows no patch of a recording it does not join; it raises `InvalidFiberFileError` with what the kernel found.
+Where the kernel leaves a file to dascore's reader, and in `dasrust.read_array`, which is dascore's, the patches and their keys are dascore's. A load the kernel fails, as of a record that does not unpack, is not asked of dascore's reader, which may have other rows under the patch's key: it raises `InvalidFiberFileError` with the file and what the kernel found, where dascore raises pymseed's `MiniSEEDError`. Parts of the recording beside such a record load.
+
+Two recordings of one channel over the same window, as of a file that holds its records twice, are two rows of one patch, as dascore has records held twice.
 
 Tests: `tests/io/test_mseed.py::TestRecordings` (against ObsPy's traces, and against dascore's patches joined by `chunk`) and `::TestRandom`.
 

@@ -167,10 +167,8 @@ fn a_file_not_opened_to_load_is_named() {
     assert!(e.to_string().starts_with(path.to_str().unwrap()), "{e}");
 }
 
-/// Writes miniSEED 2 at 99.98 Hz, whose records start between microseconds,
-/// so each reads as a patch of its own; the second's samples have a code
-/// Steim-2 lacks.
-#[cfg(feature = "spool")]
+/// Writes miniSEED 2 at 99.98 Hz, whose records start between microseconds;
+/// the second's samples have a code Steim-2 lacks.
 fn damaged(path: &Path) {
     let mut record = Record::new("FDSN:XX_STA_00_H_H_Z", NsTime::from_nanos(MSEED_START));
     record.sample_rate = 99.98;

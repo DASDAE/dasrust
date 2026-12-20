@@ -7,7 +7,7 @@
 //! (`_group_segments`) with a row each in channel order, and each source
 //! has an integer channel across the file (`_get_channel_map`).
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeSet, HashMap};
 
 use super::records::{Header, Piece};
@@ -87,13 +87,15 @@ impl Segment {
         }
     }
 
-    /// Where its last record ends, in nanoseconds since the epoch, half to
-    /// even (`_duration_ns`), and its step.
-    fn ends(&self) -> Result<(i128, Frac)> {
-        let step = step_ns(self.hz);
-        let lasts = step.and_then(|step| step.checked_mul(Frac::int(self.last.1.into())));
-        (step.zip(lasts))
-            .map(|(step, lasts)| (i128::from(self.last.0) + lasts.round(), step))
+    /// Its step, in nanoseconds.
+    fn step(&self) -> Result<Frac> {
+        step_ns(self.hz).ok_or_else(|| Decline::new("a duration past the fractions held"))
+    }
+
+    /// Where its last record ends, to a nanosecond.
+    fn ends(&self) -> Result<i128> {
+        (self.step()?.checked_mul(Frac::int(self.last.1.into())))
+            .and_then(|lasts| lasts.round().checked_add(self.last.0.into()))
             .ok_or_else(|| Decline::new("a duration past the fractions held"))
     }
 
@@ -104,22 +106,28 @@ impl Segment {
         let same = first.source_id == next.source_id
             && first.version == next.version
             && first.kind == next.kind
-            && first.rate == next.rate
             && (first.stated == next.stated || self.hz == next.stated.hz()?);
         if !same {
             return Ok(false);
         }
-        let (ends, step) = self.ends()?;
-        let off = (ends - i128::from(next.start_ns)).abs();
-        // (a product past 128 bits is of a gap)
-        let twice = (2 * off).checked_mul(step.den);
+        let (step, (start, count)) = (self.step()?, self.last);
+        // in nanoseconds times the step's denominator; one past 128 bits
+        // is far off
+        let apart = (i128::from(next.start_ns) - i128::from(start)).checked_mul(step.den);
+        let twice = (apart.zip(step.num.checked_mul(count.into())))
+            .and_then(|(apart, lasts)| apart.checked_sub(lasts))
+            .and_then(|off| off.checked_abs()?.checked_mul(2));
         Ok(twice.is_some_and(|off| off <= step.num))
     }
 
     /// Go on with a segment that follows it.
     fn extend(&mut self, next: Segment) {
+        let moved = next.records.into_iter().map(|piece| Piece {
+            at: self.count + piece.at,
+            ..piece
+        });
+        self.records.extend(moved);
         self.last = next.last;
-        self.records.extend(next.records);
         self.count += next.count;
         self.length = self.length.max(next.length);
         self.encoding = self.encoding.filter(|_| self.encoding == next.encoding);
@@ -131,28 +139,67 @@ impl Segment {
     }
 }
 
-/// The file's recordings, in order of their sources' ids and their starts.
-/// A record goes on the one before it of its source in the file, which
-/// tells apart two windows of one recording that overlap, their records
-/// starting together. What that leaves, as of records out of order in the
-/// file, goes on the segment whose end is nearest its start: of two as
-/// near, the one the file holds last before it.
-pub fn segments(headers: Vec<Header>) -> Result<Vec<Segment>> {
-    let mut runs: Vec<Segment> = vec![];
-    // the segment of each source's last record so far
-    let mut latest: HashMap<String, usize> = HashMap::new();
-    for next in headers {
-        match latest.get(&next.source_id) {
-            Some(&k) if runs[k].followed_by(&next)? => runs[k].push(next),
-            _ => {
-                latest.insert(next.source_id.clone(), runs.len());
-                runs.push(Segment::of(next)?);
-            }
-        }
+/// A file's segments as its records are told, in their order in it. A
+/// record goes on the one before it of its source, which tells apart two
+/// windows of one recording that overlap, their records starting together.
+#[derive(Default)]
+pub struct Runs {
+    runs: Vec<Segment>,
+    /// The segment of each source's last record so far.
+    latest: HashMap<String, usize>,
+}
+
+impl Runs {
+    /// The run a record goes on.
+    fn followed_by(&mut self, next: &Header) -> Result<Option<&mut Segment>> {
+        let Some(&at) = self.latest.get(&next.source_id) else {
+            return Ok(None);
+        };
+        let run = &mut self.runs[at];
+        Ok(run.followed_by(next)?.then_some(run))
     }
-    let mut out = joined(runs)?;
-    out.sort_by(|a, b| place_in_time(a).cmp(&place_in_time(b)));
-    Ok(out)
+
+    fn start(&mut self, run: Segment) {
+        (self.latest).insert(run.first.source_id.clone(), self.runs.len());
+        self.runs.push(run);
+    }
+
+    /// The file's next record.
+    fn record(&mut self, next: Header) -> Result<()> {
+        match self.followed_by(&next)? {
+            Some(run) => run.push(next),
+            None => self.start(Segment::of(next)?),
+        }
+        Ok(())
+    }
+
+    /// The file's next records, that follow each other.
+    pub fn records(&mut self, next: Segment) -> Result<()> {
+        match self.followed_by(&next.first)? {
+            Some(run) => run.extend(next),
+            None => self.start(next),
+        }
+        Ok(())
+    }
+
+    /// The recordings, in order of their sources' ids and their starts.
+    /// What the file's order leaves apart, as records out of order in it,
+    /// goes on the segment whose end is nearest its start: of those as
+    /// near, the one the file holds last before it.
+    pub fn joined(self) -> Result<Vec<Segment>> {
+        let mut out = joined(self.runs)?;
+        out.sort_by(|a, b| place_in_time(a).cmp(&place_in_time(b)));
+        Ok(out)
+    }
+}
+
+/// The recordings of a file's records (`Runs`).
+pub fn segments(headers: Vec<Header>) -> Result<Vec<Segment>> {
+    let mut runs = Runs::default();
+    for next in headers {
+        runs.record(next)?;
+    }
+    runs.joined()
 }
 
 /// A segment's source, start and place in the file.
@@ -165,12 +212,9 @@ fn place_in_time(segment: &Segment) -> (&str, i64, u64) {
 /// places in the file.
 fn joined(mut runs: Vec<Segment>) -> Result<Vec<Segment>> {
     fn kind(s: &Segment) -> impl Ord + use<'_> {
-        (
-            &s.first.source_id,
-            s.first.version,
-            s.first.kind.code(),
-            Rate(s.first.rate),
-        )
+        let h = &s.first;
+        let rate = (s.hz.num, s.hz.den);
+        (&h.source_id, h.version, h.kind.code(), rate)
     }
     runs.sort_by(|a, b| (kind(a), place_in_time(a)).cmp(&(kind(b), place_in_time(b))));
     let mut out: Vec<Segment> = vec![];
@@ -181,13 +225,7 @@ fn joined(mut runs: Vec<Segment>) -> Result<Vec<Segment>> {
         if out.last().is_some_and(|last| kind(last) != kind(&run)) {
             ends.clear();
         }
-        let (start, offset) = (i128::from(run.first.start_ns), run.first.offset);
-        let before = ends.range(..(start, offset, 0)).next_back();
-        let after = ends.range((start, offset, 0)..).next();
-        let near = (before.into_iter().chain(after))
-            .min_by_key(|(end, ..)| (end - start).abs())
-            .copied();
-        let at = match near {
+        let at = match nearest(&ends, &run.first) {
             Some(end) if out[end.2].followed_by(&run.first)? => {
                 ends.remove(&end);
                 out[end.2].extend(run);
@@ -199,9 +237,24 @@ fn joined(mut runs: Vec<Segment>) -> Result<Vec<Segment>> {
             }
         };
         let last = out[at].records.last().map_or(0, |piece| piece.offset);
-        ends.insert((out[at].ends()?.0, last, at));
+        ends.insert((out[at].ends()?, last, at));
     }
     Ok(out)
+}
+
+/// The end nearest a record's start: of those as near, the last before it
+/// in the file, or else the first after.
+fn nearest(ends: &BTreeSet<(i128, u64, usize)>, next: &Header) -> Option<(i128, u64, usize)> {
+    let (start, place) = (i128::from(next.start_ns), next.offset);
+    let before = ends.range(..(start, 0, 0)).next_back();
+    let after = ends.range((start, 0, 0)..).next();
+    (before.into_iter().chain(after))
+        .filter_map(|&(end, ..)| {
+            let held = ends.range((end, 0, 0)..(end, place, 0)).next_back();
+            held.or_else(|| ends.range((end, place, 0)..).next())
+                .copied()
+        })
+        .min_by_key(|&(end, last, _)| ((end - start).abs(), last > place, Reverse(last)))
 }
 
 /// `_get_group_key`, compared field by field as its dataclass orders them,
@@ -412,6 +465,31 @@ mod tests {
         let half = one(1009, 1024.0);
         let follows = |at| half.followed_by(&header("A_", at, 1, 1024.0)).unwrap();
         assert!(follows(985_351_562 + 488_281) && !follows(985_351_562 + 488_282));
+        // three records at 30 Hz, ends and half steps in thirds
+        let one = one(1, 30.0);
+        let follows = |at| one.followed_by(&header("A_", at, 1, 30.0)).unwrap();
+        assert!(follows(50_000_000) && !follows(50_000_001));
+        assert!(follows(16_666_667) && !follows(16_666_666));
+        // a step past what a comparison holds
+        let long = Segment::of(Header {
+            stated: Stated::Ratio(Frac::new(1, 1 << 97)),
+            ..header("A_", 0, 1, 0.5f64.powi(97))
+        });
+        let long = long.unwrap();
+        assert!(!long.followed_by(&long.first).unwrap());
+    }
+
+    #[test]
+    fn a_rate_is_the_fraction_stated() {
+        // a factor of 5 and a multiplier of -3, and the other way about
+        let stated = |rate: f64, start| Header {
+            stated: Stated::Ratio(Frac::new(5, 3)),
+            ..header("A_", start, 5, rate)
+        };
+        let (a, b) = (5.0 / 3.0, 1.0 / 3.0 * 5.0);
+        assert!(a != b, "doubles apart");
+        let found = segments(vec![stated(a, 0), stated(b, 3_000_000_000)]).unwrap();
+        assert_eq!(found.len(), 1);
     }
 
     #[test]
@@ -440,6 +518,50 @@ mod tests {
             places(&[at(0..2, 0), at(0..2, 0)].concat()),
             [[0, 1], [2, 3]]
         );
+        // the last of two as near, before its start and after
+        for off in [-10_000, 0, 10_000] {
+            let found = places(&[0, 0, 50_000_000, 10_000_000 + off]);
+            assert_eq!(found, [vec![0], vec![1, 3], vec![2]], "{off}");
+        }
+    }
+
+    #[test]
+    fn records_told_together_are_read_as_those_told_one_by_one() {
+        let records: Vec<Header> = (0..40i64)
+            .map(|k| Header {
+                offset: k as u64,
+                // of two sources, with a gap, drifting
+                ..header(
+                    ["A_", "B_"][k as usize % 2],
+                    k / 2 * 10_000_300 + k / 30 * 9_000_000,
+                    10,
+                    1000.0,
+                )
+            })
+            .collect();
+        let whole = segments(records.clone()).unwrap();
+        assert_eq!(whole.len(), 4);
+        let mut runs = Runs::default();
+        for pair in [0, 1].map(|k| records.iter().skip(k).step_by(2).collect::<Vec<_>>()) {
+            for few in pair.chunks(5) {
+                let mut run = Segment::of(few[0].clone()).unwrap();
+                for &next in &few[1..] {
+                    match run.followed_by(next).unwrap() {
+                        true => run.push(next.clone()),
+                        false => {
+                            runs.records(std::mem::replace(
+                                &mut run,
+                                Segment::of(next.clone()).unwrap(),
+                            ))
+                            .unwrap();
+                        }
+                    }
+                }
+                runs.records(run).unwrap();
+            }
+        }
+        let shown = |s: Vec<Segment>| format!("{s:?}");
+        assert_eq!(shown(runs.joined().unwrap()), shown(whole));
     }
 
     #[test]

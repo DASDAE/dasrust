@@ -17,7 +17,7 @@ use libmseed::{Encoding, FormatVersion, NsTime, PackOptions, ParseFlags, Record,
 
 use super::Parsed;
 use super::records::{self, Header};
-use super::traces::{self, Segment};
+use super::traces::{self, Runs, Segment};
 use crate::io::write::{Codes, Result, Times, Unwritten, check_read, refused, seconds};
 use crate::values::Frac;
 use crate::values::exact::shortest_decimal;
@@ -281,11 +281,14 @@ impl Numbers<'_> {
     }
 }
 
-/// The stretches of records a file was written of, each as the header of
-/// its first record, with the samples of them all.
+/// The stretches of records a file was written of, as it is read.
 #[derive(Default)]
 pub struct Stretches {
-    read: Vec<Header>,
+    read: Runs,
+    /// Where each stretch lies in the file, and its start.
+    starts: Vec<(u64, i64)>,
+    /// The file's bytes so far.
+    written: u64,
     rounded: Vec<Rounded>,
 }
 
@@ -312,8 +315,7 @@ impl Stretches {
     /// step, as by the rounded rate of the traces before it.
     pub fn check(mut self, layout: &Layout) -> Result<()> {
         self.check_rounded()?;
-        let starts: Vec<i64> = self.read.iter().map(|h| h.start_ns).collect();
-        let parsed = Parsed::from(self.read).map_err(|e| {
+        let parsed = self.read.joined().and_then(Parsed::from).map_err(|e| {
             Unwritten::Refused(format!(
                 "its file would not be read back: {}; its network, location and seed_channel \
                  codes, joined by dots, do not tell its sources apart",
@@ -321,7 +323,7 @@ impl Stretches {
             ))
         })?;
         for read in &parsed.segments {
-            on_grid(read, &starts, layout.round_times)?;
+            on_grid(read, &self.starts, layout.round_times)?;
             check_read(
                 read.first.start_ns,
                 traces::step(read.hz, read.count),
@@ -364,17 +366,23 @@ impl Stretches {
     }
 }
 
-/// Refuse stretches that start at `starts`, each at its place there, where
-/// the segment they are read back as puts one off its time: by more than a
-/// nanosecond, or where times are rounded by more than half a step.
-fn on_grid(read: &Segment, starts: &[i64], rounded: bool) -> Result<()> {
+/// Refuse stretches, by their places in the file and their starts, where
+/// the segment they are read back as puts one off its time: by a label's
+/// rounding, or where times are rounded by more than half a step.
+fn on_grid(read: &Segment, starts: &[(u64, i64)], rounded: bool) -> Result<()> {
     let past = || Unwritten::Refused("a duration past the fractions held".into());
     let step = traces::step_ns(traces::step(read.hz, read.count).recip()).ok_or_else(past)?;
-    let most = if rounded { step.to_f64() / 2.0 } else { 1.0 };
-    let mut at = 0;
-    for stretch in &read.records {
-        let start = starts[stretch.offset as usize];
-        let due = step.checked_mul(Frac::int(at.into())).ok_or_else(past)?;
+    let most = match (rounded, step.is_int()) {
+        (true, _) => step.to_f64() / 2.0,
+        (false, whole) => f64::from(u8::from(!whole)),
+    };
+    for record in &read.records {
+        let Ok(k) = starts.binary_search_by_key(&record.offset, |s| s.0) else {
+            continue;
+        };
+        let start = starts[k].1;
+        let due = step.checked_mul(Frac::int(record.at.into()));
+        let due = due.ok_or_else(past)?;
         let off = i128::from(start) - i128::from(read.first.start_ns) - due.floor();
         if off.unsigned_abs() as f64 > most {
             return refused(format!(
@@ -385,7 +393,6 @@ fn on_grid(read: &Segment, starts: &[i64], rounded: bool) -> Result<()> {
                 pd_time(start, false),
             ));
         }
-        at += stretch.count;
     }
     Ok(())
 }
@@ -437,18 +444,16 @@ pub fn write(
                 (raw, took) = packing.pack(at, short, encoding)?;
             }
         }
-        packing.check(&raw, at, took)?;
+        packing.check(&raw, file.written, at, took)?;
         out.write_all(&raw)?;
+        file.written += raw.len() as u64;
         at += took;
     }
     file.rounded.extend(packing.rounded(first));
     for stretch in packing.read {
-        file.read.push(Header {
-            count: stretch.count,
-            // the order of those that start together
-            offset: file.read.len() as u64,
-            ..stretch.first
-        });
+        let first = &stretch.first;
+        file.starts.push((first.offset, first.start_ns));
+        (file.read.records(stretch)).map_err(|e| Unwritten::Refused(e.0))?;
     }
     Ok(())
 }
@@ -534,12 +539,13 @@ impl Packing<'_> {
         Ok(last.map_or(to, |k| from + 1 + k))
     }
 
-    /// Refuse a record its reader would not read as what it was packed of:
-    /// the source, the samples' count, the start and the rate, and, unless
-    /// times are rounded, the samples following on the records before.
-    fn check(&mut self, raw: &[u8], from: usize, took: usize) -> Result<()> {
+    /// Refuse a record, to lie at `place` in the file, its reader would not
+    /// read as what it was packed of: the source, the samples' count, the
+    /// start and the rate, and, unless times are rounded, the samples
+    /// following on the records before.
+    fn check(&mut self, raw: &[u8], place: u64, from: usize, took: usize) -> Result<()> {
         let record = Record::parse(raw, ParseFlags::empty())?;
-        let read = match records::header(&record, 0) {
+        let read = match records::header(&record, place) {
             Ok(Some(read)) => read,
             Ok(None) => return refused("a record was packed without samples"),
             Err(why) => return refused(format!("a record would not be read back: {}", why.0)),
@@ -684,7 +690,7 @@ mod tests {
         let mut raw = vec![];
         let mut file = Stretches::default();
         write(&trace, layout, &mut file, &mut raw).unwrap();
-        assert_eq!(file.read.len(), 1);
+        assert_eq!(file.starts.len(), 1);
         file.check(layout).unwrap();
         let mut at = 0;
         std::iter::from_fn(|| {

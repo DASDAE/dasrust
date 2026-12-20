@@ -1327,9 +1327,9 @@ class TestSchema:
             assert _decoded(again)[0] == 0
 
     def test_a_read_only_archive_dasrust_0_0_1_indexed(self, tmp_path):
-        """The same, an archive that cannot be written: its index is left as
-        it is, and one is built beside dascore's map, as for an archive of no
-        index.
+        """The same, an archive that cannot be written: each library says it
+        cannot write the index, which is left as it is; Python keeps one
+        elsewhere where told to.
         """
         root = _released(tmp_path)
         before = (root / INDEX).read_bytes()
@@ -1339,10 +1339,17 @@ class TestSchema:
         try:
             if os.access(root, os.W_OK):
                 pytest.skip("the filesystem lets a read-only directory be written")
-            assert _rust(root, members=False)["len"] == 2
-            assert len(dasrust.spool(root)) == 3
-            assert len(_python(root)) == 3
+            named = re.escape(f"Cannot write the index {root / INDEX}: ")
+            for use in (
+                lambda: _rust(root, members=False),
+                lambda: dasrust.spool(root),
+            ):
+                with pytest.raises(Exception, match=named):
+                    use()
             assert (root / INDEX).read_bytes() == before
+            elsewhere = tmp_path / "index.sqlite3"
+            spool = dasrust.spool(root, index_path=elsewhere).update(progress=None)
+            assert len(spool) == 3
         finally:
             for path in paths:
                 path.chmod(0o755 if path.is_dir() else 0o644)

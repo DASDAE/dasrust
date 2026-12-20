@@ -9,7 +9,7 @@ use dasrust_core::lazy::chain_jobs;
 use dasrust_core::lazy::fill::{self, Dest, Host, Place, Prepared, Readers, Strided};
 use dasrust_core::lazy::jobs::{Read, Task};
 use dasrust_core::lazy::recipe::Recipe;
-use dasrust_core::lazy::source::Source;
+use dasrust_core::lazy::source::{Source, Stored};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySlice, PyTuple};
 
@@ -154,48 +154,46 @@ fn read_resource(
         .reads
         .iter()
         .map(|read| match read.source {
-            Source::Stored(stored) => array_source(py, read, stored),
+            Source::Stored(stored) => {
+                check_unread(py, read, stored)?;
+                array_source(py, read, stored)
+            }
             _ => unreachable!("one resource's members are stored"),
         })
         .collect::<PyResult<Vec<_>>>()?;
     // Looked up each time, so a reader dascore's module holds now is used.
     let open = python!(py, "dasrust._borrowed", "live")?.call1(("_open_array_reader",))?;
-    let mut at = 0;
-    let read = crate::py::within(&open.call1((&sources[0],))?, |load| {
+    crate::py::within(&open.call1((&sources[0],))?, |load| {
         for (i, (read, source)) in task.reads.iter().zip(&sources).enumerate() {
-            at = i;
             each(i, &converted(load.call1((source,))?, read)?)?;
         }
         Ok(())
-    });
-    read.map_err(|raised| why_declined(py, &task.reads[at], &raised).unwrap_or(raised))
+    })
 }
 
-/// Why a kernel declined an array dascore's reader then found none of the
-/// key of, as of a miniSEED recording only the kernel joins; None where
-/// dascore's error says it.
-fn why_declined(py: Python<'_>, read: &Read<'_>, raised: &PyErr) -> Option<PyErr> {
-    let Source::Stored(stored) = read.source else {
-        return None;
-    };
-    let class = |name| py.import("dascore.exceptions")?.getattr(name);
-    if !raised.is_instance(py, &class("PatchAttributeError").ok()?) {
-        return None;
+/// Refuse an array of a miniSEED file that its kernel has, and did not
+/// read: dascore's reader joins fewer records, and may have other rows
+/// under its key.
+fn check_unread(py: Python<'_>, read: &Read<'_>, stored: &Stored) -> PyResult<()> {
+    if !stored.format.eq_ignore_ascii_case("MSEED") {
+        return Ok(());
     }
-    let natives = crate::io::natives(py, [(&*stored.format, &*stored.version)]).ok()?;
+    let natives = crate::io::natives(py, [(&*stored.format, &*stored.version)])?;
     let attempt = |windows: &[(i64, i64)]| {
         let count: i64 = windows.iter().map(|(a, z)| z - a).product();
         let mut out = vec![0; count as usize * stored.dtype.dtype.itemsize()];
         natives.attempt(stored, windows, &read.extent, &mut out)
     };
     // nothing of it, which a kernel that has the key reads
-    attempt(&vec![(0, 0); read.windows.len()]).ok()?;
-    let Err(Failure::Declined(why)) = attempt(&read.windows) else {
-        return None;
-    };
-    let message = format!("{} was not read: {why}", stored.path);
-    let error = class("InvalidFiberFileError").and_then(|c| c.call1((message,)));
-    error.ok().map(PyErr::from_value)
+    if attempt(&vec![(0, 0); read.windows.len()]).is_err() {
+        return Ok(());
+    }
+    if let Err(Failure::Declined(why)) = attempt(&read.windows) {
+        let message = format!("{} was not read: {why}", stored.path);
+        let class = python!(py, "dascore.exceptions", "InvalidFiberFileError")?;
+        return Err(PyErr::from_value(class.call1((message,))?));
+    }
+    Ok(())
 }
 
 /// Fill a new array with what a recipe describes, read-only once full;

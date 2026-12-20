@@ -101,22 +101,24 @@ pub struct Header {
     pub offset: u64,
 }
 
-/// Where a record lies, and its samples: what a read of a segment keeps of
-/// each of its records.
+/// Where a record lies, its samples, and where they start among its
+/// segment's: what a read of a segment keeps of each of its records.
 #[derive(Clone, Copy, Debug)]
 pub struct Piece {
     pub offset: u64,
     pub length: usize,
     pub count: u64,
+    pub at: u64,
 }
 
 impl Header {
-    /// Where the record lies, and its samples.
+    /// The record as its segment's first.
     pub fn piece(&self) -> Piece {
         Piece {
             offset: self.offset,
             length: self.length,
             count: self.count,
+            at: 0,
         }
     }
 }

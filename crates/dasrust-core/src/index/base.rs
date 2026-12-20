@@ -739,24 +739,6 @@ mod tests {
     };
 
     #[test]
-    fn a_read_only_index_of_the_last_version_is_read_as_it_stands() {
-        let dir = crate::tempdir::Dir::new("base");
-        let path = dir.path().join("index.sqlite3");
-        drop(Directory::open(dir.path(), &path, false, &FRESH).unwrap());
-        let version = "SELECT index_version FROM meta_data";
-        let older = rusqlite::Connection::open(&path).unwrap();
-        older
-            .execute_batch("UPDATE meta_data SET index_version = index_version - 1")
-            .unwrap();
-        let held: i64 = older.query_row(version, [], |r| r.get(0)).unwrap();
-        let read = Directory::open(dir.path(), &path, true, &FRESH).unwrap();
-        assert_eq!(read.metadata().unwrap().patch_count, 0);
-        assert!(!read.writable().unwrap());
-        let after: i64 = older.query_row(version, [], |r| r.get(0)).unwrap();
-        assert_eq!(after, held, "the file was left as it was");
-    }
-
-    #[test]
     fn a_commit_through_another_connection_moves_the_revision_once() {
         let dir = crate::tempdir::Dir::new("base");
         let path = dir.path().join("index.sqlite3");

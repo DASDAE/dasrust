@@ -183,9 +183,9 @@ fn why_declined(py: Python<'_>, read: &Read<'_>, raised: &PyErr) -> Option<PyErr
         return None;
     }
     let natives = crate::io::natives(py, [(&*stored.format, &*stored.version)]).ok()?;
-    let mut attempt = |windows: &[(i64, i64)]| {
+    let attempt = |windows: &[(i64, i64)]| {
         let count: i64 = windows.iter().map(|(a, z)| z - a).product();
-        let mut out = vec![0; count as usize * stored.dtype.itemsize()];
+        let mut out = vec![0; count as usize * stored.dtype.dtype.itemsize()];
         natives.attempt(stored, windows, &read.extent, &mut out)
     };
     // nothing of it, which a kernel that has the key reads

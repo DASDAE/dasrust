@@ -31,7 +31,7 @@ pub(super) trait Recurrence<C>: Sync {
 /// Each lane of `outs` filtered into it, from the lane of `ins` beside it
 /// or, where there are none, from itself: once, or with the samples of odd
 /// extension at each end that `back` gives forward and back. False where a
-/// result is not finite, unless `any` may be, the lanes then part written.
+/// sample is not finite, unless `any` may be, the lanes then part written.
 pub(super) fn filtered<I, C, O, F>(
     filter: &F,
     back: Option<usize>,
@@ -45,7 +45,7 @@ where
     O: Sample,
     F: Recurrence<C>,
 {
-    let samples = outs.iter().map(|out| out.len()).sum();
+    let samples = outs.first().map_or(0, |out| out.len()) * outs.len();
     in_blocks(outs, LANES, samples, |at, outs| {
         let ins = ins.map(|ins| &ins[at..at + outs.len()]);
         block(filter, back, ins, outs, any)
@@ -111,8 +111,8 @@ fn passes<I: Sample, C: Sample, O: Sample, F: Recurrence<C>, const W: usize>(
         (Some(ins), Some(edge)) => extension::<_, C, W>(ins, edge),
         (None, Some(edge)) => extension(outs, edge),
     };
-    // whether the results' place holds the first pass's
-    let held = back.is_none() || size_of::<C>() == size_of::<O>();
+    // whether the results' place holds the first pass's, or `line` all
+    let held = back.is_none() || n > ROWS && size_of::<C>() == size_of::<O>();
     let mut line = vec![[C::zero(); W]; if held { n.min(ROWS) } else { n }];
     let rows = |at: usize| {
         let len = (n - at).min(ROWS);
@@ -133,11 +133,11 @@ fn passes<I: Sample, C: Sample, O: Sample, F: Recurrence<C>, const W: usize>(
             Some(ins) => gather(ins, at, rows),
             None => gather(outs, at, rows),
         }
+        if !finite(rows) {
+            return false;
+        }
         for row in rows.iter_mut() {
             filter.step(&mut state, row);
-        }
-        if back.is_none() && !finite(rows) {
-            return false;
         }
         if held {
             scatter(rows, outs, at);
@@ -160,9 +160,6 @@ fn passes<I: Sample, C: Sample, O: Sample, F: Recurrence<C>, const W: usize>(
         }
         for row in rows.iter_mut().rev() {
             filter.step(&mut state, row);
-        }
-        if !finite(rows) {
-            return false;
         }
         scatter(rows, outs, at);
     }

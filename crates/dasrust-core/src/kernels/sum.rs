@@ -33,9 +33,13 @@ pub fn pairwise<T: Sample>(values: &[T]) -> T {
         }
         return res;
     }
-    let mut half = n / 2;
-    half -= half % 8;
+    let half = halved(n);
     pairwise(&values[..half]) + pairwise(&values[half..])
+}
+
+/// Where numpy cuts a sum of `n` values in two.
+fn halved(n: usize) -> usize {
+    n / 2 - n / 2 % 8
 }
 
 /// `pairwise` of `f` of each of these places, which holds no more than a
@@ -49,7 +53,7 @@ pub fn pairwise_of<T: Sample>(at: Range<usize>, f: &impl Fn(usize) -> T) -> T {
         }
         return pairwise(&held[..n]);
     }
-    let middle = at.start + n / 2 - n / 2 % 8;
+    let middle = at.start + halved(n);
     pairwise_of(at.start..middle, f) + pairwise_of(middle..at.end, f)
 }
 

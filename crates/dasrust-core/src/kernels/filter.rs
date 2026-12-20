@@ -69,8 +69,7 @@ impl Sections {
 
     /// The lanes of `x` along `axis` filtered, laid out as scipy lays its
     /// result (the other axes in order, the filtered one innermost); None
-    /// where a lane's results are not finite (scipy's to run) or it does
-    /// not fit.
+    /// where a lane is not finite (scipy's to run) or does not fit.
     pub fn filtered<T: Sample>(&self, x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<T>> {
         self.made(x, axis, false)
     }
@@ -89,8 +88,8 @@ impl Sections {
         self.run(Some(&ins), &mut outs, any).then_some(out)
     }
 
-    /// The lanes of `x` along `axis` filtered in place; false where one's
-    /// results are not finite or it does not fit, `x` then part written.
+    /// The lanes of `x` along `axis` filtered in place; false where one is
+    /// not finite or does not fit, `x` then part written.
     pub fn filter_in_place<T: Sample>(&self, x: &mut ArrayViewMutD<'_, T>, axis: usize) -> bool {
         let mut lanes: Vec<ArrayViewMut1<'_, T>> = x.lanes_mut(Axis(axis)).into_iter().collect();
         self.run(None, &mut lanes, false)
@@ -115,13 +114,14 @@ impl Sections {
     }
 
     fn cascade<C: Sample>(&self) -> Cascade<C> {
-        let rest = || vec![[0.0; 2]; self.coefficients.len()];
-        let start = self.start.clone().unwrap_or_else(rest);
         Cascade {
             sections: (self.coefficients.iter())
                 .map(|c| c.map(C::narrow))
                 .collect(),
-            start: start.iter().map(|z| z.map(C::narrow)).collect(),
+            start: match &self.start {
+                Some(start) => start.iter().map(|z| z.map(C::narrow)).collect(),
+                None => vec![[C::zero(); 2]; self.coefficients.len()],
+            },
         }
     }
 }
@@ -214,6 +214,18 @@ mod tests {
         let out = sections.filtered_any(&x.view(), 1).unwrap();
         // nothing before the sample is touched, everything after it is
         assert!(out[[0, 0]] == 0.5 && out.iter().skip(1).all(|y| y.is_nan()));
+    }
+
+    #[test]
+    fn finite_samples_are_filtered_though_a_result_is_not() {
+        let sections = Sections {
+            coefficients: vec![[2.0, 0.0, 0.0, 0.0, 0.0]],
+            start: None,
+            edge: 0,
+            single: false,
+        };
+        let out = filtered(&sections, vec![vec![1.0, f64::MAX]]);
+        assert_eq!(out, [[2.0, f64::INFINITY]]);
     }
 
     #[test]

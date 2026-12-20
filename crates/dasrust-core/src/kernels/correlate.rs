@@ -79,13 +79,15 @@ impl Correlation {
 
     /// `out` made the correlation of `x`, or of what it holds; false where a
     /// sample is not finite.
-    pub fn run<T: Sample>(
+    pub(super) fn run<T: Sample>(
         &self,
         x: Option<&ArrayViewD<'_, T>>,
         out: &mut ArrayViewMutD<'_, T>,
     ) -> bool {
-        // a stretch of columns is one thread's work
-        let wide = out.ndim() == 2 && out.len_of(Axis(1)) > STRETCH;
+        // a stretch of columns is one thread's work; lanes shorter than the
+        // weights would each be extended by more than they hold
+        let (n, taps) = (out.len_of(Axis(self.axis)), self.weights.len());
+        let wide = out.ndim() == 2 && (out.len_of(Axis(1)) > STRETCH || taps > n);
         if !wide || self.axis != 0 || self.ends.is_some() {
             return self.lanes(x, out);
         }
@@ -399,7 +401,7 @@ pub fn correlated<T: Sample>(passes: &[Correlation], x: &ArrayViewD<'_, T>) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::IxDyn;
+    use ndarray::{Array2, IxDyn};
 
     fn along(
         shape: &[usize],
@@ -442,6 +444,26 @@ mod tests {
             6.25, 2.0, 5.5, 9.5, 2.5, 6.5, 2.25, 3.5,
         ];
         assert_eq!(along(&[4, 3, 2], 0, w, reflect, x), expected);
+    }
+
+    #[test]
+    fn columns_by_rows_are_the_columns_by_lanes() {
+        let pass = |taps: usize| Correlation {
+            axis: 0,
+            weights: (0..taps).map(|k| (k as f64 * 0.3).cos()).collect(),
+            mode: Mode::Reflect,
+            cval: 0.0,
+            ends: None,
+        };
+        let value = |(i, j): (usize, usize)| ((i * 31 + j * 17) as f64 * 0.7).sin();
+        // weights longer than a lane, and more columns than a stretch
+        for (n, columns, taps) in [(5, 3, 9), (40, STRETCH + 1, 9)] {
+            let x = Array2::from_shape_fn((n, columns), value).into_dyn();
+            let (mut rows, mut lanes) = (x.clone(), x.clone());
+            assert!(pass(taps).run(None, &mut rows.view_mut()));
+            assert!(pass(taps).lanes(None, &mut lanes.view_mut()));
+            assert_eq!(rows, lanes);
+        }
     }
 
     #[test]

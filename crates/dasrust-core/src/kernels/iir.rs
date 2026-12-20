@@ -13,14 +13,13 @@ use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis};
 
 use super::dense::Dense;
 use super::design::steady;
-use super::lanes::{Sample, dense_of, laid};
+use super::lanes::{Sample, all_finite, dense_of, laid};
 use super::recursive::{self, Recurrence};
 
 /// The samples through each filter in turn, in float64 between them and
 /// stored in their own float at the end. None where there is no filter, or
 /// where a lane is not finite, unless `any` may be: such a sample is one to
-/// the recurrence as it is to scipy's, and the results of each lane lie
-/// beside each other in memory.
+/// the recurrence as it is to scipy's, and the result is C-ordered.
 pub fn in_turn<T: Sample>(filters: &[Filtfilt], x: &ArrayViewD<'_, T>, any: bool) -> Option<Dense> {
     let (last, before) = filters.split_last()?;
     let Some((first, between)) = before.split_first() else {
@@ -78,21 +77,19 @@ impl Filtfilt {
 
     /// Each lane filtered forward and back, in float64, laid out as scipy's
     /// result is: C-ordered with the filtered axis reversed in memory (the
-    /// second pass's output read backwards); None where a lane is not
-    /// finite.
+    /// second pass's output read backwards); None where a lane or its result
+    /// is not finite, or does not fit.
     pub fn filtered<T: Sample>(&self, x: &ArrayViewD<'_, T>) -> Option<ArrayD<f64>> {
         self.made(x, false)
     }
 
     fn made<T: Sample, O: Sample>(&self, x: &ArrayViewD<'_, T>, any: bool) -> Option<ArrayD<O>> {
-        // the bindings want scipy's layout; else each lane lies in one piece,
-        // so that no two threads write to one line of the cache
-        let mut order: Vec<usize> = (0..x.ndim()).collect();
-        if any {
-            order.retain(|a| *a != self.axis);
-            order.push(self.axis);
+        if !self.fits(x.shape()) {
+            return None;
         }
+        let order: Vec<usize> = (0..x.ndim()).collect();
         let mut out: ArrayD<O> = laid(x.shape(), &order);
+        // scipy's layout, which only the bindings have a use for
         if !any {
             out.invert_axis(Axis(self.axis));
         }
@@ -104,7 +101,8 @@ impl Filtfilt {
             a: self.normalized(&self.a),
             zi: &self.zi,
         };
-        recursive::filtered(&direct, Some(self.edge()), Some(&ins), &mut outs, any).then_some(out)
+        let fine = recursive::filtered(&direct, Some(self.edge()), Some(&ins), &mut outs, any);
+        (fine && (any || all_finite(&out.view()))).then_some(out)
     }
 
     /// Coefficients divided by the first denominator coefficient, as scipy
@@ -152,6 +150,7 @@ impl Recurrence<f64> for Direct<'_> {
 #[cfg(test)]
 mod tests {
     use super::super::design::notch;
+    use super::super::lanes::view;
     use super::recursive::LANES;
     use super::*;
     use ndarray::IxDyn;
@@ -185,6 +184,32 @@ mod tests {
         let lane = |i| out.index_axis(Axis(0), i);
         assert!(lane(0).iter().all(|v| v.is_nan()));
         assert!(lane(1).iter().all(|v| (v - 1.0).abs() < 1e-12));
+    }
+
+    #[test]
+    fn a_result_in_turn_is_c_ordered() {
+        // whose sums a later mean makes in scipy's order
+        let filter = Filtfilt::of_section(0, notch(0.25, 2.0).unwrap()).expect("a notch");
+        let x = ArrayD::from_elem(IxDyn(&[12, 2]), 1.0f64);
+        for filters in [vec![filter.clone()], vec![filter; 2]] {
+            let out = in_turn(&filters, &x.view(), true).expect("lanes past its extension");
+            assert_eq!(view::<f64>(&out).unwrap().strides(), [2, 1]);
+        }
+    }
+
+    #[test]
+    fn a_result_past_the_float_is_declined() {
+        let filter = Filtfilt::of_section(0, notch(0.25, 2.0).unwrap()).expect("a notch");
+        let mut x = ArrayD::from_elem(IxDyn(&[12]), 0.0f64);
+        x[4] = f64::MAX;
+        x[6] = f64::MIN;
+        assert!(filter.filtered(&x.view()).is_none());
+        x.fill(f64::MAX);
+        let short = x.slice_axis(Axis(0), (0..9).into());
+        assert!(
+            filter.filtered(&short).is_none(),
+            "no longer than its extension"
+        );
     }
 
     #[test]

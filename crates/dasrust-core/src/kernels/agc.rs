@@ -25,7 +25,11 @@ pub fn scaled<T: Sample>(
     let powers = |of: fn(T) -> T| mapped(x, |v| if v.is_finite() { of(v) } else { T::zero() });
     let mut out = match norm {
         Norm::Bit => return None,
-        Norm::Max => extremes(&powers(T::abs).view(), axis, window)?,
+        // laid as the data are, which a window of one sample keeps
+        Norm::Max => {
+            let magnitudes = x.mapv(|v| if v.is_finite() { v.abs() } else { T::zero() });
+            extremes(&magnitudes.view(), axis, window)?
+        }
         Norm::L1 => means(x, powers(T::abs), axis, window)?,
         Norm::L2 => {
             let mut means = means(x, powers(|v| v * v), axis, window)?;
@@ -125,7 +129,7 @@ fn extremes<T: Sample>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::arr2;
+    use ndarray::{Array2, ShapeBuilder, arr2};
 
     #[test]
     fn each_sample_is_scaled_by_its_window() {
@@ -141,6 +145,13 @@ mod tests {
             assert!((got - x / mean).abs() < 1e-15);
         }
         assert!(scaled(&x.view(), 1, Norm::Bit, 3).is_none());
+    }
+
+    #[test]
+    fn the_largest_of_one_sample_keeps_the_layout() {
+        let x = Array2::from_elem((4, 3).f(), 2.0f64).into_dyn();
+        let out = scaled(&x.view(), 0, Norm::Max, 1).unwrap();
+        assert_eq!(out.strides(), x.strides());
     }
 
     #[test]

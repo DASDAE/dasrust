@@ -1211,9 +1211,15 @@ pub(super) fn along<T: Sample>(
 /// lane's middle sample.
 fn detrend<T: Sample>(x: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, T>) {
     let n = x.len();
-    // a lane across memory is read once
-    let held = x.to_slice().is_none().then(|| x.to_vec());
-    let values = held.as_deref().or(x.to_slice()).expect("a lane in order");
+    let held: Vec<T>;
+    let values = match x.to_slice() {
+        Some(values) => values,
+        // a lane across memory is read once
+        None => {
+            held = x.to_vec();
+            &held
+        }
+    };
     let mean = sum::pairwise_of(0..n, &|i| values[i].wide()) / n as f64;
     let middle = (n as f64 - 1.0) / 2.0;
     // the sum of squared offsets from the middle, n(n² - 1)/12

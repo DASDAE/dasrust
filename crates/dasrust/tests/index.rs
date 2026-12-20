@@ -13,7 +13,7 @@ use dasrust::{
     Range, Ratio, Samples, Spool, Tolerance, Value, coordinates, exact_time, labels, manager,
     range, read,
 };
-use libmseed::{Encoding, FormatVersion, NsTime, PackOptions, Record, Samples};
+use libmseed::{Encoding, FormatVersion, NsTime, PackOptions, Record};
 
 /// `tests/data/mseed_small.py` writes it: two stations of 300 samples at
 /// 100 Hz from 2024-01-02T03:04:05.5.
@@ -151,7 +151,7 @@ fn a_directory_opens_as_the_patches_its_files_hold() {
 fn what_a_file_is_read_without_is_listed() {
     let dir = directory("left_out");
     let mut log = Record::new("FDSN:XX_01_00_L_O_G", NsTime::from_nanos(MSEED_START));
-    log.samples = Some(Samples::Text(b"clock locked".to_vec()));
+    log.samples = Some(libmseed::Samples::Text(b"clock locked".to_vec()));
     log.encoding = Some(Encoding::TEXT);
     let options = PackOptions {
         format: Some(FormatVersion::V2),

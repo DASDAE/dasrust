@@ -490,7 +490,7 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_a_spectrum_is_the_su
 
 ### The zero frequency is labelled zero
 
-The frequencies of a two-sided spectrum, and the lags of `correlate`, are whole numbers of spacings from zero in the Rust API. dascore counts them up from the lowest, which leaves a rounding error at zero: 1.1e-13 Hz for 999 samples at 1024 Hz, and no label equal to zero in 727 of the 3000 padded spectra of 300 to 3299 samples at 300 Hz. Lags of times have their zero in both; those of 17 in 200 dimensions of numbers tried have none in dascore. The labels are within 3e-10 of a spacing of dascore's, and their ids are others.
+The frequencies of a two-sided spectrum, and the lags of `correlate`, are whole numbers of spacings from zero in the Rust API. dascore counts them up from the lowest, which leaves a rounding error at zero: 1.1e-13 Hz for 999 samples at 1024 Hz, and no label equal to zero in 727 of the 3000 padded spectra of 300 to 3299 samples at 300 Hz. Lags of times have their zero in both; those of 17 in 200 dimensions of numbers tried have none in dascore. The labels are within 3e-10 of a spacing of dascore's, and their ids are others. The lags of float32 labels are a float64 step apart, where dascore's step is in float32, which puts its labels off by up to 1e-6 of a step.
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_zero_frequency`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 

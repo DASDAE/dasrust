@@ -374,7 +374,7 @@ fn a_member_its_file_no_longer_holds_is_missing() {
     assert_eq!(ids(&spool).len(), 2);
     // a patch read before that, its samples not, says what has come of it
     let why = whole.view::<i32>().unwrap_err().to_string();
-    assert!(why.contains("a file changed since it was read"), "{why}");
+    assert!(why.contains("changed after the patch was read"), "{why}");
 }
 
 /// A member whose file is of another format now, or holds several patches
@@ -445,7 +445,8 @@ fn a_kept_spool_finds_its_members_after_another_update_replaced_their_rows() {
     let kind = spool.get(1).unwrap().attrs().get("kind").cloned();
     assert_eq!(kind, Some(Value::Str("raw".into())));
     assert_eq!(spool.get(1).unwrap().load().unwrap().shape(), made.shape());
-    let refused = spool.get(2).unwrap_err().to_string();
+    // (at its samples: the pattern read its labels, so its row makes it now)
+    let refused = spool.get(2).unwrap().load().unwrap_err().to_string();
     assert!(refused.contains("small.mseed changed"), "{refused}");
     assert!(refused.contains("`update()`"), "{refused}");
     assert_eq!(ids(&spool.update().unwrap()), before);

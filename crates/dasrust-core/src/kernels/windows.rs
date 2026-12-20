@@ -160,13 +160,12 @@ pub(super) fn made<T, U: Plain>(
 
 /// The reduction of each window of each lane along `axis`, in float64 as
 /// dascore's are, laid out as `made` does. Extremes of windows far enough
-/// apart on a contiguous lane are each read whole (`whole`). Other sums
-/// (`Sums`) and extremes are taken from runs
-/// within blocks of `size` samples (van Herk and Gil-Werman's way): every
-/// window is the end of one block and the start of the next, so each
-/// output costs two lookups however long the window. None where a lane
-/// is not finite, or its sums could overflow the data's dtype, as numpy's
-/// would.
+/// apart on a contiguous lane are each read whole (`whole`). Other extremes
+/// (`Runs`) and sums (`Sums`) are taken from runs within blocks of `size`
+/// samples (van Herk and Gil-Werman's way): every window is the end of one
+/// block and the start of the next, so each output costs two lookups
+/// however long the window. None where a lane is not finite, or its sums
+/// could overflow the data's dtype, as numpy's would.
 pub fn reduce<T: Sample>(
     x: &ArrayViewD<'_, T>,
     axis: usize,

@@ -410,7 +410,10 @@ mod tests {
             };
             match mean(op.long).and_then(|long| Some(mean(op.short)? / long)) {
                 Some(ratio) if !ratio.is_nan() => {
-                    assert!((found / ratio - 1.0).abs() < 1e-12, "{lane} {i}: {found} {ratio}")
+                    assert!(
+                        (found / ratio - 1.0).abs() < 1e-12,
+                        "{lane} {i}: {found} {ratio}"
+                    )
                 }
                 _ => assert!(found.is_nan(), "{lane} {i}: {found}"),
             }

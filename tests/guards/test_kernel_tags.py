@@ -21,7 +21,7 @@ BRIDGES = "crates/dasrust-py/src/array/bridge.rs"
 
 def _declaration(path, name):
     """Read one Rust table, keeping the guard tied to actual dispatch keys."""
-    text = (ROOT / path).read_text()
+    text = (ROOT / path).read_text(encoding="utf-8")
     start, stop = _declaration_span(text, name)
     return text[start:stop]
 

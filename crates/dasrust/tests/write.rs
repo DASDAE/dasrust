@@ -413,6 +413,8 @@ fn patches_read_back_as_one_are_on_one_grid() {
         ),
         "{refused}"
     );
+    let refused = why(write(1, &exact.clone().version(3)));
+    assert!(refused.contains(", 1 ns off their times"), "{refused}");
     write(4_000_000, &exact.clone().round_times(true)).unwrap();
     assert_eq!(shapes(), [500]);
     // a gap, and an overlap

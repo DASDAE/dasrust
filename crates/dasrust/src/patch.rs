@@ -195,6 +195,24 @@ impl Patch {
         self.0.instance
     }
 
+    /// This patch as a spool that holds it hands it out: the same one, but
+    /// where its samples are in a file still, what is read of them is kept
+    /// by the patch handed out and its clones, not by the spool's.
+    #[cfg(feature = "spool")]
+    pub(crate) fn handed_out(&self) -> Patch {
+        let Some(data) = self.0.data.unshared() else {
+            return self.clone();
+        };
+        Patch(Arc::new(Inner {
+            coords: self.0.coords.clone(),
+            attrs: OnceLock::from(self.attrs().clone()),
+            stamp: None,
+            data,
+            instance: self.0.instance,
+            source_key: self.0.source_key.clone(),
+        }))
+    }
+
     /// The key of the patch a read found these samples as, None for any
     /// other patch's.
     #[cfg(feature = "spool")]

@@ -17,6 +17,8 @@ pub mod kernels;
 pub mod layout;
 pub mod lazy;
 pub mod manager;
+#[cfg(any(feature = "index", feature = "readers"))]
+pub mod path;
 #[cfg(feature = "spool")]
 pub mod plan;
 pub mod pool;

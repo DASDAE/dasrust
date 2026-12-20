@@ -865,6 +865,15 @@ dascore builds an index of an older version again and refuses a newer one. dasru
 
 Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals` and `crates/dasrust-core/src/index/conn.rs`'s `a_newer_index_this_version_reads_is_read_and_written_as_it_is`.
 
+### Two Windows paths are taken otherwise
+
+On Windows, dasrust gives a file the ids dascore gives it and takes the paths dascore takes, but for two:
+
+- A file whose whole path passes 260 characters, reached by a shorter one (a junction, a `subst` drive) where Windows' long paths are off: Python's `Path.resolve()` leaves the prefix `\\?\` on that path and the engine takes it off, so its `origin_id` and `data_id` differ.
+- `update(paths=["C:a.h5"])`, a path relative to a drive's current folder: dascore joins it to a spool's folder on that drive; dasrust refuses it as outside the folder (`ValueError`). `"a.h5"` names the file in both.
+
+Test: `tests/core/test_update_batches.py::TestPaths::test_a_path_relative_to_its_drive`; none pins the first, which needs that setting.
+
 ### An update of an index it cannot write names the index
 
 dascore's update of an index it cannot write, the file or its folder read-only, raises SQLite's own `sqlite3.OperationalError`, "attempt to write a readonly database". dasrust's Python and the Rust API raise `InvalidIndexError` (`Kind::InvalidIndex`), as they raise each failure of SQLite's, and name the index before SQLite's reason: "Cannot write the index /data/.dasrust_index.sqlite3: attempt to write a readonly database". SQLite's other refusals of a write (a file it cannot open for writing, a full disk, an I/O error, permission denied) name the index the same way. An update that finds no file changed writes nothing and succeeds on an index it cannot write, dasrust's Python's update of a read-only archive the Rust API built among them, which would read every file again were the index writable.

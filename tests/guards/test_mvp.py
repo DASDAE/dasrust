@@ -18,7 +18,7 @@ import pytest
 import dasrust
 from core.patch_cases import PATCH_BY_NAME, PROPERTIES
 
-MVP = (Path(__file__).parents[2] / "docs" / "mvp_api.md").read_text()
+MVP = (Path(__file__).parents[2] / "docs" / "mvp_api.md").read_text(encoding="utf-8")
 
 
 def _line(prefix: str) -> list[str]:

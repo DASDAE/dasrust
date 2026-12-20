@@ -15,6 +15,7 @@ native where the kernel reads the file, dascore's results where it declines.
 import io
 import re
 import struct
+import sys
 from fractions import Fraction
 from pathlib import Path
 
@@ -1060,23 +1061,48 @@ def mutated(seed):
     return b"".join(parts)
 
 
+# Draw 21's header claims 3 * 10^9 samples, 11 GiB. The engine allocates them
+# before dascore's reader does and refuses the file; Windows commits what Linux
+# and macOS leave untouched, and the second array is refused.
+DOUBLED = pytest.mark.skipif(
+    sys.platform == "win32", reason="two arrays of 11 GiB are refused"
+)
+
+
+# Those of a start moved by less than half a sample.
+NEAR = {6, 22}
+
+
 class TestMutated:
     """Seeded files of records with header bytes changed: each library's
     scans and reads alike, wherever the kernel takes or leaves the file.
     """
 
-    @pytest.mark.parametrize("drawn", range(40))
-    def test_parity(self, tmp_path, drawn):
-        """A scan and a read of every patch's data."""
+    @pytest.mark.parametrize("drawn", sorted(set(range(40)) - NEAR))
+    def test_scans(self, tmp_path, drawn):
+        """A scan."""
         path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
-        if drawn in (6, 22):
-            # a start off by less than half a sample, which splits dascore's
-            found = [dc.read(path) for dc in (dasrust, dascore)]
-            assert len(found[0]) < len(found[1])
-            assert len({sum(p.data.size for p in spool) for spool in found}) == 1
-            return
         both(lambda dc: dc.scan(path))
+
+    @pytest.mark.parametrize(
+        "drawn",
+        [
+            pytest.param(d, marks=DOUBLED) if d == 21 else d
+            for d in sorted(set(range(40)) - NEAR)
+        ],
+    )
+    def test_reads(self, tmp_path, drawn):
+        """A read of every patch's data."""
+        path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
         both(lambda dc: [np.asarray(p.data) for p in dc.read(path)])
+
+    @pytest.mark.parametrize("drawn", sorted(NEAR))
+    def test_near(self, tmp_path, drawn):
+        """A start less than half a sample off, at which dascore starts a patch."""
+        path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
+        ours, theirs = (dc.read(path) for dc in (dasrust, dascore))
+        assert len(ours) < len(theirs)
+        assert len({sum(p.data.size for p in spool) for spool in (ours, theirs)}) == 1
 
 
 def unpackable(record):

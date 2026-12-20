@@ -945,7 +945,7 @@ class TestPythonAfterRust:
         sql = "SELECT provisional FROM attr_meta WHERE attr_name = 'kind'"
         with contextlib.closing(sqlite3.connect(registry / INDEX)) as conn:
             assert conn.execute(sql).fetchall() == [(1,)]
-        decoded, _ = _decoded(lambda: _python(registry))
+        decoded = _decoded(lambda: _python(registry))[0]
         assert (decoded, _provisional(registry)) == (1, set())
         after = _snapshot(registry)
         (registry / INDEX).unlink()
@@ -970,7 +970,7 @@ class TestPythonAfterRust:
         _rust(registry, members=False, update=True)
         rows = {p: r for p, (r, _) in _rows(registry).items()}
         ordinary = {p: r for p, r in rows.items() if p not in _provisional(registry)}
-        decoded, _ = _decoded(lambda: _python(registry))
+        decoded = _decoded(lambda: _python(registry))[0]
         after = {p: r for p, (r, _) in _rows(registry).items()}
         assert not _provisional(registry)
         assert {p: after[p] for p in ordinary} == ordinary
@@ -991,6 +991,8 @@ class TestPythonAfterRust:
         decoded, spool = _decoded(lambda: _python(traces))
         assert (decoded, len(spool)) == (0, len(TRACES) + 3)
         after = _snapshot(traces)
+        # Windows removes no file that is open
+        del spool
         (traces / INDEX).unlink()
         for k in range(3):
             (traces / f"XX.NEW.00.HHZ.{k}.mseed").rename(traces.parent / f"{k}.mseed")
@@ -1230,13 +1232,20 @@ DECLINED = "text_with_numbers.mseed"
 
 def _released(tmp_path):
     """A copy of the directory dasrust 0.0.1 indexed, its files stamped
-    with the times its index stores.
+    with the times its index stores, and the index with the times the
+    filesystem keeps of them: Windows counts in 100 nanoseconds.
     """
     root = tmp_path / "released"
     shutil.copytree(RELEASED, root)
     with contextlib.closing(sqlite3.connect(root / INDEX)) as conn:
-        for path, mtime in conn.execute("SELECT source_path, mtime_ns FROM sources"):
+        stored = conn.execute("SELECT source_path, mtime_ns FROM sources").fetchall()
+        for path, mtime in stored:
             os.utime(root / path, ns=(mtime, mtime))
+            kept = (root / path).stat().st_mtime_ns
+            if kept != mtime:
+                sql = "UPDATE sources SET mtime_ns = ? WHERE source_path = ?"
+                conn.execute(sql, (kept, path))
+        conn.commit()
     return root
 
 

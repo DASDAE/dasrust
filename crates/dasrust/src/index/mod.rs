@@ -347,9 +347,14 @@ impl Indexed {
             return Ok(patch);
         }
         made::unchanged(&self.dir.file_path(held.path), row.stat)?;
+        if let Some(patch) = self.rows.again(&row) {
+            return Ok(patch);
+        }
         let (read, patch) = self.read(held)?;
         self.rows.learn(&self.dir, (rows, i), &read, shift)?;
-        patch
+        let patch = patch?;
+        self.rows.keep(&row, &patch);
+        Ok(patch)
     }
 
     /// The patch of a row, read from its file as it is now: the patch it

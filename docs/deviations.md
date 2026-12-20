@@ -334,7 +334,7 @@ Test: `tests/rust_api/test_index.py::TestSkipped::test_unreadable_folder`.
 
 ### A directory's changed file is refused until an update
 
-A member of a Rust API directory spool is made from its index row, its file opened when its samples are used (as dasrust's spools make theirs, "A member made from its index row describes its file as indexed"), so a file changed since it was indexed is refused with an error that names `update()`, where dascore's spool reads it as it is now. The formats whose rows do not say all a read gives, and hive folders, are read as they are now, as dascore's.
+A member of a Rust API directory spool is made from its index row, its file opened when its samples are used (as dasrust's spools make theirs, "A member made from its index row describes its file as indexed"), so a file changed since it was indexed is refused with an error that names `update()`, where dascore's spool reads it as it is now. So is a SAC file that another of the same size and time has taken the place of, told by its codes. The formats whose rows do not say all a read gives, and hive folders, are read as they are now, as dascore's.
 
 Test: `tests/rust_api/test_index.py::TestMadeFromRows::test_a_file_changed_since`.
 

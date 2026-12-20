@@ -371,7 +371,7 @@ fn check_stats(block: &Block) -> Result<(), Error> {
             continue;
         };
         if now != Some(stat) {
-            return Err(changed(&stored.path));
+            return Err(changed(&stored.path, now));
         }
     }
     Ok(())

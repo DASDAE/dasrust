@@ -51,9 +51,9 @@ pub const SAMPLING_TOLERANCE: f64 = 0.05;
 /// over theirs: its outputs, each one's members (rows of
 /// the planning's relation) and its slice of its stretch's grid; and the
 /// outputs' rows, as a spool of them presents them (`_output_records`); and
-/// how far each one's grid moves labels at most, in steps. A
-/// selection by samples resolves against each whole patch, so its rows are
-/// not cut where planning joins them.
+/// how far each one's grid moves labels at most, in steps. A selection by
+/// samples resolves against each whole patch, so its rows are not cut where
+/// planning joins them.
 pub(crate) fn planned(
     planning: Planning,
     dim: &str,

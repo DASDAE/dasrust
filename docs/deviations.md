@@ -348,7 +348,7 @@ Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `:
 
 `chunk` joins members whose steps are within 5 % of each other where each starts within a fifth of a step of where the one before it ends, and lays their labels on one even grid, whatever that moves them by: 1,000 samples at 99 Hz after 1,000 at 100 Hz make one patch, labels up to 5 samples off (#75). The Rust API plans the same by default. Under `Merge::max_drift` it joins a member only where one step keeps every label of the whole stretch within that many steps of its own, and starts another patch otherwise. `Spool::label_shifts` gives how far labels were moved, as the `shift` of dascore's chunk plan does of each member.
 
-Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch`.
+Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch` and `::a_max_drift_holds_for_any_members`.
 
 ### A merge declines an output whose members it would convert
 

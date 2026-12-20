@@ -219,7 +219,7 @@ fn reduce_lane<T: Sample>(
             let held = lane.as_standard_layout();
             let values = held.as_slice().expect("in standard layout");
             let size = w.size.clamp(1, n.max(1));
-            let mut sums = Sums::new(values, size);
+            let mut sums = Sums::<T, false>::new(values, size);
             let placed = windows_of(n, out, w, |low, high| match high < n {
                 true => sums.ending(high - 1),
                 // at the lane's end, or cut short there
@@ -404,7 +404,12 @@ pub(super) const MADE: usize = 512;
 /// two blocks at a time: so a sum of its own samples alone, within about two
 /// epsilons of float64 times their magnitudes' sum (compensated for float64
 /// data).
-pub(super) struct Sums<'a, T> {
+///
+/// Where `SQUARED`, the sums of the samples' squares, not compensated: no
+/// sample that left a window is taken off its sum, so squares only add up,
+/// and a sum is within half an epsilon a sample of itself, whatever came
+/// before the window.
+pub(super) struct Sums<'a, T, const SQUARED: bool> {
     values: &'a [T],
     /// From each sample of the block before to its end, and a zero.
     to_end: Vec<f64>,
@@ -419,10 +424,10 @@ pub(super) struct Sums<'a, T> {
     pub(super) largest: f64,
 }
 
-impl<'a, T: Sample> Sums<'a, T> {
-    const CARRY: bool = size_of::<T>() == size_of::<f64>();
+impl<'a, T: Sample, const SQUARED: bool> Sums<'a, T, SQUARED> {
+    const CARRY: bool = !SQUARED && size_of::<T>() == size_of::<f64>();
 
-    pub(super) fn new(values: &'a [T], size: usize) -> Sums<'a, T> {
+    pub(super) fn new(values: &'a [T], size: usize) -> Sums<'a, T, SQUARED> {
         let mut sums = Sums {
             values,
             to_end: vec![0.0; size + 1],
@@ -485,7 +490,11 @@ impl<'a, T: Sample> Sums<'a, T> {
         let size = self.from_start.len();
         let ended = within(self.values, start.saturating_sub(size), start);
         let begun = within(self.values, start, start + size);
-        let of = |block: &[T], k: usize| block.get(k).map_or(0.0, |x| x.wide());
+        let of = |block: &[T], k: usize| match block.get(k) {
+            Some(x) if SQUARED => x.wide() * x.wide(),
+            Some(x) => x.wide(),
+            None => 0.0,
+        };
         let (mut back, mut ahead) = (Compensated::default(), Compensated::default());
         let mut largest = self.largest;
         for (k, sum) in self.from_start.iter_mut().enumerate() {

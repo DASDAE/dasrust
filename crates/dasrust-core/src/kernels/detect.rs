@@ -59,6 +59,19 @@ impl Stalta {
         (seen.largest * self.longest() as f64 <= f64::MAX).then_some(ratio)
     }
 
+    /// The ratio of the means of the squares of a lane's samples into
+    /// `out`, as long as it, as `ratio_any` gives it of the squares of a
+    /// lone trace; false where a window holds no sample or more than the
+    /// lane has.
+    pub fn of_squares<T: Sample>(&self, lane: &[T], out: &mut [T]) -> bool {
+        assert_eq!(lane.len(), out.len());
+        let fits = self.short.min(self.long) > 0 && self.longest() <= lane.len();
+        if fits {
+            self.lane::<T, true>(lane, out, true);
+        }
+        fits
+    }
+
     fn longest(&self) -> usize {
         self.short.max(self.long)
     }
@@ -83,7 +96,7 @@ impl Stalta {
         });
         let buffers = || ();
         slices_into(x, &mut out, axis, buffers, |(), lane, out| {
-            let lane = self.lane(lane, out, alone);
+            let lane = self.lane::<T, false>(lane, out, alone);
             let mut seen = seen.lock().expect("no lane panics");
             *seen = Seen {
                 finite: seen.finite && lane.finite,
@@ -94,8 +107,8 @@ impl Stalta {
         Some((out, seen.into_inner().expect("no lane panics")))
     }
 
-    /// One lane's ratio into `out`.
-    fn lane<T: Sample>(&self, lane: &[T], out: &mut [T], alone: bool) -> Seen {
+    /// One lane's ratio into `out`, of its samples or of their squares.
+    fn lane<T: Sample, const SQUARED: bool>(&self, lane: &[T], out: &mut [T], alone: bool) -> Seen {
         let finite = lane.iter().fold(true, |all, v| all & v.is_finite());
         let zeroed = |v: &T| if v.is_finite() { *v } else { T::zero() };
         let held: Option<Vec<T>> = (!finite).then(|| lane.iter().map(zeroed).collect());
@@ -103,7 +116,7 @@ impl Stalta {
         let of = |size| Means {
             size,
             scale: self.scale.unwrap_or(1.0),
-            sums: Sums::new(values, size),
+            sums: Sums::<T, SQUARED>::new(values, size),
             marks: (!finite).then(|| Marks::new(lane, size, alone)),
         };
         let (mut short, mut long) = (of(self.short), of(self.long));
@@ -138,15 +151,16 @@ struct Seen {
     least: f64,
 }
 
-/// The means of a lane's windows of `size` samples, times `scale`.
-struct Means<'a, T> {
+/// The means of a lane's windows of `size` samples, or of their squares,
+/// times `scale`.
+struct Means<'a, T, const SQUARED: bool> {
     size: usize,
     scale: f64,
-    sums: Sums<'a, T>,
+    sums: Sums<'a, T, SQUARED>,
     marks: Option<Marks<'a, T>>,
 }
 
-impl<T: Sample> Means<'_, T> {
+impl<T: Sample, const SQUARED: bool> Means<'_, T, SQUARED> {
     /// Those of the windows ending at sample `from` and after it, `MADE` at
     /// a time.
     fn after(&mut self, from: usize) -> &[f64; MADE] {
@@ -398,6 +412,39 @@ mod tests {
         assert_eq!(shown(true), format!("{:?}", Some(&expected[..])));
         let none = Stalta { long: 8, ..op };
         assert!(none.ratio_any(&x.view(), 1, false).is_none());
+    }
+
+    #[test]
+    fn squares_add_up_whatever_came_before() {
+        let (short, long) = (50, 1000);
+        let op = Stalta {
+            short,
+            long,
+            scale: None,
+        };
+        // each window's sums have half an epsilon a sample, as have those
+        // they are compared with
+        let bound = (short + long + 8) as f64 * f64::EPSILON;
+        for (event, after) in [(1e3, 1.0), (1e6, 1.0), (1e6, 1e-3), (1e-6, 1e3)] {
+            let x: Vec<f64> = (0..12_000)
+                .map(|k| {
+                    let noise = ((k * 7919) % 1009) as f64 / 1009.0 - 0.5;
+                    noise * [1.0, event, after][(k >= 3000) as usize + (k >= 5000) as usize]
+                })
+                .collect();
+            let mut out = vec![0.0; x.len()];
+            assert!(op.of_squares(&x, &mut out));
+            assert!(out[..long - 1].iter().all(|v| v.is_nan()));
+            for k in long - 1..x.len() {
+                let mean = |size: usize| {
+                    let window = &x[k + 1 - size..=k];
+                    window.iter().map(|v| v * v).sum::<f64>() / size as f64
+                };
+                let expected = mean(short) / mean(long);
+                assert!((out[k] - expected).abs() <= bound * expected);
+            }
+        }
+        assert!(!op.of_squares(&[1.0; 999], &mut [0.0; 999]));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 mod attrs;
 pub mod detect;
-mod load;
+pub(crate) mod load;
 mod ruled;
 
 use std::cell::Cell;

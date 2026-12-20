@@ -23,7 +23,7 @@ use dasrust_core::coords::Coord;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::plan::derived::identity;
 use dasrust_core::pool;
-use dasrust_core::relation::{Bounds, CoordCol, Def, Family, Relation};
+use dasrust_core::relation::{CoordCol, Def, Family, Relation};
 
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Backend;
@@ -39,8 +39,10 @@ mod directory;
 pub(crate) mod memory;
 mod planning;
 mod query;
+mod texts;
 
 pub(crate) use planning::Planning;
+pub(crate) use texts::{Held, Texts};
 
 use query::{Narrowing, Step};
 
@@ -221,33 +223,6 @@ impl Fit {
             (true, true) => Fit::All,
             (true, false) => Fit::Some,
         }
-    }
-}
-
-/// What a row states of a text coordinate's labels: none held, one label
-/// they all are, or labels only its member tells.
-pub(crate) enum Stated<'r> {
-    None,
-    One(&'r str),
-    Unknown(&'r CoordCol),
-}
-
-/// What row `i` of a coordinate's text columns states; one label only
-/// where its text is the label's, not U+FFFD for a code point text cannot
-/// hold.
-pub(crate) fn stated<'r>(cols: &[&'r CoordCol], i: usize) -> Stated<'r> {
-    let Some(col) = cols.iter().find(|c| c.held(i)) else {
-        return Stated::None;
-    };
-    match (&col.lo, &col.hi) {
-        (Bounds::Str(lo), Bounds::Str(hi)) if !col.lo.is_null(i) && !col.hi.is_null(i) => {
-            let label = lo.value(i);
-            match label == hi.value(i) && !label.contains(char::REPLACEMENT_CHARACTER) {
-                true => Stated::One(label),
-                false => Stated::Unknown(col),
-            }
-        }
-        _ => Stated::Unknown(col),
     }
 }
 
@@ -488,29 +463,20 @@ impl Spool {
             })
             .collect();
         let (mut kept, mut members, mut trimmed) = (vec![], vec![], false);
+        let mut texts = Texts::of(self, &rows, &[]);
         for i in 0..rows.len() {
-            let (mut member, mut fit) = (None, Fit::All);
+            let mut fit = Fit::All;
             for (name, labels, cols) in &tests {
-                let this = match stated(cols, i) {
-                    Stated::None => Fit::None,
-                    Stated::One(label) => Fit::of(&[labels.matches(label)]),
-                    Stated::Unknown(_) => {
-                        let made = match &mut member {
-                            Some(made) => made,
-                            None => member.insert(self.member(&rows, i)?),
-                        };
-                        match made.coords().entry(name).map(|e| &e.coord) {
-                            Some(Coord::Text(t)) => Fit::of(&labels.mask(t)),
-                            _ => Fit::None,
-                        }
-                    }
-                };
-                fit = fit.min(this);
+                fit = fit.min(match texts.get((name, cols), i)? {
+                    Held::None | Held::Numbers => Fit::None,
+                    Held::One(label) => Fit::of(&[labels.matches(label)]),
+                    Held::Text(text) => Fit::of(&labels.mask(&text.coord)),
+                });
             }
             if fit != Fit::None {
                 trimmed |= fit == Fit::Some;
                 kept.push((i, fit));
-                members.push(member);
+                members.push(texts.taken(i));
             }
         }
         if !trimmed {

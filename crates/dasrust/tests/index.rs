@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 use dasrust::{
     Attrs, Coordinate, Data, Decode, End, Error, Kind, Labels, Merge, Mseed, Open, Patch, Query,
-    Range, Ratio, Spool, Tolerance, Value, coordinates, exact_time, labels, manager, range, read,
+    Range, Ratio, Samples, Spool, Tolerance, Value, coordinates, exact_time, labels, manager,
+    range, read,
 };
 
 /// `tests/data/mseed_small.py` writes it: two stations of 300 samples at
@@ -97,12 +98,16 @@ fn tags(spool: &Spool) -> Vec<String> {
 
 /// What a patch states of itself beside its samples.
 fn stated(patch: &Patch) -> String {
+    format!("{:?} {} {:?}", patch.dtype(), laid(patch), patch.attrs())
+}
+
+/// A patch's coordinates.
+fn laid(patch: &Patch) -> String {
     let coords = coordinates(patch.coords()).map(|c| {
         let held = (c.dims(), c.units(), c.step(), c.labels());
         format!("{} {held:?}", c.name())
     });
-    let coords: Vec<_> = coords.collect();
-    format!("{:?} {coords:?} {:?}", patch.dtype(), patch.attrs())
+    format!("{:?}", coords.collect::<Vec<_>>())
 }
 
 /// The samples of two patches are the same.
@@ -793,6 +798,83 @@ fn patches_are_made_from_their_rows() {
         }
         for (made, read) in made.iter().zip(&expected) {
             same_samples(&made.load().unwrap(), read);
+        }
+    }
+}
+
+/// A merge of patches told apart by their labels opens a file for each set
+/// of stations, and no other: of the directory, of a selection that cuts
+/// the labels or not, in windows, and of a merge, planned over its members
+/// or, where samples were selected of it, over its outputs.
+#[test]
+fn a_merge_by_labels_opens_a_file_for_each_set() {
+    let files = ["ABD", "ABD", "ACD", "ABD", "ACD", "ACD"];
+    let dir = seconds("merges", &files, &["HHE", "HHZ"]);
+    let path = |k: usize| dir.join(format!("{k}.mseed"));
+    let read = (0..files.len()).flat_map(|k| read(path(k)).unwrap());
+    let read = Spool::new(read.map(|p| p.load().unwrap())).unwrap();
+    let by = || Merge::default().group(["network", "station", "seed_channel"]);
+    let merge = |spool: Spool| spool.merge_with("time", &by()).unwrap();
+    let among = |spool: Spool, range: Range| {
+        let query = [("channel", Query::from(range))];
+        merge(spool.select(&query).unwrap())
+    };
+    let late = Range::new(End::Time(MSEED_START + SECOND / 2), End::Open);
+    type Case<'a> = (&'a str, &'a dyn Fn(Spool) -> Spool, usize);
+    let cases: [Case<'_>; 8] = [
+        ("all", &merge, 8),
+        (
+            "later",
+            &|s| merge(s.select(&[("time", Query::from(late))]).unwrap()),
+            8,
+        ),
+        (
+            "windows",
+            &|s| s.merge_with("time", &by().length(0.5)).unwrap(),
+            24,
+        ),
+        (
+            // (channels are numbered by file, and lie in two patches)
+            "two stations",
+            &|s| among(s, Range::new(End::Int(0), End::Int(3))),
+            8,
+        ),
+        (
+            "every station",
+            &|s| among(s, Range::new(End::Int(0), End::Int(9))),
+            8,
+        ),
+        ("a merge", &|s| merge(merge(s)), 8),
+        (
+            "a merge in windows",
+            &|s| merge(s).merge_with("time", &by().length(0.5)).unwrap(),
+            24,
+        ),
+        (
+            "samples of a merge",
+            &|s| {
+                let late = [("time", Samples::Range(Some(5), None))];
+                merge(merge(s).iselect(&late).unwrap())
+            },
+            8,
+        ),
+    ];
+    for (name, plan, count) in cases {
+        let spool = Spool::open(&dir).unwrap();
+        let gone = [1, 3, 4, 5];
+        for k in gone {
+            fs::rename(path(k), dir.join(format!("{k}.away"))).unwrap();
+        }
+        let ours = plan(spool);
+        assert_eq!(ours.len().unwrap(), count, "{name}");
+        for k in gone {
+            fs::rename(dir.join(format!("{k}.away")), path(k)).unwrap();
+        }
+        let theirs = plan(read.clone()).load_all().unwrap();
+        assert_eq!(theirs.len(), count, "{name}");
+        for (ours, theirs) in ours.load_all().unwrap().iter().zip(&theirs) {
+            assert_eq!(laid(ours), laid(theirs), "{name}");
+            same_samples(ours, theirs);
         }
     }
 }

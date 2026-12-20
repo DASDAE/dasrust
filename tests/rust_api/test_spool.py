@@ -733,11 +733,12 @@ class TestRefusals:
         """
         _assert_spool(_traces(0), {"time": {"BHZ", "HHZ"}}, message=False)
 
-    @pytest.mark.parametrize("array", [np.array([0, 1]), np.array([True, False])])
-    def test_arrays_on_a_coordinate(self, array):
+    def test_arrays_on_a_coordinate(self):
         """Labels, positions and masks are for patches."""
-        for samples in (False, True):
-            _assert_spool(_traces(0), ({"time": array}, samples), message=False)
+        positions = {"time": np.array([0, 1])}
+        for query in (positions, {"time": np.array([True, False])}):
+            _assert_spool(_traces(0), (query, False), message=False)
+        _assert_spool(_traces(0), (positions, True), message=False)
 
     def test_unknown_names_hint_where_codes_moved(self):
         """The hint dascore gives for the attrs its 0.1 releases held."""

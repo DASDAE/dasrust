@@ -315,6 +315,99 @@ class TestSelectBySample:
             _assert_same(*_both(_selected(queries, samples=True), patch))
 
 
+def _array(rng, coord):
+    """Labels of the coordinate as an array, repeated and in any order, some
+    it has none of, or a mask; None where the Rust API has none.
+    """
+    if coord._partial and coord.ndim == 1:  # (which answers neither)
+        return _pick(rng, [np.ones(len(coord), bool), np.array([1.0])])
+    values = np.asarray(coord.values)
+    if coord._partial or values.ndim != 1 or values.dtype.kind not in "ifmMU":
+        return None
+    n, kind = len(values), values.dtype.kind
+    if rng.random() < 0.3:
+        return rng.random(n) < 0.5
+    picked = values[rng.integers(0, n, int(rng.integers(0, 6)))] if n else values
+    if kind == "U":
+        return np.array([*picked, "nope"])  # (as wide as the longest)
+    if kind in "mM":
+        return picked.astype(f"{kind}8[ns]") + np.timedelta64(
+            _pick(rng, [0, 0, 1]), "ns"
+        )
+    return picked.astype(_pick(rng, ["i8", "f8"]) if kind == "i" else "f8")
+
+
+class TestSelectByArray:
+    """Labels and masks, and positions with `samples=True`."""
+
+    @pytest.mark.parametrize("make", [_manager_patch, _nslc_patch])
+    @pytest.mark.parametrize("case", range(100))
+    def test_labels_and_masks(self, make, case):
+        """Each array selects what it selects of the Python patch."""
+        patch = make(case)
+        if patch is None:
+            pytest.skip("dasrust refuses this case")
+        rng = np.random.default_rng(case + 11)
+        for name, coord in patch.coords.coord_map.items():
+            if (array := _array(rng, coord)) is not None:
+                _assert_same(*_both(_selected({name: array}), patch))
+
+    @pytest.mark.parametrize("case", range(100))
+    def test_positions(self, case):
+        """Any order, repeated, and outside the dimension."""
+        patch = _nslc_patch(case)
+        rng = np.random.default_rng(case + 12)
+        for name, coord in patch.coords.coord_map.items():
+            n = len(coord)
+            array = rng.integers(-2, n + 2, int(rng.integers(0, 6)))
+            _assert_same(*_both(_selected({name: array}, samples=True), patch))
+
+    def test_an_array_and_a_range(self):
+        """Of one dimension, and of two."""
+        patch = _nslc_patch(3)
+        # (an array as wide as its label, as the Rust API's is)
+        labels = np.array(patch.coords.get_array("station")[:1].tolist())
+        for other in ({"channel": (1, None)}, {"time": (None, None)}):
+            queries = {"station": labels, **other}
+            _assert_same(*_both(_selected(queries), patch))
+
+    def test_text_is_no_pattern(self):
+        """Labels that a patch gives select themselves alone."""
+        patch = dasrust.Patch(
+            data=np.arange(4.0),
+            coords={"channel": ["A*", "AB", "A[1]", "A1"]},
+            dims=("channel",),
+        )
+        labels = np.array(["A*", "A[1]"])
+        rust, python = _both(_selected({"channel": labels}), patch)
+        _assert_same(rust, python)
+        assert rust.value["data"].tolist() == [0.0, 2.0]
+
+    @pytest.mark.parametrize("name", ["channel", "station", "time"])
+    @pytest.mark.parametrize("dtype", ["f8", "i8", "U1", "M8[ns]", "m8[ns]"])
+    def test_an_empty_array(self, name, dtype):
+        """Nothing, whatever its kind."""
+        queries = {name: np.array([], dtype)}
+        rust, python = _both(_selected(queries), _nslc_patch(0))
+        assert rust.error is None and rust.value["data"].size == 0
+        # (dasrust's Python refuses text on numbers, as dascore does not)
+        if (name, dtype) != ("channel", "U1"):
+            _assert_same(rust, python)
+
+    def test_text_on_numbers(self):
+        """Refused."""
+        queries = {"channel": np.array(["0"])}
+        rust, python = _both(_selected(queries), _nslc_patch(0))
+        assert isinstance(rust.error, TypeError)
+        assert isinstance(python.error, TypeError)
+
+    def test_a_mask_of_another_length(self):
+        """Refused as numpy refuses it."""
+        patch = _nslc_patch(0)
+        mask = np.ones(len(patch.coords.get_array("channel")) + 1, bool)
+        _assert_same(*_both(_selected({"channel": mask}), patch))
+
+
 class TestPositions:
     """Selections that keep samples apart gather them."""
 
@@ -668,10 +761,17 @@ class TestDeviations:
 
     @pytest.mark.parametrize(
         "queries",
-        [{"channel": (np.datetime64(0, "ns"), None)}, {"time": (0, None)}],
+        [
+            {"channel": (np.datetime64(0, "ns"), None)},
+            {"time": (0, None)},
+            {"channel": np.array([0], "M8[ns]")},
+            {"time": np.array([0])},
+            {"time": np.array([0], "m8[ns]")},
+            {"station": np.array([0])},
+        ],
     )
-    def test_a_range_end_of_another_kind_is_refused(self, queries):
-        """A time on numbers, or a number on times, is a TypeError."""
+    def test_labels_of_another_kind_are_refused(self, queries):
+        """A time on numbers, a number on times, and a number on text."""
         rust, python = _both(_selected(queries), _nslc_patch(0))
         assert isinstance(rust.error, TypeError)
         assert python.error is None

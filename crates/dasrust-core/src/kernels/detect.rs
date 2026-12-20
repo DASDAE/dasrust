@@ -59,6 +59,34 @@ impl Stalta {
         (seen.largest * self.longest() as f64 <= f64::MAX).then_some(ratio)
     }
 
+    /// The ratio of the means of the squares of a lane's samples into
+    /// `out`, as long as it; NaN until both windows are full, and where one
+    /// holds a sample not finite or more than float64 holds. False where a
+    /// window holds no sample or more than the lane has.
+    pub fn of_squares<T: Sample>(&self, lane: &[T], out: &mut [T]) -> bool {
+        assert_eq!(lane.len(), out.len());
+        if self.short.min(self.long) == 0 || self.longest() > lane.len() {
+            return false;
+        }
+        let mut short = Sums::<T, true>::new(lane, self.short);
+        let mut long = Sums::<T, true>::new(lane, self.long);
+        // of the sums, so one division a sample
+        let sizes = self.long as f64 / self.short as f64;
+        for (k, out) in out.chunks_mut(MADE).enumerate() {
+            if k > 0 {
+                short.advance();
+                long.advance();
+            }
+            for ((o, short), long) in out.iter_mut().zip(short.made()).zip(long.made()) {
+                let held = short.is_finite() & long.is_finite();
+                let ratio = *short / *long * sizes;
+                *o = T::narrow(if held { ratio } else { f64::NAN });
+            }
+        }
+        out[..self.longest() - 1].fill(T::nan());
+        true
+    }
+
     fn longest(&self) -> usize {
         self.short.max(self.long)
     }
@@ -142,7 +170,7 @@ struct Seen {
 struct Means<'a, T> {
     size: usize,
     scale: f64,
-    sums: Sums<'a, T>,
+    sums: Sums<'a, T, false>,
     marks: Option<Marks<'a, T>>,
 }
 
@@ -398,6 +426,80 @@ mod tests {
         assert_eq!(shown(true), format!("{:?}", Some(&expected[..])));
         let none = Stalta { long: 8, ..op };
         assert!(none.ratio_any(&x.view(), 1, false).is_none());
+    }
+
+    /// The ratio of the mean squares, each window summed on its own; NaN
+    /// until both are full.
+    fn squares_by_window<T: Sample>(op: &Stalta, x: &[T]) -> Vec<f64> {
+        let mean = |size: usize, k: usize| {
+            let window = &x[k + 1 - size..=k];
+            window.iter().map(|v| v.wide() * v.wide()).sum::<f64>() / size as f64
+        };
+        (0..x.len())
+            .map(|k| match k + 1 < op.longest() {
+                true => f64::NAN,
+                false => mean(op.short, k) / mean(op.long, k),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn squares_add_up_whatever_came_before() {
+        let op = Stalta {
+            short: 50,
+            long: 1000,
+            scale: None,
+        };
+        // each window's sum has half an epsilon a sample, as has the one it
+        // is compared with
+        let bound = (op.short + op.long + 8) as f64 * f64::EPSILON;
+        for (event, after) in [(1e3, 1.0), (1e6, 1.0), (1e6, 1e-3), (1e-6, 1e3)] {
+            let x: Vec<f64> = (0..12_000)
+                .map(|k| {
+                    let noise = ((k * 7919) % 1009) as f64 / 1009.0 - 0.5;
+                    noise * [1.0, event, after][(k >= 3000) as usize + (k >= 5000) as usize]
+                })
+                .collect();
+            let mut out = vec![0.0; x.len()];
+            assert!(op.of_squares(&x, &mut out));
+            for (k, (a, b)) in out.iter().zip(squares_by_window(&op, &x)).enumerate() {
+                assert!(
+                    a.is_nan() && b.is_nan() || (a - b).abs() <= bound * b,
+                    "{k}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn squares_of_any_windows() {
+        let x: Vec<f32> = (0..1500).map(|k| ((k * 37) % 64) as f32 - 31.5).collect();
+        let mut missing = x.clone();
+        (missing[300], missing[700]) = (f32::NAN, f32::INFINITY);
+        for (short, long) in [(1, 1), (1, 2), (3, 7), (6, 5), (9, 512), (64, 1499)] {
+            let op = Stalta {
+                short,
+                long,
+                scale: None,
+            };
+            for n in [op.longest(), 513, 1500] {
+                let mut out = vec![0.0f32; n];
+                assert_eq!(op.of_squares(&x[..n], &mut out), op.longest() <= n);
+                if op.longest() > n {
+                    continue;
+                }
+                // quarters add up exactly: a float32's rounding is left
+                for (a, b) in out.iter().zip(squares_by_window(&op, &x[..n])) {
+                    assert!(a.is_nan() && b.is_nan() || (a - b as f32).abs() <= 1e-6 * *a);
+                }
+            }
+            let mut out = vec![0.0f32; 1500];
+            assert!(op.of_squares(&missing, &mut out));
+            for (k, v) in out.iter().enumerate() {
+                let held = |at: usize| (at..at + op.longest()).contains(&k);
+                assert_eq!(v.is_nan(), k + 1 < op.longest() || held(300) || held(700));
+            }
+        }
     }
 
     #[test]

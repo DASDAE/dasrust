@@ -95,6 +95,12 @@ impl Sections {
         self.run(None, &mut lanes, false)
     }
 
+    /// A lane filtered in place, whatever it holds, as `filtered_any`
+    /// filters it; false where it does not fit.
+    pub fn filter_lane<T: Sample>(&self, lane: ArrayViewMut1<'_, T>) -> bool {
+        self.run(None, &mut [lane], true)
+    }
+
     /// `recursive::filtered` in the sections' float; false too where a lane
     /// does not fit, or the sections do not run on the data.
     fn run<T: Sample>(
@@ -214,6 +220,10 @@ mod tests {
         let out = sections.filtered_any(&x.view(), 1).unwrap();
         // nothing before the sample is touched, everything after it is
         assert!(out[[0, 0]] == 0.5 && out.iter().skip(1).all(|y| y.is_nan()));
+        // a lane from its end
+        let mut lane = ndarray::arr1(&[0.0, f64::NAN, 1.0]);
+        assert!(sections.filter_lane(lane.slice_mut(ndarray::s![..;-1])));
+        assert!(lane[2] == 0.5 && lane[1].is_nan() && lane[0].is_nan());
     }
 
     #[test]

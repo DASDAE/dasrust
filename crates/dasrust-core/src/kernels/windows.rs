@@ -219,7 +219,7 @@ fn reduce_lane<T: Sample>(
             let held = lane.as_standard_layout();
             let values = held.as_slice().expect("in standard layout");
             let size = w.size.clamp(1, n.max(1));
-            let mut sums = Sums::new(values, size);
+            let mut sums = Sums::<T, false>::new(values, size);
             let placed = windows_of(n, out, w, |low, high| match high < n {
                 true => sums.ending(high - 1),
                 // at the lane's end, or cut short there
@@ -404,7 +404,12 @@ pub(super) const MADE: usize = 512;
 /// two blocks at a time: so a sum of its own samples alone, within about two
 /// epsilons of float64 times their magnitudes' sum (compensated for float64
 /// data).
-pub(super) struct Sums<'a, T> {
+///
+/// Where `SQUARED`, the sums of the samples' squares, not compensated: no
+/// sample that left a window is taken off its sum, so squares only add up,
+/// and a sum is within half an epsilon a sample of itself, whatever came
+/// before the window. `largest` stays zero.
+pub(super) struct Sums<'a, T, const SQUARED: bool> {
     values: &'a [T],
     /// From each sample of the block before to its end, and a zero.
     to_end: Vec<f64>,
@@ -419,10 +424,10 @@ pub(super) struct Sums<'a, T> {
     pub(super) largest: f64,
 }
 
-impl<'a, T: Sample> Sums<'a, T> {
+impl<'a, T: Sample, const SQUARED: bool> Sums<'a, T, SQUARED> {
     const CARRY: bool = size_of::<T>() == size_of::<f64>();
 
-    pub(super) fn new(values: &'a [T], size: usize) -> Sums<'a, T> {
+    pub(super) fn new(values: &'a [T], size: usize) -> Sums<'a, T, SQUARED> {
         let mut sums = Sums {
             values,
             to_end: vec![0.0; size + 1],
@@ -485,6 +490,12 @@ impl<'a, T: Sample> Sums<'a, T> {
         let size = self.from_start.len();
         let ended = within(self.values, start.saturating_sub(size), start);
         let begun = within(self.values, start, start + size);
+        if SQUARED {
+            squares_to_end(ended, &mut self.to_end);
+            squares_from_start(begun, &mut self.from_start);
+            self.run = 0;
+            return;
+        }
         let of = |block: &[T], k: usize| block.get(k).map_or(0.0, |x| x.wide());
         let (mut back, mut ahead) = (Compensated::default(), Compensated::default());
         let mut largest = self.largest;
@@ -496,6 +507,45 @@ impl<'a, T: Sample> Sums<'a, T> {
             self.to_end[k] = back.add(of(ended, k), Self::CARRY);
         }
         (self.run, self.largest) = (0, largest);
+    }
+}
+
+/// The sums of a block's squares from its start to each sample, the last
+/// past its end: four at a time, so that a sum waits on the one four
+/// samples before it.
+fn squares_from_start<T: Sample>(block: &[T], sums: &mut [f64]) {
+    let (sums, past) = sums.split_at_mut(block.len());
+    let mut sum = 0.0;
+    let (fours, rest) = block.as_chunks::<4>();
+    let (fours_sums, rest_sums) = sums.as_chunks_mut::<4>();
+    for (x, sums) in fours.iter().zip(fours_sums) {
+        let [a, b, c, d] = x.map(|x| x.wide() * x.wide());
+        *sums = [a, a + b, (a + b) + c, (a + b) + (c + d)].map(|x| sum + x);
+        sum = sums[3];
+    }
+    for (x, s) in rest.iter().zip(rest_sums) {
+        sum += x.wide() * x.wide();
+        *s = sum;
+    }
+    past.fill(sum);
+}
+
+/// The sums of a block's squares from each sample to its end, as
+/// `squares_from_start`, zero past it.
+fn squares_to_end<T: Sample>(block: &[T], sums: &mut [f64]) {
+    let (sums, past) = sums.split_at_mut(block.len());
+    past.fill(0.0);
+    let mut sum = 0.0;
+    let (rest, fours) = block.as_rchunks::<4>();
+    let (rest_sums, fours_sums) = sums.as_rchunks_mut::<4>();
+    for (x, sums) in fours.iter().zip(fours_sums).rev() {
+        let [a, b, c, d] = x.map(|x| x.wide() * x.wide());
+        *sums = [(a + b) + (c + d), b + (c + d), c + d, d].map(|x| sum + x);
+        sum = sums[0];
+    }
+    for (x, s) in rest.iter().zip(rest_sums).rev() {
+        sum += x.wide() * x.wide();
+        *s = sum;
     }
 }
 

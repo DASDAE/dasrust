@@ -349,7 +349,10 @@ fn place(segment: &Segment) -> (&str, &str) {
 
 /// `_group_segments`: the segments sorted by group key, station and id,
 /// those of one key a group, whose step is its first one's; one whose end
-/// that step does not keep (`Segment::keeps`) is in another group.
+/// that step does not keep (`Segment::keeps`) is in another group. Where
+/// that one's records state a step that does not keep its end either, the
+/// group takes an earlier group's of the same start, rate and count that
+/// does: one clock's components are fitted one step, not each its own.
 pub fn groups(segments: &[Segment]) -> Vec<Group> {
     let mut order: Vec<usize> = (0..segments.len()).collect();
     order.sort_by(|&a, &b| {
@@ -359,6 +362,8 @@ pub fn groups(segments: &[Segment]) -> Vec<Group> {
     let mut out: Vec<Group> = vec![];
     // where the groups of the key at hand begin
     let mut begin = 0;
+    // the steps fitted so far, by the start, rate and count they were to
+    let mut fitted: HashMap<(i64, Frac, u64), Vec<Frac>> = HashMap::new();
     for index in order {
         let segment = &segments[index];
         let before = out.last().map(|group| &segments[group.rows[0]]);
@@ -367,10 +372,21 @@ pub fn groups(segments: &[Segment]) -> Vec<Group> {
         }
         match out[begin..].iter_mut().find(|g| segment.keeps(g.step)) {
             Some(group) => group.rows.push(index),
-            None => out.push(Group {
-                rows: vec![index],
-                step: segment.grid(),
-            }),
+            None => {
+                let mut own = segment.grid();
+                if own != step(segment.hz, segment.count) {
+                    let alike = (segment.first.start_ns, segment.hz, segment.count);
+                    let before = fitted.entry(alike).or_default();
+                    match before.iter().find(|&&x| segment.keeps(x)) {
+                        Some(&one) => own = one,
+                        None => before.push(own),
+                    }
+                }
+                out.push(Group {
+                    rows: vec![index],
+                    step: own,
+                });
+            }
         }
     }
     out
@@ -566,6 +582,42 @@ mod tests {
             keys,
             ["1030000/1", "1000000/1", "102793999/100"].map(|step| format!("{shared}{step}"))
         );
+    }
+
+    #[test]
+    fn the_components_of_one_clock_have_one_step() {
+        // ten records of ten samples at 1 kHz, the last one off by `off` ns
+        let drifting = |channel: &'static str, start: i64, off: i64| {
+            (0..10).map(move |k| {
+                let at = start + k * 10_000_000 + off * k / 9;
+                Header {
+                    seed_channel: channel.into(),
+                    ..header(channel, at, 10, 1000.0)
+                }
+            })
+        };
+        let fitted = |off: i128| Frac::new(100_000_000 + off, 100 * NS_PER_S);
+        let second = NS_PER_S as i64;
+        let channels = [
+            ("AE", 0, 3_000_000, fitted(3_000_000)),
+            ("AN", 0, 3_000_100, fitted(3_000_000)),
+            // more than a fifth of a step from it
+            ("AZ", 0, 3_300_000, fitted(3_300_000)),
+            // kept by the rate it states, though by the first one's too
+            ("BE", second, 250_000, fitted(250_000)),
+            ("BN", second, 190_000, fitted(0)),
+            // another start
+            ("CE", 2 * second, 250_100, fitted(250_100)),
+        ];
+        let headers = channels
+            .iter()
+            .flat_map(|&(c, at, off, _)| drifting(c, at, off));
+        let segments = segments(headers.collect()).unwrap();
+        let groups = groups(&segments);
+        let found: Vec<_> = (groups.iter())
+            .map(|g| (&segments[g.rows[0]].first.seed_channel[..], g.step))
+            .collect();
+        assert_eq!(found, channels.map(|(channel, _, _, step)| (channel, step)));
     }
 
     #[test]

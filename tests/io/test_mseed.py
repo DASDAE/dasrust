@@ -1212,6 +1212,24 @@ class TestDrift:
             assert tuple(patch.get_array("station")) in patches
             np.testing.assert_array_equal(patch.data[0], np.arange(20_000))
 
+    def test_components(self, tmp_path):
+        """The channel codes of one digitizer are a patch each, of one step,
+        though their last records differ in length.
+        """
+        path = tmp_path / "x.mseed"
+        for k, code in enumerate("ENZ"):
+            ends = [*range(390 + 7 * k, 20_000, 390 + 7 * k), 20_000]
+            drifting(path, 5, ends, sid=f"FDSN:XX_A_00_H_H_{code}")
+        patches = dasrust.read(path)
+        codes = [p.get_array("seed_channel")[0] for p in patches]
+        assert codes == ["HHE", "HHN", "HHZ"]
+        times = [p.get_coord("time") for p in patches]
+        assert times[0].step != np.timedelta64(10, "ms")
+        assert times[0] == times[1] == times[2]
+        for patch in dasrust.spool(path):
+            assert patch.get_coord("time") == times[0]
+            np.testing.assert_array_equal(patch.data[0], np.arange(20_000))
+
     def test_written_again(self, tmp_path):
         """Version 2 does not hold the step, and says what does."""
         drifting(tmp_path / "x.mseed", 5, list(range(400, 20_001, 400)))

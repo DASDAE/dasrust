@@ -230,13 +230,13 @@ impl Patch {
     }
 
     /// The same patch over `data`, the same samples held another way.
+    #[cfg(feature = "spool")]
     fn over(&self, data: Data) -> Patch {
         Patch(Arc::new(Inner {
             coords: self.0.coords.clone(),
             attrs: self.0.attrs.clone(),
             stamp: self.0.stamp.clone(),
             data,
-            #[cfg(feature = "spool")]
             instance: self.0.instance,
             source_key: self.0.source_key.clone(),
         }))

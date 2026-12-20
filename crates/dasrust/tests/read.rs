@@ -240,14 +240,16 @@ fn a_spool_of_files_keeps_no_samples() {
     assert!(none_loaded(&spool));
     assert_eq!(spool.load_all().unwrap().len(), count);
     assert!(none_loaded(&spool));
-    // nor does a spool of its members, or one selected from it
-    let stations = spool
-        .select(&[("station", Query::Glob("*".into()))])
+    // nor does the spool that a text some labels match makes of its members
+    let one = spool
+        .select(&[("station", Query::Equal("STA1".into()))])
         .unwrap();
-    for patch in stations.iter() {
-        patch.unwrap().view::<i32>().unwrap();
+    for patch in one.iter() {
+        let patch = patch.unwrap();
+        assert_eq!(text(&patch, "station"), ["STA1"]);
+        patch.load().unwrap();
     }
-    assert!(none_loaded(&stations) && none_loaded(&spool));
+    assert!(one.len().unwrap() > 1 && none_loaded(&one) && none_loaded(&spool));
     // a patch handed out keeps what it read, its clones with it, and is
     // the member it was
     let patch = spool.get(0).unwrap();

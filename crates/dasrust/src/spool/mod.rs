@@ -341,8 +341,8 @@ impl Spool {
         self.member(&rows, index)
     }
 
-    /// The members in order, each made as it is reached, its samples kept
-    /// by it and not by the spool, as `get`'s are. A missing member
+    /// The members in order, each made as it is reached, one of a file
+    /// keeping the samples it reads itself, as `get`'s does. A missing member
     /// (`get`'s `Kind::MissingPatch`) is skipped, as dascore's iteration
     /// skips it, but with no warning, where dascore warns "Skipping patch
     /// at index k (see #583)": the members given may be fewer than `len`.

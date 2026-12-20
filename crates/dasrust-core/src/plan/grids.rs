@@ -22,13 +22,54 @@ pub struct GridRows<'a, T> {
     pub dropped: &'a [i64],
 }
 
+/// The steps of a grid that puts a row's first and last labels, `near` and
+/// `far` past the stretch's first one, within `within` steps of positions
+/// `pos` and `end`, give or take `prec`: the least and the greatest.
+pub fn steps_within(
+    (near, far): (f64, f64),
+    (pos, end): (i64, i64),
+    prec: f64,
+    within: f64,
+) -> (f64, f64) {
+    let (posf, endf) = (pos as f64, end as f64);
+    let least = |d: f64, k: f64| match k > 0.0 {
+        true => (d - prec) / (k + within),
+        false => f64::NEG_INFINITY,
+    };
+    // (a position less than `within` steps in bounds no step above)
+    let greatest = |d: f64, k: f64| match k > 0.0 && k > within {
+        true => (d + prec) / (k - within),
+        false => f64::INFINITY,
+    };
+    let low = fmax(least(near, posf), least(far, endf));
+    let high = fmin(greatest(near, posf), greatest(far, endf));
+    (low, high)
+}
+
+/// The even step `num / den` in ticks, or the nearest to it from `low` to
+/// `high`, over the same `den`.
+fn clamped((num, den): (i128, i128), (low, high): (f64, f64)) -> i128 {
+    let step = num as f64 / den as f64;
+    if low > high || (low <= step && step <= high) {
+        return num;
+    }
+    let (least, most) = (low * den as f64, high * den as f64);
+    match step < low {
+        true => least.ceil().min(most.round()) as i128,
+        false => most.floor().max(least.round()) as i128,
+    }
+}
+
 /// Fit each stretch's grid from its kept rows (`chunk_plan._fit_grids`).
 ///
 /// The grid starts at the stretch's first label. Its step is the roundest
 /// any row states (ties to the earliest) for which every row's first and
 /// last label lies within `max_shift` of its numbered position; failing
-/// that it spreads the stretch evenly between its end labels. `ticks` says
-/// the labels count ticks (`time` that they are nanoseconds), whatever
+/// that it spreads the stretch evenly between its end labels. Under a
+/// `max_drift` no label lies further than that many steps from its
+/// position: neither step may put one there, the even one moved as little
+/// as that takes (`seams` joins no row that leaves no such step). `ticks`
+/// says the labels count ticks (`time` that they are nanoseconds), whatever
 /// `T` the frame holds them in. Returns each partition's grid, whether it
 /// relabels its rows, and how far it moves each row's labels at most, in
 /// steps; a stretch too long for int64 to number its step's denominator
@@ -39,10 +80,11 @@ pub fn fit_grids<T: Label>(
     lat: &Lattice,
     ticks: bool,
     time: bool,
-    max_shift: f64,
+    (max_shift, max_drift): (f64, Option<f64>),
 ) -> Result<(Vec<Grid>, Vec<bool>, Vec<f64>)> {
     let n = rows.codes.len();
     let part = |i: usize| rows.codes[i] as usize;
+    let stated = max_drift.map_or(max_shift, |most| most.min(max_shift));
     // the head row of each partition holds its first position
     let mut head: Vec<Option<usize>> = vec![None; n_parts];
     for i in 0..n {
@@ -54,6 +96,8 @@ pub fn fit_grids<T: Label>(
     let head_rows: Vec<usize> = head.iter().map(|x| x.unwrap_or(0)).collect();
     let mut low = vec![f64::NAN; n_parts];
     let mut high = vec![f64::NAN; n_parts];
+    // the steps that move no label past `max_drift`
+    let mut drift = vec![(f64::NEG_INFINITY, f64::INFINITY); n_parts];
     let mut stepless = vec![true; n_parts];
     let mut seen = vec![false; n_parts];
     let mut count = vec![1i64; n_parts];
@@ -72,31 +116,11 @@ pub fn fit_grids<T: Label>(
             rows.last[i],
         );
         let (pos, end) = (rows.pos[i], rows.pos[i] + rows.count[i] - 1);
-        let (posf, endf) = (pos as f64, end as f64);
-        let lo = fmax(
-            if pos > 0 {
-                (near - prec) / (posf + max_shift)
-            } else {
-                f64::NEG_INFINITY
-            },
-            if end > 0 {
-                (far - prec) / (endf + max_shift)
-            } else {
-                f64::NEG_INFINITY
-            },
-        );
-        let hi = fmin(
-            if pos > 0 {
-                (near + prec) / (posf - max_shift)
-            } else {
-                f64::INFINITY
-            },
-            if end > 0 {
-                (far + prec) / (endf - max_shift)
-            } else {
-                f64::INFINITY
-            },
-        );
+        let (lo, hi) = steps_within((near, far), (pos, end), prec, stated);
+        if let Some(most) = max_drift {
+            let (lo, hi) = steps_within((near, far), (pos, end), prec, most);
+            drift[p] = (fmax(drift[p].0, lo), fmin(drift[p].1, hi));
+        }
         low[p] = fmax(low[p], lo);
         high[p] = fmin(high[p], hi);
         if !seen[p] {
@@ -182,7 +206,13 @@ pub fn fit_grids<T: Label>(
         if !ticks {
             let step = match pick {
                 Some(i) => num[i],
-                None => spread.f() / (size - 1).max(1) as f64,
+                None => {
+                    let (step, (low, high)) = (spread.f() / (size - 1).max(1) as f64, drift[p]);
+                    match low <= high {
+                        true => step.clamp(low, high),
+                        false => step,
+                    }
+                }
             };
             let sign = sign as f64;
             let step = sign * step;
@@ -196,7 +226,10 @@ pub fn fit_grids<T: Label>(
         }
         let (n0, d0) = match pick {
             Some(i) => (num_i[i] as i128, den[i] as i128),
-            None => (spread.as_i128(), (size - 1).max(1) as i128),
+            None => {
+                let den = (size - 1).max(1) as i128;
+                (clamped((spread.as_i128(), den), drift[p]), den)
+            }
         };
         let g = gcd(n0, d0).max(1);
         let (mut fnum, mut fden) = (n0 / g, d0 / g);

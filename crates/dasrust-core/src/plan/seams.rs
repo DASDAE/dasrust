@@ -2,8 +2,9 @@
 //! where each row of a cell continues the rows before it, where overlaps
 //! trim, and the stretches the rows form.
 
-use crate::coords::lattice::{Label, Lattice, precision};
-use crate::coords::numbers::{nan_to_num, np_max};
+use super::grids::steps_within;
+use crate::coords::lattice::{Label, Lattice, precision, precision_of};
+use crate::coords::numbers::{fmax, fmin, nan_to_num, np_max};
 use crate::error::Result;
 use crate::values::exact::rint;
 use crate::values::tolerance::GRID_RTOL;
@@ -79,6 +80,55 @@ pub struct SeamInput<'a, T> {
     pub lattice: &'a Lattice,
     pub tolerance: &'a [Option<Tolerance>],
     pub max_shift: f64,
+    /// The most steps one grid over a whole stretch may move a label; None
+    /// for any number.
+    pub max_drift: Option<f64>,
+}
+
+/// A row's labels kept, from `low` to `last`, `own` apart.
+struct Row<T> {
+    low: T,
+    last: T,
+    own: f64,
+    prec: f64,
+}
+
+/// The steps one grid over a stretch may have so far: from its first
+/// label, over the samples counted, those that move no label too far. A row
+/// of no step leaves its stretch no grid, and no count, which moves none.
+#[derive(Clone, Copy)]
+struct Even<T> {
+    first: T,
+    count: f64,
+    steps: (f64, f64),
+}
+
+impl<T: Label> Even<T> {
+    fn of(first: T) -> Even<T> {
+        Even {
+            first,
+            count: 0.0,
+            steps: (f64::NEG_INFINITY, f64::INFINITY),
+        }
+    }
+
+    /// With a row's labels, none of them moved by more than `most` steps.
+    fn with(self, row: &Row<T>, most: f64) -> Even<T> {
+        let count = self.count + rint(row.last.minus(row.low).f() / row.own) + 1.0;
+        let near = row.low.minus(self.first).f();
+        let far = row.last.minus(self.first).f();
+        let at = (self.count as i64, count as i64 - 1);
+        let (low, high) = steps_within((near, far), at, row.prec, most);
+        Even {
+            count,
+            steps: (fmax(self.steps.0, low), fmin(self.steps.1, high)),
+            ..self
+        }
+    }
+
+    fn fits(&self) -> bool {
+        self.count.is_nan() || self.steps.0 <= self.steps.1
+    }
 }
 
 /// Judge every seam in each cell, trimming overlaps (`_cell_seams`).
@@ -89,8 +139,10 @@ pub struct SeamInput<'a, T> {
 /// step less `max_shift` past that end, joining if that label is within
 /// `max_shift` of one step past it (give or take label precision) or
 /// within the cell's `tolerance`; otherwise its labels past the end
-/// start a new stretch, and a row with none is dropped. Stretch numbers
-/// run on across cells, which are taken in code order.
+/// start a new stretch, and a row with none is dropped. Under `max_drift` a
+/// row joins only where some step keeps each label of the whole stretch
+/// within that many steps of where it counts to from the first. Stretch
+/// numbers run on across cells, which are taken in code order.
 pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
     let n = input.cells.len();
     let lat = input.lattice;
@@ -201,6 +253,7 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
     let mut by_tol = vec![false; n];
     let mut delta = vec![0f64; n];
     let mut stretch = -1i64;
+    let mut even = Even::of(T::zero());
     for i in 0..n {
         let delta_i = eff[i].minus(reach[i]).f();
         delta[i] = delta_i;
@@ -215,7 +268,17 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
             let width = tol[i].is_some_and(|t| t.joins(spaced, f64::NAN, prec[i]));
             by_tolerance = first[i] <= reach[i] || width;
         }
-        let joins = (by_shift || by_tolerance) && !head[i];
+        let mut joins = (by_shift || by_tolerance) && !head[i];
+        let row = |low: T| Row {
+            low,
+            last: last[i],
+            own: own_o[i],
+            prec: precision_of(ticks, own_o[i], narrow_o[i], low, last[i]),
+        };
+        let longer = (input.max_drift).map(|most| even.with(&row(eff[i]), most));
+        if joins && longer.is_some_and(|even| !even.fits()) {
+            (joins, by_tolerance) = (false, false);
+        }
         let unstepped = if first[i] > reach[i] {
             first[i]
         } else {
@@ -240,6 +303,12 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
         let opens = head[i] || (!joins && keep[i]);
         if opens {
             stretch += 1;
+        }
+        if let (true, Some(most), Some(longer)) = (keep[i], input.max_drift, longer) {
+            even = match opens {
+                true => Even::of(low).with(&row(low), most),
+                false => longer,
+            };
         }
         out_stretch[i] = stretch;
         joined[i] = if head[i] {

@@ -328,7 +328,7 @@ Tests: `tests/rust_api/test_index.py::TestDecode`, `crates/dasrust/tests/index.r
 
 ### A directory's warnings go unsaid
 
-dascore warns of a folder its walk cannot list and of hive pairs it leaves out of the index. The Rust API has no warnings: the folders are listed in `skipped()`, with why, and the pairs are left out silently.
+dascore warns of a folder its walk cannot list and of hive pairs it leaves out of the index. The Rust API has no warnings: the folders are listed in `skipped()`, with why, as is what a file was read without, and the pairs are left out silently.
 
 Test: `tests/rust_api/test_index.py::TestSkipped::test_unreadable_folder`.
 
@@ -349,6 +349,12 @@ Tests: `tests/rust_api/test_index.py::TestSelect::test_a_member_a_selection_empt
 dascore's `chunk(group=...)` takes attrs, and refuses another name no patch holds as one ("group attribute(s) ['station'] do not exist on any patch in the spool."). A miniSEED patch names its station along `channel` alone, so stations whose records start within a fifth of a sample of each other merge there as pieces of one recording, their overlap kept once. The Rust API's `Merge::group` takes such a coordinate's name too: members merge where they hold the same labels in the same order, all of a patch's as one. A name that is an attr of some members and a coordinate of others parts them by both. One along the merged dimension is refused (`Kind::InvalidSpoolQuery`). The Python package's `chunk` takes what dascore's does.
 
 Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `::patches_of_several_stations_merge_by_all_their_labels`, `::stations_merge_again_after_a_selection_by_samples` and `::labels_and_attrs_group_together`, `crates/dasrust/tests/index.rs::files_of_several_stations_merge_by_their_labels`.
+
+### A merge may bound how far it moves labels
+
+`chunk` joins members whose steps are within 5 % of each other where each starts within a fifth of a step of where the one before it ends, and lays their labels on one even grid, whatever that moves them by: 1,000 samples at 99 Hz after 1,000 at 100 Hz make one patch, labels up to 5 samples off (#75). The Rust API plans the same by default. Under `Merge::max_drift` it joins a member only where one step keeps every label of the whole stretch within that many steps of its own, and starts another patch otherwise. `Spool::label_shifts` gives how far labels were moved, as the `shift` of dascore's chunk plan does of each member.
+
+Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch` and `::a_max_drift_holds_for_any_members`.
 
 ### A window of single samples runs down a descending dimension
 
@@ -1004,6 +1010,12 @@ Tests: `tests/io/test_mseed.py::TestRecordings` (against ObsPy's traces, and aga
 dascore takes a file for MiniSEED 2 where its first record has a station and a network, and a channel or none. SEED pads a code that is absent with spaces, and files of synthetic data, of a temporary network or converted from another format often have no network, so dascore's `read` of one raises `UnknownFiberFormatError`, though its reader reads the file when told its format and version, and an index of a directory leaves the file out. dasrust's detector takes a blank station or network as dascore's takes a blank channel, the rest of the header judged as before, and the codes are read empty. The Rust API finds such a file under any name. The Python package does in `get_format`, `read`, `scan` and an index, where the file is named `.mseed`, `.msd` or `.miniseed`. It leaves a file of another name to dascore's detection, as it does an index under a stated snap or with a client, and the functions of `dasrust.io`, and these refuse the file as before. An index that left one out takes it at `update(retry_unreadable=True)`.
 
 Tests: `tests/io/test_mseed.py::TestWritten::test_blank_codes`, `tests/rust_api/test_write.py::TestMseed::test_blank_codes`.
+
+### MiniSEED records at 0 Hz are left out
+
+A digitizer's log is text records at 0 Hz, usually of channel `LOG`, often in one file with the waveforms. Samples at 0 Hz have no times, so dasrust leaves their records out and reads the rest of the file, with a `UserWarning` naming the file and the channels left out; a file of nothing else has no patches, which an update of a directory says in dascore's words ("Failed to scan … MiniSEED sample rate cannot be zero."). dascore's reader raises on the whole file, and an index leaves it out (DASDAE/dascore#1869). The Rust API gives no warnings: `Spool::skipped` of the spool whose open or update scanned the file lists it with the channels, marked `partly` where the rest gave patches, and `read` and `scan` say nothing.
+
+Tests: `tests/io/test_mseed.py::TestWritten::test_records_at_0_hz`, `crates/dasrust/tests/index.rs::what_a_file_is_read_without_is_listed`.
 
 ### A MiniSEED channel of one or two letters is the code its file holds
 

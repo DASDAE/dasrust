@@ -234,14 +234,15 @@ impl<T: Label> Planner<T> {
     /// Partition the relation and give each partition its grid.
     ///
     /// `lat`, `own_min` and `own_max` are the kept rows' lattice
-    /// (`_sample_lattices`), in relation order. A fill (`fill` names its
+    /// (`_sample_lattices`), in relation order; `shifts` are `fit_grids`'
+    /// `max_shift` and `max_drift`. A fill (`fill` names its
     /// dimension) keeps each stretch on its first row's grid.
     pub fn new(
         rows: Rows<T>,
         kinds: Kinds,
         lat: Lattice,
         own: (Vec<Option<T>>, Vec<Option<T>>),
-        max_shift: f64,
+        shifts: (f64, Option<f64>),
         fill: Option<&str>,
     ) -> Result<Planner<T>> {
         let n = rows.low.len();
@@ -313,7 +314,7 @@ impl<T: Label> Planner<T> {
         };
         match fill {
             Some(name) => planner.fill_grids(name)?,
-            None => planner.fit_grids(max_shift)?,
+            None => planner.fit_grids(shifts)?,
         }
         Ok(planner)
     }
@@ -336,7 +337,7 @@ impl<T: Label> Planner<T> {
     }
 
     /// Each stretch's grid (`_fit_grids`).
-    fn fit_grids(&mut self, max_shift: f64) -> Result<()> {
+    fn fit_grids(&mut self, shifts: (f64, Option<f64>)) -> Result<()> {
         let codes: Vec<i64> = self.kept.codes.iter().map(|&c| c as i64).collect();
         let own = self.kept_of(&self.rows.own);
         let narrow = self.kept_of(&self.rows.narrow);
@@ -360,7 +361,7 @@ impl<T: Label> Planner<T> {
             &k.lat,
             self.kinds.label_ticks,
             self.kinds.label_time,
-            max_shift,
+            shifts,
         )?;
         for (&i, s) in self.kept.rows.iter().zip(shift) {
             self.shift[i] = s;

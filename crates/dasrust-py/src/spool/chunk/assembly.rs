@@ -214,7 +214,6 @@ pub(super) fn output_coord<'py>(
         PyList::new(py, managers)?,
         dim,
         options,
-        planned.plan.descends(output),
     ))?;
     let row = PyDict::new(py);
     if let Some(s) = &planned.plan.stretches[output] {

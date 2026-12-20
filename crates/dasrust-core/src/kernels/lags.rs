@@ -14,7 +14,7 @@ use realfft::{FftNum, RealFftPlanner};
 use super::describe::magnitude;
 use super::lanes::{Sample, all_finite, laid};
 use super::ops::largest_magnitude;
-use super::spectral::in_blocks;
+use super::spectral::{in_blocks, transform_length};
 use super::sum::{self, Order};
 
 /// A correlation of each trace with sources along `source_axis`, of two-axis
@@ -28,7 +28,7 @@ pub struct Lags {
     /// Zeros before and after each trace, the correlation's and the
     /// transform's padding together.
     pub pad: (usize, usize),
-    /// The length transformed, forward and back: the padded trace's.
+    /// The padded trace's length, which is the number of lags.
     pub length: usize,
     /// The sources, by their index along `source_axis`.
     pub sources: Vec<usize>,
@@ -43,9 +43,19 @@ pub struct Lags {
 }
 
 impl Lags {
-    /// The length transformed: the padded trace's.
+    /// How many lags traces of `n` samples have: the padded trace's length.
     fn size(&self, n: usize) -> usize {
         self.pad.0 + n + self.pad.1
+    }
+
+    /// The length traces of `n` samples are transformed at: one that is
+    /// quick and holds every lag they share samples at; else, where the
+    /// padding does not, their own, around which those lags wrap.
+    fn transformed(&self, n: usize) -> usize {
+        match self.size(n) {
+            lags if lags < 2 * n - 1 => lags,
+            _ => transform_length(2 * n - 1),
+        }
     }
 
     /// Whether it runs on data of `shape`: two axes, the sources inside.
@@ -124,7 +134,8 @@ impl Lags {
         any: bool,
         mut out: ArrayViewMutD<'_, T>,
     ) {
-        let (n, m) = (x.shape()[self.axis], self.size(x.shape()[self.axis]));
+        let n = x.shape()[self.axis];
+        let m = self.transformed(n);
         let bins = m / 2 + 1;
         // every trace's spectrum, a row each, scaled to unit energy where asked
         let traces = x.shape()[self.source_axis];
@@ -156,7 +167,7 @@ impl Lags {
             init,
             |(input, scratch), lane, out| {
                 input.fill(T::zero());
-                input[self.pad.0..self.pad.0 + n].copy_from_slice(lane);
+                input[..n].copy_from_slice(lane);
                 if any && !lane.iter().all(|v| v.is_finite()) {
                     return out.fill(Complex::new(T::nan(), T::nan()));
                 }
@@ -174,7 +185,6 @@ impl Lags {
         let spectrum = |t: usize| spectra.index_axis(Axis(1 - self.axis), t);
         let back = RealFftPlanner::<T>::new().plan_fft_inverse(m);
         let norm = T::narrow(self.scale / m as f64);
-        let shift = m / 2;
         let scratch = back.get_scratch_len();
         let init = || (vec![zero; bins], vec![T::zero(); m], vec![zero; scratch]);
         let each = |held: &mut (Vec<Complex<T>>, Vec<T>, Vec<Complex<T>>),
@@ -195,7 +205,7 @@ impl Lags {
                 (back.process_with_scratch(product, lane, scratch)).expect("the lengths");
                 let lane_out = lags.index_axis_mut(Axis(1), j);
                 let lane_out = lane_out.into_dimensionality::<Ix1>().expect("a lane");
-                rolled(lane, lane_out, shift, norm);
+                centred(lane, lane_out, norm);
             }
         };
         let rows = out.axis_iter_mut(Axis(self.source_axis));
@@ -238,13 +248,16 @@ fn scaled_fits<T: Sample>(top: T, n: usize, step: f64) -> bool {
             && T::narrow(high * high).is_finite())
 }
 
-/// `lane` times `norm` into `out`, rolled `shift` samples on (numpy's
-/// `roll`: sample i lands at i + shift, wrapped).
-fn rolled<T: Sample>(lane: &[T], mut out: ArrayViewMut1<'_, T>, shift: usize, norm: T) {
-    let m = lane.len();
-    for (i, v) in lane.iter().enumerate() {
-        out[(i + shift) % m] = *v * norm;
-    }
+/// The lags of a transform, each times `norm`, into `out` with lag zero in
+/// its middle, as dascore rolls them; a lag past the transform's is left
+/// zero, as no samples share it.
+fn centred<T: Sample>(lane: &[T], mut out: ArrayViewMut1<'_, T>, norm: T) {
+    let (m, lags) = (lane.len(), out.len());
+    let (zero, before) = (lags / 2, (lags / 2).min(m / 2));
+    let after = (lags - zero).min(m - m / 2);
+    let found = lane[m - before..].iter().chain(&lane[..after]);
+    let room = out.iter_mut().skip(zero - before);
+    room.zip(found).for_each(|(o, v)| *o = *v * norm);
 }
 
 /// A one-sided spectrum of a real trace of `m` samples divided by the
@@ -303,7 +316,37 @@ fn unit_energy<T: Sample>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::{Array3, Ix4};
+    use ndarray::{Array2, Array3, Ix3, Ix4};
+
+    #[test]
+    fn lags_lie_about_the_middle_of_any_padding() {
+        let n = 7;
+        let x = Array2::from_shape_fn((2, n), |(t, k)| ((t * 5 + k) as f64 * 1.3).sin());
+        // no padding, too little for every lag, just enough, odd, and more
+        for pad in [(0, 0), (1, 2), (0, 6), (4, 4), (3, 30)] {
+            let length = pad.0 + n + pad.1;
+            let op = Lags {
+                axis: 1,
+                source_axis: 0,
+                pad,
+                length,
+                sources: vec![1],
+                normalize: false,
+                step: 1.0,
+                scale: 1.0,
+            };
+            let out = op.correlated_any(&x.view().into_dyn()).expect("lags");
+            for ((t, lag, _), v) in out.into_dimensionality::<Ix3>().unwrap().indexed_iter() {
+                // the trace about the circle the padding makes
+                let each = (0..n).filter_map(|at| {
+                    let later = (at + lag + length - length / 2) % length;
+                    (later < n).then(|| x[[t, later]] * x[[1, at]])
+                });
+                let want: f64 = each.sum();
+                assert!((v - want).abs() < 1e-14, "{pad:?} {t} {lag}: {v} {want}");
+            }
+        }
+    }
 
     #[test]
     fn each_pair_of_axes_is_correlated_apart() {

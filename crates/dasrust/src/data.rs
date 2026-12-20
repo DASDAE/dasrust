@@ -268,8 +268,9 @@ impl Drop for Filling {
 /// An Arrow buffer's bytes as a memory source reads them.
 struct Held(Buffer);
 
-// SAFETY: an Arrow buffer's bytes neither move nor change while it lives,
-// and the value holds it.
+// SAFETY: an Arrow buffer's bytes do not move while it lives, and the value
+// holds it; a caller's bytes it lies over are not written during a read
+// (`Data::in_place`), and no others are.
 unsafe impl Region for Held {
     fn start(&self) -> *const u8 {
         self.0.as_ptr()
@@ -395,16 +396,18 @@ impl Data {
     /// # Safety
     ///
     /// Besides `Region`'s contract, no byte of the region is written while
-    /// any `Data` or `Patch` made from it lives: this data, its clones, and
-    /// every selection, transpose or patch of them, on any thread. Views
-    /// borrow the bytes as slices, and any of those may make one later.
-    /// The region is let go when the last of them is dropped. The caller
-    /// keeps this only by controlling every writable alias of the memory,
-    /// and keeping writability from being restored, for as long as any of
-    /// them lives: in practice, by owning the storage itself. Read-only
-    /// flags do not show it, since an alias taken before the freeze stays
-    /// writable and an owner can make itself writable again; memory the
-    /// caller does not own is copied into its own (`from_vec`).
+    /// it is read, on any thread: during any call on a `Data`, `Patch` or
+    /// `Spool` made from it (this data, its clones, and every selection,
+    /// transpose or patch of them), and while a view of one lives, which
+    /// borrows the bytes as a slice. The region is let go when the last of
+    /// them is dropped.
+    ///
+    /// Between reads the bytes may change, as those of an array its owner
+    /// goes on using do: the next read finds the new samples, and what was
+    /// gathered or loaded into memory of its own keeps the old ones. A
+    /// caller who cannot keep writers away from a read copies the samples
+    /// (`from_vec`); read-only flags do not keep them away, since an alias
+    /// taken before the freeze stays writable.
     ///
     /// ```
     /// use std::sync::Arc;

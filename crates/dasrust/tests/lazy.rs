@@ -390,6 +390,84 @@ mod spools {
         Spool::new([part(0, 8), part(8, 20)]).unwrap()
     }
 
+    /// Samples of a station, 10 ms apart from `late` ns after 2024 began:
+    /// the place of each, and a million more for each station before it.
+    #[cfg(feature = "readers")]
+    fn record(station: &str, places: std::ops::Range<i32>, late: i64) -> Vec<u8> {
+        use dasrust::Mseed;
+        let start = 1_704_067_200_000_000_000 + i64::from(places.start) * 10_000_000 + late;
+        let time = exact_time(start, Ratio::from_integer(10_000_000), places.len()).unwrap();
+        let coords = manager(&["time"], vec![("time", None, time)]).unwrap();
+        let first = i32::from(station.as_bytes()[0] - b'A') * 1_000_000;
+        let samples: Vec<i32> = places.map(|place| first + place).collect();
+        let shape = vec![samples.len()];
+        let codes = [("network", "XX"), ("station", station), ("location", "00")];
+        let codes = codes.into_iter().chain([("seed_channel", "BHZ")]);
+        let data = Data::from_vec(samples, shape).unwrap();
+        let patch = Patch::new(data, coords, codes.collect()).unwrap();
+        let mut out = vec![];
+        patch.write_mseed_to(&mut out, &Mseed::default()).unwrap();
+        out
+    }
+
+    /// Whether each sample is the one its station recorded at its time.
+    #[cfg(feature = "readers")]
+    fn own_samples(patch: &Patch) -> bool {
+        use dasrust::Labels;
+        let start = 1_704_067_200_000_000_000;
+        let labels = |name| patch.coordinate(name).unwrap().labels().unwrap();
+        let (Some(Labels::Time(time)), Some(Labels::Text(stations))) =
+            (labels("time"), labels("station"))
+        else {
+            panic!("times and stations: {patch:?}");
+        };
+        let held = patch.view::<i32>().unwrap();
+        stations.iter().enumerate().all(|(row, station)| {
+            let first = i32::from(station.as_bytes()[0] - b'A') * 1_000_000;
+            (time.iter().enumerate()).all(|(k, at)| {
+                let place = (at - start + 5_000_000).div_euclid(10_000_000);
+                held[[row, k]] == first + place as i32
+            })
+        })
+    }
+
+    /// Two stations in one file, whose records take turns and one of which
+    /// starts a microsecond late: every patch of a lazy spool reads its own
+    /// station's samples at their times, as an eager one's does.
+    #[cfg(feature = "readers")]
+    #[test]
+    fn stations_of_one_file_keep_their_samples() {
+        let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("two_stations");
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("two.mseed");
+        let records = [
+            record("A", 0..90, 0),
+            record("B", 0..90, 0),
+            record("A", 90..160, 1000),
+            record("B", 90..160, 0),
+            record("B", 160..200, 0),
+        ];
+        std::fs::write(&file, records.concat()).unwrap();
+        let mut spools = vec![Spool::new(dasrust::read(&file).unwrap()).unwrap()];
+        #[cfg(feature = "index")]
+        spools.push(Spool::open(&folder).unwrap());
+        for spool in &mut spools {
+            let part = [("time", Samples::Range(Some(7), Some(-4)))];
+            for spool in [spool.clone(), spool.iselect(&part).unwrap()] {
+                let lazy = spool.set_backend(Backend::Lazy);
+                assert!(lazy.len().unwrap() > 0);
+                for (waits, read) in lazy.iter().zip(spool.iter()) {
+                    let (waits, read) = (waits.unwrap(), read.unwrap());
+                    let made = waits.demean("time").unwrap();
+                    assert!(made.is_pending());
+                    assert_eq!(bytes(&made), bytes(&read.demean("time").unwrap()));
+                    assert!(own_samples(&waits) && own_samples(&read));
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_spool_hands_its_backend_on() {
         let spool = spool();

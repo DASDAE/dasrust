@@ -443,6 +443,11 @@ DECLINED = {
     # a version 2 record whose blockette 1000 states another encoding
     "unmapped_encoding": lambda: flipped(station("A", encoding="int32"), 52),
     "no_blockette_1000": lambda: unblocked(station("A", encoding="int32")),
+    # a log whose length is a guess, which may reach over the record after it
+    "unblocked_log": lambda: (
+        unblocked(trace(100, sid="FDSN:XX_A_00_L_O_G", rate=0.0, encoding="int32"))
+        + station("A", version=3)
+    ),
     # two groups of one key, of which dascore keeps the last for both
     "keyed_alike": lambda: (
         trace(sid="FDSN:A_S1_B.C_H_S_F", version=3)
@@ -960,8 +965,8 @@ class TestRecordings:
 
     def test_the_second_stays_the_second(self, tmp_path):
         """The recordings of a channel over one time are numbered in the order
-        the file holds them, so an index updated after the file grew has each
-        under the key it had.
+        the file ends them, so an index updated after the file grew has each
+        under the key it had, also where records added complete another.
         """
         parts = [station("A", count=100, seed=k) for k in range(3)]
         later = station("A", count=100, start=START + ms(9000))
@@ -979,6 +984,13 @@ class TestRecordings:
         assert len(grown) == 4 and two.items() <= grown.items()
         wanted = [samples("steim2", 100, seed=k)[:5].tolist() for k in range(3)]
         assert [grown[key] for key in sorted(grown)[:3]] == wanted
+
+        half = station("A", count=50, seed=3)
+        rest = station("A", count=50, seed=4, start=START + ms(500))
+        two = held(half + parts[0] + parts[1])
+        grown = held(half + parts[0] + parts[1] + rest)
+        kept = {key: first for key, first in two.items() if ":100:" in key}
+        assert len(kept) == 2 and len(grown) == 3 and kept.items() <= grown.items()
 
     @pytest.mark.parametrize(
         "encodings", ["steim2 float32 steim1", "float32 float64", "steim2 text"]
@@ -1335,7 +1347,7 @@ class TestDrift:
         """
         path = tmp_path / "x.mseed"
         ends = list(range(50, 201, 50))
-        late = drifting(path, 0.27, ends, sid=SID.replace("STA", "A"))
+        late = drifting(path, 0.2668, ends, sid=SID.replace("STA", "A"))
         exact = drifting(path, 0, ends, sid=SID.replace("STA", "B"))
         first, second = dasrust.read(path)
         for patch, name, times in ((first, "A", late), (second, "B", exact)):
@@ -1448,7 +1460,7 @@ def mutated(seed):
     version = 3 if seed % 2 else 2
     raw = interleaved(
         station("A", count=700, version=version),
-        station("B", count=700, version=version, encoding="float32"),
+        station("B", count=700, version=version, encoding="int32"),
     )
     parts = [bytearray(r) for r in split(raw)]
     for _ in range(rng.integers(1, 4)):
@@ -1554,12 +1566,12 @@ class TestErrors:
 
 
 def windows_file(path):
-    """Three stations of 1500 samples a record of 512 bytes at a time, one
-    of them float32, so their patch is float64.
+    """Three stations of 1500 samples, a record of 512 bytes at a time, each
+    of an encoding of its own.
     """
     raw = interleaved(
         station("A", count=1500, seed=1),
-        station("B", count=1500, seed=2, encoding="float32"),
+        station("B", count=1500, seed=2, encoding="steim1"),
         station("C", count=1500, seed=3, encoding="int32"),
     )
     return write(path, raw)

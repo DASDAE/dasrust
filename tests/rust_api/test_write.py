@@ -42,6 +42,7 @@ MSEED, SAC = (
     {k: v for k, v in module.WRITTEN.items() if k != empty}
     for module, empty in zip(FILES, ("only_empty", "no_samples"), strict=True)
 )
+PUBLICATION = "mseed_publication_version"
 # Those of which dascore's first patch is not dasrust's.
 JOINED = FILES[0].APART - {*FILES[0].SHORT}
 # Those of them a version does not hold: text, and in version 2 times, a
@@ -232,8 +233,10 @@ class TestMseed:
                 continue
             first = lib.read(source)[0]
             same(read, first)
-            for name in ("sample_rate", "mseed_publication_version"):
-                assert getattr(read.attrs, name) == getattr(first.attrs, name)
+            assert read.attrs.sample_rate == first.attrs.sample_rate
+            # a file states a publication version where its patch has none
+            if (held := dict(first.attrs).get(PUBLICATION)) is not None:
+                assert dict(read.attrs)[PUBLICATION] == held
 
 
 class TestSac:

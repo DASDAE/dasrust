@@ -148,7 +148,10 @@ pub fn scan(file: &File) -> Result<(Vec<Header>, Unrated)> {
     let mut reader = MsReader::new(stream, ParseFlags::VALIDATE_CRC);
     let (mut out, mut unrated) = (vec![], Unrated::new());
     while let Some(record) = reader.next_record().map_err(refused)? {
-        if record.sample_count > 0 && record.sample_rate_hz() == 0.0 {
+        // (one stating no encoding is of a length found by probing, which may
+        // reach over the records after it: `header` declines it)
+        let timeless = record.sample_count > 0 && record.sample_rate_hz() == 0.0;
+        if timeless && record.encoding.is_some() {
             unrated.insert(record.sid.clone());
         } else if let Some(header) = header(&record, reader.last_record_offset())? {
             out.push(header);

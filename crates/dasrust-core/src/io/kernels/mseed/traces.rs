@@ -388,12 +388,14 @@ fn step_of(segment: &Segment, fitted: &mut Fitted) -> Frac {
 /// `_group_segments`: the segments sorted by group key, station and id,
 /// those of one key and step a group. The rows of a group are of different
 /// sources, so the recordings of one that a file holds twice are in groups
-/// of their own.
+/// of their own, in the order the file ends them, which records added to it
+/// leave as it is.
 pub fn groups(segments: &[Segment]) -> Vec<Group> {
     let mut order: Vec<usize> = (0..segments.len()).collect();
     order.sort_by(|&a, &b| {
         let (a, b) = (&segments[a], &segments[b]);
-        (group_key(a), place(a)).cmp(&(group_key(b), place(b)))
+        let ends = |s: &Segment| s.records.last().map(|record| record.offset);
+        (group_key(a), place(a), ends(a)).cmp(&(group_key(b), place(b), ends(b)))
     });
     let mut out: Vec<Group> = vec![];
     // where the groups of the key at hand begin

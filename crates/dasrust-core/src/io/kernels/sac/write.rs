@@ -12,8 +12,8 @@ use std::io::Write;
 use chrono::{DateTime, Datelike, Timelike, Utc};
 
 use super::{FOOTER, HEADER, Header, INTS, ITIME, KCMPNM, KHOLE, KNETWK, KSTNM, LEVEN};
-use super::{IFTYPE, NPTS, NVHDR, STRINGS, Stored, UNDEFINED, source_id, start};
-use crate::io::bytes::Order;
+use super::{IFTYPE, NPTS, NVHDR, STRINGS, UNDEFINED, source_id, start};
+use crate::io::bytes::{Order, Stored};
 use crate::io::decline::Decline;
 use crate::io::kernels::mseed;
 use crate::io::write::{Codes, Result, Times, Unwritten, check_read, refused, seconds};

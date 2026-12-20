@@ -965,6 +965,8 @@ The patch has the first record's start, and one of two steps:
 
 Of 87,000 recordings in files of seismic networks, 21 had the second kind. The channels of a patch have the step of its first row: one whose own last record ends more than a fifth of a step off it is in a patch of its own. The patches of a digitizer's components, a channel code each, have one step too: a recording that needs a fitted step takes that of an earlier patch of the file with the same start, rate and number of samples, where it puts its last record's end within a fifth of a step. dascore's patches keep each record's own start.
 
+The rows of a patch are different channels. Where a file holds a channel twice over the same time, as one made of overlapping windows of events does, the second recording is in a patch of its own, whose key ends in `#1` (the third's in `#2`), and `chunk` joins the two as it joins any overlap. dascore gives the channel two rows of one patch, which then joins only with patches that hold it twice as well.
+
 Files are never joined by a read: that is `chunk`'s, within its tolerance. It joins the files of a drifting recording as it joins dascore's patches of them, with no sample lost, and labels within 0.4 of a sample where the files drift alike. Two files that drift in opposite directions by 0.6 of a sample each were the worst measured, 0.59 of a sample off at their seam.
 
 Version 2 does not hold a step fitted so, and the Rust API's `write_mseed` refuses the patch by default: version 3 holds it, and `round_times` writes version 2 where the recording is less than half a sample off its stated rate at its end.

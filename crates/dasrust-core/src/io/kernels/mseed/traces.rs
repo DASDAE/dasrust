@@ -4,8 +4,9 @@
 //! (`dascore.io.mseed.utils`) joins records of one grid alone
 //! (`docs/deviations.md`, "A MiniSEED recording is one patch"). The rest is
 //! its mapping: the segments agreeing on their group key are one patch
-//! (`_group_segments`) with a row each in channel order, and each source
-//! has an integer channel across the file (`_get_channel_map`).
+//! (`_group_segments`) with a row each in channel order, but those of one
+//! source, which dascore gives rows of one patch, are in patches apart; and
+//! each source has an integer channel across the file (`_get_channel_map`).
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeSet, HashMap};
@@ -318,17 +319,21 @@ impl Ord for Rate {
 pub struct Group {
     pub rows: Vec<usize>,
     pub step: Frac,
+    /// How many earlier groups have its codes, start, rate, count and step:
+    /// those it holds another recording of a source of.
+    copy: usize,
 }
 
 impl Group {
     /// The patch's key: `_source_patch_key`, its rate as `.17g` writes it,
-    /// then `@` and its step in nanoseconds. dascore's reader joins fewer
+    /// then `@` and its step in nanoseconds, and `#` and which one it is of
+    /// those alike, from 1, past the first. dascore's reader joins fewer
     /// records, and would have other rows by the same key.
     pub fn key(&self, segments: &[Segment]) -> String {
         let segment = &segments[self.rows[0]];
         let h = &segment.first;
         let Frac { num, den } = Frac::new(self.step.num * NS_PER_S, self.step.den);
-        format!(
+        let mut key = format!(
             "v{}:{}.{}.{}:{}:{}:{}@{num}/{den}",
             h.version,
             h.network,
@@ -337,7 +342,11 @@ impl Group {
             h.start_ns,
             format_g(h.rate, 17),
             segment.count,
-        )
+        );
+        if self.copy > 0 {
+            key += &format!("#{}", self.copy);
+        }
+        key
     }
 }
 
@@ -352,7 +361,9 @@ fn place(segment: &Segment) -> (&str, &str) {
 /// that step does not keep (`Segment::keeps`) is in another group. Where
 /// that one's records state a step that does not keep its end either, the
 /// group takes an earlier group's of the same start, rate and count that
-/// does: one clock's components are fitted one step, not each its own.
+/// does: one clock's components are fitted one step, not each its own. The
+/// rows of a group are of different sources, so the recordings of one that
+/// a file holds twice are in groups of their own.
 pub fn groups(segments: &[Segment]) -> Vec<Group> {
     let mut order: Vec<usize> = (0..segments.len()).collect();
     order.sort_by(|&a, &b| {
@@ -370,7 +381,13 @@ pub fn groups(segments: &[Segment]) -> Vec<Group> {
         if before.is_some_and(|before| group_key(before) != group_key(segment)) {
             begin = out.len();
         }
-        match out[begin..].iter_mut().find(|g| segment.keeps(g.step)) {
+        // (a source's segments of one key follow each other)
+        let held = |g: &Group| {
+            let last = &segments[*g.rows.last().expect("a group has a row")];
+            last.first.source_id == segment.first.source_id
+        };
+        let mut alike = out[begin..].iter_mut();
+        match alike.find(|g| segment.keeps(g.step) && !held(g)) {
             Some(group) => group.rows.push(index),
             None => {
                 let mut own = segment.grid();
@@ -382,9 +399,11 @@ pub fn groups(segments: &[Segment]) -> Vec<Group> {
                         None => before.push(own),
                     }
                 }
+                let copy = out[begin..].iter().filter(|g| g.step == own).count();
                 out.push(Group {
                     rows: vec![index],
                     step: own,
+                    copy,
                 });
             }
         }
@@ -618,6 +637,26 @@ mod tests {
             .map(|g| (&segments[g.rows[0]].first.seed_channel[..], g.step))
             .collect();
         assert_eq!(found, channels.map(|(channel, _, _, step)| (channel, step)));
+    }
+
+    #[test]
+    fn a_source_is_in_a_patch_once() {
+        let ids = ["A_", "B_", "B_", "C_", "B_", "C_"];
+        let headers = ids.iter().zip(0..).map(|(id, offset)| Header {
+            offset,
+            ..header(id, 0, 10, 100.0)
+        });
+        // (a file's records of one time, which follow none of their own)
+        let segments: Vec<_> = headers.map(|h| Segment::of(h).unwrap()).collect();
+        let groups = groups(&segments);
+        let rows: Vec<_> = groups.iter().map(|g| g.rows.clone()).collect();
+        assert_eq!(rows, [vec![0, 1, 3], vec![2, 5], vec![4]]);
+        let keys: Vec<_> = groups.iter().map(|g| g.key(&segments)).collect();
+        let key = "v3:XX..HSF:0:100:10@10000000/1";
+        assert_eq!(
+            keys,
+            [key.to_string(), format!("{key}#1"), format!("{key}#2")]
+        );
     }
 
     #[test]

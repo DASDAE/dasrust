@@ -42,8 +42,9 @@ MSEED, SAC = (
     {k: v for k, v in module.WRITTEN.items() if k != empty}
     for module, empty in zip(FILES, ("only_empty", "no_samples"), strict=True)
 )
-# Those of which dascore's first patch is a part of dasrust's.
-JOINED = {*FILES[0].JOINED, *FILES[0].OVERLAPPING}
+# Those of which dascore's first patch is a part of dasrust's, or has a
+# channel twice.
+JOINED = {*FILES[0].JOINED, *FILES[0].OVERLAPPING, *FILES[0].REPEATED}
 # Those of them a version does not hold: text, and in version 2 times, a
 # rate and codes past its fields; in SAC a code not ASCII, and in version 6
 # a step of a third of a second. And a source held twice over a window, whose

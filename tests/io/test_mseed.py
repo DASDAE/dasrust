@@ -348,8 +348,11 @@ JOINED = [
 # the records that follow each other in order of time alone.
 OVERLAPPING = {"overlap": 2, "repeated": 2, "repeated_records": 2}
 
+# One whose channel dascore has as two rows of one patch.
+REPEATED = ["repeated_record"]
+
 # Those read as dascore reads them.
-ALIKE = sorted(set(WRITTEN) - set(SHORT) - set(JOINED) - set(OVERLAPPING))
+ALIKE = sorted(set(WRITTEN) - {*SHORT, *JOINED, *OVERLAPPING, *REPEATED})
 
 
 def _crc_table():
@@ -896,6 +899,32 @@ class TestRecordings:
         whole = samples("steim2", 600).tolist()
         assert [x[3] for x in found] == [whole] * OVERLAPPING[case]
         assert len(recordings(dascore.read(path))) > len(found)
+
+    def test_a_channel_held_twice(self, tmp_path):
+        """Each patch has a channel once, so a merge joins what a file holds
+        twice, where dascore's patch has the channel in two rows.
+        """
+
+        def stations(patches):
+            return [p.get_array("station").tolist() for p in patches]
+
+        one, two = (station(name, count=100, seed=k) for k, name in enumerate("AB"))
+        path = write(tmp_path / "x.mseed", one + one)
+        assert stations(dascore.read(path)) == [["A", "A"]]
+        spool = dasrust.spool(path)
+        first, second = spool
+        assert stations(spool) == [["A"], ["A"]]
+        np.testing.assert_array_equal(first.data, second.data)
+        (merged,) = spool.chunk(time=None)
+        np.testing.assert_array_equal(merged.data, first.data)
+
+        path = write(tmp_path / "y.mseed", one + two + two + two)
+        assert stations(dascore.read(path)) == [["A", "B", "B", "B"]]
+        assert stations(dasrust.read(path)) == [["A", "B"], ["B"], ["B"]]
+        keys = [x.source_patch_key for x in dasrust.scan(path)]
+        assert keys == [keys[0], f"{keys[0]}#1", f"{keys[0]}#2"]
+        (third,) = dasrust.read(path, source_patch_key=keys[2])
+        assert (third.shape, third.get_array("channel").tolist()) == ((1, 100), [1])
 
     def test_half_a_sample(self, tmp_path):
         """Half a sample off the last end is on; a microsecond more is not."""
@@ -1476,7 +1505,6 @@ SELECTED = [
     "overlap_of_records",
     "unmerged",
     "merged",
-    "repeated_record",
 ]
 SPOOLED = {
     "channels": lambda dc, p: list(dc.spool(p).select(channel=(1, 2))),

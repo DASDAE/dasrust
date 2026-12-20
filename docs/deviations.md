@@ -340,9 +340,9 @@ Tests: `tests/rust_api/test_index.py::TestSelect::test_a_member_a_selection_empt
 
 ### A merge groups by a text coordinate too
 
-dascore's `chunk(group=...)` takes attrs, and refuses another name no patch holds as one ("group attribute(s) ['station'] do not exist on any patch in the spool."). A miniSEED patch names its station along `channel` alone, so stations whose records start within a fifth of a sample of each other merge there as pieces of one recording, their overlap kept once. The Rust API's `Merge::group` takes such a coordinate's name too: members merge where they hold the same labels in the same order, all of a patch's as one. A name that is an attr of some members and a coordinate of others parts them by both. The Python package's `chunk` takes what dascore's does.
+dascore's `chunk(group=...)` takes attrs, and refuses another name no patch holds as one ("group attribute(s) ['station'] do not exist on any patch in the spool."). A miniSEED patch names its station along `channel` alone, so stations whose records start within a fifth of a sample of each other merge there as pieces of one recording, their overlap kept once. The Rust API's `Merge::group` takes such a coordinate's name too: members merge where they hold the same labels in the same order, all of a patch's as one. A name that is an attr of some members and a coordinate of others parts them by both. One along the merged dimension is refused (`Kind::InvalidSpoolQuery`). The Python package's `chunk` takes what dascore's does.
 
-Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `::patches_of_several_stations_merge_by_all_their_labels` and `::labels_and_attrs_group_together`, `crates/dasrust/tests/index.rs::files_of_several_stations_merge_by_their_labels`.
+Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `::patches_of_several_stations_merge_by_all_their_labels`, `::stations_merge_again_after_a_selection_by_samples` and `::labels_and_attrs_group_together`, `crates/dasrust/tests/index.rs::files_of_several_stations_merge_by_their_labels`.
 
 ### A merge may bound how far it moves labels
 

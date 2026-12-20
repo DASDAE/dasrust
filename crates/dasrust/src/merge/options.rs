@@ -31,9 +31,9 @@ pub struct Merge {
     pub conflict: Conflict,
     /// The names whose values part members into separate outputs; None
     /// for dascore's `patch_kind_attrs`. Each is some member's attr, or
-    /// its text coordinate, as a miniSEED patch's `station` is: members
-    /// merge where they hold the same labels in the same order. dascore
-    /// takes attrs alone.
+    /// its text coordinate along a dimension that is not merged, as a
+    /// miniSEED patch's `station` is: members merge where they hold the
+    /// same labels in the same order. dascore takes attrs alone.
     pub group: Option<Vec<String>>,
     /// What a member lacking the dimension does.
     pub on_missing_dim: Missing,

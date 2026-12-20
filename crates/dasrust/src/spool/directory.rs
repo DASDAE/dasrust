@@ -191,8 +191,8 @@ impl Spool {
     ///
     /// A file changed since it was indexed is refused where its samples are
     /// used, or its member is asked for, with an error that names `update()`.
-    /// The members of DASDAE, TDMS, GDR and SEG-Y files, and of those in hive
-    /// folders, are read from their files when asked for, as the files are
+    /// The members of DASDAE, TDMS, GDR, SEG-Y and simple HDF5 files, and of
+    /// those in hive folders, are read from their files when asked for, as the files are
     /// then: the error is the read's (`Error::Unsupported`,
     /// `Error::Undecided` or `Error::Declined` where no kernel reads it),
     /// `Error::Declined` too where the file is of another format now or holds

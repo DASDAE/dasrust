@@ -343,10 +343,11 @@ impl Spool {
     /// rewritten in its format since its index was updated, no longer holds
     /// it. What else a directory's changed files give is with `Spool::open`.
     ///
-    /// The samples of a member of a file are kept by the patch returned,
-    /// not by the spool: the next `get` gives a patch that reads them again
-    /// when it is viewed, so keep the patch to use them twice. A member
-    /// already in memory when it was asked for shares its samples.
+    /// A spool keeps nothing that a member reads, joins or computes: the
+    /// patch does, and the next `get` gives one that does it again. Keep the
+    /// patch to use it twice, or make a spool of `load_all`'s patches to keep
+    /// them all. A member in memory when the spool was made shares its
+    /// samples.
     pub fn get(&self, index: usize) -> Result<Patch> {
         let rows = self.realized()?;
         if index >= rows.len() {
@@ -356,8 +357,10 @@ impl Spool {
         self.member(&rows, index)
     }
 
-    /// The members in order, each made as it is reached, one of a file
-    /// keeping the samples it reads itself, as `get`'s does. A missing member
+    /// The members in order, each made as it is reached. The spool keeps
+    /// nothing that they read, join or compute, as with `get`: a second loop
+    /// does it again, unless it is over a spool of `load_all`'s patches. A
+    /// missing member
     /// (`get`'s `Kind::MissingPatch`) is skipped, as dascore's iteration
     /// skips it, but with no warning, where dascore warns "Skipping patch
     /// at index k (see #583)": the members given may be fewer than `len`.

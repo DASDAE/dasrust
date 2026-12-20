@@ -286,10 +286,12 @@ fn cut(block: &Block, m: usize, axis: usize, bounds: &[i64], bands: &mut [Vec<Pi
         });
         return;
     }
-    for (band, edge) in bounds.windows(2).enumerate() {
+    // the bounds ascend, so the member's bands follow one another
+    let first = bounds.partition_point(|&b| b <= start[axis]) - 1;
+    for (band, edge) in bounds.windows(2).enumerate().skip(first) {
         let (low, high) = (start[axis].max(edge[0]), stop[axis].min(edge[1]));
         if low >= high {
-            continue;
+            break;
         }
         let mut piece = Piece {
             member: m,

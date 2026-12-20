@@ -1,5 +1,7 @@
 //! dascore's identity hashes: `H`, `hash_array` and the scalar token.
 
+use std::collections::HashSet;
+
 use blake2::Blake2bVar;
 use blake2::digest::{Update, VariableOutput};
 
@@ -39,6 +41,23 @@ pub fn h(domain: &str, payload: Json) -> String {
     digest(&[doc.compact().as_bytes()])
 }
 
+/// `fold_origin_ids`: the distinct origins in the order first met, one
+/// kept as it is, several hashed together, none empty.
+pub fn folded<'a>(origins: impl Iterator<Item = &'a str>) -> String {
+    let mut seen = HashSet::new();
+    let distinct: Vec<&str> = origins
+        .filter(|o| !o.is_empty() && seen.insert(*o))
+        .collect();
+    match distinct[..] {
+        [] => String::new(),
+        [one] => one.to_string(),
+        _ => h(
+            "origin-fold",
+            Json::List(distinct.into_iter().map(Json::str).collect()),
+        ),
+    }
+}
+
 /// `hash_array(a)` for an array whose dtype is described by `descr` (its
 /// `dtype.str`, or the JSON list of a record's fields) and whose C-order
 /// bytes are `bytes`, in the byte order `descr` states.
@@ -64,6 +83,17 @@ mod tests {
     fn digest_is_blake2b_128() {
         // hashlib.blake2b(b"", digest_size=16).hexdigest()
         assert_eq!(digest(&[]), "cae66941d9efbd404e4d88758ea67670");
+    }
+
+    #[test]
+    fn origins_fold_as_they_are_first_met() {
+        let fold = |origins: &[&'static str]| folded(origins.iter().copied());
+        assert_eq!(fold(&["", ""]), "");
+        assert_eq!(fold(&["b", "", "b"]), "b");
+        // dascore.utils.identity.fold_origin_ids(["b", "a"])
+        let both = "906ae639cf1f52d6dfc425fc80b0185c";
+        assert_eq!(fold(&["b", "a", "b", "", "a"]), both);
+        assert_ne!(fold(&["a", "b"]), both);
     }
 
     #[test]

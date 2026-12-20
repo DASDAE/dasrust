@@ -8,7 +8,7 @@ mod records;
 mod traces;
 pub mod write;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
@@ -24,11 +24,11 @@ pub use records::{codes, source_id};
 use traces::{Group, Segment};
 
 /// A file's segments of records with samples, and the segments' groups,
-/// in group order, with each group's key.
+/// in group order, with the place of each key's group.
 struct Parsed {
     segments: Vec<Segment>,
     groups: Vec<Group>,
-    keys: Vec<String>,
+    keyed: HashMap<String, usize>,
 }
 
 impl Parsed {
@@ -42,11 +42,16 @@ impl Parsed {
     fn from(headers: Vec<Header>) -> Result<Parsed> {
         let segments = traces::segments(headers)?;
         let groups = traces::groups(&segments);
-        let keys = keys(&segments, &groups)?;
+        let keys = groups.iter().map(|g| g.key(&segments));
+        let keyed: HashMap<_, _> = keys.zip(0..).collect();
+        if keyed.len() != groups.len() {
+            // dascore keeps the last of those that share one for both
+            return declined("groups of one key");
+        }
         Ok(Parsed {
             segments,
             groups,
-            keys,
+            keyed,
         })
     }
 
@@ -60,16 +65,6 @@ impl Parsed {
     fn count(&self, group: &Group) -> u64 {
         self.segments[group.rows[0]].count
     }
-}
-
-/// Each group's key, declined where two share one: dascore keeps the last
-/// of them for both.
-fn keys(segments: &[Segment], groups: &[Group]) -> Result<Vec<String>> {
-    let keys: Vec<String> = groups.iter().map(|g| g.key(segments)).collect();
-    if keys.iter().collect::<HashSet<_>>().len() != keys.len() {
-        return declined("groups of one key");
-    }
-    Ok(keys)
 }
 
 /// `np.result_type` of a group's rows; declined for text with numbers.
@@ -167,8 +162,9 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let parsed = Parsed::of(file)?;
     let channels = traces::channels(&parsed.segments);
     let mut patches = vec![];
-    for (group, key) in parsed.groups.iter().zip(&parsed.keys) {
-        patches.push(patch(&parsed, group, key.clone(), &channels, ctx)?);
+    for group in &parsed.groups {
+        let key = group.key(&parsed.segments);
+        patches.push(patch(&parsed, group, key, &channels, ctx)?);
     }
     patches.sort_by_key(|(channel, _)| *channel);
     Ok(Found {
@@ -216,11 +212,10 @@ fn place(samples: &Samples, (from, to): (usize, usize), kind: Kind, out: &mut [u
 /// `resolve_keyed_source` of the groups by key: the one keyed, or the only
 /// one for no key.
 fn keyed<'a>(parsed: &'a Parsed, key: &str) -> Result<&'a Group> {
-    let keys = &parsed.keys;
     let at = match key {
-        "" if keys.len() == 1 => Some(0),
+        "" if parsed.groups.len() == 1 => Some(0),
         "" => None,
-        _ => keys.iter().position(|k| k == key),
+        _ => parsed.keyed.get(key).copied(),
     };
     at.map(|i| &parsed.groups[i])
         .ok_or_else(|| Decline::new("no group of the key"))

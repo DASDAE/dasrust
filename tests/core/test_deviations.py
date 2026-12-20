@@ -1365,7 +1365,7 @@ class TestDescendingWindows:
             for labels in members:
                 coords = {"distance": np.array(labels)}
                 if rider:
-                    coords["mark"] = ("distance", np.array(labels) * 10)
+                    coords["mark"] = ("distance", [f"M{x:.0f}" for x in labels])
                 patches.append(dc.Patch(np.array(labels), coords, ("distance",)))
             if not files:
                 return dc.spool(patches)
@@ -1385,7 +1385,10 @@ class TestDescendingWindows:
             assert labels == [[4, 3], [2, 1]]
             if rider:
                 marks = [p.get_array("mark").tolist() for p in windows]
-                assert dc is dascore or marks == [[40, 30], [20, 10]]
+                assert dc is dascore or marks == [["M4", "M3"], ["M2", "M1"]]
+                if dc is dasrust:
+                    (found,) = parts.chunk(distance=2.0).select(mark="M2")
+                    assert found.data.tolist() == [2]
             held[dc] = [p.data.tolist() for p in windows]
         assert held[dasrust] == [[4, 3], [2, 1]]
         assert held[dascore] == [[4, 3], [1, 2]]

@@ -36,14 +36,27 @@ def _aligned(patches, dim):
     return aligned, dims
 
 
-def _order(patches, dim, descends):
-    """Order the data's join, from the top where the output's grid descends."""
-    minima, reverse = [], descends
-    for patch in patches:
-        coord = patch.get_coord(dim)
+def descending(managers, dim):
+    """Have the first of an output's members state that its labels run down.
+
+    A merge joins from the top where a member runs down, which members of one
+    sample, stating no step, do not tell where their output's grid does.
+    """
+    coords = [x.coord_map[dim] for x in managers]
+    if any(x.reverse_sorted for x in coords):
+        return managers
+    step = -np.timedelta64(1, "ns") if coords[0].dtype.kind in "mM" else -1
+    first = managers[0].update(**{dim: coords[0].update(step=step)})
+    return [first, *managers[1:]]
+
+
+def _order(managers, dim):
+    minima, reverse = [], False
+    for coords in managers:
+        coord = coords.coord_map[dim]
         reverse |= bool(coord.reverse_sorted)
         minima.append(coord.min())
-    return sorted(range(len(patches)), key=minima.__getitem__, reverse=reverse)
+    return sorted(range(len(managers)), key=minima.__getitem__, reverse=reverse)
 
 
 def _offsets(patches, order, axis):
@@ -59,9 +72,11 @@ def prepare_merge(dim, patches, streamed, descends):
     aligned, dims = _aligned(patches, dim)
     axis = dims.index(dim)
     _refuse_mixed([p._data for p in aligned], "Merging patches")
-    order = _order(aligned, dim, descends)
-    data = yield _engine.assembly_join, ([aligned[k] for k in order], axis, streamed)
     coords = [p.coords for p in aligned]
+    if descends:
+        coords = descending(coords, dim)
+    order = _order(coords, dim)
+    data = yield _engine.assembly_join, ([aligned[k] for k in order], axis, streamed)
     attrs = [p.attrs for p in aligned]
     yield SimpleNamespace(
         first=patches[0],

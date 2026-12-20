@@ -14,6 +14,7 @@ mod analytic;
 mod built;
 mod calculus;
 mod call;
+mod coords;
 mod correlate;
 mod decimate;
 mod dims;
@@ -33,6 +34,7 @@ mod window;
 
 pub use amount::{Amount, Band};
 pub use calculus::{Differentiate, Integrate};
+pub use coords::CoordChange;
 pub use correlate::{Correlate, Sources};
 pub use decimate::{Antialias, Decimate};
 pub use dims::Dims;
@@ -61,11 +63,16 @@ use crate::ids;
 use crate::patch::Patch;
 use call::{Arg, Call};
 
+/// The attrs an operation leaves, the call's line added to their history, and
+/// the data id it derives (`PatchProcessor._record`).
+fn recorded(attrs: &Attrs, call: &Call) -> Attrs {
+    let attrs = attrs.recorded(call.line());
+    ids::restamped(&attrs, |base| ids::derived(base, &call.operation()))
+}
+
 impl Patch {
-    /// The patch an operation makes of this one (`PatchProcessor._record`):
-    /// the attrs the operation leaves, the call's line added to their
-    /// history, and the data id it derives. `run` makes its samples, of
-    /// `dtype`.
+    /// The patch an operation makes of this one, with these attrs, the call
+    /// `recorded` in them. `run` makes its samples, of `dtype`.
     fn processed(
         &self,
         attrs: &Attrs,
@@ -74,9 +81,7 @@ impl Patch {
         dtype: CoordDType,
         run: impl Fn(&Data) -> Result<Data> + Send + Sync + 'static,
     ) -> Result<Patch> {
-        let attrs = attrs.recorded(call.line());
-        let attrs = ids::restamped(&attrs, |base| ids::derived(base, &call.operation()));
-        self.computed(call.name(), coords, attrs, dtype, run)
+        self.computed(call.name(), coords, recorded(attrs, call), dtype, run)
     }
 
     /// The axis of the one dimension a call names, `given` for it.

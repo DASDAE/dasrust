@@ -6,8 +6,8 @@ use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use dasrust::{
-    Attrs, Backend, Data, Differentiate, Error, Integrate, Kind, Patch, Query, Ratio, Result,
-    Samples, exact_time, labels, manager, range,
+    Attrs, Backend, CoordChange, Data, Differentiate, Error, Integrate, Kind, Patch, Query, Ratio,
+    Result, Samples, exact_time, labels, manager, range,
 };
 
 /// 3 channels, each at a station, of `n` samples 10 ms apart, sample `k` of
@@ -75,6 +75,7 @@ fn what_is_made_of_a_lazy_patch_is_lazy() {
         lazy.select(&apart),
         lazy.transpose(&["time", "channel"]),
         lazy.update_attrs([("tag", "x")]),
+        lazy.update_coords(&[("station", CoordChange::Drop)]),
         lazy.demean("time"),
         lazy.with_data(Data::from_vec(vec![0f32; 24], vec![3, 8]).unwrap()),
     ];

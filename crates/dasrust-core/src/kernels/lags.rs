@@ -53,7 +53,7 @@ impl Lags {
     /// where it holds fewer, which then wrap around it, and where energies
     /// are summed over the bins in turn, whose rounding is dascore's only
     /// over as many.
-    pub fn transformed(&self, n: usize) -> usize {
+    fn transformed(&self, n: usize) -> usize {
         let (lags, shared) = (self.size(n), 2 * n - 1);
         match lags < shared || self.normalize && self.order() == Order::InOrder {
             true => lags,
@@ -374,6 +374,25 @@ mod tests {
                 assert!((v - want).abs() < 1e-14, "{pad:?} {t} {lag}: {v} {want}");
             }
         }
+    }
+
+    #[test]
+    fn products_past_the_normal_floats_are_numpys() {
+        // energies, then products, subnormal but for dascore's step
+        let op = |normalize, step| Lags {
+            axis: 1,
+            source_axis: 0,
+            pad: (0, 1),
+            length: 3,
+            sources: vec![0],
+            normalize,
+            step,
+            scale: 1.0,
+        };
+        let small = Array2::from_elem((2, 2), 2f64.powi(-538)).into_dyn();
+        assert!(op(true, 2f64.powi(30)).correlated(&small.view()).is_none());
+        let small = Array2::from_elem((2, 2), 2f32.powi(-75)).into_dyn();
+        assert!(op(false, 8192.0).correlated(&small.view()).is_none());
     }
 
     #[test]

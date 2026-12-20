@@ -10,7 +10,7 @@ use dasrust_core::coords::select::{Bound, compatible, seconds};
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::lags::Lags;
 use dasrust_core::kernels::lanes;
-use dasrust_core::kernels::spectral::fast_length;
+use dasrust_core::kernels::spectral::{fast_length, transform_length};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::build::Input;
 use dasrust_core::manager::reshape::nested;
@@ -167,9 +167,9 @@ impl Patch {
         let out = by_float!(float, T => {
             let x = lanes::view::<T>(&dense).expect(PLACED);
             let shape = op.shape(x.shape());
-            let bins = op.transformed(samples.max(1)) / 2 + 1;
-            let spectra = x.len() / samples.max(1) * 2 * bins;
-            roomy(&shape, 1, spectra)?;
+            // the spectra, at the length the kernel transforms at
+            let bins = transform_length((2 * samples).saturating_sub(1)) / 2 + 1;
+            roomy(&shape, 1, x.len() / samples.max(1) * 2 * bins)?;
             lanes::dense_of::<T>(match shape.contains(&0) {
                 true => ArrayD::default(IxDyn(&shape)),
                 false => op.correlated_any(&x).expect("sources among the traces"),

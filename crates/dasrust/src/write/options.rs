@@ -15,7 +15,9 @@ use dasrust_core::io::kernels::sac::write as sac;
 pub struct Mseed {
     /// The format version, 2 or 3; 2 by default, the one every program
     /// reads. Version 3 holds times to the nanosecond, rates in double
-    /// precision and longer codes.
+    /// precision and longer codes; it gives back the labels of a clock
+    /// that drifts, which in 2 are up to a fifth of a sample off
+    /// (`Patch::write_mseed`).
     pub version: u8,
     /// How integers are encoded; floats are written as they are.
     pub encoding: Coding,
@@ -27,13 +29,10 @@ pub struct Mseed {
     /// `mseed_publication_version` attr, or without one 1 in version 3 and
     /// 2 in version 2, whose quality `D` states nothing.
     pub publication_version: Option<u8>,
-    /// Whether times the version does not hold are rounded, rather than
-    /// refused as by default: in version 2 each record's start to the
-    /// microsecond, and the rate to what a ratio of two integers up to
-    /// 32,767, or a float32, holds; and, in both, members of a spool that
-    /// touch to half a step, read back as one recording. A sample that
-    /// would move by half a step is refused still, over the whole of a
-    /// trace.
+    /// Whether members of a spool that touch, and are read back as one
+    /// recording, may do so to half a step, rather than a hundredth, or a
+    /// microsecond where that is more. A patch alone needs it in neither
+    /// version.
     pub round_times: bool,
 }
 
@@ -99,10 +98,11 @@ pub struct Sac {
     /// reads. Version 7 adds the step and the begin time in double
     /// precision, after the samples.
     pub version: u8,
-    /// Whether times the version does not hold are rounded, rather than
-    /// refused as by default: in version 6 the step to the nearest
-    /// float32, within 6 parts in 10^8. A sample that would move by half a
-    /// step is refused still.
+    /// Whether a sample may be read back up to half a step off its time,
+    /// rather than a hundredth, or a microsecond where that is more: in
+    /// version 6 the step is read back from the nearest float32, within 1.2
+    /// parts in 10^7, a hundredth of a step after some 80,000 samples at the
+    /// worst. What is further off is refused.
     pub round_times: bool,
     /// Whether samples float32 does not hold, float64 ones and integers
     /// past 2^24, are rounded to the nearest it does, rather than refused

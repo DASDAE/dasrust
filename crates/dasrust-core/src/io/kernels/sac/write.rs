@@ -25,7 +25,8 @@ use crate::values::text::py_float;
 pub struct Layout {
     /// The header version, 6 or 7.
     pub version: u8,
-    /// Whether times the version does not hold are rounded, not refused.
+    /// Whether samples may be written up to half a step off their times,
+    /// not a hundredth.
     pub round_times: bool,
 }
 
@@ -165,8 +166,7 @@ impl Held {
         Ok(())
     }
 
-    /// Refuse times the reader would not make again, or, where they are
-    /// rounded, would move by more than half a step.
+    /// Refuse times the reader would put further off than a sample may be.
     fn check_times(&self, times: &Times<'_>, first: i64, layout: &Layout) -> Result<()> {
         let held = |e: Decline| Unwritten::Refused(e.0);
         let delta = self.0.delta.value();
@@ -179,14 +179,9 @@ impl Held {
         let step = self.0.delta.exact().map_err(held)?;
         let read = start(&self.0).map_err(held)?.ns_ticks();
         let moved = read.map_or(u64::MAX, |ns| ns.abs_diff(first));
-        let near = match self.0.delta {
-            Stored::Single(_) => step == times.step,
-            // as near as a double comes to it
-            Stored::Double(_) => true,
-        };
-        let rounds = times.keeps_place(step, times.count, moved);
+        let placed = times.in_place(step, moved, layout.round_times);
         if let Some(read) = read
-            && (moved == 0 && near || layout.round_times && rounds)
+            && placed == times.count
         {
             return check_read(read, step, times.count, times.relative);
         }
@@ -199,13 +194,13 @@ impl Held {
             }
             (_, true) => "that is more than half a step from it by the last sample",
         };
-        match moved {
-            0 => refused(format!(
+        match placed > 0 {
+            true => refused(format!(
                 "its step of {} s would be read back as {} s; {other}",
                 seconds(times.step),
                 seconds(step)
             )),
-            _ => refused(format!(
+            false => refused(format!(
                 "its first sample, at {}, would be read back as {}; {other}",
                 times.shown(first),
                 read.map_or_else(|| "no time".into(), |ns| times.shown(ns))

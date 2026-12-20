@@ -16,6 +16,7 @@ mod records;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, OnceLock};
 
 use dasrust_core::catalog::made::Row;
@@ -130,6 +131,8 @@ pub(crate) struct Indexed {
     shift: Option<Shift>,
     /// What its rows' patches are made with, where no file is opened.
     rows: made::Rows,
+    /// The place of the row last asked for, where the next is looked for.
+    pub last: AtomicUsize,
     /// What `skipped` found, once asked.
     skipped: OnceLock<Vec<Skipped>>,
 }
@@ -246,6 +249,7 @@ impl Indexed {
             opened: (root, how),
             shift,
             rows: made::Rows::default(),
+            last: AtomicUsize::default(),
             skipped: OnceLock::new(),
         })
     }

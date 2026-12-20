@@ -240,12 +240,7 @@ pub enum Parsed {
     Groups(Vec<dasdae::Group>),
     /// The patches, the snap warnings, the `UserWarning`s and whether the
     /// shared attrs drop those no class holds.
-    Found(
-        found::Found,
-        Vec<(String, String)>,
-        Vec<(String, &'static str)>,
-        bool,
-    ),
+    Found(found::Found, Vec<(String, String)>, found::Warned, bool),
 }
 
 /// A file's metadata as its kernel parses it under `under`, of `keys` only
@@ -530,11 +525,11 @@ fn kernel_made<'py>(
         }
         for (msg, site) in &warned {
             let category = python!(py, "builtins", "UserWarning")?;
-            let said = (PyString::new(py, msg), PyString::new(py, site));
-            held.push((
-                category.clone().unbind(),
-                said.into_pyobject(py)?.into_any().unbind(),
-            ));
+            let said = match site {
+                Some(site) => (msg, site).into_pyobject(py)?.into_any(),
+                None => PyString::new(py, &format!("{place}: {msg}")).into_any(),
+            };
+            held.push((category.clone().unbind(), said.unbind()));
         }
         if !kept.is_empty() {
             let category = python!(py, "dascore.warnings", "SnapWarning")?;

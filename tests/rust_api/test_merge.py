@@ -807,8 +807,7 @@ class TestWindows:
             250 * get_quantity("ms"),
             0.005 * get_quantity("min"),
             0.4 * SECOND,
-            400 * get_quantity("byte"),
-            0.2 * get_quantity("kB"),
+            1e11 * SECOND,
             3 * get_quantity("m"),
             10 * get_quantity("percent"),
             np.inf * SECOND,
@@ -816,7 +815,7 @@ class TestWindows:
         ],
     )
     def test_quantities_along_time(self, length):
-        """Amounts of time and of data; what is neither is refused."""
+        """Amounts of time; what is none, or of no time there is, is refused."""
         patches = [_trace(0, 100), _trace(100, 50), _trace(170, 80)]
         _assert_options(patches, length=length)
         _assert_options(patches, length=0.5, overlap=length)
@@ -829,16 +828,35 @@ class TestWindows:
         length = get_quantity(length) if isinstance(length, str) else length
         _assert_options(patches, "distance", length=length, keep_partial=True)
 
+    @pytest.mark.parametrize("size", ["10 byte", "0.02 kB", "1 MB"])
+    def test_sizes(self, size):
+        """As many samples as hold the size."""
+        patches = [_along(0, 10, "m"), _along(10, 7, "m"), _along(30, 9, "m")]
+        options = {"length": get_quantity(size), "keep_partial": True}
+        assert _assert_options(patches, "distance", **options)
+        _assert_options([_trace(0, 100)], length=get_quantity(size))
+
+    def test_an_angle_is_no_length(self):
+        """Radians are of no dimension, along a dimension of radians too."""
+        patches = [_along(0, 10, "rad")]
+        _assert_options(patches, "distance", length=2 * get_quantity("rad"))
+
     @pytest.mark.parametrize("length", [0, -2, np.nan, 1e-4, 100.0])
     def test_lengths_that_hold_nothing(self, length):
         """None that is positive, shorter than a sample, longer than all."""
         _assert_options([_trace(0, 10), _trace(10, 10)], length=length)
 
+    def test_an_overlap_of_nan(self):
+        """No overlap that windows can have."""
+        for patch, dim in ((_trace(0, 10), "time"), (_along(0, 10, "m"), "distance")):
+            for length in (None, 0.05, 4.0):
+                _assert_options([patch], dim, length, overlap=np.nan)
+
     @pytest.mark.filterwarnings("ignore:A single sample along")
     def test_a_sample_larger_than_the_size_asked(self):
         """Windows of one sample each, without dascore's warning."""
-        outputs = _assert_options([_trace(0, 10)], length=1 * get_quantity("byte"))
-        assert len(outputs) == 10
+        size = 1 * get_quantity("byte")
+        assert len(_assert_options([_along(0, 10, "m")], "distance", size)) == 10
 
     def test_windows_are_not_asked_of_whole_stretches(self):
         """An overlap, or partial windows, without a length are refused."""
@@ -853,6 +871,19 @@ class TestWindows:
         patches = [_irregular(0, 30), _trace(60, 100), _irregular(2000, 25)]
         _assert_options(patches, length=0.1)
         _assert_options(patches, length=0.1, overlap=0.02, keep_partial=True)
+
+    @pytest.mark.parametrize("length", [2.5, 3, 4.5])
+    def test_whole_numbers_with_no_step(self, length):
+        """Each label is in the window its number lies in, as dascore's."""
+        labels = np.array([0, 2, 7, 8, 12])
+        patch = dasrust.Patch(
+            data=np.arange(5.0), coords={"shot": labels}, dims=("shot",)
+        )
+        options = {"length": length, "keep_partial": True}
+        outputs = _assert_options([patch], "shot", **options)
+        windows = [labels[labels // length == k] for k in range(len(labels))]
+        held = [np.asarray(got["data"]).tolist() for got in outputs]
+        assert held == [np.searchsorted(labels, w).tolist() for w in windows if len(w)]
 
     def test_windows_merge_again(self):
         """Windows cut again, or merged back into the stretches they are of."""

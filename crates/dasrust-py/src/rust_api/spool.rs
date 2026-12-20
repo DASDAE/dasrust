@@ -190,8 +190,11 @@ fn merge_in(options: &Bound<'_, PyDict>) -> PyResult<Merge> {
                 _ => Missing::Drop,
             }),
             "max_shift" => merge.max_shift(value.extract()?),
-            "length" => merge.length(amount_in(&value)?.expect("a length")),
-            "overlap" => merge.overlap(amount_in(&value)?.expect("an overlap")),
+            given @ ("length" | "overlap") => match (given, amount_in(&value)?) {
+                (_, None) => merge,
+                ("length", Some(length)) => merge.length(length),
+                (_, Some(overlap)) => merge.overlap(overlap),
+            },
             "keep_partial" => merge.keep_partial(value.extract()?),
             other => return Err(PyTypeError::new_err(format!("no merge option {other:?}"))),
         };

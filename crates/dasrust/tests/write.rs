@@ -286,9 +286,7 @@ fn times_version_two_does_not_hold_are_refused_or_rounded() {
     );
     round_trip::<i32>(&fast, &Mseed::default().version(3));
     patch.write_mseed(&path, &round).unwrap();
-    let pieces = read(&path).unwrap();
-    let total: usize = pieces.iter().map(|p| p.shape()[1]).sum();
-    assert_eq!(total, 9_000);
+    assert_eq!(values::<i32>(&lone(&path)), walk(9_000));
 }
 
 #[test]
@@ -371,18 +369,71 @@ fn a_rounded_rate_keeps_every_sample_in_place() {
 #[cfg(feature = "spool")]
 #[test]
 fn members_of_a_rounded_rate_keep_their_place_joined() {
+    let dir = Dir::new();
+    let path = dir.file("out.mseed");
     let write = |members: [Patch; 2]| {
         let spool = dasrust::Spool::new(members).unwrap();
-        spool.write_mseed_to(&mut vec![], &Mseed::default().round_times(true))
+        (spool.write_mseed(&path, &Mseed::default().round_times(true))).unwrap();
     };
-    let refused = why(write([fast(300_000, 300_000), fast(0, 300_000)]));
+    // by the rounded rate half a step or more off at their last samples, and
+    // within it by the step the reader takes to the end: two members in no
+    // order, and one sample that is six milliseconds early
+    let early = trace(vec![0i32], A, START - 6_000_000, hz(100));
+    for members in [
+        [fast(0, 300_000), fast(300_000, 300_000)],
+        [early, fast(0, 300_000)],
+    ] {
+        let given = members.each_ref().map(times).concat();
+        let [first, second] = members;
+        write([second, first]);
+        let off = std::iter::zip(times(&lone(&path)), given).map(|(a, b)| a.abs_diff(b));
+        assert!(off.max().unwrap() <= 5_000_000);
+    }
+    write([fast(0, 200_000), fast(200_000, 200_000)]);
+    // ten samples missing: not joined
+    write([fast(0, 300_000), fast(300_010, 300_000)]);
+    assert_eq!(read(&path).unwrap().len(), 2);
+}
+
+#[cfg(feature = "spool")]
+#[test]
+fn patches_read_back_as_one_are_on_one_grid() {
+    let dir = Dir::new();
+    let path = dir.file("out.mseed");
+    let write = |off: i64, options: &Mseed| {
+        let ends = START + 3 * SECOND + off;
+        let first = traces(walk(300), &[A], START, hz(100));
+        let next = traces(walk(200), &[A], ends, hz(100));
+        let spool = dasrust::Spool::new([first, next]).unwrap();
+        spool.write_mseed(&path, options)
+    };
+    let shapes = || -> Vec<usize> {
+        let patches = read(&path).unwrap();
+        patches.iter().map(|p| p.shape()[1]).collect()
+    };
+    let exact = Mseed::default();
+    write(0, &exact).unwrap();
+    assert_eq!(shapes(), [500]);
+    // four of the ten milliseconds of a step
+    let refused = why(write(4_000_000, &exact));
     assert!(
-        refused.contains("members that touch would move"),
+        refused.contains(
+            "FDSN:XX_STA_00_H_H_Z: its samples from 2024-01-02 03:04:05.500000 on and others of \
+             the source within half a step of them would be read back in one patch, -2392000 ns \
+             off their times; round_times takes up to half a step, or write the patches to files \
+             of their own"
+        ),
         "{refused}"
     );
-    write([fast(0, 200_000), fast(200_000, 200_000)]).unwrap();
-    // ten samples missing: not joined
-    write([fast(0, 300_000), fast(300_010, 300_000)]).unwrap();
+    let refused = why(write(1, &exact.clone().version(3)));
+    assert!(refused.contains(", 1 ns off their times"), "{refused}");
+    write(4_000_000, &exact.clone().round_times(true)).unwrap();
+    assert_eq!(shapes(), [500]);
+    // a gap, and an overlap
+    for off in [6_000_000, -6_000_000] {
+        write(off, &exact).unwrap();
+        assert_eq!(shapes(), [300, 200]);
+    }
 }
 
 #[test]

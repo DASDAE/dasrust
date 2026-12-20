@@ -642,3 +642,51 @@ fn options_only_dascore_merges_by_need_it() {
     };
     assert!(why.contains("tolerance"), "{why}");
 }
+
+/// Windows of what joins, each reaching into the one before, and a
+/// shorter one at a stretch's end where asked.
+#[test]
+fn windows_are_cut_of_what_joins() {
+    let parts = [trace("A", 100, 50), trace("A", 0, 100), trace("A", 200, 30)];
+    let windows = Merge::default().length(0.6);
+    let spans = |options: &Merge| -> Vec<(f32, f32)> {
+        let made = merge_by(&parts, options).unwrap();
+        let ends = |patch: &Patch| {
+            let held = samples(patch);
+            (held[0], held[held.len() - 1])
+        };
+        made.iter().map(ends).collect()
+    };
+    assert_eq!(spans(&windows), [(0.0, 59.0), (60.0, 119.0)]);
+    let reaching = windows.clone().overlap((100, "ms")).keep_partial(true);
+    let held = [(0.0, 59.0), (50.0, 109.0), (100.0, 149.0), (200.0, 229.0)];
+    assert_eq!(spans(&reaching), held);
+    for sized in [(400, "byte"), (50, "8 byte")] {
+        // (of float32)
+        assert_eq!(spans(&Merge::default().length(sized)), [(0.0, 99.0)]);
+    }
+    assert_eq!(
+        spans(&Merge::default().length((1, "0.6 s"))),
+        spans(&windows)
+    );
+    let Err(error) = merge_by(&parts, &Merge::default().length((3, "m"))) else {
+        panic!("a length in metres along time");
+    };
+    assert_eq!(error.kind(), Some(Kind::Unit));
+    let Err(error) = merge_by(&parts, &Merge::default().length((1e11, "s"))) else {
+        panic!("a length past nanoseconds");
+    };
+    assert_eq!(error.kind(), Some(Kind::Parameter));
+}
+
+/// Text is refused as the planner refuses it, not cut by its labels.
+#[test]
+fn windows_along_text_are_refused() {
+    let codes = vec![("channel", None, labels(&["A", "B"]).unwrap())];
+    let coords = manager(&["channel"], codes).unwrap();
+    let data = Data::from_vec(vec![0f32; 2], vec![2]).unwrap();
+    let patch = Patch::new(data, coords, Attrs::new()).unwrap();
+    let spool = Spool::new([patch]).unwrap();
+    let windows = Merge::default().length(1);
+    assert!(spool.merge_with("channel", &windows).is_err());
+}

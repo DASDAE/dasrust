@@ -508,7 +508,7 @@ fn along<'py>(given: Option<&Bound<'py, PyDict>>) -> PyResult<(String, Bound<'py
 }
 
 /// A number or a pint quantity; None for an open end.
-fn amount_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Amount>> {
+pub(super) fn amount_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Amount>> {
     if value.is_none() || value.is(value.py().Ellipsis()) {
         return Ok(None);
     }

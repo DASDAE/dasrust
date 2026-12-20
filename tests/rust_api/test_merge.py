@@ -174,17 +174,18 @@ def _assert_after(patches, steps, dim="time"):
     return rust
 
 
-def _assert_options(patches, dim="time", **options):
-    """Rust merges the patches along `dim` by `chunk`'s `options` as Python
-    does: each output, or the refusal its read gives, or the merge's own.
+def _assert_options(patches, dim="time", length=None, **options):
+    """Rust merges the patches along `dim`, into windows of a `length`, by
+    `chunk`'s `options` as Python does: each output, or the refusal its read
+    gives, or the merge's own.
     """
 
     def python():
-        spool = dasrust.spool(patches).chunk(**{dim: None}, **options)
+        spool = dasrust.spool(patches).chunk(**{dim: length}, **options)
         return spool, len(spool)
 
     made, refused = _outcome(python)
-    after = [("merge", dim, options)]
+    after = [("merge", dim, options | {"length": length})]
     rust, declined = _outcome(
         lambda: RUST.spool(patches, [], members="each", after=after)
     )
@@ -783,6 +784,130 @@ class TestOptions:
         with pytest.raises(ValueError, match="dascore is needed") as rust:
             RUST.spool(patches, [], after=after)
         assert "tolerance" in str(rust.value)
+
+
+SECOND = get_quantity("1 s")
+
+
+class TestWindows:
+    """Windows of a length along the dimension, as `chunk` cuts them."""
+
+    @pytest.mark.parametrize("length", [0.1, 1, 0.25, 0.333, 2.0, 7.0])
+    @pytest.mark.parametrize("overlap", [None, 0, 0.05, 0.5, -0.1])
+    @pytest.mark.parametrize("partial", [False, True])
+    def test_seconds(self, length, overlap, partial):
+        """Plain numbers along times; an overlap past the length refused."""
+        patches = [_trace(100, 50), _trace(0, 100), _trace(160, 90), _trace(250, 3)]
+        options = {"length": length, "overlap": overlap, "keep_partial": partial}
+        _assert_options(patches, **options)
+
+    @pytest.mark.parametrize(
+        "length",
+        [
+            250 * get_quantity("ms"),
+            0.005 * get_quantity("min"),
+            0.4 * SECOND,
+            1e11 * SECOND,
+            3 * get_quantity("m"),
+            10 * get_quantity("percent"),
+            np.inf * SECOND,
+            -1 * SECOND,
+        ],
+    )
+    def test_quantities_along_time(self, length):
+        """Amounts of time; what is none, or of no time there is, is refused."""
+        patches = [_trace(0, 100), _trace(100, 50), _trace(170, 80)]
+        _assert_options(patches, length=length)
+        _assert_options(patches, length=0.5, overlap=length)
+
+    @pytest.mark.parametrize("units", ["m", "ft", None])
+    @pytest.mark.parametrize("length", [4, 2.5, "3 m", "10 ft", "0.004 km", "2 s"])
+    def test_along_distance(self, units, length):
+        """Plain numbers in the dimension's units, others converted to them."""
+        patches = [_along(0, 10, units), _along(10, 7, units), _along(30, 9, units)]
+        length = get_quantity(length) if isinstance(length, str) else length
+        _assert_options(patches, "distance", length=length, keep_partial=True)
+
+    @pytest.mark.parametrize("size", ["10 byte", "0.02 kB", "1 MB"])
+    def test_sizes(self, size):
+        """As many samples as hold the size."""
+        patches = [_along(0, 10, "m"), _along(10, 7, "m"), _along(30, 9, "m")]
+        options = {"length": get_quantity(size), "keep_partial": True}
+        assert _assert_options(patches, "distance", **options)
+        _assert_options([_trace(0, 100)], length=get_quantity(size))
+
+    def test_an_angle_is_no_length(self):
+        """Radians are of no dimension, along a dimension of radians too."""
+        patches = [_along(0, 10, "rad")]
+        _assert_options(patches, "distance", length=2 * get_quantity("rad"))
+
+    @pytest.mark.parametrize("length", [0, -2, np.nan, 1e-4, 100.0])
+    def test_lengths_that_hold_nothing(self, length):
+        """None that is positive, shorter than a sample, longer than all."""
+        _assert_options([_trace(0, 10), _trace(10, 10)], length=length)
+
+    def test_an_overlap_of_nan(self):
+        """No overlap that windows can have."""
+        for patch, dim in ((_trace(0, 10), "time"), (_along(0, 10, "m"), "distance")):
+            for length in (None, 0.05, 4.0):
+                _assert_options([patch], dim, length, overlap=np.nan)
+
+    @pytest.mark.filterwarnings("ignore:A single sample along")
+    def test_a_sample_larger_than_the_size_asked(self):
+        """Windows of one sample each, without dascore's warning."""
+        size = 1 * get_quantity("byte")
+        assert len(_assert_options([_along(0, 10, "m")], "distance", size)) == 10
+
+    def test_windows_are_not_asked_of_whole_stretches(self):
+        """An overlap, or partial windows, without a length are refused."""
+        patches = [_trace(0, 10), _trace(10, 10)]
+        _assert_options(patches, overlap=0.1)
+        _assert_options(patches, overlap=0.1 * SECOND)
+        _assert_options(patches, keep_partial=True)
+        assert _assert_options(patches, overlap=0)
+
+    def test_irregular_labels(self):
+        """Members that state no step are cut by their labels."""
+        patches = [_irregular(0, 30), _trace(60, 100), _irregular(2000, 25)]
+        _assert_options(patches, length=0.1)
+        _assert_options(patches, length=0.1, overlap=0.02, keep_partial=True)
+
+    @pytest.mark.parametrize("length", [2.5, 3, 4.5])
+    def test_whole_numbers_with_no_step(self, length):
+        """Each label is in the window its number lies in, as dascore's."""
+        labels = np.array([0, 2, 7, 8, 12])
+        patch = dasrust.Patch(
+            data=np.arange(5.0), coords={"shot": labels}, dims=("shot",)
+        )
+        options = {"length": length, "keep_partial": True}
+        outputs = _assert_options([patch], "shot", **options)
+        windows = [labels[labels // length == k] for k in range(len(labels))]
+        held = [np.asarray(got["data"]).tolist() for got in outputs]
+        assert held == [np.searchsorted(labels, w).tolist() for w in windows if len(w)]
+
+    def test_windows_merge_again(self):
+        """Windows cut again, or merged back into the stretches they are of."""
+        patches = [_trace(0, 100), _trace(100, 50), _trace(170, 80)]
+        first = {"length": 0.5, "overlap": 0.1}
+        for then in (None, 0.3):
+            spool = dasrust.spool(patches).chunk(time=0.5, overlap=0.1)
+            spool = spool.chunk(time=then)
+            after = [("merge", "time", first), ("merge", "time", {"length": then})]
+            count, outputs, _ = RUST.spool(patches, [], members="each", after=after)
+            assert count == len(spool)
+            for got, patch in zip(outputs, spool, strict=True):
+                _assert_same(got, patch)
+
+    @pytest.mark.parametrize("case", range(60))
+    def test_seeded(self, case):
+        """Windows of members joined, overlapping and apart."""
+        patches, dim, _ = merge_case(case)
+        rng = np.random.default_rng(1000 + case)
+        step = 1.0 if dim == "distance" else 0.01
+        length = float(step * rng.integers(2, 40) * rng.choice([1.0, 0.97]))
+        overlap = float(length * rng.choice([0.0, 0.1, 0.5, -0.2]))
+        partial = bool(rng.random() < 0.5)
+        _assert_options(patches, dim, length, overlap=overlap, keep_partial=partial)
 
 
 def _beside(patch, **coords):

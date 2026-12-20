@@ -448,7 +448,7 @@ class TestBorrowed:
         table = _table()
         assert sum(len(area) for area in table["names"].values()) <= 160
         assert list(table["attributes"].values()).count("dascore") <= 102
-        assert len(table["tests"]["entries"]) <= 83
+        assert len(table["tests"]["entries"]) <= 86
         assert len(table["tests"]["parity"]) <= 57
 
     def test_runtime(self):

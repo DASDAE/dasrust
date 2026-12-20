@@ -18,7 +18,6 @@ import os
 import re
 import shutil
 import sqlite3
-import sys
 import warnings
 from pathlib import Path
 
@@ -116,14 +115,15 @@ def _python(root):
     return dasrust.spool(root).update(progress=None)
 
 
-def _rust(root, *selects, members=True, update=False):
-    """The Rust API's spool of a directory, its index where dascore's
-    config puts dasrust's, updated where `update`, put through `selects` in
-    turn, each a dict of selectors: its members read, or only counted.
+def _rust(root, *selects, members=True, update=False, index=None):
+    """The Rust API's spool of a directory, its index `index`, or where
+    dascore's config puts dasrust's, updated where `update`, put through
+    `selects` in turn, each a dict of selectors: its members read, or only
+    counted.
     """
     maps = dc.get_config().directory_index_map_dir
     steps = [(dict(s), False) for s in selects]
-    return RUST.open_spool(root, steps, members, maps, update=update)
+    return RUST.open_spool(root, steps, members, maps, update=update, index_path=index)
 
 
 def _decoded(call):
@@ -1219,59 +1219,6 @@ class TestPythonRows:
         assert (decoded, rust["scanned"], rust["len"]) == (0, 0, len(TRACES))
 
 
-# What version 4 added to version 3's schema, as its statements spell it.
-SINCE_3 = [
-    ', "provisional" INTEGER',
-    ', "native" INTEGER',
-    ", CHECK (provisional IS NULL OR provisional IN (0, 1))",
-    ", CHECK (native IS NULL OR native IN (0, 1))",
-    ', "min_reader_version" INTEGER',
-    ', "native_indexed_ns" INTEGER',
-]
-
-
-def _version_3(index):
-    """An index made version 3 again: its tables less what 4 added, their
-    rows kept.
-    """
-    with contextlib.closing(sqlite3.connect(index)) as conn:
-        conn.execute("PRAGMA foreign_keys = OFF")
-        # a table renamed leaves the references to it in others as they are
-        conn.execute("PRAGMA legacy_alter_table = ON")
-        conn.execute("DROP INDEX idx_sources_provisional")
-        triggers = conn.execute(
-            "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"
-        ).fetchall()
-        for name, _ in triggers:
-            conn.execute(f"DROP TRIGGER {name}")
-        made = conn.execute(
-            "SELECT name, sql FROM sqlite_master "
-            "WHERE type = 'table' AND name != 'attrs'"
-        ).fetchall()
-        for name, sql in made:
-            older = sql
-            for added in SINCE_3:
-                older = older.replace(added, "")
-            if older == sql:
-                continue
-            kept = [
-                r[1]
-                for r in conn.execute(f"PRAGMA table_info({name})")
-                if f'"{r[1]}"' in older
-            ]
-            columns = ", ".join(f'"{c}"' for c in kept)
-            conn.execute(f"ALTER TABLE {name} RENAME TO old_{name}")
-            conn.execute(older)
-            conn.execute(
-                f"INSERT INTO {name} ({columns}) SELECT {columns} FROM old_{name}"
-            )
-            conn.execute(f"DROP TABLE old_{name}")
-        for _, sql in triggers:
-            conn.execute(sql)
-        conn.execute("UPDATE meta_data SET index_version = 3")
-        conn.commit()
-
-
 def _meta(root, *columns):
     with contextlib.closing(sqlite3.connect(root / INDEX)) as conn:
         sql = f"SELECT {', '.join(columns)} FROM meta_data"
@@ -1309,70 +1256,34 @@ def _readers(root):
         return dict(conn.execute("SELECT source_path, native FROM sources"))
 
 
-# Elsewhere dasrust 0.0.1's ids were dascore's, so the Rust API's update
-# leaves the rows it keeps settled.
-VERBATIM = pytest.mark.skipif(sys.platform != "win32", reason="0.0.1's ids held")
-
-
 class TestSchema:
-    """The index's version is 4: a version 3 index is added to in place, an
-    older one is built again, and a newer one is read where it says this
-    version reads it.
+    """The index's version is 5: an older index is built again, and a newer
+    one is read where it says this version reads it.
     """
 
     def test_version(self, traces):
-        """The Rust API writes version 4, read by version 4 on."""
+        """The Rust API writes version 5, read by version 5 on."""
         _rust(traces, members=False)
         meta = _meta(traces, "what_is_this", "index_version", "min_reader_version")
-        assert meta == ("dasrust_spool_index", 4, 4)
-
-    @pytest.mark.parametrize("first", ["rust", "python", "python unupdated"])
-    def test_a_version_3_index_is_kept(self, registry, first):
-        """A version 3 index, made by dasrust's Python, keeps its rows,
-        whichever library opens it first: an open reads no file, and
-        dasrust's first update reads each again, once, as building the
-        index read them, to record which reader read it.
-        """
-        built, _ = _decoded(lambda: _python(registry))
-        rows, snapshot = _rows(registry), _snapshot(registry)
-        _version_3(registry / INDEX)
-        with contextlib.closing(sqlite3.connect(registry / INDEX)) as conn:
-            columns = [r[1] for r in conn.execute("PRAGMA table_info(sources)")]
-        assert "provisional" not in columns
-        if first == "rust":
-            decoded, opened = _decoded(lambda: _rust(registry, members=False))
-            assert opened["scanned"] == 0
-        elif first == "python":
-            decoded, _ = _decoded(lambda: _python(registry))
-            assert decoded == built
-            # its patches' rows written again, as they were
-            assert _snapshot(registry) == snapshot
-            rows = _rows(registry)
-            decoded, _ = _decoded(lambda: _python(registry))
-        else:
-            decoded, spool = _decoded(lambda: dasrust.spool(registry))
-            assert len(spool) == sum(len(p.split(",")) for _, p in rows.values() if p)
-        assert decoded == 0
-        assert _rows(registry) == rows
-        assert _meta(registry, "index_version", "min_reader_version") == (4, 4)
+        assert meta == ("dasrust_spool_index", 5, 5)
 
     @pytest.mark.parametrize("first", ["rust", "python"])
     def test_an_older_index_is_rebuilt(self, traces, first):
-        """An index of version 2 is built again by whichever opens it."""
+        """An index of version 4 is built again by whichever opens it."""
         _python(traces)
         with contextlib.closing(sqlite3.connect(traces / INDEX)) as conn:
-            conn.execute("UPDATE meta_data SET index_version = 2")
+            conn.execute("UPDATE meta_data SET index_version = 4")
             conn.commit()
         if first == "rust":
             assert _rust(traces, members=False)["scanned"] == len(TRACES) + 1
         else:
             assert len(_python(traces)) == len(TRACES)
-        assert _meta(traces, "index_version") == (4,)
+        assert _meta(traces, "index_version") == (5,)
         assert _rust(traces, members=False)["scanned"] == 0
 
     def test_a_newer_index_is_read_where_it_says_so(self, traces):
         """An index a later version made, adding a column to every table and
-        saying version 4 reads it, is read and written as it is, by each
+        saying version 5 reads it, is read and written as it is, by each
         library's update a file that brings an attr; one asking a newer
         reader is refused.
         """
@@ -1382,7 +1293,7 @@ class TestSchema:
             tables = [name for (name,) in conn.execute(named)]
             for name in tables:
                 conn.execute(f"ALTER TABLE {name} ADD COLUMN later TEXT")
-            conn.execute("UPDATE meta_data SET index_version = 5")
+            conn.execute("UPDATE meta_data SET index_version = 6")
             conn.commit()
         assert {"attr_meta", "coord_variants", "patch_row_floor"} < set(tables)
         _trace(traces / "site=a/XX.NEW.00.HHZ.0.mseed", "NEW", "HHZ", 1)
@@ -1392,9 +1303,9 @@ class TestSchema:
         assert len(_python(traces)) == len(TRACES) + 2
         assert _rust(traces, {"shot": "b"}, members=False)["len"] == 1
         assert len(dasrust.spool(traces).select(site="a")) == 1
-        assert _meta(traces, "index_version") == (5,)
+        assert _meta(traces, "index_version") == (6,)
         with contextlib.closing(sqlite3.connect(traces / INDEX)) as conn:
-            conn.execute("UPDATE meta_data SET min_reader_version = 5")
+            conn.execute("UPDATE meta_data SET min_reader_version = 6")
             conn.commit()
         with pytest.raises(Exception, match="written by a newer dasrust"):
             _rust(traces, members=False)
@@ -1403,84 +1314,66 @@ class TestSchema:
 
     @pytest.mark.parametrize("first", ["rust", "python"])
     def test_the_index_dasrust_0_0_1_wrote(self, tmp_path, first):
-        """The index dasrust 0.0.1 wrote, of a file a kernel declines that
-        dascore's reader read: it is read as it stands, the declined file's
-        row a missing member to the Rust API, until the first update, either
-        library's, reads each file again, once, and records its reader. The
-        Rust API then leaves the declined file out, as dascore's reader's.
+        """The index dasrust 0.0.1 wrote, of a file a kernel declines among
+        others, is built again by the first use of either library, and read
+        as it stands after.
         """
         root = _released(tmp_path)
-        maps = dc.get_config().directory_index_map_dir
-        each = RUST.open_spool(root, [], False, maps, None, "each")
-        missing = [a for a in each["answers"] if isinstance(a, MissingPatchError)]
-        assert (each["len"], len(missing)) == (3, 1)
-        declined = f"{root / DECLINED} was not read: text with numbers."
-        assert str(missing[0]).startswith(declined)
-        loaded = RUST.open_spool(root, [], False, maps, None, "load_all")["answers"]
-        assert len(loaded) == 2
-        assert set(_readers(root).values()) == {None}
-        update = {"rust": lambda: _rust(root, members=False, update=True)}
-        update["python"] = lambda: _python(root)
-        decoded, _ = _decoded(update[first])
-        assert decoded == 2
-        readers = {"ok.mseed": 1, "station=ANMO/hive.mseed": 1, DECLINED: 0}
-        assert _readers(root) == readers
+        uses = {"rust": lambda: _rust(root, members=False)}
+        uses["python"] = lambda: len(dasrust.spool(root))
+        assert _decoded(uses[first])[0] == 2
+        assert _meta(root, "index_version", "min_reader_version") == (5, 5)
+        assert _readers(root) == {
+            "ok.mseed": 1,
+            "station=ANMO/hive.mseed": 1,
+            DECLINED: 0,
+        }
+        assert len(_python(root)) == 3
         rust = _rust(root, members=False)
         assert rust["len"] == 2
         skipped = [(Path(p).name, why) for p, why in rust["skipped"]]
         assert skipped == [(DECLINED, "it was read by dascore's reader")]
-        assert len(dasrust.spool(root)) == 3
-        for again in update.values():
+        for again in uses.values():
             assert _decoded(again)[0] == 0
 
-    @pytest.mark.parametrize("first", ["python", pytest.param("rust", marks=VERBATIM)])
-    def test_ids_of_another_path(self, registry, first):
-        """A version 3 index whose ids are not of the paths dascore hashes,
-        as dasrust 0.0.1's on Windows: dasrust's first update gives each row
-        the ids of its read, and so it does after an update of the Rust
-        API's, which keeps what it cannot settle as it stands.
-        """
-        _python(registry)
-        built = _snapshot(registry)
-        _version_3(registry / INDEX)
-        with contextlib.closing(sqlite3.connect(registry / INDEX)) as conn:
-            named = (
-                "SELECT column_name FROM attr_meta "
-                "WHERE attr_name IN ('origin_id', 'data_id')"
-            )
-            for (column,) in conn.execute(named).fetchall():
-                conn.execute(f"UPDATE attrs SET \"{column}\" = 'other'")
-            conn.commit()
-        if first == "rust":
-            _rust(registry, members=False, update=True)
-        _python(registry)
-        assert _snapshot(registry) == built
-
     def test_a_read_only_archive_dasrust_0_0_1_indexed(self, tmp_path):
-        """The same, an archive that cannot be written: both libraries read
-        its index as it stands, nothing added to the file, and their updates,
-        nothing changed, leave it so. The Rust API's members leave out the
-        declined file's, as missing.
+        """The same, an archive that cannot be written: its index is as none,
+        and left as it is, and the two libraries share one in the cache, or
+        where told to keep it, until the archive holds one they read.
         """
         root = _released(tmp_path)
         before = (root / INDEX).read_bytes()
-        maps = dc.get_config().directory_index_map_dir
         paths = [root, *root.rglob("*")]
-        for path in paths:
-            path.chmod(0o555 if path.is_dir() else 0o444)
+
+        def allow(write):
+            for path in paths:
+                folder = path.is_dir()
+                path.chmod((0o755 if folder else 0o644) & (0o777 if write else 0o555))
+
+        def scanned(**where):
+            return _rust(root, members=False, **where)["scanned"]
+
+        allow(False)
         try:
             if os.access(root, os.W_OK):
                 pytest.skip("the filesystem lets a read-only directory be written")
-            assert _rust(root, members=False)["len"] == 3
-            loaded = RUST.open_spool(root, [], False, maps, None, "load_all")
-            assert len(loaded["answers"]) == 2
-            assert len(dasrust.spool(root)) == 3
-            assert _rust(root, members=False, update=True)["len"] == 3
-            assert len(_python(root)) == 3
+            assert [scanned(), scanned()] == [3, 0]
+            assert len(dasrust.spool(root).update(progress=None)) == 3
+            cached = dasrust.spool(root).indexer.index_path
+            assert cached.parent == (
+                dc.get_config().directory_index_map_dir / ".dasrust"
+            )
+            elsewhere = tmp_path / "index.sqlite3"
+            assert [scanned(index=elsewhere), scanned(index=elsewhere)] == [3, 0]
+            assert dasrust.spool(root).indexer.index_path == elsewhere
             assert (root / INDEX).read_bytes() == before
+            allow(True)
+            (root / INDEX).write_bytes(elsewhere.read_bytes())
+            allow(False)
+            assert scanned() == 0
+            assert dasrust.spool(root).indexer.index_path == root / INDEX
         finally:
-            for path in paths:
-                path.chmod(0o755 if path.is_dir() else 0o644)
+            allow(True)
 
 
 def _changed(traces):

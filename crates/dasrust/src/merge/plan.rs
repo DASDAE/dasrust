@@ -1,6 +1,6 @@
-//! A merge's plan: the core's chunk planner in merge mode over a spool's
-//! rows, as `chunk(dim=None)` plans them under the options given, and
-//! dascore's kind attrs and sampling tolerance. Units are read by the
+//! A merge's plan: the core's chunk planner over a spool's rows, as `chunk`
+//! plans them under the options given, whole stretches or windows of them,
+//! and dascore's kind attrs and sampling tolerance. Units are read by the
 //! core's table,
 //! and a member whose labels would be converted is declined where its
 //! output is assembled.
@@ -8,20 +8,26 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use dasrust_core::assemble::over::Over;
 use dasrust_core::assemble::{self, collapse};
 use dasrust_core::error::{Error as CoreError, Kind, Result as CoreResult};
 use dasrust_core::plan::along::Units;
 use dasrust_core::plan::chunk::{self, Args, Host, Length, PartInfo};
 use dasrust_core::plan::derived;
+use dasrust_core::plan::labels::stepless_rows;
 use dasrust_core::plan::output::Mode;
 use dasrust_core::plan::report::{LabelKind, Tolerances};
 use dasrust_core::plan::seams::Tolerance;
 use dasrust_core::relation::Relation;
+use dasrust_core::relation::defs::RunRow;
 use dasrust_core::units::{self, registry::Reads};
+use dasrust_core::values::Column;
 
+use super::Merge;
 use super::options::Resolved;
+use super::windows::{Unread, Windows};
 use crate::error::{Error, Result};
-use crate::spool::{Planning, token};
+use crate::spool::{Planning, Spool, token};
 
 /// dascore's `patch_kind_attrs`: attrs patches of one kind share, which a
 /// merge never joins across.
@@ -37,8 +43,8 @@ pub const KINDS: [&str; 5] = [
 /// relatively, are never merged.
 pub const SAMPLING_TOLERANCE: f64 = 0.05;
 
-/// The plan merging a spool's rows along `dim`, as the bindings plan
-/// `chunk(dim=None)` over theirs: its outputs, each one's members (rows of
+/// The plan merging a spool's rows along `dim`, as the bindings plan `chunk`
+/// over theirs: its outputs, each one's members (rows of
 /// the planning's relation) and its slice of its stretch's grid; and the
 /// outputs' rows, as a spool of them presents them (`_output_records`). A
 /// selection by samples resolves against each whole patch, so its rows are
@@ -46,20 +52,27 @@ pub const SAMPLING_TOLERANCE: f64 = 0.05;
 pub(crate) fn planned(
     planning: Planning,
     dim: &str,
-    options: &Resolved,
+    (options, merge): (&Resolved, &Merge),
 ) -> Result<(assemble::Planned, Relation)> {
+    // (the tolerances are refused before the windows, as dascore reads them)
+    options.checked(dim)?;
+    let windows = Windows::of(merge, dim)?;
     let Planning {
         over,
         residuals,
         runs,
-        ..
+        parent,
     } = planning;
+    let labels = match windows {
+        Some(_) => unstepped(&over, &parent, dim, (!residuals.local(), &runs))?,
+        None => HashMap::new(),
+    };
     let stale: Vec<String> = over.trimmed(&residuals).into_iter().collect();
     let kinds: Vec<String> = KINDS.iter().map(|k| k.to_string()).collect();
     let args = Args {
         name: dim,
-        merge: true,
-        keep_partial: false,
+        merge: windows.is_none(),
+        keep_partial: windows.as_ref().is_some_and(|w| w.keep_partial),
         conflict: options.conflict,
         group: options.group.as_deref(),
         kind_names: &kinds,
@@ -67,16 +80,17 @@ pub(crate) fn planned(
         raise_missing: options.raise_missing,
         starts: &over.starts,
         runs: &runs,
-        labels: &HashMap::new(),
+        labels: &labels,
         cut: !residuals.local(),
-        per_partition: false,
-        data_size: false,
+        per_partition: windows.as_ref().is_some_and(|w| w.in_units),
+        data_size: windows.as_ref().is_some_and(|w| w.data_size),
         trimmed: &stale,
         fill: false,
     };
     let mut host = Plain {
         dim,
         options,
+        windows: windows.as_ref(),
         tolerance: None,
         declined: None,
     };
@@ -95,7 +109,8 @@ pub(crate) fn planned(
     if let Some(why) = host.declined {
         return Err(Error::unmerged(why));
     }
-    let plan = planned?.coalesced();
+    let named = |e| windows.iter().fold(e, |e, w| w.named(e));
+    let plan = planned.map_err(named)?.coalesced();
     let stale: HashSet<String> = stale.into_iter().collect();
     let ranged = over.ranged.as_deref();
     let parents = over.parents();
@@ -124,6 +139,27 @@ pub(crate) fn planned(
     Ok((planned, rows))
 }
 
+/// The labels of the rows that state no step along `dim`, which a window is
+/// cut by: of each member, as it is read. Text has none, and the planner
+/// refuses it.
+fn unstepped(
+    over: &Over<()>,
+    parent: &Spool,
+    dim: &str,
+    (cut, runs): (bool, &HashMap<usize, Vec<RunRow>>),
+) -> Result<HashMap<usize, Column>> {
+    let rows = stepless_rows(&over.rel, dim, cut, runs);
+    let read = |row| {
+        let member = parent.member(&over.rel, row)?;
+        let held = member.coords().coord(dim)?.numeric();
+        held.map(|held| Ok((row, held.labels()?.clone())))
+            .transpose()
+    };
+    rows.into_iter()
+        .filter_map(|row| read(row).transpose())
+        .collect()
+}
+
 /// The planner's host without Python: dascore's defaults, and units read
 /// by the core's table (`units`), so the planner groups a dimension's
 /// units by what they reduce to and places their rows in one of them, as
@@ -133,6 +169,7 @@ pub(crate) fn planned(
 struct Plain<'a> {
     dim: &'a str,
     options: &'a Resolved,
+    windows: Option<&'a Windows>,
     /// The tolerance, once the planner has read it.
     tolerance: Option<Tolerance>,
     declined: Option<String>,
@@ -196,8 +233,12 @@ impl Host for Plain<'_> {
         Ok(None)
     }
 
-    /// Asked only of a chunk with a length, which a merge has not.
-    fn lengths(&mut self, _: &PartInfo<'_>) -> CoreResult<(Length, Option<Length>)> {
-        Err(self.decline("a length was asked of a merge".into()))
+    /// Asked only of a merge into windows.
+    fn lengths(&mut self, part: &PartInfo<'_>) -> CoreResult<(Length, Option<Length>)> {
+        let windows = self.windows.expect("whole stretches have no length");
+        windows.lengths(self.dim, part).map_err(|e| match e {
+            Unread::Refused(error) => error,
+            Unread::Pint(why) => self.decline(why),
+        })
     }
 }

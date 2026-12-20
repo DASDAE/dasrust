@@ -278,11 +278,7 @@ fn query_json(query: &Query) -> Json {
         Query::Equal(label) | Query::Glob(label) => Json::str(label.as_str()),
         // a list of patterns, which dascore's list would match as text, under
         // a tag of its own: dascore's ids hold no `$` key but its tags
-        Query::In(labels) | Query::Labels(Labels::Text(labels))
-            if labels.iter().any(|l| is_pattern(l)) =>
-        {
-            tagged("$glob", texts(labels))
-        }
+        Query::In(labels) if labels.iter().any(|l| is_pattern(l)) => tagged("$glob", texts(labels)),
         Query::In(labels) => texts(labels),
         Query::Labels(Labels::Text(labels)) => {
             let held = StringCoord::of_labels(labels).expect("labels as wide as the longest");

@@ -371,6 +371,29 @@ class TestSelectByArray:
             queries = {"station": labels, **other}
             _assert_same(*_both(_selected(queries), patch))
 
+    def test_text_is_no_pattern(self):
+        """Labels that a patch gives select themselves alone."""
+        patch = dasrust.Patch(
+            data=np.arange(4.0),
+            coords={"channel": ["A*", "AB", "A[1]", "A1"]},
+            dims=("channel",),
+        )
+        labels = np.array(["A*", "A[1]"])
+        rust, python = _both(_selected({"channel": labels}), patch)
+        _assert_same(rust, python)
+        assert rust.value["data"].tolist() == [0.0, 2.0]
+
+    @pytest.mark.parametrize("name", ["channel", "station", "time"])
+    @pytest.mark.parametrize("dtype", ["f8", "i8", "U1", "M8[ns]", "m8[ns]"])
+    def test_an_empty_array(self, name, dtype):
+        """Nothing, whatever its kind."""
+        queries = {name: np.array([], dtype)}
+        rust, python = _both(_selected(queries), _nslc_patch(0))
+        assert rust.error is None and rust.value["data"].size == 0
+        # (dasrust's Python refuses text on numbers, as dascore does not)
+        if (name, dtype) != ("channel", "U1"):
+            _assert_same(rust, python)
+
     def test_text_on_numbers(self):
         """Refused."""
         queries = {"channel": np.array(["0"])}
@@ -661,7 +684,6 @@ class TestDeviations:
             (["AB*"], 0),
             (["AB01", "CD*"], [0, 3]),
             (["AB0[^1]"], 0),
-            (np.array(["AB0[!1]"]), 0),
             ("AB0[!1]", [0, 3]),
             ("[!A]*", [0, 1, 3]),
         ],

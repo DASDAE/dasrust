@@ -562,6 +562,8 @@ class TestSelect:
             {"station": "S0", "tag": "even"},
             {"station": None},
             {"station": np.array(["S0", "S2"])},
+            {"station": np.array(["S*"])},
+            {"station": np.array([])},
             {"time": (None, None)},
         ],
     )

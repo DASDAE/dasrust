@@ -12,6 +12,7 @@ use dasrust_core::index::fetch::bounds_of;
 use dasrust_core::index::host::{Host, Scan, Unit};
 use dasrust_core::index::records::{Attr, Coord, Patch, Source as Record, Value};
 use dasrust_core::index::walk::Problem;
+use dasrust_core::io::kernels::KERNELS;
 use dasrust_core::relation::defs::{Def, RunRow};
 use dasrust_core::relation::{Family, Kind};
 use pyo3::exceptions::{PyOSError, PyValueError};
@@ -245,6 +246,14 @@ impl<'py> PyHost<'py> {
     }
 }
 
+/// Whether the kernel of miniSEED reads it, whose keys are its own, and not
+/// dascore's reader (`Host::own_keys`).
+pub(super) fn own_keys(py: Python<'_>) -> PyResult<bool> {
+    let own = KERNELS.iter().filter(|k| k.own_keys());
+    let formats = own.flat_map(|k| k.stands_for()).copied();
+    Ok(!crate::io::natives(py, formats)?.formats.is_empty())
+}
+
 impl Host for PyHost<'_> {
     fn index_map_dir(&mut self) -> Result<Option<PathBuf>> {
         let py = self.py;
@@ -259,6 +268,11 @@ impl Host for PyHost<'_> {
         })()
         .map_err(host)
     }
+
+    fn own_keys(&mut self) -> Result<bool> {
+        own_keys(self.py).map_err(host)
+    }
+
     fn start_scan(&mut self, total: usize) -> Result<()> {
         let py = self.py;
         let started = (|| -> PyResult<()> {

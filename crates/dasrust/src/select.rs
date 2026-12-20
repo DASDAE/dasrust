@@ -93,8 +93,8 @@ pub enum Query {
     /// patch's coordinates refuse it.
     Value(Value),
     /// The labels equal to one of these, in the coordinate's order, text as
-    /// `In` reads it; or of bools, the labels where one is true, which takes
-    /// as many as the coordinate has: what dascore reads an array as.
+    /// `Equal` reads it; or of bools, the labels where one is true, which
+    /// takes as many as the coordinate has: what dascore reads an array as.
     Labels(Labels),
 }
 
@@ -291,6 +291,7 @@ fn by_value(name: &str, coord: &Coord, query: &Query) -> Result<(Coord, Picked)>
             Err(CoreError::coord(coord_select::BLANK_QUERY).into())
         }
         (_, Query::Labels(Labels::Bool(mask))) => masked(coord, mask),
+        (_, Query::Labels(labels)) if labels.is_empty() => at(coord, vec![]),
         (Coord::Numeric(c), Query::Labels(labels)) => among(name, c, labels),
         (Coord::Numeric(c), Query::Range(range)) => in_range(c, *range),
         (Coord::Text(_), Query::Range(_)) => Err(Error::select(
@@ -356,7 +357,7 @@ fn masked(coord: &Coord, mask: &[bool]) -> Result<(Coord, Picked)> {
 /// The labels of a numeric coordinate equal to one of these.
 fn among(name: &str, c: &Arc<NumericCoord>, labels: &Labels) -> Result<(Coord, Picked)> {
     let values = column(labels)?;
-    if kind(&values.dtype()) != kind(c.num_dtype()) && !values.is_empty() {
+    if kind(&values.dtype()) != kind(c.num_dtype()) {
         let held = c.dtype.name();
         let message = format!("{name} holds labels of {held}, none of which those asked are.");
         return Err(Error::select(Kind::Type, message));
@@ -393,8 +394,8 @@ fn matching(t: &Arc<StringCoord>, query: &Query) -> Result<(Coord, Picked)> {
 
 /// What a text query matches labels by (dascore#1833): labels equal to its
 /// text, and patterns, a label matching where any does. A string holding
-/// `*`, `?` or `[` is a pattern, any other its own text; `Equal` is its
-/// text whatever it holds.
+/// `*`, `?` or `[` is a pattern, any other its own text; `Equal` and an
+/// array's items are their text whatever they hold.
 pub(crate) struct Patterns {
     texts: Vec<String>,
     patterns: Vec<Glob>,
@@ -410,9 +411,8 @@ impl Patterns {
         match query {
             Query::Equal(text) => labels.texts.push(text.clone()),
             Query::Glob(text) => labels.add(text),
-            Query::In(items) | Query::Labels(Labels::Text(items)) => {
-                items.iter().for_each(|text| labels.add(text))
-            }
+            Query::In(items) => items.iter().for_each(|text| labels.add(text)),
+            Query::Labels(Labels::Text(items)) => labels.texts.clone_from(items),
             Query::Range(_) | Query::Value(_) | Query::Labels(_) => return None,
         }
         Some(labels)
@@ -899,6 +899,9 @@ mod tests {
         assert_eq!(longer.unwrap_err().kind(), Some(Kind::Index));
         let numbers = labels(Labels::Int(vec![1]));
         assert_eq!(numbers.unwrap_err().kind(), Some(Kind::Type));
+        let patterns = Labels::Text(vec!["S*".into()]);
+        assert!(labels(patterns).unwrap().is_empty());
+        assert!(labels(Labels::Float(vec![])).unwrap().is_empty());
         let at = Samples::Positions(vec![2, 1, 2, -1, length as i64]);
         let (out, _) = iselect_indexers(&cm, &[("station", at)]).unwrap();
         assert_eq!(texts(&out, "station"), ["SEP", "ANTO"]);

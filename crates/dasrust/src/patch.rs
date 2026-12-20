@@ -503,7 +503,7 @@ fn one_quantity(held: Option<&Value>, given: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coords::{exact_time, labels, manager, range};
+    use crate::coords::{Labels, exact_time, labels, manager, range};
     use crate::select::{End, Range};
     use dasrust_core::lazy::recipe::Recipe;
     use dasrust_core::lazy::source::{Constant, Source};
@@ -778,6 +778,9 @@ mod tests {
             id(Query::Equal("A*".into())),
             id(Query::In(vec!["A*".into()])),
         );
+        let array = id(Query::Labels(Labels::Text(vec!["A*".into()])));
+        assert_eq!(array.0, literal.0);
+        assert_ne!(array.1, pattern.1);
         assert_eq!(
             (literal.0, pattern.0),
             (vec![0.0, 2.0], vec![0.0, 2.0, 3.0])

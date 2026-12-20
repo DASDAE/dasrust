@@ -197,6 +197,19 @@ pub enum Labels {
     Text(Vec<String>),
 }
 
+impl Labels {
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            Labels::Bool(values) => values.is_empty(),
+            Labels::Int(values) | Labels::Time(values) | Labels::Duration(values) => {
+                values.is_empty()
+            }
+            Labels::Float(values) => values.is_empty(),
+            Labels::Text(values) => values.is_empty(),
+        }
+    }
+}
+
 /// Labels of numbers or times as the engine holds them.
 pub(crate) fn column(labels: &Labels) -> Result<Column> {
     Ok(match labels {
@@ -205,7 +218,7 @@ pub(crate) fn column(labels: &Labels) -> Result<Column> {
         Labels::Time(ns) => Column::times(ns.clone(), TimeTy::ns(false)),
         Labels::Duration(ns) => Column::times(ns.clone(), TimeTy::ns(true)),
         Labels::Bool(_) | Labels::Text(_) => {
-            let message = "The labels of this coordinate are numbers or times.";
+            let message = "Text or bools were asked of a coordinate of numbers or times.";
             return Err(CoreError::text(Kind::Type, message).into());
         }
     })

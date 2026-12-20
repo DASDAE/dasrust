@@ -7,6 +7,7 @@
 use arrow_array::Array;
 use dasrust_core::catalog::replay::hints::{self, Hint};
 use dasrust_core::index::base::Directory;
+use dasrust_core::io::kernels;
 use dasrust_core::relation::Relation;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -171,10 +172,19 @@ fn stated<'py>(
     })
 }
 
+/// Whether the kernel of row `i`'s format gives patches keys of its own, by
+/// which a foreign backend finds none in dascore's reader.
+fn own_keys(rel: &Relation, i: usize) -> bool {
+    let (format, version) = (&rel.rows.source_format, &rel.rows.source_version);
+    format.is_valid(i)
+        && version.is_valid(i)
+        && kernels::own_keys(format.value(i), version.value(i))
+}
+
 /// A file row read with read hints: natively where a kernel reads it and
-/// the backend reads none its own way, else through dascore's resolver,
-/// lazily where the reader leaves one stored window, the engine reading the
-/// formats its kernels read; the patch as dasrust's.
+/// the backend reads none its own way, or could not, else through dascore's
+/// resolver, lazily where the reader leaves one stored window, the engine
+/// reading the formats its kernels read; the patch as dasrust's.
 fn read<'py>(
     py: Python<'py>,
     s: &State,
@@ -184,7 +194,9 @@ fn read<'py>(
     trim: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let own = super::backend::reads_its_own_way(py)?;
-    if !own && let Some(patch) = native(py, s, dir, rel, i, trim)? {
+    if (!own || own_keys(rel, i))
+        && let Some(patch) = native(py, s, dir, rel, i, trim)?
+    {
         return Ok(patch);
     }
     let row = row_dict(py, rel, i)?;

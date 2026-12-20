@@ -88,7 +88,7 @@ pub fn assembled<'py>(
     // promotes a member at a time (`_stream`)
     let ordered: Vec<&Member> = order.iter().map(|&k| &members[k]).collect();
     let streamed = super::indexed::streams(&plan.rows, dim, &ordered);
-    let merged = merge(py, planned, &patches, streamed)?;
+    let merged = merge(py, planned, output, &patches, streamed)?;
     placed(merged)
 }
 

@@ -118,6 +118,14 @@ impl Merge {
     /// data in memory (`(25, "MB")`). What fills no window is left out
     /// (`keep_partial`).
     ///
+    /// Windows end at a gap and start again at the first sample after it.
+    /// Labels that state no step, as times given one by one, and a patch
+    /// that itself holds a gap and was cut by samples (`iselect`) are cut
+    /// by their labels alone, so a window of those may hold the gap.
+    ///
+    /// Planning takes some 2 kB of memory a window. Cut a long archive into
+    /// short windows a month or so at a time (`select` before the merge).
+    ///
     /// ```
     /// use dasrust::Merge;
     ///

@@ -36,8 +36,9 @@ def _aligned(patches, dim):
     return aligned, dims
 
 
-def _order(patches, dim):
-    minima, reverse = [], False
+def _order(patches, dim, descends):
+    """Order the data's join, from the top where the output's grid descends."""
+    minima, reverse = [], descends
     for patch in patches:
         coord = patch.get_coord(dim)
         reverse |= bool(coord.reverse_sorted)
@@ -53,12 +54,12 @@ def _offsets(patches, order, axis):
     return offsets
 
 
-def prepare_merge(dim, patches, streamed):
+def prepare_merge(dim, patches, streamed, descends):
     """Yield the data join, then prepared members before other warnings."""
     aligned, dims = _aligned(patches, dim)
     axis = dims.index(dim)
     _refuse_mixed([p._data for p in aligned], "Merging patches")
-    order = _order(aligned, dim)
+    order = _order(aligned, dim, descends)
     data = yield _engine.assembly_join, ([aligned[k] for k in order], axis, streamed)
     coords = [p.coords for p in aligned]
     attrs = [p.attrs for p in aligned]

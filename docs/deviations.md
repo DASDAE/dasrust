@@ -746,6 +746,12 @@ Patches sharing an attr of a duration (`span=np.timedelta64(1, "s")`) merge with
 
 Test: `tests/core/test_deviations.py::TestPlanContents::test_a_shared_duration_attr_is_stated`.
 
+### A window of single samples runs down a descending dimension
+
+A patch of one sample states no step, so where such patches join others down a descending dimension, the direction is the whole stretch's alone. dascore joins the samples of a window that holds only single ones from the lowest label up and puts the descending labels over them: `distance` of `[4, 3]`, `[2]` and `[1]` in windows of 2 gives the second window the labels `[2, 1]` and the samples of `[1, 2]`. dasrust joins them down as its grid runs, as both do without a length.
+
+Tests: `tests/core/test_deviations.py::TestDescendingWindows` and `crates/dasrust/tests/merge.rs::windows_of_single_samples_run_down_their_grid`.
+
 ### Windows past an uneven run end a tick short of the next window
 
 Windows of a patch whose time holds a hole and an uneven run after it (samples 0 to 100 and 200 to 300 of the example patch, the second piece's second label a third of a step on, concatenated, then `chunk(time=0.1)`) agree as patches. Their contents do not: from the window holding the moved label on, dasrust's state no step for any window and end the next three a nanosecond before the next window's start (0.899999999 s, 0.999999999 s and 1.099999999 s past the start), where dascore's state no step for the window holding the moved label alone, 4 ms for the windows after it, and end each at its last label (0.896 s, 0.996 s and 1.096 s).

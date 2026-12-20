@@ -52,10 +52,16 @@ impl Patch {
     /// Version 2 states each record's start to the microsecond and the rate
     /// to some seven digits. Its records are cut where a sample would be
     /// more than a hundredth of a step off its time, or a microsecond where
-    /// that is more. `read` keeps the rate stated where the recording ends
-    /// within a fifth of a step of it, so the labels of a patch whose clock
-    /// drifted, its step fitted when it was read, can come back up to a
-    /// fifth of a sample off. Version 3 gives them back exactly.
+    /// that is more.
+    ///
+    /// The records of a recording whose clock drifted, its step fitted when
+    /// it was read, state the rate its recorder did, the attr
+    /// `sample_rate`, where that is within a thousandth of its labels'. They
+    /// are cut where a sample would be more than a fifth of a step off,
+    /// which is also what `read` leaves a drifting clock, and the last where
+    /// it would be a hundredth. The labels come back to a hundredth of a
+    /// step, or to a fifth where the whole recording is within that of the
+    /// rate. Without the attr the records state the rate of the labels.
     ///
     /// ```no_run
     /// use dasrust::Mseed;
@@ -256,10 +262,15 @@ fn mseed_member(patch: &Patch, options: &Mseed, format: &Format, out: Sink<'_>) 
     let traces = Traces::of(patch).map_err(refuse)?;
     let ids = source_ids(&traces, options.version, format)?;
     let publication = publication(patch, options).map_err(refuse)?;
+    let rate = match patch.attrs().get("sample_rate") {
+        Some(Value::Float(rate)) => Some(*rate),
+        Some(Value::Int(rate)) => Some(*rate as f64),
+        _ => None,
+    };
     let data = patch.data().apart()?;
     by_number!(
         &data.dtype().dtype,
-        T => mseed_traces::<T>(&traces, &data, (&ids, publication), options, format, out),
+        T => mseed_traces::<T>(&traces, &data, (&ids, publication, rate), options, format, out),
         _ => not_numbers(&data).map_err(refuse),
     )
 }
@@ -298,7 +309,7 @@ fn publication(patch: &Patch, options: &Mseed) -> std::result::Result<u8, Unwrit
 fn mseed_traces<T: Sample>(
     traces: &Traces<'_>,
     data: &Data,
-    (ids, publication): (&[String], u8),
+    (ids, publication, rate): (&[String], u8, Option<f64>),
     options: &Mseed,
     format: &Format,
     (file, out): Sink<'_>,
@@ -310,6 +321,7 @@ fn mseed_traces<T: Sample>(
                 let one = Trace {
                     source_id,
                     publication,
+                    rate,
                     times: &traces.times,
                     samples: &samples,
                 };

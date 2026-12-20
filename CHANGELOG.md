@@ -28,7 +28,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 ### Rust API
 
 - The names of the traces of miniSEED and SAC files are those of the Python package: `seed_id`, with `channel` the code (`seed_channel` before). `write_mseed` and `write_sac` take `(seed_id, time)`.
-- `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given. In version 2 the labels of a patch whose clock drifted can come back up to a fifth of a sample off; version 3 gives them back exactly.
+- `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given. A recording whose clock drifted states the rate its recorder did (`sample_rate`), and its labels come back within a hundredth of a sample (#102).
 - `Patch::write_sac` and `write_sac_files`: SAC 6 or 7, a file a channel.
 - `Merge::length`, with `overlap` and `keep_partial`: `Spool::merge_with` cuts what it joins into windows, as `chunk(time=60, overlap=2)` does.
 - `Merge::group` takes the name of a text coordinate too, as a miniSEED patch's `station`: members merge where they hold the same labels in the same order, so stations that start together merge in one call, no sample lost (#41). The Python package's `chunk(group=...)` takes attrs, as dascore's does.

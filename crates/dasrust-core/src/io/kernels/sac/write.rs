@@ -16,7 +16,7 @@ use super::{IFTYPE, NPTS, NVHDR, STRINGS, UNDEFINED, source_id, start};
 use crate::io::bytes::{Order, Stored};
 use crate::io::decline::Decline;
 use crate::io::kernels::mseed;
-use crate::io::write::{Codes, Result, Times, Unwritten, check_read, refused, seconds};
+use crate::io::write::{Codes, Result, Room, Times, Unwritten, check_read, refused, seconds};
 use crate::values::Frac;
 use crate::values::text::py_float;
 
@@ -179,7 +179,7 @@ impl Held {
         let step = self.0.delta.exact().map_err(held)?;
         let read = start(&self.0).map_err(held)?.ns_ticks();
         let moved = read.map_or(u64::MAX, |ns| ns.abs_diff(first));
-        let placed = times.in_place(step, moved, layout.round_times);
+        let placed = times.in_place(step, moved, Room::asked(layout.round_times));
         if let Some(read) = read
             && placed == times.count
         {

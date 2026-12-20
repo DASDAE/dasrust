@@ -993,7 +993,7 @@ Nor does a patch have a channel twice. Where a file holds a channel twice over t
 
 Files are never joined by a read: that is `chunk`'s, within its tolerance. It joins the files of a drifting recording as it joins dascore's patches of them, with no sample lost, and labels within 0.4 of a sample where the files drift alike. Two files that drift in opposite directions by 0.6 of a sample each were the worst measured, 0.59 of a sample off at their seam.
 
-The Rust API's `write_mseed` writes such a patch again in version 2 by its records, each within a hundredth of a step of its times. Read back, its labels may be up to a fifth of a sample off, by the first of the two rules; version 3 holds the step fitted, and gives them back exactly.
+The Rust API's `write_mseed` writes such a patch again with the rate its recorder stated (`sample_rate`), in either version. Read back, its labels are within a hundredth of a sample.
 
 Records are taken in the file's order: where two windows of one recording overlap, and their records could go on either, each goes on the one whose last record is the last before it in the file. Records in no order of time, which follow none before them, are joined by their times after.
 

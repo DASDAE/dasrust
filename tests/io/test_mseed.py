@@ -1416,18 +1416,20 @@ class TestDrift:
 
     @pytest.mark.parametrize("drift", DRIFTS)
     def test_written_again(self, tmp_path, drift):
-        """Version 2 is read back within a fifth of a sample, as a recorder's
-        file is, and version 3 as it was.
+        """Either version states the rate the recorder stated, and is read
+        back within a hundredth of a sample.
         """
         write_mseed, again = _engine._rust_api.write_mseed, tmp_path / "y.mseed"
         drifting(tmp_path / "x.mseed", drift, list(range(400, 20_001, 400)))
         (there,) = dasrust.read(tmp_path / "x.mseed")
-        for version, most in ((2, 0.21 * ms(10)), (3, 1)):
+        for version in (2, 3):
             write_mseed(there, again, version=version)
+            assert {r.samprate for r in pymseed.MS3Record.from_file(str(again))} == {100.0}
             (back,) = dasrust.read(again)
             np.testing.assert_array_equal(there.data, back.data)
             off = there.get_array("time") - back.get_array("time")
-            assert np.abs(off.astype("int64")).max() <= most
+            assert np.abs(off.astype("int64")).max() <= 0.0101 * ms(10)
+            assert back.attrs.sample_rate == there.attrs.sample_rate == 100.0
 
 
 def random_file(seed):

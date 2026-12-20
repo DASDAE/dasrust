@@ -127,9 +127,9 @@ impl<'a> Times<'a> {
     }
 
     /// How many samples `step` apart, from `off` nanoseconds beside where as
-    /// many of these start, are each as near them as they must be (`room`).
-    pub fn in_place(&self, step: Frac, off: u64, rounded: bool) -> usize {
-        let left = room(self.step, rounded) - off as f64;
+    /// many of these start, are each as near them as they must be.
+    pub fn in_place(&self, step: Frac, off: u64, room: Room) -> usize {
+        let left = room.of(self.step) - off as f64;
         let drift = (step.to_f64() - self.step.to_f64()).abs() * NS_PER_S as f64;
         if left < 0.0 {
             0
@@ -141,15 +141,37 @@ impl<'a> Times<'a> {
     }
 }
 
-/// How far in nanoseconds a sample of this step in seconds may be written
-/// from its time: half a step where times are rounded, else a hundredth, or
-/// a microsecond where that is more.
-pub fn room(step: Frac, rounded: bool) -> f64 {
-    // the whole nanoseconds of half a step stay whole
-    let step = step.num as f64 * NS_PER_S as f64 / step.den as f64;
-    match rounded {
-        true => step / 2.0,
-        false => (step / 100.0).max(1e3).min(step / 2.0),
+/// How far from its time a sample may be written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Room {
+    /// A hundredth of a step, or a microsecond where that is more.
+    Near,
+    /// A fifth of a step, which the reader leaves a drifting clock, or a
+    /// microsecond where that is more.
+    Drift,
+    /// Half a step, where times are rounded.
+    Half,
+}
+
+impl Room {
+    /// The one asked for: `Half` where times are rounded, else `Near`.
+    pub fn asked(rounded: bool) -> Room {
+        match rounded {
+            true => Room::Half,
+            false => Room::Near,
+        }
+    }
+
+    /// It in nanoseconds, at a step in seconds.
+    pub fn of(self, step: Frac) -> f64 {
+        // the whole nanoseconds of half a step stay whole
+        let step = step.num as f64 * NS_PER_S as f64 / step.den as f64;
+        let part = match self {
+            Room::Near => step / 100.0,
+            Room::Drift => step / 5.0,
+            Room::Half => step / 2.0,
+        };
+        part.max(1e3).min(step / 2.0)
     }
 }
 
@@ -226,19 +248,21 @@ mod tests {
         assert_eq!((times.step, times.count), (Frac::new(1, 3), 4));
         assert_eq!(times.labels(1, 3).unwrap(), [333_333_343, 666_666_676]);
         assert_eq!(times.at(3).unwrap(), 1_000_000_010);
-        for (step, off, rounded, kept) in [
-            (Frac::new(1, 3), 100_000_000, true, 4),
-            (Frac::new(1, 3), 200_000_000, true, 0),
-            (Frac::new(9, 20), 0, true, 2),
-            (Frac::new(1, 3), 3_300_000, false, 4),
-            (Frac::new(1, 3), 3_400_000, false, 0),
-            (Frac::new(1001, 3000), 0, false, 4),
-            (Frac::new(1002, 3000), 1_900_000, false, 3),
+        for (step, off, room, kept) in [
+            (Frac::new(1, 3), 100_000_000, Room::Half, 4),
+            (Frac::new(1, 3), 200_000_000, Room::Half, 0),
+            (Frac::new(9, 20), 0, Room::Half, 2),
+            (Frac::new(1, 3), 3_300_000, Room::Near, 4),
+            (Frac::new(1, 3), 3_400_000, Room::Near, 0),
+            (Frac::new(1001, 3000), 0, Room::Near, 4),
+            (Frac::new(1002, 3000), 1_900_000, Room::Near, 3),
+            (Frac::new(1002, 3000), 64_800_000, Room::Drift, 4),
+            (Frac::new(1002, 3000), 65_500_000, Room::Drift, 2),
         ] {
-            assert_eq!(times.in_place(step, off, rounded), kept, "{step:?} {off}");
+            assert_eq!(times.in_place(step, off, room), kept, "{step:?} {off}");
         }
         let rooms =
-            [(1, 10), (1, 20_000), (1, 1_000_000)].map(|(n, d)| room(Frac::new(n, d), false));
+            [(1, 10), (1, 20_000), (1, 1_000_000)].map(|(n, d)| Room::Near.of(Frac::new(n, d)));
         assert_eq!(rooms, [1e6, 1e3, 5e2]);
     }
 

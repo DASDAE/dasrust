@@ -15,9 +15,7 @@ use dasrust_core::io::kernels::sac::write as sac;
 pub struct Mseed {
     /// The format version, 2 or 3; 2 by default, the one every program
     /// reads. Version 3 holds times to the nanosecond, rates in double
-    /// precision and longer codes; it gives back the labels of a clock
-    /// that drifts, which in 2 are up to a fifth of a sample off
-    /// (`Patch::write_mseed`).
+    /// precision and longer codes.
     pub version: u8,
     /// How integers are encoded; floats are written as they are.
     pub encoding: Coding,

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dasrust::{
     Attrs, Coord, Data, Element, Error, Label, Labels, Mseed, MseedEncoding, Num, Patch, Ratio,
-    Sac, Samples, exact_time, labels, manager, range, read,
+    Sac, Samples, Value, exact_time, labels, manager, range, read,
 };
 use dasrust_core::coords::build;
 use dasrust_core::values::{Column, Frac, TimeTy, TimeUnit};
@@ -270,7 +270,7 @@ fn times_version_two_does_not_hold_are_written_near_them() {
     let long = fast(0, 100_000);
     long.write_mseed(&path, &Mseed::default().record_length(65_536))
         .unwrap();
-    let most = records(&path, 65_536).iter().map(|r| r.1).max();
+    let most = records(&path).iter().map(|r| r.1).max();
     assert!((10_000..11_111).contains(&most.unwrap()), "{most:?}");
     // at 1 MHz, a start between two microseconds is half a step off either
     let half = trace(vec![1i32, 2, 3], A, START + 500, Ratio::from(1_000));
@@ -332,16 +332,31 @@ fn fast(from: i64, count: usize) -> Patch {
     trace(vec![0i32; count], A, start, step)
 }
 
-/// Each record of a version 2 file, all of one length: its start, and its samples and rate.
-fn records(path: &Path, length: usize) -> Vec<(i64, u64, f64)> {
+/// Each record of a file: its start, and its samples and rate.
+fn records(path: &Path) -> Vec<(i64, u64, f64)> {
     let raw = std::fs::read(path).unwrap();
-    (raw.chunks(length))
-        .map(|raw| {
-            let record = Record::parse(raw, ParseFlags::empty()).unwrap();
-            let rate = record.sample_rate_hz();
-            (record.start_time.as_nanos(), record.sample_count, rate)
-        })
-        .collect()
+    let (mut rest, mut out) = (&raw[..], vec![]);
+    while !rest.is_empty() {
+        let record = Record::parse(rest, ParseFlags::empty()).unwrap();
+        let rate = record.sample_rate_hz();
+        out.push((record.start_time.as_nanos(), record.sample_count, rate));
+        rest = &rest[record.reclen.unwrap()..];
+    }
+    out
+}
+
+/// The samples of records of a file beside where they have them as given:
+/// how far off the furthest is in all of them, and in the last.
+fn misplaced(records: &[(i64, u64, f64)], given: &[i64]) -> [u64; 2] {
+    let (mut at, mut most, mut last) = (0, 0, 0);
+    for &(start, count, rate) in records {
+        let until = at + count as usize - 1;
+        let ends = start + ((count - 1) as f64 / rate * 1e9) as i64;
+        last = start.abs_diff(given[at]).max(ends.abs_diff(given[until]));
+        (at, most) = (until + 1, most.max(last));
+    }
+    assert_eq!(at, given.len());
+    [most, last]
 }
 
 #[test]
@@ -364,15 +379,8 @@ fn a_drifting_clock_is_written_by_its_records() {
         let given = times(&patch);
         let step = (given[1] - given[0]) as u64;
         patch.write_mseed(&path, &Mseed::default()).unwrap();
-        let mut at = 0;
-        for (start, count, rate) in records(&path, 4096) {
-            let last = at + count as usize - 1;
-            let ends = start + ((count - 1) as f64 / rate * 1e9) as i64;
-            let off = start.abs_diff(given[at]).max(ends.abs_diff(given[last]));
-            assert!(off <= step / 100, "{off} ns at {at}");
-            at = last + 1;
-        }
-        assert_eq!(at, given.len());
+        let [off, _] = misplaced(&records(&path), &given);
+        assert!(off <= step / 100, "{off} ns");
         // the reader keeps the rate stated where that is within a fifth of a
         // step by the end
         assert!(apart(&times(&lone(&path)), &given) <= step / 5 + step / 100);
@@ -380,6 +388,66 @@ fn a_drifting_clock_is_written_by_its_records() {
             .write_mseed(&path, &Mseed::default().version(3))
             .unwrap();
         assert_eq!(times(&lone(&path)), given);
+    }
+}
+
+/// `count` samples of a recording stated as 100 Hz whose clock loses `parts`
+/// in a million, from `start`.
+fn recorded(start: i64, count: usize, parts: i128) -> Patch {
+    let step = hz(100) * Ratio::new(1_000_000 + parts, 1_000_000);
+    let patch = trace(vec![0i32; count], A, start, step);
+    patch.update_attrs([("sample_rate", 100.0)]).unwrap()
+}
+
+#[test]
+fn the_rate_a_recorder_stated_is_stated_again() {
+    let dir = Dir::new();
+    let path = dir.file("out.mseed");
+    for (parts, version) in [(20, 2), (20, 3), (114, 2), (-114, 3)] {
+        let patch = recorded(START, 360_000, parts);
+        let options = Mseed::default().version(version);
+        patch.write_mseed(&path, &options).unwrap();
+        let (file, given) = (records(&path), times(&patch));
+        assert!(file.iter().all(|r| r.2 == 100.0));
+        // each sample within a fifth of a step, and the last record's, to
+        // whose end the reader fits the step, within a hundredth
+        let [most, last] = misplaced(&file, &given);
+        assert!(most <= 2_000_000 && last <= 100_000, "{most} {last}");
+        let back = lone(&path);
+        assert_eq!(back.attrs().get("sample_rate"), Some(&Value::from(100.0)));
+        let off = apart(&times(&back), &given);
+        assert!(0 < off && off <= 101_000, "{off}");
+        // and it is the same file again
+        back.write_mseed(&path, &options).unwrap();
+        assert_eq!(lone(&path).attrs(), back.attrs());
+    }
+    // labels of another rate, as decimated ones, state their own, as do
+    // those of a patch with no such attr
+    for rate in [Value::from(200.0), Value::Null] {
+        let patch = recorded(START, 360_000, 20);
+        let patch = patch.update_attrs([("sample_rate", rate)]).unwrap();
+        (patch.write_mseed(&path, &Mseed::default().version(3))).unwrap();
+        assert!(records(&path).iter().all(|r| r.2 < 100.0));
+        assert_eq!(times(&lone(&path)), times(&patch));
+    }
+}
+
+#[cfg(feature = "spool")]
+#[test]
+fn recordings_that_touch_keep_the_step_of_each() {
+    let dir = Dir::new();
+    let path = dir.file("out.mseed");
+    for (parts, patches) in [([20, 20], 1), ([20, -30], 2)] {
+        let first = recorded(START, 100_000, parts[0]);
+        let labels = times(&first);
+        let start = 2 * labels[99_999] - labels[99_998];
+        let second = recorded(start, 100_000, parts[1]);
+        let given = [labels, times(&second)].concat();
+        let spool = dasrust::Spool::new([first, second]).unwrap();
+        spool.write_mseed(&path, &Mseed::default()).unwrap();
+        let back: Vec<_> = read(&path).unwrap().iter().map(times).collect();
+        assert_eq!(back.len(), patches);
+        assert!(apart(&back.concat(), &given) <= 101_000);
     }
 }
 

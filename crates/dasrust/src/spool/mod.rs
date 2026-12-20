@@ -598,13 +598,19 @@ impl Spool {
             return Ok(self.clone());
         }
         let view = &self.0.view;
-        let trimmed = trimmed_by(&view.spec.log, &rows);
+        let trimmed = self.trimmed(&rows);
         let cands = view.ordered()?;
         let restated = identity(&rows, &cands, &trimmed, &token(), &snapped);
         let source = Restated {
             spool: self.clone(),
         };
         Ok(Spool::based(Arc::new(source), restated).on(self.1))
+    }
+
+    /// The dimensions the spool's selections cut its members along, whose
+    /// sizes the rows state as they were before.
+    pub(crate) fn trimmed(&self, rows: &Relation) -> HashSet<String> {
+        trimmed_by(&self.0.view.spec.log, rows)
     }
 
     fn narrowed(&self, narrowing: Narrowing) -> Spool {

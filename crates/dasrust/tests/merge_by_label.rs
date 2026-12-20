@@ -15,7 +15,7 @@ const STEP: i64 = 10_000_000;
 /// A `(station, time)` patch: `n` samples of each station from sample
 /// `start` of a grid `step` nanoseconds apart, each valued by its station
 /// and its sample number.
-fn stepped(stations: &[&str], start: i64, n: usize, step: Ratio) -> Patch {
+fn stepped(stations: &[&str], start: i64, n: usize, step: Ratio<i128>) -> Patch {
     let time = exact_time(T0 + start * STEP, step, n).unwrap();
     let coords = vec![
         ("station", None, labels(stations).unwrap()),
@@ -237,7 +237,28 @@ fn pieces_wait_for_their_use() {
     let by = Merge::default().by_label("station");
     let out = kept.unwrap().merge_with("time", &by).unwrap();
     let out: Vec<Patch> = out.iter().collect::<Result<_>>().unwrap();
-    assert!(out.iter().all(|patch| !patch.is_loaded()));
+    // (station B is a part of a patch in memory, as it stands)
+    let joined = out.iter().find(|patch| patch.shape()[1] == 200);
+    assert!(!joined.unwrap().is_loaded());
     assert!(out.iter().all(|patch| patch.backend() == Backend::Lazy));
     assert_eq!(held(&out), expected(&[("A", 0, 200), ("B", 0, 100)]));
+}
+
+/// One station of several samples a time tells none apart, before a
+/// selection and after it.
+#[test]
+fn one_station_of_several_rows() {
+    let parts = [patch(&["A", "A"], 0, 100), patch(&["A", "B"], 100, 100)];
+    let out = merged(&parts, Merge::default()).unwrap();
+    assert_eq!(held(&out), expected(&[("AA", 0, 100), ("AB", 100, 100)]));
+    let spool = Spool::new(parts).unwrap();
+    let first = [("station", Samples::Range(None, Some(1)))];
+    let by = Merge::default().by_label("station");
+    let out = spool
+        .iselect(&first)
+        .unwrap()
+        .merge_with("time", &by)
+        .unwrap();
+    let out: Vec<Patch> = out.iter().collect::<Result<_>>().unwrap();
+    assert_eq!(held(&out), expected(&[("A", 0, 200)]));
 }

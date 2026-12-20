@@ -38,6 +38,7 @@ pub(super) fn parted(spool: &Spool, name: &str, dim: &str, options: &Merge) -> R
         (!dims.is_empty() && !dims.contains(',') && dims != dim).then_some(dims)
     };
     let kinds = kinds(&rows, options);
+    let trimmed = spool.trimmed(&rows);
     let mut texts = Texts::of(spool, &rows, &[]);
     let mut runs: BTreeMap<(i64, Box<[u8]>), Vec<Part>> = BTreeMap::new();
     let mut counts = vec![0; rows.len()];
@@ -49,8 +50,15 @@ pub(super) fn parted(spool: &Spool, name: &str, dim: &str, options: &Merge) -> R
             // (numbers are refused where the rows are told apart)
             Held::None | Held::Numbers => continue,
         };
+        // (labels all alike are given as one; a row states how many samples
+        // its patch had before a selection cut it)
+        let held = match (labels.len(), trimmed.contains(along)) {
+            (1, false) => size(&rows, along, i),
+            (1, true) => of(&spool.member(&rows, i)?, along),
+            (n, _) => Some(n),
+        };
         let distinct = labels.iter().collect::<HashSet<_>>().len();
-        if size(&rows, along, i) != Some(distinct) {
+        if held != Some(distinct) {
             continue;
         }
         counts[i] = distinct;
@@ -110,6 +118,12 @@ fn kinds(rows: &Relation, options: &Merge) -> Vec<i64> {
 fn size(rows: &Relation, dim: &str, i: usize) -> Option<usize> {
     let col = rows.coords_named(dim).find(|c| c.held(i))?;
     usize::try_from(col.len.value(i)).ok()
+}
+
+/// How many samples a patch holds along a dimension.
+fn of(patch: &Patch, dim: &str) -> Option<usize> {
+    let at = patch.dims().iter().position(|name| name == dim)?;
+    Some(patch.shape()[at])
 }
 
 /// The runs of labels that lie side by side in the same members, as blocks.

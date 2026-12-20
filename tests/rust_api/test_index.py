@@ -1357,7 +1357,7 @@ class TestSchema:
                     use()
             assert (root / INDEX).read_bytes() == before
             elsewhere = tmp_path / "index.sqlite3"
-            spool = dasrust.spool(root, index_path=elsewhere).update(progress=None)
+            spool = dasrust.spool(root, index=elsewhere).update(progress=None)
             assert len(spool) == 3
         finally:
             for path in paths:

@@ -7,13 +7,12 @@ pub mod write;
 use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::{Kernel, manager, text_coord};
 use crate::coords::build::{self, Step};
-use crate::coords::stored::{self, Ask, Decode, exact_fraction};
-use crate::io::bytes::{self, Header as Bytes, Order, Value, py_space};
+use crate::coords::stored::{self, Ask, Decode};
+use crate::io::bytes::{self, Header as Bytes, Order, Stored, Value, py_space};
 use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
 use crate::io::kernels::mseed;
 use crate::values::calendar::days_from_civil;
-use crate::values::exact::decimal;
 use crate::values::{Column, CoordDType, DType, FloatTy, Frac, Num};
 
 const HEADER: usize = 632;
@@ -34,45 +33,13 @@ const KHOLE: usize = 3;
 const KCMPNM: usize = 20;
 const KNETWK: usize = 21;
 
-/// A header float as stored: a float32 of the header, or a double of the
-/// version 7 footer.
-#[derive(Clone, Copy, Debug)]
-pub enum Stored {
-    Single(f32),
-    Double(f64),
-}
-
-impl Stored {
-    fn value(self) -> f64 {
-        match self {
-            Stored::Single(x) => x.into(),
-            Stored::Double(x) => x,
-        }
-    }
-
-    /// `_exact`: the simple fraction the value holds exactly, else its
-    /// shortest decimal (`Fraction(str(value))`).
-    fn exact(self) -> Result<Frac> {
-        let x = self.value();
-        match exact_fraction(x) {
-            Some(Some(f)) if f.num != 0 => return Ok(f),
-            None => return declined("a value past the fractions held"),
-            _ => {}
-        }
-        let text = match self {
-            Stored::Single(v) => format!("{v:e}"),
-            Stored::Double(v) => format!("{v:e}"),
-        };
-        decimal(&text).ok_or_else(|| Decline::new("a decimal past the fractions held"))
-    }
-}
-
 /// The header fields the reader uses (`_Header`), undefined text empty.
 #[derive(Clone, Debug)]
 pub struct Header {
     pub order: Order,
     pub version: i32,
     pub npts: usize,
+    /// A float32 of the header, or a double of the version 7 footer.
     pub delta: Stored,
     pub begin: Stored,
     pub reference: [i32; 6],
@@ -363,12 +330,5 @@ mod tests {
             .flat_map(f32::to_ne_bytes)
             .collect();
         assert_eq!(out.as_slice(), want);
-    }
-
-    #[test]
-    fn decimals_as_fractions() {
-        // float32's shortest digits, not its binary value
-        assert_eq!(Stored::Single(0.05).exact().unwrap(), Frac::new(1, 20));
-        assert_eq!(Stored::Double(1.0 / 3.0).exact().unwrap(), Frac::new(1, 3));
     }
 }

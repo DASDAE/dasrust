@@ -612,23 +612,33 @@ fn options_dascore_refuses_are_refused_as_it_refuses_them() {
     );
 }
 
-/// A conflict policy or a tolerance in units is refused as only dascore's,
-/// naming it, before anything is planned.
+/// What members disagree on is left out, or the first one's kept.
+#[test]
+fn a_conflict_is_settled_by_its_policy() {
+    let part = |start: i64, gain: f64| {
+        let patch = trace("A", start, 10);
+        patch.update_attrs([("gain", gain)]).unwrap()
+    };
+    let parts = [part(0, 1.0), part(10, 2.0)];
+    for (policy, gain) in [
+        (Conflict::Drop, None),
+        (Conflict::KeepFirst, Some(&Value::Float(1.0))),
+    ] {
+        let merged = merge_by(&parts, &Merge::default().conflict(policy)).unwrap();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].shape(), [1, 20]);
+        assert_eq!(merged[0].attrs().get("gain"), gain);
+    }
+}
+
+/// A tolerance in units is refused as only dascore's, naming it, before
+/// anything is planned.
 #[test]
 fn options_only_dascore_merges_by_need_it() {
     let parts = [trace("A", 0, 10), trace("A", 10, 10)];
-    let options = [
-        (Merge::default().conflict(Conflict::Drop), "conflict"),
-        (Merge::default().conflict(Conflict::KeepFirst), "conflict"),
-        (
-            Merge::default().tolerance(Tolerance::Quantity("20 ms".into())),
-            "tolerance",
-        ),
-    ];
-    for (options, named) in options {
-        let Err(Error::NeedsDascore { why, .. }) = merge_by(&parts, &options) else {
-            panic!("dascore needed for {options:?}");
-        };
-        assert!(why.contains(named), "{why}");
-    }
+    let options = Merge::default().tolerance(Tolerance::Quantity("20 ms".into()));
+    let Err(Error::NeedsDascore { why, .. }) = merge_by(&parts, &options) else {
+        panic!("dascore needed for {options:?}");
+    };
+    assert!(why.contains("tolerance"), "{why}");
 }

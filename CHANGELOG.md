@@ -12,11 +12,13 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - An update of an index that cannot be written names it: `InvalidIndexError`, "Cannot write the index …/.dasrust_index.sqlite3: attempt to write a readonly database".
 - Fixed: `Spool.io.to_xarray` refuses a directory's file of labels off the grid from the index, without reading it and giving its `SnapWarning` first, as dascore does (#20).
 - Fixed: a process whose `scan` or `scan_to_df` raised while its progress bar was showing no longer hangs at exit (#19).
+- Fixed: MiniSEED files of rates such as 1/60, 1/3 and 200/3 Hz are read and indexed, whatever their length (#30). The step is the fraction the file states, by factor and multiplier, as the rate or period in floating point stands for it, or as the decimal of a blockette 100's single precision, where it was the decimal of the double, which a grid has no room to count; one such channel made a whole file unreadable, as it does in dascore. A measured rate of many digits is stepped by to within a nanosecond over the trace.
 
 ### Rust API
 
 - `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given.
 - `Patch::write_sac` and `write_sac_files`: SAC 6 or 7, a file a channel.
+- `Merge::conflict`: `Conflict::Drop` and `Conflict::KeepFirst` merge members whose attrs or coordinates disagree, as dascore's policies do, where 0.0.1 refused them (`Error::NeedsDascore`). Data in several units are still declined.
 - `Error::Unwritable`: samples, times and codes a format does not hold are refused, never dropped or rounded unless asked (`round_times`, `round_samples`). Other coordinates, units and attrs are not written.
 - Directory spools, with the `index` feature (`features = ["index"]`, not a default): `Spool::open(dir)` and `open_with(dir, &Open)` open the index dasrust's Python keeps for the directory, in the same file, as it stands, or build one where there is none, and `Spool::update()` brings it up to date. An open writes nothing to an index that exists, whatever `Open` asks, save to bring one of an older version up to this one (a version 3 index is added to, an older one built again). An update is refused where another has scanned the index again under another decode since the open. They select, merge and load as memory spools do; `skipped()` lists the files that give no member, and why.
 - `Open`, `Decode`, `Skipped`, `Error::Decode`, `Kind::InvalidSpool` and `INDEX_VERSION`.
@@ -33,6 +35,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `array`, `times` and `durations`: the coordinate of an array's labels, evenly spaced ones of one dimension held as their grid (#35).
 - `same_coords`: whether two coordinate managers are equal, as dascore's `==` compares them (#35).
 - `set_threads`: the size of the engine's pool, set before it starts (#35).
+- Fixed: `read`, `scan` and directory spools take MiniSEED's exact rates, as the Python package does, and `write_mseed` writes them (#30). It refuses a rate that would be read back moving a sample by a nanosecond or more, which a trace of one record was let by.
 - `Data::in_place` asks only that nothing writes the samples while they are read: during a call on what is made of them, or while a view lives. It asked that nothing write them for as long as any patch made of them lived, which no holder of another library's array can promise.
 
 ## [0.0.1] - 2026-12-19

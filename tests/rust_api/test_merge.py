@@ -8,6 +8,7 @@ the Rust API declines (`docs/deviations.md`, "The Rust API").
 
 import warnings
 
+import dascore
 import numpy as np
 import pytest
 from dascore.exceptions import AttributeMergeError, CoordMergeError
@@ -773,19 +774,163 @@ class TestOptions:
         ]
         _assert_options(patches, group="shot", tolerance=3.0, max_shift=0.4)
 
-    @pytest.mark.parametrize(
-        "options",
-        [{"conflict": "drop"}, {"conflict": "keep_first"}, {"tolerance": "20 ms"}],
-    )
-    def test_options_left_to_dascore(self, options):
-        """A conflict policy and a tolerance in units are merged only by
-        dascore, which the Rust API says.
+    def test_options_left_to_dascore(self):
+        """A tolerance in units is merged only by dascore, which the Rust API
+        says.
         """
         patches = [_trace(0, 10), _trace(10, 10)]
-        after = [("merge", "time", options)]
+        after = [("merge", "time", {"tolerance": "20 ms"})]
         with pytest.raises(ValueError, match="dascore is needed") as rust:
             RUST.spool(patches, [], after=after)
-        assert next(iter(options)) in str(rust.value)
+        assert "tolerance" in str(rust.value)
+
+
+def _beside(patch, **coords):
+    """The patch with coordinates along `channel`, text or numbers."""
+    coords = {name: ("channel", np.array(x)) for name, x in coords.items()}
+    return patch.update_coords(**coords)
+
+
+@pytest.mark.filterwarnings("ignore:Merging along")
+@pytest.mark.parametrize("conflict", ["raise", "drop", "keep_first"])
+class TestConflict:
+    """Members that disagree, settled by each policy as Python settles them."""
+
+    def test_attrs(self, conflict):
+        """Attrs that differ, are missing in one, or hold their default."""
+        patches = [
+            _trace(0, 10, gain=1.0, shot="1", mode="a"),
+            _trace(10, 10, gain=2.0, shot="1"),
+            _trace(20, 10, gain=2.0, shot="1", mode=""),
+            # a stretch of its own, whose members agree
+            _trace(40, 10, gain=3.0),
+            _trace(50, 10, gain=3.0),
+        ]
+        outputs = _assert_options(patches, conflict=conflict)
+        assert len(outputs) == (0 if conflict == "raise" else 2)
+        _assert_options(patches[::-1], conflict=conflict)
+
+    def test_kind_attrs(self, conflict):
+        """Members of two tags stay apart whatever the policy, and join under
+        a group that does not name the tag.
+        """
+        patches = [_trace(0, 10, tag="a", shot="1"), _trace(10, 10, tag="b", shot="1")]
+        assert len(_assert_options(patches, conflict=conflict)) == 2
+        outputs = _assert_options(patches, conflict=conflict, group=["shot"])
+        assert len(outputs) == (0 if conflict == "raise" else 1)
+
+    def test_coordinates(self, conflict):
+        """Coordinates off the dimension that differ, or that a member lacks
+        or holds elsewhere.
+        """
+        a, b = _trace(0, 10), _trace(10, 10)
+        for one, two in (
+            (_beside(a, lat=[1.0]), _beside(b, lat=[2.0])),
+            (_beside(a, site=["x"]), _beside(b, site=["y"])),
+            (_beside(a, lat=[1.0]), b),
+            (a, _beside(b, lat=[1.0])),
+            (
+                _beside(a, lat=[1.0]),
+                b.update_coords(lat=("time", np.arange(10.0))),
+            ),
+            (_seed("IU.ANMO.00.BHZ", 0, 10), _seed("IU.COLA.00.BHZ", 10, 10)),
+        ):
+            _assert_options([one, two], conflict=conflict)
+            _assert_options([two, one], conflict=conflict)
+
+    def test_dimensions(self, conflict):
+        """Another dimension that differs is refused by every policy: here
+        the channels a selection by a rider leaves are others in each.
+        """
+        patches = [
+            _beside(_channels(0, 4), lat=[1, 1, 0, 1]),
+            _beside(_channels(0, 4), lat=[1, 0, 1, 1]),
+        ]
+        later = patches[1].get_coord("time").values + np.timedelta64(100, "ms")
+        patches[1] = patches[1].update_coords(time=later)
+        spool = dasrust.spool(patches).select(lat=(1, 2))
+        with pytest.raises(CoordMergeError, match="no conflict policy") as python:
+            spool.chunk(time=None, conflict=conflict)[0]
+        after = [("merge", "time", {"conflict": conflict})]
+        with pytest.raises(CoordMergeError) as rust:
+            RUST.spool(patches, [({"lat": (1, 2)}, False)], after=after)
+        assert str(rust.value) == str(python.value)
+
+    def test_cell_edges(self, conflict):
+        """The edges of a dimension's cells go with its grid, but one edge
+        alone is a coordinate like another.
+        """
+        patches = []
+        for start in (0.0, 1.0):
+            patch = _floats(start, 4)
+            time = patch.get_coord("time").values
+            edges = {"time_start": ("time", time), "time_stop": ("time", time + 0.2)}
+            patches.append(patch.update_coords(**edges))
+        _assert_options(patches, conflict=conflict)
+        patches[1] = patches[1].drop_coords("time_stop")
+        _assert_options(patches, conflict=conflict)
+        _assert_options(patches[::-1], conflict=conflict)
+
+    def test_rows(self, conflict):
+        """The merged spool's rows hold the attrs its patches do, for a
+        selection, and merge again.
+        """
+        patches = [
+            _trace(0, 10, gain=1.0, shot="1"),
+            _trace(10, 10, gain=2.0, shot="1"),
+            _trace(30, 10, gain=2.0, shot="1"),
+        ]
+        options = {"conflict": conflict}
+        for step in (
+            ("select", {"gain": 1.0}),
+            ("select", {"gain": 2.0}),
+            ("select", {"shot": "1"}),
+            ("merge", "time", options),
+        ):
+            spool, refused = _outcome(
+                lambda: dasrust.spool(patches).chunk(time=None, **options)
+            )
+            if refused is None:
+                again = step[0] == "merge"
+                spool, refused = _outcome(
+                    lambda: (
+                        spool.chunk(time=None, **options)
+                        if again
+                        else spool.select(**step[1])
+                    )
+                )
+            after = [("merge", "time", options), step]
+            rust, declined = _outcome(lambda: RUST.spool(patches, [], after=after)[1])
+            if refused is not None or declined is not None:
+                assert type(declined) is type(refused), (refused, declined)
+                continue
+            assert len(rust) == len(spool)
+            for got, patch in zip(rust, spool, strict=True):
+                _assert_same(got, patch)
+
+    def test_units_of_the_data(self, conflict):
+        """Data in two units, which Python converts under a policy that does
+        not raise, are declined, and so are members that state none, which it
+        gives the others'.
+        """
+        speed = _trace(0, 10, data_units="m/s")
+        same = _trace(10, 10, data_units="m/s", gain=1.0)
+        finer = _trace(10, 10, data_units="mm/s")
+        none = _trace(10, 10)
+        _assert_options([speed, same], conflict=conflict)
+        if conflict == "raise":
+            _assert_options([speed, finer])
+            _assert_options([speed, none])
+            return
+        after = [("merge", "time", {"conflict": conflict})]
+        with pytest.raises(ValueError, match="would be converted"):
+            RUST.spool([speed, finer], [], after=after)
+        with pytest.raises(ValueError, match="unlike data units, or some none"):
+            RUST.spool([speed, none], [], after=after)
+        # a coordinate named so hides the units from the planner
+        hidden = [_beside(p, data=[2.0]) for p in (speed, finer)]
+        with pytest.raises(ValueError, match="unlike data units, or some none"):
+            RUST.spool(hidden, [], after=after)
 
 
 class TestConfig:
@@ -853,6 +998,33 @@ class TestDeviations:
         assert python.attrs.data_id
         (out,) = _rust(patches)
         assert out["attrs"]["data_id"] == ""
+
+    def test_a_dropped_attr_of_a_class_has_no_default(self):
+        """An attr of a model's own, left out by `drop`, is at its default in
+        Python, whose models hold every field; a Rust patch holds no model.
+        """
+
+        class Gained(dascore.PatchAttrs):
+            gain: float = 1.0
+
+        patches = [_trace(10 * k, 10).new(attrs=Gained(gain=k + 2.0)) for k in range(2)]
+        (python,) = dasrust.spool(patches).chunk(time=None, conflict="drop")
+        assert python.attrs.gain == 1.0
+        after = [("merge", "time", {"conflict": "drop"})]
+        (rust,) = RUST.spool(patches, [], after=after)[1]
+        assert "gain" not in rust["attrs"]
+
+    def test_settled_coordinates_do_not_warn(self):
+        """A coordinate left out by a policy is left out with no warning."""
+        a, b = (_trace(10 * k, 10) for k in range(2))
+        patches = [_beside(a, lat=[1.0]), _beside(b, lat=[2.0])]
+        with pytest.warns(UserWarning, match="Merging along"):
+            list(dasrust.spool(patches).chunk(time=None, conflict="drop"))
+        after = [("merge", "time", {"conflict": "drop"})]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            (merged,) = RUST.spool(patches, [], after=after)[1]
+        assert "lat" not in merged["coords"]
 
     def test_differing_histories_merge_without_a_warning(self):
         """Differing histories merge with no warning."""

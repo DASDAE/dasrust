@@ -332,6 +332,12 @@ dascore's planner places the rows of a dimension stated in units of one dimensio
 
 Tests: `tests/rust_api/test_merge.py::TestDeviations::test_units_needing_conversion_are_declined`, `tests/rust_api/test_merge.py::TestDeviations::test_units_the_core_leaves_to_pint_are_declined`, `tests/rust_api/test_merge.py::TestMerged::test_units_no_member_converts`, `crates/dasrust/tests/merge.rs::only_an_output_whose_members_would_be_converted_is_declined`, `crates/dasrust/tests/merge.rs::a_grid_in_units_only_pint_reads_is_declined_where_its_id_needs_them`.
 
+### A merge declines data in several units
+
+Under `conflict="drop"` and `"keep_first"` dascore converts the data of members stated in other units to the first one's. The Rust API converts no data until L5, so it declines the merge when planning. It also declines, when it is read, an output some of whose members state no data units, which dascore gives the first units stated, and one whose members' units a coordinate named `data` hides from the planner.
+
+Test: `tests/rust_api/test_merge.py::TestConflict::test_units_of_the_data`.
+
 ### A merge declines members of several dtypes
 
 Members holding data of several dtypes are refused as `Error::Unmerged`, where dascore promotes them to a common one (float32 beside float64 gives float64). The Rust API reads and joins data lazily in the members' own dtype.
@@ -355,6 +361,18 @@ Test: `tests/rust_api/test_merge.py::TestDeviations::test_coordinates_keep_the_f
 Where a member's attrs hold no `data_id`, the merged patch holds none, where dascore gives it a random one, as for select (above).
 
 Test: `tests/rust_api/test_merge.py::TestDeviations::test_a_member_of_no_data_id_makes_none`.
+
+### A merge leaves out a dropped attr of a format's own
+
+Under `conflict="drop"` an attr the members disagree on is left out. Where it is a field of the members' own attrs class, as a format's reader gives them, dascore's merged attrs hold it at that class's default; a Rust patch holds attrs of no class, and its merge leaves the attr out. The fields of `PatchAttrs` are at their defaults in both.
+
+Test: `tests/rust_api/test_merge.py::TestDeviations::test_a_dropped_attr_of_a_class_has_no_default`.
+
+### A merge does not warn of the coordinates its policy settles
+
+Under `conflict="drop"` and `"keep_first"` dascore warns which coordinates it left out or kept the first patch's of. The Rust API issues no warnings.
+
+Test: `tests/rust_api/test_merge.py::TestDeviations::test_settled_coordinates_do_not_warn`.
 
 ### A merge of differing histories does not warn
 
@@ -890,6 +908,22 @@ Test: `tests/core/test_deviations.py::TestReaders::test_no_optional_package`.
 dascore builds a DASHDF5 file's manager from a `coord_map` of channel, trace, time, x, y, z and a `dim_map` written time, trace, channel, x, y, z, and keeps the two orders apart until a change rebuilds it, so `list(patch.coords.dim_map)` of a read or spool row starts with time. dasrust's manager holds one order for both, so its `dim_map` iterates channel first. The mappings are equal; only their iteration order differs.
 
 Test: `tests/core/test_deviations.py::TestReaders::test_dashdf5_dim_map_order`.
+
+### A MiniSEED step is the one its file states
+
+dascore steps a MiniSEED trace by the decimal Python writes its rate as, `1 / Fraction(str(rate))`, so 1/60 Hz is 8333333333333333/500000000000000000 Hz. Its grids have no room for so many digits: past some thousands of samples, 1,106 at 1/60 Hz and 2,767 at 1/3 Hz, a read of the file raises ("A grid of 1440 samples with step … exceeds the datetime64[ns] range."), whatever else the file holds, and a spool of fewer raises as it is indexed ("Python int too large to convert to SQLite INTEGER"). dasrust steps by the rate as the record states it:
+
+- the fraction a version 2 record's factor and multiplier make (-60 and -1), where a blockette 100 does not state another to single precision;
+- else the simple fraction the float stated is the nearest to (terms up to 100,000), or its decimal, in single precision for a blockette 100 (99.967 Hz, not 99.96700286865234), as dascore's SAC reader takes a step;
+- for a version 3 record below 1 Hz, which states its period, that of the period (100.003 s).
+
+Where that has too many digits for a grid, as 99.99923456789012 Hz has, it steps by a fraction near it, of a denominator up to 10^8 in nanoseconds where that will do, so that files of the rate can be joined. It is less than a nanosecond off by the last sample; a label, which is the whole nanosecond before its time, may then be the one beside. So these files are read and indexed.
+
+Of a trace both read, `step_exact` is other than dascore's where the rate stated is not the decimal of its double, or has too many digits, and so are the time coordinate's id and the patch's. The labels are dascore's to a nanosecond, but where a blockette 100 states the rate in single precision: dascore counts by the double of it, up to 6 parts in 10^8 off (3 ms over a day at 99.98 Hz). The `sample_rate` attr is dascore's, the rate in floating point.
+
+Records join into a trace where dascore joins them: where one starts within a nanosecond of where the trace's step puts it, or exactly there for a step of whole nanoseconds. Those of one rate in floating point that state others stand apart. Version 2 rounds a start to a microsecond, or 100 without a blockette 1001, so a file of a rate whose records do not start on whole ones is read as about a patch a record, by both (#45): 18.2, 30, 33.3, 99.98, 128 and 1024 Hz, for example, but not 20, 50, 62.5, 100, 200 or 1000 Hz, nor now 1/3, 20/3 or 200/3 Hz. `spool(path).chunk(time=None)` joins them.
+
+Test: `tests/io/test_mseed.py::TestRates`.
 
 ### A file mid-write is read as it is on disk
 

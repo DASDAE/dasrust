@@ -20,7 +20,9 @@ use crate::io::decline::{Decline, Result};
 use crate::io::file::{File, read_exact_at};
 use crate::io::plain;
 use crate::lazy::fill::Readers;
-use crate::lazy::source::{Identity, Stat, Stored, identity_of_open, stat_of_open};
+use crate::lazy::source::{
+    Identity, Stat, Stored, identity_from, identity_of_open, stat_from, stat_of_open,
+};
 use crate::manager::CoordManager;
 use crate::manager::build;
 use crate::pool::locked;
@@ -190,6 +192,16 @@ struct Opened {
     parsed: OnceLock<Arc<File>>,
 }
 
+impl Opened {
+    /// A file opened already.
+    fn of(file: Arc<File>) -> Arc<Opened> {
+        Arc::new(Opened {
+            plain: OnceLock::new(),
+            parsed: file.into(),
+        })
+    }
+}
+
 /// Why a kernel did not read a stored array: its file could not be opened,
 /// or the kernel declined it.
 #[derive(Debug)]
@@ -221,6 +233,17 @@ impl Held {
         let made = Arc::new(Opened::default());
         self.put(path, made.clone());
         made
+    }
+
+    /// The file parsed held at a path, where it is the one of this stat and
+    /// identity.
+    fn same(&mut self, path: &Path, there: (Stat, Option<Identity>)) -> Option<Arc<File>> {
+        let file = self.files.get(path)?.0.parsed.get()?.clone();
+        if there != (file.stat, file.identity) {
+            return None;
+        }
+        self.get(path);
+        Some(file)
     }
 
     /// Hold a file at a path, in place of any held there; the one used
@@ -257,9 +280,43 @@ impl Natives {
     /// Hold an open file, so a read reuses it: in place of any held at its
     /// path, which may be older.
     pub fn hold(&self, file: Arc<File>) {
-        let opened = Opened::default();
-        opened.parsed.get_or_init(|| file.clone());
-        locked(&self.held).put(&file.path, Arc::new(opened));
+        locked(&self.held).put(&file.path.clone(), Opened::of(file));
+    }
+
+    /// The file at a path for one more read of it: the one held there, with
+    /// what its kernel parsed, while it is still the file there, unchanged;
+    /// else one `open` opens, held from now on. Those asking at once share
+    /// one, so it is parsed once.
+    pub fn reopened<E>(
+        &self,
+        path: &Path,
+        open: impl FnOnce() -> std::result::Result<File, E>,
+    ) -> std::result::Result<Arc<File>, E> {
+        let there = std::fs::metadata(path).ok().and_then(|meta| {
+            let identity = identity_from(&meta);
+            Some((stat_from(meta)?, identity))
+        });
+        if let Some(file) = there.and_then(|there| locked(&self.held).same(path, there)) {
+            return Ok(file);
+        }
+        let file = Arc::new(open()?);
+        let mut held = locked(&self.held);
+        // one another thread opened meanwhile
+        if let Some(theirs) = held.same(path, (file.stat, file.identity)) {
+            return Ok(theirs);
+        }
+        held.put(path, Opened::of(file.clone()));
+        Ok(file)
+    }
+
+    /// Let go of a file that failed to read, which the next read opens
+    /// again, as that may pass.
+    pub fn let_go(&self, file: &Arc<File>) {
+        let mut held = locked(&self.held);
+        let parsed = (held.files.get(&file.path)).and_then(|(opened, _)| opened.parsed.get());
+        if parsed.is_some_and(|held| Arc::ptr_eq(held, file)) {
+            held.files.remove(&file.path);
+        }
     }
 
     /// Let go of what is held at a path that is not the file whose stat is
@@ -420,6 +477,36 @@ mod tests {
         let now = File::open(&path).unwrap().unwrap().stat;
         readers.forget_replaced(&path, now);
         assert_eq!(readers.file(&path).unwrap().stat, now);
+    }
+
+    #[test]
+    fn a_file_unchanged_is_opened_once() {
+        let dir = crate::tempdir::Dir::new("reopened");
+        let path = dir.path().join("rows.bin");
+        std::fs::write(&path, [1u8; 8]).unwrap();
+        let readers = Natives::default();
+        let open = || Ok::<_, ()>(File::open(&path).unwrap().unwrap());
+        let first = std::thread::scope(|s| {
+            let asked: Vec<_> = (0..8)
+                .map(|_| s.spawn(|| readers.reopened(&path, open).unwrap()))
+                .collect();
+            let files: Vec<_> = asked.into_iter().map(|t| t.join().unwrap()).collect();
+            assert!(files.iter().all(|file| Arc::ptr_eq(file, &files[0])));
+            files[0].clone()
+        });
+        let unopened = || Err("opened again");
+        let again = readers.reopened(&path, unopened).unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        // one that failed to read, or changed, is
+        readers.let_go(&first);
+        let second = readers.reopened(&path, open).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        readers.let_go(&first);
+        assert!(readers.reopened(&path, unopened).is_ok());
+        std::fs::write(&path, [2u8; 16]).unwrap();
+        assert!(readers.reopened(&path, unopened).is_err());
+        let third = readers.reopened(&path, open).unwrap();
+        assert_eq!(third.stat.size, 16);
     }
 
     #[test]

@@ -237,11 +237,12 @@ The formats are the core's, beside their readers (`io::kernels::mseed::write`, `
 **What is written of a patch.**
 
 - **Dimensions** are `channel` and `time`, in either order, or `time` alone. Times are evenly spaced and run forward; SAC also takes times from a reference unknown (durations).
-- **Codes** come from the text coordinates along `channel` that a read makes (`source_id`, `network`, `station`, `location`, `seed_channel`), or where there is none from the attr of the name. A source id need not be stated; stated, it must be the one the codes make, or in version 3 one they are read from. miniSEED needs a channel code. Version 2 holds 2, 5, 2 and 3 characters of them, version 3 source ids of 63; SAC holds 8 of each code, and may lack them all.
+- **Codes** come from the text coordinates along `channel` that a read makes (`source_id`, `network`, `station`, `location`, `seed_channel`), or where there is none from the attr of the name. A source id need not be stated; stated, it must be the one the codes make, or in version 3 one they are read from. miniSEED needs a channel code stated: one of up to three characters, which may be blank along `channel`, or band, source and subsource codes such as `HH_S_F`. Version 2 holds 2, 5, 2 and 3 characters of them, version 3 source ids of 63; SAC holds 8 of each code, and may lack them all.
 - **Samples.** miniSEED holds int32, float32 and float64. Narrower integers are written as int32, and wider ones where every value fits. SAC holds float32. Integers are written where float32 holds every one exactly, as it does up to 2^24; others, and float64, where `Sac::round_samples` is set.
 
 **What is not read back.** The samples, times and codes are read as they were, but for these:
 
+- the identifier of a channel of fewer than three characters in SAC, which holds the codes alone: `HZ` of `FDSN:XX_STA_00_H_Z_` is read with `FDSN:XX_STA_00_HZ`. A `seed_channel` spelled as an identifier spells it (`H_Z_`, as dascore reads it) is written to miniSEED as the code, `HZ`;
 - channel numbers and their order: a read numbers a file's sources from 0 by station and source id;
 - grouping: miniSEED is read into a patch for each network, location and channel code, with a row a station; a source's contiguous members are read as one stretch where they share a step, an encoding and a type; members that overlap are read in pieces, every sample there;
 - sample types: integers are read as int32 in miniSEED and as float32 in SAC, and stations of one network, location and channel code whose types differ, such as int32 and float32, as one float64 patch of the same values;

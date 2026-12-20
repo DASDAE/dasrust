@@ -14,6 +14,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: a process whose `scan` or `scan_to_df` raised while its progress bar was showing no longer hangs at exit (#19).
 - Fixed: MiniSEED files of rates such as 1/60, 1/3 and 200/3 Hz are read and indexed, whatever their length (#30). The step is the fraction the file states, by factor and multiplier, as the rate or period in floating point stands for it, or as the decimal of a blockette 100's single precision, where it was the decimal of the double, which a grid has no room to count; one such channel made a whole file unreadable, as it does in dascore. A measured rate of many digits is stepped by to within a nanosecond over the trace.
 - Fixed: a MiniSEED 2 file whose station or network code is blank, named `.mseed`, `.msd` or `.miniseed`, is read without being told its format (#29). Its codes are empty.
+- Fixed: a MiniSEED channel code of one or two letters, or none, is read as the file holds it, `HZ`, `Z` or empty, in `seed_channel`, the `tag` and an index, where dascore has `H_Z_`, `Z__` and `__`. `source_id` is as before.
 
 ### Rust API
 
@@ -31,6 +32,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `Patch::hilbert`, `envelope`, `stalta`, `dft` and `idft`: dascore's methods of those names, `dft` with dascore's `output="FFT"` only.
 - `Data` and `Patch` hold complex samples, viewed as `Complex<f32>` or `Complex<f64>`, which the crate re-exports. `Element` covers them, so it no longer implies `ArrowNativeType`: name that bound beside it where it is needed.
 - Fixed: a miniSEED 2 file whose station or network code is blank reads, whatever its name; `read` said that no reader claims it (#29).
+- Fixed: a miniSEED channel code of one or two letters, or none, is read as the file holds it, as in the Python package, and written.
 - Fixed: `Error::Declined` reads as a sentence where a native reader declines a file over one of the engine's refusals (#31). The engine's message is filled, as for a miniSEED 3 file whose time grid passes the `datetime64[ns]` range; it showed the message's template and arguments. An AP Sensing file whose positions lie further apart than their integer type holds is declined for `positions whose span wraps`; it showed the refusal's Rust debug form.
 - `Patch::stft` and `istft`: dascore's methods of those names, for real data along one dimension.
 - `Patch::correlate`: dascore's method of that name, with sources among the patch's own traces.

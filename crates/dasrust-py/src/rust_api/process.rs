@@ -532,10 +532,14 @@ fn correlate<'py>(
     run(patch, |patch| patch.correlate(&dim, sources, &options))
 }
 
-/// An array of one axis: whole numbers, floats, or nanoseconds.
-fn labels_in(array: &Bound<'_, PyAny>) -> PyResult<Labels> {
+/// An array of one axis: whole numbers, floats, nanoseconds, bools or text.
+pub(super) fn labels_in(array: &Bound<'_, PyAny>) -> PyResult<Labels> {
     let kind: String = array.getattr("dtype")?.getattr("kind")?.extract()?;
     let ints = || {
+        let array = match kind.as_str() {
+            "M" | "m" => &array.call_method1("astype", (format!("{kind}8[ns]"),))?,
+            _ => array,
+        };
         array
             .call_method1("astype", ("int64",))?
             .call_method0("tolist")?
@@ -546,6 +550,8 @@ fn labels_in(array: &Bound<'_, PyAny>) -> PyResult<Labels> {
         "f" => Labels::Float(array.call_method0("tolist")?.extract()?),
         "M" => Labels::Time(ints()?),
         "m" => Labels::Duration(ints()?),
+        "b" => Labels::Bool(array.call_method0("tolist")?.extract()?),
+        "U" => Labels::Text(array.call_method0("tolist")?.extract()?),
         _ => return Err(unstated("positions")),
     })
 }

@@ -64,12 +64,23 @@ impl Stalta {
     /// holds a sample not finite or more than float64 holds. False where a
     /// window holds no sample or more than the lane has.
     pub fn of_squares<T: Sample>(&self, lane: &[T], out: &mut [T]) -> bool {
-        assert_eq!(lane.len(), out.len());
-        if self.short.min(self.long) == 0 || self.longest() > lane.len() {
+        self.of_squares_apart(lane, lane, out)
+    }
+
+    /// `of_squares` with the short windows over one lane and the long ones
+    /// over another; both are as long as `out`. Of two parts of a lane the
+    /// windows end apart: with `&x[gap..]`, `&x[..x.len() - gap]` and
+    /// `&mut out[gap..]` each sample of `out` has the short window that ends
+    /// at it and the long one that ends `gap` samples before, as in the
+    /// delayed STA/LTA.
+    pub fn of_squares_apart<T: Sample>(&self, short: &[T], long: &[T], out: &mut [T]) -> bool {
+        assert_eq!(short.len(), out.len());
+        assert_eq!(long.len(), out.len());
+        if self.short.min(self.long) == 0 || self.longest() > out.len() {
             return false;
         }
-        let mut short = Sums::<T, true>::new(lane, self.short);
-        let mut long = Sums::<T, true>::new(lane, self.long);
+        let mut short = Sums::<T, true>::new(short, self.short);
+        let mut long = Sums::<T, true>::new(long, self.long);
         // of the sums, so one division a sample
         let sizes = self.long as f64 / self.short as f64;
         for (k, out) in out.chunks_mut(MADE).enumerate() {
@@ -466,6 +477,41 @@ mod tests {
                 assert!(
                     a.is_nan() && b.is_nan() || (a - b).abs() <= bound * b,
                     "{k}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn squares_of_windows_apart() {
+        let op = Stalta {
+            short: 50,
+            long: 600,
+            scale: None,
+        };
+        let bound = (op.short + op.long + 8) as f64 * f64::EPSILON;
+        let mean = |window: &[f64]| window.iter().map(|v| v * v).sum::<f64>() / window.len() as f64;
+        // an event a million times the noise, and quieter noise after it
+        let x: Vec<f64> = (0..6000)
+            .map(|k| {
+                let noise = ((k * 7919) % 1009) as f64 / 1009.0 - 0.5;
+                noise * [1.0, 1e6, 1e-3][(k >= 2000) as usize + (k >= 2500) as usize]
+            })
+            .collect();
+        for gap in [0, 1, 51, 700, 5400] {
+            let n = x.len() - gap;
+            let mut out = vec![0.0; n];
+            assert!(op.of_squares_apart(&x[gap..], &x[..n], &mut out));
+            for (k, ratio) in out.iter().enumerate() {
+                if k + 1 < op.long {
+                    assert!(ratio.is_nan(), "{gap} {k}");
+                    continue;
+                }
+                let end = k + 1 + gap;
+                let expected = mean(&x[end - op.short..end]) / mean(&x[k + 1 - op.long..=k]);
+                assert!(
+                    (ratio - expected).abs() <= bound * expected,
+                    "{gap} {k}: {ratio} {expected}"
                 );
             }
         }

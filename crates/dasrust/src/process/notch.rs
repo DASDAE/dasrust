@@ -6,7 +6,7 @@ use dasrust_core::kernels::iir::{self, Filtfilt};
 use dasrust_core::kernels::lanes;
 use dasrust_core::kernels::ops::Float;
 use dasrust_core::units::{bounds, registry::Reads};
-use dasrust_core::values::text::{py_float, py_repr, py_tuple};
+use dasrust_core::values::text::{py_float, py_repr};
 
 use super::amount::Amount;
 use super::call::Call;
@@ -58,7 +58,8 @@ impl Patch {
                 None => given.push((dim, at)),
             }
         }
-        self.named(&given)?;
+        let named = given.iter().map(|(dim, at)| (*dim, at.clone().into()));
+        self.named(&named.collect::<Vec<_>>())?;
         let q: Amount = q.into();
         let quality = q.parts().0.float();
         let each = given.iter().map(|(dim, at)| self.notch(dim, at, quality));
@@ -67,33 +68,6 @@ impl Patch {
         let call = Call::new("notch_filter", "1.1").given("q", q.into());
         let call = (given.into_iter()).fold(call, |call, (dim, at)| call.given(dim, at.into()));
         self.processed(self.attrs(), self.coords().clone(), data, &call)
-    }
-
-    /// Refused unless every name is a dimension's, and there is one
-    /// (`get_dim_axis_value`).
-    fn named(&self, given: &[(&str, Amount)]) -> Result<()> {
-        let known = |(dim, _): &&(&str, Amount)| self.dims().iter().any(|held| held == dim);
-        if !given.iter().any(|one| known(&one)) {
-            let shown = |(dim, at): &(&str, Amount)| format!("{}: {}", py_repr(dim), at.repr());
-            let message = format!(
-                "You must specify at least one dimension name in args or kwargs. You passed the \
-                 following kwargs: {{{}}} args: () to a patch with dimensions {}",
-                given.iter().map(shown).collect::<Vec<_>>().join(", "),
-                py_tuple(self.dims())
-            );
-            return Err(refused(Kind::Parameter, message));
-        }
-        let unknown: Vec<String> = (given.iter().filter(|one| !known(one)))
-            .map(|(dim, _)| py_repr(dim))
-            .collect();
-        if !unknown.is_empty() {
-            let message = format!(
-                "The following input dimensions are not found in the patch. {{{}}}",
-                unknown.join(", ")
-            );
-            return Err(refused(Kind::PatchCoordinate, message));
-        }
-        Ok(())
     }
 
     /// The filter of a notch along a dimension.

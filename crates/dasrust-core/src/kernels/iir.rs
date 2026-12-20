@@ -13,7 +13,7 @@ use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis};
 
 use super::dense::Dense;
 use super::design::steady;
-use super::lanes::{Sample, in_blocks, laid, narrowed};
+use super::lanes::{Sample, in_blocks, laid, narrowed, width};
 use super::ops::finite;
 
 /// The samples through each filter in turn, in float64 between them and
@@ -93,7 +93,14 @@ impl Filtfilt {
         let ins: Vec<ArrayView1<'_, T>> = x.lanes(axis).into_iter().collect();
         let mut outs: Vec<ArrayViewMut1<'_, f64>> = out.lanes_mut(axis).into_iter().collect();
         let fine = in_blocks(&mut outs, LANES, x.len(), |at, block| {
-            self.block(&b, &a, &ins[at..at + block.len()], block) || any
+            let lanes = &ins[at..at + block.len()];
+            let fine = match width(lanes.len()) {
+                1 => self.block::<T, 1>(&b, &a, lanes, block),
+                2 => self.block::<T, 2>(&b, &a, lanes, block),
+                4 => self.block::<T, 4>(&b, &a, lanes, block),
+                _ => self.block::<T, LANES>(&b, &a, lanes, block),
+            };
+            fine || any
         });
         fine.then_some(out)
     }
@@ -107,7 +114,7 @@ impl Filtfilt {
 
     /// A block of lanes forward and back into `outs`; whether each lane and
     /// its result are finite.
-    fn block<T: Sample>(
+    fn block<T: Sample, const W: usize>(
         &self,
         b: &[f64],
         a: &[f64],
@@ -119,7 +126,7 @@ impl Filtfilt {
         let len = n + 2 * edge;
         let two = T::one() + T::one();
         // each lane's odd extension, in the data's float, interleaved
-        let mut line = vec![[0.0; LANES]; len];
+        let mut line = vec![[0.0; W]; len];
         for (l, x) in lanes.iter().enumerate() {
             let (first, last) = (x[0], x[n - 1]);
             let ext = (1..=edge).rev().map(|k| (two * first - x[k]).wide());
@@ -143,33 +150,33 @@ impl Filtfilt {
     }
 }
 
-/// Lanes filtered side by side.
+/// Lanes filtered side by side, where there are as many.
 const LANES: usize = 8;
 
 /// The direct form II transposed recurrence over interleaved `samples` in
 /// place, from the start states times each lane's `x0`, each operation in
 /// scipy's order.
-fn run<'a>(
+fn run<'a, const W: usize>(
     b: &[f64],
     a: &[f64],
     zi: &[f64],
-    x0: [f64; LANES],
-    samples: impl Iterator<Item = &'a mut [f64; LANES]>,
+    x0: [f64; W],
+    samples: impl Iterator<Item = &'a mut [f64; W]>,
 ) {
-    let mut z: Vec<[f64; LANES]> = zi.iter().map(|z| x0.map(|x| z * x)).collect();
+    let mut z: Vec<[f64; W]> = zi.iter().map(|z| x0.map(|x| z * x)).collect();
     let m = b.len();
     for v in samples {
         let x = *v;
-        let mut y = [0.0; LANES];
-        for l in 0..LANES {
+        let mut y = [0.0; W];
+        for l in 0..W {
             y[l] = z[0][l] + b[0] * x[l];
         }
         for k in 0..m - 2 {
-            for l in 0..LANES {
+            for l in 0..W {
                 z[k][l] = z[k + 1][l] + x[l] * b[k + 1] - y[l] * a[k + 1];
             }
         }
-        for l in 0..LANES {
+        for l in 0..W {
             z[m - 2][l] = x[l] * b[m - 1] - y[l] * a[m - 1];
         }
         *v = y;
@@ -211,6 +218,27 @@ mod tests {
         let lane = |i| out.index_axis(Axis(0), i);
         assert!(lane(0).iter().all(|v| v.is_nan()));
         assert!(lane(1).iter().all(|v| (v - 1.0).abs() < 1e-12));
+    }
+
+    #[test]
+    fn lanes_beside_others_are_filtered_as_alone() {
+        let filter = Filtfilt::of_section(1, notch(0.25, 2.0).unwrap()).expect("a notch");
+        let lanes = LANES + 3;
+        let values = (0..lanes * 20).map(|i| (i as f64 * 0.7).sin()).collect();
+        let x = ArrayD::from_shape_vec(IxDyn(&[lanes, 20]), values).expect("the lanes");
+        let of = |rows: std::ops::Range<usize>| {
+            let x = x.slice_axis(Axis(0), rows.into());
+            filter.filtered(&x).expect("finite")
+        };
+        for count in 1..=lanes {
+            let out = of(0..count);
+            for k in 0..count {
+                assert_eq!(
+                    out.index_axis(Axis(0), k),
+                    of(k..k + 1).index_axis(Axis(0), 0)
+                );
+            }
+        }
     }
 
     #[test]

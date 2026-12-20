@@ -48,8 +48,8 @@ pub use merge::{Conflict, Merge, Missing, Tolerance};
 pub use merge::{KINDS, SAMPLING_TOLERANCE};
 pub use patch::Patch;
 pub use process::{
-    Amount, Antialias, Band, Decimate, Detrend, Differentiate, Dims, Edges, Integrate, Norm,
-    Normalize, PassFilter, Resample, Taper, Trend, Window,
+    Amount, Antialias, Band, Decimate, Detrend, Dft, Differentiate, Dims, Edges, Integrate, Norm,
+    Normalize, PassFilter, Resample, Stalta, Taper, Trend, Window,
 };
 #[cfg(feature = "readers")]
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};
@@ -76,6 +76,8 @@ pub use dasrust_core::index::schema::INDEX_VERSION;
 /// How miniSEED encodes integers.
 #[cfg(feature = "readers")]
 pub use dasrust_core::io::kernels::mseed::write::Coding as MseedEncoding;
+/// The samples of an analytic signal or a spectrum.
+pub use dasrust_core::kernels::Complex;
 pub use dasrust_core::lazy::recipe::Recipe;
 pub use dasrust_core::lazy::source::Region;
 pub use dasrust_core::manager::CoordManager;

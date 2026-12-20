@@ -163,6 +163,25 @@ pub fn joined(text: &str, over: bool, others: &[&str], reads: &mut Reads) -> Opt
     print::stated(number, &units)
 }
 
+/// The units along the frequencies of a dimension in units of `text`: one
+/// over them, `Hz` for one over a second (`_get_dft_coord_units`); None
+/// where the core leaves either to pint.
+pub fn frequency(text: &str, reads: &mut Reads) -> Option<String> {
+    let held = tree::evaluate(&lex::tokens(text)?, reads)?;
+    let number = Int(1).div(held.magnitude)?;
+    let units = Terms::default().div(&held.units)?;
+    let hertz = tree::evaluate(&lex::tokens("Hz")?, reads)?.units;
+    let alike = root::dims(&units, reads)?.same(&root::dims(&hertz, reads)?);
+    if alike
+        && number
+            .mul(root::factor(&units, &hertz, reads)?)?
+            .same(Int(1))
+    {
+        return print::spelled(&hertz);
+    }
+    print::stated(number, &units)
+}
+
 /// dascore's `units_match` of two unit strings, None or "" for no units.
 pub fn matched(a: Option<&str>, b: Option<&str>, reads: &mut Reads) -> Option<bool> {
     // pint reads both before comparing, and raises on either
@@ -251,6 +270,18 @@ mod tests {
         let long = joined("10 m**0.33333333333", false, &["s"]);
         assert_eq!(long.unwrap(), "10.0 m ** 0.33333333333 * s ** 1");
         assert_eq!(joined("degC", false, &["m"]), None);
+    }
+
+    #[test]
+    fn frequencies_are_one_over_the_units() {
+        let frequency = |text| frequency(text, &mut Reads::default());
+        assert_eq!(frequency("s").unwrap(), "Hz");
+        assert_eq!(frequency("m").unwrap(), "1 / m");
+        assert_eq!(frequency("ms").unwrap(), "1 / ms");
+        assert_eq!(frequency("1/s").unwrap(), "s");
+        assert_eq!(frequency("10 m").unwrap(), "0.1 / m");
+        assert_eq!(frequency("1000 ms").unwrap(), "Hz");
+        assert_eq!(frequency("degC"), None);
     }
 
     #[test]

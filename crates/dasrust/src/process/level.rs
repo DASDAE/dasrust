@@ -4,12 +4,13 @@
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::ops::{Along, Norm as Kernel};
 use dasrust_core::kernels::{agc, lanes, missing};
-use dasrust_core::values::text::{py_repr, py_tuple};
+use dasrust_core::values::text::py_tuple;
 
-use super::along::{along, samples, whole};
+use super::along::along;
 use super::amount::Amount;
 use super::call::{Arg, Call};
-use super::{PLACED, by_float, fits, refused};
+use super::window::window;
+use super::{PLACED, by_float, refused};
 use crate::data::Data;
 use crate::error::Result;
 use crate::patch::Patch;
@@ -169,93 +170,31 @@ impl Patch {
                 return Err(refused(Kind::Value, message));
             }
             None => along(self.data(), axis, &Along::Normalize(options.norm.kernel()))?,
-            Some(window) => {
-                let window = self.window(dim, window, options)?;
-                gained(self.data(), axis, options.norm, window)?
+            Some(held) => {
+                if options.norm == Norm::Bit {
+                    let message = "normalize(norm='bit') scales each sample by its own \
+                        magnitude, so a window means nothing. Drop the window, or pick another \
+                        norm.";
+                    return Err(refused(Kind::Parameter, message));
+                }
+                let count = window(self.coords(), dim, held, options.samples, true)?;
+                let length = self.shape()[axis];
+                if options.norm == Norm::Max && count > length {
+                    let message = format!(
+                        "Window size ({count}) larger than data size ({length}) along axis {axis}"
+                    );
+                    return Err(refused(Kind::Parameter, message));
+                }
+                gained(self.data(), axis, options.norm, count)?
             }
         };
-        let window = Arg::from(options.window.as_ref());
         let call = Call::new("normalize", "1.0")
             .given("dim", dim.into())
             .option("norm", options.norm.name().into(), "l2".into())
-            .option("window", window, Arg::Null)
+            .option("window", options.window.as_ref().into(), Arg::Null)
             .option("samples", Arg::Bool(options.samples), Arg::Bool(false));
         let attrs = self.attrs().restated("data_type", "".into());
         self.processed(&attrs, self.coords().clone(), data, &call)
-    }
-
-    /// The window of a normalization, an odd number of samples so it is
-    /// centred on one (`resolve_window`).
-    fn window(&self, dim: &str, amount: &Amount, options: &Normalize) -> Result<usize> {
-        if options.norm == Norm::Bit {
-            let message = "normalize(norm='bit') scales each sample by its own magnitude, \
-                so a window means nothing. Drop the window, or pick another norm.";
-            return Err(refused(Kind::Parameter, message));
-        }
-        let (number, units) = amount.parts();
-        let counted = options.samples && units.is_none();
-        let coord = self.coords().coord(dim)?;
-        let numeric = || {
-            let message = format!("Coordinate {} holds text, not numbers.", py_repr(dim));
-            let numeric = coord.numeric();
-            numeric.ok_or_else(|| refused(Kind::Coord, message))
-        };
-        let count = match counted {
-            true => whole(number.float())?,
-            false => samples(numeric()?, dim, amount)?,
-        };
-        let length = coord.length()? as i128;
-        let shown = amount.shown();
-        if !counted && count > length {
-            let message = format!(
-                "value of {shown} with samples={count} results in a window larger than \
-                 coordinate length of {length}."
-            );
-            return Err(refused(Kind::Parameter, message));
-        }
-        if count < 1 {
-            let hint = match counted {
-                true => "Try increasing its value.".to_string(),
-                false => format!(
-                    "The value is in the units of {dim}, which is sampled every {}; increase \
-                     it, or use samples=True to give the window in samples.",
-                    super::rate::step_shown(coord)?
-                ),
-            };
-            let message = format!(
-                "Window must have at least 1 samples along each dimension. {dim} has {count} \
-                 samples. {hint}"
-            );
-            return Err(refused(Kind::Parameter, message));
-        }
-        if options.norm == Norm::Max && count > length {
-            let axis = self.coords().axis(dim)?;
-            let message =
-                format!("Window size ({count}) larger than data size ({length}) along axis {axis}");
-            return Err(refused(Kind::Parameter, message));
-        }
-        // scipy makes a weight for each sample of a window
-        let what = format!("The weights of a window of {count} samples");
-        fits(count.try_into().ok(), &what)?;
-        match (count % 2 == 1, counted) {
-            (true, _) => Ok(count as usize),
-            (false, true) => {
-                let message = format!(
-                    "Windows must hold an odd number of samples, so that one can be centered \
-                     on the sample it belongs to, but {dim} has a value of {count} samples."
-                );
-                Err(refused(Kind::Parameter, message))
-            }
-            (false, false) if count + 1 > length => {
-                let message = format!(
-                    "A window of {shown} along {dim} rounds up to {} samples to be centered, \
-                     which is longer than the {length} samples {dim} has.",
-                    count + 1
-                );
-                Err(refused(Kind::Parameter, message))
-            }
-            (false, false) => Ok(count as usize + 1),
-        }
     }
 }
 

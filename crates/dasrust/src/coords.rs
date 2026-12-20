@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use arrow_buffer::ToByteSlice;
+use arrow_buffer::{ArrowNativeType, ToByteSlice};
 use dasrust_core::coords::Coord;
 use dasrust_core::coords::build::{self, Step};
 use dasrust_core::coords::request::{self, Held, Request};
@@ -87,7 +87,11 @@ pub fn range<N: Number>(start: N, step: N, count: usize, units: Option<&str>) ->
 /// assert!(coordinate(&held, "channel")?.step()?.is_some());
 /// # Ok::<(), dasrust::Error>(())
 /// ```
-pub fn array<T: Element>(values: &[T], shape: &[usize], units: Option<&str>) -> Result<Coord> {
+pub fn array<T: Element + ArrowNativeType>(
+    values: &[T],
+    shape: &[usize],
+    units: Option<&str>,
+) -> Result<Coord> {
     stored(T::dtype(), values, shape, units)
 }
 
@@ -103,7 +107,7 @@ pub fn durations(ns: &[i64], shape: &[usize]) -> Result<Coord> {
 }
 
 /// The coordinate `get_coord` makes of these values, read as `dtype`.
-fn stored<T: Element>(
+fn stored<T: Element + ArrowNativeType>(
     dtype: DType,
     values: &[T],
     shape: &[usize],
@@ -389,7 +393,7 @@ mod tests {
 
     #[test]
     fn an_array_gives_its_labels() {
-        fn check<T: Element>(values: &[T; 3], even: bool, expected: Labels) {
+        fn check<T: Element + ArrowNativeType>(values: &[T; 3], even: bool, expected: Labels) {
             let coord = array(values, &[3], None).unwrap();
             assert_eq!(coord.labels().unwrap().dtype(), T::dtype());
             assert_eq!(coord.numeric().unwrap().evenly_sampled(), even);

@@ -14,7 +14,6 @@ use dasrust_core::kernels::sum;
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::update::{Update, drop_associated, update};
-use dasrust_core::units::{self, registry::Reads};
 use dasrust_core::values::reduce;
 use dasrust_core::values::{Column, DType, Num};
 use ndarray::ArrayD;
@@ -26,7 +25,7 @@ use super::{PLACED, refused};
 use crate::attrs::{Attrs, Value};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::patch::Patch;
 
 /// The options of `Patch::differentiate`, dascore's defaults by `Default`.
@@ -177,21 +176,7 @@ impl Patch {
     /// (`_get_data_units_from_dims`) and what it is
     /// (`_get_data_type_from_dims`).
     fn calculated(&self, axes: &[Along1], derivative: bool) -> Result<Attrs> {
-        let mut attrs = self.attrs().clone();
-        if let Some(Value::Str(held)) = attrs.get("data_units").filter(|u| **u != "".into()) {
-            let mut over = vec![];
-            for along in axes {
-                over.extend(self.coords().coord(&along.dim)?.units().cloned());
-            }
-            let over: Vec<&str> = over.iter().map(|units| &**units).collect();
-            if !over.is_empty() {
-                let joined = units::joined(held, derivative, &over, &mut Reads::default());
-                let units = joined.ok_or_else(|| Error::NeedsDascore {
-                    why: format!("the units of the data, {held}, are pint's to join"),
-                })?;
-                attrs = attrs.restated("data_units", units.into());
-            }
-        }
+        let attrs = self.attrs_along(axes.iter().map(|along| &along.dim), derivative)?;
         let kind = match attrs.get("data_type") {
             Some(Value::Str(kind)) => axes.iter().try_fold(kind.to_string(), |kind, along| {
                 calculated_type(&kind, &along.dim, derivative)

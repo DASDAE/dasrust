@@ -13,11 +13,14 @@ use std::sync::Arc;
 
 use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::{Kernel, manager, text_coord};
+use crate::coords::Coord;
 use crate::coords::build::{self, Step};
+use crate::coords::run::Run;
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
-use crate::values::{Column, CoordDType, DType, Num};
+use crate::manager::CoordManager;
+use crate::values::{Column, CoordDType, DType, Frac, Num};
 use libmseed::Samples;
 use records::{Header, Kind, Unrated, joined};
 pub use records::{codes, source_id};
@@ -299,6 +302,32 @@ impl Kernel for Mseed {
 
     fn own_keys(&self) -> bool {
         true
+    }
+
+    fn key_of(
+        &self,
+        (version, dtype): (&str, &str),
+        coords: &CoordManager,
+        number: &dyn Fn(&str) -> Option<f64>,
+    ) -> Option<String> {
+        let (Coord::Text(ids), Coord::Numeric(time)) = (
+            &coords.entry("source_id")?.coord,
+            &coords.entry("time")?.coord,
+        ) else {
+            return None;
+        };
+        let [Run::Exact(grid)] = time.runs() else {
+            return None;
+        };
+        let [network, _, location, channel] = records::spelled(&ids.text(0));
+        Some(traces::key(
+            version,
+            [&network, &location, &channel],
+            time.min().ok()?.ns_ticks()?,
+            number("sample_rate")?,
+            (grid.count as u64, Kind::of_dtype(dtype)?),
+            Frac::new(grid.num, grid.den),
+        ))
     }
 
     fn found(&self, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {

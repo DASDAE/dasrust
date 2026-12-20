@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Kind, Result};
 use crate::layout::{addressable, reach};
 use crate::values::{CoordDType, Num};
 
@@ -15,6 +15,22 @@ use crate::values::{CoordDType, Num};
 pub struct Stat {
     pub mtime_ns: i64,
     pub size: u64,
+}
+
+/// The refusal of a file that is no longer what its patch was read from, or
+/// made from an index's row of it: of another stat `now`, or gone.
+pub fn changed(path: impl std::fmt::Display, now: Option<Stat>) -> Error {
+    let msg = match now {
+        Some(_) => format!(
+            "{path} changed after the patch was read from it; read the patch again, one of a \
+             spool after the spool's `update()`."
+        ),
+        None => format!(
+            "{path} is gone since the patch was read from it; a spool leaves its patches out \
+             after the spool's `update()`."
+        ),
+    };
+    Error::text(Kind::Patch, msg)
 }
 
 /// A file's stat now, as `os.stat` gives it, or None where it cannot be.

@@ -332,6 +332,12 @@ dascore warns of a folder its walk cannot list and of hive pairs it leaves out o
 
 Test: `tests/rust_api/test_index.py::TestSkipped::test_unreadable_folder`.
 
+### A directory's changed file is refused until an update
+
+A member of a Rust API directory spool is made from its index row, its file opened when its samples are used (as dasrust's spools make theirs, "A member made from its index row describes its file as indexed"), so a file changed since it was indexed is refused with an error that names `update()`, where dascore's spool reads it as it is now. So is a SAC file that another of the same size and time has taken the place of, told by its codes. The formats whose rows do not say all a read gives, and hive folders, are read as they are now, as dascore's.
+
+Test: `tests/rust_api/test_index.py::TestMadeFromRows::test_a_file_changed_since`.
+
 ### A missing member is skipped with no warning
 
 dascore's iteration of a spool skips each member whose read raises `MissingPatchError`, warning "Skipping patch at index k (see #583): …": one a selection left with no sample, and one whose file, rewritten in its format since the index was updated, no longer holds the patch its row names, which dascore's `spool[k]` gives as "No patch remained after applying load filters; the requested range may have trimmed it to nothing." The Rust API's `iter` and `load_all` skip the same members, with no warning. Its `get` gives `Kind::MissingPatch`: dascore's message for the first, and for the second the file and the patch it no longer holds, saying to update the spool. A file of another format now, or one of several patches where the index recorded its one, is missing in neither library: dascore raises, its reader of the recorded format refusing the file or "Patch could not be uniquely resolved after applying load filters.", and the Rust API gives `Error::Declined`, saying what the file holds and what its index recorded.

@@ -3,6 +3,7 @@
 
 pub mod frame;
 pub mod live;
+pub mod made;
 pub mod names;
 pub mod order;
 pub mod positions;

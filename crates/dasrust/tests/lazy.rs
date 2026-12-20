@@ -8,7 +8,7 @@ use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 use dasrust::{
-    Attrs, Backend, CoordChange, Data, Error, Kind, Patch, Query, Ratio, Result, Samples,
+    Attrs, Backend, CoordChange, Data, Error, Kind, Patch, Query, Ratio, Region, Result, Samples,
     exact_time, labels, manager, range,
 };
 #[cfg(feature = "readers")]
@@ -120,6 +120,96 @@ fn parts_of_a_waiting_patch_wait() {
     // the parts share the one run of the patch they are of, which is held
     assert_eq!(runs.load(Ordering::SeqCst), 2);
     assert!(waiting.is_loaded());
+}
+
+/// A part of a part is a part of the patch where no step is to make that,
+/// whose other samples are not held for it; what waits is named.
+#[test]
+fn parts_of_a_part_are_taken_of_the_patch() {
+    let lazy = patch(1000).set_backend(Backend::Lazy);
+    let few = |patch: &Patch, from, to| {
+        let few = [("time", Samples::Range(Some(from), Some(to)))];
+        patch.iselect(&few).unwrap()
+    };
+    let station = [("station", Query::Glob("[AB]".into()))];
+    let twice = |patch: &Patch| {
+        let stations = patch.select(&station).unwrap();
+        few(&few(&stations, 10, 60), 5, 8)
+    };
+    let part = twice(&lazy);
+    assert_eq!(part.pending_steps(), ["select"]);
+    // (two arrays of two channels and three samples, not of a thousand)
+    assert_eq!(
+        part.working_bytes(),
+        twice(&patch(1000)).working_bytes() * 5 / 2
+    );
+    let held = |patch: &Patch| patch.view::<i32>().unwrap().to_owned();
+    assert_eq!(held(&part), held(&twice(&patch(1000))));
+    let made = twice(&lazy.demean("time").unwrap());
+    assert_eq!(made.pending_steps(), ["demean", "select", "select"]);
+    assert_eq!(
+        listed(&made),
+        listed(&twice(&patch(1000).demean("time").unwrap()))
+    );
+    assert!(patch(8).pending_steps().is_empty());
+}
+
+/// Samples that tell whether something holds them still.
+struct Held(Vec<f64>);
+
+// SAFETY: the Vec is never resized or written once shared.
+unsafe impl Region for Held {
+    fn start(&self) -> *const u8 {
+        self.0.as_ptr().cast()
+    }
+    fn size(&self) -> usize {
+        8 * self.0.len()
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// Parts of a part that waits hold no more than that part does: neither
+/// what a step made, once the part they are of is computed, nor the memory
+/// of a patch computed since they were made.
+#[test]
+fn parts_of_a_part_let_the_whole_go() {
+    let of = patch(1000).set_backend(Backend::Lazy);
+    let f64s = of.demean("time").unwrap().dtype().clone();
+    let few = |patch: &Patch, from, to| {
+        let few = [("time", Samples::Range(Some(from), Some(to)))];
+        patch.iselect(&few).unwrap()
+    };
+    for computed in [false, true] {
+        let held = Arc::new(Held((0..3000).map(f64::from).collect()));
+        let given = held.clone();
+        let (coords, attrs) = (of.coords().clone(), of.attrs().clone());
+        let whole = of.computed("given", coords, attrs, f64s.clone(), move |_| {
+            // SAFETY: nothing writes the samples.
+            unsafe { Data::in_place::<f64>(given.clone(), 0, vec![3, 1000], vec![8000, 8]) }
+        });
+        let whole = whole.unwrap();
+        let hour = few(&whole, 100, 200);
+        let minutes: Vec<Patch> = (0..4).map(|k| few(&hour, 10 * k, 10 * k + 10)).collect();
+        match computed {
+            true => whole.load().unwrap(),
+            false => hour.load().unwrap(),
+        };
+        drop(whole);
+        if computed {
+            drop(hour);
+            assert!(minutes.iter().all(Patch::is_pending));
+            minutes
+                .iter()
+                .for_each(|minute| drop(minute.load().unwrap()));
+        }
+        assert_eq!(Arc::strong_count(&held), 1);
+        for (k, minute) in minutes.iter().enumerate() {
+            let from = (100 + 10 * k) as f64;
+            assert_eq!(minute.view::<f64>().unwrap()[[1, 0]], 1000.0 + from);
+        }
+    }
 }
 
 #[test]
@@ -249,6 +339,26 @@ fn a_part_of_a_step_adds_up_as_the_step_does() {
             .unwrap();
         let part = part.iselect(&[("channel", Samples::Range(Some(0), Some(2)))]);
         listed(&part.unwrap().demean("time").unwrap())
+    };
+    assert_eq!(mean(&patch), mean(&patch.set_backend(Backend::Lazy)));
+}
+
+/// Positions of a patch are gathered into an array in the order of its
+/// axes; so are those of them that a second part takes, though they lie in
+/// a run of the patch, whose own order another sum would follow.
+#[test]
+fn a_part_of_positions_adds_up_as_at_once() {
+    let x = [0.0, 1e16, 1.0, -1e16, 1.0, 0.0, 0.0, 0.0];
+    let rows = [vec![0.0; 8], x.to_vec(), x.map(|v| -v).to_vec()].concat();
+    let data = Data::from_vec(rows, vec![3, 8]).unwrap();
+    let patch = patch(8).with_data(data).unwrap();
+    let mean = |patch: &Patch| {
+        let part = patch.transpose(&["time", "channel"]).unwrap();
+        let picked = [("time", Samples::Positions(vec![0, 2, 3, 4, 5]))];
+        let part = part.iselect(&picked).unwrap();
+        let part = part.iselect(&[("time", Samples::Range(Some(1), Some(4)))]);
+        let part = part.unwrap().demean("channel").unwrap();
+        listed(&part.demean("time").unwrap())
     };
     assert_eq!(mean(&patch), mean(&patch.set_backend(Backend::Lazy)));
 }
@@ -578,6 +688,16 @@ mod spools {
             assert_eq!(runs.load(Ordering::SeqCst), 2 * round);
             assert!(made.iter().all(|patch| patch.unwrap().is_pending()));
         }
+    }
+
+    /// So does the spool of a merge, though what it joins is in memory.
+    #[test]
+    fn a_merge_is_not_kept() {
+        let merged = spool().merge("time").unwrap();
+        let joined = merged.get(0).unwrap();
+        assert_eq!(joined.shape(), [3, 20]);
+        joined.load().unwrap();
+        assert!(joined.is_loaded() && !merged.get(0).unwrap().is_loaded());
     }
 
     /// A thread of none of the pool's makes what the pool's threads are all

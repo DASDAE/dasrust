@@ -304,7 +304,7 @@ Tests: `tests/rust_api/test_index.py::TestDeviations::test_a_directory_format_is
 
 ### Files only dascore reads are skipped
 
-A file dascore reads and no native kernel does (DASDAE, whose decoder is not run yet, a format with no kernel, a file a kernel declines or dascore alone decides) gives a directory spool no member; `skipped()` lists it, with why. A row dasrust's update made of one is not shown to the Rust API: the index records which sources a native kernel read (`sources.native`), so a file of a format a kernel reads that dasrust read with dascore's reader is skipped ("it was read by dascore's reader"). An index made before that was recorded (one of version 3, which dasrust 0.0.1 wrote) records no reader until the first update, either library's, reads each of its files again, once, and records it; until then its row of a format a kernel reads is shown, and the member of a file the kernel declines, which dascore's reader read, is missing (`Kind::MissingPatch`, saying to update the spool), skipped by `iter` and `load_all`.
+A file dascore reads and no native kernel does (DASDAE, whose decoder is not run yet, a format with no kernel, a file a kernel declines or dascore alone decides) gives a directory spool no member; `skipped()` lists it, with why. A row dasrust's update made of one is not shown to the Rust API: the index records which sources a native kernel read (`sources.native`), so a file of a format a kernel reads that dasrust read with dascore's reader is skipped ("it was read by dascore's reader").
 
 Test: `tests/rust_api/test_index.py::TestDeviations::test_files_only_dascore_reads_are_skipped`, `TestPythonRows::test_rows_of_formats_read_natively_are_members` and `::test_rows_dascore_read_are_skipped`, and `TestSchema::test_the_index_dasrust_0_0_1_wrote`.
 
@@ -752,6 +752,12 @@ Patches sharing an attr of a duration (`span=np.timedelta64(1, "s")`) merge with
 
 Test: `tests/core/test_deviations.py::TestPlanContents::test_a_shared_duration_attr_is_stated`.
 
+### A window of single samples runs down a descending dimension
+
+A patch of one sample states no step, so where such patches join others down a descending dimension, the direction is the whole stretch's alone. dascore joins the samples of a window that holds only single ones from the lowest label up and puts the descending labels over them: `distance` of `[4, 3]`, `[2]` and `[1]` in windows of 2 gives the second window the labels `[2, 1]` and the samples of `[1, 2]`. dasrust joins them down as its grid runs, as both do without a length.
+
+Tests: `tests/core/test_deviations.py::TestDescendingWindows` and `crates/dasrust/tests/merge.rs::windows_of_single_samples_run_down_their_grid`.
+
 ### Windows past an uneven run end a tick short of the next window
 
 Windows of a patch whose time holds a hole and an uneven run after it (samples 0 to 100 and 200 to 300 of the example patch, the second piece's second label a third of a step on, concatenated, then `chunk(time=0.1)`) agree as patches. Their contents do not: from the window holding the moved label on, dasrust's state no step for any window and end the next three a nanosecond before the next window's start (0.899999999 s, 0.999999999 s and 1.099999999 s past the start), where dascore's state no step for the window holding the moved label alone, 4 ms for the windows after it, and end each at its last label (0.896 s, 0.996 s and 1.096 s).
@@ -883,11 +889,11 @@ Both rebuild an index of an older version in the same file, in one write transac
 
 Tests: `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
 
-### An index is added to in place, and a newer one read where it says so
+### A newer index is read where it says so
 
-dascore builds an index of an older version again and refuses a newer one. dasrust's index records, beside its version, the oldest version that reads and writes it (`meta_data.min_reader_version`). An index of version 3, the last before the Rust API shared the file, is added to in place: the columns and the index version 4 adds, in one write transaction, its rows, row ids and first-update mark kept, so its open reads no file, and its first update reads each file again, once, to record which reader read it (above). On Windows its ids are not dascore's until that update: dasrust 0.0.1 hashed them from each path's verbatim form (`\\?\C:\data\a.h5`). The Rust API's update leaves the rows it keeps for dasrust's to read again. A file that cannot be read in that update, as one another program holds may not be on Windows, loses its rows, as a changed one does, until it changes or `update(retry_unreadable=True)` reads it. One that cannot be written, its file or folder read-only, is read as it stands, nothing added, the columns version 4 adds read as NULL. An older one is built again as dascore's is. A newer index whose `min_reader_version` is 4 or older is read and written as it is, its later columns left be, so dasrust and a newer release can share a directory; one asking a newer reader is refused (`InvalidIndexError`: "Spool index version 5 was written by a newer dasrust, which this version (index version 4) cannot read. Upgrade dasrust, or give this version its own index.").
+dascore builds an index of an older version again and refuses a newer one. dasrust's index records, beside its version, the oldest version that reads and writes it (`meta_data.min_reader_version`). An index of any earlier version is built again at its first use, as dascore's is: since version 5 a MiniSEED recording is one patch, whose key the rows of earlier versions do not hold. In a folder that cannot be written it is as none: the index is kept where that of a folder without one is, in dascore's index map, until the folder holds one this version reads. (A version that only adds columns adds them to an earlier index in place, `MIGRATES_FROM`; there is none now.) A newer index whose `min_reader_version` is 5 or older is read and written as it is, its later columns left be, so dasrust and a newer release can share a directory; one asking a newer reader is refused (`InvalidIndexError`: "Spool index version 6 was written by a newer dasrust, which this version (index version 5) cannot read. Upgrade dasrust, or give this version its own index.").
 
-Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals`, and `crates/dasrust-core/src/index/conn.rs`'s `an_index_of_version_3_is_added_to_in_place` and `a_newer_index_this_version_reads_is_read_and_written_as_it_is`.
+Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals` and `crates/dasrust-core/src/index/conn.rs`'s `a_newer_index_this_version_reads_is_read_and_written_as_it_is`.
 
 ### Two Windows paths are taken otherwise
 
@@ -954,9 +960,36 @@ Where that has too many digits for a grid, as 99.99923456789012 Hz has, it steps
 
 Of a trace both read, `step_exact` is other than dascore's where the rate stated is not the decimal of its double, or has too many digits, and so are the time coordinate's id and the patch's. The labels are dascore's to a nanosecond, but where a blockette 100 states the rate in single precision: dascore counts by the double of it, up to 6 parts in 10^8 off (3 ms over a day at 99.98 Hz). The `sample_rate` attr is dascore's, the rate in floating point.
 
-Records join into a trace where dascore joins them: where one starts within a nanosecond of where the trace's step puts it, or exactly there for a step of whole nanoseconds. Those of one rate in floating point that state others stand apart. Version 2 rounds a start to a microsecond, or 100 without a blockette 1001, so a file of a rate whose records do not start on whole ones is read as about a patch a record, by both (#45): 18.2, 30, 33.3, 99.98, 128 and 1024 Hz, for example, but not 20, 50, 62.5, 100, 200 or 1000 Hz, nor now 1/3, 20/3 or 200/3 Hz. `spool(path).chunk(time=None)` joins them.
-
 Test: `tests/io/test_mseed.py::TestRates`.
+
+### A MiniSEED recording is one patch
+
+dascore joins records into a trace where one starts within a nanosecond of where the trace's step puts it, or exactly there for a step of whole nanoseconds. Version 2 states a start to the microsecond, or to 100 without a blockette 1001, and a digitizer's clock drifts from the rate it states, so a continuous recording is often about a patch a record: a day at 99.98 Hz in records of 512 bytes is tens of thousands of patches, which `spool(path).chunk(time=None)` joins.
+
+dasrust joins them as it reads: a record goes on the recording of its source, rate and sample type that ends within half a sample of its start, and otherwise, after a gap or an overlap of more, starts one of its own. The records must state one rate: a digitizer that writes the rate it measures into each record, changing in the fifth digit, still gives a patch a record, where ObsPy joins rates less than 1e-4 apart.
+
+The patch has the first record's start, and one of two steps:
+
+- The step the file states, where the last record ends within a fifth of a step (the default `max_shift`) of where that step puts it. An ordinary file keeps its exact rate, and a label is off its record's start by what the clock has drifted since the recording's start.
+- Else the even step from the first record's start to the last record's end. A clock that drifts evenly by 5 samples in a file has its labels on its records' starts, where the stated step would leave the last ones 5 samples off, as ObsPy's are. A single jump in the records' starts is spread over the recording, its labels off by less than the jump. The attr `sample_rate` keeps the stated rate.
+
+Of 87,000 recordings in files of seismic networks, 21 had the second kind. The channels of a patch have the step of its first row: one whose own last record ends more than a fifth of a step off it is in a patch of its own. The patches of a digitizer's components, a channel code each, have one step too: a recording that needs a fitted step takes that of an earlier patch of the file with the same start, rate and number of samples, where it puts its last record's end within a fifth of a step. dascore's patches keep each record's own start.
+
+Files are never joined by a read: that is `chunk`'s, within its tolerance. It joins the files of a drifting recording as it joins dascore's patches of them, with no sample lost, and labels within 0.4 of a sample where the files drift alike. Two files that drift in opposite directions by 0.6 of a sample each were the worst measured, 0.59 of a sample off at their seam.
+
+Version 2 does not hold a step fitted so, and the Rust API's `write_mseed` refuses the patch by default: version 3 holds it, and `round_times` writes version 2 where the recording is less than half a sample off its stated rate at its end.
+
+Records are taken in the file's order: where two windows of one recording overlap, and their records could go on either, each goes on the one whose last record is the last before it in the file. Records in no order of time, which follow none before them, are joined by their times after. A recording whose records change their encoding has no `mseed_encoding`; `mseed_record_length` is the longest record's, as dascore's is of a trace.
+
+A patch's `source_patch_key` is dascore's key with the step in nanoseconds after it (`v2:XX.00.HHZ:1700000000000000000:100:8640000@10000000/1`), so its `origin_id` and `data_id` are not dascore's either. dascore's reader joins fewer records, and could have other rows by the same key: it has none by this one, nor the kernel by dascore's. For the same reason a spool set to dascore's lazy backend holds a MiniSEED patch as dasrust's lazy array, as `Patch.set_backend` does.
+
+Where the kernel leaves a file to dascore's reader, and in `dasrust.read_array`, which is dascore's, the patches and their keys are dascore's. An index records which of the two made its MiniSEED rows (`meta_data.own_keys`), as dascore's reads them all where the installed dascore is not the release dasrust is pinned to, or under `native_readers(False)`. Opened with the other, it scans those files again, once, and no others, and brings the index up to date with the directory. One in a folder that cannot be written is as none, and one is built in the index map, as for an index of an older version.
+
+A load the kernel fails, as of a record that does not unpack, is not asked of dascore's reader: it raises `InvalidFiberFileError` with the file, the record's start and place in it, and what the kernel found, where dascore raises pymseed's `MiniSEEDError`. Parts of the recording beside such a record load.
+
+Two recordings of one channel over the same window, as of a file that holds its records twice, are two rows of one patch, as dascore has records held twice.
+
+Tests: `tests/io/test_mseed.py::TestRecordings` (against ObsPy's traces, and against dascore's patches joined by `chunk`), `::TestDrift`, `::TestKeys` and `::TestRandom`. The other tests compare keys and ids with those of a dascore that writes the step after its keys (`tests/conftest.py`).
 
 ### A MiniSEED 2 file may lack a station or a network
 
@@ -966,7 +999,7 @@ Tests: `tests/io/test_mseed.py::TestWritten::test_blank_codes`, `tests/rust_api/
 
 ### A MiniSEED channel of one or two letters is the code its file holds
 
-libmseed spells a version 2 record's codes as an FDSN source identifier, whose channel is a band, a source and a subsource: `HHZ` is `H_H_Z`. dascore makes a channel code of three characters of it again, but leaves a shorter one as it is spelled, so channel `HZ` reads as `H_Z_`, `Z` as `Z__`, and a blank one as `__`, and a selection of `*Z` finds none of them. dasrust reads `HZ`, `Z` and an empty code, in either version, in `seed_channel`, the `tag` and an index. Any other identifier's channel stays as it is spelled (`HH_S_F`, or `H__Z`, whose source alone is missing), so two identifiers never read as one code. `source_id` keeps the identifier, and the key a file's patch is indexed under is dascore's, as before. Where dasrust leaves a read to dascore's reader, the code is dascore's. An index of 0.0.1 takes the new codes at its first `update()`, which reads each file again. The writers take either spelling. A SAC file holds the codes alone, and its reader, as dascore's, gives a channel `HZ` the identifier `FDSN:XX_STA_00_HZ`.
+libmseed spells a version 2 record's codes as an FDSN source identifier, whose channel is a band, a source and a subsource: `HHZ` is `H_H_Z`. dascore makes a channel code of three characters of it again, but leaves a shorter one as it is spelled, so channel `HZ` reads as `H_Z_`, `Z` as `Z__`, and a blank one as `__`, and a selection of `*Z` finds none of them. dasrust reads `HZ`, `Z` and an empty code, in either version, in `seed_channel`, the `tag` and an index. Any other identifier's channel stays as it is spelled (`HH_S_F`, or `H__Z`, whose source alone is missing), so two identifiers never read as one code. `source_id` keeps the identifier, and so does the key a file's patch is indexed under. Where dasrust leaves a read to dascore's reader, the code is dascore's. The writers take either spelling. A SAC file holds the codes alone, and its reader, as dascore's, gives a channel `HZ` the identifier `FDSN:XX_STA_00_HZ`.
 
 Tests: `tests/io/test_mseed.py::TestWritten::test_short_channels`, `crates/dasrust/tests/write.rs::a_channel_of_up_to_three_characters_is_read_back`.
 

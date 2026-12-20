@@ -579,7 +579,7 @@ impl Conn {
     /// another version rebuilt the index.
     pub fn metadata(&self) -> Result<Metadata> {
         let sql = "SELECT last_indexed_ns, patch_count, snap, max_shift, index_version, \
-                   min_reader_version, native_indexed_ns FROM meta_data";
+                   min_reader_version, native_indexed_ns, own_keys FROM meta_data";
         let (meta, version, read_by) = self.conn.query_row(sql, [], |r| {
             let meta = Metadata {
                 last_indexed_ns: r.get::<_, Option<i64>>(0)?.unwrap_or(0),
@@ -587,6 +587,7 @@ impl Conn {
                 patch_count: r.get::<_, Option<i64>>(1)?.unwrap_or(0),
                 snap: r.get::<_, Option<String>>(2)?,
                 max_shift: r.get::<_, Option<f64>>(3)?,
+                own_keys: r.get(7)?,
             };
             Ok((
                 meta,
@@ -616,6 +617,20 @@ fn older(version: i64) -> Error {
     )
 }
 
+/// Whether `path` holds an index of a version this one builds again, or
+/// with rows of other keys than the reader's `own_keys` (`Host::own_keys`),
+/// which is as none where it cannot be written.
+pub fn outdated(path: &Path, own_keys: bool) -> bool {
+    let sql = "SELECT * FROM meta_data WHERE what_is_this = ?";
+    let older = |r: &rusqlite::Row<'_>| {
+        Ok(r.get::<_, i64>("index_version")? < MIGRATES_FROM
+            || (r.get::<_, Option<bool>>("own_keys")?).is_some_and(|made| made != own_keys))
+    };
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|c| c.query_row(sql, [WHAT_IS_THIS], older))
+        .is_ok_and(|older| older)
+}
+
 /// The `meta_data` fields the read path consults.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Metadata {
@@ -625,6 +640,9 @@ pub struct Metadata {
     pub patch_count: i64,
     pub snap: Option<String>,
     pub max_shift: Option<f64>,
+    /// Whether the kernel made the rows of the format with keys of its own
+    /// (`sync::OWN_KEYS`) or dascore's reader; None where it holds none.
+    pub own_keys: Option<bool>,
 }
 
 #[cfg(test)]
@@ -678,132 +696,6 @@ mod tests {
                 [MIGRATES_FROM - 1],
             )
             .unwrap();
-    }
-
-    /// What version 4 added to version 3's schema, as its statements
-    /// spell them.
-    const SINCE_3: [&str; 6] = [
-        ", \"provisional\" INTEGER",
-        ", \"native\" INTEGER",
-        ", CHECK (provisional IS NULL OR provisional IN (0, 1))",
-        ", CHECK (native IS NULL OR native IN (0, 1))",
-        ", \"min_reader_version\" INTEGER",
-        ", \"native_indexed_ns\" INTEGER",
-    ];
-
-    /// A version 3 index at `path`, holding one source of one patch.
-    fn version_3(path: &Path) {
-        let conn = Connection::open(path).unwrap();
-        for sql in schema::create_statements() {
-            if sql.starts_with("CREATE INDEX") && sql.contains("provisional") {
-                continue;
-            }
-            let sql = SINCE_3
-                .iter()
-                .fold(sql, |sql, added| sql.replace(added, ""));
-            conn.execute_batch(&sql).unwrap();
-        }
-        conn.execute_batch(
-            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 3, 7, 0, 'null', 0.5, 0); \
-             INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a.h5'); \
-             INSERT INTO patches (patch_row, source_row, dims) VALUES (5, 1, 'time')",
-        )
-        .unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_index_of_version_3_that_cannot_be_written_is_read_as_it_stands() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = crate::tempdir::Dir::new("conn");
-        let path = dir.path().join("index.sqlite3");
-        version_3(&path);
-        let fresh = Fresh {
-            snap: "null",
-            max_shift: 0.5,
-        };
-        let before = std::fs::read(&path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
-        let mut conn = Conn::open(&path, false, &fresh).unwrap();
-        assert_eq!(conn.version, 3);
-        assert_eq!(
-            one_int(
-                &conn.conn,
-                "SELECT count(*) FROM sources WHERE native IS NULL"
-            ),
-            1
-        );
-        assert_eq!(conn.metadata().unwrap().native_indexed_ns, 0);
-        // a write is refused as the migration was, naming the index
-        let Err(e) = conn.transaction(|_| Ok(())) else {
-            panic!("a write to an index read as it stands");
-        };
-        let named = format!(
-            "Cannot write the index {}: attempt to write a readonly database",
-            path.display()
-        );
-        assert_eq!((e.kind, e.message()), (Kind::InvalidIndex, named));
-        drop(conn);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-    }
-
-    #[test]
-    fn an_index_of_version_3_is_added_to_in_place() {
-        let dir = crate::tempdir::Dir::new("conn");
-        let path = dir.path().join("index.sqlite3");
-        version_3(&path);
-        assert!(
-            !Connection::open(&path)
-                .unwrap()
-                .prepare("SELECT provisional FROM sources")
-                .is_ok()
-        );
-        let fresh = Fresh {
-            snap: "null",
-            max_shift: 0.5,
-        };
-        // read as it stands where it is not to be written, the columns 4
-        // added read as NULL, nothing added to the file
-        let read = Conn::open(&path, true, &fresh).unwrap();
-        assert_eq!(read.version, 3);
-        let sql = "SELECT provisional IS NULL AND native IS NULL FROM sources";
-        assert_eq!(one_int(&read.conn, sql), 1);
-        drop(read);
-        assert!(
-            !Connection::open(&path)
-                .unwrap()
-                .prepare("SELECT provisional FROM sources")
-                .is_ok()
-        );
-        let conn = Conn::open(&path, false, &fresh).unwrap();
-        assert_eq!(conn.version, INDEX_VERSION);
-        let c = &conn.conn;
-        assert_eq!(
-            one_int(c, "SELECT index_version FROM meta_data"),
-            INDEX_VERSION
-        );
-        assert_eq!(
-            one_int(c, "SELECT min_reader_version FROM meta_data"),
-            MIN_READER_VERSION
-        );
-        // its rows and its mark kept
-        assert_eq!(one_int(c, "SELECT last_indexed_ns FROM meta_data"), 7);
-        assert_eq!(one_int(c, "SELECT patch_row FROM patches"), 5);
-        assert_eq!(
-            one_int(c, "SELECT count(*) FROM sources WHERE provisional IS NULL"),
-            1
-        );
-        let sql = "SELECT count(*) FROM sqlite_master WHERE name = 'idx_sources_provisional'";
-        assert_eq!(one_int(c, sql), 1);
-        // the flags it gains are checked as a new index checks them
-        let refused = c.execute("UPDATE sources SET provisional = 2", []);
-        assert!(refused.is_err());
-        drop(conn);
-        assert_eq!(
-            Conn::open(&path, true, &fresh).unwrap().version,
-            INDEX_VERSION
-        );
     }
 
     #[test]

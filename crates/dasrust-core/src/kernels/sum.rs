@@ -4,16 +4,22 @@
 //! across rows is summed in order from its first sample, as numpy adds
 //! one row into the next.
 
-use std::ops::Range;
+use std::ops::{Neg, Range};
 
 use ndarray::{ArrayView1, ArrayViewD};
+use num_traits::Zero;
 
 use super::lanes::{Sample, k_order};
 
 const BLOCK: usize = 128;
 
+/// What is summed: a number, or one of each of several lanes.
+pub trait Term: Copy + Zero + Neg<Output = Self> {}
+
+impl<T: Copy + Zero + Neg<Output = T>> Term for T {}
+
 /// numpy's pairwise sum of contiguous values.
-pub fn pairwise<T: Sample>(values: &[T]) -> T {
+pub fn pairwise<T: Term>(values: &[T]) -> T {
     let n = values.len();
     if n < 8 {
         return values.iter().fold(-T::zero(), |acc, &x| acc + x);
@@ -44,7 +50,7 @@ fn halved(n: usize) -> usize {
 
 /// `pairwise` of `f` of each of these places, which holds no more than a
 /// block of them at a time.
-pub fn pairwise_of<T: Sample>(at: Range<usize>, f: &impl Fn(usize) -> T) -> T {
+pub fn pairwise_of<T: Term>(at: Range<usize>, f: &impl Fn(usize) -> T) -> T {
     let n = at.len();
     if n <= BLOCK {
         let mut held = [T::zero(); BLOCK];
@@ -83,14 +89,19 @@ impl Order {
     }
 }
 
+/// The sum of `f` of each of `n` places, in numpy's order.
+pub fn of<T: Term>(n: usize, order: Order, f: &impl Fn(usize) -> T) -> T {
+    match order {
+        Order::InOrder => (0..n).fold(T::zero(), |acc, k| acc + f(k)),
+        Order::Pairwise => T::zero() + pairwise_of(0..n, f),
+    }
+}
+
 /// The sum of `f` of each sample of a lane, in numpy's order.
 pub fn lane_of<T: Sample>(lane: ArrayView1<'_, T>, order: Order, f: impl Fn(T) -> T) -> T {
-    match (order, lane.as_slice()) {
-        (Order::InOrder, _) => lane.iter().fold(T::zero(), |acc, &x| acc + f(x)),
-        (Order::Pairwise, Some(values)) => {
-            T::zero() + pairwise_of(0..values.len(), &|k| f(values[k]))
-        }
-        (Order::Pairwise, None) => T::zero() + pairwise_of(0..lane.len(), &|k| f(lane[k])),
+    match lane.as_slice() {
+        Some(values) => of(values.len(), order, &|k| f(values[k])),
+        None => of(lane.len(), order, &|k| f(lane[k])),
     }
 }
 

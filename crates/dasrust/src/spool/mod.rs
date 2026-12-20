@@ -387,7 +387,9 @@ impl Spool {
     /// The spool of the members merged along `dim` by these options
     /// (`Spool.chunk(dim=None, ...)`): an output each stretch of members that
     /// touch or overlap along it, of one kind and with equal other
-    /// coordinates, in the planner's order. It plans over the rows the view
+    /// coordinates, in the planner's order; with a `Merge::length`, one each
+    /// window of a stretch, its last and shorter one with `keep_partial`
+    /// alone, the next stretch's windows from its first sample. It plans over the rows the view
     /// presents under its selections, as dascore's spool plans over its
     /// frame, those a selection emptied left out, and refuses here what
     /// dascore refuses when planning. Each output is assembled when a read

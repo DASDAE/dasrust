@@ -527,7 +527,7 @@ fn a_directory_merges_as_a_spool_of_its_members_does() {
 
 #[test]
 fn the_index_version_is_the_one_dasrusts_python_writes() {
-    assert_eq!(dasrust::INDEX_VERSION, 4);
+    assert_eq!(dasrust::INDEX_VERSION, 5);
 }
 
 #[test]
@@ -594,6 +594,29 @@ fn an_update_keeps_the_decode_the_open_adopted() {
         }
         assert_eq!(Spool::open_with(&dir, again).unwrap().scanned(), 0);
     }
+}
+
+#[test]
+fn an_index_is_kept_where_the_open_says() {
+    let dir = directory("elsewhere");
+    let maps = dir.with_file_name("dasrust-index-elsewhere-maps");
+    let _ = fs::remove_dir_all(&maps);
+    fs::create_dir(&maps).unwrap();
+    let path = maps.join("kept.sqlite3");
+    let plain = Open::default().map_dir(&maps);
+    let how = plain.clone().index_path(&path);
+    let spool = Spool::open_with(&dir, &how).unwrap();
+    assert_eq!((spool.len().unwrap(), spool.scanned()), (3, 4));
+    assert!(path.exists() && !dir.join(INDEX).exists());
+    sac(&dir.join("new.sac"), b"CCC     ", 40);
+    let spool = spool.update().unwrap();
+    assert_eq!((spool.len().unwrap(), spool.scanned()), (4, 1));
+    // found again, told of it or by the map that notes it
+    for how in [&how, &plain] {
+        let again = Spool::open_with(&dir, how).unwrap();
+        assert_eq!((again.len().unwrap(), again.scanned()), (4, 0));
+    }
+    assert!(!dir.join(INDEX).exists());
 }
 
 #[cfg(unix)]

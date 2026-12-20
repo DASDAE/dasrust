@@ -19,7 +19,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 /// A directory opened as a Rust spool, its index where `map_dir` (dascore's
-/// `directory_index_map_dir`) puts it, and updated where `update`, then put
+/// `directory_index_map_dir`) or `index_path` puts it, and updated where
+/// `update`, then put
 /// through `steps`, each `(queries, samples)`, then through `after`, as the
 /// `spool` hook takes them: how many members it holds (`len`), each loaded
 /// where `members` (else none), the files the root spool skipped as (path,
@@ -27,7 +28,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// the `spool` hook's `members`), its members as the `spool` hook gives
 /// them. A refusal is raised.
 #[pyfunction]
-#[pyo3(signature = (directory, steps, members, map_dir=None, after=None, answers=None, update=false))]
+#[pyo3(signature = (directory, steps, members, map_dir=None, after=None, answers=None, update=false, index_path=None))]
 #[allow(clippy::too_many_arguments)]
 fn open_spool<'py>(
     py: Python<'py>,
@@ -38,8 +39,10 @@ fn open_spool<'py>(
     after: Option<&Bound<'py, PyList>>,
     answers: Option<&str>,
     update: bool,
+    index_path: Option<PathBuf>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let how = map_dir.map_or_else(Open::default, |dir| Open::default().map_dir(dir));
+    let mut how = Open::default();
+    (how.map_dir, how.index_path) = (map_dir, index_path);
     let opened = py.detach(|| {
         let opened = Spool::open_with(&directory, &how)?;
         match update {

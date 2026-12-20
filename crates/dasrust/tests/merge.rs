@@ -7,8 +7,8 @@
 
 use dasrust::{
     Attrs, Conflict, Data, End, Error, Kind, Label, Labels, MAX_SHIFT, Merge, Missing, Patch,
-    Query, Range, Ratio, Result, Samples, Spool, Tolerance, Value, coordinate, exact_time, labels,
-    manager, range,
+    Query, Range, Ratio, Result, Samples, Spool, Tolerance, Value, array, coordinate, exact_time,
+    labels, manager, range,
 };
 
 const T0: i64 = 1_700_000_000_000_000_000;
@@ -1029,6 +1029,48 @@ fn windows_are_cut_of_what_joins() {
         panic!("a length past nanoseconds");
     };
     assert_eq!(error.kind(), Some(Kind::Parameter));
+}
+
+/// Samples alone, stating no step, joined down a dimension keep their
+/// labels in windows too, as do the labels riding them.
+#[test]
+fn windows_of_single_samples_run_down_their_grid() {
+    let one = |held: &[f64]| {
+        let names: Vec<String> = held.iter().map(|x| format!("M{x}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let coords = vec![
+            ("distance", None, array(held, &[held.len()], None).unwrap()),
+            ("mark", Some("distance"), labels(&names).unwrap()),
+        ];
+        let coords = manager(&["distance"], coords).unwrap();
+        let held: Vec<f32> = held.iter().map(|&x| x as f32).collect();
+        let data = Data::from_vec(held.clone(), vec![held.len()]).unwrap();
+        Patch::new(data, coords, Attrs::new()).unwrap()
+    };
+    let spool = Spool::new([one(&[2.0]), one(&[5.0, 4.0, 3.0]), one(&[1.0])]).unwrap();
+    let held = |options: &Merge| -> Vec<(Vec<f32>, Vec<f64>, String)> {
+        let merged = spool.merge_with("distance", options).unwrap();
+        let each = |made: Result<Patch>| {
+            let patch = made.unwrap();
+            let labels = |name| patch.coordinate(name).unwrap().labels().unwrap().unwrap();
+            let (Labels::Float(at), Labels::Text(marks)) = (labels("distance"), labels("mark"))
+            else {
+                panic!("numbers and text");
+            };
+            (samples(&patch), at, marks.concat())
+        };
+        merged.iter().map(each).collect()
+    };
+    let down = |labels: &[f64]| {
+        let marks = labels.iter().map(|x| format!("M{x}")).collect();
+        let held = labels.iter().map(|&x| x as f32).collect();
+        (held, labels.to_vec(), marks)
+    };
+    let whole = [down(&[5.0, 4.0, 3.0, 2.0, 1.0])];
+    assert_eq!(held(&Merge::default()), whole);
+    let windows = Merge::default().length(2.0).overlap(1.0);
+    let cut = [[5.0, 4.0], [4.0, 3.0], [3.0, 2.0], [2.0, 1.0]].map(|x| down(&x));
+    assert_eq!(held(&windows), cut);
 }
 
 /// Text is refused as the planner refuses it, not cut by its labels.

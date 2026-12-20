@@ -132,7 +132,7 @@ pub enum Indexer {
 impl Indexer {
     /// This indexer taken again by `then`, on the samples it kept; a span
     /// keeping none is `0..0`, as `compose_indexers` gives it.
-    fn then(&self, then: &Indexer) -> Indexer {
+    pub(crate) fn then(&self, then: &Indexer) -> Indexer {
         match (self, then) {
             (Indexer::Span(_), Indexer::Span(b)) if b.is_empty() => Indexer::Span(0..0),
             (Indexer::Span(a), Indexer::Span(b)) => {

@@ -45,14 +45,16 @@ MSEED, SAC = (
 # Those of which dascore's first patch is a part of dasrust's.
 JOINED = {*FILES[0].JOINED, *FILES[0].OVERLAPPING}
 # Those of them a version does not hold: text, and in version 2 a year and
-# codes past its fields; in SAC a code not ASCII. And a source held twice over
-# a window, whose rows are of one id.
+# codes past its fields, and a start whose microsecond the C library refuses;
+# in SAC a code not ASCII. And a source held twice over a window, whose rows
+# are of one id.
 TWICE = {"repeated", "repeated_record", "repeated_records"}
 REFUSED = {
     ("miniSEED", 2): {
         "v2_text",
         "v3_text",
         "year_1678",
+        "after_nsterror_v3",
         "extended_ids",
         *TWICE,
     },
@@ -60,10 +62,10 @@ REFUSED = {
     ("SAC", 6): {"padded_text"},
     ("SAC", 7): {"padded_text"},
 }
-# Those whose times it holds to a hundredth of a step: a rate of 33.3333 Hz, a
-# start between two microseconds and a step of a third of a second.
+# Those whose times it holds to a hundredth of a step: a rate of 33.3333 Hz
+# and a step of a third of a second.
 NEAR = {
-    ("miniSEED", 2): {"uneven_rate", "after_nsterror_v3"},
+    ("miniSEED", 2): {"uneven_rate"},
     ("SAC", 6): {"v7_big", "v7_little"},
 }
 

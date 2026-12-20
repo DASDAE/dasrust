@@ -86,7 +86,7 @@ impl Write for Named<'_> {
 /// Where a path leads: the file a link names, there or not, not the link;
 /// refused where something else than a file is there.
 fn place(path: &Path) -> io::Result<PathBuf> {
-    let place = match fs::canonicalize(path) {
+    let place = match dasrust_core::path::canonical(path) {
         Ok(place) => place,
         Err(e) if e.kind() == ErrorKind::NotFound => match fs::read_link(path) {
             Ok(to) => return place(&path.with_file_name("").join(to)),

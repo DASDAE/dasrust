@@ -7,9 +7,9 @@
 
 use ndarray::{ArrayD, ArrayViewD, Zip};
 
-use super::correlate::{Correlation, correlated};
+use super::correlate::Correlation;
 use super::edges::Mode;
-use super::lanes::Sample;
+use super::lanes::{Sample, all_finite, laid};
 use super::ops::{Norm, Reduction};
 use super::windows::{self, Windows};
 
@@ -22,14 +22,17 @@ pub fn scaled<T: Sample>(
     norm: Norm,
     window: usize,
 ) -> Option<ArrayD<T>> {
-    let filled = x.mapv(|v| if v.is_finite() { v.abs() } else { T::zero() });
-    let norms = match norm {
+    let powers = |of: fn(T) -> T| mapped(x, |v| if v.is_finite() { of(v) } else { T::zero() });
+    let mut out = match norm {
         Norm::Bit => return None,
-        Norm::Max => extremes(&filled.view(), axis, window)?,
-        Norm::L1 => means(x, &filled, axis, window)?,
-        Norm::L2 => means(x, &filled.mapv(|v| v * v), axis, window)?.mapv(T::sqrt),
+        Norm::Max => extremes(&powers(T::abs).view(), axis, window)?,
+        Norm::L1 => means(x, powers(T::abs), axis, window)?,
+        Norm::L2 => {
+            let mut means = means(x, powers(|v| v * v), axis, window)?;
+            means.mapv_inplace(T::sqrt);
+            means
+        }
     };
-    let mut out = norms;
     Zip::from(&mut out).and(x).for_each(|o, &v| {
         // a mean of zeros can come a hair below zero
         let divisor = if *o <= T::zero() { T::one() } else { *o };
@@ -38,41 +41,57 @@ pub fn scaled<T: Sample>(
     Some(out)
 }
 
-/// The mean of the finite samples' `powers` in the window of each sample.
+/// `f` of each sample, C-ordered.
+fn mapped<T: Sample>(x: &ArrayViewD<'_, T>, f: impl Fn(T) -> T) -> ArrayD<T> {
+    let order: Vec<usize> = (0..x.ndim()).collect();
+    let mut out = laid(x.shape(), &order);
+    Zip::from(&mut out).and(x).for_each(|o, &v| *o = f(v));
+    out
+}
+
+/// The mean of the finite samples' `powers` in the window of each sample,
+/// in their place.
 fn means<T: Sample>(
     x: &ArrayViewD<'_, T>,
-    powers: &ArrayD<T>,
+    mut powers: ArrayD<T>,
     axis: usize,
     window: usize,
 ) -> Option<ArrayD<T>> {
-    let weight = T::narrow(1.0 / window as f64).wide();
-    let passes = [Correlation {
+    if x.is_empty() {
+        return None;
+    }
+    let pass = Correlation {
         axis,
-        weights: vec![weight; window],
+        weights: vec![T::narrow(1.0 / window as f64).wide(); window],
         mode: Mode::Reflect,
         cval: 0.0,
         ends: None,
-    }];
+    };
+    let summed = |mut of: ArrayD<T>| pass.run(None, &mut of.view_mut()).then_some(of);
     let marked = |test: &dyn Fn(T) -> bool, of: &ArrayViewD<'_, T>| {
-        let marks = of.mapv(|v| if test(v) { T::one() } else { T::zero() });
-        correlated(&passes, &marks.view())
+        summed(mapped(of, |v| if test(v) { T::one() } else { T::zero() }))
     };
     // a power past the data's float takes the mean of its windows with it
     let past = |v: T| v.is_infinite();
     let mut out = if powers.iter().any(|&v| past(v)) {
-        let held = powers.mapv(|v| if past(v) { T::zero() } else { v });
-        let mut out = correlated(&passes, &held.view())?;
-        Zip::from(&mut out)
-            .and(&marked(&past, &powers.view())?)
-            .for_each(|sum, &over| {
-                if over > T::zero() {
-                    *sum = T::infinity();
-                }
-            });
+        let over = marked(&past, &powers.view())?;
+        powers.mapv_inplace(|v| if past(v) { T::zero() } else { v });
+        let mut out = summed(powers)?;
+        Zip::from(&mut out).and(&over).for_each(|sum, &over| {
+            if over > T::zero() {
+                *sum = T::infinity();
+            }
+        });
         out
     } else {
-        correlated(&passes, &powers.view())?
+        summed(powers)?
     };
+    if all_finite(x) {
+        // every window is full, as that of one sample and its reflections
+        let count: T = *summed(ArrayD::ones(vec![1; x.ndim()]))?.first()?;
+        out.mapv_inplace(|sum| sum / count);
+        return Some(out);
+    }
     let counts = marked(&|v| v.is_finite(), x)?;
     Zip::from(&mut out).and(&counts).for_each(|sum, &count| {
         // a window of no samples sums to zero as well
@@ -122,6 +141,28 @@ mod tests {
             assert!((got - x / mean).abs() < 1e-15);
         }
         assert!(scaled(&x.view(), 1, Norm::Bit, 3).is_none());
+    }
+
+    #[test]
+    fn full_windows_count_the_same_at_any_length() {
+        for window in [1usize, 3, 5, 7, 51] {
+            let pass = Correlation {
+                axis: 0,
+                weights: vec![1.0 / window as f64; window],
+                mode: Mode::Reflect,
+                cval: 0.0,
+                ends: None,
+            };
+            let count = |shape: [usize; 2]| {
+                let mut ones = ArrayD::<f64>::ones(&shape[..]);
+                assert!(pass.run(None, &mut ones.view_mut()));
+                ones
+            };
+            let full = count([1, 1])[[0, 0]];
+            for shape in [[window, 1], [1, 40], [60, 3], [60, 40]] {
+                assert!(count(shape).iter().all(|c| *c == full), "{window}");
+            }
+        }
     }
 
     #[test]

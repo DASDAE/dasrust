@@ -8,20 +8,12 @@
 //! bit. Float32 data run through float64 sections as scipy
 //! runs them: extended in float32, filtered in float64, the result cast
 //! back to float32 as dascore casts it.
-//!
-//! The recurrence waits on its own last result at every sample, so a lane
-//! alone runs no faster than scipy's loop. The engine runs `LANES` lanes
-//! side by side instead, their samples interleaved, so each step is one
-//! vector operation over the lanes and no lane waits on another.
 
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis};
 
 use super::design::steady;
-use super::lanes::{Sample, in_blocks, laid, width};
-use super::ops::finite;
-
-/// Lanes filtered side by side, where there are as many.
-const LANES: usize = 8;
+use super::lanes::{Sample, laid};
+use super::recursive::{self, Recurrence};
 
 /// Second-order sections and how they are run.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,9 +29,6 @@ pub struct Sections {
     /// sections run on either.
     pub single: bool,
 }
-
-/// Each section's two states, a lane's beside each other lane's.
-type States<T, const W: usize> = Vec<[[T; W]; 2]>;
 
 /// The samples of odd extension at each end `sosfiltfilt` runs sections
 /// over: three times their taps, two a section and one, less the
@@ -69,7 +58,7 @@ impl Sections {
     /// Whether a lane of `n` samples is one these sections run on: forward
     /// and back, longer than its extension (scipy refuses others).
     pub fn fits(&self, n: usize) -> bool {
-        n > 0 && (self.start.is_none() || n > self.edge)
+        n > 0 && (self.start.is_none() || n > self.edge && self.edge > 0)
     }
 
     /// Whether the sections run on data of `T`: float32 sections on
@@ -80,7 +69,8 @@ impl Sections {
 
     /// The lanes of `x` along `axis` filtered, laid out as scipy lays its
     /// result (the other axes in order, the filtered one innermost); None
-    /// where a lane is not finite (scipy's to run) or does not fit.
+    /// where a lane's results are not finite (scipy's to run) or it does
+    /// not fit.
     pub fn filtered<T: Sample>(&self, x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<T>> {
         self.made(x, axis, false)
     }
@@ -96,219 +86,80 @@ impl Sections {
         let mut out = laid(x.shape(), &axes);
         let ins: Vec<ArrayView1<'_, T>> = x.lanes(Axis(axis)).into_iter().collect();
         let mut outs: Vec<ArrayViewMut1<'_, T>> = out.lanes_mut(Axis(axis)).into_iter().collect();
-        let fine = in_blocks(&mut outs, LANES, x.len(), |at, block| {
-            let Some(buffer) = self.run(&ins[at..at + block.len()], any) else {
-                return false;
-            };
-            buffer.scatter(self.reach(), block);
-            true
-        });
-        fine.then_some(out)
+        self.run(Some(&ins), &mut outs, any).then_some(out)
     }
 
-    /// The lanes of `x` along `axis` filtered in place; false where one is
-    /// not finite or does not fit, `x` then part written.
+    /// The lanes of `x` along `axis` filtered in place; false where one's
+    /// results are not finite or it does not fit, `x` then part written.
     pub fn filter_in_place<T: Sample>(&self, x: &mut ArrayViewMutD<'_, T>, axis: usize) -> bool {
-        let len = x.len();
         let mut lanes: Vec<ArrayViewMut1<'_, T>> = x.lanes_mut(Axis(axis)).into_iter().collect();
-        in_blocks(&mut lanes, LANES, len, |_, block| {
-            let views: Vec<ArrayView1<'_, T>> = block.iter().map(|l| l.view()).collect();
-            let Some(buffer) = self.run(&views, false) else {
-                return false;
-            };
-            drop(views);
-            buffer.scatter(self.reach(), block);
-            true
-        })
+        self.run(None, &mut lanes, false)
     }
 
-    /// A block of lanes filtered, in float64 where the sections are and
-    /// the data float32; None where a lane is not finite (unless `any` may
-    /// be) or does not fit, or the sections do not run on the data.
-    fn run<T: Sample>(&self, lanes: &[ArrayView1<'_, T>], any: bool) -> Option<Buffer<T>> {
-        let runs = self.runs_on::<T>() && (any || lanes.iter().all(|lane| finite(*lane)));
-        if !runs {
-            return None;
-        }
-        if !self.single && size_of::<T>() == 4 {
-            let mut buffer = vec![];
-            return self
-                .block(lanes, &mut buffer)
-                .then_some(Buffer::Double(buffer));
-        }
-        let mut buffer = vec![];
-        self.block(lanes, &mut buffer)
-            .then_some(Buffer::Data(buffer))
-    }
-
-    /// A block of lanes extended in their float `T` and filtered in `C`
-    /// into `buffer`, their samples interleaved (a sample of each lane in
-    /// turn); false where a lane does not fit.
-    fn block<T: Sample, C: Sample>(
+    /// `recursive::filtered` in the sections' float; false too where a lane
+    /// does not fit, or the sections do not run on the data.
+    fn run<T: Sample>(
         &self,
-        lanes: &[ArrayView1<'_, T>],
-        buffer: &mut Vec<C>,
+        ins: Option<&[ArrayView1<'_, T>]>,
+        outs: &mut [ArrayViewMut1<'_, T>],
+        any: bool,
     ) -> bool {
-        let n = lanes[0].len();
-        if !self.fits(n) {
+        if !self.runs_on::<T>() || outs.first().is_some_and(|lane| !self.fits(lane.len())) {
             return false;
         }
-        let edge = self.reach();
-        let len = n + 2 * edge;
-        let wide = width(lanes.len());
-        buffer.resize(len * wide, C::zero());
-        let two = T::one() + T::one();
-        let up = |v: T| C::narrow(v.wide());
-        for (g, x) in lanes.iter().enumerate() {
-            let (first, last) = (x[0], x[n - 1]);
-            for j in 0..edge {
-                buffer[j * wide + g] = up(two * first - x[edge - j]);
-                buffer[(edge + n + j) * wide + g] = up(two * last - x[n - 2 - j]);
-            }
-            for (k, &v) in x.iter().enumerate() {
-                buffer[(edge + k) * wide + g] = up(v);
-            }
+        let back = self.start.as_ref().map(|_| self.edge);
+        match self.single {
+            true => recursive::filtered(&self.cascade::<T>(), back, ins, outs, any),
+            false => recursive::filtered(&self.cascade::<f64>(), back, ins, outs, any),
         }
-        let sections: Vec<[C; 5]> = (self.coefficients.iter())
-            .map(|c| c.map(C::narrow))
-            .collect();
-        let start: Option<Vec<[C; 2]>> =
-            (self.start.as_ref()).map(|s| s.iter().map(|z| z.map(C::narrow)).collect());
-        passes(&sections, start.as_deref(), buffer, wide);
-        true
     }
 
-    /// The samples of odd extension at each end as run: none from rest.
-    fn reach(&self) -> usize {
-        match self.start {
-            Some(_) => self.edge,
-            None => 0,
+    fn cascade<C: Sample>(&self) -> Cascade<C> {
+        let rest = || vec![[0.0; 2]; self.coefficients.len()];
+        let start = self.start.clone().unwrap_or_else(rest);
+        Cascade {
+            sections: (self.coefficients.iter())
+                .map(|c| c.map(C::narrow))
+                .collect(),
+            start: start.iter().map(|z| z.map(C::narrow)).collect(),
         }
     }
 }
 
-/// A block of lanes filtered, their samples interleaved: in the data's
-/// float, or in float64.
-enum Buffer<T> {
-    Data(Vec<T>),
-    Double(Vec<f64>),
+/// Sections in the float they run in, and the start state of each.
+struct Cascade<C> {
+    sections: Vec<[C; 5]>,
+    start: Vec<[C; 2]>,
 }
 
-impl<T: Sample> Buffer<T> {
-    /// The lanes' filtered samples, past the `edge` of extension, written
-    /// out in their float.
-    fn scatter(&self, edge: usize, block: &mut [ArrayViewMut1<'_, T>]) {
-        match self {
-            Buffer::Data(buffer) => scattered(buffer, edge, block),
-            Buffer::Double(buffer) => scattered(buffer, edge, block),
-        }
-    }
-}
+impl<C: Sample> Recurrence<C> for Cascade<C> {
+    /// Each section's two states, a lane's beside each other lane's.
+    type State<const W: usize> = Vec<[[C; W]; 2]>;
 
-fn scattered<T: Sample, C: Sample>(buffer: &[C], edge: usize, block: &mut [ArrayViewMut1<'_, T>]) {
-    let wide = width(block.len());
-    for (g, lane) in block.iter_mut().enumerate() {
-        for (k, o) in lane.iter_mut().enumerate() {
-            *o = T::narrow(buffer[(edge + k) * wide + g].wide());
-        }
+    fn state<const W: usize>(&self, first: [C; W]) -> Self::State<W> {
+        let of = |z: &[C; 2]| z.map(|z| first.map(|v| z * v));
+        self.start.iter().map(of).collect()
     }
-}
 
-/// The interleaved lanes run forward, from each section's start state
-/// times each lane's first sample, then, where there is a start, back from
-/// it times each lane's last result; from rest, once forward. In the
-/// processor's wider vectors where it has them.
-fn passes<T: Sample>(sections: &[[T; 5]], start: Option<&[[T; 2]]>, buffer: &mut [T], wide: usize) {
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        /// `run` compiled for AVX2.
-        #[target_feature(enable = "avx2")]
-        fn avx2<T: Sample>(
-            sections: &[[T; 5]],
-            start: Option<&[[T; 2]]>,
-            buffer: &mut [T],
-            wide: usize,
-        ) {
-            run(sections, start, buffer, wide);
-        }
-        // SAFETY: the processor has AVX2.
-        return unsafe { avx2(sections, start, buffer, wide) };
-    }
+    /// A sample of each lane through every section in turn (transposed
+    /// direct form II), each operation in scipy's order.
     #[inline(always)]
-    fn run<T: Sample>(
-        sections: &[[T; 5]],
-        start: Option<&[[T; 2]]>,
-        buffer: &mut [T],
-        wide: usize,
-    ) {
-        match wide {
-            1 => across::<T, 1>(sections, start, buffer),
-            2 => across::<T, 2>(sections, start, buffer),
-            4 => across::<T, 4>(sections, start, buffer),
-            _ => across::<T, LANES>(sections, start, buffer),
+    fn step<const W: usize>(&self, state: &mut Self::State<W>, row: &mut [C; W]) {
+        for (c, [z0, z1]) in self.sections.iter().zip(state) {
+            let mut made = [C::zero(); W];
+            for g in 0..W {
+                made[g] = c[0] * row[g] + z0[g];
+                z0[g] = c[1] * row[g] - c[3] * made[g] + z1[g];
+                z1[g] = c[2] * row[g] - c[4] * made[g];
+            }
+            *row = made;
         }
     }
-    run(sections, start, buffer, wide);
-}
-
-/// `passes` over rows of `W` lanes.
-#[inline(always)]
-fn across<T: Sample, const W: usize>(
-    sections: &[[T; 5]],
-    start: Option<&[[T; 2]]>,
-    buffer: &mut [T],
-) {
-    let rows = buffer.as_chunks_mut::<W>().0;
-    let mut state = states(sections.len(), start, rows[0]);
-    for row in rows.iter_mut() {
-        step(sections, &mut state, row);
-    }
-    if start.is_some() {
-        let mut state = states(sections.len(), start, rows[rows.len() - 1]);
-        for row in rows.iter_mut().rev() {
-            step(sections, &mut state, row);
-        }
-    }
-}
-
-/// Each section's states: its start state times each lane's sample `at`,
-/// or rest.
-fn states<T: Sample, const W: usize>(
-    n: usize,
-    start: Option<&[[T; 2]]>,
-    at: [T; W],
-) -> States<T, W> {
-    match start {
-        Some(start) => (start.iter())
-            .map(|z| [at.map(|v| z[0] * v), at.map(|v| z[1] * v)])
-            .collect(),
-        None => vec![[[T::zero(); W]; 2]; n],
-    }
-}
-
-/// A sample of each lane through every section in turn (transposed direct
-/// form II), each operation in scipy's order.
-#[inline(always)]
-fn step<T: Sample, const W: usize>(
-    sections: &[[T; 5]],
-    state: &mut States<T, W>,
-    row: &mut [T; W],
-) {
-    let mut current = *row;
-    for (c, [z0, z1]) in sections.iter().zip(state.iter_mut()) {
-        let mut made = [T::zero(); W];
-        for g in 0..W {
-            made[g] = c[0] * current[g] + z0[g];
-            z0[g] = c[1] * current[g] - c[3] * made[g] + z1[g];
-            z1[g] = c[2] * current[g] - c[4] * made[g];
-        }
-        current = made;
-    }
-    *row = current;
 }
 
 #[cfg(test)]
 mod tests {
+    use super::recursive::LANES;
     use super::*;
     use ndarray::{Array2, IxDyn};
 

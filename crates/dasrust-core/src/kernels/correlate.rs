@@ -77,6 +77,27 @@ impl Correlation {
         !self.weights.is_empty() && self.cval.is_finite() && n > 0 && ends
     }
 
+    /// `out` made the correlation of `x`, or of what it holds; false where a
+    /// sample is not finite.
+    pub fn run<T: Sample>(
+        &self,
+        x: Option<&ArrayViewD<'_, T>>,
+        out: &mut ArrayViewMutD<'_, T>,
+    ) -> bool {
+        // a stretch of columns is one thread's work
+        let wide = out.ndim() == 2 && out.len_of(Axis(1)) > STRETCH;
+        if !wide || self.axis != 0 || self.ends.is_some() {
+            return self.lanes(x, out);
+        }
+        match x {
+            Some(x) => self.rows(x, out),
+            None => {
+                let held = out.to_owned();
+                self.rows(&held.view(), out)
+            }
+        }
+    }
+
     /// Each lane of `out` along the axis made the correlation of `x`'s
     /// lane beside it (or its own); false where a lane is not finite.
     fn lanes<T: Sample>(
@@ -370,22 +391,9 @@ pub fn correlated<T: Sample>(passes: &[Correlation], x: &ArrayViewD<'_, T>) -> O
     }
     let order: Vec<usize> = (0..x.ndim()).collect();
     let mut out = laid(x.shape(), &order);
-    for (k, pass) in passes.iter().enumerate() {
-        let by_rows = x.ndim() == 2 && pass.axis == 0 && pass.ends.is_none();
-        let done = match (k, by_rows) {
-            (0, true) => pass.rows(x, &mut out.view_mut()),
-            (_, true) => {
-                let held = out.clone();
-                pass.rows(&held.view(), &mut out.view_mut())
-            }
-            (0, false) => pass.lanes(Some(x), &mut out.view_mut()),
-            (_, false) => pass.lanes(None, &mut out.view_mut()),
-        };
-        if !done {
-            return None;
-        }
-    }
-    Some(out)
+    let mut from = Some(x);
+    let done = (passes.iter()).all(|pass| pass.run(from.take(), &mut out.view_mut()));
+    done.then_some(out)
 }
 
 #[cfg(test)]

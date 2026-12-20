@@ -946,8 +946,8 @@ dasrust joins them as it reads: a record goes on the recording of its source, ra
 
 The patch has the first record's start, and one of two steps:
 
-- The step the file states, where the last record ends within a fifth of a step (the default `max_shift`) of where that step puts it. An ordinary file keeps its exact rate, and a label is off its record's start by what the clock has drifted since the recording's start, at most that fifth.
-- Else the even step from the first record's start to the last record's end. A clock that drifts evenly by 5 samples in a file of 20,000 has labels within 0.2 of a sample, where the stated step would leave them 5 off, as ObsPy's are. A single jump in the records' starts is spread over the recording, its labels off by less than the jump. The attr `sample_rate` keeps the stated rate.
+- The step the file states, where the last record ends within a fifth of a step (the default `max_shift`) of where that step puts it. An ordinary file keeps its exact rate, and a label is off its record's start by what the clock has drifted since the recording's start.
+- Else the even step from the first record's start to the last record's end. A clock that drifts evenly by 5 samples in a file has its labels on its records' starts, where the stated step would leave the last ones 5 samples off, as ObsPy's are. A single jump in the records' starts is spread over the recording, its labels off by less than the jump. The attr `sample_rate` keeps the stated rate.
 
 Of 87,000 recordings in files of seismic networks, 21 had the second kind. The channels of a patch have the step of its first row: one whose own last record ends more than a fifth of a step off it is in a patch of its own. dascore's patches keep each record's own start.
 
@@ -959,7 +959,7 @@ Records are taken in the file's order: where two windows of one recording overla
 
 A patch's `source_patch_key` is dascore's key with the step in nanoseconds after it (`v2:XX.00.HHZ:1700000000000000000:100:8640000@10000000/1`), so its `origin_id` and `data_id` are not dascore's either. dascore's reader joins fewer records, and could have other rows by the same key: it refuses this one (`PatchAttributeError`: "No patch named ..."). For the same reason a spool set to dascore's lazy backend holds a MiniSEED patch as dasrust's lazy array, as `Patch.set_backend` does.
 
-Where the kernel leaves a file to dascore's reader, and in `dasrust.read_array`, which is dascore's, the patches and their keys are dascore's. An index records which of the two made its MiniSEED rows (`meta_data.own_keys`), as dascore's reads them all where the installed dascore is not the release dasrust is pinned to, or under `native_readers(False)`. Opened with the other, it scans those files again, once, and no others, and brings the index up to date with the directory. One that cannot be written stays as it is, and the rows of the other reader do not load.
+Where the kernel leaves a file to dascore's reader, and in `dasrust.read_array`, which is dascore's, the patches and their keys are dascore's. An index records which of the two made its MiniSEED rows (`meta_data.own_keys`), as dascore's reads them all where the installed dascore is not the release dasrust is pinned to, or under `native_readers(False)`. Opened with the other, it scans those files again, once, and no others, and brings the index up to date with the directory. One that cannot be written stays as it is: the rows dascore's reader made load, and the kernel's do not by dascore's reader.
 
 A load the kernel fails, as of a record that does not unpack, is not asked of dascore's reader: it raises `InvalidFiberFileError` with the file, the record's start and place in it, and what the kernel found, where dascore raises pymseed's `MiniSEEDError`. Parts of the recording beside such a record load.
 

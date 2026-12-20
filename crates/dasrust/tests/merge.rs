@@ -840,7 +840,8 @@ fn windows_of_single_samples_run_down_their_grid() {
         let coords = manager(&["distance"], coords).unwrap();
         let held: Vec<f32> = held.iter().map(|&x| x as f32).collect();
         let data = Data::from_vec(held.clone(), vec![held.len()]).unwrap();
-        Patch::new(data, coords, Attrs::new()).unwrap()
+        let attrs: Attrs = [("top", Value::from(names[0]))].into_iter().collect();
+        Patch::new(data, coords, attrs).unwrap()
     };
     let spool = Spool::new([one(&[2.0]), one(&[5.0, 4.0, 3.0]), one(&[1.0])]).unwrap();
     let held = |options: &Merge| -> Vec<(Vec<f32>, Vec<f64>, String)> {
@@ -862,10 +863,20 @@ fn windows_of_single_samples_run_down_their_grid() {
         (held, labels.to_vec(), marks)
     };
     let whole = [down(&[5.0, 4.0, 3.0, 2.0, 1.0])];
-    assert_eq!(held(&Merge::default()), whole);
-    let windows = Merge::default().length(2.0).overlap(1.0);
+    let joined = Merge::default().conflict(Conflict::KeepFirst);
+    assert_eq!(held(&joined), whole);
+    let windows = joined.clone().length(2.0).overlap(1.0);
     let cut = [[5.0, 4.0], [4.0, 3.0], [3.0, 2.0], [2.0, 1.0]].map(|x| down(&x));
     assert_eq!(held(&windows), cut);
+    // the first member, whose attrs are kept, is the top one where none
+    // states a step; where some do, the lowest one, as dascore's
+    let first = |options: &Merge| -> Vec<Value> {
+        let merged = spool.merge_with("distance", options).unwrap();
+        let top = |p: Result<Patch>| p.unwrap().attrs().get("top").unwrap().clone();
+        merged.iter().map(top).collect()
+    };
+    assert_eq!(first(&joined), ["M1"].map(Value::from));
+    assert_eq!(first(&windows), ["M5", "M5", "M2", "M2"].map(Value::from));
 }
 
 /// Text is refused as the planner refuses it, not cut by its labels.

@@ -4,7 +4,7 @@
 use std::cell::UnsafeCell;
 use std::sync::Arc;
 
-use dasrust::{Attrs, Data, End, Patch, Range, Ratio, Region, exact_time, labels, manager, range};
+use dasrust::{Attrs, Data, End, Patch, Range, Ratio, Region, exact_time, labels, manager};
 
 /// Samples the caller owns and shares with the patch.
 struct Samples(Vec<f32>);
@@ -28,31 +28,31 @@ unsafe impl Region for Samples {
 const T0: i64 = 1_700_000_000_000_000_000;
 const STEP: i64 = 10_000_000;
 
-/// A `(channel, time)` patch of two rows of 100 Hz samples, named by NSLC
+/// A `(seed_id, time)` patch of two rows of 100 Hz samples, named by NSLC
 /// codes, over the caller's memory.
 fn patch(samples: Arc<dyn Region>) -> Patch {
     let n = samples.size() / 8;
     let coords = manager(
-        &["channel", "time"],
+        &["seed_id", "time"],
         vec![
-            ("channel", None, range(0i64, 1, 2, None).unwrap()),
+            (
+                "seed_id",
+                None,
+                labels(&["IU.ANMO.00.BHZ", "IU.COLA.10.BHZ"]).unwrap(),
+            ),
             (
                 "time",
                 None,
                 exact_time(T0, Ratio::from(STEP as i128), n).unwrap(),
             ),
-            ("network", Some("channel"), labels(&["IU", "IU"]).unwrap()),
+            ("network", Some("seed_id"), labels(&["IU", "IU"]).unwrap()),
             (
                 "station",
-                Some("channel"),
+                Some("seed_id"),
                 labels(&["ANMO", "COLA"]).unwrap(),
             ),
-            ("location", Some("channel"), labels(&["00", "10"]).unwrap()),
-            (
-                "seed_channel",
-                Some("channel"),
-                labels(&["BHZ", "BHZ"]).unwrap(),
-            ),
+            ("location", Some("seed_id"), labels(&["00", "10"]).unwrap()),
+            ("channel", Some("seed_id"), labels(&["BHZ", "BHZ"]).unwrap()),
         ],
     )
     .unwrap();

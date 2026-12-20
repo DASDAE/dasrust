@@ -1,5 +1,5 @@
 //! Patches written to files as the readers read them: miniSEED, of a patch
-//! or a spool, and SAC, a file a channel. The formats are the core's
+//! or a spool, and SAC, a file a trace. The formats are the core's
 //! (`io::kernels::mseed::write`, `sac::write`), which read back what they
 //! make, so a file holds what it was given or is not written.
 
@@ -35,11 +35,11 @@ impl Patch {
     /// Write the patch to a miniSEED file, whole or not at all, over one
     /// that is there.
     ///
-    /// Its dimensions are `channel` and `time`, in either order, or `time`
-    /// alone. Each channel is a source, its records in turn, named by the
-    /// text coordinates along `channel` a read makes, `source_id`,
-    /// `network`, `station`, `location` and `seed_channel`, or by the
-    /// attrs of those names. `read` gives back the same samples, times and
+    /// Its dimensions are `seed_id` and `time`, in either order, or `time`
+    /// alone. Each label of `seed_id` is a source, its records in turn,
+    /// named by the text coordinates beside it that a read makes,
+    /// `source_id`, `network`, `station`, `location` and `channel`, or by
+    /// the attrs of those names. `read` gives back the same samples, times and
     /// codes, with the differences `docs/design/rust-api.md` lists (§2.10):
     /// a patch for each network, location and channel code, its stations
     /// the rows; integers as int32; and no other coordinate or attr, which
@@ -76,7 +76,7 @@ impl Patch {
         mseed_patch(self, options, &mut out)
     }
 
-    /// Write the patch's one channel to a SAC file, whole or not at all,
+    /// Write the patch's one trace to a SAC file, whole or not at all,
     /// over one that is there.
     ///
     /// The codes are those `write_mseed` takes, up to eight characters
@@ -86,7 +86,7 @@ impl Patch {
     /// attr.
     ///
     /// Refused (`Error::Unwritable`), saying what would hold them: several
-    /// channels, float64 samples and integers float32 does not hold unless
+    /// traces, float64 samples and integers float32 does not hold unless
     /// `Sac::round_samples` is set, and times read back more than a
     /// hundredth of a step off, or a microsecond where that is more, as a
     /// long trace's may be in version 6, whose step is a float32, unless
@@ -100,13 +100,13 @@ impl Patch {
         sac_patch(self, options, &mut out)
     }
 
-    /// Write each of the patch's channels to a SAC file of its own in a
+    /// Write each of the patch's traces to a SAC file of its own in a
     /// folder, as `write_sac` writes one, named by its codes:
     /// `NET.STA.LOC.CHA.sac`. Every file is written before any is moved to
     /// its place, over one that is there; their paths are given in the
-    /// channels' order.
+    /// traces' order.
     ///
-    /// Refused as `write_sac` refuses a channel, and where two channels
+    /// Refused as `write_sac` refuses a trace, and where two traces
     /// have the same codes, or codes that cannot name a file on every
     /// system.
     pub fn write_sac_files(&self, dir: impl AsRef<Path>, options: &Sac) -> Result<Vec<PathBuf>> {
@@ -126,7 +126,7 @@ impl Patch {
         let mut places = HashMap::new();
         for (trace, file) in written.iter().enumerate() {
             if let Some(before) = places.insert(file.place(), trace) {
-                let why = format!("its file is a link to that of channel {before}");
+                let why = format!("its file is a link to that of trace {before}");
                 return refused(why).map_err(|e| format.unwritten_at(trace, "", e));
             }
         }
@@ -200,15 +200,13 @@ impl Format {
         }
     }
 
-    /// Why one of a patch's channels was not written.
+    /// Why one of a patch's traces was not written.
     fn unwritten_at(&self, trace: usize, name: &str, why: Unwritten) -> Error {
         self.unwritten(match why {
             Unwritten::Refused(why) if name.is_empty() => {
-                Unwritten::Refused(format!("channel {trace}: {why}"))
+                Unwritten::Refused(format!("trace {trace}: {why}"))
             }
-            Unwritten::Refused(why) => {
-                Unwritten::Refused(format!("channel {trace}, {name}: {why}"))
-            }
+            Unwritten::Refused(why) => Unwritten::Refused(format!("trace {trace}, {name}: {why}")),
             io => io,
         })
     }
@@ -252,7 +250,7 @@ fn mseed_patch(patch: &Patch, options: &Mseed, out: &mut dyn Write) -> Result<()
 /// What a miniSEED file is written to, with what is in it so far.
 type Sink<'a> = (&'a mut Stretches, &'a mut dyn Write);
 
-/// One patch's records, channel after channel.
+/// One patch's records, trace after trace.
 fn mseed_member(patch: &Patch, options: &Mseed, format: &Format, out: Sink<'_>) -> Result<()> {
     let refuse = |why| format.unwritten(why);
     let traces = Traces::of(patch).map_err(refuse)?;
@@ -274,7 +272,7 @@ fn source_ids(traces: &Traces<'_>, version: u8, format: &Format) -> Result<Vec<S
     for (trace, codes) in traces.codes.iter().enumerate() {
         let id = mseed::source_id(codes, version).map_err(|e| format.unwritten_at(trace, "", e))?;
         if let Some(before) = seen.insert(id.clone(), trace) {
-            let why = format!("channels {before} and {trace} are both {id}");
+            let why = format!("traces {before} and {trace} are both {id}");
             return refused(why).map_err(|e| format.unwritten(e));
         }
         out.push(id);
@@ -322,14 +320,14 @@ fn mseed_traces<T: Sample>(
     Ok(())
 }
 
-/// The SAC file of a patch of one channel.
+/// The SAC file of a patch of one trace.
 fn sac_patch(patch: &Patch, options: &Sac, out: &mut dyn Write) -> Result<()> {
     let format = Format::sac(options)?;
     let traces = Traces::of(patch).map_err(|e| format.unwritten(e))?;
     let count = traces.codes.len();
     if count > 1 {
         let why = format!(
-            "it holds {count} channels, and a file one; write_sac_files writes a file a channel, \
+            "it holds {count} traces, and a file one; write_sac_files writes a file a trace, \
              or select one"
         );
         return refused(why).map_err(|e| format.unwritten(e));
@@ -387,7 +385,7 @@ fn file_names(traces: &Traces<'_>, format: &Format) -> Result<Vec<String>> {
             ))
         } else {
             (seen.insert(name.to_ascii_lowercase(), trace)).map(|before| {
-                format!("its file would be that of channel {before}; write_sac takes a path")
+                format!("its file would be that of trace {before}; write_sac takes a path")
             })
         };
         if let Some(why) = why {

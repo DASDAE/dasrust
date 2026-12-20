@@ -91,9 +91,6 @@ impl StringCoord {
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
         let np = numpy(py)?;
-        if args.is_instance_of::<PySlice>() || args.is_instance_of::<PyTuple>() {
-            return Err(refused(py, "range selection"));
-        }
         // patterns match labels, whatever the shape
         let labels = slf.get().values(py)?.call_method0("ravel")?;
         let mask = |found: Vec<bool>| np.getattr("array")?.call1((found, py.get_type::<PyBool>()));
@@ -131,6 +128,12 @@ impl StringCoord {
             .call1((array,))?
             .call_method0("ravel")?;
         let kind: String = flat.getattr("dtype")?.getattr("kind")?.extract()?;
+        if flat.len()? > 0 && numbers(&flat, &kind)? {
+            return Err(refused(
+                py,
+                &format!("selection by number. {TEXT_SELECTORS}"),
+            ));
+        }
         if !matches!(kind.as_str(), "U" | "O") {
             // numpy's isin, as dascore's: other dtypes meet text by a rule
             // that turns on their length
@@ -172,6 +175,44 @@ fn label(text: &Bound<'_, PyString>) -> PyResult<Vec<u8>> {
         Ok(s) => Ok(s.as_bytes().to_vec()),
         Err(_) => Ok(encoded(points(text)?)),
     }
+}
+
+/// What a string coordinate is selected by, as dascore's messages say it.
+const TEXT_SELECTORS: &str = "Pass a label, a pattern such as 'HH*', or an array of labels; \
+    samples=True selects by position";
+
+/// Whether an array of values holds a number, which equals no label; a null
+/// among objects is a missing label.
+fn numbers(flat: &Bound<'_, PyAny>, kind: &str) -> PyResult<bool> {
+    if kind != "O" {
+        return Ok("biufcmM".contains(kind));
+    }
+    let null = python!(flat.py(), "pandas", "isnull")?;
+    for x in flat.try_iter()? {
+        let x = x?;
+        let text = x.is_instance_of::<PyString>() || x.is_instance_of::<PyBytes>();
+        if !text && !null.call1((x,))?.is_truthy()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a selector is a range, one open at both ends keeping every
+/// label; refused where an end is given.
+fn open_range(args: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let py = args.py();
+    let slice = args.is_instance_of::<PySlice>();
+    if !(slice || args.is_instance_of::<PyTuple>() || args.is(py.Ellipsis())) {
+        return Ok(false);
+    }
+    if !(slice && !args.getattr("step")?.is_none()) {
+        let pair = python!(py, "dasrust._borrowed", "sanitize_range_param")?.call1((args,))?;
+        if pair.get_item(0)?.is_none() && pair.get_item(1)?.is_none() {
+            return Ok(true);
+        }
+    }
+    Err(refused(py, &format!("range selection. {TEXT_SELECTORS}")))
 }
 
 /// The error string coordinates raise for numeric operations.
@@ -402,6 +443,9 @@ impl StringCoord {
         }
         let array = args.is_instance(&numpy(py)?.getattr("ndarray")?)?;
         if !(array || samples.0) {
+            if open_range(args)? {
+                return Ok((slf.clone().into_any().unbind(), slice_all(py)?));
+            }
             return StringCoord::by_values(slf, &StringCoord::matching(slf, args)?);
         }
         let given = PyTuple::new(py, [args])?;

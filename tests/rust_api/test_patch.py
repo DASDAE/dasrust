@@ -26,8 +26,8 @@ NSLC_GLOBS = ["AN*", "?EP", "[AU]*", "*", "[^A]*", "B?Z", "*0", "FDSN:IU_*", "[X
 NETWORKS = ["IU", "UW", "XX", "N4"]
 STATIONS = ["ANMO", "SEP", "ANTO", "B01"]
 LOCATIONS = ["", "00", "10"]
-SEED_CHANNELS = ["BHZ", "BHN", "HHZ", "EHZ"]
-NSLC = ("source_id", "network", "station", "location", "seed_channel")
+COMPONENTS = ["BHZ", "BHN", "HHZ", "EHZ"]
+NSLC = ("source_id", "network", "station", "location", "component")
 
 
 def _pick(rng, options):
@@ -187,13 +187,13 @@ def _manager_patch(seed):
 
 
 def _nslc_patch(seed):
-    """A `(channel, time)` patch with the text coordinates the MiniSEED
-    reader puts along `channel`, its channels drawn with repeats.
+    """A `(channel, time)` patch, its channels numbered, with codes as
+    MiniSEED's along them, drawn with repeats.
     """
     rng = np.random.default_rng(seed + 4242)
     k, n = int(rng.integers(1, 7)), int(rng.integers(1, 40))
     rows = [
-        tuple(_pick(rng, x) for x in (NETWORKS, STATIONS, LOCATIONS, SEED_CHANNELS))
+        tuple(_pick(rng, x) for x in (NETWORKS, STATIONS, LOCATIONS, COMPONENTS))
         for _ in range(k)
     ]
     source = [f"FDSN:{a}_{b}_{c}_{d[0]}_{d[1]}_{d[2]}" for a, b, c, d in rows]
@@ -270,7 +270,7 @@ class TestSelectText:
         """The patches the MiniSEED reader makes select alike."""
         patch = dasrust.read(fetch("etna_9n_3chan_10s.mseed"))[index]
         coords = patch.coords.coord_map
-        for name in NSLC:
+        for name in ("seed_id", *NSLC[:-1], "channel"):
             label = str(coords[name].values[0])
             for query in (label, [label, "nope"], "nope", label[:1] + "*"):
                 _assert_same(*_both(_selected({name: query}), patch))

@@ -29,7 +29,7 @@ fn trace(network: &str, station: &str, start_s: i64, n: usize, first: f32) -> Pa
                 None,
                 exact_time(T0 + start_s * SECOND, Ratio::from(STEP as i128), n).unwrap(),
             ),
-            ("seed_channel", Some("channel"), labels(&["HHZ"]).unwrap()),
+            ("component", Some("channel"), labels(&["HHZ"]).unwrap()),
         ],
     )
     .unwrap();

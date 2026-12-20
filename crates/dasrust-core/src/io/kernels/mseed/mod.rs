@@ -1,8 +1,8 @@
 //! The native MiniSEED kernel (`dascore.io.mseed`): a file's records, read
 //! by EarthScope's port of libmseed, as dascore maps them to
-//! `("channel", "time")` patches, each source a row with its identity as
-//! text coordinates along channel; and windows of a patch's rows, decoding
-//! only the records a window reaches.
+//! `("seed_id", "time")` patches, each source a row labelled by its codes,
+//! which are text coordinates beside the label; and windows of a patch's
+//! rows, decoding only the records a window reaches.
 
 mod records;
 mod traces;
@@ -13,14 +13,16 @@ use std::sync::Arc;
 
 use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::{Kernel, manager, text_coord};
+use crate::coords::Coord;
 use crate::coords::build::{self, Step};
-use crate::coords::stored::{self, Ask, Decode};
 use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
-use crate::values::{Column, CoordDType, DType, Num};
+use crate::io::write::Codes;
+use crate::manager::CoordManager;
+use crate::values::{CoordDType, DType, Num};
 use libmseed::Samples;
-use records::{Header, Kind, Unrated, joined};
-pub use records::{codes, source_id};
+use records::{Header, Kind, Unrated};
+pub use records::{codes, seed_id, source_id};
 use traces::{Group, Segment};
 
 /// A file's segments of records with samples, and the segments' groups,
@@ -52,7 +54,8 @@ impl Parsed {
         let keys = groups.iter().map(|g| g.key(&segments));
         let keyed: HashMap<_, _> = keys.zip(0..).collect();
         if keyed.len() != groups.len() {
-            // dascore keeps the last of those that share one for both
+            // a source held twice, whose records state one rate as two
+            // fractions that make one step
             return declined("groups of one key");
         }
         Ok(Parsed {
@@ -75,84 +78,59 @@ impl Parsed {
     }
 }
 
-/// The patch of a group (`_metadata_from_segments`), with its first
-/// channel, which orders the file's patches.
-fn patch(
-    parsed: &Parsed,
-    group: &Group,
-    key: String,
-    channels: &HashMap<&str, i64>,
-    ctx: &mut Ctx<'_>,
-) -> Result<(i64, Patch)> {
+/// `_get_coords`: the coordinates of traces that share their times, by
+/// their source ids and codes: a label a row along `seed_id`, and the id
+/// and codes beside it.
+pub fn source_coords(
+    sources: &[(&str, [&str; 4])],
+    time: Coord,
+    limit: usize,
+) -> Result<CoordManager> {
+    const ROWS: &str = "seed_id";
+    let labels: Vec<_> = (sources.iter())
+        .map(|(id, codes)| seed_id(id, *codes))
+        .collect();
+    let ids: Vec<_> = sources.iter().map(|(id, _)| id.to_string()).collect();
+    let mut coords = vec![
+        (ROWS, None, text_coord(&labels)?),
+        ("source_id", Some(ROWS), text_coord(&ids)?),
+    ];
+    for (at, name) in Codes::NAMES.into_iter().enumerate() {
+        let codes: Vec<_> = (sources.iter())
+            .map(|(_, codes)| codes[at].to_string())
+            .collect();
+        coords.push((name, Some(ROWS), text_coord(&codes)?));
+    }
+    coords.push(("time", None, time));
+    manager(coords, &[ROWS, "time"], limit)
+}
+
+/// The patch of a group (`_metadata_from_segments`).
+fn patch(parsed: &Parsed, group: &Group, key: String, limit: usize) -> Result<Patch> {
     let rows = parsed.rows(group);
     let first = rows[0];
-    let values: Vec<i64> = rows
-        .iter()
-        .map(|h| channels[h.source_id.as_str()])
-        .collect();
-    let ask = Ask {
-        snap: ctx.snap.names("channel"),
-        decode: Decode::Same,
-        stated: None,
-        count: None,
-        units: None,
-        max_shift: ctx.max_shift,
-        max_shift_text: ctx.max_shift_text.clone(),
-        limit: ctx.limit,
-    };
-    let channel = stored::stored_coord(&Column::i64s(values.clone()), &ask)
-        .ok_or_else(|| Decline::new("a channel not made natively"))?;
-    if let Some(kept) = channel.kept {
-        ctx.kept.push(("channel".into(), kept));
-    }
     let segment = &parsed.segments[group.rows[0]];
     let count = segment.count;
     let step = Step::Frac(group.step);
     let time = build::sampled(Num::ns(first.start_ns, false), step, count as usize, None)?;
-    let along = |name, label: fn(&Header) -> String| -> Result<_> {
-        let labels: Vec<String> = rows.iter().map(|h| label(h)).collect();
-        Ok((name, Some("channel"), text_coord(&labels)?))
-    };
-    let coords = manager(
-        vec![
-            ("channel", None, channel.coord),
-            ("time", None, time),
-            along("source_id", |h| h.source_id.clone())?,
-            along("network", |h| h.network.clone())?,
-            along("station", |h| h.station.clone())?,
-            along("location", |h| h.location.clone())?,
-            along("seed_channel", |h| joined(&h.seed_channel))?,
-        ],
-        &["channel", "time"],
-        ctx.limit,
-    )?;
-    let channel = joined(&first.seed_channel);
-    let tag = [&first.network, &first.location, &channel].map(String::as_str);
-    let text = |text: String| Some(Field::Text(text));
+    let sources: Vec<_> = (rows.iter())
+        .map(|h| (h.source_id.as_str(), h.codes()))
+        .collect();
+    let coords = source_coords(&sources, time, limit)?;
     // none where it changes, within a recording or from row to row
     let mut stated = group.rows.iter().map(|&s| parsed.segments[s].publication);
     let publication = (segment.publication).filter(|_| stated.all(|p| p == segment.publication));
     let fields = [
-        ("data_type", text(String::new())),
-        ("tag", text(tag.join("."))),
+        ("data_type", Some(Field::Text(String::new()))),
         ("sample_rate", Some(Field::Float(first.rate))),
-        ("sample_type", text(first.kind.code().into())),
-        // none where it changes within the recording
-        (
-            "mseed_encoding",
-            segment.encoding.and_then(|e| text(e.to_string())),
-        ),
+        ("sample_type", Some(Field::Text(first.kind.code().into()))),
         (
             "mseed_publication_version",
             publication.map(|p| Field::Int(p.into())),
         ),
-        (
-            "mseed_record_length",
-            Some(Field::Int(segment.length as i128)),
-        ),
     ];
     let fields = fields.into_iter().filter_map(|(n, v)| Some((n.into(), v?)));
-    let made = Patch {
+    Ok(Patch {
         coords,
         dtype: first.kind.dtype().into(),
         attrs: Payload {
@@ -162,20 +140,16 @@ fn patch(
             known: false,
         },
         source: Named::Key(key),
-    };
-    Ok((values[0], made))
+    })
 }
 
 /// `_metadata_from_summaries`: each group's patch, in order of their first
-/// channels. Records at 0 Hz, as a log's, are left out; dascore raises on
-/// them.
+/// rows. Records at 0 Hz, as a log's, are left out; dascore raises on them.
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let parsed = Parsed::of(file)?;
     if !parsed.unrated.is_empty() {
-        let names: Vec<_> = parsed
-            .unrated
-            .iter()
-            .map(|id| codes(id).join("."))
+        let names: Vec<_> = (parsed.unrated.iter())
+            .map(|id| seed_id(id, codes(id).each_ref().map(String::as_str)))
             .collect();
         let msg = format!(
             "records at 0 Hz, whose samples have no times, are left out: {}",
@@ -183,15 +157,11 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         );
         ctx.warned.push((msg, None));
     }
-    let channels = traces::channels(&parsed.segments);
-    let mut patches = vec![];
-    for group in &parsed.groups {
-        let key = group.key(&parsed.segments);
-        patches.push(patch(&parsed, group, key, &channels, ctx)?);
-    }
-    patches.sort_by_key(|(channel, _)| *channel);
+    let mut groups: Vec<&Group> = parsed.groups.iter().collect();
+    groups.sort_by_key(|g| traces::place(&parsed.segments[g.rows[0]]));
+    let made = |group: &&Group| patch(&parsed, group, group.key(&parsed.segments), ctx.limit);
     Ok(Found {
-        patches: patches.into_iter().map(|(_, p)| p).collect(),
+        patches: groups.iter().map(made).collect::<Result<_>>()?,
         ..Found::default()
     })
 }
@@ -234,8 +204,12 @@ fn keyed<'a>(parsed: &'a Parsed, key: &str) -> Result<&'a Group> {
         "" => None,
         _ => parsed.keyed.get(key).copied(),
     };
-    at.map(|i| &parsed.groups[i])
-        .ok_or_else(|| Decline::new("no group of the key"))
+    at.map(|i| &parsed.groups[i]).ok_or_else(|| {
+        Decline::new(
+            "the file has changed since it was scanned: it no longer holds a patch of these \
+                 channels, start and length. Update the spool, or read the file again",
+        )
+    })
 }
 
 /// `_read_arrays`: a window of a group's rows, each row's records copied

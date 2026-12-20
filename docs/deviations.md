@@ -340,7 +340,7 @@ Tests: `tests/rust_api/test_index.py::TestSelect::test_a_member_a_selection_empt
 
 ### A merge groups by a text coordinate too
 
-dascore's `chunk(group=...)` takes attrs, and refuses another name no patch holds as one ("group attribute(s) ['station'] do not exist on any patch in the spool."). A miniSEED patch names its station along `channel` alone, so stations whose records start within a fifth of a sample of each other merge there as pieces of one recording, their overlap kept once. The Rust API's `Merge::group` takes such a coordinate's name too: members merge where they hold the same labels in the same order, all of a patch's as one. A name that is an attr of some members and a coordinate of others parts them by both. One along the merged dimension is refused (`Kind::InvalidSpoolQuery`). The Python package's `chunk` takes what dascore's does.
+dascore's `chunk(group=...)` takes attrs, and refuses another name no patch holds as one ("group attribute(s) ['station'] do not exist on any patch in the spool."). A miniSEED patch names its station along `seed_id` alone, so stations that share a numbered dimension in place of it merge there as pieces of one recording. The Rust API's `Merge::group` takes a text coordinate's name too, as `station`: members merge where they hold the same labels in the same order, all of a patch's as one. A name that is an attr of some members and a coordinate of others parts them by both. One along the merged dimension is refused (`Kind::InvalidSpoolQuery`). The Python package's `chunk` takes what dascore's does.
 
 Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `::patches_of_several_stations_merge_by_all_their_labels`, `::stations_merge_again_after_a_selection_by_samples` and `::labels_and_attrs_group_together`, `crates/dasrust/tests/index.rs::files_of_several_stations_merge_by_their_labels`.
 
@@ -956,6 +956,10 @@ dascore builds a DASHDF5 file's manager from a `coord_map` of channel, trace, ti
 
 Test: `tests/core/test_deviations.py::TestReaders::test_dashdf5_dim_map_order`.
 
+### The traces of MiniSEED and SAC files are named as by the dascore after 1.0.0b1
+
+dasrust names them as dascore does since DASDAE/dascore#1867: the dimensions are `(seed_id, time)`, with each code of a trace along `seed_id`. The release it is pinned to does not yet: 1.0.0b1 has `(channel, time)`, where `channel` numbers the traces and `seed_channel` is the code. A file dasrust leaves to dascore's reader has the names of the dascore installed, so with 1.0.0b1 the old ones, and its patches do not merge with the kernel's. The next release of dascore has the new names. Until then the first commit with them is 05b03dba44263d689b3e6a358d889d580634bf4c on dascore's `dev`, on which the tests run: those that compare the traces of files with dascore's fail on 1.0.0b1.
+
 ### A MiniSEED step is the one its file states
 
 dascore steps a MiniSEED trace by the decimal Python writes its rate as, `1 / Fraction(str(rate))`, so 1/60 Hz is 8333333333333333/500000000000000000 Hz. Its grids have no room for so many digits: past some thousands of samples, 1,106 at 1/60 Hz and 2,767 at 1/3 Hz, a read of the file raises ("A grid of 1440 samples with step … exceeds the datetime64[ns] range."), whatever else the file holds, and a spool of fewer raises as it is indexed ("Python int too large to convert to SQLite INTEGER"). dasrust steps by the rate as the record states it:
@@ -991,9 +995,9 @@ Files are never joined by a read: that is `chunk`'s, within its tolerance. It jo
 
 The Rust API's `write_mseed` writes such a patch again in version 2 by its records, each within a hundredth of a step of its times. Read back, its labels may be up to a fifth of a sample off, by the first of the two rules; version 3 holds the step fitted, and gives them back exactly.
 
-Records are taken in the file's order: where two windows of one recording overlap, and their records could go on either, each goes on the one whose last record is the last before it in the file. Records in no order of time, which follow none before them, are joined by their times after. A recording whose records change their encoding has no `mseed_encoding`; `mseed_record_length` is the longest record's, as dascore's is of a trace.
+Records are taken in the file's order: where two windows of one recording overlap, and their records could go on either, each goes on the one whose last record is the last before it in the file. Records in no order of time, which follow none before them, are joined by their times after.
 
-A patch's `source_patch_key` is dascore's key with the sample type and the step in nanoseconds after it (`v2:XX.00.HHZ:1700000000000000000:100:8640000:i@10000000/1`), so its `origin_id` and `data_id` are not dascore's either. dascore's reader joins fewer records, and could have other rows by the same key: it has none by this one, nor the kernel by dascore's. For the same reason a spool set to dascore's lazy backend holds a MiniSEED patch as dasrust's lazy array, as `Patch.set_backend` does.
+A patch's `source_patch_key` is dascore's key with the sample type, the step in nanoseconds and a digest of its rows' source ids after it (`v2:XX.00.HHZ:1700000000000000000:100:8640000:i@10000000/1:5b1c0e…`), so its `origin_id` and `data_id` are not dascore's either. dascore's reader joins fewer records, and could have other rows by the same key: it has none by this one, nor the kernel by dascore's. The digest tells the rows: where a station is added to a file, the patch of those that start with it is another one, and one not read yet is refused ("the file has changed since it was scanned") until the spool is updated, where its place in the group would give another station's samples (#103). It also tells two ids whose codes joined by dots are alike, which are one key in dascore, with the samples of the last for both. For the same reason a spool set to dascore's lazy backend holds a MiniSEED patch as dasrust's lazy array, as `Patch.set_backend` does.
 
 Where the kernel leaves a file to dascore's reader, and in `dasrust.read_array`, which is dascore's, the patches and their keys are dascore's. An index records which of the two made its MiniSEED rows (`meta_data.own_keys`), as dascore's reads them all where the installed dascore is not the release dasrust is pinned to, or under `native_readers(False)`. Opened with the other, it scans those files again, once, and no others, and brings the index up to date with the directory. One in a folder that cannot be written is as none, and one is built in the index map, as for an index of an older version.
 
@@ -1012,12 +1016,6 @@ Tests: `tests/io/test_mseed.py::TestWritten::test_blank_codes`, `tests/rust_api/
 A digitizer's log is text records at 0 Hz, usually of channel `LOG`, often in one file with the waveforms. Samples at 0 Hz have no times, so dasrust leaves their records out and reads the rest of the file, with a `UserWarning` naming the file and the channels left out; a file of nothing else has no patches, which an update of a directory says in dascore's words ("Failed to scan … MiniSEED sample rate cannot be zero."). dascore's reader raises on the whole file, and an index leaves it out (DASDAE/dascore#1869). The Rust API gives no warnings: `Spool::skipped` of the spool whose open or update scanned the file lists it with the channels, marked `partly` where the rest gave patches, and `read` and `scan` say nothing.
 
 Tests: `tests/io/test_mseed.py::TestWritten::test_records_at_0_hz`, `crates/dasrust/tests/index.rs::what_a_file_is_read_without_is_listed`.
-
-### A MiniSEED channel of one or two letters is the code its file holds
-
-libmseed spells a version 2 record's codes as an FDSN source identifier, whose channel is a band, a source and a subsource: `HHZ` is `H_H_Z`. dascore makes a channel code of three characters of it again, but leaves a shorter one as it is spelled, so channel `HZ` reads as `H_Z_`, `Z` as `Z__`, and a blank one as `__`, and a selection of `*Z` finds none of them. dasrust reads `HZ`, `Z` and an empty code, in either version, in `seed_channel`, the `tag` and an index. Any other identifier's channel stays as it is spelled (`HH_S_F`, or `H__Z`, whose source alone is missing), so two identifiers never read as one code. `source_id` keeps the identifier, and so does the key a file's patch is indexed under. Where dasrust leaves a read to dascore's reader, the code is dascore's. The writers take either spelling. A SAC file holds the codes alone, and its reader, as dascore's, gives a channel `HZ` the identifier `FDSN:XX_STA_00_HZ`.
-
-Tests: `tests/io/test_mseed.py::TestWritten::test_short_channels`, `crates/dasrust/tests/write.rs::a_channel_of_up_to_three_characters_is_read_back`.
 
 ### A file mid-write is read as it is on disk
 

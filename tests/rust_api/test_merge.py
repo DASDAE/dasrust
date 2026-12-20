@@ -42,16 +42,16 @@ def _trace(start, count, *, dtype="f4", unit="ns", late=0, **attrs):
 
 
 def _seed(code, start, count, **attrs):
-    """A one-channel patch as the MiniSEED reader gives one trace: tagged
-    by its network, location and channel, its codes along `channel`.
+    """A patch as the MiniSEED reader gives one trace: its codes along
+    `seed_id`.
     """
     net, sta, loc, cha = code.split(".")
-    patch = _trace(start, count, tag=f"{net}.{loc}.{cha}", **attrs)
+    patch = _trace(start, count, **attrs).rename_coords(channel="seed_id")
     source = f"FDSN:{net}_{sta}_{loc}_{cha[0]}_{cha[1]}_{cha[2]}"
-    names = ("source_id", "network", "station", "location", "seed_channel")
+    names = ("source_id", "network", "station", "location", "channel")
     labels = (source, net, sta, loc, cha)
-    coords = {n: ("channel", np.array([x])) for n, x in zip(names, labels, strict=True)}
-    return patch.update_coords(**coords)
+    coords = {n: ("seed_id", np.array([x])) for n, x in zip(names, labels, strict=True)}
+    return patch.update_coords(seed_id=np.array([code]), **coords)
 
 
 def _channels(first, count, samples=10):
@@ -516,13 +516,11 @@ class TestRiders:
         (out,) = _assert_merged(patches, "channel")
         assert out["coords"]["sta"]["values"].dtype == np.dtype("<U3")
 
-    def test_miniseed_codes_merged_along_channel(self):
-        """Channels with their codes along `channel`, as MiniSEED gives
-        them, merge along it.
-        """
+    def test_codes_merged_along_channel(self):
+        """Numbered channels with their codes along them merge."""
 
         def coded(first):
-            names = ("source_id", "network", "station", "location", "seed_channel")
+            names = ("source_id", "network", "station", "location", "component")
             codes = {
                 n: ("channel", np.array([f"{n}{first}", f"{n}{first + 1}"]))
                 for n in names
@@ -575,12 +573,13 @@ class TestNSLC:
         assert len(outs) == len(codes)
         assert {o["data"].shape for o in outs} == {(1, 300)}
 
-    def test_stations_sharing_a_tag_are_refused_as_dascore_refuses_them(self):
-        """A trace names its station along `channel`, not in its tag, so
-        stations of one channel code meet in one merge and conflict.
-        """
-        patches = [_seed("IU.S0.00.BHZ", 0, 100), _seed("IU.S1.00.BHZ", 100, 100)]
-        _assert_refused(patches, CoordMergeError)
+    def test_stations_stay_apart(self):
+        """Traces join those of their label, as dascore's do."""
+        patches = [
+            _seed(f"IU.S{k}.00.BHZ", start, 100) for start in (0, 100) for k in (0, 1)
+        ]
+        outs = _assert_merged(patches)
+        assert [o["data"].shape for o in outs] == [(1, 200)] * 2
 
 
 class TestAttrs:

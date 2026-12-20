@@ -19,12 +19,12 @@ fn main() -> dasrust::Result<()> {
     }
     let spool = Spool::new(patches)?;
 
-    // Codes are text coordinates along `channel`; times are nanoseconds
+    // Codes are text coordinates along `seed_id`; times are nanoseconds
     // since the epoch.
     let start = 1_704_164_645_000_000_000;
     let picked = spool.select(&[
         ("station", Query::Equal("STA1".into())),
-        ("seed_channel", Query::Glob("HH?".into())),
+        ("channel", Query::Glob("HH?".into())),
         ("time", Range::times(start, start + 600_000_000_000).into()),
     ])?;
 

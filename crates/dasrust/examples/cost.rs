@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use dasrust::{
     Attrs, Coord, CoordManager, Data, Patch, Query, Range, Ratio, Region, exact_time, labels,
-    manager, range,
+    manager,
 };
 
 const SAMPLES: usize = 360_000;
@@ -73,20 +73,20 @@ fn one_d(samples: &Arc<Samples>) -> Patch {
 
 /// The coordinates the miniSEED reader gives one trace.
 fn trace_coords() -> Vec<(&'static str, Option<&'static str>, Coord)> {
-    let along = |name, label: &str| (name, Some("channel"), labels(&[label]).unwrap());
+    let along = |name, label: &str| (name, Some("seed_id"), labels(&[label]).unwrap());
     vec![
-        ("channel", None, range(0i64, 1, 1, None).unwrap()),
+        ("seed_id", None, labels(&["IU.ANMO.00.BHZ"]).unwrap()),
         ("time", None, time()),
         along("source_id", "FDSN:IU_ANMO_00_B_H_Z"),
         along("network", "IU"),
         along("station", "ANMO"),
         along("location", "00"),
-        along("seed_channel", "BHZ"),
+        along("channel", "BHZ"),
     ]
 }
 
 fn trace_manager(coords: Vec<(&str, Option<&str>, Coord)>) -> CoordManager {
-    manager(&["channel", "time"], coords).unwrap()
+    manager(&["seed_id", "time"], coords).unwrap()
 }
 
 fn trace(samples: &Arc<Samples>) -> Patch {

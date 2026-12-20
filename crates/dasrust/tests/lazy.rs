@@ -464,7 +464,7 @@ mod spools {
         let samples: Vec<i32> = places.map(|place| first + place).collect();
         let shape = vec![samples.len()];
         let codes = [("network", "XX"), ("station", station), ("location", "00")];
-        let codes = codes.into_iter().chain([("seed_channel", "BHZ")]);
+        let codes = codes.into_iter().chain([("channel", "BHZ")]);
         let data = Data::from_vec(samples, shape).unwrap();
         let patch = Patch::new(data, coords, codes.collect()).unwrap();
         let mut out = vec![];

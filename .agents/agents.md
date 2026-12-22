@@ -9,7 +9,7 @@ DASRust (`dasrust`) implements dascore's spool, catalog, coordinates and lazy ar
 - **dascore hooks.** Where dasrust needs dascore to call it instead of building its own objects (a construction seam, a coordinate factory, type checks), the hook is added in dascore on a local hooks branch (in the dascore worktree `worktrees/daso3-hooks`, based on dev), as a small commit with dascore's tests green, and dasrust pins that branch's commit through the local clone. Hooks reach dascore's dev as PRs when the maintainers decide; with none outstanding, dasrust pins a dascore release from PyPI (`hooks/README.md`).
 - **Core and bindings stay apart.** `crates/dasrust-core` holds the logic, has no pyo3, and is tested with `cargo test`. `crates/dasrust-py` only translates types.
 - **Data crosses the boundary as Arrow or numpy buffers.** Arrow goes through the PyCapsule interface. Copy only where a caller needs to own the data.
-- **Behaviour matches dascore at the pinned release** (`pyproject.toml`). Each deliberate difference goes in `docs/deviations.md` with the test that pins it.
+- **Behaviour matches dascore at the pinned release** (`pyproject.toml`), or at the commit that CI installs in its place (see "Checks"). Each deliberate difference goes in `docs/deviations.md` with the test that pins it.
 - **Pin moves follow source files.** `docs/follows.toml` records the source files each module or area follows; `scripts/pin_changes.py OLD NEW` lists changes in those files and the modules in `python/dasrust/borrowed.toml`. The engine reads the dependency pin from `pyproject.toml` at build time: a built-in reader is native only while installed dascore is that release, checked once at import. The pin moves on a cadence.
 - **Docs cite dascore by qualified name** (`NumericCoord.update_limits`, `dascore.io.core.scan_to_df`), not by line number; the file-following record carries locations. A section still citing line numbers is converted when next touched.
 - **Scale work waits for the scale pass**, unless a design choice would block scaling later.
@@ -70,6 +70,13 @@ It points `PYO3_PYTHON` at the venv's Python, so cargo and maturin share one bui
 uv venv --python 3.13 .venv
 uv pip install --python .venv/bin/python maturin
 VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop --release --uv -E test,dev
+```
+
+While `.github/workflows/ci.yml` names a commit of dascore (`DASCORE`), the tests compare with that commit, not with the pinned release. Install it after the lines above, under the version `ci.yml` gives it:
+
+```bash
+export $(sed -n 's/^  \([A-Z_]*DASCORE\): /\1=/p' .github/workflows/ci.yml)
+uv pip install --python .venv/bin/python --no-deps "dascore @ git+https://github.com/DASDAE/dascore@$DASCORE"
 ```
 
 CI (`.github/workflows/ci.yml`) runs on every pull request: the `rust`, `lint` and `tests` stages as jobs, the engine built once as a wheel, and the tests split across shards (`--shard K/N`). On Windows and macOS it runs the Rust tests and the Python tests of what differs by platform: paths, files and directories.

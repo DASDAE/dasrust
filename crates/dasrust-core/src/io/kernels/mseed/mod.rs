@@ -22,7 +22,7 @@ use crate::io::write::Codes;
 use crate::manager::CoordManager;
 use crate::values::{CoordDType, DType, Frac, Num};
 use libmseed::Samples;
-use records::{Header, Kind, Unrated};
+use records::{Header, Kind, Unrated, label};
 pub use records::{codes, seed_id, source_id};
 use traces::{Group, Segment};
 
@@ -89,7 +89,7 @@ pub fn source_coords(
 ) -> Result<CoordManager> {
     const ROWS: &str = "seed_id";
     let labels: Vec<_> = (sources.iter())
-        .map(|(id, codes)| seed_id(id, *codes))
+        .map(|(id, codes)| label(id, *codes))
         .collect();
     let ids: Vec<_> = sources.iter().map(|(id, _)| id.to_string()).collect();
     let mut coords = vec![
@@ -150,7 +150,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let parsed = Parsed::of(file)?;
     if !parsed.unrated.is_empty() {
         let names: Vec<_> = (parsed.unrated.iter())
-            .map(|id| seed_id(id, codes(id).each_ref().map(String::as_str)))
+            .map(|id| label(id, codes(id).each_ref().map(String::as_str)))
             .collect();
         let msg = format!(
             "records at 0 Hz, whose samples have no times, are left out: {}",

@@ -384,17 +384,27 @@ pub fn spelled(sid: &str) -> [String; 4] {
     })
 }
 
-/// `_seed_id`: the label of a source, its `NET.STA.LOC.CHA`, which no other
-/// source's codes give. The location may hold dots; in another code a dot
-/// would let two sources share a label, so it is written as %2E. An id that
-/// is no FDSN one has no codes to join, and is its own label.
-pub fn seed_id(source_id: &str, [network, station, location, channel]: [&str; 4]) -> String {
-    let [net, sta, cha] =
-        [network, station, channel].map(|code| code.replace('%', "%25").replace('.', "%2E"));
-    match station == source_id {
-        true => sta,
-        false => format!("{net}.{sta}.{location}.{cha}"),
+/// The label of a trace by its network, station, location and channel codes,
+/// `NET.STA.LOC.CHA`, which no other codes give. The location may hold dots;
+/// in another code a dot would let two traces share a label, so it is
+/// written as %2E.
+pub fn seed_id([network, station, location, channel]: [&str; 4]) -> String {
+    let [net, sta, cha] = [network, station, channel].map(escaped);
+    format!("{net}.{sta}.{location}.{cha}")
+}
+
+/// `_seed_id`: the label of a source read, by its id and codes. An id that is
+/// no FDSN one has no codes to join, and is its own label.
+pub(super) fn label(source_id: &str, codes: [&str; 4]) -> String {
+    match codes[1] == source_id {
+        true => escaped(source_id),
+        false => seed_id(codes),
     }
+}
+
+/// A code as a label holds it, where dots part the codes.
+fn escaped(code: &str) -> String {
+    code.replace('%', "%25").replace('.', "%2E")
 }
 
 /// The FDSN source id of a network, station, location and channel code, a
@@ -528,7 +538,11 @@ mod tests {
             ("my.sensor", "my%2Esensor"),
         ] {
             let codes = codes(sid);
-            assert_eq!(seed_id(sid, codes.each_ref().map(String::as_str)), want);
+            assert_eq!(label(sid, codes.each_ref().map(String::as_str)), want);
         }
+        // of codes alone, blank ones too
+        assert_eq!(seed_id(["XX", "A.B", "0.0", "HHZ"]), "XX.A%2EB.0.0.HHZ");
+        assert_eq!(seed_id(["XX", "", "", "HHZ"]), "XX...HHZ");
+        assert_eq!(seed_id([""; 4]), "...");
     }
 }

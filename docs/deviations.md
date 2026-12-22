@@ -262,9 +262,9 @@ Test: `crates/dasrust/tests/merge.rs::riders_in_units_spelled_two_ways_join`.
 
 ### A float bound of -0.0 is 0.0
 
-The Rust API states a float bound or grid term of -0.0 as 0.0, as dascore's index gives it back once dascore writes -0.0 as 0.0 (DASDAE/dascore#1834), and as dascore 1.0.0b1's does on SQLite before 3.55.0, which stores an integral REAL as an integer. On SQLite 3.55.0 or later, 1.0.0b1's index keeps the sign, so a descending float distance whose first label is -0.0 merges there from -0.0, under another id. dasrust's Python follows the SQLite its Python links until the pin includes the fix.
+dasrust states a float bound or grid term of -0.0 as 0.0, as dascore's index does after 1.0.0b1 (DASDAE/dascore#1834), and as 1.0.0b1's does on SQLite before 3.55.0, which stores an integral REAL as an integer. On SQLite 3.55.0 or later, 1.0.0b1's index keeps the sign, so a descending float distance whose first label is -0.0 merges there from -0.0, under another id.
 
-Test: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges_from_zero`.
+Tests: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges_from_zero`, `tests/core/test_distance_envelopes.py::TestNegativeZero`.
 
 ### A spool's selectors are judged at select
 
@@ -282,7 +282,7 @@ Test: `tests/rust_api/test_spool.py::TestDeviations::test_two_items_on_a_coordin
 
 Where the Rust API matches text, a string is a Unix-style glob pattern, one without `*`, `?` or `[` matching its own text, and a set or list of strings matches where any of its patterns does (DASDAE/dascore#1833). An array's items are text in both, so the labels a patch gives select themselves. dascore 1.0.0b1 reads text otherwise, and dasrust's Python keeps its reading until dascore changes:
 
-- A set selects no label of a patch's text coordinate: `station={"AB01"}` keeps no channel there, where `["AB01"]` keeps it, and the Rust patch keeps it for both.
+- A set does not select on a patch's text coordinate: `station={"AB01"}` keeps no channel there, and after 1.0.0b1 it is refused ("String coordinates do not support selection by number."), where `["AB01"]` keeps it. The Rust patch keeps it for both.
 - A set's or a list's items are text, not patterns: `station=["AB*"]` keeps no channel of a patch there, and `["AB01", "CD*"]` keeps only `AB01`'s; on a spool's attrs, `station={"AB01", "CD*"}` selects only `AB01`.
 - `[!...]` is a set holding `!`, where the Rust API reads it as one character outside the set, as `[^...]` reads in both: `AB0[!1]` matches `AB01` there and `AB02` here.
 
@@ -346,7 +346,7 @@ Tests: `tests/rust_api/test_index.py::TestSelect::test_a_member_a_selection_empt
 
 ### A merge groups by a text coordinate too
 
-dascore's `chunk(group=...)` takes attrs, and refuses another name no patch holds as one ("group attribute(s) ['station'] do not exist on any patch in the spool."). A miniSEED patch names its station along `channel` alone, so stations whose records start within a fifth of a sample of each other merge there as pieces of one recording, their overlap kept once. The Rust API's `Merge::group` takes such a coordinate's name too: members merge where they hold the same labels in the same order, all of a patch's as one. A name that is an attr of some members and a coordinate of others parts them by both. One along the merged dimension is refused (`Kind::InvalidSpoolQuery`). The Python package's `chunk` takes what dascore's does.
+dascore's `chunk(group=...)` takes attrs, and refuses another name no patch holds as one ("group attribute(s) ['station'] do not exist on any patch in the spool."). A miniSEED patch names its station along `seed_id` alone, so stations that share a numbered dimension in place of it merge there as pieces of one recording. The Rust API's `Merge::group` takes a text coordinate's name too, as `station`: members merge where they hold the same labels in the same order, all of a patch's as one. A name that is an attr of some members and a coordinate of others parts them by both. One along the merged dimension is refused (`Kind::InvalidSpoolQuery`). The Python package's `chunk` takes what dascore's does.
 
 Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `::patches_of_several_stations_merge_by_all_their_labels`, `::stations_merge_again_after_a_selection_by_samples` and `::labels_and_attrs_group_together`, `crates/dasrust/tests/index.rs::files_of_several_stations_merge_by_their_labels`.
 
@@ -696,12 +696,6 @@ A member window on a duration coordinate with units selects as a quantity in sec
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_duration_window_with_units`. dascore issue: DASDAE/dascore#1640 (the first).
 
-### A merge under a hive folder names its data as a memory spool does
-
-dascore's directory spool reads a member a merge cuts with the cut as a read hint, then states its hive folder's pairs over it (`PlanResolver._load_member`, `FileResolver.resolve`); its memory spool of the same members, their pairs stated, cuts them after. A hive pair changes a patch's data id, so the two name an output of a cut member differently: of one station's days under `station=ANMO`, two overlapping, the overlap's output, its later member cut to start after the earlier. dasrust's directory spools, Python's and the Rust API's, name it as dascore's memory spool does; the data are dascore's.
-
-Test: `tests/rust_api/test_index.py::TestMergeAgainstDascore::test_a_stations_days`.
-
 ### A fill of a fill loads
 
 dascore's `Spool.fill_gaps` of a spool `fill_gaps` already made (`spool.fill_gaps(time=0.5).fill_gaps("time")`) plans the second fill over the first's outputs but loads them through the first fill's parent, which knows no `plan://` path, so every patch raises (`ValueError: Unsupported filesystem: 'plan'` in memory, `UnknownFiberFormatError` for a directory). dasrust's loads them through the first fill, so the second fill joins its outputs as it would join any patches. Following dascore would mean breaking a load that works.
@@ -713,6 +707,18 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_of_a_fill`.
 A fill of a spool holding times of several kinds (a union of patches timed in numbers and in durations, say) plans each kind apart, in both. A view trimming one of its outputs (`select(time=...)`) loads, in dascore, only the members within half a step of the view, finding that step in a column of the fill's members that holds the other kind's durations too, which raises `TypeError: bad operand type for abs(): 'NaTType'`. dasrust reads each member's own step and loads the view. The spool chains leave out fills of such spools (`_fill_accident`).
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_over_kinds`.
+
+### A plan groups cut patches as they were before the cut
+
+A selection waits until a patch loads, so a spool's rows hold each patch's coordinates as its source has them. dasrust plans a chunk, a concatenation or a fill over a selection by those, as dascore 1.0.0b1 does. dascore after 1.0.0b1 first states the coordinates as the selection cuts them (DASDAE/dascore#1866, `dascore/utils/_cut_coords.py`), so the two differ where patches are unequal before the cut and equal after it, or the other way round (#107):
+
+- dascore joins patches that a selection made alike, and dasrust does not. With two files of ten seconds, of 10 and of 13 channels, `select(channel=(4, 8)).chunk(time=4)` gives five windows in dascore and four in dasrust, which leaves out the incomplete window at the end of each file; `keep_partial=True` gives them. Where such patches overlap in time, a merge holds the overlap twice, once in each output.
+- Patches whose labels differ between equal ends (channels 0, 2, 4, 9 and 0, 3, 5, 9, cut to the inner two) raise `CoordMergeError` in dasrust when their merge is merged again, where dascore keeps them apart.
+- The contents of a plan state a dimension of text, and one with no step, by its ends before the cut, or where a range cut it by the range's, though no label may lie there: times 0.4, 1.1 and 1.5 cut to `(None, 1.3)` end at 1.3, and at 1.1 in dascore. They state no step where the cut leaves labels evenly apart, as those two are, and dascore states 0.7. The patches are dascore's.
+
+No sample comes to a wrong label or time, and patches that differ are not joined. The spool chains leave the ends and the step of times out of the comparison only in the rows of patches that a selection cut from one whose times have no step, once a plan along another dimension than time follows, a new one among them (`_cut_times`). Those patches are compared, and so is every other row.
+
+Test: `tests/core/test_deviations.py::TestPlansOfACut`.
 
 ### Explicit windows' pieces are planned once
 
@@ -893,7 +899,7 @@ Tests: `tests/core/test_scan_progress.py::TestScanProgress::test_custom_bar`, `:
 
 ### A scan that raises stops its bar
 
-dascore's scan leaves its tracker suspended in the frame that raises, so the progress bar it drew runs on until the error's frames are collected, and where that is at the interpreter's exit, the exit can hang (DASDAE/dascore#1836). dasrust's `scan` and `scan_to_df`, which run dascore's, clear that frame before the error reaches the caller, which closes the tracker and stops the bar, a caller's own running one included; a debugger finds the frame without its locals. The error raised is dascore's; one of drawing the bar a last time, as where its output cannot encode it, is reported as ignored, as dascore's is when the bar is collected. `Spool.update` closes a bar of its own. The scans dasrust hands on unchanged, `scan_payloads` and those of `dasrust.io`, are dascore's, bar included.
+dascore 1.0.0b1's scan leaves its tracker suspended in the frame that raises, so the progress bar it drew runs on until the error's frames are collected, and where that is at the interpreter's exit, the exit can hang (DASDAE/dascore#1836). dasrust's `scan` and `scan_to_df`, which run dascore's, clear that frame before the error reaches the caller, which closes the tracker and stops the bar, a caller's own running one included; a debugger finds the frame without its locals. The error raised is dascore's; one of drawing the bar a last time, as where its output cannot encode it, is reported as ignored, as dascore's is when the bar is collected. `Spool.update` closes a bar of its own. The scans dasrust hands on unchanged, `scan_payloads` and those of `dasrust.io`, are dascore's, bar included. After 1.0.0b1 dascore's stops its bar too.
 
 Test: `tests/core/test_scan_progress.py::TestScanRaises`.
 
@@ -962,6 +968,10 @@ dascore builds a DASHDF5 file's manager from a `coord_map` of channel, trace, ti
 
 Test: `tests/core/test_deviations.py::TestReaders::test_dashdf5_dim_map_order`.
 
+### The traces of MiniSEED and SAC files are named as by the dascore after 1.0.0b1
+
+dasrust names them as dascore does since DASDAE/dascore#1867: the dimensions are `(seed_id, time)`, with each code of a trace along `seed_id`. The release it is pinned to does not yet: 1.0.0b1 has `(channel, time)`, where `channel` numbers the traces and `seed_channel` is the code. A file dasrust leaves to dascore's reader has the names of the dascore installed, so with 1.0.0b1 the old ones, and its patches do not merge with the kernel's. The next release of dascore has the new names. Until then the first commit with them is 05b03dba44263d689b3e6a358d889d580634bf4c on dascore's `dev`, on which the tests run: those that compare the traces of files with dascore's fail on 1.0.0b1.
+
 ### A MiniSEED step is the one its file states
 
 dascore steps a MiniSEED trace by the decimal Python writes its rate as, `1 / Fraction(str(rate))`, so 1/60 Hz is 8333333333333333/500000000000000000 Hz. Its grids have no room for so many digits: past some thousands of samples, 1,106 at 1/60 Hz and 2,767 at 1/3 Hz, a read of the file raises ("A grid of 1440 samples with step … exceeds the datetime64[ns] range."), whatever else the file holds, and a spool of fewer raises as it is indexed ("Python int too large to convert to SQLite INTEGER"). dasrust steps by the rate as the record states it:
@@ -997,9 +1007,9 @@ Files are never joined by a read: that is `chunk`'s, within its tolerance. It jo
 
 The Rust API's `write_mseed` writes such a patch again in version 2 by its records, each within a hundredth of a step of its times. Read back, its labels may be up to a fifth of a sample off, by the first of the two rules; version 3 holds the step fitted, and gives them back exactly.
 
-Records are taken in the file's order: where two windows of one recording overlap, and their records could go on either, each goes on the one whose last record is the last before it in the file. Records in no order of time, which follow none before them, are joined by their times after. A recording whose records change their encoding has no `mseed_encoding`; `mseed_record_length` is the longest record's, as dascore's is of a trace.
+Records are taken in the file's order: where two windows of one recording overlap, and their records could go on either, each goes on the one whose last record is the last before it in the file. Records in no order of time, which follow none before them, are joined by their times after.
 
-A patch's `source_patch_key` is dascore's key with the sample type and the step in nanoseconds after it (`v2:XX.00.HHZ:1700000000000000000:100:8640000:i@10000000/1`), so its `origin_id` and `data_id` are not dascore's either. dascore's reader joins fewer records, and could have other rows by the same key: it has none by this one, nor the kernel by dascore's. For the same reason a spool set to dascore's lazy backend holds a MiniSEED patch as dasrust's lazy array, as `Patch.set_backend` does.
+A patch's `source_patch_key` is dascore's key with the sample type, the step in nanoseconds and a digest of its rows' source ids after it (`v2:XX.00.HHZ:1700000000000000000:100:8640000:i@10000000/1:5b1c0e…`), so its `origin_id` and `data_id` are not dascore's either. dascore's reader joins fewer records, and could have other rows by the same key: it has none by this one, nor the kernel by dascore's. The digest tells the rows: where a station is added to a file, the patch of those that start with it is another one, and one not read yet is refused until the spool is updated, where its place in the group would give another station's samples (#103). It also tells two ids whose codes joined by dots are alike, which are one key in dascore, with the samples of the last for both. For the same reason a spool set to dascore's lazy backend holds a MiniSEED patch as dasrust's lazy array, as `Patch.set_backend` does.
 
 Where the kernel leaves a file to dascore's reader, and in `dasrust.read_array`, which is dascore's, the patches and their keys are dascore's. An index records which of the two made its MiniSEED rows (`meta_data.own_keys`), as dascore's reads them all where the installed dascore is not the release dasrust is pinned to, or under `native_readers(False)`. Opened with the other, it scans those files again, once, and no others, and brings the index up to date with the directory. One in a folder that cannot be written is as none, and one is built in the index map, as for an index of an older version.
 
@@ -1018,12 +1028,6 @@ Tests: `tests/io/test_mseed.py::TestWritten::test_blank_codes`, `tests/rust_api/
 A digitizer's log is text records at 0 Hz, usually of channel `LOG`, often in one file with the waveforms. Samples at 0 Hz have no times, so dasrust leaves their records out and reads the rest of the file, with a `UserWarning` naming the file and the channels left out; a file of nothing else has no patches, which an update of a directory says in dascore's words ("Failed to scan … MiniSEED sample rate cannot be zero."). dascore's reader raises on the whole file, and an index leaves it out (DASDAE/dascore#1869). The Rust API gives no warnings: `Spool::skipped` of the spool whose open or update scanned the file lists it with the channels, marked `partly` where the rest gave patches, and `read` and `scan` say nothing.
 
 Tests: `tests/io/test_mseed.py::TestWritten::test_records_at_0_hz`, `crates/dasrust/tests/index.rs::what_a_file_is_read_without_is_listed`.
-
-### A MiniSEED channel of one or two letters is the code its file holds
-
-libmseed spells a version 2 record's codes as an FDSN source identifier, whose channel is a band, a source and a subsource: `HHZ` is `H_H_Z`. dascore makes a channel code of three characters of it again, but leaves a shorter one as it is spelled, so channel `HZ` reads as `H_Z_`, `Z` as `Z__`, and a blank one as `__`, and a selection of `*Z` finds none of them. dasrust reads `HZ`, `Z` and an empty code, in either version, in `seed_channel`, the `tag` and an index. Any other identifier's channel stays as it is spelled (`HH_S_F`, or `H__Z`, whose source alone is missing), so two identifiers never read as one code. `source_id` keeps the identifier, and so does the key a file's patch is indexed under. Where dasrust leaves a read to dascore's reader, the code is dascore's. The writers take either spelling. A SAC file holds the codes alone, and its reader, as dascore's, gives a channel `HZ` the identifier `FDSN:XX_STA_00_HZ`.
-
-Tests: `tests/io/test_mseed.py::TestWritten::test_short_channels`, `crates/dasrust/tests/write.rs::a_channel_of_up_to_three_characters_is_read_back`.
 
 ### A file mid-write is read as it is on disk
 
@@ -1095,7 +1099,7 @@ In its default mode (`"interp"`), dascore's `savgol_filter` fits a polynomial to
 
 ### Separate directory index and map
 
-dasrust writes `.dasrust_index.sqlite3`, with identity `dasrust_spool_index` and its own schema version (4, since it records which reader read each source and what the Rust API left provisional). It neither opens nor upgrades dascore's index or legacy `.dascore_index.h5`. An archive already indexed by dascore is indexed again on first use through dasrust, costing one extra scan and index file. PB1 decision 1 separates the formats so dependency index changes no longer force dasrust schema updates.
+dasrust writes `.dasrust_index.sqlite3`, with identity `dasrust_spool_index` and its own schema version (it records which reader read each source and what the Rust API left provisional). It neither opens nor upgrades dascore's index or legacy `.dascore_index.h5`. An archive already indexed by dascore is indexed again on first use through dasrust, costing one extra scan and index file. PB1 decision 1 separates the formats so dependency index changes no longer force dasrust schema updates.
 
 The public `directory_index_map_dir` setting also controls dasrust's cache location, in a hidden `.dasrust` child. Its `.dasrust_index_map.sqlite3` map and `.dasrust_index_<digest>.sqlite3` fallback files are separate. No additional configuration option is needed. If that map directory sits inside an archive, dasrust excludes its non-hidden `<64 hex digits>.json` and `_dascore_index_*` artifacts, while dascore reports them as unread sources at the pin; ordinary files there remain visible. Missing or unreadable map caches are treated as misses, and explicit paths are recorded only after successful index validation. Tests: `tests/core/test_index_coexistence.py::TestIndependentIndexes`.
 

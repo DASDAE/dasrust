@@ -97,11 +97,12 @@ fn a_mseed_file_reads_as_one_patch_of_its_stations() {
     let patches = read(MSEED).unwrap();
     assert_eq!(patches.len(), 1);
     let patch = &patches[0];
-    assert_eq!(patch.dims(), ["channel", "time"]);
+    assert_eq!(patch.dims(), ["seed_id", "time"]);
     assert_eq!(patch.shape(), [2, 300]);
     assert_eq!(patch.dtype().name(), "int32");
     assert_eq!(text(patch, "station"), ["STA1", "STA2"]);
-    assert_eq!(text(patch, "seed_channel"), ["HHZ", "HHZ"]);
+    assert_eq!(text(patch, "seed_id"), ["XX.STA1.00.HHZ", "XX.STA2.00.HHZ"]);
+    assert_eq!(text(patch, "channel"), ["HHZ", "HHZ"]);
     assert_eq!(times(patch), (MSEED_START, 10_000_000));
     let view = patch.view::<i32>().unwrap();
     assert_eq!(
@@ -113,10 +114,7 @@ fn a_mseed_file_reads_as_one_patch_of_its_stations() {
     );
     assert_eq!(view[[1, 299]], 1000 - 7 * 299);
     assert!(patch.attrs().is_complete());
-    assert_eq!(
-        patch.attrs().get("tag"),
-        Some(&Value::Str("XX.00.HHZ".into()))
-    );
+    assert_eq!(patch.attrs().get("tag"), Some(&Value::from("")));
 }
 
 #[test]
@@ -277,7 +275,7 @@ fn a_big_endian_sac_file_reads_native() {
     sac(&path);
     assert_eq!(get_format(&path).unwrap(), Some(("SAC".into(), "6".into())));
     let patch = &read(&path).unwrap()[0];
-    assert_eq!(patch.dims(), ["channel", "time"]);
+    assert_eq!(patch.dims(), ["seed_id", "time"]);
     assert_eq!(patch.shape(), [1, 5]);
     assert_eq!(patch.dtype().name(), "float32");
     assert_eq!(text(patch, "network"), ["NT"]);
@@ -288,10 +286,7 @@ fn a_big_endian_sac_file_reads_native() {
         view.iter().copied().collect::<Vec<_>>(),
         [1.5, -2.0, 3.25, 0.0, 8.0]
     );
-    assert_eq!(
-        patch.attrs().get("tag"),
-        Some(&Value::Str("NT.ABC.10.HSF".into()))
-    );
+    assert_eq!(text(patch, "seed_id"), ["NT.ABC.10.HSF"]);
 }
 
 #[test]

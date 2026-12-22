@@ -10,10 +10,12 @@ ride on its report, so they add up across xdist workers; the summary prints
 them, and `--ledger PATH` writes them as JSON.
 
 dascore's miniSEED reader writes its keys as dasrust's kernel does, with the
-sample type and the step after them, so the keys and the ids made of them
-compare, but in a test that uses `dascores_keys` (docs/deviations.md).
+sample type, the step and a digest of the rows after them, so the keys and
+the ids made of them compare, but in a test that uses `dascores_keys`
+(docs/deviations.md).
 """
 
+import hashlib
 import json
 from collections import Counter
 from fractions import Fraction
@@ -31,28 +33,33 @@ DASCORES_KEY = mseed._source_patch_key
 GROUPS = mseed._group_segments
 
 
-def _with_kinds(*args):
-    """The groups of dascore, each with its first row's sample type."""
+def _with_rows(*args):
+    """The groups of dascore, each with its first row's sample type and a
+    digest of its rows' source ids.
+    """
     for group, rows in GROUPS(*args):
+        ids = "\0".join(row.source_id for row in rows).encode()
+        digest = hashlib.blake2b(ids, digest_size=16).hexdigest()[:16]
         object.__setattr__(group, "kind", rows[0].sample_type)
+        object.__setattr__(group, "rows", digest)
         yield group, rows
 
 
-def _with_step(group):
-    """The key dascore gives a group, its sample type and its step in
-    nanoseconds.
+def _as_the_kernel(group):
+    """The key dascore gives a group, its sample type, its step in
+    nanoseconds and the digest of its rows.
     """
     if not group.sample_rate:
         return DASCORES_KEY(group)
     step = 10**9 / Fraction(str(group.sample_rate))
     step = step.limit_denominator(10**8)
     key = f"{DASCORES_KEY(group)}:{group.kind}"
-    return f"{key}@{step.numerator}/{step.denominator}"
+    return f"{key}@{step.numerator}/{step.denominator}:{group.rows}"
 
 
 for module in (mseed, mseed_utils):
-    module._source_patch_key = _with_step
-    module._group_segments = _with_kinds
+    module._source_patch_key = _as_the_kernel
+    module._group_segments = _with_rows
 
 
 @pytest.fixture

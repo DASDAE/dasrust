@@ -323,7 +323,9 @@ class TestDetached:
 
     def test_large_fill_frees_the_interpreter(self):
         """Python runs in another thread while 4 * 10^7 strided samples copy:
-        in the middle third of one of a few fills, each a few milliseconds.
+        in the middle third of one of the fills, each a few milliseconds. The
+        fill may keep every core busy, so the thread can go without one
+        through several of them.
         """
         base = np.ones((2, 4 * 10**7), dtype=np.float32)[:, ::2]
         ticks, done = [], threading.Event()
@@ -336,16 +338,16 @@ class TestDetached:
         ticker = threading.Thread(target=tick)
         ticker.start()
         time.sleep(0.01)
-        middles = []
-        for _ in range(5):
+        for _ in range(100):
             start = time.perf_counter()
             np.asarray(LazyArray(base))
             third = (time.perf_counter() - start) / 3
-            middles.append((start + third, start + 2 * third))
+            ran = any(start + third < t < start + 2 * third for t in list(ticks))
+            if ran:
+                break
         done.set()
         ticker.join()
-        ran = [t for t in ticks for a, z in middles if a < t < z]
-        assert ran, f"no other thread ran in the middle of {middles}"
+        assert ran, "no other thread ran in the middle of 100 fills"
 
 
 class TestOnce:

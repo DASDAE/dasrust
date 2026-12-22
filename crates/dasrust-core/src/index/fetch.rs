@@ -12,8 +12,7 @@ use crate::catalog::view::AttrMeta;
 use crate::coords::float_grid::{FloatTerms, Linspace};
 use crate::error::{self, Error, Result};
 use crate::index::conn::Conn;
-use crate::index::query::{FROM, SOURCE_PATH, Where};
-use crate::index::schema::quote;
+use crate::index::query::{FROM, SOURCE_PATH, Where, attr_expr};
 use crate::relation::defs::{Bound, Def, Defs, RunRow};
 use crate::relation::side::{Side, SideRow};
 use crate::relation::{
@@ -129,7 +128,7 @@ struct RowFill {
 pub fn fetch(conn: &Conn, cond: &Where, attrs: &[AttrMeta]) -> Result<Relation> {
     let attr_cols: String = attrs
         .iter()
-        .map(|m| format!(", a.{}", quote(&m.column)))
+        .map(|m| format!(", {}", attr_expr(m)))
         .collect();
     let sql = format!(
         "SELECT p.patch_row, s.ordinal, {SOURCE_PATH}, s.source_format, s.format_version, \

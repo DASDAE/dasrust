@@ -5,7 +5,6 @@
 
 use std::cmp::Ordering;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering as Atomic};
 
 use rustc_hash::FxHashMap;
 
@@ -195,20 +194,6 @@ impl Defs {
     }
 }
 
-/// Whether the index's REAL columns give -0.0 back as -0.0. SQLite's do
-/// from 3.55.0; before, they store an integral REAL as an integer, and
-/// -0.0 comes back as 0.0. dascore writes -0.0 as 0.0 once its fix of
-/// DASDAE/dascore#1834 is in, so every SQLite gives 0.0 back, and the Rust
-/// API states it so; the bindings say what the SQLite their Python links
-/// does, as dascore 1.0.0b1's index gives it.
-static NEGATIVE_ZERO_KEPT: AtomicBool = AtomicBool::new(false);
-
-/// Say whether the index's REAL columns give -0.0 back as -0.0, for the
-/// process.
-pub fn keep_negative_zero(kept: bool) {
-    NEGATIVE_ZERO_KEPT.store(kept, Atomic::Relaxed);
-}
-
 mod of_coords {
     use super::*;
     use crate::coords::float_grid::{FloatTerms, Linspace};
@@ -231,13 +216,11 @@ mod of_coords {
         }
     }
 
-    /// A float as the index's REAL columns give it back: -0.0 as 0.0
-    /// where they store it as the integer 0.
+    /// A float as the index states it: -0.0 as 0.0, as SQLite before 3.55.0
+    /// stores an integral REAL, and dascore on every SQLite
+    /// (`_plain_float`).
     fn real(x: f64) -> f64 {
-        match NEGATIVE_ZERO_KEPT.load(Atomic::Relaxed) {
-            true => x,
-            false => x + 0.0,
-        }
+        x + 0.0
     }
 
     /// A float grid's terms as the index stores them, in REAL columns.

@@ -14,6 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 use super::records::{Header, Kind, Piece};
 use crate::io::decline::{Decline, Result};
 use crate::values::Frac;
+use crate::values::ids::digest;
 use crate::values::text::format_g;
 use crate::values::tolerance::NS_PER_S;
 
@@ -30,10 +31,6 @@ pub struct Segment {
     /// The records, in time order.
     pub records: Vec<Piece>,
     pub count: u64,
-    /// The longest record.
-    pub length: usize,
-    /// The records' encoding; None where it changes.
-    pub encoding: Option<u8>,
     /// The records' publication version; None where it changes.
     pub publication: Option<u8>,
 }
@@ -87,8 +84,6 @@ impl Segment {
             last: (first.start_ns, first.count),
             records: vec![first.piece()],
             count: first.count,
-            length: first.length,
-            encoding: Some(first.encoding),
             publication: Some(first.publication),
             first,
         }
@@ -162,8 +157,6 @@ impl Segment {
         self.records.extend(moved);
         self.last = next.last;
         self.count += next.count;
-        self.length = self.length.max(next.length);
-        self.encoding = self.encoding.filter(|_| self.encoding == next.encoding);
         self.publication = (self.publication).filter(|_| self.publication == next.publication);
     }
 
@@ -296,7 +289,7 @@ fn nearest(ends: &BTreeSet<(i128, u64, usize)>, next: &Header) -> Option<(i128, 
 fn group_key(segment: &Segment) -> impl Ord + use<'_> {
     let h = &segment.first;
     let rate = (Rate(h.rate), segment.hz.num, segment.hz.den);
-    let codes = (&h.network, &h.location, &h.seed_channel);
+    let codes = (&h.network, &h.location, &h.channel);
     let kind = h.kind.code();
     (h.version, codes, h.start_ns, rate, segment.count, kind)
 }
@@ -331,17 +324,19 @@ pub struct Group {
 
 impl Group {
     /// The patch's key: `_source_patch_key`, its rate as `.17g` writes it,
-    /// then its sample type, `@` and its step in nanoseconds, and `#` and
-    /// which one it is of those alike, from 1, past the first. dascore's
-    /// reader joins fewer records, and would have other rows by the same
-    /// key.
+    /// then its sample type, `@` and its step in nanoseconds, a digest of its
+    /// rows' source ids, and `#` and which one it is of those alike, from 1,
+    /// past the first. dascore's reader joins fewer records, and would have
+    /// other rows by the same key; so would a file that a source was added
+    /// to, where the key did not tell its rows.
     pub fn key(&self, segments: &[Segment]) -> String {
         let segment = &segments[self.rows[0]];
         let h = &segment.first;
-        let codes = [&h.network, &h.location, &h.seed_channel].map(String::as_str);
+        let codes = [&h.network, &h.location, &h.channel].map(String::as_str);
         let step = Frac::new(self.step.num * NS_PER_S, self.step.den);
         let count = (segment.count, h.kind);
-        let mut key = key(h.version, codes, h.start_ns, h.rate, count, step);
+        let ids = (self.rows.iter()).map(|&row| &*segments[row].first.source_id);
+        let mut key = key(h.version, codes, h.start_ns, h.rate, count, step, ids);
         if self.copy > 0 {
             key += &format!("#{}", self.copy);
         }
@@ -351,23 +346,27 @@ impl Group {
 
 /// `Group::key` of the first group of these: its version, its network,
 /// location and channel codes, its start, its rate, its samples a row and
-/// their type, and its step in nanoseconds.
-pub fn key(
+/// their type, its step in nanoseconds, and its rows' source ids.
+pub fn key<'a>(
     version: impl std::fmt::Display,
     [network, location, channel]: [&str; 3],
     start_ns: i64,
     rate: f64,
     (count, kind): (u64, Kind),
     Frac { num, den }: Frac,
+    ids: impl Iterator<Item = &'a str>,
 ) -> String {
     let (rate, kind) = (format_g(rate, 17), kind.code());
+    // (no id holds a zero byte: `records::header`)
+    let ids = ids.collect::<Vec<_>>().join("\0");
+    let rows = &digest(&[ids.as_bytes()])[..16];
     format!(
-        "v{version}:{network}.{location}.{channel}:{start_ns}:{rate}:{count}:{kind}@{num}/{den}"
+        "v{version}:{network}.{location}.{channel}:{start_ns}:{rate}:{count}:{kind}@{num}/{den}:{rows}"
     )
 }
 
 /// The station and id a segment's rows are ordered by.
-fn place(segment: &Segment) -> (&str, &str) {
+pub fn place(segment: &Segment) -> (&str, &str) {
     let h = &segment.first;
     (&h.station, &h.source_id)
 }
@@ -438,19 +437,6 @@ pub fn groups(segments: &[Segment]) -> Vec<Group> {
     out
 }
 
-/// `_get_channel_map`: each source's channel, the sources numbered in
-/// order of station and id.
-pub fn channels(segments: &[Segment]) -> HashMap<&str, i64> {
-    let mut places: Vec<(&str, &str)> = segments.iter().map(place).collect();
-    places.sort();
-    let mut out = HashMap::new();
-    for (_, id) in places {
-        let next = out.len() as i64;
-        out.entry(id).or_insert(next);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,14 +450,13 @@ mod tests {
             network: "XX".into(),
             station,
             location: String::new(),
-            seed_channel: "HSF".into(),
+            channel: "HSF".into(),
             version: 3,
             start_ns,
             rate,
             stated: Stated::Hz(Stored::Double(rate)),
             count,
             kind: Kind::Int,
-            encoding: 11,
             publication: 1,
             length: 512,
             offset: 0,
@@ -624,10 +609,9 @@ mod tests {
         );
         let keys: Vec<_> = groups.iter().map(|g| g.key(&segments)).collect();
         let shared = "v3:XX..HSF:0:1000:100:i@";
-        assert_eq!(
-            keys,
-            ["1002500/1", "1000000/1", "100450501/100"].map(|step| format!("{shared}{step}"))
-        );
+        for (key, step) in keys.iter().zip(["1002500/1", "1000000/1", "100450501/100"]) {
+            assert!(key.starts_with(&format!("{shared}{step}:")), "{key}");
+        }
     }
 
     #[test]
@@ -637,7 +621,7 @@ mod tests {
             (0..10).map(move |k| {
                 let at = start + k * 10_000_000 + off * k / 9;
                 Header {
-                    seed_channel: channel.into(),
+                    channel: channel.into(),
                     ..header(channel, at, 10, 1000.0)
                 }
             })
@@ -661,7 +645,7 @@ mod tests {
         let segments = segments(headers.collect()).unwrap();
         let groups = groups(&segments);
         let found: Vec<_> = (groups.iter())
-            .map(|g| (&segments[g.rows[0]].first.seed_channel[..], g.step))
+            .map(|g| (&segments[g.rows[0]].first.channel[..], g.step))
             .collect();
         assert_eq!(found, channels.map(|(channel, _, _, step)| (channel, step)));
     }
@@ -679,10 +663,24 @@ mod tests {
         let rows: Vec<_> = groups.iter().map(|g| g.rows.clone()).collect();
         assert_eq!(rows, [vec![0, 1, 3], vec![2, 5], vec![4]]);
         let keys: Vec<_> = groups.iter().map(|g| g.key(&segments)).collect();
-        let key = "v3:XX..HSF:0:100:10:i@10000000/1";
+        let key = |ids: &str| {
+            let rows = digest(&[ids.as_bytes()]);
+            format!("v3:XX..HSF:0:100:10:i@10000000/1:{}", &rows[..16])
+        };
+        let sid = |id: &str| {
+            segments[ids.iter().position(|x| *x == id).unwrap()]
+                .first
+                .source_id
+                .clone()
+        };
+        let [a, b, c] = ["A_", "B_", "C_"].map(sid);
         assert_eq!(
             keys,
-            [key.to_string(), format!("{key}#1"), format!("{key}#2")]
+            [
+                key(&[&*a, &b, &c].join("\0")),
+                key(&[&*b, &c].join("\0")) + "#1",
+                key(&b) + "#2",
+            ]
         );
     }
 
@@ -703,10 +701,10 @@ mod tests {
         let rows: Vec<_> = groups.iter().map(|g| g.rows.clone()).collect();
         assert_eq!(rows, [vec![1], vec![0, 2], vec![3]]);
         let keys: Vec<_> = groups.iter().map(|g| g.key(&segments)).collect();
-        assert_eq!(
-            keys,
-            ["f", "i", "t"].map(|kind| format!("v3:XX..HSF:0:100:10:{kind}@10000000/1"))
-        );
+        for (key, kind) in keys.iter().zip(["f", "i", "t"]) {
+            let start = format!("v3:XX..HSF:0:100:10:{kind}@10000000/1:");
+            assert!(key.starts_with(&start), "{key}");
+        }
     }
 
     #[test]
@@ -800,9 +798,9 @@ mod tests {
             let mut next = header("A_", 10_000_000, 10, 1000.0);
             change(&mut next);
             let found = segments(vec![header("A_", 0, 10, 1000.0), next]).unwrap();
-            (found.len(), found[0].encoding, found[0].length)
+            found.len()
         };
-        assert_eq!(next(|_| ()), (1, Some(11), 512));
+        assert_eq!(next(|_| ()), 1);
         for change in [
             (|h| h.kind = Kind::Float) as fn(&mut Header),
             |h| h.version = 2,
@@ -812,11 +810,10 @@ mod tests {
                 h.stated = Stated::Hz(Stored::Double(h.rate));
             },
         ] {
-            assert_eq!(next(change), (2, Some(11), 512));
+            assert_eq!(next(change), 2);
         }
-        // how they are packed says nothing of the samples
-        assert_eq!(next(|h| h.encoding = 10), (1, None, 512));
-        assert_eq!(next(|h| h.length = 4096), (1, Some(11), 4096));
+        // a record's length says nothing of the samples
+        assert_eq!(next(|h| h.length = 4096), 1);
     }
 
     #[test]
@@ -865,14 +862,15 @@ mod tests {
                 (vec![5], 10)
             ]
         );
-        // one group a key, the channels numbered across them
+        // one group a key
         let groups = groups(&segments);
         let rows: Vec<_> = groups.iter().map(|g| g.rows.clone()).collect();
         // by start, then rate, then count
         assert_eq!(rows, [vec![3], vec![0], vec![2], vec![1]]);
-        let channels = channels(&segments);
-        assert_eq!(channels["FDSN:XX_A_"], 0);
-        assert_eq!(channels["FDSN:XX_C_"], 2);
-        assert_eq!(groups[1].key(&segments), "v3:XX..HSF:0:1000:15:i@1000000/1");
+        let key = groups[1].key(&segments);
+        assert!(
+            key.starts_with("v3:XX..HSF:0:1000:15:i@1000000/1:"),
+            "{key}"
+        );
     }
 }

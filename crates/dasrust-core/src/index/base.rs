@@ -366,11 +366,14 @@ impl Directory {
             let Some(m) = attrs.iter().find(|m| &*m.name == name && &*m.kind == "str") else {
                 return Ok(vec![]);
             };
-            let col = crate::index::schema::quote(&m.column);
-            let sql = match clause.is_none() {
-                true => format!("SELECT DISTINCT {col} FROM attrs WHERE {col} IS NOT NULL"),
+            let sql = match clause.is_none() && name != "data_id" {
+                true => {
+                    let col = crate::index::schema::quote(&m.column);
+                    format!("SELECT DISTINCT {col} FROM attrs WHERE {col} IS NOT NULL")
+                }
                 false => {
-                    format!("SELECT DISTINCT a.{col} {FROM}WHERE a.{col} IS NOT NULL AND {shown}")
+                    let col = crate::index::query::attr_expr(m);
+                    format!("SELECT DISTINCT {col} {FROM}WHERE {col} IS NOT NULL AND {shown}")
                 }
             };
             let mut stmt = conn.prepare(&sql)?;

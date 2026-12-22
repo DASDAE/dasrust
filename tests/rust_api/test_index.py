@@ -286,20 +286,17 @@ class TestMembers:
         assert rust["skipped"] == [(str(sacs / "no_samples.sac"), "it holds no patch")]
 
 
-# Selects of the traces, each a list of selector dicts applied in turn: tag
-# globs and labels (miniSEED's codes are coordinates, which a spool selects
-# by range only, so its NSLC is the tag), hive attrs, and time ranges
-# cutting members, alone and chained.
+# Selects of the traces, each a list of selector dicts applied in turn: hive
+# attrs (miniSEED's codes are coordinates, which dascore's spools do not
+# select by text) and time ranges cutting members, alone and chained.
 TRACE_SELECTS = {
-    "tag glob": [{"tag": "XX.ANMO.00.HH*"}],
-    "tag label": [{"tag": "XX.SEP.00.BHN"}],
-    "tag none": [{"tag": "YY.*"}],
+    "hive none": [{"kind": "done"}],
     "hive kind": [{"kind": "raw"}],
     "hive key glob": [{"acquisition_key": "XX.F1*"}],
     "time cut": [{"time": (_at(30), _at(150))}],
     "time open": [{"time": (None, _at(60))}],
-    "glob then time": [{"tag": "*HHZ"}, {"time": (_at(100), None)}],
-    "time then glob": [{"time": (_at(130), _at(250))}, {"tag": "XX.SEP*"}],
+    "glob then time": [{"kind": "r*"}, {"time": (_at(100), None)}],
+    "time then glob": [{"time": (_at(130), _at(250))}, {"kind": "r?w"}],
     # a later range wider at one end: dasrust reads the last one's, then
     # states the hive pairs, then cuts to the first's, so the order of the
     # cuts names the member's data
@@ -445,7 +442,7 @@ class TestSelect:
 
     @pytest.mark.parametrize("case", TRACE_SELECTS)
     def test_traces(self, traces, case):
-        """MiniSEED traces by their tags, hive attrs and times."""
+        """MiniSEED traces by hive attrs and times."""
         selects = TRACE_SELECTS[case]
         rust = _rust(traces, *selects)
         python = _selected(_python(traces), selects)
@@ -532,7 +529,7 @@ class TestSelect:
         (root / "z.mseed").write_bytes(two("CCC", "DDD"))
         _python(root)
         dc.spool(root).update(progress=None)
-        path.write_bytes(two("EEE", "FFF", n=700))
+        path.write_bytes(two("EEE", "BBB", n=700))
         maps = dc.get_config().directory_index_map_dir
         each = RUST.open_spool(root, [], False, maps, None, "each")["answers"]
         gone = f"{path} no longer holds the MSEED 2 patch"
@@ -616,12 +613,13 @@ class TestSelect:
                     continue
                 np.testing.assert_array_equal(got["data"], np.asarray(patch.data))
                 assert got["attrs"]["data_id"] == patch.attrs.data_id
-                found.append(patch.attrs.tag[-1])
+                found.append(patch.get_array("channel")[0][-1])
         assert found == outcomes * 2
 
     def test_counted_without_members(self, traces):
         """A select counts the rows it keeps, no member made."""
-        decoded, rust = _decoded(lambda: _rust(traces, {"tag": "*BHN"}, members=False))
+        asked = {"channel": "BHN"}
+        decoded, rust = _decoded(lambda: _rust(traces, asked, members=False))
         assert (rust["len"], rust["members"]) == (len(TRACES) // 2, [])
         assert decoded == len(TRACES)
 
@@ -712,10 +710,10 @@ MERGES = {
         [("merge", "time")],
         lambda sp: sp.select(time=(_at(40), _at(90))).chunk(time=None),
     ),
-    "tag first": (
-        [({"tag": "*HHZ"}, False)],
+    "attr first": (
+        [({"station": "AN*"}, False)],
         [("merge", "time")],
-        lambda sp: sp.select(tag="*HHZ").chunk(time=None),
+        lambda sp: sp.select(station="AN*").chunk(time=None),
     ),
     "tolerance": (
         [],
@@ -973,9 +971,8 @@ class TestMergeAgainstDascore:
     def test_a_stations_days(self, tmp_path, folder):
         """One station's days, two of them overlapping, in a flat folder
         and under a hive folder: the outputs name the data dascore's memory
-        spool of the directory's members names, as dasrust's directory
-        spool does, their data dascore's. Under the hive folder dascore's
-        directory spool names the overlap's otherwise (docs/deviations.md).
+        and directory spools of them name, as dasrust's directory spool
+        does, their data dascore's.
         """
         root = _hive_days(tmp_path / "days", folder)
         maps = dc.get_config().directory_index_map_dir
@@ -989,17 +986,13 @@ class TestMergeAgainstDascore:
         memory = dc.spool(list(directory))
         ids["dascore memory"] = [p.attrs.data_id for p in memory.chunk(time=None)]
         ids["dascore"] = [p.attrs.data_id for p in directory.chunk(time=None)]
-        assert ids["rust"] == ids["dasrust"] == ids["dascore memory"]
+        assert ids["rust"] == ids["dasrust"] == ids["dascore memory"] == ids["dascore"]
         merged = list(directory.chunk(time=None))
         assert len(rust) == len(merged)
         for got, patch in zip(rust, merged, strict=True):
             np.testing.assert_array_equal(got["data"], np.asarray(patch.data))
-        shapes = [p["data"].shape for p in rust]
-        # the overlap's output, its members cut by dascore's directory spool
-        # before their hive pairs are stated
-        overlap = [k for k, shape in enumerate(shapes) if shape == (1, 3500)]
-        differs = [k for k in range(len(rust)) if ids["dascore"][k] != ids["rust"][k]]
-        assert differs == (overlap if folder else [])
+        # the overlap's output, a member of it cut
+        assert (1, 3500) in [p["data"].shape for p in rust]
 
     @pytest.mark.parametrize("walk", WALKS)
     def test_outputs_that_start_together(self, tmp_path, walk):
@@ -1021,13 +1014,15 @@ class TestMergeAgainstDascore:
         after = [("merge", "time")]
         rust = RUST.open_spool(root, [], False, maps, after, "iter")["answers"]
         dascore = dc.spool(root).update(progress=None).chunk(time=None)
-        tags = {
-            "rust": [p["attrs"]["tag"] for p in rust],
-            "dasrust": [p.attrs.tag for p in _python(root).chunk(time=None)],
-            "dascore": [p.attrs.tag for p in dascore],
+        codes = {
+            "rust": [p["coords"]["channel"]["values"][0] for p in rust],
+            "dasrust": [
+                p.get_array("channel")[0] for p in _python(root).chunk(time=None)
+            ],
+            "dascore": [p.get_array("channel")[0] for p in dascore],
         }
-        wanted = [f"XX.00.HH{channel}" for channel in WALKS[walk]]
-        assert tags == {library: wanted for library in tags}
+        wanted = [f"HH{channel}" for channel in WALKS[walk]]
+        assert codes == {library: wanted for library in codes}
 
 
 class TestPythonAfterRust:
@@ -1379,33 +1374,33 @@ def _readers(root):
 
 
 class TestSchema:
-    """The index's version is 6: an older index is built again, and a newer
+    """The index's version is 7: an older index is built again, and a newer
     one is read where it says this version reads it.
     """
 
     def test_version(self, traces):
-        """The Rust API writes version 6, read by version 6 on."""
+        """The Rust API writes version 7, read by version 7 on."""
         _rust(traces, members=False)
         meta = _meta(traces, "what_is_this", "index_version", "min_reader_version")
-        assert meta == ("dasrust_spool_index", 6, 6)
+        assert meta == ("dasrust_spool_index", 7, 7)
 
     @pytest.mark.parametrize("first", ["rust", "python"])
     def test_an_older_index_is_rebuilt(self, traces, first):
-        """An index of version 5 is built again by whichever opens it."""
+        """An index of version 6 is built again by whichever opens it."""
         _python(traces)
         with contextlib.closing(sqlite3.connect(traces / INDEX)) as conn:
-            conn.execute("UPDATE meta_data SET index_version = 5")
+            conn.execute("UPDATE meta_data SET index_version = 6")
             conn.commit()
         if first == "rust":
             assert _rust(traces, members=False)["scanned"] == len(TRACES) + 1
         else:
             assert len(_python(traces)) == len(TRACES)
-        assert _meta(traces, "index_version") == (6,)
+        assert _meta(traces, "index_version") == (7,)
         assert _rust(traces, members=False)["scanned"] == 0
 
     def test_a_newer_index_is_read_where_it_says_so(self, traces):
         """An index a later version made, adding a column to every table and
-        saying version 6 reads it, is read and written as it is, by each
+        saying version 7 reads it, is read and written as it is, by each
         library's update a file that brings an attr; one asking a newer
         reader is refused.
         """
@@ -1415,7 +1410,7 @@ class TestSchema:
             tables = [name for (name,) in conn.execute(named)]
             for name in tables:
                 conn.execute(f"ALTER TABLE {name} ADD COLUMN later TEXT")
-            conn.execute("UPDATE meta_data SET index_version = 7")
+            conn.execute("UPDATE meta_data SET index_version = 8")
             conn.commit()
         assert {"attr_meta", "coord_variants", "patch_row_floor"} < set(tables)
         _trace(traces / "site=a/XX.NEW.00.HHZ.0.mseed", "NEW", "HHZ", 1)
@@ -1425,9 +1420,9 @@ class TestSchema:
         assert len(_python(traces)) == len(TRACES) + 2
         assert _rust(traces, {"shot": "b"}, members=False)["len"] == 1
         assert len(dasrust.spool(traces).select(site="a")) == 1
-        assert _meta(traces, "index_version") == (7,)
+        assert _meta(traces, "index_version") == (8,)
         with contextlib.closing(sqlite3.connect(traces / INDEX)) as conn:
-            conn.execute("UPDATE meta_data SET min_reader_version = 7")
+            conn.execute("UPDATE meta_data SET min_reader_version = 8")
             conn.commit()
         with pytest.raises(Exception, match="written by a newer dasrust"):
             _rust(traces, members=False)
@@ -1444,7 +1439,7 @@ class TestSchema:
         uses = {"rust": lambda: _rust(root, members=False)}
         uses["python"] = lambda: len(dasrust.spool(root))
         assert _decoded(uses[first])[0] == 3
-        assert _meta(root, "index_version", "min_reader_version") == (6, 6)
+        assert _meta(root, "index_version", "min_reader_version") == (7, 7)
         files = ["ok.mseed", "station=ANMO/hive.mseed", "text_with_numbers.mseed"]
         assert _readers(root) == dict.fromkeys(files, 1)
         # the last file's text and numbers, one patch then, are two
@@ -1532,7 +1527,7 @@ class TestOpen:
         assert _stat(traces / INDEX) == stat
         assert opened["len"] == len(dasrust.spool(traces))
         # members of the files unchanged read as dasrust's
-        kept = {"tag": "XX.00.BHN"}
+        kept = {"kind": "raw"}
         rows = _python(traces).select(**kept)
         _same_members(_rust(traces, kept, update=True), _members(rows))
 
@@ -1645,9 +1640,9 @@ class TestUpdate:
         for minute in range(3):
             _trace(root / f"XX.ANMO.00.HHZ.{minute}.mseed", "ANMO", "HHZ", minute)
         maps = dc.get_config().directory_index_map_dir
-        selected = [({"tag": "XX.00.HHZ"}, False)]
+        selected = [({"time": (_at(0), None)}, False)]
         with pytest.raises(dc.exceptions.InvalidSpoolError) as python:
-            dasrust.spool(root).select(tag="XX.00.HHZ").update()
+            dasrust.spool(root).select(time=(_at(0), None)).update()
         for steps, after in [(selected, []), ([], [("merge", "time")])]:
             after = [*after, ("update",)]
             with pytest.raises(dc.exceptions.InvalidSpoolError) as rust:

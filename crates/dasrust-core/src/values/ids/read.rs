@@ -46,7 +46,7 @@ impl SnapNames {
 }
 
 /// `operation_id(name, params)`.
-fn operation_id(name: &str, params: Vec<(String, Json)>) -> String {
+pub(crate) fn operation_id(name: &str, params: Vec<(String, Json)>) -> String {
     let payload = vec![
         ("name".to_string(), Json::str(name)),
         ("version".to_string(), Json::str("1.0")),

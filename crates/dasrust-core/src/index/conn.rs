@@ -5,14 +5,18 @@
 //! where it records this version among its readers.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::error::{Error, Kind, Result};
+use crate::index::hive;
 use crate::index::schema::{
     self, INDEX_VERSION, MIGRATES_FROM, MIN_READER_VERSION, TABLES, WHAT_IS_THIS,
 };
+use crate::values::ids::read::derive;
 use crate::values::text::py_list;
 
 /// What a new index records beside its schema.
@@ -62,6 +66,27 @@ enum Fit {
     Migrate(i64),
 }
 
+/// The SQL function `hive_data_id` (`query::attr_expr`): the rows of one
+/// folder share what it states, so the last operation is kept.
+fn name_hived(conn: &Connection) -> Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    let last: Mutex<(String, Option<String>)> = Mutex::default();
+    conn.create_scalar_function("hive_data_id", 2, flags, move |ctx| {
+        let (Some(id), Some(stated)) = (ctx.get::<Option<String>>(0)?, ctx.get(1)?) else {
+            return ctx.get::<Option<String>>(0);
+        };
+        let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+        if last.0 != stated {
+            *last = (String::clone(&stated), hive::operation(&stated));
+        }
+        Ok(Some(match &last.1 {
+            Some(operation) if !id.is_empty() => derive(&[&id], operation),
+            _ => id,
+        }))
+    })?;
+    Ok(())
+}
+
 impl Conn {
     /// Open `path`, creating its schema when the file holds none, and
     /// check an existing one as dascore does.
@@ -81,6 +106,7 @@ impl Conn {
         if read_only {
             conn.execute_batch("PRAGMA query_only = ON")?;
         }
+        name_hived(&conn)?;
         Ok(Conn {
             conn,
             path: path.to_path_buf(),

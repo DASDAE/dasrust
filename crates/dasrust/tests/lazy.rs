@@ -457,7 +457,7 @@ fn methods() -> Vec<Method> {
             p.stft("time", (0.5, "s"), &Default::default())?.istft()
         }),
         ("correlate", |p| {
-            p.correlate("channel", 0, &dasrust::Correlate::default().samples(true))
+            p.correlate("seed_id", 0, &dasrust::Correlate::default().samples(true))
         }),
     ]
 }
@@ -574,7 +574,7 @@ mod spools {
         let samples: Vec<i32> = places.map(|place| first + place).collect();
         let shape = vec![samples.len()];
         let codes = [("network", "XX"), ("station", station), ("location", "00")];
-        let codes = codes.into_iter().chain([("seed_channel", "BHZ")]);
+        let codes = codes.into_iter().chain([("channel", "BHZ")]);
         let data = Data::from_vec(samples, shape).unwrap();
         let patch = Patch::new(data, coords, codes.collect()).unwrap();
         let mut out = vec![];

@@ -22,7 +22,7 @@ def main(version):
     reads = _engine.native_counts()[1]
     patch = dc.spool(PATH)[0]
     assert type(patch).__module__.startswith("dasrust."), type(patch)
-    assert patch.dims == ("channel", "time"), patch.dims
+    assert patch.dims == ("seed_id", "time"), patch.dims
     assert patch.shape == (2, 300), patch.shape
     start = patch.get_coord("time").min()
     second = np.timedelta64(1, "s")

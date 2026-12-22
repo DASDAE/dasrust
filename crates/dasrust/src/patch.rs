@@ -7,6 +7,8 @@ use std::sync::{Arc, OnceLock};
 
 use dasrust_core::coords::Coord;
 use dasrust_core::error::Kind;
+#[cfg(feature = "index")]
+use dasrust_core::index::hive;
 use dasrust_core::manager::{CoordManager, reshape};
 use dasrust_core::units::{self, num::Num, registry::Reads};
 use dasrust_core::values::CoordDType;
@@ -435,6 +437,24 @@ impl Patch {
             attrs = ids::restamped(&attrs, |base| ids::derived(base, &operation));
         }
         Ok(self.made(self.0.coords.clone(), attrs, self.0.data.clone()))
+    }
+
+    /// This patch, just read, as the folders above its file restate it by
+    /// `path_attrs`, their pairs as an index holds them: the pairs over its
+    /// attrs, and its array named for them, whether or not they change an
+    /// attr (`_state_path_attrs`).
+    #[cfg(feature = "index")]
+    pub(crate) fn hived(&self, path_attrs: &str) -> Result<Patch> {
+        let named = |id: &str| hive::data_id(id, Some(path_attrs));
+        let mut changes: Vec<(String, Value)> = (hive::stated(path_attrs).into_iter())
+            .map(|(name, value)| (name, value.into()))
+            .collect();
+        if let Some(Value::Str(id)) = self.attrs().get("data_id") {
+            changes.push(("data_id".into(), named(id).into()));
+        }
+        let stated = self.update_attrs(changes)?;
+        let data = self.0.data.clone().renamed(named);
+        Ok(stated.made(stated.0.coords.clone(), stated.attrs().clone(), data))
     }
 
     /// Refuse names no coordinate has (`_check_coord_names`).

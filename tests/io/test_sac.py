@@ -173,7 +173,7 @@ class TestFill:
         cases = [
             {"time": (0, 5)},
             {"time": (40, 97)},
-            {"time": (96, 97), "channel": (0, 1)},
+            {"time": (96, 97), "seed_id": (0, 1)},
             {"time": (10, 10)},
         ]
         for select in cases:

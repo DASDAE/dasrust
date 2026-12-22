@@ -5,7 +5,7 @@
 | feature | what it holds | implies | dependencies |
 |---|---|---|---|
 | `spool` | the relation (`relation`), in Arrow; the catalog and its selections (`catalog`); the planner (`plan`); assembly (`assemble`) | | `arrow-array`, `arrow-select`, `rustc-hash` |
-| `index` | `index`, a directory's index in SQLite, holding the catalog's relation | `spool` | `rusqlite`, SQLite bundled (C) |
+| `index` | `index`, a directory's index in SQLite, holding the catalog's relation | `spool` | `rusqlite`, SQLite bundled (C), and `serde_json` |
 | `kernels` | `kernels`, the compute kernels; the lazy fill that runs them (`lazy::fill`, `jobs`, `chain_jobs`, `output`) | | `ndarray`, `realfft`, `rustfft`, `arrow-buffer` |
 | `readers` | `io`: detection, and the native kernels of the formats read as bytes (MiniSEED, SAC, SEG-Y, TDMS), and writing MiniSEED and SAC | `kernels` | `libmseed` |
 | `hdf5` | `io::h5`, HDF5 read without the C library; the HDF5 formats' detectors and kernels (`io::detect::hdf5`, `io::kernels::hdf5`) | `readers` | `hdf5-reader` |

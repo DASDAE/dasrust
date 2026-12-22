@@ -133,8 +133,7 @@ impl Layout {
 /// the codes would not be read back from it as they are, or the version
 /// does not hold them.
 pub fn source_id(codes: &Codes, version: u8) -> Result<String> {
-    // a channel that dascore's readers leave as an id spells it, `H_Z_`, is
-    // the code it spells
+    // a channel spelled as an id spells it, `H_Z_`, is the code it spells
     let mut codes = codes.clone();
     codes.codes[3] = codes.codes[3].take().map(|c| records::joined(&c));
     let sid = match &codes.source_id {
@@ -186,8 +185,8 @@ fn made(codes: &Codes) -> Result<String> {
     }
     if codes.codes[3].is_none() {
         return refused(
-            "nothing names its channel: miniSEED needs a seed_channel code, as a text coordinate \
-             along channel or as an attr, beside network, station and location",
+            "nothing names its channel: miniSEED needs a channel code, as a text coordinate \
+             along seed_id or as an attr, beside network, station and location",
         );
     }
     let parts = match channel.chars().count() {
@@ -196,7 +195,7 @@ fn made(codes: &Codes) -> Result<String> {
     };
     if channel.matches('_').count() != parts || channel.contains(':') {
         return refused(format!(
-            "its seed_channel {channel:?} is neither up to three characters other than _ and :, \
+            "its channel {channel:?} is neither up to three characters other than _ and :, \
              nor band_source_subsource codes"
         ));
     }
@@ -304,17 +303,14 @@ struct Made {
 impl Stretches {
     /// Refuse a file that would not be read: the reader joins the stretches
     /// of a source that follow each other, whichever trace they came of,
-    /// and needs a grid for the times of each joined, and a key of codes
-    /// for each patch. Refused too where a stretch, joined to the one before
-    /// it, lies off the times it has (`on_grid`).
+    /// and needs a grid for the times of each joined. Refused too where a
+    /// stretch, joined to the one before it, lies off the times it has
+    /// (`on_grid`).
     pub fn check(self, layout: &Layout) -> Result<()> {
-        let parsed = self.read.joined().and_then(Parsed::from).map_err(|e| {
-            Unwritten::Refused(format!(
-                "its file would not be read back: {}; its network, location and seed_channel \
-                 codes, joined by dots, do not tell its sources apart",
-                e.0
-            ))
-        })?;
+        let parsed =
+            self.read.joined().and_then(Parsed::from).map_err(|e| {
+                Unwritten::Refused(format!("its file would not be read back: {}", e.0))
+            })?;
         let read = (parsed.groups.iter())
             .flat_map(|g| g.rows.iter().map(|&row| (&parsed.segments[row], g.step)));
         for (read, step) in read {

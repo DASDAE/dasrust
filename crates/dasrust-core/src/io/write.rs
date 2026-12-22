@@ -48,7 +48,7 @@ pub struct Codes {
 
 impl Codes {
     /// The codes a source id is made of, as reads name them.
-    pub const NAMES: [&str; 4] = ["network", "station", "location", "seed_channel"];
+    pub const NAMES: [&str; 4] = ["network", "station", "location", "channel"];
 
     /// Each code but the source id, by name.
     pub fn each(&self) -> impl Iterator<Item = (&'static str, Option<&str>)> {

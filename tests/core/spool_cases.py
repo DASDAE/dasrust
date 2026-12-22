@@ -101,8 +101,10 @@ def _patch_spec(rng, station, index, family, dims):
     }
 
 
-def spool_case(seed: int) -> dict:
+def spool_case(seed: int | dict) -> dict:
     """A seeded spool case."""
+    if isinstance(seed, dict):  # a test's own case
+        return seed
     rng = np.random.default_rng(seed)
     stations = int(rng.integers(1, 4))
     dims = _pick(rng, [("distance", "time"), ("time", "distance"), ("time",)])
@@ -562,9 +564,10 @@ def _index(spool, how, rng):
 _COPY = re.compile(r"/(dascore|dasrust)\d+/")
 
 
-def _seen(spool):
+def _seen(spool, cut=()):
     """
-    What a spool shows: its length, contents and patches, read in the chain.
+    What a spool shows: its length, contents, without the ends and step of
+    the times `cut` holds (`_cut_times`), and patches, read in the chain.
     Absolute paths (a union's) name each library's own copy, made one.
     """
     if isinstance(spool, dascore.Patch):
@@ -575,7 +578,29 @@ def _seen(spool):
         contents["source_path"] = paths.map(
             lambda x: _COPY.sub("/<copy>/", x) if isinstance(x, str) else x
         )
-    return len(spool), contents, list(spool)
+    length, patches = len(spool), list(spool)
+    rows = [any(_ticks(p) and _ticks(p) <= x for x in cut) for p in patches]
+    if any(rows):
+        for name in ("time_min", "time_max", "time_step"):
+            contents[name] = contents[name].mask(np.array(rows))
+    return length, contents, patches
+
+
+def _ticks(patch) -> frozenset:
+    """The time labels a patch holds."""
+    held = "time" in patch.dims
+    return frozenset(patch.get_array("time").tolist() if held else ())
+
+
+def _cut_times(before, after) -> set[frozenset]:
+    """
+    The labels of the patches a selection cut from others whose times have no
+    step. A plan along another dimension than time states their ends and step
+    as cut in dascore, and as before the cut in dasrust (docs/deviations.md).
+    """
+    timed = [p for p in before if "time" in p.dims]
+    uneven = [_ticks(p) for p in timed if p.get_coord("time").step is None]
+    return {x for x in map(_ticks, after) if x and any(x < y for y in uneven)}
 
 
 def _other(dc, seed, root):
@@ -742,7 +767,9 @@ def run_spool_chain(dc, case, steps, root=None):
     spool = build_spool(dc, case, root)
     out = [_seen(spool)]
     rng = np.random.default_rng(len(steps))
-    ran = []
+    ran, held = [], out[0][2]
+    # the labels cut since the last plan, and those a plan states since
+    cut, stated = set(), set()
     for k, step in enumerate(steps):
         done = steps[:k]
         if (
@@ -751,13 +778,20 @@ def run_spool_chain(dc, case, steps, root=None):
             or _fill_accident(case, done, step)
             or _windows_accident(case, ran, step)
         ):
-            out.append(_seen(spool))
+            out.append(_seen(spool, stated))
             continue
         ran.append(step)
+        if (along := _along(step)) is not None:
+            stated |= cut if along != "time" else set()
+            cut = set()
         spool, report = _step(dc, spool, step, rng, root)
-        out.append(_seen(spool) if report is None else report)
+        out.append(_seen(spool, stated) if report is None else report)
         if isinstance(spool, dascore.Patch):
             break
+        if report is None:
+            if step[0] == "select" and along is None:
+                cut |= _cut_times(held, out[-1][2])
+            held = out[-1][2]
     return out
 
 

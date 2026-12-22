@@ -10,8 +10,7 @@ use std::path::{Path, PathBuf};
 
 use dasrust::{
     Attrs, Coordinate, Data, Decode, End, Error, Kind, Labels, Merge, Mseed, Open, Patch, Query,
-    Range, Ratio, Samples, Spool, Tolerance, Value, coordinates, exact_time, labels, manager,
-    range, read,
+    Range, Ratio, Samples, Spool, Tolerance, Value, coordinates, exact_time, labels, manager, read,
 };
 use libmseed::{Encoding, FormatVersion, NsTime, PackOptions, Record};
 
@@ -28,7 +27,7 @@ const INDEX: &str = ".dasrust_index.sqlite3";
 
 /// A big-endian SAC version 6 file of five float32 samples at 50 Hz of a
 /// station, starting `second` seconds into 2023-07-19T13:14, its other
-/// fields undefined but its codes: its tag is `NT.{station}.10.HSF`.
+/// fields undefined but its codes: its id is `NT.{station}.10.HSF`.
 fn sac(path: &Path, station: &[u8; 8], second: i32) {
     sac_at(path, station, second, 0);
 }
@@ -86,15 +85,16 @@ fn directory(name: &str) -> PathBuf {
     dir
 }
 
-fn tag(patch: &Patch) -> String {
-    match patch.attrs().get("tag") {
-        Some(Value::Str(s)) => s.to_string(),
-        other => panic!("no tag: {other:?}"),
+/// The id of a patch's first trace.
+fn id(patch: &Patch) -> String {
+    match patch.coordinate("seed_id").unwrap().labels().unwrap() {
+        Some(Labels::Text(ids)) => ids[0].clone(),
+        other => panic!("no ids: {other:?}"),
     }
 }
 
-fn tags(spool: &Spool) -> Vec<String> {
-    spool.iter().map(|p| tag(&p.unwrap())).collect()
+fn ids(spool: &Spool) -> Vec<String> {
+    spool.iter().map(|p| id(&p.unwrap())).collect()
 }
 
 /// What a patch states of itself beside its samples.
@@ -127,8 +127,8 @@ fn a_directory_opens_as_the_patches_its_files_hold() {
     assert!(dir.join(INDEX).exists());
     // by time: the SAC files of 2023, then the miniSEED file of 2024
     assert_eq!(
-        tags(&spool),
-        ["NT.AAA.10.HSF", "NT.BBB.10.HSF", "XX.00.HHZ"]
+        ids(&spool),
+        ["NT.AAA.10.HSF", "NT.BBB.10.HSF", "XX.STA1.00.HHZ"]
     );
     let files = ["aaa.sac", "kind=raw/bbb.sac", "small.mseed"];
     for (member, file) in spool.load_all().unwrap().iter().zip(files) {
@@ -168,7 +168,7 @@ fn what_a_file_is_read_without_is_listed() {
         of_logs.map(|s| (s.path, s.partly)).collect()
     };
     let spool = Spool::open(&dir).unwrap();
-    assert_eq!(tags(&spool)[2..], ["XX.00.HHZ"]);
+    assert_eq!(ids(&spool)[2..], ["XX.STA1.00.HHZ"]);
     let logs = (dir.join("log.mseed"), false);
     let both = [logs.clone(), (dir.join("small.mseed"), true)];
     assert_eq!(listed(&spool), both);
@@ -209,7 +209,7 @@ fn an_index_is_opened_as_it_stands() {
     assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), written);
     // its rows as indexed: the file added not one, the one removed one
     assert_eq!(spool.len().unwrap(), 3);
-    let station = |s: &str| [("tag", Query::Glob(format!("NT.{s}.*")))];
+    let station = |s: &str| [("seed_id", Query::Glob(format!("NT.{s}.*")))];
     let count = |s: &str| spool.select(&station(s)).unwrap().len().unwrap();
     assert_eq!((count("AAA"), count("AAB"), count("CCC")), (1, 0, 0));
     // a member is of its file as indexed, or none
@@ -274,11 +274,11 @@ fn files_added_rewritten_and_removed_are_updated() {
     let spool = Spool::open(&dir).unwrap().update().unwrap();
     assert_eq!(spool.scanned(), 2);
     assert_eq!(
-        tags(&spool),
-        ["NT.AAB.10.HSF", "NT.CCC.10.HSF", "XX.00.HHZ"]
+        ids(&spool),
+        ["NT.AAB.10.HSF", "NT.CCC.10.HSF", "XX.STA1.00.HHZ"]
     );
     let again = spool.update().unwrap();
-    assert_eq!((again.scanned(), tags(&again)), (0, tags(&spool)));
+    assert_eq!((again.scanned(), ids(&again)), (0, ids(&spool)));
 }
 
 #[test]
@@ -286,7 +286,7 @@ fn only_a_root_spool_updates() {
     let dir = directory("root");
     let spool = Spool::open(&dir).unwrap();
     let sacs = spool
-        .select(&[("tag", Query::Glob("NT.*".into()))])
+        .select(&[("seed_id", Query::Glob("NT.*".into()))])
         .unwrap();
     for derived in [sacs, spool.merge("time").unwrap()] {
         let Err(Error::Core(e)) = derived.update() else {
@@ -308,13 +308,13 @@ fn a_select_keeps_and_trims_members() {
     let dir = directory("select");
     let spool = Spool::open(&dir).unwrap();
     let sacs = spool
-        .select(&[("tag", Query::Glob("NT.*".into()))])
+        .select(&[("seed_id", Query::Glob("NT.*".into()))])
         .unwrap();
-    assert_eq!(tags(&sacs), ["NT.AAA.10.HSF", "NT.BBB.10.HSF"]);
+    assert_eq!(ids(&sacs), ["NT.AAA.10.HSF", "NT.BBB.10.HSF"]);
     let raw = spool
         .select(&[("kind", Query::Equal("raw".into()))])
         .unwrap();
-    assert_eq!(tags(&raw), ["NT.BBB.10.HSF"]);
+    assert_eq!(ids(&raw), ["NT.BBB.10.HSF"]);
     // the last two seconds of the miniSEED file's three
     let range = Range::new(End::Time(MSEED_START + SECOND), End::Open);
     let late = spool.select(&[("time", Query::from(range))]).unwrap();
@@ -361,12 +361,20 @@ fn a_member_its_file_no_longer_holds_is_missing() {
         why.ends_with("update the spool to index it again."),
         "{why}"
     );
-    assert_eq!(tags(&spool).len(), 3);
+    assert_eq!(ids(&spool).len(), 3);
     assert_eq!(spool.load_all().unwrap().len(), 3);
-    // the one patch a file is left with is found by its key
+    // the one patch a file is left with is found by its key, which is not
+    // that of another station's
     channels(&file, b"BHN", b"BHN");
-    fs::write(&file, &fs::read(&file).unwrap()[..512]).unwrap();
-    assert_eq!(tags(&spool)[2..], ["XX.00.BHN"]);
+    let whole = read(&file).unwrap().remove(0);
+    let raw = fs::read(&file).unwrap();
+    fs::write(&file, &raw[512..]).unwrap();
+    assert_eq!(ids(&spool)[2..], ["XX.STA2.00.BHN"]);
+    fs::write(&file, &raw[..512]).unwrap();
+    assert_eq!(ids(&spool).len(), 2);
+    // a patch read before that, its samples not, says what has come of it
+    let why = whole.view::<i32>().unwrap_err().to_string();
+    assert!(why.contains("changed after the patch was read"), "{why}");
 }
 
 /// A member whose file is of another format now, or holds several patches
@@ -424,25 +432,24 @@ fn touch(dir: &Path, files: &[&str]) {
 fn a_kept_spool_finds_its_members_after_another_update_replaced_their_rows() {
     let dir = directory("kept");
     let spool = Spool::open(&dir).unwrap();
-    let before = tags(&spool);
+    let before = ids(&spool);
     let made = spool.get(0).unwrap();
     touch(&dir, &["kind=raw/bbb.sac", "small.mseed"]);
     assert_eq!(Spool::open(&dir).unwrap().update().unwrap().scanned(), 2);
     assert_eq!(
-        tags(
-            &spool
-                .select(&[("tag", Query::Glob("NT.*".into()))])
-                .unwrap()
-        ),
+        ids(&spool
+            .select(&[("seed_id", Query::Glob("NT.*".into()))])
+            .unwrap()),
         before[..2]
     );
     let kind = spool.get(1).unwrap().attrs().get("kind").cloned();
     assert_eq!(kind, Some(Value::Str("raw".into())));
     assert_eq!(spool.get(1).unwrap().load().unwrap().shape(), made.shape());
-    let refused = spool.get(2).unwrap_err().to_string();
+    // (at its samples: the pattern read its labels, so its row makes it now)
+    let refused = spool.get(2).unwrap().load().unwrap_err().to_string();
     assert!(refused.contains("small.mseed changed"), "{refused}");
     assert!(refused.contains("`update()`"), "{refused}");
-    assert_eq!(tags(&spool.update().unwrap()), before);
+    assert_eq!(ids(&spool.update().unwrap()), before);
 }
 
 /// The members of two spools are the same patches, data, coordinates and
@@ -458,7 +465,7 @@ fn same_members(a: &Spool, b: &Spool) {
     };
     let sorted = |s: &Spool| {
         let mut out = s.load_all().unwrap();
-        out.sort_by_cached_key(|p| (format!("{:?}", p.attrs().get("tag")), stated(p)));
+        out.sort_by_cached_key(|p| (id(p), stated(p)));
         out
     };
     let (a, b) = (sorted(a), sorted(b));
@@ -513,8 +520,8 @@ const CROSSED: Met = [
 
 /// The station of each of a spool's members.
 fn stations(spool: &Spool) -> Vec<String> {
-    let code = |tag: String| tag.split('.').nth(1).unwrap().to_string();
-    tags(spool).into_iter().map(code).collect()
+    let code = |id: String| id.split('.').nth(1).unwrap().to_string();
+    ids(spool).into_iter().map(code).collect()
 }
 
 /// Outputs that start together come in the order the walk met them: each
@@ -574,7 +581,7 @@ fn a_directory_merges_as_a_spool_of_its_members_does() {
     let wide = spool.merge_with("time", &joined).unwrap();
     assert_eq!(wide.len().unwrap(), 2);
     same_members(&wide, &memory.merge_with("time", &joined).unwrap());
-    // and stations merge apart by their labels as by their tags
+    // and stations merge apart by a label as by their ids
     let by = Merge::default().group(["station"]);
     let apart = spool.merge_with("time", &by).unwrap();
     same_members(&apart, &merged);
@@ -589,7 +596,7 @@ fn a_directory_merges_as_a_spool_of_its_members_does() {
 
 #[test]
 fn the_index_version_is_the_one_dasrusts_python_writes() {
-    assert_eq!(dasrust::INDEX_VERSION, 6);
+    assert_eq!(dasrust::INDEX_VERSION, 7);
 }
 
 #[test]
@@ -725,16 +732,16 @@ fn seconds(name: &str, files: &[&str], channels: &[&str]) -> PathBuf {
         let text = |label: fn(&(String, &str)) -> String| {
             labels(&rows.iter().map(label).collect::<Vec<_>>()).unwrap()
         };
-        let on = Some("channel");
+        let on = Some("seed_id");
         let coords = vec![
-            ("channel", None, range(0i64, 1, n, None).unwrap()),
+            ("seed_id", None, text(|(s, c)| format!("XX.{s}.00.{c}"))),
             ("time", None, time),
             ("network", on, text(|_| "XX".into())),
             ("station", on, text(|(station, _)| station.clone())),
             ("location", on, text(|_| "00".into())),
-            ("seed_channel", on, text(|(_, channel)| channel.to_string())),
+            ("channel", on, text(|(_, channel)| channel.to_string())),
         ];
-        let coords = manager(&["channel", "time"], coords).unwrap();
+        let coords = manager(&["seed_id", "time"], coords).unwrap();
         let data = Data::from_vec(vec![k as i32; n * 100], vec![n, 100]).unwrap();
         let patch = Patch::new(data, coords, Attrs::new()).unwrap();
         let path = dir.join(format!("{k}.mseed"));
@@ -863,36 +870,64 @@ fn the_windows_of_a_file_open_it_once() {
     assert_eq!(Spool::new([one, other]).unwrap().len().unwrap(), 2);
 }
 
-/// A SAC file that has taken the place of another, of its size and time,
-/// is refused: its codes are not those of the patch made from its row.
+/// A station's file, whatever other stations' there are.
+type Station = fn(&Path, &[u8; 8]);
+
+/// A SAC or miniSEED file that has taken the place of another, of its size
+/// and time, is refused: its codes are not those of the patch made from its
+/// row.
 #[test]
 fn a_file_swapped_for_one_of_its_size_and_time_is_refused() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dasrust-index-swapped");
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    let path = |k: usize| dir.join(format!("{k}.sac"));
-    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-    for (k, station) in [b"A       ", b"B       ", b"C       ", b"D       "]
-        .into_iter()
-        .enumerate()
-    {
-        sac(&path(k), station, k as i32);
-        let file = fs::File::options().write(true).open(path(k)).unwrap();
-        file.set_modified(time).unwrap();
+    let one_record: Station = |path, station| {
+        let mut raw = fs::read(MSEED).unwrap()[..512].to_vec();
+        raw[8..13].copy_from_slice(&station[..5]);
+        fs::write(path, raw).unwrap();
+    };
+    let cases: [(&str, Station, &str); 2] = [
+        ("sac", |path, station| sac(path, station, 0), "NT._.10.HSF"),
+        ("mseed", one_record, "XX._.00.HHZ"),
+    ];
+    for (format, write, of) in cases {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("dasrust-swapped-{format}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = |station: &str| dir.join(format!("{station}.{format}"));
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let stations = ["A", "B", "C", "D"];
+        for station in stations {
+            let code = format!("{station:<8}");
+            write(&path(station), code.as_bytes().try_into().unwrap());
+            let file = fs::File::options().write(true).open(path(station)).unwrap();
+            file.set_modified(time).unwrap();
+        }
+        // the first two are read to see that their rows state their patches
+        let spool = Spool::open(&dir).unwrap();
+        let made: Vec<Patch> = spool.iter().map(Result::unwrap).collect();
+        let named: Vec<String> = made.iter().map(id).collect();
+        let [c, d] = ["C", "D"].map(|station| {
+            let name = of.replace('_', station);
+            named.iter().position(|id| *id == name).unwrap()
+        });
+        let away = dir.join("away");
+        let moves = [
+            (path("C"), &away),
+            (path("D"), &path("C")),
+            (away.clone(), &path("D")),
+        ];
+        for (from, to) in moves {
+            fs::rename(from, to).unwrap();
+        }
+        for k in [c, d] {
+            let refused = made[k].load().unwrap_err().to_string();
+            assert!(
+                refused.contains("though its size and time are the same"),
+                "{format}: {refused}"
+            );
+        }
+        let a = named.iter().position(|id| *id == of.replace('_', "A"));
+        let a = made[a.unwrap()].load().unwrap();
+        same_samples(&a, &read(path("A")).unwrap()[0]);
     }
-    let spool = Spool::open(&dir).unwrap();
-    let made: Vec<Patch> = spool.iter().map(Result::unwrap).collect();
-    assert_eq!(tag(&made[2]), "NT.C.10.HSF");
-    let away = dir.join("away");
-    for (from, to) in [(path(2), away.clone()), (path(3), path(2)), (away, path(3))] {
-        fs::rename(from, to).unwrap();
-    }
-    for (made, held) in [(&made[2], "NT.D.10.HSF"), (&made[3], "NT.C.10.HSF")] {
-        let refused = made.load().unwrap_err().to_string();
-        assert!(refused.contains(held), "{refused}");
-        assert!(refused.contains(&tag(made)), "{refused}");
-    }
-    same_samples(&made[0].load().unwrap(), &read(path(0)).unwrap()[0]);
 }
 
 /// A merge of patches told apart by their labels opens a file for each set
@@ -906,10 +941,10 @@ fn a_merge_by_labels_opens_a_file_for_each_set() {
     let path = |k: usize| dir.join(format!("{k}.mseed"));
     let read = (0..files.len()).flat_map(|k| read(path(k)).unwrap());
     let read = Spool::new(read.map(|p| p.load().unwrap())).unwrap();
-    let by = || Merge::default().group(["network", "station", "seed_channel"]);
+    let by = || Merge::default().group(["network", "station", "channel"]);
     let merge = |spool: Spool| spool.merge_with("time", &by()).unwrap();
-    let among = |spool: Spool, range: Range| {
-        let query = [("channel", Query::from(range))];
+    let among = |spool: Spool, names: &str| {
+        let query = [("seed_id", Query::Glob(names.into()))];
         merge(spool.select(&query).unwrap())
     };
     let late = Range::new(End::Time(MSEED_START + SECOND / 2), End::Open);
@@ -926,17 +961,8 @@ fn a_merge_by_labels_opens_a_file_for_each_set() {
             &|s| s.merge_with("time", &by().length(0.5)).unwrap(),
             24,
         ),
-        (
-            // (channels are numbered by file, and lie in two patches)
-            "two stations",
-            &|s| among(s, Range::new(End::Int(0), End::Int(3))),
-            8,
-        ),
-        (
-            "every station",
-            &|s| among(s, Range::new(End::Int(0), End::Int(9))),
-            8,
-        ),
+        ("two stations", &|s| among(s, "XX.[ABC].*"), 8),
+        ("every station", &|s| among(s, "XX.*"), 8),
         ("a merge", &|s| merge(merge(s)), 8),
         (
             "a merge in windows",
@@ -1026,7 +1052,7 @@ fn a_moved_directorys_patches_are_made_from_their_rows() {
             assert_eq!(stated(made), stated(read), "{name}");
             same_samples(&made.load().unwrap(), read);
         }
-        let by = Merge::default().group(["station", "seed_channel"]);
+        let by = Merge::default().group(["station", "channel"]);
         let merged = |spool: Spool| spool.merge_with("time", &by).unwrap().load_all().unwrap();
         let (ours, theirs) = (merged(spool), merged(Spool::new(expected).unwrap()));
         assert_eq!(ours.len(), theirs.len());

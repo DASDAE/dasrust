@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dasrust::{
     Attrs, Coord, Data, Element, Error, Label, Labels, Mseed, MseedEncoding, Num, Patch, Ratio,
-    Sac, Samples, Value, exact_time, labels, manager, range, read,
+    Sac, Samples, exact_time, labels, manager, range, read,
 };
 use dasrust_core::coords::build;
 use dasrust_core::values::{Column, Frac, TimeTy, TimeUnit};
@@ -59,7 +59,7 @@ type Nslc<'a> = [&'a str; 4];
 const A: Nslc = ["XX", "STA", "00", "HHZ"];
 const B: Nslc = ["XX", "STB", "00", "HHZ"];
 
-/// `(channel, time)` samples from `start`, `step` ns apart, a channel for
+/// `(seed_id, time)` samples from `start`, `step` ns apart, a trace for
 /// each of `codes`, its coordinates as a read makes them.
 fn traces<T: Element>(samples: Vec<T>, codes: &[Nslc], start: i64, step: Ratio<i128>) -> Patch {
     let count = samples.len() / codes.len();
@@ -72,16 +72,17 @@ fn timed<T: Element>(samples: Vec<T>, codes: &[Nslc], time: Coord) -> Patch {
         let column: Vec<&str> = codes.iter().map(|c| c[at]).collect();
         labels(&column).unwrap()
     };
-    let channel = range(0i64, 1, codes.len(), None).unwrap();
+    let ids: Vec<_> = codes.iter().map(|c| c.join(".")).collect();
+    let ids: Vec<_> = ids.iter().map(String::as_str).collect();
     let coords = vec![
-        ("channel", None, channel),
+        ("seed_id", None, labels(&ids).unwrap()),
         ("time", None, time),
-        ("network", Some("channel"), along(0)),
-        ("station", Some("channel"), along(1)),
-        ("location", Some("channel"), along(2)),
-        ("seed_channel", Some("channel"), along(3)),
+        ("network", Some("seed_id"), along(0)),
+        ("station", Some("seed_id"), along(1)),
+        ("location", Some("seed_id"), along(2)),
+        ("channel", Some("seed_id"), along(3)),
     ];
-    let coords = manager(&["channel", "time"], coords).unwrap();
+    let coords = manager(&["seed_id", "time"], coords).unwrap();
     Patch::new(
         Data::from_vec(samples, shape).unwrap(),
         coords,
@@ -94,7 +95,7 @@ fn timed<T: Element>(samples: Vec<T>, codes: &[Nslc], time: Coord) -> Patch {
 fn trace<T: Element>(samples: Vec<T>, codes: Nslc, start: i64, step: Ratio<i128>) -> Patch {
     let time = exact_time(start, step, samples.len()).unwrap();
     let coords = manager(&["time"], vec![("time", None, time)]).unwrap();
-    let attrs: Attrs = (["network", "station", "location", "seed_channel"].into_iter())
+    let attrs: Attrs = (["network", "station", "location", "channel"].into_iter())
         .zip(codes)
         .collect();
     let shape = vec![samples.len()];
@@ -177,7 +178,6 @@ fn both_versions_give_back_samples_times_and_codes() {
         assert_eq!(text(&back, "station"), ["STA", "STB"]);
         let ids = ["FDSN:XX_STA_00_H_H_Z", "FDSN:XX_STB_00_H_H_Z"];
         assert_eq!(text(&back, "source_id"), ids);
-        assert_eq!(back.attrs().get("mseed_encoding"), Some(&Value::from("11")));
         let floats: Vec<f32> = ints.iter().map(|&x| x as f32 * 0.1).collect();
         round_trip::<f32>(&traces(floats, &[A, B], START, hz(250)), &options);
         let doubles: Vec<f64> = ints.iter().map(|&x| f64::from(x) / 3.0).collect();
@@ -193,13 +193,7 @@ fn a_patch_read_is_written_as_it_was() {
     );
     let patch = &read(path).unwrap()[0];
     let back = round_trip::<i32>(patch, &Mseed::default());
-    for name in [
-        "source_id",
-        "network",
-        "station",
-        "location",
-        "seed_channel",
-    ] {
+    for name in ["source_id", "network", "station", "location", "channel"] {
         assert_eq!(text(&back, name), text(patch, name));
     }
     let publication = "mseed_publication_version";
@@ -215,7 +209,7 @@ fn either_order_of_dimensions_and_one_alone_are_written() {
     let patch = traces(samples.clone(), &[A, B], START, hz(100));
     let dir = Dir::new();
     let path = dir.file("turned.mseed");
-    let turned = patch.transpose(&["time", "channel"]).unwrap();
+    let turned = patch.transpose(&["time", "seed_id"]).unwrap();
     turned.write_mseed(&path, &Mseed::default()).unwrap();
     assert_eq!(values::<i32>(&lone(&path)), samples);
     let path = dir.file("alone.mseed");
@@ -253,7 +247,7 @@ fn version_three_holds_nanoseconds_and_long_codes() {
     let patch = traces(walk(9_000), &[long], START + 123, hz(128));
     let back = round_trip::<i32>(&patch, &Mseed::default().version(3));
     assert_eq!(text(&back, "station"), ["STATION9"]);
-    assert_eq!(text(&back, "seed_channel"), ["HH_SS_FF"]);
+    assert_eq!(text(&back, "channel"), ["HH_SS_FF"]);
 }
 
 #[test]
@@ -513,7 +507,7 @@ fn differences_past_steim_two_are_written_as_integers() {
         patch.write_mseed(&path, &Mseed::default()).unwrap();
         let back = lone(&path);
         assert_eq!(values::<i32>(&back), samples);
-        assert_eq!(back.attrs().get("mseed_encoding"), Some(&Value::from("3")));
+        assert_eq!(encoding(&path), 3);
         let steim = Mseed::default().encoding(MseedEncoding::Steim2);
         assert!(
             why(patch.write_mseed(&path, &steim))
@@ -521,18 +515,29 @@ fn differences_past_steim_two_are_written_as_integers() {
         );
     }
     let edge = trace(vec![0, (1 << 29) - 1, -1], A, START, hz(100));
-    for (encoding, code) in [
-        (MseedEncoding::Auto, "11"),
-        (MseedEncoding::Steim1, "10"),
-        (MseedEncoding::Int32, "3"),
+    for (asked, code) in [
+        (MseedEncoding::Auto, 11),
+        (MseedEncoding::Steim1, 10),
+        (MseedEncoding::Int32, 3),
     ] {
-        let dir = Dir::new();
-        let path = dir.file("out.mseed");
-        edge.write_mseed(&path, &Mseed::default().encoding(encoding))
-            .unwrap();
-        let back = lone(&path);
-        assert_eq!(values::<i32>(&back), [0, (1 << 29) - 1, -1]);
-        assert_eq!(back.attrs().get("mseed_encoding"), Some(&Value::from(code)));
+        for version in [2, 3] {
+            let dir = Dir::new();
+            let path = dir.file("out.mseed");
+            let options = Mseed::default().version(version).encoding(asked);
+            edge.write_mseed(&path, &options).unwrap();
+            assert_eq!(values::<i32>(&lone(&path)), [0, (1 << 29) - 1, -1]);
+            assert_eq!(encoding(&path), code);
+        }
+    }
+}
+
+/// The encoding a file's first record states: in its header in version 3, in
+/// its blockette 1000, the first, in version 2.
+fn encoding(path: &Path) -> u8 {
+    let raw = std::fs::read(path).unwrap();
+    match raw.starts_with(b"MS") {
+        true => raw[15],
+        false => raw[52],
     }
 }
 
@@ -555,10 +560,9 @@ fn a_channel_of_up_to_three_characters_is_read_back() {
                 assert_eq!(&raw[8..20], format!("STA  00{channel:<3}XX").as_bytes());
             }
             let back = &read(&path).unwrap()[0];
-            assert_eq!(text(back, "seed_channel"), [channel]);
+            assert_eq!(text(back, "channel"), [channel]);
             assert_eq!(text(back, "source_id"), [sid]);
-            let tag = format!("XX.00.{channel}");
-            assert_eq!(back.attrs().get("tag"), Some(&Value::from(&*tag)));
+            assert_eq!(text(back, "seed_id"), [format!("XX.STA.00.{channel}")]);
             assert_eq!(values::<i32>(back), walk(700));
             // and written as it was read
             let mut again = vec![];
@@ -575,7 +579,7 @@ fn a_channel_of_up_to_three_characters_is_read_back() {
             );
             floats.unwrap().write_sac(&path, &Sac::default()).unwrap();
             let sac = &read(&path).unwrap()[0];
-            assert_eq!(text(sac, "seed_channel"), [channel]);
+            assert_eq!(text(sac, "channel"), [channel]);
         }
     }
 }
@@ -595,18 +599,14 @@ fn codes_not_read_back_are_refused() {
         (
             ["XX", "STA", "00", "HH_SS_FF"],
             2,
-            "version 2 holds 3 characters of seed_channel, not \"HH_SS_FF\"",
+            "version 2 holds 3 characters of channel, not \"HH_SS_FF\"",
         ),
         (
             ["XX", "STA", "00", "H:"],
             3,
-            "seed_channel \"H:\" is neither up to three characters other than _ and :, nor",
+            "channel \"H:\" is neither up to three characters other than _ and :, nor",
         ),
-        (
-            ["XX", "STA", "00", "H_Z"],
-            3,
-            "seed_channel \"H_Z\" is neither",
-        ),
+        (["XX", "STA", "00", "H_Z"], 3, "channel \"H_Z\" is neither"),
         (
             ["XX", "S_A", "00", "HHZ"],
             3,
@@ -633,23 +633,19 @@ fn codes_not_read_back_are_refused() {
     let twice = traces(vec![1i32, 2], &[A, A], START, hz(100));
     assert_eq!(
         why(twice.write_mseed_to(&mut vec![], &Mseed::default())),
-        "channels 0 and 1 are both FDSN:XX_STA_00_H_H_Z"
+        "traces 0 and 1 are both FDSN:XX_STA_00_H_H_Z"
     );
-    // two ids whose codes a reader joins alike
+    // two ids whose codes joined by dots are alike are told apart
     let dotted = [["A", "STA", ".B", "HHZ"], ["A.", "STB", "B", "HHZ"]];
     let dotted = traces(vec![1i32, 2], &dotted, START, hz(100));
-    let refused = why(dotted.write_mseed_to(&mut vec![], &Mseed::default()));
-    assert!(
-        refused.contains("do not tell its sources apart"),
-        "{refused}"
-    );
+    (dotted.write_mseed_to(&mut vec![], &Mseed::default())).unwrap();
     let mut attrs = trace(vec![1i32], A, START, hz(1)).attrs().clone();
     attrs.insert("source_id", "FDSN:XX_OTHER_00_H_H_Z");
     let patch = trace(vec![1i32], A, START, hz(1));
     let patch = Patch::new(patch.data().clone(), patch.coords().clone(), attrs).unwrap();
     assert_eq!(
         why(patch.write_mseed_to(&mut vec![], &Mseed::default())),
-        "channel 0: its station \"STA\" would be read back as \"OTHER\" from the source id \
+        "trace 0: its station \"STA\" would be read back as \"OTHER\" from the source id \
          \"FDSN:XX_OTHER_00_H_H_Z\"; change the source_id with the codes, or drop it"
     );
 }
@@ -665,7 +661,7 @@ fn patches_that_are_no_traces_are_refused() {
     let default = Mseed::default();
     assert_eq!(
         why(das.write_mseed_to(&mut vec![], &default)),
-        "its dimensions are (distance, time), where traces have time, or channel and time"
+        "its dimensions are (distance, time), where traces have time, or seed_id and time"
     );
     let coords = manager(&["time"], vec![("time", None, distance())]).unwrap();
     let data = Data::from_vec(vec![1i32, 2], vec![2]).unwrap();
@@ -710,11 +706,11 @@ fn a_refused_write_leaves_the_file_there() {
     let dir = Dir::new();
     let path = dir.file("kept.mseed");
     std::fs::write(&path, b"kept").unwrap();
-    // refused at its second channel, after the first is written
+    // refused at its second trace, after the first is written
     let codes = [A, ["XX", "STB", "00", "HHZ"]];
     let samples: Vec<i64> = vec![1, 2, 3, 1 << 40];
     let patch = traces(samples, &codes, START, hz(100));
-    assert!(why(patch.write_mseed(&path, &Mseed::default())).starts_with("channel 1, "));
+    assert!(why(patch.write_mseed(&path, &Mseed::default())).starts_with("trace 1, "));
     assert_eq!(std::fs::read(&path).unwrap(), b"kept");
     assert_eq!(dir.names(), ["kept.mseed"]);
     let patch = trace(vec![1i32, 2], A, START, hz(100));
@@ -759,7 +755,7 @@ fn links_and_permissions_stay() {
     let error = patch.write_sac(&there, &Sac::default()).unwrap_err();
     assert!(error.to_string().contains("read-only"), "{error}");
     assert_eq!(dir.names(), ["absent", "dangling", "link", "there"]);
-    // two channels' files that are one
+    // two traces' files that are one
     let both = Dir::new();
     for name in ["XX.STA.00.HHZ.sac", "XX.STB.00.HHZ.sac"] {
         symlink("one", both.file(name)).unwrap();
@@ -768,7 +764,7 @@ fn links_and_permissions_stay() {
     let Err(Error::Unwritable { why, .. }) = patch.write_sac_files(&both.0, &Sac::default()) else {
         panic!("written");
     };
-    assert_eq!(why, "channel 1: its file is a link to that of channel 0");
+    assert_eq!(why, "trace 1: its file is a link to that of trace 0");
     assert!(!both.file("one").exists());
 }
 
@@ -841,7 +837,7 @@ fn a_spool_is_written_to_one_file() {
     let long = later(START, ["XX", "STATION", "00", "HHZ"]);
     let bad = Spool::new([later(START, A), long]).unwrap();
     let refused = why(bad.write_mseed(&path, &Mseed::default()));
-    assert!(refused.starts_with("member 1: channel 0: "), "{refused}");
+    assert!(refused.starts_with("member 1: trace 0: "), "{refused}");
     assert_eq!(read(&path).unwrap().len(), 4);
     // a rate of 3.3333333333333335 Hz, as a double, is 10/3 Hz joined too
     let slow = |start, count| trace(walk(count), A, start, Ratio::from(300_000_000));
@@ -931,7 +927,7 @@ fn a_step_float32_does_not_hold_goes_to_version_seven() {
     assert!(off(&short) < 100);
     assert_eq!(
         why(long.write_sac(&path, &Sac::default())),
-        "channel 0, XX.STA.00.HHZ: its step of 0.03333333333333333 s would be read back as \
+        "trace 0, XX.STA.00.HHZ: its step of 0.03333333333333333 s would be read back as \
          0.033333335 s; version 7 holds it in double precision, or round_times rounds it"
     );
     long.write_sac(&path, &Sac::default().version(7)).unwrap();
@@ -957,7 +953,7 @@ fn a_begin_time_float32_moves_goes_to_version_seven() {
     for options in [Sac::default(), Sac::default().round_times(true)] {
         assert_eq!(
             why(late.write_sac(&path, &options)),
-            "channel 0: its first sample is 86400.01 s from its reference, 86400.0078125 s as \
+            "trace 0: its first sample is 86400.01 s from its reference, 86400.0078125 s as \
              single precision holds it, more than half a step off; version 7 holds it"
         );
     }
@@ -1022,10 +1018,10 @@ fn sac_takes_counts_float32_holds() {
 }
 
 #[test]
-fn each_channel_has_a_sac_file() {
+fn each_trace_has_a_sac_file() {
     let patch = traces(vec![1.0f32, 2.0, 3.0, 4.0], &[A, B], START, hz(100));
     let refused = why(patch.write_sac_to(&mut vec![], &Sac::default()));
-    assert!(refused.contains("it holds 2 channels"), "{refused}");
+    assert!(refused.contains("it holds 2 traces"), "{refused}");
     let dir = Dir::new();
     let paths = patch.write_sac_files(&dir.0, &Sac::default()).unwrap();
     assert_eq!(dir.names(), ["XX.STA.00.HHZ.sac", "XX.STB.00.HHZ.sac"]);
@@ -1036,7 +1032,7 @@ fn each_channel_has_a_sac_file() {
     assert_eq!(values::<f32>(&lone(&paths[1])), [3.0, 4.0]);
     let other = Dir::new();
     for (codes, said) in [
-        ([A, A], "its file would be that of channel 0"),
+        ([A, A], "its file would be that of trace 0"),
         ([A, ["XX", "../STA", "", "HHZ"]], "cannot name a file"),
         ([A, ["nul", "STA", "00", "HHZ"]], "cannot name a file"),
         ([A, ["COM1", "STA", "00", "HHZ"]], "cannot name a file"),
@@ -1051,10 +1047,7 @@ fn each_channel_has_a_sac_file() {
         else {
             panic!("{codes:?} written");
         };
-        assert!(
-            why.starts_with("channel 1: ") && why.contains(said),
-            "{why}"
-        );
+        assert!(why.starts_with("trace 1: ") && why.contains(said), "{why}");
     }
     assert!(other.names().is_empty());
 }

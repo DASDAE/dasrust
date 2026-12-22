@@ -18,11 +18,11 @@ fn sample(s: usize, k: usize) -> i32 {
     if s == 0 { -400 + 3 * k } else { 1000 - 7 * k }
 }
 
-/// The unloaded patch turned to `(time, channel)`, still unloaded, then
+/// The unloaded patch turned to `(time, seed_id)`, still unloaded, then
 /// viewed: the samples `times` of both stations.
 fn transposed(patch: &Patch, times: Range<usize>) {
     assert!(!patch.is_loaded());
-    let out = patch.transpose(&["time", "channel"]).unwrap();
+    let out = patch.transpose(&["time", "seed_id"]).unwrap();
     assert!(!out.is_loaded());
     let view = out.view::<i32>().unwrap();
     assert_eq!(view.shape(), [times.len(), 2]);
@@ -97,7 +97,7 @@ fn a_read_patchs_coordinates_read_in_plain_types() {
     let texts = Labels::Text(vec!["STA1".into(), "STA2".into()]);
     assert_eq!(station.labels().unwrap(), Some(texts));
     let names: Vec<&str> = patch.coordinates().map(|c| c.name()).collect();
-    assert!(names.starts_with(&["channel", "time"]), "{names:?}");
+    assert_eq!((names[0], names[6]), ("seed_id", "time"), "{names:?}");
     let refused = patch.coordinate("depth").unwrap_err();
     assert_eq!(refused.kind(), Some(Kind::Coord));
     assert!(!patch.is_loaded());

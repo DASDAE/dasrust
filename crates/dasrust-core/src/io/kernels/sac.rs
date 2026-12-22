@@ -1,21 +1,21 @@
 //! The native SAC kernel (`dascore.io.sac`): a SAC binary file's one trace
-//! as a one-channel `("channel", "time")` patch, its identity as text
-//! coordinates along channel, and windows of its float32 samples.
+//! as a `("seed_id", "time")` patch of one row, as the miniSEED kernel maps
+//! a trace, and windows of its float32 samples.
 
 pub mod write;
 
-use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
-use super::{Kernel, manager, text_coord};
+use super::found::{Ctx, Fields, Found, Make, Named, Patch, Payload};
+use super::{Kernel, SWAPPED};
 use crate::coords::Coord;
 use crate::coords::build::{self, Step};
-use crate::coords::stored::{self, Ask, Decode};
 use crate::io::bytes::{self, Header as Bytes, Order, Stored, Value, py_space};
 use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
 use crate::io::kernels::mseed;
+use crate::io::write::Codes;
 use crate::manager::CoordManager;
 use crate::values::calendar::days_from_civil;
-use crate::values::{Column, CoordDType, DType, FloatTy, Frac, Num};
+use crate::values::{CoordDType, DType, FloatTy, Frac, Num};
 
 const HEADER: usize = 632;
 const INTS: usize = 280;
@@ -50,7 +50,7 @@ pub struct Header {
     pub network: String,
     pub station: String,
     pub location: String,
-    pub seed_channel: String,
+    pub channel: String,
 }
 
 /// `_text`: a string field to its first null, latin-1, stripped, the
@@ -108,7 +108,7 @@ pub fn header(file: &File) -> Result<Option<Header>> {
         network: text(&head, KNETWK),
         station: text(&head, KSTNM),
         location: text(&head, KHOLE),
-        seed_channel: text(&head, KCMPNM),
+        channel: text(&head, KCMPNM),
     }))
 }
 
@@ -171,7 +171,7 @@ fn codes(header: &Header) -> [&str; 4] {
         &header.network,
         &header.station,
         &header.location,
-        &header.seed_channel,
+        &header.channel,
     ]
 }
 
@@ -190,40 +190,10 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     if header.npts == 0 {
         return Ok(Found::default());
     }
-    let ask = Ask {
-        snap: ctx.snap.names("channel"),
-        decode: Decode::Same,
-        stated: None,
-        count: None,
-        units: None,
-        max_shift: ctx.max_shift,
-        max_shift_text: ctx.max_shift_text.clone(),
-        limit: ctx.limit,
-    };
-    let channel = stored::stored_coord(&Column::i64s(vec![0]), &ask)
-        .ok_or_else(|| Decline::new("a channel not made natively"))?;
-    if let Some(kept) = channel.kept {
-        ctx.kept.push(("channel".into(), kept));
-    }
     let step = Step::Frac(header.delta.exact()?);
     let time = build::sampled(start(&header)?, step, header.npts, None)?;
-    let along = |name, label: &str| -> Result<_> {
-        Ok((name, Some("channel"), text_coord(&[label.to_string()])?))
-    };
-    let coords = manager(
-        vec![
-            ("channel", None, channel.coord),
-            ("time", None, time),
-            along("source_id", &source_id(&header))?,
-            along("network", &header.network)?,
-            along("station", &header.station)?,
-            along("location", &header.location)?,
-            along("seed_channel", &header.seed_channel)?,
-        ],
-        &["channel", "time"],
-        ctx.limit,
-    )?;
-    let tag = codes(&header).join(".");
+    let sid = source_id(&header);
+    let coords = mseed::source_coords(&[(&sid, codes(&header))], time, ctx.limit)?;
     Ok(Found {
         patches: vec![Patch {
             coords,
@@ -231,7 +201,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             attrs: Payload {
                 class: "PatchAttrs",
                 make: Make::Dict,
-                fields: Fields(vec![("tag".into(), Field::Text(tag))]),
+                fields: Fields(vec![]),
                 known: false,
             },
             source: Named::Nothing,
@@ -258,16 +228,13 @@ impl Kernel for Sac {
         found(file, ctx)
     }
 
-    /// Its codes, as its tag holds them.
+    /// Its codes, joined by dots.
     fn told_by(&self, coords: &CoordManager) -> Option<String> {
         let label = |name: &str| match &coords.entry(name)?.coord {
             Coord::Text(label) => Some(label.text(0)),
             Coord::Numeric(_) => None,
         };
-        let labels: Option<Vec<String>> = (["network", "station", "location", "seed_channel"]
-            .map(label)
-            .into_iter())
-        .collect();
+        let labels: Option<Vec<String>> = Codes::NAMES.into_iter().map(label).collect();
         Some(labels?.join("."))
     }
 
@@ -287,9 +254,7 @@ impl Kernel for Sac {
         let held = codes(&header).join(".");
         if !codes_then.is_empty() && codes_then != held {
             return declined(format!(
-                "it holds the trace {held}, not {codes_then} as when it was indexed, though its \
-                 size and time are the same, so a spool's `update()` does not find it changed; \
-                 set its time to now, then update the spool"
+                "it holds the trace {held}, not {codes_then} as when it was indexed, {SWAPPED}"
             ));
         }
         let &[(c0, c1), (t0, t1)] = windows else {

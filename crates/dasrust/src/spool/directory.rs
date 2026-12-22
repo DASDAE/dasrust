@@ -31,12 +31,11 @@ impl Source for Indexed {
     }
 
     /// A directory row's member as dasrust's Python makes it
-    /// (`PatchCatalog.resolve_row`): its file read, cut to the spool's read
-    /// hints (but a patch found by its position, read whole), the hive pairs
-    /// its path states updated over its attrs, then each selection applied
-    /// in turn, a sample range the hints restated as the labels it picks.
-    /// A patch whose data id the hive pairs change is a window counted from
-    /// itself after, so the order decides the member's data id.
+    /// (`PatchCatalog.resolve_row`): its file read, the hive pairs its path
+    /// states over its attrs, cut to the spool's read hints (but a patch
+    /// found by its position, read whole), then each selection applied in
+    /// turn, a sample range the hints restated as the labels it picks. The
+    /// pairs name its data, and a cut is a window of the data so named.
     fn member(
         &self,
         rows: &Relation,
@@ -48,7 +47,7 @@ impl Source for Indexed {
         let held = Held::of(rows, i);
         let whole = view.matched()?;
         let row = untrimmed(&whole, rows, i, &self.last).map(|i| (&*whole, i));
-        let read = Indexed::patch(self, &held, row)?.on(backend);
+        let read = Indexed::stated(self, &held, Indexed::patch(self, &held, row)?)?.on(backend);
         let found = match cut {
             Some(_) => Hints::default(),
             None => hints::hints(&view.spec.log, rows, i, view.tells_envelopes()?),
@@ -80,7 +79,7 @@ impl Source for Indexed {
         if !trim.is_empty() && cut.shape().contains(&0) {
             return Err(CoreError::text(Kind::MissingPatch, super::EMPTIED).into());
         }
-        let mut patch = Indexed::stated(self, &held, cut)?;
+        let mut patch = cut;
         for (s, step) in steps.iter().enumerate() {
             let restated = found.restated.get(s).filter(|r| !r.is_empty());
             let (Some(restated), Step::Samples(samples)) = (restated, step) else {

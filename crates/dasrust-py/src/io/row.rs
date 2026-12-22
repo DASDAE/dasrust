@@ -9,6 +9,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use dasrust_core::index::hive;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
@@ -29,17 +30,19 @@ pub struct Read {
 
 /// The patch `key` names (the only one, where empty) in the file at
 /// `path`, as `dc.read(shown, format, version, source_patch_key=key,
-/// **trim)` reads it under `max_shift`, its data lazy; None where it is
+/// **trim)` reads it under `max_shift`, its data lazy and named for the
+/// attrs the folders above it state (`path_attrs`, JSON); None where it is
 /// dascore's to read.
 pub fn patch<'py>(
     py: Python<'py>,
     (path, shown): (&Path, &str),
     reader: (&str, &str),
-    (key, trim): (&str, &Bound<'py, PyDict>),
+    (key, trim, path_attrs): (&str, &Bound<'py, PyDict>, Option<&str>),
     max_shift: f64,
 ) -> PyResult<Option<(Bound<'py, PyAny>, Read)>> {
     under(py, max_shift, || {
-        read(py, (path, shown), reader, (key, trim), max_shift)
+        let row = (key, trim, path_attrs);
+        read(py, (path, shown), reader, row, max_shift)
     })
 }
 
@@ -140,7 +143,7 @@ fn read<'py>(
     py: Python<'py>,
     (path, shown): (&Path, &str),
     reader: (&str, &str),
-    (key, trim): (&str, &Bound<'py, PyDict>),
+    (key, trim, path_attrs): (&str, &Bound<'py, PyDict>, Option<&str>),
     max_shift: f64,
 ) -> PyResult<Option<(Bound<'py, PyAny>, Read)>> {
     let Ok(io) = fiberio(py, reader.0, reader.1) else {
@@ -200,7 +203,7 @@ fn read<'py>(
     let reader = (name.as_str(), version.as_str());
     let ids_kept = crate::py::ids_enabled(py)?;
     let stated = stamp::Stated::of(&attrs)?;
-    let ids = match ids_kept {
+    let mut ids = match ids_kept {
         true => {
             let snap = ingest::snap_names(&snap)?;
             let at = (index, (&snap, &snap), max_shift);
@@ -209,6 +212,9 @@ fn read<'py>(
         }
         false => None,
     };
+    if let Some(ids) = &mut ids {
+        ids.data_id = hive::data_id(&ids.data_id, path_attrs);
+    }
     // the attrs as `_stamp_source_ids` and then `_selected_read_attrs` make
     // them: stamped, and the whole array's ids validated again as the
     // window read, or the trimmed one's

@@ -330,10 +330,6 @@ WRITTEN = {
 }
 
 
-# Those of them whose channel has fewer than three characters, as a source
-# id spells it, and the code it stands for.
-SHORT = {"padded_channel": ("H_S_", "HS"), "blank_channel": ("__", "")}
-
 # Those of one recording, where dascore has a patch a stretch: records off one
 # grid by more than a nanosecond and less than half a sample, or of several
 # encodings.
@@ -360,7 +356,7 @@ TYPED = ["kinds_promoted", "float_and_double", "text_with_numbers"]
 CHANGING = ["publications"]
 
 # Those read as dascore reads them.
-APART = {*SHORT, *JOINED, *OVERLAPPING, *REPEATED, *TYPED, *CHANGING}
+APART = {*JOINED, *OVERLAPPING, *REPEATED, *TYPED, *CHANGING}
 ALIKE = sorted(set(WRITTEN) - APART)
 
 
@@ -450,11 +446,6 @@ DECLINED = {
         + station("ABC", count=113, encoding="int32", version=3)
         + station("B")
     ),
-    # two groups of one key, of which dascore keeps the last for both
-    "keyed_alike": lambda: (
-        trace(sid="FDSN:A_S1_B.C_H_S_F", version=3)
-        + trace(sid="FDSN:A.B_S2_C_H_S_F", version=3, seed=1)
-    ),
     # starts the C library refuses (years before 1678, and its error value
     # of a time, 1902-001T00:00:00), on records of no samples too
     "year_1677_v2": lambda: (
@@ -522,35 +513,68 @@ class TestWritten:
         assert decoded == 0
         both(lambda dc: dc.read(path))
 
-    @pytest.mark.parametrize("case", SHORT)
-    def test_short_channels(self, tmp_path, case):
+    @pytest.mark.parametrize(
+        ("case", "channel"), [("padded_channel", "HS"), ("blank_channel", "")]
+    )
+    def test_short_channels(self, tmp_path, case, channel):
         """A channel of fewer than three characters is the code its file
-        holds, in the coordinate, the tag and the index, where dascore has
-        it as the source id spells it; all else is dascore's.
+        holds, in the coordinate, the label and the index.
         """
         path = write(tmp_path / "x.mseed", WRITTEN[case]() + station("B"))
-        keys, ours = (
-            [scanned.source_patch_key for scanned in lib.scan(path)]
-            for lib in (dascore, dasrust)
-        )
-        assert keys == ours and len(set(keys)) == 2
-        theirs, patch = (
-            {p.attrs.tag: p for p in lib.read(path)}[f"XX.00.{channel}"]
-            for lib, channel in zip((dascore, dasrust), SHORT[case], strict=True)
-        )
-        for one, channel in zip((theirs, patch), SHORT[case], strict=True):
-            assert one.get_array("seed_channel").tolist() == [channel]
-        stated, read = (
-            {k: v for k, v in dict(p.attrs).items() if k != "tag"}
-            for p in (theirs, patch)
-        )
-        assert stated == read
-        for name in set(theirs.coords.coord_map) - {"seed_channel"}:
-            stated, read = (p.get_array(name) for p in (theirs, patch))
-            np.testing.assert_array_equal(stated, read)
-        np.testing.assert_array_equal(theirs.data, patch.data)
+        seed_id = f"XX.A.00.{channel}"
+        (patch,) = [
+            p for p in dasrust.read(path) if seed_id in p.get_array("seed_id").tolist()
+        ]
+        assert patch.get_array("channel").tolist() == [channel]
         spool = dasrust.spool(tmp_path).update()
-        assert list(spool.select(tag=patch.attrs.tag)) == [patch]
+        assert [p for p in spool if p == patch] == [patch]
+
+    @pytest.mark.parametrize(
+        "codes",
+        [
+            "XX_STA_00_HH_HY_ZZ",
+            "XX_STA_00_H__Z",
+            "XX_STA_00_H_Z_Z",
+            "XX_STA_00__H_Z",
+            "XX_STA_0.1_H_H_Z",
+            "XX_S.A_01_H_H_Z",
+            "XX_S%2EA_01_H_H_Z",
+            "_____",
+        ],
+    )
+    def test_labels(self, tmp_path, codes):
+        """The label of an id, its codes joined so that no other id's are
+        the same; one that is no FDSN id is its own.
+        """
+        for sid in (f"FDSN:{codes}", codes.replace("_", ".")):
+            path = write(tmp_path / "x.mseed", trace(sid=sid, version=3))
+            both(lambda dc, path=path: dc.read(path))
+
+    @pytest.mark.parametrize(
+        "channel", [(1, 3), (1, None), 1, np.array([0, 1]), ..., (None, None), "H?F"]
+    )
+    def test_channels_are_text(self, tmp_path, channel):
+        """A number selects no channel code, and is refused."""
+        path = write(tmp_path / "x.mseed", station("A") + station("B"))
+        both(lambda dc: dc.read(path, channel=channel))
+        both(lambda dc: list(dc.spool(path).select(channel=channel)))
+        both(lambda dc: dc.read(path)[0].select(channel=channel))
+
+    def test_files_join_by_label(self, tmp_path):
+        """A merge joins the files of each trace, whether those of another
+        touch them in time or overlap them.
+        """
+        for name in "AB":
+            for k in range(2):
+                raw = station(name, count=100, start=START + ms(1000 * k), seed=k)
+                write(tmp_path / f"{name}{k}.mseed", raw)
+        wanted = np.concatenate([samples("steim2", 100, seed=k) for k in range(2)])
+        for dc in (dasrust, dascore):
+            spool = dc.spool(tmp_path).update(progress=None).chunk(time=None)
+            rows = {p.get_array("seed_id")[0]: p.data for p in spool}
+            assert sorted(rows) == ["XX.A.00.HSF", "XX.B.00.HSF"]
+            for row in rows.values():
+                np.testing.assert_array_equal(row, [wanted])
 
     @pytest.mark.parametrize("codes", ["XX__00", "_STA_00", "__"])
     def test_blank_codes(self, tmp_path, codes):
@@ -627,10 +651,7 @@ class TestWritten:
         made = tmp_path / "made"
         made.mkdir()
         paths = [write(made / f"{c}.mseed", WRITTEN[c]()) for c in ALIKE]
-        # but patches of one key, which fail to index under another
-        # exception class than dascore's (the index's, a follow-up)
-        declined = sorted(set(DECLINED) - {"keyed_alike"})
-        paths += [write(made / f"{c}.mseed", DECLINED[c]()) for c in declined]
+        paths += [write(made / f"{c}.mseed", DECLINED[c]()) for c in sorted(DECLINED)]
         others = ("etna_9n_3chan_10s.mseed", "small_channel_patch.sgy")
         paths += [fetch(name) for name in (*others, "kolsass_dts_netcdf3.nc")]
         decoded, read = directory(tmp_path, paths)
@@ -927,7 +948,7 @@ class TestRecordings:
         np.testing.assert_array_equal(patch.data, merged.data)
         off = patch.get_array("time") - merged.get_array("time")
         assert np.abs(off.astype("int64")).max() <= 1_000
-        for name in ("source_id", "network", "station", "location", "seed_channel"):
+        for name in ("source_id", "network", "station", "location", "channel"):
             assert patch.get_array(name).tolist() == merged.get_array(name).tolist()
 
     @pytest.mark.parametrize("case", OVERLAPPING)
@@ -961,9 +982,12 @@ class TestRecordings:
         assert stations(dascore.read(path)) == [["A", "B", "B", "B"]]
         assert stations(dasrust.read(path)) == [["A", "B"], ["B"], ["B"]]
         keys = [x.source_patch_key for x in dasrust.scan(path)]
-        assert keys == [keys[0], f"{keys[0]}#1", f"{keys[0]}#2"]
+        pair, *alone = (key.partition("#") for key in keys)
+        assert [at for _, _, at in (pair, *alone)] == ["", "1", "2"]
+        assert alone[0][0] == alone[1][0] != pair[0]
         (third,) = dasrust.read(path, source_patch_key=keys[2])
-        assert (third.shape, third.get_array("channel").tolist()) == ((1, 100), [1])
+        assert third.shape == (1, 100)
+        assert third.get_array("seed_id").tolist() == ["XX.B.00.HSF"]
 
     def test_the_second_stays_the_second(self, tmp_path):
         """The recordings of a channel over one time are numbered in the order
@@ -981,7 +1005,7 @@ class TestRecordings:
             return dict(zip(keys, firsts, strict=True))
 
         two = held(parts[0] + parts[1])
-        assert sorted(key[-2:] for key in two) == ["#1", "/1"]
+        assert sorted(key.partition("#")[2] for key in two) == ["", "1"]
         grown = held(parts[0] + parts[1] + later + parts[2])
         assert len(grown) == 4 and two.items() <= grown.items()
         wanted = [samples("steim2", 100, seed=k)[:5].tolist() for k in range(3)]
@@ -1048,24 +1072,6 @@ class TestRecordings:
         data = np.concatenate([samples("int32", 100, seed=k) for k in range(5)])
         np.testing.assert_array_equal(patch.data[0], data)
 
-    def test_packing(self, tmp_path):
-        """An encoding that changes within the recording is not stated; the
-        record length is the longest.
-        """
-        stated = {}
-        for case in ("drifting", "encodings", "lengths"):
-            path = write(tmp_path / "x.mseed", RECORDINGS[case][0]())
-            (patch,) = dasrust.read(path)
-            attrs = dict(patch.attrs)
-            stated[case] = [
-                attrs.get(f"mseed_{name}") for name in ("encoding", "record_length")
-            ]
-        assert stated == {
-            "drifting": ["3", 512],
-            "encodings": [None, 512],
-            "lengths": ["3", 1024],
-        }
-
     def test_windows_in_time(self, tmp_path):
         """A window of a recording is read natively, and is its part of the
         whole; as is a spool's, from its index.
@@ -1118,7 +1124,7 @@ class TestRecordings:
         path = write(tmp_path / "x.mseed", first + unpackable(late) + beside)
         assert [p.shape for p in dasrust.scan(path)] == [(2, 200)]
         with pytest.raises(InvalidFiberFileError, match="XX_A_00_H_S_F"):
-            dasrust.read(path, channel=(0, 1), samples=True)
+            dasrust.read(path, seed_id=(0, 1), samples=True)
 
     @pytest.mark.usefixtures("dascores_keys")
     @pytest.mark.parametrize("dtype", ["float32", "bool"])
@@ -1196,7 +1202,7 @@ class TestKeys:
             assert [np.asarray(p.data).tolist() for p in on] == [
                 p.data.tolist() for p in files[:n]
             ]
-            row = on.select(channel=(0, 1), samples=True)[0]
+            row = on.select(seed_id=(0, 1), samples=True)[0]
             assert row.get_array("station").tolist() == ["A"]
             np.testing.assert_array_equal(np.asarray(row.data), files[0].data[:1])
             for time in (1, 2, None):
@@ -1212,6 +1218,94 @@ class TestKeys:
         parts = [dasrust.read(tmp_path / f"{k}.mseed")[0].data for k in range(2)]
         (merged,) = dasrust.spool(tmp_path).update().chunk(time=None)
         np.testing.assert_array_equal(merged.data, np.concatenate(parts, axis=1))
+
+    @pytest.mark.parametrize("api", ["python", "rust"])
+    def test_every_row_of_a_cut_member(self, tmp_path, api):
+        """A member a merge cuts keeps each of its rows, not the first and
+        last, whose labels its row in the index states as their range.
+        """
+        for k in range(2):
+            raw = [
+                station(name, encoding="int32", seed=s, start=START + k * ms(5000))
+                for s, name in enumerate("ABC")
+            ]
+            write(tmp_path / f"{k}.mseed", b"".join(raw))
+        cut = {"time": (np.datetime64(START + ms(1000), "ns"), None)}
+        spool = dasrust.spool(tmp_path).update()
+        if api == "python":
+            once = spool.chunk(time=None)
+            again = once.select(**cut).chunk(time=None)
+            found = [np.asarray(p.data) for p in (*once, *again)]
+        else:
+            maps = dasrust.get_config().directory_index_map_dir
+            merge = ("merge", "time")
+            found = []
+            for after in ([merge], [merge, ("select", cut), merge]):
+                given = (tmp_path, [], False, maps, after, "iter")
+                found += _engine._rust_api.open_spool(*given)["answers"]
+            found = [p["data"] for p in found]
+        rows = [samples("int32", 600, seed=s) for s in range(3)]
+        whole = np.array([np.concatenate([row[:500], row]) for row in rows])
+        assert len(found) == 2
+        for data, start in zip(found, (0, 100), strict=True):
+            assert data.shape == (3, 1100 - start)
+            # either file's samples where the two overlap
+            apart = np.r_[start:500, 600:1100]
+            np.testing.assert_array_equal(data[:, apart - start], whole[:, apart])
+
+    def test_codes_alike(self, tmp_path):
+        """Two ids whose codes joined by dots are alike have a key each, where
+        dascore gives the samples of the last for both.
+        """
+        one = trace(sid="FDSN:A_S1_B.C_H_S_F", version=3)
+        two = trace(sid="FDSN:A.B_S2_C_H_S_F", version=3, seed=1)
+        path = write(tmp_path / "x.mseed", one + two)
+        wanted = [samples("steim2", 600, seed=k) for k in range(2)]
+        for spool in (dasrust.spool(path), dasrust.spool(tmp_path).update()):
+            found = {p.get_array("station")[0]: np.asarray(p.data) for p in spool}
+            assert sorted(found) == ["S1", "S2"]
+            for name, data in zip(("S1", "S2"), wanted, strict=True):
+                np.testing.assert_array_equal(found[name], [data])
+
+    @pytest.mark.parametrize("indexed", [False, True])
+    def test_a_file_that_grew(self, tmp_path, indexed):
+        """A patch whose file holds another station in its place by the time
+        its samples are read is refused, not given that station's (#103).
+        The kernel leaves the file to dascore's reader, which says so.
+        """
+        path = write(tmp_path / "x.mseed", station("B", seed=1))
+
+        def opened():
+            return dasrust.spool(tmp_path).update() if indexed else dasrust.spool(path)
+
+        patch = opened()[0]
+        write(path, station("B", seed=1) + station("A"))
+        with pytest.raises(Exception, match="No patch named"):
+            np.asarray(patch.data)
+        (patch,) = opened()
+        wanted = [samples("steim2", 600, seed=k) for k in range(2)]
+        np.testing.assert_array_equal(patch.data, wanted)
+
+    def test_a_file_swapped_for_another(self, tmp_path):
+        """Files renamed for each other, of one size and time, are not read
+        under the other's labels.
+        """
+        paths = {name: tmp_path / f"{name}.mseed" for name in "ABCD"}
+        for k, (name, path) in enumerate(paths.items()):
+            write(path, station(name, encoding="int32", seed=k))
+            os.utime(path, ns=(START, START))
+        patches = list(dasrust.spool(tmp_path).update())
+        paths["C"].rename(tmp_path / "away")
+        paths["D"].rename(paths["C"])
+        (tmp_path / "away").rename(paths["D"])
+        for patch in patches:
+            (name,) = patch.get_array("station")
+            if name in "AB":
+                wanted = samples("int32", 600, seed="ABCD".index(name))
+                np.testing.assert_array_equal(patch.data, [wanted])
+                continue
+            with pytest.raises(Exception, match="No patch named"):
+                np.asarray(patch.data)
 
     def test_dascores_reader(self, tmp_path):
         """Neither has a patch by a key of the other's."""
@@ -1367,7 +1461,7 @@ class TestDrift:
             ends = [*range(390 + 7 * k, 20_000, 390 + 7 * k), 20_000]
             drifting(path, 5, ends, sid=f"FDSN:XX_A_00_H_H_{code}")
         patches = dasrust.read(path)
-        codes = [p.get_array("seed_channel")[0] for p in patches]
+        codes = [p.get_array("channel")[0] for p in patches]
         assert codes == ["HHE", "HHN", "HHZ"]
         times = [p.get_coord("time") for p in patches]
         assert times[0].step != np.timedelta64(10, "ms")
@@ -1589,9 +1683,9 @@ class TestFill:
         [
             {"time": (0, 5)},
             {"time": (100, 1300)},
-            {"time": (1499, 1500), "channel": (1, 3)},
-            {"time": (700, 701), "channel": (0, 1)},
-            {"channel": (2, 3)},
+            {"time": (1499, 1500), "seed_id": (1, 3)},
+            {"time": (700, 701), "seed_id": (0, 1)},
+            {"seed_id": (2, 3)},
             {"time": (10, 10)},
         ],
     )
@@ -1610,7 +1704,7 @@ class TestFill:
 
         def selected(dc):
             spool = dc.spool(path).select(time=(start, start + np.timedelta64(4, "s")))
-            return [p.select(channel=(1, 2)) for p in spool]
+            return [p.select(seed_id=(1, 2), samples=True) for p in spool]
 
         _, read = counted(lambda: both(selected))
         assert read
@@ -1626,10 +1720,10 @@ SELECTED = [
     "merged",
 ]
 SPOOLED = {
-    "channels": lambda dc, p: list(dc.spool(p).select(channel=(1, 2))),
-    "one_channel": lambda dc, p: list(dc.spool(p).select(channel=(0, 0))),
+    "channels": lambda dc, p: list(dc.spool(p).select(seed_id=(1, 2), samples=True)),
+    "one_channel": lambda dc, p: list(dc.spool(p).select(seed_id=(0, 1), samples=True)),
     "selected_contents": lambda dc, p: (
-        dc.spool(p).select(channel=(1, 2)).get_contents()
+        dc.spool(p).select(seed_id=(1, 2), samples=True).get_contents()
     ),
     "chunked": lambda dc, p: list(dc.spool(p).chunk(time=2)),
     "merged": lambda dc, p: list(dc.spool(p).chunk(time=None)),
@@ -1638,7 +1732,7 @@ SPOOLED = {
     ),
     "chunked_contents": lambda dc, p: dc.spool(p).chunk(time=2).get_contents(),
     "selected_chunked": lambda dc, p: list(
-        dc.spool(p).select(channel=(0, 1)).chunk(time=3)
+        dc.spool(p).select(seed_id=(0, 2), samples=True).chunk(time=3)
     ),
 }
 

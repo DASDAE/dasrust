@@ -224,6 +224,11 @@ impl Opened {
 const CHANGED: &str = "a file changed since it was read; read the patch again, one of a spool after \
                        the spool's `update()`";
 
+/// Of a file that holds another patch than the one its index row or its
+/// patch was made of, its stat alike.
+const SWAPPED: &str = "though its size and time are the same, so a spool's `update()` does not \
+                       find it changed; set its time to now, then update the spool";
+
 /// Why a kernel did not read a stored array: its file could not be opened,
 /// or the kernel declined it.
 #[derive(Debug)]

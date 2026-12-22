@@ -7,6 +7,7 @@
 use arrow_array::Array;
 use dasrust_core::catalog::replay::hints::{self, Hint};
 use dasrust_core::index::base::Directory;
+use dasrust_core::index::hive;
 use dasrust_core::io::kernels;
 use dasrust_core::relation::Relation;
 use pyo3::prelude::*;
@@ -327,6 +328,8 @@ fn native<'py>(
     let whole = PyDict::new(py);
     let trim = if positional { &whole } else { trim };
     let (path, shown) = (n.path.clone(), n.shown.clone());
+    let side = rel.side.get(rel.rows.patch_row.value(i));
+    let hived = side.path_attrs.as_deref().filter(|a| !a.is_empty());
     let row = made::Row::of(rel, i, (n.path, n.shown), n.max_shift);
     let made = match &row {
         Some(row) => made::patch(py, &s.runs, row, trim)?,
@@ -336,7 +339,8 @@ fn native<'py>(
         Some(patch) => patch,
         None => {
             let read = (path.as_path(), shown.as_str());
-            let read = crate::io::row::patch(py, read, n.reader, (n.key, trim), n.max_shift)?;
+            let read =
+                crate::io::row::patch(py, read, n.reader, (n.key, trim, hived), n.max_shift)?;
             let Some((patch, found)) = read else {
                 return Ok(None);
             };
@@ -346,17 +350,22 @@ fn native<'py>(
             patch
         }
     };
-    // hive path attrs override what the file recorded
-    let side = rel.side.get(rel.rows.patch_row.value(i));
-    Ok(Some(
-        match side.path_attrs.as_deref().filter(|a| !a.is_empty()) {
-            Some(attrs) => {
-                let attrs = python!(py, "json", "loads")?.call1((attrs,))?;
-                patch.call_method("update_attrs", (), Some(attrs.cast::<PyDict>()?))?
-            }
-            None => patch,
-        },
-    ))
+    // hive path attrs override what the file recorded; the read named its
+    // array for them, as the row does
+    let Some(attrs) = hived else {
+        return Ok(Some(patch));
+    };
+    let stated = python!(py, "json", "loads")?.call1((attrs,))?;
+    let stated = stated.cast::<PyDict>()?;
+    let update = || patch.call_method("update_attrs", (), Some(stated));
+    if crate::py::ids_enabled(py)? {
+        let context = python!(py, "dascore.extensions", "operation_context")?.call0()?;
+        return within(&context, |_| update()).map(Some);
+    }
+    // with ids off, the update drops those the file states
+    let data_id: String = patch.getattr("attrs")?.getattr("data_id")?.extract()?;
+    stated.set_item("data_id", hive::data_id(&data_id, Some(attrs)))?;
+    update().map(Some)
 }
 
 /// The view's selections applied to a loaded patch, as dascore applies them.

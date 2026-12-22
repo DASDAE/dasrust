@@ -18,6 +18,7 @@ use crate::py::none;
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read, m)?)?;
+    m.add_function(wrap_pyfunction!(read_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(scan, m)?)?;
     m.add_function(wrap_pyfunction!(load_all, m)?)?;
     m.add_function(wrap_pyfunction!(get_format, m)?)?;
@@ -46,8 +47,25 @@ fn raised(error: Error) -> PyErr {
 #[pyfunction]
 fn read<'py>(py: Python<'py>, path: PathBuf) -> PyResult<Bound<'py, PyList>> {
     let patches = py.detach(|| dasrust::read(&path)).map_err(raised)?;
+    loaded_out(py, &patches)
+}
+
+/// The patches of a file of this name and these bytes, as
+/// `dasrust::read_bytes` gives them.
+#[pyfunction]
+fn read_bytes<'py>(py: Python<'py>, name: &str, bytes: Vec<u8>) -> PyResult<Bound<'py, PyList>> {
+    let patches = py.detach(|| dasrust::read_bytes(name, bytes));
+    let patches = patches.map_err(raised)?;
+    if !patches.iter().all(Patch::is_loaded) {
+        return Err(PyValueError::new_err("a patch read from bytes is lazy"));
+    }
+    loaded_out(py, &patches)
+}
+
+/// Patches with their data, loaded.
+fn loaded_out<'py>(py: Python<'py>, patches: &[Patch]) -> PyResult<Bound<'py, PyList>> {
     let out = PyList::empty(py);
-    for patch in &patches {
+    for patch in patches {
         let made = patch_out(py, patch)?;
         made.set_item("data", data_out(py, patch.data())?)?;
         out.append(made)?;
@@ -90,13 +108,7 @@ fn load_all<'py>(
     if let Some(between) = between {
         between.call0()?;
     }
-    let out = PyList::empty(py);
-    for patch in &patches {
-        let made = patch_out(py, patch)?;
-        made.set_item("data", data_out(py, patch.data())?)?;
-        out.append(made)?;
-    }
-    Ok(out)
+    loaded_out(py, &patches)
 }
 
 /// A file's format and version, or None.

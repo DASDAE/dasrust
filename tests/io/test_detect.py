@@ -477,6 +477,15 @@ class TestFiles:
         assert _engine.native_format(path) == "unknown"
         _same_as_dascore(path)
 
+    def test_slash_in_a_name(self, tmp_path):
+        """A damaged name its group lists and no path finds is dascore's."""
+        path = tmp_path / "slash.h5"
+        with h5py.File(path, "w") as h5:
+            h5.create_group("Acquisition")
+        path.write_bytes(path.read_bytes().replace(b"Acquisition", b"Acquis/tion"))
+        assert _engine.native_format(path) is None
+        _same_as_dascore(path)
+
     @pytest.mark.parametrize("version", [5, 6, 7])
     def test_sac_header(self, tmp_path, version):
         """An HDF5 file whose free bytes hold a SAC header of a version SAC

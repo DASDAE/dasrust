@@ -280,6 +280,7 @@ dependencies = [
  "rusqlite",
  "rustc-hash",
  "rustfft",
+ "serde_json",
 ]
 
 [[package]]

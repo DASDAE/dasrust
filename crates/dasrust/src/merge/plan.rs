@@ -190,7 +190,8 @@ fn grouped(names: Option<&[String]>, over: &Over<()>) -> (Option<Vec<String>>, V
     let forgot = |c: &CoordCol| (0..over.rel.len()).any(|i| c.held(i) && c.lo.is_null(i));
     let text = |name: &String| {
         let mut cols = over.rel.coords_named(name);
-        cols.any(|c| c.family == Family::Str || forgot(c))
+        let held = |c: &CoordCol| (0..over.rel.len()).any(|i| c.held(i));
+        cols.any(|c| (c.family == Family::Str && held(c)) || forgot(c))
     };
     let texts: Vec<String> = names.iter().filter(|x| text(x)).cloned().collect();
     let framed = (names.iter()).filter(|x| columns.contains(x) || !texts.contains(x));

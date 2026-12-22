@@ -20,6 +20,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, OnceLock};
 
 use dasrust_core::catalog::made::Row;
+use dasrust_core::catalog::view::Memory;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::index::base::{Directory, Shown};
 use dasrust_core::index::conn::{Fresh, Metadata, outdated};
@@ -118,6 +119,9 @@ pub struct Skipped {
     pub partly: bool,
 }
 
+/// How often an open builds an index that others start again meanwhile.
+const REBUILDS: usize = 5;
+
 /// A directory's index, as it stood when opened or updated.
 pub(crate) struct Indexed {
     pub dir: Arc<Directory>,
@@ -176,6 +180,31 @@ impl Indexed {
         let mut indexed = Indexed::unread(root, how, decode)?;
         indexed.update_in_place()?;
         Ok(indexed)
+    }
+
+    /// Its rows as they stand now, held in memory: the spool made of them
+    /// gives the same patches whatever an update by another spool or
+    /// process writes to the index later. One whose first update has not
+    /// finished, as where another process builds it again since it was
+    /// opened, is as none and brought up to date first; one scanned again
+    /// under another decode since is refused, as an update refuses it.
+    pub fn rows(&mut self) -> Result<Memory> {
+        let of =
+            |meta: &Metadata, dir: &Directory| update::standing_of(meta, &dir.decode, (true, true));
+        for _ in 0..REBUILDS {
+            let dir = &self.dir;
+            let whole = |meta: &Metadata| matches!(of(meta, dir), (at, true) if at.exists());
+            if let Some(rows) = dir.held(whole)? {
+                return Ok(rows);
+            }
+            dir.set_standing(of(&dir.metadata()?, dir).0);
+            self.update_in_place()?;
+        }
+        let msg = format!(
+            "The index {} was started again by another process each time it was built.",
+            self.dir.path().display(),
+        );
+        Err(CoreError::text(Kind::InvalidIndex, msg).into())
     }
 
     /// Note in the map where the index given is kept, as dasrust's Python
@@ -711,6 +740,21 @@ mod tests {
         let refused = Indexed::open(&dir, &Open::default().decode(asked.clone()));
         assert!(matches!(refused, Err(Error::Decode { .. })));
         assert_eq!(fs::read(&index).unwrap(), before);
+    }
+
+    /// As another process does that finds an index of an earlier version.
+    #[test]
+    fn rows_wait_for_an_index_made_again_since_it_was_opened() {
+        let dir = folder("made-again");
+        fs::copy(MSEED, dir.join("small.mseed")).unwrap();
+        let mut indexed = Indexed::open(&dir, &Open::default()).unwrap();
+        let held = indexed.rows().unwrap().relation.len();
+        assert!(held > 0);
+        let emptied = "DELETE FROM sources; \
+                       UPDATE meta_data SET last_indexed_ns = 0, native_indexed_ns = 0";
+        let other = Indexed::open(&dir, &Open::default()).unwrap();
+        other.dir.write(|c| Ok(c.execute_batch(emptied)?)).unwrap();
+        assert_eq!(indexed.rows().unwrap().relation.len(), held);
     }
 
     /// An update of an index another update scanned again under another

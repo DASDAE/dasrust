@@ -9,7 +9,7 @@ use rusqlite::OptionalExtension;
 
 use crate::catalog::order::{Order, Variants};
 use crate::catalog::pred::{Pred, mask};
-use crate::catalog::view::{AttrMeta, Base, CoordMeta, Widest};
+use crate::catalog::view::{AttrMeta, Base, CoordMeta, Memory, Widest};
 use crate::error::{Kind, Result};
 use crate::index::conn::{Conn, Fresh, Metadata};
 use crate::index::fetch::fetch;
@@ -262,6 +262,38 @@ impl Directory {
         })
     }
 
+    /// Every row shown, held in memory in the index's order, read in one
+    /// snapshot with the metadata `whole` judges: None where it refuses
+    /// them, as where another update is building the index again. What is
+    /// asked of them afterwards does not depend on the index any more.
+    pub fn held(&self, whole: impl Fn(&Metadata) -> bool) -> Result<Option<Memory>> {
+        let rows = self.with(|conn, meta| {
+            conn.snapshot(|span| {
+                if !whole(&conn.metadata()?) {
+                    return Ok(None);
+                }
+                self.fetched(conn, meta, span, &[], None).map(Some)
+            })
+        })?;
+        Ok(rows.map(|rows| Memory::of(rows).ordered(self.default_order())))
+    }
+
+    /// The rows shown that SQL keeps by the predicates, among `ids` where
+    /// given; inside a snapshot, `span` the index's `max_time_span`.
+    fn fetched(
+        &self,
+        conn: &Conn,
+        meta: &mut Meta,
+        span: i64,
+        preds: &[Pred],
+        ids: Option<&[i64]>,
+    ) -> Result<Relation> {
+        let attrs = meta.attrs(conn, &self.shown)?;
+        let hiding = meta.hiding(conn, &self.shown)?;
+        let cond = self.lowered(preds, ids, &attrs, span, &hiding);
+        fetch(conn, &cond, &attrs)
+    }
+
     pub fn coord_meta(&self) -> Result<Arc<Vec<CoordMeta>>> {
         self.with(|conn, meta| meta.coords(conn, &self.shown))
     }
@@ -416,17 +448,8 @@ impl Base for Directory {
     }
 
     fn candidates(&self, preds: &[Pred], ids: Option<&[i64]>) -> Result<Relation> {
-        let rel = self.with(|conn, meta| {
-            conn.snapshot(|span| {
-                let attrs = meta.attrs(conn, &self.shown)?;
-                let hiding = meta.hiding(conn, &self.shown)?;
-                fetch(
-                    conn,
-                    &self.lowered(preds, ids, &attrs, span, &hiding),
-                    &attrs,
-                )
-            })
-        })?;
+        let rel = self
+            .with(|conn, meta| conn.snapshot(|span| self.fetched(conn, meta, span, preds, ids)))?;
         // SQL narrows; the evaluator decides
         let keep = mask(&rel, preds);
         Ok(rel.filter(&keep))

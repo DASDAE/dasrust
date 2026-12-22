@@ -150,9 +150,13 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
         }
         let started = detached(host, || {
             dir.write(|c| {
-                // another's rows are there since, under the decode it
-                // records, or it finished, which a native-only host leaves
-                if (native && write::is_done(c)?) || (!stale && sync::holds_sources(c)?) {
+                // another started it again since, or its rows are there,
+                // under the decode it records, or it finished, which a
+                // native-only host leaves
+                if write::decode(c)? != (meta.snap.clone(), meta.max_shift)
+                    || (native && write::is_done(c)?)
+                    || (!stale && sync::holds_sources(c)?)
+                {
                     return Ok(false);
                 }
                 if stale {
@@ -1828,6 +1832,65 @@ mod tests {
         });
         (outcome.recv_timeout(std::time::Duration::from_secs(60)))
             .expect("the update ends, as one waiting for itself does not")
+    }
+
+    /// The rows an unfinished update left are cleared once, by the first to
+    /// read them under another decode: not again by one that saw them too,
+    /// over what the first wrote since.
+    #[test]
+    fn rows_written_since_under_the_same_decode_are_not_cleared() {
+        struct Behind(Reader, Directory);
+        impl Host for Behind {
+            fn native_only(&self) -> bool {
+                true
+            }
+            fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
+                self.0.units(dirs)
+            }
+            fn key_problem(&mut self, value: &str) -> Result<Option<String>> {
+                self.0.key_problem(value)
+            }
+            fn units_compatible(&mut self, to: &str, from: &str) -> Result<bool> {
+                self.0.units_compatible(to, from)
+            }
+            fn scan(&mut self, root: &Path, units: &[Scan]) -> Result<Vec<Source>> {
+                self.0.scan(root, units)
+            }
+            // said before the rows are cleared: another clears them here,
+            // and writes its first batch
+            fn warn(&mut self, _: Category, _: &str) -> Result<()> {
+                self.1.write(|c| {
+                    write::clear(c)?;
+                    write::set_decode(c, "null", 0.0)?;
+                    let batch = "INSERT INTO sources (source_row, base_uri, source_path) \
+                                 VALUES (7, '', 'b')";
+                    Ok(c.execute_batch(batch)?)
+                })
+            }
+            fn report(&mut self, _: &Problem, _: &Path) -> Result<()> {
+                Ok(())
+            }
+            fn interrupted(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let (_dir, base) = indexed(0);
+        let left = "INSERT INTO sources (source_row, base_uri, source_path) \
+                    VALUES (1, '', 'a'); UPDATE meta_data SET max_shift = 0.1";
+        base.write(|c| Ok(c.execute_batch(left)?)).unwrap();
+        let fresh = Fresh {
+            snap: "null",
+            max_shift: 0.0,
+        };
+        let other = Directory::open(&base.root, &base.path(), false, &fresh).unwrap();
+        let native = Reader {
+            native: true,
+            scanned: vec![],
+        };
+        check_decode(&base, &mut Behind(native, other)).unwrap();
+        let held = "SELECT group_concat(source_path) FROM sources";
+        let held: String = (base.read(|c| Ok(c.query_row(held, [], |r| r.get(0))?))).unwrap();
+        assert_eq!(held, "b");
     }
 
     /// A native-only host's update writes nothing over the rows of one that

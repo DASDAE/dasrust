@@ -436,20 +436,75 @@ fn a_kept_spool_finds_its_members_after_another_update_replaced_their_rows() {
     let made = spool.get(0).unwrap();
     touch(&dir, &["kind=raw/bbb.sac", "small.mseed"]);
     assert_eq!(Spool::open(&dir).unwrap().update().unwrap().scanned(), 2);
-    assert_eq!(
-        ids(&spool
-            .select(&[("seed_id", Query::Glob("NT.*".into()))])
-            .unwrap()),
-        before[..2]
-    );
+    // (one that reads the labels of a file changed since is refused as its
+    // samples are, though the index holds the file's new rows)
+    let pattern = [("seed_id", Query::Glob("NT.*".into()))];
+    let refused = spool.select(&pattern).err().unwrap().to_string();
+    assert!(refused.contains("`update()`"), "{refused}");
     let kind = spool.get(1).unwrap().attrs().get("kind").cloned();
     assert_eq!(kind, Some(Value::Str("raw".into())));
     assert_eq!(spool.get(1).unwrap().load().unwrap().shape(), made.shape());
-    // (at its samples: the pattern read its labels, so its row makes it now)
-    let refused = spool.get(2).unwrap().load().unwrap_err().to_string();
+    let refused = spool.get(2).unwrap_err().to_string();
     assert!(refused.contains("small.mseed changed"), "{refused}");
     assert!(refused.contains("`update()`"), "{refused}");
     assert_eq!(ids(&spool.update().unwrap()), before);
+}
+
+/// The rows a spool was opened with answer its selections, not those another
+/// spool's update left in the index.
+#[test]
+fn a_selection_is_of_the_patches_the_spool_was_opened_with() {
+    let dir = directory("opened-with");
+    let before = ids(&Spool::open(&dir).unwrap());
+    let spool = Spool::open(&dir).unwrap();
+    fs::remove_file(dir.join("aaa.sac")).unwrap();
+    // (of another time, or a coarse clock has it for the file moved)
+    let file = dir.join("new.sac");
+    sac(&file, b"NEW     ", 30);
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    let opened = fs::File::options().write(true).open(&file).unwrap();
+    opened.set_modified(later).unwrap();
+    let now = Spool::open(&dir).unwrap().update().unwrap();
+    let count = |spool: &Spool, query: Query| spool.select(&[("station", query)]).unwrap().len();
+    let glob = |s: &str| Query::Glob(s.into());
+    for (station, was, is) in [("AAA", 1, 0), ("BBB", 1, 1), ("NEW", 0, 1), ("*", 3, 3)] {
+        assert_eq!(count(&spool, glob(station)).unwrap(), was, "{station}");
+        assert_eq!(count(&now, glob(station)).unwrap(), is, "{station}");
+    }
+    let start = End::Time(MSEED_START);
+    let later = [("time", Query::Range(Range::new(start, End::Open)))];
+    assert_eq!(ids(&spool.select(&later).unwrap()), before[2..]);
+    assert_eq!(spool.len().unwrap(), 3);
+}
+
+/// Each opens an index of its own connection, as a process does, and brings
+/// one that is not finished up to date itself, writing rows the others wrote.
+#[test]
+fn a_new_directory_opened_several_times_at_once_is_whole_in_each() {
+    let dir = directory("at-once");
+    let names = [b"S0      ", b"S1      ", b"S2      ", b"S3      "];
+    for k in 0..600 {
+        let station = names[k % names.len()];
+        let second = (k / names.len()) as i32;
+        sac(&dir.join(format!("s{k}.sac")), station, second);
+    }
+    for _ in 0..4 {
+        let _ = fs::remove_file(dir.join(INDEX));
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let spool = Spool::open(&dir).unwrap();
+                    assert_eq!(spool.len().unwrap(), 603);
+                    for station in ["S0", "S1", "S2", "S3"] {
+                        let one = [("station", Query::Equal(station.into()))];
+                        let one = spool.select(&one).unwrap();
+                        assert_eq!(one.len().unwrap(), 150, "{station}");
+                        assert_eq!(one.iter().filter(|p| p.is_ok()).count(), 150);
+                    }
+                });
+            }
+        });
+    }
 }
 
 /// The members of two spools are the same patches, data, coordinates and

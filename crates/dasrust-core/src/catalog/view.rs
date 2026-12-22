@@ -733,6 +733,7 @@ pub struct Memory {
     pub meta: Meta,
     /// The coordinates some row holds in several runs.
     runs: Vec<Arc<str>>,
+    order: Option<Order>,
 }
 
 impl Memory {
@@ -743,7 +744,13 @@ impl Memory {
             meta: meta_of(&relation),
             runs: runs_of(&relation),
             relation,
+            order: None,
         }
+    }
+
+    /// This base presenting its rows in `order` where no sort is given.
+    pub fn ordered(self, order: Option<Order>) -> Memory {
+        Memory { order, ..self }
     }
 }
 
@@ -787,7 +794,7 @@ impl Base for Memory {
     }
 
     fn default_order(&self) -> Option<Order> {
-        None
+        self.order.clone()
     }
 
     fn holds_runs(&self, name: &str) -> Result<bool> {

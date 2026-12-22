@@ -32,8 +32,10 @@ from boundary import both
 from dasrust import _engine
 
 UREG = du.get_registry()
-# the releases the core's table is of
-ON = (pint.__version__, dascore.__version__) == _engine.units_core("table")[1]
+# the releases the core's table is of; as to the engine, a commit of dascore
+# installed under the pin's version (1.0.0b1+g05b03db) is the release
+RELEASE = dascore.__version__.partition("+")[0]
+ON = (pint.__version__, RELEASE) == _engine.units_core("table")[1]
 
 # Strings files and users give, which the core must answer.
 COMMON = [

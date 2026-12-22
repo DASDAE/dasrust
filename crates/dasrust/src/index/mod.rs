@@ -20,6 +20,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, OnceLock};
 
 use dasrust_core::catalog::made::Row;
+use dasrust_core::catalog::view::Memory;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::index::base::{Directory, Shown};
 use dasrust_core::index::conn::{Fresh, Metadata, outdated};
@@ -118,6 +119,9 @@ pub struct Skipped {
     pub partly: bool,
 }
 
+/// How often an open builds an index that others start again meanwhile.
+const REBUILDS: usize = 5;
+
 /// A directory's index, as it stood when opened or updated.
 pub(crate) struct Indexed {
     pub dir: Arc<Directory>,
@@ -176,6 +180,49 @@ impl Indexed {
         let mut indexed = Indexed::unread(root, how, decode)?;
         indexed.update_in_place()?;
         Ok(indexed)
+    }
+
+    /// Its rows as they stand now, held in memory: the spool made of them
+    /// gives the same patches whatever an update by another spool or
+    /// process writes to the index later. One whose first update has not
+    /// finished, as where another process builds it again since it was
+    /// opened, is as none and brought up to date first; one scanned again
+    /// under another decode since is refused, as an update refuses it.
+    pub fn rows(&mut self) -> Result<Memory> {
+        self.rows_within(REBUILDS)
+    }
+
+    /// `rows`, bringing the index up to date `updates` times at most.
+    fn rows_within(&mut self, updates: usize) -> Result<Memory> {
+        let of =
+            |meta: &Metadata, dir: &Directory| update::standing_of(meta, &dir.decode, (true, true));
+        for left in (0..=updates).rev() {
+            let dir = &self.dir;
+            let whole = |meta: &Metadata| matches!(of(meta, dir), (at, true) if at.exists());
+            if let Some(rows) = dir.held(whole)? {
+                return Ok(rows);
+            }
+            if left == 0 {
+                break;
+            }
+            dir.set_standing(of(&dir.metadata()?, dir).0);
+            let updated = self.update_in_place();
+            // (an update that reads no new file leaves such an index as it is)
+            if !matches!(updated, Err(Error::Decode { .. })) && !self.dir.writable()? {
+                let msg = format!(
+                    "The first update of the index {} never finished, and it cannot be \
+                     written: finish it where it can be, or keep an index elsewhere.",
+                    self.dir.path().display(),
+                );
+                return Err(CoreError::text(Kind::InvalidIndex, msg).into());
+            }
+            updated?;
+        }
+        let msg = format!(
+            "The index {} was started again by another process each time it was built.",
+            self.dir.path().display(),
+        );
+        Err(CoreError::text(Kind::InvalidIndex, msg).into())
     }
 
     /// Note in the map where the index given is kept, as dasrust's Python
@@ -711,6 +758,72 @@ mod tests {
         let refused = Indexed::open(&dir, &Open::default().decode(asked.clone()));
         assert!(matches!(refused, Err(Error::Decode { .. })));
         assert_eq!(fs::read(&index).unwrap(), before);
+    }
+
+    /// As another process does that finds an index of an earlier version.
+    #[test]
+    fn rows_wait_for_an_index_made_again_since_it_was_opened() {
+        let dir = folder("made-again");
+        fs::copy(MSEED, dir.join("small.mseed")).unwrap();
+        let mut indexed = Indexed::open(&dir, &Open::default()).unwrap();
+        let held = indexed.rows().unwrap().relation.len();
+        assert!(held > 0);
+        let emptied = "DELETE FROM sources; \
+                       UPDATE meta_data SET last_indexed_ns = 0, native_indexed_ns = 0";
+        let other = Indexed::open(&dir, &Open::default()).unwrap();
+        other.dir.write(|c| Ok(c.execute_batch(emptied)?)).unwrap();
+        assert_eq!(indexed.rows().unwrap().relation.len(), held);
+    }
+
+    /// The index's first update as one interrupted before its end leaves it.
+    fn unfinish(dir: &Path, forget: &str) {
+        let made = Indexed::open(dir, &Open::default()).unwrap();
+        let unmark = "UPDATE meta_data SET last_indexed_ns = 0, native_indexed_ns = 0;";
+        let sql = format!("{unmark}{forget}");
+        made.dir.write(|c| Ok(c.execute_batch(&sql)?)).unwrap();
+    }
+
+    #[test]
+    fn rows_the_last_update_finished_are_given() {
+        let dir = folder("last-update");
+        fs::copy(MSEED, dir.join("small.mseed")).unwrap();
+        let mut indexed = Indexed::open(&dir, &Open::default()).unwrap();
+        unfinish(&dir, "DELETE FROM sources");
+        assert!(!indexed.rows_within(1).unwrap().relation.is_empty());
+        unfinish(&dir, "");
+        let refused = indexed.rows_within(0).map(|_| ()).unwrap_err();
+        assert!(refused.to_string().contains("started again"), "{refused}");
+    }
+
+    /// As in an archive mounted read-only after its first indexing was
+    /// interrupted: half of it is not given as the whole.
+    #[cfg(unix)]
+    #[test]
+    fn an_unfinished_index_that_cannot_be_written_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = folder("unfinished-read-only");
+        fs::copy(MSEED, dir.join("a.mseed")).unwrap();
+        fs::copy(MSEED, dir.join("b.mseed")).unwrap();
+        for forget in ["", "DELETE FROM sources WHERE source_path = 'b.mseed'"] {
+            unfinish(&dir, forget);
+            let index = dir.join(INDEX_NAME);
+            let set = |path: &Path, mode| {
+                fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            };
+            set(&index, 0o444);
+            set(&dir, 0o555);
+            // (some users write whatever the permissions are)
+            let refused = (!writable(&dir)).then(|| {
+                let mut indexed = Indexed::unread(&dir, &Open::default(), None).unwrap();
+                indexed.rows().map(|_| ()).unwrap_err().to_string()
+            });
+            set(&dir, 0o755);
+            set(&index, 0o644);
+            if let Some(why) = refused {
+                assert!(why.contains("never finished"), "{why}");
+                assert!(why.contains("cannot be written"), "{why}");
+            }
+        }
     }
 
     /// An update of an index another update scanned again under another

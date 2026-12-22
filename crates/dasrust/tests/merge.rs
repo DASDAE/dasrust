@@ -1095,3 +1095,28 @@ fn windows_along_text_are_refused() {
     let windows = Merge::default().length(1);
     assert!(spool.merge_with("channel", &windows).is_err());
 }
+
+/// The labels only patches that a selection dropped had are no name to
+/// group those left by, which hold none, as in a spool of these alone.
+#[test]
+fn a_group_by_labels_no_member_left_holds_is_refused() {
+    let plain = |start: i64| {
+        let time = exact_time(T0 + start * STEP, Ratio::from(STEP as i128), 10).unwrap();
+        let data = Data::from_vec(vec![0f32; 10], vec![10]).unwrap();
+        let attrs: Attrs = [("tag", Value::from("plain"))].into_iter().collect();
+        let coords = manager(&["time"], vec![("time", None, time)]).unwrap();
+        Patch::new(data, coords, attrs).unwrap()
+    };
+    let by = Merge::default().group(["station"]);
+    let refused = |spool: &Spool| match spool.merge_with("time", &by) {
+        Err(why) => why.to_string(),
+        Ok(out) => panic!("merged into {} patches", out.len().unwrap()),
+    };
+    let alone = Spool::new([plain(0), plain(10)]).unwrap();
+    let mixed = Spool::new([trace("A", 0, 10), plain(0), plain(10)]).unwrap();
+    let left = mixed
+        .select(&[("tag", Query::Glob("plain".into()))])
+        .unwrap();
+    assert_eq!(left.len().unwrap(), 2);
+    assert_eq!(refused(&left), refused(&alone));
+}

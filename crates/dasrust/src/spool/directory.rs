@@ -114,7 +114,7 @@ impl Source for Indexed {
     }
 
     fn updated(&self) -> Option<Result<Spool>> {
-        Some(Indexed::update(self).map(Spool::indexed))
+        Some(Indexed::update(self).and_then(Spool::indexed))
     }
 }
 
@@ -179,6 +179,11 @@ impl Spool {
     /// first read.
     /// `update` brings it up to date.
     ///
+    /// The index's rows are read once, here, and held: the spool and all
+    /// that is made of it, as its selections, give the patches it was opened
+    /// with, whatever an update by another spool or another process writes to
+    /// the index meanwhile.
+    ///
     /// A member is made from its index row, its file opened when its samples
     /// are used. The index does not keep text labels, nor numbers on no grid,
     /// only what tells them apart, and the first file of a kind (a format,
@@ -223,18 +228,18 @@ impl Spool {
     pub fn open_with(dir: impl AsRef<Path>, how: &Open) -> Result<Spool> {
         let mut how = how.clone();
         how.map_dir = how.map_dir.or_else(default_map_dir);
-        Ok(Spool::indexed(Indexed::open(dir.as_ref(), &how)?))
+        Spool::indexed(Indexed::open(dir.as_ref(), &how)?)
     }
 
-    /// The root spool of an index's rows.
-    fn indexed(indexed: Indexed) -> Spool {
-        let view = View::new(indexed.dir.clone(), Spec::default());
+    /// The root spool of an index's rows as they stand.
+    fn indexed(mut indexed: Indexed) -> Result<Spool> {
+        let view = View::new(Arc::new(indexed.rows()?), Spec::default());
         let inner = Inner {
             source: Arc::new(indexed),
             view,
             steps: vec![],
         };
-        Spool(Arc::new(inner), None)
+        Ok(Spool(Arc::new(inner), None))
     }
 
     /// The files under a directory spool's directory that give it no
@@ -242,7 +247,8 @@ impl Spool {
     /// updated it could not list, where one ran, then, by path, the files no
     /// native kernel read and those dascore indexed as a format none reads;
     /// and those that update read and left a part of out (`partly`), as a
-    /// miniSEED file's records at 0 Hz. A memory spool has none.
+    /// miniSEED file's records at 0 Hz. They are those of the index as it is
+    /// when first asked, not as it was opened. A memory spool has none.
     pub fn skipped(&self) -> Result<Vec<Skipped>> {
         self.0.source.skipped()
     }

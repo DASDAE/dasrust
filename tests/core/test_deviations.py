@@ -1038,6 +1038,24 @@ class TestPlansOfACut:
         for name in ("time", "station"):
             assert list(ours.get_array(name)) == list(theirs.get_array(name))
 
+    def test_contents_of_a_range(self):
+        """Times with no step that a range cuts: the contents of a plan along
+        another dimension state the range's end, where dascore's state the
+        last label in it; the patches are dascore's.
+        """
+        patch = dascore.Patch(
+            data=np.ones((3, 1)),
+            coords={"time": np.array([0.4, 1.1, 1.5]), "distance": [0]},
+            dims=("time", "distance"),
+        )
+        for plan in ({"shot": None}, {"distance": None}):
+            plans = [
+                lib.spool([patch]).select(time=(None, 1.3)).concatenate(**plan)
+                for lib in (dascore, dasrust)
+            ]
+            assert [x.get_contents()["time_max"].iloc[0] for x in plans] == [1.1, 1.3]
+            assert [list(x[0].get_array("time")) for x in plans] == [[0.4, 1.1]] * 2
+
 
 class TestGlobs:
     """Globs read labels as SQLite's GLOB does."""

@@ -711,13 +711,14 @@ def _windows_accident(case, ran, step) -> bool:
 
 def _cut_accident(case, done, step) -> bool:
     """
-    Whether a step plans along distance once a selection has cut times with no
-    step, whose ends dascore's plan states as cut (docs/deviations.md).
+    Whether a step plans along another dimension than time, one it makes too,
+    once a selection has cut times with no step, whose ends dascore's plan
+    states as cut (docs/deviations.md).
     """
     cut = any(s[0] == "select" and {"time", "label"} & {*s[1]} for s in done)
     everywhere = ("memory", "directory")
-    along = _along(step) == "distance"
-    return along and cut and _unstepped(case, done, "time", everywhere)
+    beside = _along(step) not in (None, "time")
+    return beside and cut and _unstepped(case, done, "time", everywhere)
 
 
 def _unstepped(case, ran, dim, stating=("directory",)) -> bool:

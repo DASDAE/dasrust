@@ -56,6 +56,10 @@ jobs:
             echo "::error::The release's commit is not on main."
             exit 1
           fi
+          if grep -q '^  DASCORE:' .github/workflows/ci.yml; then
+            echo "::error::CI tests a commit of dascore, not the release the wheels require."
+            exit 1
+          fi
 
   # A pull request runs CI on its own.
   ci:

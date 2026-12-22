@@ -83,6 +83,29 @@ pub fn scan(path: impl AsRef<Path>) -> Result<Vec<Patch>> {
     Ok(file(path.as_ref(), false, &Shift::default())?.patches())
 }
 
+/// The patches of a file whose bytes are in memory, as `read` gives those of
+/// a file on disk that holds them, but with their samples loaded, so one that
+/// does not decode is an error here. The bytes are not copied, and are let go
+/// once read; no file is opened or written.
+///
+/// `name` is the file's name, or empty: as `read` does, this tries the readers
+/// that prefer its extension first, and it names the file in errors. Nothing
+/// is looked up under it. The patches' ids are made of it and the size, in
+/// place of a path, a size and a time.
+///
+/// ```no_run
+/// # fn dropped() -> Vec<u8> { vec![] }
+/// // the bytes of a file dropped on a web page
+/// let patches = dasrust::read_bytes("day.mseed", dropped())?;
+/// # Ok::<(), dasrust::Error>(())
+/// ```
+pub fn read_bytes(name: &str, bytes: Vec<u8>) -> Result<Vec<Patch>> {
+    let path = Path::new(name);
+    let file = File::of_bytes(name, bytes).map_err(|why| declined(path, why))?;
+    let file = Arc::new(file.ok_or_else(|| after_userblock(path))?);
+    Ok(read_as(path, &file, &Shift::default(), None)?.patches())
+}
+
 /// A file's format and version, as dascore's `get_format` names them; None
 /// where no native detector claims the file (`get_format`).
 pub fn get_format(path: impl AsRef<Path>) -> Result<Option<(String, String)>> {
@@ -95,19 +118,25 @@ pub fn get_format(path: impl AsRef<Path>) -> Result<Option<(String, String)>> {
 /// A file opened natively, by its absolute path, so its patches load from
 /// it wherever the working directory is then.
 fn open(path: &Path) -> Result<File> {
-    let refused = |why: Decline| Error::Declined {
-        path: path.to_path_buf(),
-        why: why.0,
-    };
     let absolute = std::path::absolute(path)?;
-    match File::open(&absolute).map_err(refused)? {
+    match File::open(&absolute).map_err(|why| declined(path, why))? {
         Some(file) => Ok(file),
         None => {
             // the file's own error, else an HDF5 file past a userblock
             std::fs::File::open(&absolute).map_err(|e| at(path, e))?;
-            let why = "an HDF5 file after a userblock".into();
-            Err(unsupported(path, why))
+            Err(after_userblock(path))
         }
+    }
+}
+
+fn after_userblock(path: &Path) -> Error {
+    unsupported(path, "an HDF5 file after a userblock".into())
+}
+
+fn declined(path: &Path, why: Decline) -> Error {
+    Error::Declined {
+        path: path.to_path_buf(),
+        why: why.0,
     }
 }
 
@@ -199,7 +228,8 @@ pub(crate) fn member(path: &Path, shift: &Shift, recorded: (&str, &str)) -> Resu
 }
 
 /// The patches of an open file, read by the reader of the format it is
-/// found to be, of the version `recorded` states where it names that format.
+/// found to be, of the version `recorded` states where it names that format:
+/// their data lazy, or loaded where the file is in memory.
 fn read_as(
     path: &Path,
     file: &Arc<File>,
@@ -228,13 +258,15 @@ fn read_as(
     let unproven = Cell::new(false);
     let default = reader_snap(reader.snap);
     let (found, warned) =
-        found_in(kernel, file, reader.snap, shift, &unproven).map_err(|why| Error::Declined {
-            path: path.to_path_buf(),
-            why: why.0,
-        })?;
+        found_in(kernel, file, reader.snap, shift, &unproven).map_err(|why| declined(path, why))?;
     let mut left_out = warned.into_iter().filter(|(_, site)| site.is_none());
     let reader = (name, version.as_str());
     let count = found.patches.len();
+    // a file in memory is not among the process's, which it finds by path
+    let own = file.on_disk().is_none().then(|| Arc::new(load::natives()));
+    if let Some(own) = &own {
+        own.hold(file.clone());
+    }
     let mut out = Vec::with_capacity(count);
     for (index, patch) in found.patches.into_iter().enumerate() {
         let origin = Origin {
@@ -244,7 +276,7 @@ fn read_as(
             key: patch.source.key(),
             ordinal: index,
             size_bytes: Some(file.stat.size as i64),
-            mtime_ns: Some(file.stat.mtime_ns),
+            mtime_ns: file.on_disk().map(|stat| stat.mtime_ns),
         };
         let (attrs, ids, dtypes) =
             attrs::attrs(&found.shared, &found.then, &patch.attrs, |stated| {
@@ -261,7 +293,11 @@ fn read_as(
                     why: format!("data of dtype {}, which is not read here", patch.dtype),
                 }
             })?;
-        let data = data(stored, &patch.coords.shape()?, patch.source.extent())?;
+        let (shape, extent) = (patch.coords.shape()?, patch.source.extent());
+        let data = match &own {
+            None => data(stored, &shape, extent)?,
+            Some(own) => Data::read_by(recipe(stored, &shape, extent), own.clone())?.detached()?,
+        };
         let key = Arc::from(patch.source.key());
         out.push(Found {
             patch: Patch::read(data, patch.coords, attrs, key)?,
@@ -405,7 +441,11 @@ fn stored(
         "" if count > 1 => index.to_string(),
         key => key.to_string(),
     };
-    array(&file.path, file.stat, reader, &key, (&patch.dtype, data_id))
+    let array = array(&file.path, file.stat, reader, &key, (&patch.dtype, data_id))?;
+    Some(Stored {
+        stat: file.on_disk(),
+        ..array
+    })
 }
 
 /// The array under `key` in the file at `path`, as the file was when its

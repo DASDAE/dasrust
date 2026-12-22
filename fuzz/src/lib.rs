@@ -1,12 +1,14 @@
 //! What the fuzz targets share: each input is written to a file and opened
 //! as the native readers open one, then detected, walked, or scanned and
-//! read by the kernels named. Any input must give an answer or a decline:
-//! never a panic, an abort, a hang, or memory far beyond its size.
+//! read by the kernels named; or read by the Rust API, from the file and from
+//! memory. Any input must give an answer or a decline: never a panic, an
+//! abort, a hang, or memory far beyond its size.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use dasrust::{Patch, by_number};
 use dasrust_core::io::detect::Detector;
 use dasrust_core::io::file::File;
 use dasrust_core::io::h5::{Elem, Result, read};
@@ -26,6 +28,9 @@ const AXIS: u64 = 64;
 /// The most objects a walk of a file's tree visits.
 const OBJECTS: usize = 256;
 
+/// The most samples of a patch loaded whole.
+const SAMPLES: usize = 1 << 18;
+
 /// The file each input is written to, one per process, in the temp dir.
 fn scratch() -> &'static PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
@@ -38,6 +43,54 @@ fn scratch() -> &'static PathBuf {
 pub fn open(data: &[u8]) -> Option<File> {
     std::fs::write(scratch(), data).expect("the input written to its file");
     File::open(scratch()).ok().flatten()
+}
+
+/// The Rust API's patches of the input, loaded: from its file, and from
+/// memory, which must give the same ones or the same error. A patch stating
+/// more samples than `SAMPLES` is not loaded, as a few bytes may state any
+/// number of them.
+pub fn read_bytes(data: &[u8]) {
+    std::fs::write(scratch(), data).expect("the input written to its file");
+    let read = dasrust::read(scratch());
+    let huge = |patch: &Patch| {
+        let count = patch
+            .shape()
+            .iter()
+            .try_fold(1, |n: usize, &x| n.checked_mul(x));
+        count.is_none_or(|n| n > SAMPLES)
+    };
+    if read.iter().flatten().any(huge) {
+        return;
+    }
+    let loaded = |found: dasrust::Result<Vec<Patch>>| {
+        let loaded: dasrust::Result<Vec<Patch>> =
+            found.and_then(|found| found.iter().map(Patch::load).collect());
+        loaded.map_err(|why| why.to_string())
+    };
+    let stored = loaded(read);
+    let name = scratch().to_str().expect("a temp dir named in UTF-8");
+    match (loaded(dasrust::read_bytes(name, data.to_vec())), stored) {
+        (Ok(found), Ok(stored)) => {
+            assert_eq!(found.len(), stored.len());
+            assert!(found.iter().zip(&stored).all(|(a, b)| same(a, b)));
+        }
+        (found, stored) => assert_eq!(found.map(drop), stored.map(drop)),
+    }
+}
+
+/// Whether two patches hold the same samples and labels, a NaN or NaT the
+/// same as another.
+fn same(a: &Patch, b: &Patch) -> bool {
+    let samples = by_number!(&a.dtype().dtype, T => {
+        let (a, b) = (a.view::<T>().unwrap(), b.view::<T>().unwrap());
+        a.iter().zip(&b).all(|(x, y)| x == y || format!("{x:?}{y:?}") == "NaNNaN")
+    }, _ => a.dtype() == b.dtype());
+    let labels = |patch: &Patch| -> Vec<String> {
+        let coords = patch.coordinates();
+        let text = coords.map(|c| format!("{:?}", (c.name(), c.dims(), c.units(), c.labels())));
+        text.collect()
+    };
+    samples && a.shape() == b.shape() && labels(a) == labels(b)
 }
 
 /// Every detector's answer for the input.

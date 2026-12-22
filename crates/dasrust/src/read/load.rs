@@ -19,14 +19,17 @@ use crate::error::{Error, Result, at};
 /// The kernels every read's patches load through. One for the process, so
 /// the files it holds open, its 64 most recently read, are all a read's
 /// patches keep open however many there are.
-pub static NATIVES: LazyLock<Arc<Natives>> = LazyLock::new(|| {
+pub static NATIVES: LazyLock<Arc<Natives>> = LazyLock::new(|| Arc::new(natives()));
+
+/// The kernels a read's patches load through, holding no file yet.
+pub fn natives() -> Natives {
     let formats = (KERNELS.iter())
         .filter(|k| k.name() != super::DASDAE)
         .flat_map(|k| k.stands_for())
         .map(|(format, version)| (format.to_uppercase(), version.to_string()))
         .collect();
-    Arc::new(Natives::new(formats))
-});
+    Natives::new(formats)
+}
 
 /// A read patch's samples, filled through `natives`; where a kernel failed
 /// to read them, why: its file's I/O error, or its decline.

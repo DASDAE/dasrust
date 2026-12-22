@@ -260,6 +260,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dasrust"
+version = "0.0.1"
+dependencies = [
+ "arrow-buffer",
+ "dasrust-core",
+ "ndarray",
+ "num-rational",
+]
+
+[[package]]
 name = "dasrust-core"
 version = "0.0.1"
 dependencies = [
@@ -287,6 +297,7 @@ dependencies = [
 name = "dasrust-fuzz"
 version = "0.0.0"
 dependencies = [
+ "dasrust",
  "dasrust-core",
  "libfuzzer-sys",
 ]

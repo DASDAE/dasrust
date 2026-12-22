@@ -55,7 +55,7 @@ pub use process::{
 #[cfg(feature = "readers")]
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};
 #[cfg(feature = "readers")]
-pub use read::{get_format, read, scan};
+pub use read::{get_format, read, read_bytes, scan};
 pub use select::{End, Indexer, Query, Range, Samples, iselect_indexers, select_indexers};
 #[cfg(feature = "spool")]
 pub use spool::Spool;

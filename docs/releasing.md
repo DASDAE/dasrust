@@ -14,7 +14,7 @@ DASRust releases three packages at one version: the crates `dasrust-core` and `d
 
 1. **The version bump**, a pull request that:
    - sets the new version in the root `Cargo.toml` (`[workspace.package].version`) and in the API's requirement on the core (`crates/dasrust/Cargo.toml`);
-   - updates both lock files: `cargo update --workspace`, then `cargo update --manifest-path fuzz/Cargo.toml -p dasrust-core`;
+   - updates both lock files: `cargo update --workspace`, then `cargo update --manifest-path fuzz/Cargo.toml -p dasrust -p dasrust-core`;
    - moves the changelog's `Unreleased` entries under a heading for the new version and the release date, and adds its compare link at the bottom.
 2. **Merge it** once CI passes. CI packages both crates and builds each from its package, as crates.io will.
 3. **The dry run** (below) on `main`: `gh workflow run release.yml --repo DASDAE/dasrust --ref main`. CI tests Windows and macOS on builds of its own, not on the release's wheels, so this is their build before a release, and a release that fails before publishing has to be deleted and made again.

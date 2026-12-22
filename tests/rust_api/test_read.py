@@ -296,6 +296,39 @@ def _same_read(path, complete=True):
         _same_attrs(rust, patch, form, complete)
 
 
+def _same_bytes(path, raw):
+    """A file's bytes, with no file, give the patches a read of it gives, all
+    but the ids made of its path and time, or are refused as it is; the kind
+    of error, if any.
+    """
+
+    def found(read, *args):
+        try:
+            return read(*args)
+        except ValueError as error:
+            kind, message = error.args
+            return kind, message.replace(str(path), path.name)
+
+    stored, made = found(API.read, path), found(API.read_bytes, path.name, raw)
+    if isinstance(stored, tuple) or isinstance(made, tuple):
+        assert made == stored
+        return stored[0]
+    assert len(made) == len(stored)
+    stated = lambda attrs: {k: v for k, v in attrs.items() if k[-3:] != "_id"}  # noqa: E731
+    for a, b in zip(made, stored, strict=True):
+        assert _same_values(stated(a["attrs"]), stated(b["attrs"]))
+        for key in ("dims", "shape", "dtype", "complete"):
+            assert a[key] == b[key]
+        assert (a["data"] is None) == (b["data"] is None)
+        assert a["data"] is None or a["data"].tobytes() == b["data"].tobytes()
+        assert list(a["coords"]) == list(b["coords"])
+        for name, coord in a["coords"].items():
+            other = b["coords"][name]
+            assert coord["values"].tobytes() == other["values"].tobytes()
+            for key in ("dims", "units", "step"):
+                assert _equal(coord[key], other[key])
+
+
 # Every extension a reader prefers.
 PREFERRED = sorted(
     {e for io in FiberIO.manager.yield_fiberio() for e in io.preferred_extensions}
@@ -446,6 +479,51 @@ class TestScan:
                 assert scanned["data"] is None
             else:
                 assert scanned["data"].tobytes() == rust["data"].tobytes()
+
+
+class TestBytes:
+    """A file's bytes give what `read` gives of the file: `dasrust::read_bytes`."""
+
+    @pytest.mark.parametrize("name", sorted(set(NATIVE) | set(NOT_READ)))
+    def test_registry(self, name):
+        """Each registry file, or why it is not read."""
+        path = Path(fetch(name))
+        _same_bytes(path, path.read_bytes())
+
+    @pytest.mark.parametrize("name", ["aragon_netcdf_1.h5", "xdas_netcdf.nc"])
+    def test_undecided(self, name):
+        """A format only dascore tells is refused, and the error says so."""
+        path = Path(fetch(name))
+        assert _same_bytes(path, path.read_bytes()) == "Undecided"
+
+    @pytest.mark.parametrize("case", sorted(MSEED))
+    def test_mseed(self, tmp_path, case):
+        """Each written MiniSEED file."""
+        path = _write_mseed(tmp_path / f"{case}.mseed", case)
+        _same_bytes(path, path.read_bytes())
+
+    @pytest.mark.parametrize("case", sorted(SAC))
+    def test_sac(self, tmp_path, case):
+        """Each written SAC file."""
+        path = SAC[case](tmp_path / f"{case}.sac")
+        _same_bytes(path, path.read_bytes())
+
+    @pytest.mark.parametrize("name", sorted(NATIVE))
+    def test_damaged(self, tmp_path, name):
+        """Each registry file cut off, and with bytes changed, most of them
+        in its first part, where a file states what it holds.
+        """
+        raw = Path(fetch(name)).read_bytes()
+        rng = np.random.default_rng(len(raw))
+        path = tmp_path / name
+        for at in (len(raw) * rng.random(6) ** 3).astype(int):
+            path.write_bytes(raw[:at])
+            _same_bytes(path, raw[:at])
+            changed = bytearray(raw)
+            for near in np.minimum(at + rng.integers(0, 64, 4), len(raw) - 1):
+                changed[near] ^= int(rng.integers(1, 256))
+            path.write_bytes(changed)
+            _same_bytes(path, bytes(changed))
 
 
 @pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="lists open files")

@@ -8,6 +8,7 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
+dasrust = { path = "../crates/dasrust" }
 dasrust-core = { path = "../crates/dasrust-core" }
 libfuzzer-sys = "0.4"
 
@@ -119,6 +120,13 @@ bench = false
 [[bin]]
 name = "prodml"
 path = "fuzz_targets/prodml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "read_bytes"
+path = "fuzz_targets/read_bytes.rs"
 test = false
 doc = false
 bench = false

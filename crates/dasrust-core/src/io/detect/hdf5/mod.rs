@@ -144,9 +144,9 @@ fn get(file: &File, name: &str) -> D<Option<Arc<Obj>>> {
 }
 
 /// An object a listing or an earlier lookup found, by its path from the
-/// root.
+/// root; dascore's where the path finds none, as of a name with a slash.
 fn found(file: &File, path: &str) -> D<Arc<Obj>> {
-    Ok(obj(file, path)?.expect("an object already found"))
+    obj(file, path)?.map_or_else(|| ask("a listed object its path does not find"), Ok)
 }
 
 /// A group's member names (`set(group)`), None for a dataset.

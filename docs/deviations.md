@@ -714,9 +714,9 @@ A selection waits until a patch loads, so a spool's rows hold each patch's coord
 
 - dascore joins patches that a selection made alike, and dasrust does not. With two files of ten seconds, of 10 and of 13 channels, `select(channel=(4, 8)).chunk(time=4)` gives five windows in dascore and four in dasrust, which leaves out the incomplete window at the end of each file; `keep_partial=True` gives them. Where such patches overlap in time, a merge holds the overlap twice, once in each output.
 - Patches whose labels differ between equal ends (channels 0, 2, 4, 9 and 0, 3, 5, 9, cut to the inner two) raise `CoordMergeError` in dasrust when their merge is merged again, where dascore keeps them apart.
-- The contents of a plan state a dimension of text, and one with no step, by its ends before the cut, or where a range cut it by the range's, though no label may lie there: times 0.4, 1.1 and 1.5 cut to `(None, 1.3)` end at 1.3, and at 1.1 in dascore. The patches are dascore's.
+- The contents of a plan state a dimension of text, and one with no step, by its ends before the cut, or where a range cut it by the range's, though no label may lie there: times 0.4, 1.1 and 1.5 cut to `(None, 1.3)` end at 1.3, and at 1.1 in dascore. They state no step where the cut leaves labels evenly apart, as those two are, and dascore states 0.7. The patches are dascore's.
 
-No sample comes to a wrong label or time, and patches that differ are not joined. The spool chains do not compare the ends of times with no step once a selection has cut them and a plan along another dimension than time follows, a new one among them (`_cut_accident`).
+No sample comes to a wrong label or time, and patches that differ are not joined. The spool chains do not compare the ends and the step of times with no step once a selection has cut them and a plan along another dimension than time follows, a new one among them (`_cut_accident`).
 
 Test: `tests/core/test_deviations.py::TestPlansOfACut`.
 

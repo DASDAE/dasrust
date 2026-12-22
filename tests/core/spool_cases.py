@@ -562,17 +562,18 @@ def _index(spool, how, rng):
 _COPY = re.compile(r"/(dascore|dasrust)\d+/")
 
 
-def _seen(spool, ends=True):
+def _seen(spool, times=True):
     """
-    What a spool shows: its length, contents, without the ends of its times
-    unless `ends`, and patches, read in the chain. Absolute paths (a union's)
-    name each library's own copy, made one.
+    What a spool shows: its length, contents, without the ends and step of its
+    times unless `times`, and patches, read in the chain. Absolute paths (a
+    union's) name each library's own copy, made one.
     """
     if isinstance(spool, dascore.Patch):
         return spool
     contents = spool.get_contents()
-    if not ends:
-        contents = contents.drop(columns=["time_min", "time_max"], errors="ignore")
+    if not times:
+        stated = ["time_min", "time_max", "time_step"]
+        contents = contents.drop(columns=stated, errors="ignore")
     if "source_path" in contents:
         paths = contents["source_path"]
         contents["source_path"] = paths.map(
@@ -712,8 +713,8 @@ def _windows_accident(case, ran, step) -> bool:
 def _cut_accident(case, done, step) -> bool:
     """
     Whether a step plans along another dimension than time, one it makes too,
-    once a selection has cut times with no step, whose ends dascore's plan
-    states as cut (docs/deviations.md).
+    once a selection has cut times with no step, whose ends and step dascore's
+    plan states as cut (docs/deviations.md).
     """
     cut = any(s[0] == "select" and {"time", "label"} & {*s[1]} for s in done)
     everywhere = ("memory", "directory")
@@ -758,7 +759,7 @@ def run_spool_chain(dc, case, steps, root=None):
     spool = build_spool(dc, case, root)
     out = [_seen(spool)]
     rng = np.random.default_rng(len(steps))
-    ran, ends = [], True
+    ran, times = [], True
     for k, step in enumerate(steps):
         done = steps[:k]
         if (
@@ -767,12 +768,12 @@ def run_spool_chain(dc, case, steps, root=None):
             or _fill_accident(case, done, step)
             or _windows_accident(case, ran, step)
         ):
-            out.append(_seen(spool, ends))
+            out.append(_seen(spool, times))
             continue
         ran.append(step)
-        ends = ends and not _cut_accident(case, done, step)
+        times = times and not _cut_accident(case, done, step)
         spool, report = _step(dc, spool, step, rng, root)
-        out.append(_seen(spool, ends) if report is None else report)
+        out.append(_seen(spool, times) if report is None else report)
         if isinstance(spool, dascore.Patch):
             break
     return out

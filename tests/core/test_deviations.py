@@ -1040,8 +1040,9 @@ class TestPlansOfACut:
 
     def test_contents_of_a_range(self):
         """Times with no step that a range cuts: the contents of a plan along
-        another dimension state the range's end, where dascore's state the
-        last label in it; the patches are dascore's.
+        another dimension state the range's end and no step, where dascore's
+        state the last label in it and the step of the two left; the patches
+        are dascore's.
         """
         patch = dascore.Patch(
             data=np.ones((3, 1)),
@@ -1053,7 +1054,10 @@ class TestPlansOfACut:
                 lib.spool([patch]).select(time=(None, 1.3)).concatenate(**plan)
                 for lib in (dascore, dasrust)
             ]
-            assert [x.get_contents()["time_max"].iloc[0] for x in plans] == [1.1, 1.3]
+            theirs, ours = (x.get_contents().iloc[0] for x in plans)
+            assert (theirs["time_max"], ours["time_max"]) == (1.1, 1.3)
+            assert theirs["time_step"] == pytest.approx(0.7)
+            assert np.isnan(ours["time_step"])
             assert [list(x[0].get_array("time")) for x in plans] == [[0.4, 1.1]] * 2
 
 

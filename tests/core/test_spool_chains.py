@@ -3,7 +3,6 @@
 import pytest
 
 from boundary import both
-from core import spool_cases
 from core.spool_cases import (
     run_spool_chain,
     run_update_chain,
@@ -48,10 +47,9 @@ class TestCutTimes:
         steps = ("select", {"time": time}), ("concatenate", {"distance": None})
         assert self.ends(*steps) == [(0.3, 1.2)]
 
-    def test_union(self, monkeypatch):
+    def test_union(self):
         """The row a union brings in is compared beside a cut one."""
-        monkeypatch.setattr(spool_cases, "spool_case", lambda _: _uneven(2, 5))
-        steps = ("select", {"time": (None, 0.9)}), ("union", 0)
+        steps = ("select", {"time": (None, 0.9)}), ("union", _uneven(2, 5))
         assert self.ends(*steps) == [(0.3, 0.9), (5.2, 6.3)]
         steps = (*steps, ("concatenate", {"rank": None}))
         assert self.ends(*steps) == [(None, None), (5.2, 6.3)]

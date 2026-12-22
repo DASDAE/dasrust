@@ -101,8 +101,10 @@ def _patch_spec(rng, station, index, family, dims):
     }
 
 
-def spool_case(seed: int) -> dict:
+def spool_case(seed: int | dict) -> dict:
     """A seeded spool case."""
+    if isinstance(seed, dict):  # a test's own case
+        return seed
     rng = np.random.default_rng(seed)
     stations = int(rng.integers(1, 4))
     dims = _pick(rng, [("distance", "time"), ("time", "distance"), ("time",)])

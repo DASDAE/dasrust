@@ -11,7 +11,7 @@ use crate::layout::{addressable, reach};
 use crate::values::{CoordDType, Num};
 
 /// A file's modification time and size, as `os.stat` gives them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stat {
     pub mtime_ns: i64,
     pub size: u64,

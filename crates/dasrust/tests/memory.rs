@@ -69,4 +69,52 @@ fn a_result_is_held_once() {
     // beside it, a lane for each thread
     let gain = || (long.normalize("time", &Normalize::default().window(1.0))).unwrap();
     assert!(most("normalize", gain) < 2.25);
+
+    #[cfg(feature = "readers")]
+    a_files_bytes_are_let_go();
+}
+
+/// A read of a file's bytes holds them once, and its patch not at all.
+#[cfg(feature = "readers")]
+fn a_files_bytes_are_let_go() {
+    use dasrust::{Mseed, exact_time, labels, read_bytes};
+    let coords = vec![
+        ("seed_id", None, labels(&["XX.STA.00.HHZ"]).unwrap()),
+        (
+            "time",
+            None,
+            exact_time(0, 10_000_000.into(), 400_000).unwrap(),
+        ),
+    ];
+    let coords = manager(&["seed_id", "time"], coords).unwrap();
+    let samples = (0..400_000).map(|i| (i as f64 * 0.7).sin()).collect();
+    let data = Data::from_vec::<f64>(samples, vec![1, 400_000]).unwrap();
+    let codes = [
+        ("network", "XX"),
+        ("station", "STA"),
+        ("location", "00"),
+        ("channel", "HHZ"),
+    ];
+    let patch = Patch::new(data, coords, codes.into_iter().collect()).unwrap();
+    let mut raw = vec![];
+    patch.write_mseed_to(&mut raw, &Mseed::default()).unwrap();
+    // (what the first read makes for the process is not this one's)
+    read_bytes("day.mseed", raw.clone()).unwrap();
+    // the samples, as many bytes as the file: on Linux in a mapping of their
+    // own (the core's `lazy/output.rs`), which this allocator does not see
+    let samples = if cfg!(target_os = "linux") { 0.0 } else { 1.0 };
+    let size = raw.len() as f64;
+    let others = (HELD.load(SeqCst) - raw.capacity()) as f64;
+    let raw = std::cell::Cell::new(raw);
+    let read = std::cell::Cell::new(None);
+    let day = || {
+        let patch = read_bytes("day.mseed", raw.take()).unwrap().remove(0);
+        read.set(Some(patch.clone()));
+        patch
+    };
+    // beside them, the buffer a fill reads into; a copy would be one more
+    assert!(most("read_bytes", day) < samples + 1.25);
+    let kept = (HELD.load(SeqCst) as f64 - others) / size;
+    println!("read_bytes: {kept:.2} of the file kept");
+    assert!(read.take().is_some() && kept < samples + 0.25);
 }

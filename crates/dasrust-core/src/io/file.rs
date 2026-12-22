@@ -6,9 +6,12 @@
 //! with the signature is declined at open, so it is dascore's.
 
 use std::any::{Any, TypeId};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+
+use arrow_buffer::Buffer;
 
 use super::decline::{Decline, Result};
 #[cfg(feature = "hdf5")]
@@ -18,16 +21,35 @@ use crate::lazy::source::{Identity, Stat, identity_of_open, stat_of};
 /// The bytes every HDF5 file starts with, at offset 0 or past a userblock.
 pub const SIGNATURE: &[u8; 8] = b"\x89HDF\r\n\x1a\n";
 
+/// Where a file's bytes are.
+pub(super) enum Raw {
+    Disk(std::fs::File),
+    Memory(Buffer),
+}
+
+impl Raw {
+    /// Read exactly `buf.len()` bytes at `offset`.
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+        match self {
+            Raw::Disk(raw) => read_exact_at(raw, buf, offset),
+            Raw::Memory(bytes) => {
+                let from = usize::try_from(offset).map_or(bytes.len(), |at| at.min(bytes.len()));
+                (&bytes[from..]).read_exact(buf)
+            }
+        }
+    }
+}
+
 /// Where libhdf5 finds the signature in a file of `size` bytes: at offset
 /// 0, or at the first power of two from 512 on that holds it; None where
 /// no place does.
-fn signed_at(raw: &std::fs::File, size: u64) -> Option<u64> {
+fn signed_at(raw: &Raw, size: u64) -> Option<u64> {
     let places = std::iter::once(0).chain((9..64).map(|n| 1u64 << n));
     places
         .take_while(|at| at.saturating_add(SIGNATURE.len() as u64) <= size)
         .find(|&at| {
             let mut head = [0u8; 8];
-            read_exact_at(raw, &mut head, at).is_ok() && &head == SIGNATURE
+            raw.read_at(&mut head, at).is_ok() && &head == SIGNATURE
         })
 }
 
@@ -49,7 +71,7 @@ pub struct File {
     /// The file opened, told from another of its stat; None where the
     /// platform states none.
     pub identity: Option<Identity>,
-    raw: std::fs::File,
+    raw: Raw,
     pub(super) h5: Option<Structure>,
     canonical: OnceLock<String>,
     parsed: OnceLock<Parsed>,
@@ -67,19 +89,36 @@ impl File {
         let Ok(raw) = std::fs::File::open(path) else {
             return Ok(None);
         };
-        let size = before.map_or(0, |s| s.size);
-        let h5 = match signed_at(&raw, size) {
-            None => None,
-            Some(0) => Some(Structure::open(path, &raw, size)?),
-            Some(_) => return Ok(None),
-        };
-        let Some(stat) = before.filter(|s| Some(*s) == stat_of(path)) else {
+        let stat = before.unwrap_or_default();
+        let identity = identity_of_open(&raw);
+        let file = File::of(path, Raw::Disk(raw), stat, identity)?;
+        if file.is_some() && (before.is_none() || before != stat_of(path)) {
             return Err(Decline::new("changed while opened"));
+        }
+        Ok(file)
+    }
+
+    /// The file these bytes are, under a name that is no path to it: opened
+    /// as `open` opens one on disk, the bytes not copied.
+    pub fn of_bytes(name: &str, bytes: Vec<u8>) -> Result<Option<File>> {
+        let stat = Stat {
+            size: bytes.len() as u64,
+            ..Stat::default()
+        };
+        let raw = Raw::Memory(Buffer::from_vec(bytes));
+        File::of(Path::new(name), raw, stat, None)
+    }
+
+    fn of(path: &Path, raw: Raw, stat: Stat, identity: Option<Identity>) -> Result<Option<File>> {
+        let h5 = match signed_at(&raw, stat.size) {
+            None => None,
+            Some(0) => Some(Structure::open(path, &raw, stat.size)?),
+            Some(_) => return Ok(None),
         };
         Ok(Some(File {
             path: path.to_path_buf(),
             stat,
-            identity: identity_of_open(&raw),
+            identity,
             raw,
             h5,
             canonical: OnceLock::new(),
@@ -87,12 +126,19 @@ impl File {
         }))
     }
 
+    /// The file's stat on disk; None for one in memory, which has none.
+    pub fn on_disk(&self) -> Option<Stat> {
+        matches!(self.raw, Raw::Disk(_)).then_some(self.stat)
+    }
+
     /// The one spelling of the file's path its ids are derived from
-    /// (`_canonical_path`): absolute, with every link resolved.
+    /// (`_canonical_path`): absolute, with every link resolved; of a file
+    /// in memory, its name.
     pub fn canonical(&self) -> &str {
         self.canonical.get_or_init(|| {
-            crate::path::canonical(&self.path)
-                .unwrap_or_else(|_| self.path.clone())
+            (self.on_disk())
+                .and_then(|_| crate::path::canonical(&self.path).ok())
+                .unwrap_or_else(|| self.path.clone())
                 .to_string_lossy()
                 .into_owned()
         })
@@ -136,7 +182,7 @@ impl File {
     pub fn read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
         #[cfg(test)]
         tests::note_read_size(buf.len());
-        read_exact_at(&self.raw, buf, offset)
+        self.raw.read_at(buf, offset)
     }
 }
 
@@ -146,7 +192,7 @@ pub(super) enum Structure {}
 
 #[cfg(not(feature = "hdf5"))]
 impl Structure {
-    fn open(_path: &Path, _raw: &std::fs::File, _size: u64) -> Result<Structure> {
+    fn open(_path: &Path, _raw: &Raw, _size: u64) -> Result<Structure> {
         Err(Decline::new("an HDF5 file, in a build that reads no HDF5"))
     }
 }
@@ -212,9 +258,27 @@ pub(crate) mod tests {
             let mut bytes = vec![0; offset + SIGNATURE.len()];
             bytes[offset..].copy_from_slice(SIGNATURE);
             std::fs::write(&path, &bytes).unwrap();
-            let raw = std::fs::File::open(&path).unwrap();
+            let raw = Raw::Disk(std::fs::File::open(&path).unwrap());
             assert_eq!(signed_at(&raw, bytes.len() as u64), expected);
             assert_eq!(signed_at(&raw, bytes.len() as u64 - 1), None);
+        }
+    }
+
+    #[test]
+    fn bytes_in_memory_are_read_as_a_files_are() {
+        let dir = crate::tempdir::Dir::new("in-memory");
+        let path = dir.path().join("bytes");
+        std::fs::write(&path, b"abcdef").unwrap();
+        let disk = File::open(&path).unwrap().unwrap();
+        let memory = File::of_bytes("bytes", b"abcdef".to_vec());
+        let memory = memory.unwrap().unwrap();
+        for (offset, len) in [(0, 6), (2, 3), (6, 0), (4, 3), (6, 1), (1 << 40, 1)] {
+            let read = |file: &File| {
+                let mut out = vec![0; len];
+                let read = file.read_at(&mut out, offset);
+                read.map(|()| out).map_err(|why| why.kind())
+            };
+            assert_eq!(read(&memory), read(&disk), "{len} at {offset}");
         }
     }
 

@@ -874,6 +874,16 @@ impl Data {
         })
     }
 
+    /// These samples read into memory, and what they were read from let go.
+    #[cfg(feature = "readers")]
+    pub(crate) fn detached(self) -> Result<Data> {
+        let held = Data::of_dense(self.loaded()?.clone(), self.dtype().clone())?;
+        Ok(Data {
+            stored: self.stored,
+            ..held
+        })
+    }
+
     fn of(recipe: Recipe, shape: Vec<usize>, dense: Option<Dense>) -> Data {
         let loaded = Arc::new(Cache::default());
         if let Some(dense) = dense {

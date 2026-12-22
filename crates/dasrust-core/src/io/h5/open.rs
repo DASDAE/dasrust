@@ -5,10 +5,11 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use arrow_buffer::Buffer;
 use hdf5_reader::{Hdf5File, OpenOptions};
 
 use super::{Decline, File, INFLATE, Obj, Result};
-use crate::io::file::read_exact_at;
+use crate::io::file::{Raw, read_exact_at};
 
 /// The most chunks a plain layout lists (`dascore.utils.hdf5.MAX_LAYOUT_CHUNKS`).
 pub const MAX_LAYOUT_CHUNKS: u64 = 1024;
@@ -27,9 +28,13 @@ pub struct Structure {
 impl Structure {
     /// The structure of a file of `size` bytes starting with the
     /// signature; declined as `opened` declines it.
-    pub fn open(path: &Path, raw: &std::fs::File, size: u64) -> Result<Structure> {
+    pub(in crate::io) fn open(path: &Path, raw: &Raw, size: u64) -> Result<Structure> {
+        let whole = match raw {
+            Raw::Disk(raw) => whole(raw, size).map(Buffer::from_vec),
+            Raw::Memory(bytes) => Some(bytes.clone()),
+        };
         Ok(Structure {
-            h5: opened(path, size, whole(raw, size))?,
+            h5: opened(path, size, whole)?,
             objs: Mutex::default(),
         })
     }
@@ -44,25 +49,22 @@ fn whole(raw: &std::fs::File, size: u64) -> Option<Vec<u8>> {
     read_exact_at(raw, &mut bytes, 0).ok().map(|()| bytes)
 }
 
-/// The file parsed as HDF5, from its bytes where it was read whole, else
+/// The file parsed as HDF5, from its bytes where they are in memory, else
 /// from the file; declined where libhdf5 would refuse it or this cannot be
 /// sure it reads what libhdf5 would.
-pub fn opened(path: &Path, size: u64, whole: Option<Vec<u8>>) -> Result<Hdf5File> {
+pub fn opened(path: &Path, size: u64, whole: Option<Buffer>) -> Result<Hdf5File> {
     // a whole dataset read past what the file could hold makes values it
     // does not hold (fill values of unwritten storage), and is declined
-    let options = OpenOptions {
+    let mut options = OpenOptions {
         max_read_bytes: usize::try_from(size.saturating_mul(INFLATE)).unwrap_or(usize::MAX),
         ..OpenOptions::default()
     };
-    let h5 = match whole {
+    if size <= WHOLE_BYTES {
         // a file this small holds few chunks to keep decoded
-        Some(bytes) => Hdf5File::from_vec_with_options(
-            bytes,
-            OpenOptions {
-                chunk_cache_slots: 16,
-                ..options
-            },
-        )?,
+        options.chunk_cache_slots = 16;
+    }
+    let h5 = match whole {
+        Some(bytes) => Hdf5File::from_owner(bytes, options)?,
         None => Hdf5File::open_with_options(path, options)?,
     };
     let sb = h5.superblock();

@@ -27,6 +27,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: on Windows, paths are spelled as dascore spells them: the `get_contents` of spools added together states each file's path with `/` (`C:/data/a.h5`), and a warning about a file names it with `\`. A `file:///C:/...` source is checked against its file; its read was refused as changed. `update(paths=...)` takes a path under the spool's folder whatever its case.
 - Fixed: spools added together list a spool of one file by the path it was given, as dascore does, and `select(source_path=...)` finds it by that. The file's folder was put before it (`sub/sub/a.h5` for `sub/a.h5`).
 - Fixed: a MiniSEED channel code of one or two letters, or none, is read as the file holds it, `HZ`, `Z` or empty (#69). `source_id` is as before.
+- Fixed: detecting the format of a damaged HDF5 file whose group holds a name with a slash in it no longer panics. Such a file is left to dascore; the Rust API gives an error.
 
 ### Rust API
 
@@ -63,6 +64,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `array`, `times` and `durations`: the coordinate of an array's labels, evenly spaced ones of one dimension held as their grid (#35).
 - `same_coords`: whether two coordinate managers are equal, as dascore's `==` compares them (#35).
 - `set_threads`: the size of the engine's pool, set before it starts (#35).
+- `read_bytes(name, bytes)`: the patches of a file whose bytes are in memory, as in a web page, where there is no file to open. It reads every format `read` does, and its samples are loaded.
 - Fixed: `read`, `scan` and directory spools take MiniSEED's exact rates, as the Python package does, and `write_mseed` writes them (#30).
 - `Backend::Lazy`, by `Patch::set_backend` or `Spool::set_backend`: the methods of a patch check their arguments and state their result at the call, and compute when its samples are first used, whatever the dtype. `Backend::Memory`, as before, is the default. `Patch::is_pending` and `Data::is_pending` tell what waits, and `Error::Step` names the step that fails.
 - `Patch::computed`: a processing step of a caller's own, computed when the patch's methods are.

@@ -64,7 +64,7 @@ def registry(sizes):
 
 def targets(path, data):
     """The corpora a file seeds."""
-    out = {"detect"}
+    out = {"detect", "read_bytes"}
     out.add("h5_tree" if data.startswith(HDF5) else "binary")
     try:
         name = dc.get_format(path)[0].lower()
@@ -139,7 +139,7 @@ def main(base, corpus):
     seeds = [
         (p.read_bytes(), targets(p, p.read_bytes())) for p in written(base).values()
     ]
-    seeds += [(data, {"tdms", "binary", "detect"}) for data in made]
+    seeds += [(data, {"tdms", "binary", "detect", "read_bytes"}) for data in made]
     for data, names in seeds:
         for name in names:
             (corpus / name).mkdir(parents=True, exist_ok=True)

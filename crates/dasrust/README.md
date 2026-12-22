@@ -64,7 +64,7 @@ Every feature but `index` is on by default:
 | `hdf5` | the HDF5 formats, read without the C library |
 | `parallel` | the engine's pool on threads |
 
-A WebAssembly build turns the defaults off and takes `spool`, `readers` and `hdf5`, as the repository's checks build it.
+A WebAssembly build turns the defaults off and takes `spool`, `readers` and `hdf5`, as the repository's checks build it. It cannot open files, so `read_bytes` takes the bytes of one.
 
 ## Licence
 

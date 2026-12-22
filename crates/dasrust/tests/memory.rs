@@ -100,16 +100,21 @@ fn a_files_bytes_are_let_go() {
     patch.write_mseed_to(&mut raw, &Mseed::default()).unwrap();
     // (what the first read makes for the process is not this one's)
     read_bytes("day.mseed", raw.clone()).unwrap();
+    // the samples, as many bytes as the file: on Linux in a mapping of their
+    // own (the core's `lazy/output.rs`), which this allocator does not see
+    let samples = if cfg!(target_os = "linux") { 0.0 } else { 1.0 };
+    let size = raw.len() as f64;
+    let others = (HELD.load(SeqCst) - raw.capacity()) as f64;
     let raw = std::cell::Cell::new(raw);
-    let before = HELD.load(SeqCst);
     let read = std::cell::Cell::new(None);
     let day = || {
         let patch = read_bytes("day.mseed", raw.take()).unwrap().remove(0);
         read.set(Some(patch.clone()));
         patch
     };
-    assert!(most("read_bytes", day) < 1.25);
-    // the samples lie in memory where the bytes, as many, did
-    let after = HELD.load(SeqCst) as f64 / before as f64;
-    assert!(read.take().is_some() && after < 1.05, "{after}");
+    // beside them, the buffer a fill reads into; a copy would be one more
+    assert!(most("read_bytes", day) < samples + 1.25);
+    let kept = (HELD.load(SeqCst) as f64 - others) / size;
+    println!("read_bytes: {kept:.2} of the file kept");
+    assert!(read.take().is_some() && kept < samples + 0.25);
 }

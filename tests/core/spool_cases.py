@@ -562,24 +562,43 @@ def _index(spool, how, rng):
 _COPY = re.compile(r"/(dascore|dasrust)\d+/")
 
 
-def _seen(spool, times=True):
+def _seen(spool, cut=()):
     """
-    What a spool shows: its length, contents, without the ends and step of its
-    times unless `times`, and patches, read in the chain. Absolute paths (a
-    union's) name each library's own copy, made one.
+    What a spool shows: its length, contents, without the ends and step of
+    the times `cut` holds (`_cut_times`), and patches, read in the chain.
+    Absolute paths (a union's) name each library's own copy, made one.
     """
     if isinstance(spool, dascore.Patch):
         return spool
     contents = spool.get_contents()
-    if not times:
-        stated = ["time_min", "time_max", "time_step"]
-        contents = contents.drop(columns=stated, errors="ignore")
     if "source_path" in contents:
         paths = contents["source_path"]
         contents["source_path"] = paths.map(
             lambda x: _COPY.sub("/<copy>/", x) if isinstance(x, str) else x
         )
-    return len(spool), contents, list(spool)
+    length, patches = len(spool), list(spool)
+    rows = [any(_ticks(p) and _ticks(p) <= x for x in cut) for p in patches]
+    if any(rows):
+        for name in ("time_min", "time_max", "time_step"):
+            contents[name] = contents[name].mask(np.array(rows))
+    return length, contents, patches
+
+
+def _ticks(patch) -> frozenset:
+    """The time labels a patch holds."""
+    held = "time" in patch.dims
+    return frozenset(patch.get_array("time").tolist() if held else ())
+
+
+def _cut_times(before, after) -> set[frozenset]:
+    """
+    The labels of the patches a selection cut from others whose times have no
+    step. A plan along another dimension than time states their ends and step
+    as cut in dascore, and as before the cut in dasrust (docs/deviations.md).
+    """
+    timed = [p for p in before if "time" in p.dims]
+    uneven = [_ticks(p) for p in timed if p.get_coord("time").step is None]
+    return {x for x in map(_ticks, after) if x and any(x < y for y in uneven)}
 
 
 def _other(dc, seed, root):
@@ -710,23 +729,10 @@ def _windows_accident(case, ran, step) -> bool:
     return dim is not None and (sized or _unstepped(case, ran, dim))
 
 
-def _cut_accident(case, done, step) -> bool:
+def _unstepped(case, ran, dim) -> bool:
     """
-    Whether a step plans along another dimension than time, one it makes too,
-    once a selection has cut times with no step, whose ends and step dascore's
-    plan states as cut (docs/deviations.md).
-    """
-    cut = any(s[0] == "select" and {"time", "label"} & {*s[1]} for s in done)
-    everywhere = ("memory", "directory")
-    beside = _along(step) not in (None, "time")
-    return beside and cut and _unstepped(case, done, "time", everywhere)
-
-
-def _unstepped(case, ran, dim, stating=("directory",)) -> bool:
-    """
-    Whether a patch the spool may hold has holes along dim, or, where its case
-    is kept in one of these places, no step there (whose labels dascore's
-    planning of a directory reads, warning).
+    Whether a patch the spool may hold has holes along dim, or, in a
+    directory, no step there (whose labels dascore's planning reads, warning).
     """
     for spec, where in _held(case, ran):
         labels = _labels(spec, dim)
@@ -736,7 +742,7 @@ def _unstepped(case, ran, dim, stating=("directory",)) -> bool:
             return True
         gaps = np.diff(labels).astype(float)
         uneven = len(gaps) and not np.allclose(gaps, gaps[0], rtol=1e-9, atol=0)
-        if where in stating and uneven:
+        if where == "directory" and uneven:
             return True
     return False
 
@@ -759,7 +765,9 @@ def run_spool_chain(dc, case, steps, root=None):
     spool = build_spool(dc, case, root)
     out = [_seen(spool)]
     rng = np.random.default_rng(len(steps))
-    ran, times = [], True
+    ran, held = [], out[0][2]
+    # the labels cut since the last plan, and those a plan states since
+    cut, stated = set(), set()
     for k, step in enumerate(steps):
         done = steps[:k]
         if (
@@ -768,14 +776,20 @@ def run_spool_chain(dc, case, steps, root=None):
             or _fill_accident(case, done, step)
             or _windows_accident(case, ran, step)
         ):
-            out.append(_seen(spool, times))
+            out.append(_seen(spool, stated))
             continue
         ran.append(step)
-        times = times and not _cut_accident(case, done, step)
+        if (along := _along(step)) is not None:
+            stated |= cut if along != "time" else set()
+            cut = set()
         spool, report = _step(dc, spool, step, rng, root)
-        out.append(_seen(spool, times) if report is None else report)
+        out.append(_seen(spool, stated) if report is None else report)
         if isinstance(spool, dascore.Patch):
             break
+        if report is None:
+            if step[0] == "select" and along is None:
+                cut |= _cut_times(held, out[-1][2])
+            held = out[-1][2]
     return out
 
 

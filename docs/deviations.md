@@ -716,7 +716,7 @@ A selection waits until a patch loads, so a spool's rows hold each patch's coord
 - Patches whose labels differ between equal ends (channels 0, 2, 4, 9 and 0, 3, 5, 9, cut to the inner two) raise `CoordMergeError` in dasrust when their merge is merged again, where dascore keeps them apart.
 - The contents of a plan state a dimension of text, and one with no step, by its ends before the cut, or where a range cut it by the range's, though no label may lie there: times 0.4, 1.1 and 1.5 cut to `(None, 1.3)` end at 1.3, and at 1.1 in dascore. They state no step where the cut leaves labels evenly apart, as those two are, and dascore states 0.7. The patches are dascore's.
 
-No sample comes to a wrong label or time, and patches that differ are not joined. The spool chains do not compare the ends and the step of times with no step once a selection has cut them and a plan along another dimension than time follows, a new one among them (`_cut_accident`).
+No sample comes to a wrong label or time, and patches that differ are not joined. The spool chains leave the ends and the step of times out of the comparison only in the rows of patches that a selection cut from one whose times have no step, once a plan along another dimension than time follows, a new one among them (`_cut_times`). Those patches are compared, and so is every other row.
 
 Test: `tests/core/test_deviations.py::TestPlansOfACut`.
 

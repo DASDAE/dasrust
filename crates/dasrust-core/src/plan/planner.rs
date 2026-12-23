@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use super::grids::{Grid, GridRows, fit_grids};
 use crate::coords::float_grid::FloatGrid;
-use crate::coords::intervals::{Refusal, get_intervals};
+use crate::coords::intervals::{Refusal, aligned, get_intervals};
 use crate::coords::lattice::{
     Label, Lattice, exact_grid, grid_scale, nearest_label, outward, sharp,
 };
@@ -377,6 +377,19 @@ impl<T: Label> Planner<T> {
 pub struct Cut {
     pub length: Num,
     pub overlap: Option<Num>,
+    /// Windows start at whole multiples of the distance between them, not
+    /// from the first label of their stretch.
+    pub align: bool,
+}
+
+impl Cut {
+    /// Where the windows of a stretch whose first label is `low` begin.
+    fn from(&self, low: Num) -> std::result::Result<Num, Refusal> {
+        Ok(match self.align {
+            true => aligned(low, self.length, self.overlap)?,
+            false => low,
+        })
+    }
 }
 
 /// One output's slice of its stretch's grid (`_describe_pieces`).
@@ -459,8 +472,9 @@ impl<T: Label> Planner<T> {
                 let (one, last, after) = (label(0), label(count - 1), label(count));
                 let sign: i64 = if g.num > 0 { 1 } else { -1 };
                 let step = (g.num.abs() / g.den) as i64;
+                let low = Num::PyInt((sign * one).into());
                 let Some((starts, stops, float)) = get_intervals(
-                    Num::PyInt(0),
+                    (cut.from(low)? - low)?,
                     Num::PyInt((sign * (last - one)).into()),
                     length,
                     Some(hop),
@@ -490,8 +504,9 @@ impl<T: Label> Planner<T> {
             Grid::Float(g) => {
                 let step = g.step.abs();
                 let span = (count - 1) as f64 * step;
+                let low = Num::PyFloat(g.label(0) * g.step.signum());
                 let Some((starts, stops, _)) = get_intervals(
-                    Num::PyFloat(0.0),
+                    (cut.from(low)? - low)?,
                     Num::f64(span),
                     length,
                     Some(hop),
@@ -513,13 +528,14 @@ impl<T: Label> Planner<T> {
         };
         let mut out = (vec![], vec![]);
         for (f, e) in firsts.into_iter().zip(ends) {
-            let last = (e - 1).min(count - 1);
-            if last >= f {
-                out.0.push(f);
+            // (before the first sample only the first aligned window starts)
+            let (first, last) = (f.max(0), (e - 1).min(count - 1));
+            if last >= first && (f == first || keep) {
+                out.0.push(first);
                 out.1.push(last);
             }
         }
-        Ok(Some(out))
+        Ok((!cut.align || !out.0.is_empty()).then_some(out))
     }
 
     /// A member's first and last label in its window `[start, end)`
@@ -952,18 +968,33 @@ impl<T: Label> Planner<T> {
                     let cell = step.map(Num::abs);
                     // a stretch with no step has no partial window
                     let keep = keep || step.is_none_or(Num::is_null);
-                    let found = get_intervals(
-                        low,
-                        high,
-                        cut.length,
-                        cut.overlap,
-                        cell,
-                        keep,
-                        cell,
-                        self.kinds.time,
-                    );
+                    let found = cut.from(low).and_then(|from| {
+                        get_intervals(
+                            from,
+                            high,
+                            cut.length,
+                            cut.overlap,
+                            cell,
+                            keep,
+                            cell,
+                            self.kinds.time,
+                        )
+                    });
                     match found {
-                        Ok(Some((starts, stops, _))) => (starts, stops),
+                        Ok(Some((mut starts, mut stops, _))) => {
+                            // the first aligned window may lack its beginning
+                            let lacks = |first: Num| {
+                                Ok::<_, Error>((first + cell.expect("a step"))?.le(low))
+                            };
+                            if cut.align && !keep && lacks(starts[0])? {
+                                starts.remove(0);
+                                stops.remove(0);
+                            }
+                            if starts.is_empty() {
+                                continue;
+                            }
+                            (starts, stops)
+                        }
                         Ok(None) => continue,
                         Err(e) => {
                             plan.deferred = Some((e, part));

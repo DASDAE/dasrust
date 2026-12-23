@@ -158,6 +158,29 @@ fn arange(start: Num, stop: Num, step: Num, time: bool, reach: Num) -> Result<Ve
     Ok(out)
 }
 
+/// The last whole multiple of the distance between windows' starts that is
+/// not past `low`, one a rounding past it as `low`'s: where the windows over
+/// a range from `low` begin that all start at such multiples. `low` where
+/// they do not advance.
+pub fn aligned(low: Num, length: Num, overlap: Option<Num>) -> Result<Num, NumError> {
+    let hop = match overlap {
+        Some(overlap) => (length - overlap)?,
+        None => length,
+    };
+    if !hop.gt(zero(hop)) {
+        return Ok(low);
+    }
+    if let (Some(low), Some(hop)) = (low.int_value(), hop.int_value()) {
+        return Ok(Num::i64((low.div_euclid(hop) * hop) as i64));
+    }
+    let count = low.as_f64() / hop.as_f64();
+    let near = count.round();
+    let same = (count - near).abs() <= f64::max(1e-9, 4.0 * f64::EPSILON * near.abs());
+    Ok(Num::f64(
+        if same { near } else { count.floor() } * hop.as_f64(),
+    ))
+}
+
 /// Each window's start and end, and whether numpy holds them as floats.
 pub type Windows = (Vec<Num>, Vec<Num>, bool);
 
@@ -353,6 +376,21 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn aligned_windows_start_at_multiples_of_their_distance() {
+        for (start, _, length, overlap) in cases() {
+            let hop = length - overlap;
+            let edge = aligned(Num::i64(start), Num::i64(length), Some(Num::i64(overlap)));
+            let edge = edge.unwrap().int_value().expect("an integer") as i64;
+            assert!(edge % hop == 0 && edge <= start && start < edge + hop);
+        }
+        let float = |low, length| aligned(Num::f64(low), Num::f64(length), None).unwrap();
+        assert_eq!(float(0.3, 0.1).as_f64(), 3.0 * 0.1);
+        assert_eq!(float(-0.25, 0.1).as_f64(), -3.0 * 0.1);
+        let still = aligned(Num::i64(7), Num::i64(3), Some(Num::i64(3)));
+        assert_eq!(still.unwrap().int_value(), Some(7));
+    }
+
     #[test]
     fn the_i64_length_boundary_is_addressable_before_size_refusal() {
         let boundary = i64::MAX as f64;

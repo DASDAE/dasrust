@@ -362,6 +362,12 @@ Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `:
 
 Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch` and `::a_max_drift_holds_for_any_members`.
 
+### Windows may start at whole multiples of their distance
+
+`chunk` lays windows from the first sample of each stretch, so those of a record that starts late, or goes on after a gap, begin at other times than another record's. The Rust API plans the same by default. Under `Merge::align` each window starts at a whole multiple of the distance between two windows, counted from zero: along times from 1970-01-01T00:00:00 UTC, so windows of an hour, or of any length that divides a day, start alike on every day of every record. A window that begins before a stretch's first sample is left out, as one that ends after its last is, unless `keep_partial`. It is refused without a length (`Kind::Parameter`), as dascore's own options of windows are.
+
+Tests: `tests/rust_api/test_merge.py::TestAligned::test_seeded`; `tests/rust_api/test_merge.py::TestAligned::test_stations_share_their_windows`; `tests/rust_api/test_merge.py::TestAligned::test_refusals`.
+
 ### A window of single samples runs down a descending dimension
 
 A patch of one sample states no step, so where such patches join others down a descending dimension, the direction is the whole stretch's alone. dascore joins the samples of a window that holds only single ones from the lowest label up and puts the descending labels over them (DASDAE/dascore#1843): `distance` of `[4, 3]`, `[2]` and `[1]` in windows of 2 gives the second window the labels `[2, 1]` and the samples of `[1, 2]`, those of a coordinate along the dimension too. The Python package and the Rust API join them down as the grid runs, the first member's attrs and history that of the top label; such a window's data id is not dascore's. Where a member of the window states its step, or no length is given, all three give the same attrs.

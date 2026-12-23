@@ -81,6 +81,7 @@ pub(crate) fn planned(
         name: dim,
         merge: windows.is_none(),
         keep_partial: windows.as_ref().is_some_and(|w| w.keep_partial),
+        align: windows.as_ref().is_some_and(|w| w.align),
         conflict: options.conflict,
         group: group.as_deref(),
         kind_names: &kinds,

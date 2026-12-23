@@ -195,6 +195,7 @@ fn merge_in(options: &Bound<'_, PyDict>) -> PyResult<Merge> {
                 ("length", Some(length)) => merge.length(length),
                 (_, Some(overlap)) => merge.overlap(overlap),
             },
+            "align" => merge.align(value.extract()?),
             "keep_partial" => merge.keep_partial(value.extract()?),
             other => return Err(PyTypeError::new_err(format!("no merge option {other:?}"))),
         };

@@ -34,6 +34,10 @@ pub struct Args<'a> {
     /// No length: each stretch is one output.
     pub merge: bool,
     pub keep_partial: bool,
+    /// Windows start at whole multiples of the distance between them, from
+    /// zero (1970 for times), not from each stretch's first label, as
+    /// dascore's do.
+    pub align: bool,
     pub conflict: Conflict,
     pub group: Option<&'a [String]>,
     pub kind_names: &'a [String],
@@ -679,6 +683,7 @@ fn cuts<T: Label>(
         let cut = Cut {
             length: plain(length),
             overlap: overlap.map(plain),
+            align: args.align,
         };
         return Ok((Some(vec![cut; n_parts]), vec![], None));
     }
@@ -686,7 +691,8 @@ fn cuts<T: Label>(
     for part in 0..n_parts {
         match part_cut(rel, read, planner, items, part, kind, host) {
             Ok((cut, size)) => {
-                cuts.push(cut);
+                let align = args.align;
+                cuts.push(Cut { align, ..cut });
                 sizes.extend(size.map(|x| (part, x)));
             }
             Err(e) => {
@@ -699,6 +705,7 @@ fn cuts<T: Label>(
         cuts.push(Cut {
             length: Num::i64(1),
             overlap: None,
+            align: false,
         });
     }
     Ok((Some(cuts), sizes, deferred))
@@ -898,6 +905,16 @@ fn no_segments<T: Label>(
     };
     // the request as the caller gave it, or in seconds along time
     let (requested, given) = if time { ("{} s", 1) } else { ("{}", 0) };
+    if args.align {
+        let template = format!(
+            "Could not chunk. No contiguous segment along {} holds a whole window of {requested} \
+             that starts at a multiple of the windows' distance (align). Use a smaller chunk \
+             value, a larger tolerance to join segments separated by gaps, or keep_partial=True \
+             to keep parts of windows.",
+            escape(&py_repr(name)),
+        );
+        return Error::new(Kind::NoOutput, template, vec![Arg::Input(given)]);
+    }
     let template = format!(
         "Could not chunk. The longest contiguous segment along {} is {}, shorter than the \
          requested chunk value of {requested}. Use a smaller chunk value, a larger tolerance to \
@@ -973,7 +990,12 @@ fn part_cut<T: Label>(
     };
     let length = resolve(length, false)?;
     let overlap = overlap.map(|o| resolve(o, true)).transpose()?;
-    Ok((Cut { length, overlap }, size))
+    let cut = Cut {
+        length,
+        overlap,
+        align: false,
+    };
+    Ok((cut, size))
 }
 
 /// The samples a data size holds along the dimension in one partition

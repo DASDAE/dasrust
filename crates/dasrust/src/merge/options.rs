@@ -60,6 +60,9 @@ pub struct Merge {
     /// Whether the end of a stretch that fills no window is kept, as a
     /// shorter one.
     pub keep_partial: bool,
+    /// Whether windows start at whole multiples of the distance between
+    /// them.
+    pub align: bool,
 }
 
 /// A merge's `tolerance`.
@@ -164,6 +167,25 @@ impl Merge {
     /// That of labels with no step is kept either way, as dascore keeps it.
     pub fn keep_partial(mut self, keep: bool) -> Merge {
         self.keep_partial = keep;
+        self
+    }
+
+    /// Whether windows start at whole multiples of the distance between
+    /// their starts, the length less the overlap, counted from zero, which
+    /// for times is midnight UTC of 1970-01-01: hours on the hour, whatever
+    /// gaps the members have, so that those of members apart lie together.
+    /// dascore's, the default, count from the first sample of each stretch.
+    /// A window's first sample is its first at or past its start; one whose
+    /// beginning a stretch lacks is left out as one whose end it lacks is
+    /// (`keep_partial`).
+    ///
+    /// ```
+    /// use dasrust::Merge;
+    ///
+    /// let hours = Merge::default().length(3600.0).align(true);
+    /// ```
+    pub fn align(mut self, align: bool) -> Merge {
+        self.align = align;
         self
     }
 

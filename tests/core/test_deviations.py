@@ -318,21 +318,11 @@ class TestIncidental:
 
     def test_no_numpy_warnings_or_validator_input(self):
         """Where dascore warns of overflow and shows its input, dasrust does neither."""
-        before = dasrust.set_integer_wrapping(True)
-        try:
-            made = run(_int8_overflow, dasrust)
-        finally:
-            dasrust.set_integer_wrapping(before)
-        assert isinstance(made.error, ValidationError) and not made.warnings
-        assert "exceeds the int8 range" in str(made.error)
+        made = run(_int8_overflow, dasrust)
+        assert isinstance(made.error, OverflowError) and not made.warnings
         take_ledger()
         both(_int8_overflow)
-        counted = take_ledger()
-        assert counted == {
-            "RuntimeWarning": 1,
-            "ValidationError input": 1,
-            "integer overflow": 1,
-        }
+        assert take_ledger() == {"integer overflow": 1}
 
 
 def _report(path, on_error="warn"):
@@ -1250,32 +1240,12 @@ class TestIntegerOverflow:
     """Integer overflow raises where numpy wraps."""
 
     def test_refused_where_numpy_wraps(self):
-        """The labels wrap in dascore; dasrust refuses, naming the opt-out, and
-        wraps alike inside it.
-        """
-        with pytest.raises(OverflowError, match=r"dasrust.integer_wrapping\(\)"):
+        """The labels wrap in dascore; dasrust refuses and says what to do."""
+        with pytest.raises(OverflowError) as info:
             _shifted_past_int8(dasrust)
+        said = "add overflows int8; convert the coordinate to int64 first"
+        assert str(info.value) == said
         assert _shifted_past_int8(dascore)[-1] < 0
-        with dasrust.integer_wrapping():
-            wrapped = _shifted_past_int8(dasrust)
-        np.testing.assert_array_equal(wrapped, _shifted_past_int8(dascore))
-        with pytest.raises(OverflowError):
-            _shifted_past_int8(dasrust)
-
-    def test_setting_for_the_process(self):
-        """`set_integer_wrapping` sets it until set back, giving the setting
-        before; the context manager restores whatever was set.
-        """
-        before = dasrust.set_integer_wrapping(True)
-        try:
-            assert not before
-            with dasrust.integer_wrapping(False), pytest.raises(OverflowError):
-                _shifted_past_int8(dasrust)
-            np.testing.assert_array_equal(
-                _shifted_past_int8(dasrust), _shifted_past_int8(dascore)
-            )
-        finally:
-            dasrust.set_integer_wrapping(before)
 
     @pytest.mark.parametrize(
         "labels",
@@ -1286,15 +1256,16 @@ class TestIntegerOverflow:
         ],
     )
     def test_inferred_spacings(self, labels):
-        """The spacings labels infer their grid from overflow too: refused,
-        and as numpy's wrapped ones inside the opt-out.
+        """The spacings labels infer their grid from overflow too, refused;
+        converted to int64 as the error says, they are dascore's.
         """
         with pytest.raises(OverflowError, match="subtract overflows"):
             dasrust.get_coord(data=labels)
-        both(lambda dc: dc.get_coord(data=labels))
+        if labels.dtype != np.int64:
+            both(lambda dc: dc.get_coord(data=labels.astype(np.int64)))
 
-    def test_compared_wrapping(self):
-        """The comparator compares a refusal with dascore's wrap, counted."""
+    def test_counted(self):
+        """The comparator counts a refusal beside dascore's wrap."""
         take_ledger()
         both(_shifted_past_int8)
         assert take_ledger()["integer overflow"] == 1

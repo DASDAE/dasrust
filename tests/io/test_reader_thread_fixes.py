@@ -191,35 +191,6 @@ class TestThreads:
         thread.join(10)
         assert warnings._showwarnmsg_impl is handler
 
-    def test_overlapping_wrapping_blocks(self):
-        """Blocks of two threads closing out of order leave wrapping off
-        (threads B3).
-        """
-        entered_a, entered_b, exited_a = (threading.Event() for _ in range(3))
-        before = dasrust.set_integer_wrapping(False)
-
-        def a():
-            with dasrust.integer_wrapping():
-                entered_a.set()
-                assert entered_b.wait(3)
-            exited_a.set()
-
-        def b():
-            assert entered_a.wait(3)
-            with dasrust.integer_wrapping():
-                entered_b.set()
-                assert exited_a.wait(3)
-
-        threads = [threading.Thread(target=f) for f in (a, b)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(5)
-        try:
-            assert dasrust.set_integer_wrapping(False) is False
-        finally:
-            dasrust.set_integer_wrapping(before)
-
     def test_native_readers_shared_by_threads(self):
         """One native_readers block shared by two threads resets each
         thread's own setting (threads B4).

@@ -649,13 +649,10 @@ class TestEdited:
 class TestDeclined:
     """A file its kernel declines says why, in a sentence."""
 
-    @pytest.mark.parametrize("wraps", [False, True])
-    def test_positions_whose_span_wraps(self, tmp_path, wraps):
-        """AP Sensing positions in int16 whose span int16 cannot hold: the
-        same reason whether the engine refuses the span or wraps it.
-        """
+    def test_positions_whose_span_wraps(self, tmp_path):
+        """AP Sensing positions in int16 whose span int16 cannot hold."""
         path = edited(tmp_path, "ap_sensing_1.hdf5", *AP_WRAP)
-        with dasrust.integer_wrapping(wraps), pytest.raises(ValueError) as error:
+        with pytest.raises(ValueError) as error:
             API.read(path)
         why = "positions whose span wraps"
         assert error.value.args == ("Declined", f"{path} was not read: {why}.")

@@ -3,8 +3,6 @@
 //! scalars are strong, Python ints and floats weak).
 
 use std::cmp::Ordering;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering as Atomic};
 
 use super::calendar;
 use super::dtype::{DType, FloatTy, IntTy, NumTy, TimeTy, TimeUnit};
@@ -13,67 +11,19 @@ use super::exact::{floor_div, int_ratio_to_f64};
 /// The integer numpy stores NaT as.
 pub const NAT: i64 = i64::MIN;
 
-/// Whether integer and time arithmetic wraps now.
-static WRAPPING: AtomicBool = AtomicBool::new(false);
-
-/// The blocks of code open, innermost last, each by its id with the
-/// setting it found. Closing the innermost restores that setting, as one
-/// thread's nested blocks restore theirs; closing another (blocks of
-/// several threads closing out of order) hands its setting to the block
-/// opened after it, so the last to close restores the one before them all.
-static BLOCKS: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
-
-fn blocks() -> std::sync::MutexGuard<'static, Vec<(u64, bool)>> {
-    BLOCKS.lock().unwrap_or_else(|e| e.into_inner())
+/// The exact result where it fits its type, else the overflow refused.
+fn fitted<T>(exact: Option<T>, op: Op, ty: NumTy) -> Result<T, NumError> {
+    exact.ok_or(NumError::Overflows { op: op.name(), ty })
 }
 
-/// Set whether integer and time arithmetic wraps past its type, as
-/// numpy's does, instead of refusing, at once; the setting before.
-pub fn set_wrapping(wrap: bool) -> bool {
-    let _open = blocks();
-    WRAPPING.swap(wrap, Atomic::Relaxed)
-}
-
-/// Open a block of code wrapping (or refusing) as `wrap` says, by an id
-/// its closing names.
-pub fn open_wrapping(id: u64, wrap: bool) {
-    let mut open = blocks();
-    let found = WRAPPING.swap(wrap, Atomic::Relaxed);
-    open.push((id, found));
-}
-
-/// Close the block opened by `id`.
-pub fn close_wrapping(id: u64) {
-    let mut open = blocks();
-    let Some(at) = open.iter().rposition(|&(block, _)| block == id) else {
-        return;
-    };
-    let (_, found) = open.remove(at);
-    match open.get_mut(at) {
-        Some(next) => next.1 = found,
-        None => WRAPPING.store(found, Atomic::Relaxed),
-    }
-}
-
-/// The exact result where it fits, else the wrapped one where wrapping is
-/// set, else the overflow refused.
-fn fitted<T>(exact: Option<T>, wrapped: T, op: Op, ty: NumTy) -> Result<T, NumError> {
-    match exact {
-        Some(x) => Ok(x),
-        None if WRAPPING.load(Atomic::Relaxed) => Ok(wrapped),
-        None => Err(NumError::Wraps { op: op.name(), ty }),
-    }
-}
-
-/// `b - a` in an integer or time type as numpy subtracts: exact where it
-/// fits, else wrapped where wrapping is set, else refused.
+/// `b - a` in an integer or time type, by the type's own checked
+/// subtraction: exact where it fits, else refused.
 pub fn subtract<T: Copy>(
     (b, a): (T, T),
     checked: fn(T, T) -> Option<T>,
-    wrapping: fn(T, T) -> T,
     ty: NumTy,
 ) -> Result<T, NumError> {
-    fitted(checked(b, a), wrapping(b, a), Op::Sub, ty)
+    fitted(checked(b, a), Op::Sub, ty)
 }
 
 /// One number, typed as numpy or Python types it.
@@ -105,8 +55,8 @@ pub enum NumError {
     ZeroDivision(&'static str),
     /// A time past int64 in the unit numpy converts it to (OverflowError).
     TimeOverflow,
-    /// A result past its integer or float type, which numpy wraps.
-    Wraps { op: &'static str, ty: NumTy },
+    /// A result past its integer or time type, which numpy wraps.
+    Overflows { op: &'static str, ty: NumTy },
     /// Ticks of times past int64, which numpy refuses (OverflowError).
     TimeArithmetic {
         op: &'static str,
@@ -398,14 +348,14 @@ impl Num {
         let (a, b) = (self.operand(ty)?, other.operand(ty)?);
         Ok(match (a, b) {
             (Num::Int(x, t), Num::Int(y, _)) => {
-                let (exact, wrapped) = match op {
-                    Op::Add => (x.checked_add(y), x.wrapping_add(y)),
-                    Op::Sub => (x.checked_sub(y), x.wrapping_sub(y)),
-                    Op::Mul => (x.checked_mul(y), x.wrapping_mul(y)),
+                let exact = match op {
+                    Op::Add => x.checked_add(y),
+                    Op::Sub => x.checked_sub(y),
+                    Op::Mul => x.checked_mul(y),
                     Op::Div => unreachable!("integer division is computed in floats"),
                 };
                 let exact = exact.filter(|v| t.holds(*v));
-                Num::Int(fitted(exact, t.wrap(wrapped), op, NumTy::Int(t))?, t)
+                Num::Int(fitted(exact, op, NumTy::Int(t))?, t)
             }
             (Num::Float(x, FloatTy::F32), Num::Float(y, _)) => {
                 Num::Float(f64::from(float_op(x as f32, y as f32, op)), FloatTy::F32)
@@ -652,19 +602,18 @@ fn int64(value: i128) -> Result<i64, NumError> {
     i64::try_from(value).map_err(|_| NumError::Overflow { value, ty })
 }
 
-/// Ticks of a float result: NaN is NaT, and one past int64 is refused, or
-/// NaT as numpy gives it where wrapping is set.
+/// Ticks of a float result: NaN is NaT, and one past int64 is refused.
 fn float_ticks(x: f64, op: Op, ty: TimeTy) -> Result<i64, NumError> {
     const LIMIT: f64 = 9_223_372_036_854_775_808.0;
     if x.is_nan() {
         return Ok(NAT);
     }
     let fits = (-LIMIT..LIMIT).contains(&x).then_some(x as i64);
-    fitted(fits, NAT, op, NumTy::Time(ty))
+    fitted(fits, op, NumTy::Time(ty))
 }
 
 /// Ticks added, subtracted or multiplied, past int64 refused as numpy
-/// refuses them, wrapping or not; `kinds` name the operands as numpy does.
+/// refuses them; `kinds` name the operands as numpy does.
 fn ticks(x: i64, y: i64, op: Op, kinds: (&'static str, &'static str)) -> Result<i64, NumError> {
     let exact = match op {
         Op::Add => x.checked_add(y),
@@ -813,9 +762,12 @@ mod tests {
             Err(NumError::Overflow { .. })
         ));
         let far = Num::ns(1 << 62, true).mul(Num::PyFloat(4.0));
-        assert!(matches!(far, Err(NumError::Wraps { op: "multiply", .. })));
+        assert!(matches!(
+            far,
+            Err(NumError::Overflows { op: "multiply", .. })
+        ));
         let far = Num::ns(1 << 62, true).div(Num::PyFloat(0.25));
-        assert!(matches!(far, Err(NumError::Wraps { op: "divide", .. })));
+        assert!(matches!(far, Err(NumError::Overflows { op: "divide", .. })));
         assert!(matches!(
             Num::ns(7, true).mul(Num::PyFloat(1.5)),
             Ok(Num::Time(10, _))
@@ -823,11 +775,11 @@ mod tests {
     }
 
     #[test]
-    fn overflow_refused_unless_wrapping() {
+    fn overflow_is_refused() {
         let past = || Num::Int(127, IntTy::I8).add(Num::Int(1, IntTy::I8));
         let ty = NumTy::Int(IntTy::I8);
-        assert_eq!(past().unwrap_err(), NumError::Wraps { op: "add", ty });
-        // numpy refuses time ticks past int64 itself, wrapping or not
+        assert_eq!(past().unwrap_err(), NumError::Overflows { op: "add", ty });
+        // numpy refuses time ticks past int64 itself
         let late = || Num::ns(i64::MAX, false).add(Num::ns(1, true));
         let refused = NumError::TimeArithmetic {
             op: "add",
@@ -835,23 +787,6 @@ mod tests {
             b: "timedelta64",
         };
         assert_eq!(late().unwrap_err(), refused);
-        let before = set_wrapping(true);
-        assert!(matches!(past().unwrap(), Num::Int(-128, _)));
-        let out = Num::Int(0, IntTy::U8).sub(Num::Int(1, IntTy::U8)).unwrap();
-        assert!(matches!(out, Num::Int(255, _)));
-        assert_eq!(late().unwrap_err(), refused);
-        let far = Num::ns(1 << 62, true).mul(Num::PyFloat(4.0));
-        assert!(matches!(far, Ok(Num::Time(NAT, _))));
-        set_wrapping(before);
-    }
-
-    #[test]
-    fn closing_a_block_never_opened_changes_nothing() {
-        // the bindings close only blocks they opened; no Rust test opens
-        // one, and the setting itself is left alone for the tests that set it
-        let before = blocks().clone();
-        close_wrapping(u64::MAX);
-        assert_eq!(*blocks(), before);
     }
 
     #[test]

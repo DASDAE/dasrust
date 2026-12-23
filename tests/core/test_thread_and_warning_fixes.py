@@ -83,43 +83,6 @@ def test_a_small_exact_float_step():
     both(coord)
 
 
-def test_a_shared_wrapping_block_in_three_threads():
-    """A shared block closing in one thread leaves another's open (item 10)."""
-    shared, off = dasrust.integer_wrapping(True), dasrust.integer_wrapping(False)
-    steps = [threading.Event() for _ in range(4)]
-    seen = []
-    before = dasrust.set_integer_wrapping(False)
-
-    def a():
-        with shared:
-            steps[0].set()
-            steps[2].wait(5)
-        steps[3].set()
-
-    def c():
-        steps[0].wait(5)
-        with off:
-            steps[1].set()
-            steps[3].wait(5)
-            steps[3].wait(1)
-
-    def b():
-        steps[1].wait(5)
-        with shared:
-            steps[2].set()
-            steps[3].wait(5)
-            seen.append(dasrust.set_integer_wrapping(False))
-            dasrust.set_integer_wrapping(True)
-
-    threads = [threading.Thread(target=f) for f in (a, c, b)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(10)
-    dasrust.set_integer_wrapping(before)
-    assert seen == [True]
-
-
 def test_native_readers_in_two_contexts():
     """Blocks of two contexts on one thread close their own (item 11)."""
     cm = dasrust.native_readers(False)
@@ -147,22 +110,6 @@ def test_numeric_text_among_numbers(text):
         return dc.spool(made).chunk(x=None)
 
     both(chunk)
-
-
-def test_setting_wrapping_inside_a_block():
-    """The setter takes effect at once inside a block and says the setting
-    before (item 13).
-    """
-    before = dasrust.set_integer_wrapping(False)
-    try:
-        with dasrust.integer_wrapping():
-            assert dasrust.set_integer_wrapping(False) is True
-            coord = dasrust.get_coord(data=np.array([1, 5, 120], dtype=np.int8))
-            with pytest.raises(OverflowError):
-                coord.update(min=np.int8(100))
-        assert dasrust.set_integer_wrapping(False) is False
-    finally:
-        dasrust.set_integer_wrapping(before)
 
 
 def test_a_module_filter_on_a_held_warning(tmp_path, monkeypatch):

@@ -277,11 +277,15 @@ impl From<NumError> for Error {
             NumError::TimeOverflow => {
                 Error::overflow("Overflow when converting between datetime64 units")
             }
-            NumError::Wraps { op, ty } => Error::new(
-                Kind::Overflow,
-                "{} overflows {}; dasrust.integer_wrapping() wraps it as numpy does",
-                vec![Arg::Str(op.to_string()), Arg::DType(ty.dtype())],
-            ),
+            NumError::Overflows { op, ty } => {
+                let message = match ty.dtype().itemsize() < 8 {
+                    true => "{} overflows {}; convert the coordinate to int64 first",
+                    // no wider type to convert to
+                    false => "{} overflows {}",
+                };
+                let args = vec![Arg::Str(op.to_string()), Arg::DType(ty.dtype())];
+                Error::new(Kind::Overflow, message, args)
+            }
             NumError::TimeArithmetic { op, a, b } => {
                 let (sign, name) = match op {
                     "add" => ("+", "addition"),

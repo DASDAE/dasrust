@@ -18,10 +18,10 @@ use dasrust_core::relation::defs::Bound;
 use dasrust_core::values::num::Num;
 
 use super::query::Step;
-use super::{Inner, Source, Spool};
+use super::{Inner, Skipped, Source, Spool};
 use crate::data::Backend;
 use crate::error::Result;
-use crate::index::{Held, Indexed, Open, Skipped, default_map_dir};
+use crate::index::{Held, Indexed, Open, default_map_dir};
 use crate::patch::Patch;
 use crate::select::{End, Query, Range, Samples};
 
@@ -240,18 +240,6 @@ impl Spool {
             steps: vec![],
         };
         Ok(Spool(Arc::new(inner), None))
-    }
-
-    /// The files under a directory spool's directory that give it no
-    /// member, and why: the folders the walk of the update that built or
-    /// updated it could not list, where one ran, then, by path, the files no
-    /// native kernel read and those dascore indexed as a format none reads;
-    /// and those that update read and left a part of out (`partly`), as a
-    /// miniSEED file's records at 0 Hz or in an encoding that is not read.
-    /// They are those of the index as it is when first asked, not as it was
-    /// opened. A memory spool has none.
-    pub fn skipped(&self) -> Result<Vec<Skipped>> {
-        self.0.source.skipped()
     }
 
     /// How many files the update that built or updated a directory spool's

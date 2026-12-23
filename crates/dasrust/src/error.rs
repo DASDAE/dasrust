@@ -15,9 +15,14 @@ pub enum Error {
     /// A file no native reader reads, and why.
     #[non_exhaustive]
     Unsupported { path: PathBuf, why: String },
-    /// A file a native reader refused, and why.
+    /// A file a native reader refused, and why; `undecoded` where it holds
+    /// waveforms in an encoding that is not read.
     #[non_exhaustive]
-    Declined { path: PathBuf, why: String },
+    Declined {
+        path: PathBuf,
+        why: String,
+        undecoded: bool,
+    },
     /// A file whose format a detector cannot tell without asking dascore.
     #[non_exhaustive]
     Undecided { path: PathBuf, why: String },
@@ -173,7 +178,7 @@ impl fmt::Display for Error {
             Error::Unsupported { path, why } => {
                 write!(f, "No native reader reads {}: {why}.", path.display())
             }
-            Error::Declined { path, why } => {
+            Error::Declined { path, why, .. } => {
                 // an engine's message may end in its own full stop, or a space
                 let why = why.trim_end();
                 let stop = if why.ends_with('.') { "" } else { "." };
@@ -242,6 +247,7 @@ mod tests {
         let declined = |why: &str| Error::Declined {
             path: "a.mseed".into(),
             why: why.into(),
+            undecoded: false,
         };
         for why in ["no rows", "no rows.", "no rows "] {
             assert_eq!(declined(why).to_string(), "a.mseed was not read: no rows.");

@@ -218,6 +218,81 @@ fn a_damaged_record_is_named_and_windows_beside_it_read() {
     }
 }
 
+/// The records of `MSEED`'s stations, the second's stated in Steim-3.
+#[cfg(feature = "spool")]
+fn not_all_read() -> Vec<u8> {
+    let mut raw = std::fs::read(MSEED).unwrap();
+    let blockette = 512 + usize::from(u16::from_be_bytes([raw[512 + 46], raw[512 + 47]]));
+    assert_eq!(raw[blockette..blockette + 2], 1000u16.to_be_bytes());
+    raw[blockette + 4] = 19;
+    raw
+}
+
+/// A file read without a part of it is named by the spool, which tells
+/// waveforms not decoded from a log.
+#[cfg(feature = "spool")]
+#[test]
+fn a_spool_of_files_names_what_it_was_read_without() {
+    use dasrust::{End, Query, Range, Spool};
+    let mut log = Record::new("FDSN:XX_01_00_L_O_G", NsTime::from_nanos(MSEED_START));
+    log.samples = Some(Samples::Text(b"clock locked".to_vec()));
+    log.encoding = Some(libmseed::Encoding::TEXT);
+    let options = PackOptions {
+        format: Some(FormatVersion::V2),
+        flush: true,
+        ..Default::default()
+    };
+    let log = log.pack(&options).unwrap().concat();
+    let (waves, part) = (std::fs::read(MSEED).unwrap(), not_all_read());
+    let file = |name: &str, raw: &[&[u8]]| {
+        std::fs::write(written(name), raw.concat()).unwrap();
+        written(name)
+    };
+    let files = [
+        file("whole.mseed", &[&waves]),
+        file("log_beside.mseed", &[&log, &waves]),
+        file("part.mseed", &[&part]),
+        file("both.mseed", &[&log, &part]),
+        file("log.mseed", &[&log]),
+    ];
+    let told = |spool: &Spool| -> Vec<(PathBuf, bool, bool)> {
+        let skipped = spool.skipped().unwrap().into_iter();
+        skipped.map(|s| (s.path, s.partly, s.undecoded)).collect()
+    };
+    let spool = Spool::read(&files).unwrap();
+    let left_out = [
+        (1, true, false),
+        (2, true, true),
+        (3, true, true),
+        (4, false, false),
+    ]
+    .map(|(k, partly, undecoded)| (files[k].clone(), partly, undecoded));
+    assert_eq!(told(&spool), left_out);
+    let why = &spool.skipped().unwrap()[2].why;
+    assert!(why.contains("XX.01.00.LOG") && why.contains("XX.STA2.00.HHZ (encoding 19"));
+    // the patches are those `read` gives of each file in turn
+    let ids = |patches: Vec<Patch>| -> Vec<Value> {
+        let id = |p: &Patch| p.attrs().get("data_id").unwrap().clone();
+        patches.iter().map(id).collect()
+    };
+    let each = files.iter().flat_map(|file| read(file).unwrap()).collect();
+    assert_eq!(ids(spool.iter().map(Result::unwrap).collect()), ids(each));
+
+    // as told by what is selected from it, and by an update, not by a merge
+    let later = Range::new(End::Time(MSEED_START + 1_000_000_000), End::Open);
+    let cut = spool.select(&[("time", Query::Range(later))]).unwrap();
+    assert_eq!(told(&cut), left_out);
+    assert_eq!(told(&spool.update().unwrap()), left_out);
+    assert_eq!(told(&spool.merge("time").unwrap()), []);
+    assert_eq!(told(&Spool::new(read(&files[2]).unwrap()).unwrap()), []);
+
+    // a file of nothing else is refused, as `read` refuses it
+    let none = file("none.mseed", &[&log, &part[512..]]);
+    let refused = Spool::read([&files[0], &none]).unwrap_err();
+    assert_eq!(refused.to_string(), read(&none).unwrap_err().to_string());
+    assert!(matches!(refused, Error::Declined { path, undecoded: true, .. } if path == none));
+}
+
 #[cfg(feature = "spool")]
 #[test]
 fn a_spool_of_files_keeps_no_samples() {

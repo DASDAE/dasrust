@@ -22,8 +22,10 @@ use dasrust_core::index::records::Source;
 use dasrust_core::index::walk::Problem;
 use dasrust_core::pool;
 
-use super::{Skipped, key, records};
+use super::{key, records};
+use crate::error::Error;
 use crate::read::{self, Shift};
+use crate::spool::Skipped;
 
 /// The host of one update.
 #[derive(Default)]
@@ -56,10 +58,19 @@ pub fn under_snap(snap: &str) -> String {
     format!("its index reads files under snap={snap}, which only dascore's readers read under")
 }
 
-/// Why a file read gave no patch.
-pub fn no_patch(read: read::Read) -> String {
-    let left_out = read.left_out;
-    left_out.unwrap_or_else(|| "it holds no patch".into())
+/// A file whose read was refused.
+pub fn refused(path: &Path, why: &Error) -> Skipped {
+    let undecoded = matches!(
+        why,
+        Error::Declined {
+            undecoded: true,
+            ..
+        }
+    );
+    Skipped {
+        undecoded,
+        ..Skipped::whole(path, why.to_string())
+    }
 }
 
 impl Native {
@@ -117,27 +128,26 @@ impl Host for Native {
         let reads = pool::each(units.len(), |k| read::file(&units[k].abs, false, &shift));
         let mut out = vec![];
         for (unit, read) in units.iter().zip(reads) {
-            let mut left_out = None;
-            // a record the engine cannot make skips its unit as a read would
-            let made = match read {
-                Ok(read) if read.found.is_empty() => Err(no_patch(read)),
-                Ok(_) if self.shift.is_none() => Err(under_snap(&self.snap)),
-                Ok(mut read) => {
-                    left_out = read.left_out.take();
+            let skipped = match read {
+                Err(e) => Some(refused(&unit.abs, &e)),
+                Ok(read) if read.found.is_empty() => Skipped::of(&unit.abs, &read),
+                Ok(_) if self.shift.is_none() => {
+                    Some(Skipped::whole(&unit.abs, under_snap(&self.snap)))
+                }
+                Ok(read) => {
+                    let left_out = Skipped::of(&unit.abs, &read);
                     let pairs = self.pairs(&unit.rel)?;
-                    records::source(unit, read, pairs).map_err(|e| e.to_string())
+                    match records::source(unit, read, pairs) {
+                        Ok(source) => {
+                            out.push(source);
+                            left_out
+                        }
+                        // a record the engine cannot make skips its unit as a
+                        // read would
+                        Err(e) => Some(Skipped::whole(&unit.abs, e.to_string())),
+                    }
                 }
-                Err(e) => Err(e.to_string()),
             };
-            let (why, partly) = match made {
-                Ok(source) => {
-                    out.push(source);
-                    (left_out, true)
-                }
-                Err(why) => (Some(why), false),
-            };
-            let path = unit.abs.clone();
-            let skipped = why.map(|why| Skipped { path, why, partly });
             self.unread.extend(skipped);
         }
         Ok(out)
@@ -157,11 +167,7 @@ impl Host for Native {
                 return Err(CoreError::text(Kind::Os, msg));
             }
         };
-        self.unwalked.push(Skipped {
-            path: path.to_path_buf(),
-            why: why.to_string(),
-            partly: false,
-        });
+        self.unwalked.push(Skipped::whole(path, why));
         Ok(())
     }
 

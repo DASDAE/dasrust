@@ -37,7 +37,7 @@ pub use coords::{
 pub use data::{Backend, Data, Element};
 pub use error::{EngineError, Error, Result};
 #[cfg(feature = "index")]
-pub use index::{Decode, Open, Skipped};
+pub use index::{Decode, Open};
 #[cfg(feature = "spool")]
 pub use merge::{Conflict, Merge, Missing, Tolerance};
 /// The config defaults a merge plans with, dascore's `patch_kind_attrs`
@@ -57,6 +57,8 @@ pub use read::detect::{READERS, Reader, Snapped, order as detection_order};
 #[cfg(feature = "readers")]
 pub use read::{get_format, read, read_bytes, scan};
 pub use select::{End, Indexer, Query, Range, Samples, iselect_indexers, select_indexers};
+#[cfg(all(feature = "spool", feature = "readers"))]
+pub use spool::Skipped;
 #[cfg(feature = "spool")]
 pub use spool::Spool;
 /// The relation a memory spool of these patches reads, its rows named by

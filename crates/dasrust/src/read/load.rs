@@ -44,6 +44,7 @@ pub fn fill(recipe: &Recipe, natives: &Natives) -> Result<Dense> {
         Some(((path, ..), Failure::Declined(why))) => Error::Declined {
             path: path.to_string().into(),
             why,
+            undecoded: false,
         },
         None => error.into(),
     })

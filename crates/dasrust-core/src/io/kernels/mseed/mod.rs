@@ -151,7 +151,8 @@ fn patch(parsed: &Parsed, group: &Group, key: String, limit: usize) -> Result<Pa
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let parsed = Parsed::of(file)?;
     let told = parsed.left_out.told();
-    if parsed.segments.is_empty() && parsed.left_out.encoded() {
+    ctx.undecoded = parsed.left_out.encoded();
+    if parsed.segments.is_empty() && ctx.undecoded {
         return declined(told.join("; "));
     }
     ctx.warned.extend(told.into_iter().map(|msg| (msg, None)));

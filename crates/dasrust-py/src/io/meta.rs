@@ -273,6 +273,7 @@ pub fn parse(
                 sets,
                 kept: vec![],
                 warned: vec![],
+                undecoded: false,
                 held: false,
             };
             let found = kernels::found(under.kernel, file, &mut ctx).ok()?;

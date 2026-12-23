@@ -7,7 +7,8 @@ use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::error::{Error, Kind, Result};
 use crate::values::ids::{Json, h, hash_array};
-use crate::values::{DType, Num, NumTy, TimeTy};
+use crate::values::tolerance::NS_PER_S;
+use crate::values::{DType, Frac, Num, NumTy, TimeTy};
 
 /// The class paths ids name, dascore's, so ids match.
 const NUMERIC_CLASS: &str = "dascore.core.coords.NumericCoord";
@@ -114,9 +115,18 @@ fn token(coord: &NumericCoord, value: Option<Num>, step: bool) -> Result<Json> {
 }
 
 /// The token of a Fraction step a blank keeps: an object array, unless it
-/// is exactly a value of the coordinate's dtype.
+/// is exactly a value of the coordinate's dtype. dascore has none for one of
+/// seconds on times: it is that of the whole nanoseconds it is, or of its
+/// numerator and denominator.
 fn fraction_token(coord: &NumericCoord, step: Step) -> Result<Json> {
     let f = step.frac().expect("a fraction step");
+    if coord.is_time() {
+        let ns = f.checked_mul(Frac::int(NS_PER_S)).filter(|x| x.is_int());
+        return match ns.and_then(|x| i64::try_from(x.num).ok()) {
+            Some(ns) => token(coord, Some(Num::ns(ns, true)), true),
+            None => pair_token(f.num, f.den),
+        };
+    }
     let value = match scalar_dtype(&coord.dtype.dtype, true) {
         Some(NumTy::Float(t)) => {
             let x = t.round(f.to_f64());

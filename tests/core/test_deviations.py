@@ -263,6 +263,29 @@ class TestManager:
         assert type(ours.step) is Fraction and ours.step == quotient
         assert ours.data_id == dascore.get_coord(step=quotient, shape=(3,)).data_id
 
+    @pytest.mark.parametrize("step", [Fraction(1, 100), Fraction(1, 1024)])
+    def test_an_empty_time_keeps_a_fraction_step_with_an_id(self, step):
+        """One dascore has none for, though its spool lists the patch."""
+
+        def held(dc, step):
+            start = np.datetime64("2024-01-01", "ns")
+            time = dc.get_coord(start=start, step=step, shape=0)
+            patch = dc.Patch(np.zeros((1, 0)), {"time": time}, ("channel", "time"))
+            return time, dc.spool([patch])
+
+        theirs, spool = held(dascore, step)
+        with pytest.raises(dascore.exceptions.ParameterError, match="object arrays"):
+            theirs.data_id
+        assert len(spool.get_contents()) == len(spool.select(time=(None, None))) == 1
+        ours, spool = held(dasrust, step)
+        assert ours.step == step
+        assert len(spool.get_contents()) == len(spool.select(time=(None, None))) == 1
+        assert ours.data_id != held(dasrust, step / 2)[0].data_id
+        # one of whole nanoseconds is the step a duration states
+        if step == Fraction(1, 100):
+            same, _ = held(dasrust, np.timedelta64(10, "ms"))
+            assert ours.data_id == same.data_id == held(dascore, same.step)[0].data_id
+
     def test_unknown_private_says_so(self):
         """A private name the manager lacks is named a dascore private."""
         cm = dasrust.get_coord_manager({"x": np.arange(3)}, dims=("x",))

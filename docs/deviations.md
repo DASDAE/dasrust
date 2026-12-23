@@ -140,6 +140,12 @@ A manager reads each coordinate it is given again, and dascore does so for a bla
 
 Test: `tests/core/test_deviations.py::TestManager::test_blank_keeps_its_fraction_step`.
 
+### An empty time with a `Fraction` step has a data id
+
+`get_coord(start=np.datetime64("2024-01-01", "ns"), step=Fraction(1, 100), shape=0).data_id` raises ParameterError in dascore ("hash_array does not support object arrays"), whose spools never ask for it. dasrust's spools do, so it has one (#61): that of the same step as a duration where that is whole nanoseconds, else one of its numerator and denominator.
+
+Test: `tests/core/test_deviations.py::TestManager::test_an_empty_time_keeps_a_fraction_step_with_an_id`.
+
 ### A blank's step of a pair of Fractions is held as their quotient
 
 `get_coord(step=(Fraction(1, 2), Fraction(1, 4)), shape=(3,))` keeps the pair as its step in dascore, dumped as `('1/2', '1/4')`, with no id (`data_id` raises ParameterError, "hash_array does not support object arrays."), and a manager given it reads the dumped text back and raises TypeError ("both arguments should be Rational instances"). dasrust holds their quotient, `Fraction(2, 1)`, dumped as `'2'`, with the id dascore gives `get_coord(step=Fraction(2), shape=(3,))`. So it holds a pair of ints past an i128 (`(2**128, 2**128)` as `Fraction(1, 1)`), which dascore keeps, with no id. A pair of ints within an i128 (`(1, 2)`) is the pair in both, and a coordinate with values takes any pair's quotient in both (decided 2026-11-29).

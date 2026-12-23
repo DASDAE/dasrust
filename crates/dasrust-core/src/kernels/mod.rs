@@ -23,6 +23,7 @@ pub mod lanes;
 pub mod level;
 pub mod missing;
 pub mod ops;
+pub mod phase_shift;
 pub mod pointwise;
 pub mod rank;
 mod recursive;

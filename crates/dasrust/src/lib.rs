@@ -49,8 +49,8 @@ pub use merge::{KINDS, SAMPLING_TOLERANCE};
 pub use patch::Patch;
 pub use process::{
     Amount, Antialias, Band, CoordChange, Correlate, Decimate, Detrend, Dft, Differentiate, Dims,
-    Edges, Integrate, Norm, Normalize, PassFilter, Resample, Sources, Stalta, Stft, Taper, Trend,
-    Whiten, Window,
+    Direction, Edges, Integrate, Norm, Normalize, PassFilter, PhaseShift, Resample, Sources,
+    Stalta, Stft, Taper, Trend, Whiten, Window,
 };
 #[cfg(feature = "readers")]
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};

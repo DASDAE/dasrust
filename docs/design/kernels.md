@@ -229,7 +229,7 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 | `conj` (`Conj`) | not built (K7): a copy with the imaginary parts negated, which numpy makes at memory speed (1.17 ns a complex64 sample against a copy's 1.04, 2.35 against 2.07 for complex128, one thread), so at best it ties; it saves a chain split only between two spectral steps, which no guide chains; real data are handed back |
 | `angle` (`Angle`) | not built (K7): numpy's `arctan2` runs in AVX-512 vectors on this processor (1.61 ns a complex64 sample, 4.28 complex128, one thread), which a scalar `atan2` does not meet, and its results carry those vectors' own rounding (14,657 of 200,000 float64 samples differ from the platform's `atan2`), so it would be a bound against a machine-dependent result |
 | `tau_p` (`TauP`) | no established crate, too large to hand-write for what it buys: dascore's numba slant stack over slownesses |
-| `dispersion_phase_shift` (`DispersionPhaseShift`) | no established crate, too large to hand-write for what it buys: a phase-shift dispersion image over velocities and frequencies |
+| `dispersion_phase_shift` (`DispersionPhaseShift`) | not bound: a phase-shift dispersion image over velocities and frequencies, which ends a chain. The Rust API's `Patch::dispersion_phase_shift` has a kernel of it (`kernels::phase_shift`) |
 
 ## 8. The default backend for a dasrust spool (K5)
 

@@ -459,6 +459,13 @@ fn methods() -> Vec<Method> {
         ("correlate", |p| {
             p.correlate("seed_id", 0, &dasrust::Correlate::default().samples(true))
         }),
+        ("dispersion_phase_shift", |p| {
+            let place = CoordChange::Own(range(0.0, 10.0, p.shape()[0], Some("m"))?);
+            let line = p.update_coords(&[("seed_id", place)])?;
+            let options = dasrust::PhaseShift::default().distance_dim("seed_id");
+            let velocities = dasrust::Labels::Float(vec![100.0, 200.0]);
+            line.dispersion_phase_shift(&velocities, &options)
+        }),
     ]
 }
 

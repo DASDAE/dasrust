@@ -272,8 +272,19 @@ fn share(lanes: usize, n: usize) -> usize {
         true => crate::pool::threads(),
         false => 1,
     };
+    shared(lanes, n, threads)
+}
+
+fn shared(lanes: usize, n: usize, threads: usize) -> usize {
     let room = ((1 << 22) / n.max(1)).clamp(8, GATHERED);
     lanes.div_ceil(threads).clamp(1, room)
+}
+
+/// The samples the threads hold at once, at most, of `lanes` of `n` samples
+/// that `slices_into` gathers and the `made` of each it writes back.
+pub(super) fn staged(lanes: usize, n: usize, made: usize) -> usize {
+    let threads = crate::pool::planned();
+    (threads * shared(lanes, n, threads)).saturating_mul(n.saturating_add(made))
 }
 
 /// The pages of a new array that every task is to write across faulted in, a

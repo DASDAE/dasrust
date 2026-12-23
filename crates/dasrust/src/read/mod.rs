@@ -7,7 +7,6 @@
 mod attrs;
 pub mod detect;
 pub(crate) mod load;
-mod ruled;
 
 use std::cell::Cell;
 use std::path::Path;
@@ -234,6 +233,10 @@ pub(crate) fn member(path: &Path, shift: &Shift, recorded: (&str, &str)) -> Resu
     read
 }
 
+/// Why a file no detector claims is not read.
+const UNKNOWN: &str =
+    "no reader of dasrust's Rust API knows its format. DASCore reads more formats";
+
 /// The patches of an open file, read by the reader of the format it is
 /// found to be, of the version `recorded` states where it names that format:
 /// their data lazy, or loaded where the file is in memory.
@@ -248,7 +251,7 @@ fn read_as(
         return Err(unsupported(path, "a path that is not UTF-8".into()));
     }
     let Some((name, version)) = detect(file, path)? else {
-        return Err(unsupported(path, "no reader claims it".into()));
+        return Err(unsupported(path, UNKNOWN.into()));
     };
     let version = match recorded {
         Some((format, version)) if format == name => version.to_string(),

@@ -142,7 +142,11 @@ fn a_directory_opens_as_the_patches_its_files_hold() {
     let skipped = spool.skipped().unwrap();
     assert_eq!(skipped.len(), 1);
     assert_eq!(skipped[0].path, dir.join("notes.txt"));
-    assert!(skipped[0].why.contains("undecided"), "{}", skipped[0].why);
+    assert!(
+        skipped[0].why.contains("knows its format"),
+        "{}",
+        skipped[0].why
+    );
 }
 
 /// A record of a digitizer's log: text at 0 Hz.

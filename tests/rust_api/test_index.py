@@ -262,7 +262,7 @@ class TestMembers:
         (path, why), *rest = rust["skipped"]
         assert not rest
         assert Path(path) == registry / NOTES
-        assert "undecided" in why
+        assert "knows its format" in why
 
     def test_traces(self, traces):
         """MiniSEED files, their hive folders' attrs over their own: those
@@ -1785,7 +1785,7 @@ class TestDecode:
             "read under"
         )
         assert why.pop(str(new)) == snapped
-        assert "undecided" in why.pop(str(traces / NOTES))
+        assert "knows its format" in why.pop(str(traces / NOTES))
         assert set(why.values()) == {"it was read by dascore's reader"}
         assert {p: r for p, r in _rows(traces).items() if "NEW" not in p} == rows
         assert _meta(traces, "snap") == ("true",)

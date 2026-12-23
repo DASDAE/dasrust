@@ -946,7 +946,7 @@ mod tests {
         // a row of none that can say is read from its file as it is now
         let refused = indexed.patch(&Held::of(&rows, 0), None);
         assert!(
-            matches!(refused, Err(Error::Undecided { .. })),
+            matches!(refused, Err(Error::Unsupported { .. })),
             "{refused:?}"
         );
     }

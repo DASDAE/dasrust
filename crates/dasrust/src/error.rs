@@ -176,7 +176,7 @@ impl fmt::Display for Error {
         match self {
             Error::Io(e) => write!(f, "{e}"),
             Error::Unsupported { path, why } => {
-                write!(f, "No native reader reads {}: {why}.", path.display())
+                write!(f, "{} was not read: {why}.", path.display())
             }
             Error::Declined { path, why, .. } => {
                 // an engine's message may end in its own full stop, or a space

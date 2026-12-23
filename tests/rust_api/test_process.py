@@ -679,7 +679,7 @@ for first, step in ((start, np.timedelta64(10**12, "ns")), (0.0, 1.0)):
 
 
 # Likewise: the lags of one source, as large as the spectra they are made of,
-# and transforms longer than fit.
+# transforms longer than fit, and what transforms of one long trace work in.
 NO_ROOM_FOR_TWO = """
 import resource
 
@@ -702,14 +702,15 @@ def held():
         return int(file.read().split()[0]) * resource.getpagesize()
 
 
-many, long = noise(60_000, 1000), noise(1, 10**6)
+many, long, longer = noise(60_000, 1000), noise(1, 10**6), noise(1, 2**23)
 rust.correlate(noise(80, 1000), distance=None)
-limit = held() + 1_300_000_000
-resource.setrlimit(resource.RLIMIT_AS, (limit, resource.RLIM_INFINITY))
-for call in (
-    lambda: rust.correlate(many, distance=0, samples=True),
-    lambda: rust.stft(long, time=8, samples=True, nfft=150_000_000),
+for room, call in (
+    (1_300_000_000, lambda: rust.correlate(many, distance=0, samples=True)),
+    (1_300_000_000, lambda: rust.stft(long, time=8, samples=True, nfft=150_000_000)),
+    (200_000_000, lambda: rust.whiten(longer, time=None)),
+    (200_000_000, lambda: rust.correlate(longer, distance=0, samples=True, max_lag=0)),
 ):
+    resource.setrlimit(resource.RLIMIT_AS, (held() + room, resource.RLIM_INFINITY))
     try:
         call()
     except MemoryError as error:
@@ -2103,7 +2104,7 @@ class TestAsDascore:
             [sys.executable, "-c", NO_ROOM_FOR_TWO], capture_output=True, text=True
         )
         assert done.returncode == 0, done.stderr
-        assert done.stdout.count("do not fit in memory") == 2
+        assert done.stdout.count("do not fit in memory") == 4
 
     def test_a_dimension_named_twice(self):
         """Refused before its samples are transformed twice."""

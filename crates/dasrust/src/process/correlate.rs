@@ -28,7 +28,7 @@ use super::interpolate::numbers;
 use super::rate::{even, fractional};
 use super::spectrum::{steps, unheld};
 use super::units::{pints, with_units};
-use super::{PLACED, by_float, refused, roomy};
+use super::{PLACED, by_float, refused, roomy, working};
 use crate::attrs::{Attrs, Value};
 use crate::coords::{Labels, MAX_INDEX_RUNS, column};
 use crate::data::{Data, dtype_of};
@@ -191,8 +191,9 @@ impl Patch {
         // the spectra, at the length the kernel transforms at
         let reach = samples.saturating_sub(1);
         let reach = most.map_or(reach, |most| most.min(reach));
-        let bins = transform_length(samples + reach) / 2 + 1;
-        roomy(&op.shape(self.shape()), 1, traces * 2 * bins)?;
+        let size = transform_length(samples + reach);
+        let spectra = traces * (size + 2);
+        roomy(&op.shape(self.shape()), 1, spectra + working(traces, size))?;
         let lag_dim = options.lag_dim.as_deref().map_or(Arg::Null, Arg::from);
         let max_lag = Arg::from(options.max_lag.as_ref());
         let call = Call::new("correlate", "1.3")

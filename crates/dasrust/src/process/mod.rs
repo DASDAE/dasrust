@@ -175,6 +175,12 @@ fn fits(numbers: Option<usize>, what: &str) -> Result<()> {
     }
 }
 
+/// The numbers that transforms of `traces` at `size` samples work in, about:
+/// each thread's own buffers.
+fn working(traces: usize, size: usize) -> usize {
+    dasrust_core::pool::planned().min(traces) * 6 * size
+}
+
 /// Refuse data of `shape`, each sample of so many numbers, where there is no
 /// memory for them and the numbers made on the way to them.
 fn roomy(shape: &[usize], each: usize, made: usize) -> Result<()> {

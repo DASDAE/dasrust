@@ -1,14 +1,14 @@
 //! Random sections of a recording merged in several ways: every sample
-//! recorded comes out once, but for one limit (`known`), and one merge moves
-//! no label past its bound. Samples are numbers, one of each place recorded, so
+//! recorded comes out once, but for two limits (`dropped_first`, `known`), and
+//! one merge moves no label past its bound. Samples are numbers, one of each place recorded, so
 //! what was lost or doubled is known.
 #![cfg(feature = "spool")]
 
 use std::collections::HashMap;
 
 use dasrust::{
-    Attrs, Coord, Data, Labels, Merge, Patch, Ratio, Spool, array, coordinate, exact_time, manager,
-    range, times,
+    Attrs, Coord, Data, Labels, Merge, Patch, Ratio, Spool, Tolerance, array, coordinate,
+    exact_time, manager, range, times,
 };
 
 const T0: i64 = 1_700_000_000_000_000_000;
@@ -207,6 +207,24 @@ fn merged(kind: Kind, patches: &[Patch], how: &Merge) -> Vec<Patch> {
 /// by each way of merging.
 type Faults = HashMap<(Kind, Lie, &'static str, &'static str), usize>;
 
+/// The first samples that dascore's rule drops where their section joins: past
+/// what counts as recorded twice, but the next one is near enough to the end
+/// before them for a seam. By `max_shift` alone they lie 0.2 to 0.28 steps past
+/// the end, and their section's steps are smaller.
+fn dropped_first(lie: Lie, sections: &[Section], how: &Merge) -> Vec<usize> {
+    let widest = match how.tolerance {
+        Some(Tolerance::Steps(steps)) => steps.max(1.2),
+        _ => 1.2,
+    };
+    let step = |s: &Section| s.at[1] - s.at[0];
+    let pairs = sections.windows(2).filter(|_| lie == Lie::Near);
+    let dropped = pairs.filter(|pair| {
+        let past = |at: f64| (at - pair[0].at[pair[0].at.len() - 1]) / step(&pair[0]);
+        past(pair[1].at[0]) > 0.2 && past(pair[1].at[1]) < widest + 1e-3
+    });
+    dropped.map(|pair| pair[1].first).collect()
+}
+
 fn search(how: &Merge, dated: bool, bound: f64, sets: usize) -> (Faults, HashMap<Kind, usize>) {
     let mut faults: Faults = HashMap::new();
     let mut joins: HashMap<Kind, usize> = HashMap::new();
@@ -223,6 +241,7 @@ fn search(how: &Merge, dated: bool, bound: f64, sets: usize) -> (Faults, HashMap
                 for (number, label) in patches.iter().flat_map(|p| held(kind, p)) {
                     own.entry(number).or_default().push(label);
                 }
+                let dropped = dropped_first(lie, &sections, how);
                 let once = merged(kind, &patches, how);
                 *joins.entry(kind).or_default() += patches.len() - once.len();
                 let turns = |order: &mut dyn Iterator<Item = &Patch>| {
@@ -240,14 +259,16 @@ fn search(how: &Merge, dated: bool, bound: f64, sets: usize) -> (Faults, HashMap
                     ("once", once),
                 ];
                 for (way, made) in ways {
+                    // in which patch each number is
                     let mut found: HashMap<usize, usize> = HashMap::new();
+                    let mut doubled = false;
                     let mut far = false;
-                    for patch in &made {
+                    for (k, patch) in made.iter().enumerate() {
                         let held = held(kind, patch);
                         // (the bound counts in steps of the merged patch)
                         let most = bound * (held[1].1 - held[0].1).abs();
                         for (number, label) in held {
-                            *found.entry(number).or_default() += 1;
+                            doubled |= found.insert(number, k).is_some();
                             let moved = own[&number].iter().map(|x| (x - label).abs());
                             far |= moved.fold(f64::INFINITY, f64::min) > most;
                         }
@@ -257,8 +278,11 @@ fn search(how: &Merge, dated: bool, bound: f64, sets: usize) -> (Faults, HashMap
                             *faults.entry((kind, lie, way, what)).or_default() += 1;
                         }
                     };
-                    fault("lost", found.len() < own.len());
-                    fault("doubled", found.values().any(|&n| n > 1));
+                    let joined = |n: &usize| found.get(&(n - 1)) == found.get(&(n + 1));
+                    let known = |n: &usize| dropped.contains(n) && joined(n);
+                    let mut lost = own.keys().filter(|n| !found.contains_key(n));
+                    fault("lost", lost.any(|n| !known(n)));
+                    fault("doubled", doubled);
                     fault("moved", far && way == "once");
                 }
             }
@@ -271,7 +295,7 @@ fn search(how: &Merge, dated: bool, bound: f64, sets: usize) -> (Faults, HashMap
 /// spacings differ by per cents. A label moved by a fifth of a step comes
 /// within a fifth of a section that starts less than two fifths past it;
 /// dates, moved by more, also of one that starts where it should. One merge
-/// under a bound never loses any.
+/// loses none but those of `dropped_first`.
 fn known((kind, lie, way, what): (Kind, Lie, &str, &str)) -> bool {
     let near = lie == Lie::Near || (lie == Lie::Spaced && kind == Kind::Dates);
     near && way != "once" && what == "lost"
@@ -288,7 +312,7 @@ fn every_sample_comes_out_once() {
     for tolerance in [None, Some(0.0), Some(1.5)] {
         let mut how = Merge::default();
         if let Some(steps) = tolerance {
-            how = how.tolerance(dasrust::Tolerance::Steps(steps));
+            how = how.tolerance(Tolerance::Steps(steps));
         }
         let (faults, joins) = search(&how, false, 0.201, sets());
         let dated = |kind: Kind| matches!(kind, Kind::Dates | Kind::UnevenDates);
@@ -296,11 +320,6 @@ fn every_sample_comes_out_once() {
             // dates are moved by any number of steps, as in dascore
             .filter(|((kind, _, _, what), _)| !(dated(*kind) && *what == "moved"))
             .filter(|(fault, _)| !known(**fault))
-            // and by dascore's rule, which dates go by, a joined member drops
-            // any label nearer the end before it than most of a step
-            .filter(|((kind, lie, _, what), _)| {
-                !(*kind == Kind::Dates && *lie == Lie::Near && *what == "lost")
-            })
             .collect();
         assert!(faults.is_empty(), "{tolerance:?}: {faults:#?}");
         assert!(joins.len() == KINDS.len(), "{joins:?}");

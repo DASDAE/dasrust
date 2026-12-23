@@ -54,10 +54,8 @@ pub struct Merge {
     /// join only if one spacing keeps every label within that. No clock
     /// drifts there. `f64::INFINITY` is dascore's rule there too.
     ///
-    /// The bound is that of one merge: merging what was merged moves labels
-    /// anew. Where steps differ by per cents a second merge may take the
-    /// first sample of the next member for the last of the merged patch,
-    /// which was moved near to it, and drop it.
+    /// Merge all pieces in one call: a second merge can drop a sample where
+    /// steps differ by per cents.
     ///
     /// Along `time`, of files whose steps differ slightly, as
     /// those of a clock that drifts do, those join that fit one step: under

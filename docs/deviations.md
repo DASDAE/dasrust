@@ -580,6 +580,12 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_zero_frequency`; `te
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_riders_keep_their_types`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
+### A spectrum keeps the data type of its samples until the last dimension is inverted
+
+`Patch::dft` notes the data type of the samples in `_pre_dft_data_type` where nothing is noted yet, so a second `dft`, along another dimension, leaves the note of the first. dascore writes it anew, from the spectrum: samples of `velocity` transformed along time, then along distance, and inverted come back as `fourier_transform` (#49). `Patch::idft` gives the data type back, and takes the notes `dft` made, with the last dimension transformed. dascore does so with the first, so a spectrum along distance whose time is inverted is `velocity` there.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_the_data_type_comes_back`; `tests/rust_api/test_process.py::TestAsDascore::test_the_data_type_of_windows_comes_back`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
 ### A one-sided spectrum is inverted last, and told by its first frequency
 
 `Patch::idft` refuses a one-sided dimension while another is transformed and not named in the call (`Kind::Parameter`), and so does `Patch::istft`: the samples along the first are complex then, and the negative frequencies that would give them are gone. dascore inverts what is there. Of the spectrum over both dimensions of the example patch, one-sided along time, `idft("time")` and then `idft("distance")` is off by up to 0.87 of samples up to 1.0 in dascore; distance first, or both at once, is right in both. The windows of a patch of noise of deviation 1, transformed along distance and then inverted along time first, are off by up to 2.0. The one-sided transform of the magnitudes of a spectrum is refused with it, though its samples were real: nothing in a patch tells the two apart.

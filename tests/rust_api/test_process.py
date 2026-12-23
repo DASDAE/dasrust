@@ -1210,6 +1210,29 @@ def _transform_met(held, coords):
         got |= {"values": values, "data_id": coord.data_id, "step": coord.step}
 
 
+DFT_NOTES = {"_pre_dft_data_type", "_dft_output", "_dft_padded"}
+
+
+def _notes_met(attrs, patch, made):
+    """What `dft` notes of the samples stands from the first dimension
+    transformed to the last inverted, where dascore's second `dft` writes it
+    anew and its first `idft` takes it back (docs/deviations.md,
+    DASDAE/dasrust#49). Else the attrs are dascore's, which these are made.
+    """
+    before, after = patch.attrs.model_dump(), made.attrs.model_dump()
+    left = {f for f in made.dims if f.startswith("ft_") and f[3:] not in made.dims}
+    kind, inverted = "_pre_dft_data_type", {*made.dims} - {*patch.dims} - left
+    if not inverted and kind in before:
+        assert attrs[kind] == before[kind]
+        attrs[kind] = after[kind]
+    elif inverted and left:
+        for key in ("data_type", *(DFT_NOTES & before.keys())):
+            assert attrs[key] == before[key]
+        attrs["data_type"] = after["data_type"]
+        for key in DFT_NOTES & before.keys():
+            del attrs[key]
+
+
 def _taken_up(answer):
     """A patch of an answer of the Rust API, to call it on again."""
     coords = {}
@@ -1864,6 +1887,8 @@ class TestAsDascore:
             same = same(PATCHES[patch], python.value)
         if name in TRANSFORMS and not python.error and not rust.error:
             _transform_met(rust.value["coords"], python.value.coords.coord_map)
+            if name in ("dft", "idft"):
+                _notes_met(rust.value["attrs"], PATCHES[patch], python.value)
             if name != "correlate" and _turned(PATCHES[patch], python.value):
                 same = _negated(same)
         _assert_same(rust, python, same)
@@ -2020,6 +2045,36 @@ class TestAsDascore:
         ):
             assert back["data"].dtype == "float64"
             _same_transform(back["data"], data)
+
+    @pytest.mark.parametrize("last", BOTH)
+    @pytest.mark.parametrize("at_once", [True, False])
+    def test_the_data_type_comes_back(self, at_once, last):
+        """With the last dimension inverted, however they were transformed: a
+        patch with one yet transformed is a spectrum still
+        (docs/deviations.md, DASDAE/dasrust#49).
+        """
+        if at_once:
+            spectrum = _taken_up(RUST.dft(NOISE, BOTH))
+        else:
+            spectrum = _taken_up(RUST.dft(NOISE, last))
+            first = BOTH[last == "time"]
+            spectrum = _taken_up(RUST.dft(spectrum, first))
+        assert spectrum.attrs.data_type == "fourier_transform"
+        half = RUST.idft(spectrum, BOTH[last == "time"])
+        assert half["attrs"]["data_type"] == "fourier_transform"
+        again = _taken_up(RUST.dft(_taken_up(half), BOTH[last == "time"]))
+        for back in (RUST.idft(_taken_up(half)), RUST.idft(spectrum), RUST.idft(again)):
+            assert back["dims"] == NOISE.dims
+            assert back["attrs"]["data_type"] == "velocity"
+            assert not DFT_NOTES & back["attrs"].keys()
+
+    def test_the_data_type_of_windows_comes_back(self):
+        """Where their spectra are transformed along the other dimension."""
+        windows = NOISE.stft(time=16, samples=True)
+        spectrum = _taken_up(RUST.dft(windows, "distance"))
+        back = RUST.idft(spectrum, "distance")["attrs"]
+        assert back["data_type"] == "fourier_transform"
+        assert not DFT_NOTES & back.keys()
 
     @pytest.mark.parametrize("step", [10_000_000, -10_000_000])
     def test_windows_are_sums(self, step):

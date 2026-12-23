@@ -203,13 +203,13 @@ impl Patch {
 
     /// The inverse of `dft` (`Patch.idft`), along the dimensions named, as
     /// `time` or as `ft_time`, or with `Dims::All` along every one
-    /// transformed: its labels, what rode them, its data type and units
-    /// given back, and its padding taken off. The samples are real where a
-    /// transform was one-sided, and complex otherwise, as of a dimension of
-    /// one sample. The frequencies must be those `dft` gave. Samples once
-    /// real are no more so while another dimension is transformed, so a
-    /// one-sided transform is the last to be inverted, or inverted with the
-    /// others.
+    /// transformed: its labels, what rode them and its units given back, its
+    /// data type with the last of them, and its padding taken off. The
+    /// samples are real where a transform was one-sided, and complex
+    /// otherwise, as of a dimension of one sample. The frequencies must be
+    /// those `dft` gave. Samples once real are no more so while another
+    /// dimension is transformed, so a one-sided transform is the last to be
+    /// inverted, or inverted with the others.
     pub fn idft(&self, dims: impl Into<Dims>) -> Result<Patch> {
         let (given, held) = (dims.into(), self.coords());
         let call = Call::new("idft", "1.1").option("dim", given.arg(), Arg::Null);
@@ -274,10 +274,13 @@ impl Patch {
             ops.push((held.axis(dim)?, op));
         }
         let mut attrs = self.attrs_along(dims.iter(), false)?;
-        if let Some(kind) = attrs.get("_pre_dft_data_type").cloned() {
-            attrs = attrs.restated("data_type", kind);
+        // a spectrum still, while a dimension is left transformed
+        if !self.transformed().any(|dim| !dims.contains(dim)) {
+            if let Some(kind) = attrs.get("_pre_dft_data_type").cloned() {
+                attrs = attrs.restated("data_type", kind);
+            }
+            attrs = attrs.without(&["_pre_dft_data_type", "_dft_output", "_dft_padded"]);
         }
-        let attrs = attrs.without(&["_pre_dft_data_type", "_dft_output", "_dft_padded"]);
         let made = match ops.is_empty() {
             true => float,
             false => float_after(float.complex(), &ops),
@@ -291,10 +294,20 @@ impl Patch {
         })
     }
 
-    /// The attrs of a spectrum along these dimensions (`_get_dft_attrs`).
+    /// The dimensions `dft` transformed: the frequencies, but for those of
+    /// `stft`'s windows.
+    fn transformed(&self) -> impl Iterator<Item = &String> {
+        let held = self.dims();
+        (held.iter()).filter(|dim| dim.starts_with("ft_") && !held.contains(&inverse(dim)))
+    }
+
+    /// The attrs of a spectrum along these dimensions (`_get_dft_attrs`),
+    /// with the data type the samples had before the first of them was
+    /// transformed.
     fn spectral_attrs(&self, dims: &[String]) -> Result<Attrs> {
         let mut attrs = self.attrs_along(dims.iter(), false)?;
-        if let Some(kind) = attrs.get("data_type").cloned() {
+        let noted = attrs.get("_pre_dft_data_type").is_some();
+        if let Some(kind) = attrs.get("data_type").filter(|_| !noted).cloned() {
             attrs = attrs.noted("_pre_dft_data_type", kind);
         }
         let attrs = attrs.restated("data_type", "fourier_transform".into());

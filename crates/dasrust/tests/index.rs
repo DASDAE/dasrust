@@ -407,7 +407,13 @@ fn a_member_its_file_no_longer_holds_is_missing() {
     channels(&file, b"HHZ", b"BHN");
     let spool = Spool::open(&dir).unwrap();
     assert_eq!(spool.len().unwrap(), 4);
+    // each file read is of another size than the one before, as a change of
+    // the same size within a tick of the file system's clock is not seen (#124)
     channels(&file, b"HHZ", b"EHE");
+    let mut longer = fs::read(&file).unwrap();
+    longer.extend_from_within(512..);
+    longer[1024 + 15..1024 + 18].copy_from_slice(b"EHN");
+    fs::write(&file, longer).unwrap();
     let missing: Vec<String> = (0..4)
         .filter_map(|k| match spool.get(k) {
             Ok(_) => None,
@@ -432,6 +438,8 @@ fn a_member_its_file_no_longer_holds_is_missing() {
     let raw = fs::read(&file).unwrap();
     fs::write(&file, &raw[512..]).unwrap();
     assert_eq!(ids(&spool)[2..], ["XX.STA2.00.BHN"]);
+    fs::write(&file, &raw).unwrap();
+    assert_eq!(ids(&spool).len(), 2);
     fs::write(&file, &raw[..512]).unwrap();
     assert_eq!(ids(&spool).len(), 2);
     // a patch read before that, its samples not, says what has come of it

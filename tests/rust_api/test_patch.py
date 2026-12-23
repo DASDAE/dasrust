@@ -740,9 +740,6 @@ class TestDeviations:
         assert rust.value["attrs"]["data_units"] == "2 m"
         assert python.value.attrs.data_units.magnitude == 2
         assert rust.value["attrs"]["data_id"] != python.value.attrs.data_id
-        rust, python = _both(_updated({"data_units": "kg**-200"}), patch)
-        assert rust.value["attrs"]["data_units"] == "kg**-200"
-        assert python.error is not None
         rust, python = _both(_updated({"tag": 5}), patch)
         assert rust.value["attrs"]["tag"] == 5
         assert python.error is not None

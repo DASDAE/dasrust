@@ -14,7 +14,7 @@ use dasrust_core::kernels::spectral::{fast_length, transform_length};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::build::Input;
 use dasrust_core::manager::reshape::nested;
-use dasrust_core::units::{self, registry::Reads};
+use dasrust_core::units::{self};
 use dasrust_core::values::text::{py_list, py_repr};
 use dasrust_core::values::{Column, DType, FloatTy, Num};
 use ndarray::{ArrayD, IxDyn};
@@ -234,7 +234,7 @@ impl Patch {
             let others: &[&str] = &[held];
             return with_units(&attrs, normalize, others);
         };
-        let frequency = units::frequency(along, &mut Reads::default());
+        let frequency = units::frequency(along);
         let frequency = frequency.ok_or_else(|| pints(along))?;
         let product = match normalize {
             true => with_units(&attrs, true, &[held, &frequency, &frequency])?,

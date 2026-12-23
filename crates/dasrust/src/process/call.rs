@@ -2,7 +2,7 @@
 //! (`_call_str`) and the operation's id (`PatchProcessor.operation_id`).
 
 use dasrust_core::coords::Coord;
-use dasrust_core::units::{self, registry::Reads};
+use dasrust_core::units::{self};
 use dasrust_core::values::Column;
 use dasrust_core::values::ids::Json;
 use dasrust_core::values::listed::{listed, listed_of};
@@ -117,7 +117,7 @@ impl Arg {
             Arg::Amount(amount) => match amount.parts() {
                 (number, None) => ids::num_json(number),
                 (number, Some(text)) => {
-                    let read = units::times(number, text, &mut Reads::default());
+                    let read = units::times(number, text);
                     let (number, units) = read.unwrap_or((number, text.into()));
                     let pair = vec![ids::num_json(number), Json::str(&units)];
                     ids::tagged("$quantity", Json::List(pair))

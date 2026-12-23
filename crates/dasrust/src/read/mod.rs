@@ -19,7 +19,7 @@ use dasrust_core::io::kernels::found::{self, Constant, Ctx, NameSet, Named, Snap
 use dasrust_core::io::kernels::{self, Kernel};
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{OnChange, Source, Stat, Stored};
-use dasrust_core::units::{self, registry::Reads};
+use dasrust_core::units::{self};
 use dasrust_core::values::ids::read::{Ids, Origin, SnapNames, read_operation, stamp};
 use dasrust_core::values::tolerance::MAX_SHIFT;
 use dasrust_core::values::{CoordDType, DType, Opaque};
@@ -358,10 +358,10 @@ fn reader_snap(snap: Snapped) -> SnapNames {
 /// What a kernel finds in a file under a snap and a `max_shift`, with
 /// dascore's default `max_index_runs`, unit text spelled as dascore spells it
 /// (`get_quantity_str`) and TDMS's names in the order dascore states them.
-/// Text the units core leaves to pint, or whose quantity pint may not hash,
-/// is kept as stated, and `unproven` set; `undecoded` is set where the file,
-/// read or declined, holds waveforms in an encoding that is not read. Beside
-/// it the warnings dascore's reader or dasrust's Python gives.
+/// Text the units core leaves to pint is kept as stated, and `unproven` set;
+/// `undecoded` is set where the file, read or declined, holds waveforms in an
+/// encoding that is not read. Beside it the warnings dascore's reader or
+/// dasrust's Python gives.
 fn found_in(
     kernel: &dyn Kernel,
     file: &File,
@@ -369,15 +369,9 @@ fn found_in(
     shift: &Shift,
     (unproven, undecoded): (&Cell<bool>, &Cell<bool>),
 ) -> std::result::Result<(found::Found, Warned), Decline> {
-    let mut reads = Reads::default();
     let mut units = |text: &str| {
-        let spelled = match units::spelling(text, &mut reads) {
-            Some(Some(found)) if found.hashes => Some(Arc::from(found.shown)),
-            Some(None) => None,
-            Some(Some(found)) => {
-                unproven.set(true);
-                Some(Arc::from(found.shown))
-            }
+        let spelled = match units::spelled(text) {
+            Some(found) => found.map(Arc::from),
             None => {
                 unproven.set(true);
                 Some(text.trim()).filter(|t| !t.is_empty()).map(Arc::from)

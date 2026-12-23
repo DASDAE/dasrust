@@ -5,10 +5,9 @@
 //! pint's default system (`_get_base_units`).
 
 use super::num::Num::{self, Int};
-use super::registry::{Read, Reads, Ref, Unit};
-use std::sync::OnceLock;
+use super::registry::{Ref, Unit};
 
-use super::table::{BASE, DEFS, DIMS, PREFIXES, STALE};
+use super::table::{BASE, DIMS, STALE};
 use super::terms::Terms;
 
 /// The index of the dimensionless dimension, `[]`, which pint drops.
@@ -20,10 +19,10 @@ fn dimensionless() -> u8 {
 
 /// The base dimensions units come to; None where an exponent is a
 /// fraction, which pint's `_clean_exponent` would snap.
-pub fn dims(units: &Terms<Unit>, reads: &mut Reads) -> Option<Terms<u8>> {
+pub fn dims(units: &Terms<Unit>) -> Option<Terms<u8>> {
     let mut acc = Terms::default();
     for &(unit, exp) in &units.0 {
-        unit_dims(unit, exp, &mut acc, reads)?;
+        unit_dims(unit, exp, &mut acc)?;
     }
     let none = dimensionless();
     acc.0.retain(|&(d, e)| d != none && !e.is_zero());
@@ -34,26 +33,24 @@ pub fn dims(units: &Terms<Unit>, reads: &mut Reads) -> Option<Terms<u8>> {
     whole.then_some(acc)
 }
 
-fn unit_dims(unit: Unit, exp: Num, acc: &mut Terms<u8>, reads: &mut Reads) -> Option<()> {
-    reads.unit(unit);
+fn unit_dims(unit: Unit, exp: Num, acc: &mut Terms<u8>) -> Option<()> {
     for (r, e) in unit.reference() {
         let exp2 = exp.mul(e)?;
         match (r, r.unit()) {
-            (Ref::Dim(d), _) => dim_dims(d, exp2, acc, reads)?,
-            (_, Some(u)) => unit_dims(u, exp2, acc, reads)?,
+            (Ref::Dim(d), _) => dim_dims(d, exp2, acc)?,
+            (_, Some(u)) => unit_dims(u, exp2, acc)?,
             _ => return None,
         }
     }
     Some(())
 }
 
-fn dim_dims(dim: u8, exp: Num, acc: &mut Terms<u8>, reads: &mut Reads) -> Option<()> {
-    reads.add(Read::Dim(dim));
+fn dim_dims(dim: u8, exp: Num, acc: &mut Terms<u8>) -> Option<()> {
     match DIMS[dim as usize].reference {
         None => acc.bump(dim, exp),
         Some(terms) => terms
             .iter()
-            .try_for_each(|&(d, e)| dim_dims(d, exp.mul(e)?, acc, reads)),
+            .try_for_each(|&(d, e)| dim_dims(d, exp.mul(e)?, acc)),
     }
 }
 
@@ -78,7 +75,7 @@ fn add_to(side: &mut Side, scale: Num, exp: Num) -> Option<()> {
 /// pint's `_get_root_units`; None for units whose root units pint may
 /// answer from a stale cache entry (`STALE`), which a session holds where
 /// it built the registry from an empty disk cache.
-pub fn root(units: &Terms<Unit>, reads: &mut Reads) -> Option<Root> {
+pub fn root(units: &Terms<Unit>) -> Option<Root> {
     if let [(Unit::Def(u), e)] = units.0[..]
         && e.same(Int(1))
         && STALE.contains(&u)
@@ -88,7 +85,7 @@ pub fn root(units: &Terms<Unit>, reads: &mut Reads) -> Option<Root> {
     let mut acc: Terms<Unit> = Terms::default();
     let (mut up, mut down): (Side, Side) = (vec![], vec![]);
     for &(unit, exp) in &units.0 {
-        root_of(unit, exp, &mut acc, &mut up, &mut down, reads)?;
+        root_of(unit, exp, &mut acc, &mut up, &mut down)?;
     }
     cancel(&mut up, &mut down)?;
     let mut factor = Int(1);
@@ -112,9 +109,7 @@ fn root_of(
     acc: &mut Terms<Unit>,
     up: &mut Side,
     down: &mut Side,
-    reads: &mut Reads,
 ) -> Option<()> {
-    reads.unit(unit);
     if unit.base() {
         return acc.bump(unit, exp);
     }
@@ -124,7 +119,7 @@ fn root_of(
         add_to(up, unit.scale(), exp)?;
     }
     for (r, e) in unit.reference() {
-        root_of(r.unit()?, exp.mul(e)?, acc, up, down, reads)?;
+        root_of(r.unit()?, exp.mul(e)?, acc, up, down)?;
     }
     Some(())
 }
@@ -167,28 +162,27 @@ fn ge(a: Num, b: Num) -> Option<bool> {
 
 /// The factor converting `src` to `dst` (`_get_conversion_factor`); None
 /// where their dimensions differ, and pint raises.
-pub fn factor(src: &Terms<Unit>, dst: &Terms<Unit>, reads: &mut Reads) -> Option<Num> {
-    if !dims(src, reads)?.same(&dims(dst, reads)?) {
+pub fn factor(src: &Terms<Unit>, dst: &Terms<Unit>) -> Option<Num> {
+    if !dims(src)?.same(&dims(dst)?) {
         return None;
     }
-    Some(root(&src.div(dst)?, reads)?.factor)
+    Some(root(&src.div(dst)?)?.factor)
 }
 
 /// pint's `convert` of a value from one unit to another of its dimensions:
 /// the value itself between equal units, else times their factor.
-pub fn convert(value: Num, src: &Terms<Unit>, dst: &Terms<Unit>, reads: &mut Reads) -> Option<Num> {
+pub fn convert(value: Num, src: &Terms<Unit>, dst: &Terms<Unit>) -> Option<Num> {
     if src.same(dst) {
         return Some(value);
     }
-    value.mul(factor(src, dst, reads)?)
+    value.mul(factor(src, dst)?)
 }
 
 /// pint's base units of the default system (`_get_base_units`), and the
 /// factor to them: the root factor converted from the root units, which
 /// pint refuses where a scale overflows a float (`g**-1000`).
-pub fn base(units: &Terms<Unit>, reads: &mut Reads) -> Option<(Num, Terms<Unit>)> {
-    let root = root(units, reads)?;
-    reads.base();
+pub fn base(units: &Terms<Unit>) -> Option<(Num, Terms<Unit>)> {
+    let root = root(units)?;
     let mut out = Terms::default();
     for &(unit, exp) in &root.units.0 {
         let to = match BASE.iter().find(|(r, _)| unit == Unit::Def(*r)) {
@@ -200,135 +194,7 @@ pub fn base(units: &Terms<Unit>, reads: &mut Reads) -> Option<(Num, Terms<Unit>)
         };
         out = out.mul(&to)?;
     }
-    for &(unit, _) in &out.0 {
-        reads.unit(unit);
-    }
-    Some((convert(root.factor, &root.units, &out, reads)?, out))
-}
-
-/// A unit's weight, for `hashes`: a bound on the decimal exponents of the
-/// scales pint raises to powers as it takes the unit, to the power one, to
-/// its root units (`root`), and how many of those it comes to, each to the
-/// power one; and the units down its references, whose scales those rest on.
-struct Weight {
-    root: f64,
-    roots: f64,
-    under: Vec<Unit>,
-}
-
-/// Each unit's weight by its index, and a bound on the decimal exponents
-/// of the scales a root unit's base units in the default system raise.
-struct Weights {
-    each: Vec<Weight>,
-    base: f64,
-}
-
-fn weights() -> &'static Weights {
-    static WEIGHTS: OnceLock<Weights> = OnceLock::new();
-    WEIGHTS.get_or_init(|| {
-        let mut found: Vec<Option<Weight>> = (0..DEFS.len()).map(|_| None).collect();
-        for u in 0..DEFS.len() {
-            weigh(u as u16, &mut found);
-        }
-        let each: Vec<Weight> = found.into_iter().map(|w| w.expect("weighed")).collect();
-        let base = BASE
-            .iter()
-            .map(|(_, dest)| {
-                let terms = dest.iter().filter_map(|&(r, e)| Some((r.unit()?, e)));
-                terms
-                    .map(|(u, e)| e.float().abs() * of(&each, u).0)
-                    .sum::<f64>()
-            })
-            .fold(0.0, f64::max);
-        Weights { each, base }
-    })
-}
-
-/// The decimal exponent of a scale, however small or large.
-fn decades(scale: Num) -> f64 {
-    let d = scale.float().abs().log10().abs();
-    if d.is_finite() { d } else { f64::INFINITY }
-}
-
-/// A unit's root weight, its root units, and the units down its references.
-fn of(each: &[Weight], unit: Unit) -> (f64, f64, &[Unit]) {
-    let (prefix, u) = match unit {
-        Unit::Def(u) => (0.0, u),
-        Unit::Prefixed(p, u) => (decades(PREFIXES[p as usize].scale), u),
-    };
-    let w = &each[u as usize];
-    (prefix + w.root, w.roots, &w.under)
-}
-
-fn weigh(u: u16, found: &mut [Option<Weight>]) {
-    if found[u as usize].is_some() {
-        return;
-    }
-    let def = &DEFS[u as usize];
-    let mut w = Weight {
-        root: 0.0,
-        roots: if def.base { 1.0 } else { 0.0 },
-        under: vec![],
-    };
-    if !def.base {
-        w.root = decades(def.scale);
-        for &(r, e) in def.reference {
-            let Some(unit) = r.unit() else { continue };
-            let (Unit::Def(v) | Unit::Prefixed(_, v)) = unit;
-            weigh(v, found);
-            let below = found[v as usize].as_ref().expect("weighed");
-            let prefix = match unit {
-                Unit::Prefixed(p, _) => decades(PREFIXES[p as usize].scale),
-                Unit::Def(_) => 0.0,
-            };
-            let e = e.float().abs();
-            w.root += e * (prefix + below.root);
-            w.roots += e * below.roots;
-            w.under.push(unit);
-            w.under.extend(below.under.iter().copied());
-        }
-    }
-    found[u as usize] = Some(w);
-}
-
-/// Whether pint hashes a quantity without a float overflowing: hashing
-/// converts it to base units (`to_base_units`), then asks whether those
-/// are dimensionless by converting them to root units. Each scale either
-/// raises to a power is of a unit down the quantity's references or of a
-/// base unit, so where their weights bound the decimal exponents of the
-/// powers well within a float's, none overflows; else the conversions are
-/// replayed.
-pub fn hashes(magnitude: Num, units: &Terms<Unit>, reads: &mut Reads) -> bool {
-    let weights = weights();
-    let mut bound = 0.0;
-    for &(unit, exp) in &units.0 {
-        let (root, roots, under) = of(&weights.each, unit);
-        bound += exp.float().abs() * (root + weights.base * roots);
-        for &u in under {
-            reads.unit(u);
-        }
-    }
-    if bound < 300.0 {
-        // the bound rests on the default system's base units, as a replay
-        // reads them
-        reads.base();
-        for (_, dest) in BASE {
-            for unit in dest.iter().filter_map(|&(r, _)| r.unit()) {
-                reads.unit(unit);
-                for &u in of(&weights.each, unit).2 {
-                    reads.unit(u);
-                }
-            }
-        }
-        return true;
-    }
-    let mut based = || {
-        let (_, base) = base(units, reads)?;
-        let magnitude = convert(magnitude, units, &base, reads)?;
-        let root = root(&base, reads)?;
-        convert(magnitude, &base, &root.units, reads)
-    };
-    based().is_some()
+    Some((convert(root.factor, &root.units, &out)?, out))
 }
 
 #[cfg(test)]
@@ -338,26 +204,20 @@ mod tests {
     use super::*;
 
     fn base_of(units: &Terms<Unit>) -> Option<(Num, Terms<Unit>)> {
-        base(units, &mut Reads::default())
+        base(units)
     }
 
     fn units(text: &str) -> Terms<Unit> {
-        evaluate(&tokens(text).unwrap(), &mut Reads::default())
-            .unwrap()
-            .units
+        evaluate(&tokens(text).unwrap()).unwrap().units
     }
 
     #[test]
     fn factors_are_pints_floats() {
-        let f =
-            |a: &str, b: &str| factor(&units(a), &units(b), &mut Reads::default()).map(Num::float);
+        let f = |a: &str, b: &str| factor(&units(a), &units(b)).map(Num::float);
         assert_eq!(f("ft", "m"), Some(0.30479999999999996));
         assert_eq!(f("km", "m"), Some(1000.0));
         assert_eq!(f("m", "s"), None);
-        assert!(matches!(
-            factor(&units("min"), &units("s"), &mut Reads::default()),
-            Some(Int(60))
-        ));
+        assert!(matches!(factor(&units("min"), &units("s")), Some(Int(60))));
     }
 
     #[test]

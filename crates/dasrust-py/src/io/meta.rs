@@ -310,7 +310,7 @@ pub fn found<'py>(
             let found = match spelled.get(text) {
                 Some(found) => found.clone(),
                 None => {
-                    let parsed = crate::edge::units_text(py, text);
+                    let parsed = crate::edge::units(&PyString::new(py, text));
                     let found = stopping(py, &stopped, parsed)?;
                     spelled.insert(text.to_string(), found.clone());
                     found

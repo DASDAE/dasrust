@@ -17,7 +17,6 @@ use crate::coord::{Coord, get_coord_with};
 use crate::edge;
 use crate::public::{engine_of, public};
 use crate::py::{is_int, max_index_runs, none};
-use crate::units::Reading;
 
 /// One length as a shape, as `int(x)` reads it.
 fn length(value: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
@@ -120,26 +119,11 @@ pub fn items_in(values: &Bound<'_, PyAny>, unit: &Bound<'_, PyAny>) -> PyResult<
 }
 
 /// Whether coordinates' units are one as dascore's `concat_coords` asks:
-/// the quantities it holds for them in one set, each hashed. One spelling
-/// that none holds otherwise is one quantity, where the core, following
-/// dascore's registry, finds pint hashes it; else the set is made.
+/// the quantities it holds for them in one set, each hashed.
 pub fn same_units(py: Python<'_>, units: &[Option<&Arc<str>>]) -> PyResult<bool> {
-    let spelled = |u: &Arc<str>| matches!(crate::units::reading(py, Some(u)), Reading::Spelled(_));
-    let one = |a: &Option<&Arc<str>>, b: &Option<&Arc<str>>| match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => (Arc::ptr_eq(a, b) || a == b) && spelled(b),
-        _ => false,
-    };
-    let Some(first) = units.first() else {
-        return Ok(true);
-    };
-    let hashes = |first: &Option<&Arc<str>>| first.is_none_or(|t| crate::units::hashes(py, t));
-    if units.iter().all(|u| one(first, u)) && hashes(first) {
-        return Ok(true);
-    }
     let quantities = PySet::empty(py)?;
     for u in units {
-        quantities.add(crate::units::reading(py, *u).quantity(py)?)?;
+        quantities.add(crate::units::quantity(py, *u)?)?;
     }
     Ok(quantities.len() <= 1)
 }

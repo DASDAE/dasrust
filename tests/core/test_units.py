@@ -1,19 +1,20 @@
 """
-Unit strings the engine reads in Rust answer as dascore's do through pint.
+The units core of the Rust API answers unit strings as dascore does through
+pint.
 
-The units core answers a unit string where it reads it as pint does and
-leaves it to dascore otherwise. Each answer it gives (the engine's
-`units_core` hook) must be dascore's on a session's first call
-(docs/deviations.md), from a call that neither warns nor logs, whether
-pint built the registry from an empty disk cache or a warm one: factors
-compare bit for bit, ints apart from floats. The public calls then agree
-with dascore's through `both`.
+The core answers a unit string where it reads it as pint does and declines
+it otherwise. Each answer it gives (the engine's `units_core` hook) must be
+dascore's on a session's first call, from a call that neither warns nor
+logs, whether pint built the registry from an empty disk cache or a warm
+one: factors compare bit for bit, ints apart from floats. The Python
+package's calls, which pint answers, agree with dascore's through `both`.
 """
 
 import json
 import os
 import pickle
 import random
+import re
 import subprocess
 import sys
 import warnings
@@ -32,10 +33,15 @@ from boundary import both
 from dasrust import _engine
 
 UREG = du.get_registry()
-# the releases the core's table is of; as to the engine, a commit of dascore
-# installed under the pin's version (1.0.0b1+g05b03db) is the release
-RELEASE = dascore.__version__.partition("+")[0]
-ON = (pint.__version__, RELEASE) == _engine.units_core("table")[1]
+# the releases the core's table is of, as its first line says; as to the
+# table, a commit of dascore installed under the pin's version
+# (1.0.0b1+g05b03db) is the release
+TABLE = Path(__file__).parents[2] / "crates/dasrust-core/src/units/table.rs"
+RELEASES = re.match(
+    r"//! pint (\S+)'s unit registry as dascore (\S+)'s",
+    TABLE.read_text(encoding="utf-8"),
+).groups()
+ON = (pint.__version__, dascore.__version__.partition("+")[0]) == RELEASES
 
 # Strings files and users give, which the core must answer.
 COMMON = [
@@ -69,7 +75,7 @@ MALFORMED = [
 def _core_on():
     """Skip off the releases the core follows."""
     if not ON:
-        pytest.skip("the units core answers only under its table's releases")
+        pytest.skip("pint or dascore is not the release of the core's table")
 
 
 class Oracles:
@@ -348,7 +354,7 @@ class TestFiles:
 
 
 class TestPublic:
-    """Public calls that read units in the core give dascore's results."""
+    """Public calls that read units give dascore's results."""
 
     @pytest.mark.parametrize("text", COMMON[::3])
     def test_get_coord(self, text):
@@ -388,26 +394,9 @@ class TestPublic:
         both(lambda dc: dc.get_coord(data=np.arange(4.0), units=own).simplify_units())
         both(lambda dc: dc.get_coord(data=np.arange(4.0), units=own).set_units("m"))
 
-    def test_strings_are_read_in_rust(self, monkeypatch):
-        """A unit string the core reads reaches no Python parse; with the
-        core off, each reaches dascore's.
-        """
-        calls = []
-        parse = du._str_to_quant
-        monkeypatch.setattr(du, "_str_to_quant", lambda x: calls.append(x) or parse(x))
-        coord = dasrust.get_coord(data=np.arange(3.0), units="km/ms")
-        coord.convert_units("m/s").simplify_units().set_units("ft")
-        assert calls == []
-        _engine.units_core("disable")
-        try:
-            dasrust.get_coord(data=np.arange(3.0), units="km/ms").convert_units("m/s")
-        finally:
-            _engine.units_core("enable")
-        assert "km/ms" in calls
-
 
 # a session's own process for one library: `made` of it, then `change`,
-# then what `use` gives of it; the core has answered before
+# then what `use` gives of it
 APART = """
 import warnings; warnings.simplefilter("ignore")
 import numpy as np
@@ -415,7 +404,6 @@ import dascore.units as du
 import dasrust
 import {lib} as dc
 ureg = du.get_registry()
-dasrust.get_coord(data=np.array([1.0]), units="km/s").convert_units("m/s")
 made = {make}
 {change}
 try:
@@ -463,7 +451,7 @@ class TestHeld:
     @pytest.mark.parametrize("text", OTHERWISE)
     def test_units_read_from_what_was_given(self, text):
         """The quantity, a conversion, the simplest units and the units
-        set again, through the core and through dascore.
+        set again.
         """
         answered, spelled = _engine.units_core("spelled", text)
         assert answered
@@ -538,8 +526,8 @@ class TestKept:
         ],
     )
     def test_read_after_a_change_through_a_copy(self, use):
-        """Units read after a change, as the table reads them otherwise,
-        keep their quantity through a copy and a pickle.
+        """Units read after a change keep their quantity through a copy and
+        a pickle.
         """
         change = 'import pickle; ureg.define("nmile = 2 * meter")'
         use = use.replace("made", coord_of("nmile"))
@@ -548,7 +536,7 @@ class TestKept:
 
     def test_each_as_made(self):
         """Every quantity a unit string was made as is kept as dascore keeps
-        it where a change turns the core off: magnitude, names, exponents,
+        it through a change: magnitude, names, exponents,
         their types and their order.
         """
         texts = [t for t in [*COMMON, *OTHERWISE, *TEXTS[:300]] if dims(t) is not None]
@@ -668,7 +656,7 @@ class TestOverflow:
         assert refused(dasrust) == refused(dascore)
 
     def test_made_after_a_base_unit_change(self):
-        """Within the bound, the base units it rests on are followed."""
+        """The base units it rests on are followed."""
         change = (
             'ureg.get_name("qm"); '
             'ureg.get_system("mks").base_units["meter"] = {"quectometer": 1}'
@@ -694,172 +682,3 @@ def same_quantity(a, b) -> bool:
         return type(q.magnitude), q.magnitude, items
 
     return key(a) == key(b)
-
-
-# a session that changes dascore's registry: dasrust's answer, then dascore's
-CHANGED = """
-import warnings; warnings.simplefilter("ignore")
-import numpy as np
-import dascore, dascore.units as du
-ureg = du.get_registry()
-{before}
-import dasrust
-coord = dasrust.get_coord(data=np.array([1.0]), units="km/s")
-coord.convert_units("m/s").simplify_units()
-{after}
-for dc in (dasrust, dascore):
-    try:
-        print(repr({expr}))
-    except Exception as error:
-        print(repr(error))
-"""
-NSTRAIN = 'dc.get_coord(data=np.array([1.0, 2.0]), units="nanostrain").unit_str'
-SPELLED = (
-    '[dc.get_coord(data=np.array([1.0]), units=u).unit_str for u in ("m/s", "m^2")]'
-)
-SIMPLEST = 'dc.get_coord(data=np.array([1.0, 2.0]), units="km").simplify_units()'
-REDUCED = 'dc.get_coord(data=np.array([1.0]), units="km/m").unit_str'
-COUNTED = 'dc.get_coord(data=np.arange(3.0), units="count").convert_units("rad")'
-CONTEXT = (
-    "import pint; c = pint.Context('c'); c.redefine('foot = 0.3 m');"
-    "ureg.add_context(c); ureg.enable_contexts('c')"
-)
-# an alias of a unit pint made as it parsed, which holds that unit as is
-MADE_ALIAS = 'ureg.get_name("km"); ureg.define("@alias kilometer = nanometers")'
-NANOMETERS = (
-    'dc.get_coord(data=np.array([1.0]), units="nanometers")'
-    '.convert_units("m").values.tolist()'
-)
-CENTIMETERS = 'ureg.get_system("mks").base_units["meter"] = {"centimeter": 1}'
-ALIASED = 'dc.get_coord(data=np.array([1.0, 2.0]), units="kilometers")'
-
-
-class TestRegistry:
-    """A session that changes dascore's registry, before dasrust's import
-    or after the core's first answers, gets dascore's answers: each change
-    in its own process.
-    """
-
-    @pytest.mark.parametrize(
-        ("before", "after", "expr"),
-        [
-            ("", 'ureg.define("nanostrain = 1e-9 * strain = nstrain")', NSTRAIN),
-            ("", 'ureg.formatter.default_format = "~P"', SPELLED),
-            ("", 'ureg.default_system = "cgs"', f"{SIMPLEST}.values.tolist()"),
-            ("", 'ureg.default_system = "cgs"', f"{SIMPLEST}.unit_str"),
-            ("", "ureg.auto_reduce_dimensions = True", REDUCED),
-            ("", 'ureg.define("count = 2 * radian")', f"{COUNTED}.values.tolist()"),
-            ("", 'ureg.define("@alias meter = kilometers")', f"{ALIASED}.unit_str"),
-            (
-                "",
-                'ureg.define("@alias meter = kilometers")',
-                f"{ALIASED}.convert_units('m').values.tolist()",
-            ),
-            ('ureg.define("count = 2 * radian")', "", f"{COUNTED}.values.tolist()"),
-            ('ureg.define("@alias meter = kilometers")', "", f"{ALIASED}.unit_str"),
-            ("", 'ureg.preprocessors.append(lambda s: s.replace("k", ""))', REDUCED),
-            ("", MADE_ALIAS, NANOMETERS),
-            (MADE_ALIAS, "", NANOMETERS),
-            ("", CENTIMETERS, f"{SIMPLEST}.unit_str"),
-            ("", CENTIMETERS, f"{SIMPLEST}.values.tolist()"),
-        ],
-    )
-    def test_a_change_is_followed(self, before, after, expr):
-        """The answer dasrust gives after the change is dascore's."""
-        script = CHANGED.format(before=before, after=after, expr=expr)
-        out = subprocess.run(
-            [sys.executable, "-c", script], capture_output=True, text=True, check=True
-        )
-        ours, theirs = out.stdout.splitlines()
-        assert ours == theirs
-
-    @pytest.mark.parametrize(
-        ("before", "after", "on"),
-        [
-            ("", "", True),
-            ("", 'ureg.define("count = 2 * radian")', True),
-            ("", 'ureg.formatter.default_format = "~P"', False),
-            ("", 'ureg.formatter.locale = "fr_FR"', False),
-            ("", 'ureg.default_system = "cgs"', False),
-            ("", "ureg.auto_reduce_dimensions = True", False),
-            ("", "ureg.autoconvert_to_preferred = True", False),
-            ("", "ureg.force_ndarray = True", False),
-            ("", "ureg.force_ndarray_like = True", False),
-            ("", "ureg.case_sensitive = False", False),
-            ("", "ureg.preprocessors.append(str.strip)", False),
-            ("", "ureg.preprocessors[3] = str.strip", False),
-            ("", "ureg.formatter.default_sort_func = None", False),
-            ("", CONTEXT, False),
-            ("", 'ureg.define("blip = 2 * m")', False),
-            ('ureg.define("count = 2 * radian")', "", False),
-            ('ureg.define("blip = 2 * m")', "", False),
-        ],
-    )
-    def test_a_change_turns_the_core_off(self, before, after, on):
-        """Any setting that is not dascore's, a context's redefinitions, or
-        a definition made before dasrust's import or one not as pint makes
-        it as it parses, leaves every answer to dascore; a redefinition
-        after leaves the answers that read it.
-        """
-        script = (
-            "import warnings; warnings.simplefilter('ignore')\n"
-            "import dascore.units as du; ureg = du.get_registry()\n"
-            f"{before}\n"
-            "from dasrust import _engine\n"
-            "_engine.units_core('spelled', 'km/s', gated=True)\n"
-            f"{after}\n"
-            "print(_engine.units_core('on'))\n"
-            "print(_engine.units_core('spelled', 'count', gated=True))\n"
-        )
-        out = subprocess.run(
-            [sys.executable, "-c", script], capture_output=True, text=True, check=True
-        )
-        status, counted = out.stdout.splitlines()
-        assert status == str((True, on))
-        assert counted == ("(True, 'count')" if on and not after else "(False, None)")
-
-
-class TestGate:
-    """The core answers only under the releases its table is of."""
-
-    def test_on_under_the_releases(self):
-        """Under pint 0.26.2 and the pinned dascore the core answers."""
-        assert _engine.units_core("on") == (True, True)
-
-    @pytest.mark.parametrize(
-        "change",
-        [
-            "pint.__version__ = '0.25.0'",
-            "del pint.__version__",
-            "dascore.__version__ = '1.0.0'",
-        ],
-    )
-    def test_off_under_other_releases(self, change):
-        """Under another pint or dascore every string goes to dascore,
-        silently but for the reader warning another dascore gives.
-        """
-        script = (
-            "import warnings; warnings.simplefilter('ignore');"
-            f"import pint, dascore; {change};"
-            "from dasrust import _engine; print(_engine.units_core('on'))"
-        )
-        out = subprocess.run(
-            [sys.executable, "-c", script], capture_output=True, text=True, check=True
-        )
-        assert out.stdout.strip() == "(True, False)"
-
-    def test_deviation_tests_hold_under_another_pint(self, tmp_path):
-        """Under another pint the units deviations are dascore's answers,
-        and their tests say so.
-        """
-        args = ["-q", "-p", "no:cacheprovider", "--basetemp", str(tmp_path)]
-        args.append("tests/core/test_deviations.py::TestUnits")
-        script = (
-            "import sys, pint; pint.__version__ = '0.25.0'; import pytest;"
-            f"sys.exit(pytest.main({args!r}))"
-        )
-        root = Path(__file__).parents[2]
-        out = subprocess.run(
-            [sys.executable, "-c", script], cwd=root, capture_output=True, text=True
-        )
-        assert out.returncode == 0, out.stdout[-2000:]

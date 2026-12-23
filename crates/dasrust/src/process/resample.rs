@@ -13,7 +13,7 @@ use dasrust_core::kernels::{lanes, spectral};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::update::{Update, cut, drop_associated, update};
-use dasrust_core::units::{bounds, registry::Reads};
+use dasrust_core::units::bounds;
 use dasrust_core::values::tolerance::NS_PER_S;
 use dasrust_core::values::{Column, DType, Frac, Num, TimeTy};
 
@@ -292,8 +292,7 @@ fn period(coord: &NumericCoord, dim: &str, to: &Amount) -> Result<Num> {
             let given = Some((number, text));
             // a period is one over a frequency in one over its units
             let inverse = coord.units.as_ref().map(|units| format!("1/({units})"));
-            let read =
-                bounds::inverted([given, None], inverse.as_deref(), "", &mut Reads::default());
+            let read = bounds::inverted([given, None], inverse.as_deref(), "");
             let [low, high] = read.ok_or_else(|| pints_along("a period", dim))??;
             low.or(high).expect("a bound is given")
         }

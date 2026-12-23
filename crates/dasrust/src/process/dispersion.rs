@@ -11,7 +11,7 @@ use dasrust_core::kernels::phase_shift as kernel;
 use dasrust_core::manager::build::Input;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::{CoordManager, Entry};
-use dasrust_core::units::{self, bounds, num::Num as Number, registry::Reads};
+use dasrust_core::units::{self, bounds, num::Num as Number};
 use dasrust_core::values::text::py_list;
 use dasrust_core::values::{Column, DType};
 
@@ -407,12 +407,12 @@ fn places(
         let Some(units) = units else {
             return Ok(number.float());
         };
-        let read = bounds::converted((number, units), Some("m"), &mut Reads::default());
+        let read = bounds::converted((number, units), Some("m"));
         Ok(read.ok_or_else(|| pints_along("a place", dim))??.float())
     };
     let units = coord.units.as_deref();
     if let Some(units) = units {
-        let read = units::times(Number::Int(1), units, &mut Reads::default());
+        let read = units::times(Number::Int(1), units);
         let (_, read) = read.ok_or_else(|| pints_along("the places", dim))?;
         if read.is_empty() {
             let message =

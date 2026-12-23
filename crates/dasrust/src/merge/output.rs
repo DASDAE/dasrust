@@ -17,7 +17,7 @@ use dasrust_core::manager::build::{Input, get_coord_manager};
 use dasrust_core::manager::{CoordManager, Entry};
 use dasrust_core::plan::output::{Conflict, Member};
 use dasrust_core::relation::defs::Bound;
-use dasrust_core::units::{self, registry::Reads};
+use dasrust_core::units::{self};
 
 use super::grid::{self, Regrid};
 use super::{attrs, labels};
@@ -125,7 +125,7 @@ fn one_quantity(a: &str, b: &str) -> bool {
     }
     // the core reads units of magnitude one, so the factor alone decides;
     // units it reads alike need none
-    match units::factors(Some(a), Some(b), &mut Reads::default()) {
+    match units::factors(Some(a), Some(b)) {
         Some(Some([mult, add, then])) => (mult.float() + add.float()) * then.float() == 1.0,
         Some(None) => true,
         None => false,

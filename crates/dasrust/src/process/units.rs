@@ -1,6 +1,6 @@
 //! The data units an operation along dimensions leaves.
 
-use dasrust_core::units::{joined, registry::Reads};
+use dasrust_core::units::joined;
 
 use crate::attrs::{Attrs, Value};
 use crate::error::{Error, Result};
@@ -25,7 +25,7 @@ pub(super) fn pints_along(what: &str, dim: &str) -> Error {
 pub(super) fn with_units(attrs: &Attrs, over: bool, others: &[&str]) -> Result<Attrs> {
     match attrs.get("data_units") {
         Some(Value::Str(held)) if !held.is_empty() && !others.is_empty() => {
-            let made = joined(held, over, others, &mut Reads::default());
+            let made = joined(held, over, others);
             let made = made.ok_or_else(|| pints(held))?;
             Ok(attrs.restated("data_units", made.into()))
         }

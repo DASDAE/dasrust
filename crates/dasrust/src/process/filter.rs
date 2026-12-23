@@ -4,8 +4,8 @@ use dasrust_core::error::Kind;
 use dasrust_core::kernels::design::{self, butterworth};
 use dasrust_core::kernels::filter::Sections;
 use dasrust_core::kernels::lanes;
+use dasrust_core::units::bounds;
 use dasrust_core::units::num::Num;
-use dasrust_core::units::{bounds, registry::Reads};
 use dasrust_core::values::text::py_float;
 
 use super::amount::{Amount, Band};
@@ -135,7 +135,7 @@ impl Patch {
         }
         let given = given.map(|end| end.map(|(n, units)| (n, units.unwrap_or("dimensionless"))));
         let to = self.coords().coord(dim)?.units().map(|u| &**u);
-        let limits = bounds::inverted(given, to, dim, &mut Reads::default());
+        let limits = bounds::inverted(given, to, dim);
         Ok(limits.ok_or_else(|| pints_along("a filter", dim))??)
     }
 }

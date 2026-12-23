@@ -17,7 +17,7 @@ use dasrust_core::kernels::{lanes, tapers};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::build::Input;
 use dasrust_core::manager::reshape::{disassociate, nested};
-use dasrust_core::units::{joined, num::Num as Number, registry::Reads};
+use dasrust_core::units::{joined, num::Num as Number};
 use dasrust_core::values::{Column, DType, IntTy, Num};
 use ndarray::IxDyn;
 
@@ -431,7 +431,7 @@ fn unstacked(coords: &CoordManager, dim: &str, labels: Coord) -> Result<CoordMan
 /// One over a dimension's units (`invert_quantity`).
 fn units_over(units: Option<&str>) -> Result<Option<Arc<str>>> {
     let over = |units: &str| {
-        let made = joined("1", true, &[units], &mut Reads::default());
+        let made = joined("1", true, &[units]);
         made.map(Arc::from).ok_or_else(|| pints(units))
     };
     units.map(over).transpose()

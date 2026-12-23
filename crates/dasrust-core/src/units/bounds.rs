@@ -4,7 +4,7 @@
 //! periods or wavelengths turned into them.
 
 use super::num::Num::{self, Int};
-use super::registry::{Reads, Unit};
+use super::registry::Unit;
 use super::root::{self, convert};
 use super::terms::Terms;
 use super::{lex, print, tree};
@@ -22,18 +22,17 @@ pub fn inverted(
     [low, high]: [Option<Given>; 2],
     to: Option<&str>,
     dim: &str,
-    reads: &mut Reads,
 ) -> Option<Result<[Option<Num>; 2]>> {
     let Some(to_text) = to else {
         let msg = "Cannot use units on dimension {} because it has no units.";
         return Some(Err(err!(Unit, msg, dim)));
     };
-    let to = tree::evaluate(&lex::tokens(to_text)?, reads)?;
+    let to = tree::evaluate(&lex::tokens(to_text)?)?;
     if !to.magnitude.same(Int(1)) {
         let msg = "to_unit must be a unit of magnitude 1, got {}";
         return Some(Err(err!(Unit, msg, to_text)));
     }
-    let (low, high) = (read(low, reads)?, read(high, reads)?);
+    let (low, high) = (read(low)?, read(high)?);
     if let (Some(low), Some(high)) = (&low, &high)
         && !low.1.same(&high.1)
     {
@@ -45,7 +44,7 @@ pub fn inverted(
     let mut swapped = false;
     for (bound, out) in [low, high].into_iter().zip(&mut out) {
         let Some(bound) = bound else { continue };
-        match one(bound, &to.units, reads)? {
+        match one(bound, &to.units)? {
             Ok((value, flipped)) => {
                 *out = Some(value);
                 swapped |= flipped;
@@ -61,52 +60,52 @@ pub fn inverted(
 
 /// A quantity as a number of `1 / to`, one of `to` itself inverted
 /// (`get_inverted_quant`). None where the core leaves a unit to pint.
-pub fn inverse(given: Given, to: &str, reads: &mut Reads) -> Option<Result<Num>> {
-    let to = tree::evaluate(&lex::tokens(to)?, reads)?;
+pub fn inverse(given: Given, to: &str) -> Option<Result<Num>> {
+    let to = tree::evaluate(&lex::tokens(to)?)?;
     if !to.magnitude.same(Int(1)) {
         return None;
     }
-    let given = read(Some(given), reads)??;
+    let given = read(Some(given))??;
     if given.1.0.is_empty() {
         // dascore shows the units here as the quantity it reads them as
         return bare(&given, shown(&(Int(1), to.units))?);
     }
-    Some(one(given, &to.units, reads)?.map(|(value, _)| value))
+    Some(one(given, &to.units)?.map(|(value, _)| value))
 }
 
 type Read = (Num, Terms<Unit>);
 
 /// The quantity a number of units makes.
-fn read(given: Option<Given>, reads: &mut Reads) -> Option<Option<Read>> {
+fn read(given: Option<Given>) -> Option<Option<Read>> {
     let Some((number, text)) = given else {
         return Some(None);
     };
-    let units = tree::evaluate(&lex::tokens(text)?, reads)?;
+    let units = tree::evaluate(&lex::tokens(text)?)?;
     Some(Some((number.mul(units.magnitude)?, units.units)))
 }
 
 /// A bound as a number of `1 / to`, and whether it was one of `to` itself
 /// (`get_inverted_quant`).
-fn one((value, units): Read, to: &Terms<Unit>, reads: &mut Reads) -> Option<Result<(Num, bool)>> {
+fn one((value, units): Read, to: &Terms<Unit>) -> Option<Result<(Num, bool)>> {
     if units.0.is_empty() {
         return bare(&(value, units), print::pint_str(to)?);
     }
     let target = Terms::default().div(to)?;
-    let flipped = root::dims(&units, reads)?.same(&root::dims(to, reads)?);
+    let flipped = root::dims(&units)?.same(&root::dims(to)?);
     let (value, units) = match flipped {
         true if value.is_zero() => return Some(Err(err!(ZeroDivision, "float division by zero"))),
         true => (Int(1).div(value)?, Terms::default().div(&units)?),
         false => (value, units),
     };
-    Some(match mismatch(&units, &target, reads)? {
+    Some(match mismatch(&units, &target)? {
         Some(refused) => Err(refused),
-        None => Ok((convert(value, &units, &target, reads)?, flipped)),
+        None => Ok((convert(value, &units, &target)?, flipped)),
     })
 }
 
 /// pint's refusal of converting units of one dimensionality to another's.
-fn mismatch(units: &Terms<Unit>, to: &Terms<Unit>, reads: &mut Reads) -> Option<Option<Error>> {
-    let (from, into) = (root::dims(units, reads)?, root::dims(to, reads)?);
+fn mismatch(units: &Terms<Unit>, to: &Terms<Unit>) -> Option<Option<Error>> {
+    let (from, into) = (root::dims(units)?, root::dims(to)?);
     if from.same(&into) {
         return Some(None);
     }
@@ -124,8 +123,8 @@ fn mismatch(units: &Terms<Unit>, to: &Terms<Unit>, reads: &mut Reads) -> Option<
 /// A quantity as a number of the units `to` (`convert_units`); None where
 /// the core leaves a unit to pint, and dascore's refusals otherwise. A
 /// quantity of no units is a number of any.
-pub fn converted(given: Given, to: Option<&str>, reads: &mut Reads) -> Option<Result<Num>> {
-    let (value, units) = read(Some(given), reads)??;
+pub fn converted(given: Given, to: Option<&str>) -> Option<Result<Num>> {
+    let (value, units) = read(Some(given))??;
     if units.0.is_empty() {
         return Some(Ok(value));
     }
@@ -133,18 +132,18 @@ pub fn converted(given: Given, to: Option<&str>, reads: &mut Reads) -> Option<Re
         let msg = "Cannot convert units to_units are not specified";
         return Some(Err(err!(Unit, msg)));
     };
-    let target = tree::evaluate(&lex::tokens(to)?, reads)?;
+    let target = tree::evaluate(&lex::tokens(to)?)?;
     if !target.magnitude.same(Int(1)) {
         return None;
     }
     if units.same(&target.units) {
         return Some(Ok(value));
     }
-    if let Some(refused) = mismatch(&units, &target.units, reads)? {
+    if let Some(refused) = mismatch(&units, &target.units)? {
         return Some(Err(refused));
     }
     // dascore's last factor is a quotient, so a converted int is a float
-    let value = convert(value, &units, &target.units, reads)?;
+    let value = convert(value, &units, &target.units)?;
     Some(Ok(Num::Float(value.float())))
 }
 
@@ -165,7 +164,7 @@ mod tests {
     use Num::Float;
 
     fn bounds(low: Option<Given>, high: Option<Given>, to: &str) -> Result<[Option<f64>; 2]> {
-        let out = inverted([low, high], Some(to), "time", &mut Reads::default());
+        let out = inverted([low, high], Some(to), "time");
         out.expect("units the core reads")
             .map(|b| b.map(|n| n.map(Num::float)))
     }
@@ -183,7 +182,7 @@ mod tests {
 
     #[test]
     fn one_quantity_is_inverted_alone() {
-        let one = |given, to| inverse(given, to, &mut Reads::default());
+        let one = |given, to| inverse(given, to);
         let value = |given, to| one(given, to).unwrap().unwrap().float();
         assert_eq!(value((Int(60), "Hz"), "s"), 60.0);
         assert_eq!(value((Int(5), "m"), "m"), 0.2);
@@ -195,7 +194,7 @@ mod tests {
 
     #[test]
     fn a_quantity_is_converted_to_the_coordinates_units() {
-        let to = |n, units, to| converted((n, units), to, &mut Reads::default()).unwrap();
+        let to = |n, units, to| converted((n, units), to).unwrap();
         assert!(to(Int(15), "m", Some("m")).unwrap().identical(Int(15)));
         assert!(
             to(Int(2), "km", Some("m"))

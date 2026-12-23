@@ -124,12 +124,11 @@ fn layout<'a>(items: impl Iterator<Item = (&'a str, Num)>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::super::lex::tokens;
-    use super::super::registry::Reads;
     use super::super::tree::evaluate;
     use super::*;
 
     fn spell(text: &str) -> Option<String> {
-        spelled(&evaluate(&tokens(text)?, &mut Reads::default())?.units)
+        spelled(&evaluate(&tokens(text)?)?.units)
     }
 
     #[test]

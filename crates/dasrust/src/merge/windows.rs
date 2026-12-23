@@ -5,7 +5,7 @@
 use dasrust_core::coords::select::seconds;
 use dasrust_core::error::{Arg, Error as CoreError, Kind, Result as CoreResult};
 use dasrust_core::plan::chunk::{Length, PartInfo};
-use dasrust_core::units::{self, num::Num as Number, registry::Reads};
+use dasrust_core::units::{self, num::Num as Number};
 use dasrust_core::values::Num;
 use dasrust_core::values::text::{py_float, py_repr};
 
@@ -122,7 +122,7 @@ fn in_seconds(amount: &Amount) -> f64 {
 
 /// Whether units are those of data: bytes, bits and their multiples.
 fn is_data_size(text: &str) -> bool {
-    let base = units::simplest(Some(text), &mut Reads::default());
+    let base = units::simplest(Some(text));
     base.flatten().as_deref() == Some("bit")
 }
 
@@ -130,9 +130,8 @@ fn is_data_size(text: &str) -> bool {
 /// of others, one's offset of no account (20 degC are 36 degF); None where
 /// they are not of one dimension.
 fn scaled(number: Number, from: &str, to: &str) -> Option<f64> {
-    let mut reads = Reads::default();
-    let (number, from) = units::times(number, from, &mut reads)?;
-    Some(match units::factors(Some(&from), Some(to), &mut reads)? {
+    let (number, from) = units::times(number, from)?;
+    Some(match units::factors(Some(&from), Some(to))? {
         None => number.float(),
         Some([mult, _, then]) => number.float() * mult.float() * then.float(),
     })
@@ -165,7 +164,7 @@ fn length(amount: &Amount, dim: &str, part: &PartInfo<'_>) -> Result<Length, Unr
         Unread::Refused(CoreError::text(kind, message))
     };
     let refused = |why| of_kind(Kind::Unit, why);
-    let Some(base) = units::simplest(Some(text), &mut Reads::default()) else {
+    let Some(base) = units::simplest(Some(text)) else {
         return Err(Unread::Pint(format!(
             "a length in {text:?}, which pint reads"
         )));

@@ -8,7 +8,7 @@
 use dasrust_core::coords::string::StringCoord;
 #[cfg(feature = "spool")]
 use dasrust_core::plan::output::Conflict;
-use dasrust_core::units::{self, num::Num, registry::Reads};
+use dasrust_core::units::{self, num::Num};
 use dasrust_core::values::Column;
 use dasrust_core::values::ids::hash_array;
 use dasrust_core::values::ids::read::derive;
@@ -105,7 +105,7 @@ pub(crate) fn update_operation(params: &[(String, Value)]) -> String {
 /// A unit string as the quantity it reads as, empty text none, and as text
 /// where the units core leaves it to pint.
 fn quantity_json(text: &str) -> Json {
-    let (magnitude, units) = match units::encoded(text, &mut Reads::default()) {
+    let (magnitude, units) = match units::encoded(text) {
         Some(Some(read)) => read,
         Some(None) => return Json::Null,
         None => return Json::str(text),
@@ -176,16 +176,17 @@ pub(crate) fn regrid_operation(
 /// would not read back as them.
 #[cfg(feature = "spool")]
 pub(crate) fn grid_quantity(text: &str) -> Option<Json> {
-    let reads = &mut Reads::default();
-    if let Some(spelled) = units::spelled(text, reads) {
+    if let Some(spelled) = units::spelled(text) {
         return Some(spelled.map_or(Json::Null, |s| quantity_json(&s)));
     }
     let (number, rest) = text.split_once(' ')?;
     let number = literal(number)?;
-    let Some(Some(spelling)) = units::spelling(rest, reads) else {
+    let Some(Some(spelled)) = units::spelled(rest) else {
         return None;
     };
-    let Some(Some((one, symbols))) = units::encoded(rest, reads).filter(|_| spelling.back) else {
+    let Some(Some((one, symbols))) =
+        units::encoded(rest).filter(|_| units::identical(&spelled, rest))
+    else {
         return None;
     };
     let magnitude = num_json(number.mul(one)?);

@@ -242,12 +242,11 @@ def _transposed_spectrum(dc):
 
 @pytest.fixture(scope="module")
 def stored(tmp_path_factory):
-    """DASDAE files of a record, a cube, a silent cube and a spectrum, by name."""
+    """DASDAE files of a record, a silent cube and a spectrum, by name."""
     folder = tmp_path_factory.mktemp("cm1_kernels")
     out = {}
     for name, make in (
         ("record", _record),
-        ("cube", _cube),
         ("silence", lambda dc: _cube(dc).new(data=np.zeros((4, 5, 30)))),
         ("spectrum", _transposed_spectrum),
     ):
@@ -259,7 +258,6 @@ def stored(tmp_path_factory):
 # each a file, and a call on its patch; a spool's patches on dasrust chain
 # their steps onto the unread data
 CHAINED = {
-    "sobel across three axes": ("cube", lambda p: p.sobel_filter("distance")),
     "hampel of whole windows, then a mean": (
         "record",
         lambda p: p.hampel_filter(time=5, approximate=False, **S).mean("distance"),

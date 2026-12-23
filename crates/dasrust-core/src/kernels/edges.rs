@@ -1,6 +1,5 @@
 //! Where a neighbourhood filter reads a sample past an axis's end
-//! (`Patch.median_filter`, `gaussian_filter`, `sobel_filter`,
-//! `savgol_filter`): the boundary modes of dascore's filters, each mapping
+//! (`Patch.median_filter`, `gaussian_filter`, `savgol_filter`): the boundary modes of dascore's filters, each mapping
 //! a place before or after the axis to the sample it reads, or to the
 //! constant, as scipy's filters map them.
 

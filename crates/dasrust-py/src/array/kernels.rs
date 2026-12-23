@@ -87,10 +87,6 @@ pub enum Op {
     Aggregate,
     /// The median of each lane taken out.
     Demedian,
-    /// `pow_coord`'s curves, where one varies along the last axis.
-    PowCoord,
-    /// The Sobel gradient's correlations, a step of a chain only.
-    Sobel,
     /// Spectral whitening.
     Whiten,
     /// Correlation with sources among the traces.
@@ -116,7 +112,7 @@ pub enum Op {
 }
 
 /// The operations the engine computes, by the processor's own method tag.
-pub const OPS: [(&str, Op); 62] = [
+pub const OPS: [(&str, Op); 61] = [
     ("detrend", Op::Detrend),
     ("demean", Op::Demean),
     ("standardize", Op::Standardize),
@@ -152,13 +148,12 @@ pub const OPS: [(&str, Op); 62] = [
     ("taper_range", Op::Gain),
     ("line_mute", Op::Gain),
     ("slope_mute", Op::Gain),
-    ("pow_coord", Op::PowCoord),
+    ("pow_coord", Op::Gain),
     ("median_filter", Op::Median),
     ("gaussian_filter", Op::Gaussian),
     ("savgol_filter", Op::Savgol),
     ("hampel_filter", Op::Hampel),
     ("notch_filter", Op::Notch),
-    ("sobel_filter", Op::Sobel),
     ("whiten", Op::Whiten),
     ("correlate", Op::Correlate),
     ("correlate_shift", Op::CorrelateShift),
@@ -248,14 +243,6 @@ pub fn step_of(
     };
     let along =
         |op: Along| -> PyResult<Option<Step>> { Ok(Some(Step::Along { axis: axis()?, op })) };
-    // a roll is a chain step along the last axis only: along another it
-    // tied or lost to numpy's (chained against split, 0.99-1.29 of its time
-    // at one thread, 0.94-1.03 at sixteen)
-    let roll = |shift: i64| -> PyResult<Option<Step>> {
-        let axis = axis()?;
-        let op = Along::Roll(shift);
-        Ok((axis + 1 == ndim).then_some(Step::Along { axis, op }))
-    };
     match op {
         Op::Demean => along(Along::Demean),
         Op::Standardize => along(Along::Standardize),
@@ -357,7 +344,7 @@ pub fn step_of(
         Op::Roll => {
             let shift = plan.get_item("shift")?.expect("a shift").extract::<i64>();
             match shift {
-                Ok(shift) => roll(shift),
+                Ok(shift) => along(Along::Roll(shift)),
                 Err(_) => Ok(None),
             }
         }
@@ -383,15 +370,13 @@ pub fn step_of(
             Ok(value.map(|value| Step::Pad { widths, value }))
         }
         Op::Gain => gains_of(plan),
-        Op::PowCoord => Ok(gains_of(plan)?.filter(along_last)),
-        Op::Sobel => sobel_of(processor, plan, ndim),
         Op::Whiten => whiten_of(processor, plan),
         Op::Correlate => correlate_of(plan),
         Op::CorrelateShift => {
             let step = plan.get_item("step")?.expect("a step");
             // without the division, numpy's roll by half the lags
             if step.is_none() {
-                return roll((shape[axis()?] / 2) as i64);
+                return along(Along::Roll((shape[axis()?] / 2) as i64));
             }
             // a step of the data's float (dascore's `_operand`); any other
             // promotes them, numpy's
@@ -842,49 +827,6 @@ fn gains_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
         gains.push(held);
     }
     Ok(Some(Step::Gain(Gains { gains, wide })))
-}
-
-/// Whether a gain varies along the last axis. Curves along the others alone
-/// (`pow_coord` along distance) chained tie with the chain split at them
-/// (1.01-1.02 of its time at one thread), so they are numpy's.
-fn along_last(step: &Step) -> bool {
-    let Step::Gain(gains) = step else {
-        return false;
-    };
-    (gains.gains.iter()).any(|g| g.shape().last().is_some_and(|&n| n > 1))
-}
-
-/// The engine's step for `sobel_filter`, a step of a chain only: scipy's
-/// `sobel`, the difference `[-1, 0, 1]` along the plan's axis, then the
-/// smoothing `[1, 2, 1]` along each other axis in turn, in one boundary
-/// mode. Along the last axis it is scipy's: chained, the run took 1.13-1.15
-/// of the chain split at it at one thread (0.93-0.94 along the first).
-fn sobel_of(
-    processor: &Bound<'_, PyAny>,
-    plan: &Bound<'_, PyDict>,
-    ndim: usize,
-) -> PyResult<Option<Step>> {
-    let Some((mode, cval)) = mode_of(processor)? else {
-        return Ok(None);
-    };
-    let axis: usize = plan.get_item("axis")?.expect("an axis").extract()?;
-    if axis + 1 >= ndim {
-        return Ok(None);
-    }
-    let pass = |axis: usize, weights: Vec<f64>| Correlation {
-        axis,
-        weights,
-        mode,
-        cval,
-        ends: None,
-    };
-    let mut passes = vec![pass(axis, vec![-1.0, 0.0, 1.0])];
-    passes.extend(
-        (0..ndim)
-            .filter(|&a| a != axis)
-            .map(|a| pass(a, vec![1.0, 2.0, 1.0])),
-    );
-    Ok(Some(Step::Correlate(passes)))
 }
 
 /// The engine's step for `whiten` of real data along one axis: dascore's
@@ -1770,9 +1712,7 @@ impl Kernel {
                 Bound::new(py, Array::of_pending(next, dims, descr))?.into_any(),
             ));
         }
-        // the Sobel gradient's two short correlations lose to scipy's on
-        // values made (1.23-1.37 of its time at one thread)
-        if !step.eager(float) || matches!(self.op, Op::Sobel) {
+        if !step.eager(float) {
             return Ok(None);
         }
         let dense = me.dense(py)?;

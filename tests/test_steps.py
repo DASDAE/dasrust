@@ -52,9 +52,6 @@ STEPS = {
 CHAIN_ONLY = {n for n in STEPS if n.startswith(("taper", "roll", "abs"))}
 CHAIN_ONLY |= {"decimate_unfiltered", "decimate_distance"}
 CHAIN_ONLY |= {n for n in STEPS if n.startswith("correlate_shift_unweighted")}
-# Rolls along any axis but the last are numpy's, chained too: they tied or
-# lost to it there.
-ROLLS_ACROSS = {"roll_distance", "correlate_shift_unweighted_distance"}
 # The steps the engine runs only along lanes that lie end to end in memory;
 # derivatives, tapers and rolls run a row at a time along any other.
 CONTIGUOUS = {n for n in STEPS if n.startswith("definite")}
@@ -307,10 +304,6 @@ class TestChained:
             return
         assert got.dtype == expected.dtype
         np.testing.assert_array_equal(got, expected)
-        if name in ROLLS_ACROSS:
-            assert after["bridged"] - before["bridged"] == 1
-            assert after["computed"] == before["computed"]
-            return
         ran = name not in CONTIGUOUS or lies(name)
         assert (after["computed"] > before["computed"]) == ran
         assert after["runs"] - before["runs"] == 1

@@ -1,5 +1,5 @@
 //! Correlations with weights along one axis (`Patch.gaussian_filter`,
-//! `sobel_filter`, `savgol_filter`), as scipy's `correlate1d` runs them:
+//! `savgol_filter`), as scipy's `correlate1d` runs them:
 //! each lane read into a line of float64 extended by the boundary mode, each
 //! output the weighted sum in scipy's order (paired about the middle for
 //! symmetric and antisymmetric weights, else from the first weight but

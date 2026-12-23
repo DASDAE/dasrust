@@ -135,7 +135,7 @@ class TestExact:
         matches(call, deep(dascore), deep(dasrust))
 
     def test_sobel_is_scipys(self):
-        """The Sobel gradient's two short correlations lose to scipy's at one thread."""
+        """The Sobel gradient is scipy's, which is as quick."""
         call = lambda p: p.sobel_filter("time")  # noqa: E731
         matches(call, record(dascore, "float64"), record(dasrust, "float64"), run=False)
 
@@ -268,12 +268,9 @@ class TestChained:
         np.testing.assert_array_equal(values, expected)
 
     @pytest.mark.parametrize("mode", ["reflect", "nearest", "constant", "wrap"])
-    def test_sobel_along_distance(self, record_file, mode):
-        """The Sobel gradient along distance chains, bit for bit; along time
-        (the last axis) it is scipy's, the chain split at it, as it lost there.
-        """
-        steps = {"distance": (1, 3, 0), "time": (2, 2, 1)}
-        for dim, counts in steps.items():
+    def test_sobel_splits_the_chain(self, record_file, mode):
+        """The Sobel gradient is scipy's, the chain split at it."""
+        for dim in ("distance", "time"):
 
             def call(patch):
                 demeaned = patch.detrend("time", type="constant")
@@ -284,7 +281,7 @@ class TestChained:
             after = {
                 k: v - before[k] for k, v in dasrust._engine.kernel_counts().items()
             }
-            assert (after["runs"], after["computed"], after["bridged"]) == counts
+            assert (after["runs"], after["computed"], after["bridged"]) == (2, 2, 1)
             expected = call(dascore.spool(record_file)[0]).data
             assert values.dtype == expected.dtype
             np.testing.assert_array_equal(values, expected)

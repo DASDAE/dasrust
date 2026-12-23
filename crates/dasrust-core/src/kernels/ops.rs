@@ -235,8 +235,7 @@ pub enum Step {
     Gain(Gains),
     /// Each sample's neighbourhood median (`median_filter`).
     Median(Median),
-    /// Correlations along axes in turn (`gaussian_filter`, `sobel_filter`,
-    /// `savgol_filter`).
+    /// Correlations along axes in turn (`gaussian_filter`, `savgol_filter`).
     Correlate(Vec<Correlation>),
     /// Outliers replaced by their neighbourhood's median (`hampel_filter`).
     Hampel(Hampel),

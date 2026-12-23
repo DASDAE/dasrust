@@ -177,6 +177,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     const MINUTE: Duration = Duration::from_secs(60);
 
     #[cfg(target_os = "linux")]

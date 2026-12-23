@@ -524,6 +524,48 @@ fn neighbours_that_drift_apart_are_not_joined() {
 
 #[cfg(feature = "spool")]
 #[test]
+fn members_of_one_recorder_are_read_back_alike_in_any_order() {
+    let dir = Dir::new();
+    let path = dir.file("out.mseed");
+    let count = 200_000;
+    let drifted = losing(20, START, count);
+    // a clock set right where the other ends, which cannot state another rate
+    let ends = times(&drifted).last().unwrap() + 10_000_200;
+    let kept = losing(0, ends, count);
+    // a recording and its end, which alone has no step fitted, of samples
+    // that all fit one record
+    let step = hz(100) * Ratio::new(1_000_020, 1_000_000);
+    let flat = stating(trace(vec![7i32; count], A, START, step), 100.0);
+    let part = |from, to| {
+        let part = Samples::Range(Some(from), Some(to));
+        flat.iselect(&[("time", part)]).unwrap()
+    };
+    // the rate of labels, which one of the first states, is of seven digits in
+    // version 2
+    let pieces = [part(0, 199_000), part(199_000, count as i64)];
+    for (members, version, most) in [
+        (&[drifted.clone(), kept.clone()], 2, 200_000),
+        (&[drifted, kept], 3, 1_000),
+        (&pieces, 2, 1_000),
+        (&pieces, 3, 1_000),
+    ] {
+        let given = members.each_ref().map(times).concat();
+        let [there, back] = [[0, 1], [1, 0]].map(|order| {
+            let spool = dasrust::Spool::new(order.map(|k| members[k].clone())).unwrap();
+            let options = Mseed::default().version(version).record_length(4096);
+            spool.write_mseed(&path, &options).unwrap();
+            let mut read = read(&path).unwrap();
+            read.sort_by_key(|p| times(p)[0]);
+            read.iter().flat_map(times).collect::<Vec<i64>>()
+        });
+        assert_eq!(there, back);
+        let off = apart(&there, &given);
+        assert!(off <= most, "{off} ns off in version {version}");
+    }
+}
+
+#[cfg(feature = "spool")]
+#[test]
 fn members_of_a_rounded_rate_keep_their_place_joined() {
     let dir = Dir::new();
     let path = dir.file("out.mseed");

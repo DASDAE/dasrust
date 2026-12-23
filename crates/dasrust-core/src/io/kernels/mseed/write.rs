@@ -64,8 +64,6 @@ pub enum Numbers<'a> {
 pub struct Trace<'a> {
     pub source_id: &'a str,
     pub publication: u8,
-    /// The rate in Hz its recorder stated, where that is known.
-    pub rate: Option<f64>,
     pub times: &'a Times<'a>,
     pub samples: &'a Numbers<'a>,
 }
@@ -292,17 +290,29 @@ impl Numbers<'_> {
     }
 }
 
-/// The stretches of records a file was written of, as it is read.
-#[derive(Default)]
-pub struct Stretches {
-    read: Runs,
-    /// Each stretch as it was to be written, in the file's order.
-    made: Vec<Made>,
-    /// The file's bytes so far.
-    written: u64,
+/// Where a trace lies in time, whose it is, and the rate in Hz its recorder
+/// stated, where that is known: all that the rate its records state depends
+/// on, told of every trace of a file before the first is written.
+#[derive(Clone, Debug)]
+pub struct Stretch {
+    pub source_id: String,
+    pub rate: Option<f64>,
+    /// The time of its first sample.
+    pub start: i64,
+    pub count: u64,
+    /// In seconds.
+    pub step: Frac,
+}
+
+impl Stretch {
+    /// How long so many of its samples last, in nanoseconds.
+    fn lasts(&self, count: u64) -> f64 {
+        self.step.to_f64() * NS_PER_S as f64 * count as f64
+    }
 }
 
 /// The rate a trace's records state.
+#[derive(Clone, Copy, Debug)]
 struct Stated {
     /// In Hz.
     rate: f64,
@@ -313,57 +323,103 @@ struct Stated {
     fitted: bool,
 }
 
-/// Where a stretch lies in its file, whose it is, the rate its records
-/// state, the time of its first sample as its trace has it, its samples and
-/// the step in seconds of its trace.
+/// A stretch of a file, the rate its records state and where they start in
+/// the file, past its end until they are written.
 struct Made {
-    source_id: String,
-    rate: f64,
+    told: Stretch,
+    stated: Stated,
     offset: u64,
-    start: i64,
-    count: u64,
-    step: Frac,
+}
+
+/// The stretches of records a file is written of, as it is read.
+#[derive(Default)]
+pub struct Stretches {
+    read: Runs,
+    /// Each stretch, in the file's order.
+    made: Vec<Made>,
+    /// How many are written.
+    done: usize,
+    /// The file's bytes so far.
+    written: u64,
 }
 
 impl Stretches {
-    /// The rate a trace's records state: its recorder's, where its labels
-    /// are those of a clock that drifted from it, else the double nearest its
-    /// step's. Two stretches that touch and state one rate are read back as
-    /// one, so beside one of another step a trace states its own.
-    fn rate(&self, trace: &Trace<'_>) -> Result<Stated> {
-        let times = trace.times;
-        let labels = Stated {
-            rate: times.step.recip().to_f64(),
-            drifted: false,
-            fitted: false,
+    /// A file of these traces, to be written in this order, which the rates
+    /// that their records state do not depend on: each its recorder's, where
+    /// its labels are those of a clock that drifted from it, else the double
+    /// nearest its step's. Two that touch and state one rate are read back as
+    /// one, so a trace beside another of that rate and another step states
+    /// its own; of two that drifted, the later one.
+    pub fn of(traces: Vec<Stretch>) -> Stretches {
+        let made = traces.into_iter().map(|told| Made {
+            stated: Stated {
+                rate: told.step.recip().to_f64(),
+                drifted: false,
+                fitted: false,
+            },
+            told,
+            offset: u64::MAX,
+        });
+        let mut file = Stretches {
+            made: made.collect(),
+            ..Stretches::default()
         };
-        let drift = |rate: f64| (rate / labels.rate - 1.0).abs();
-        let near = |rate: &f64| *rate != labels.rate && drift(*rate) < DRIFT;
-        let Some(rate) = trace.rate.map(meant).filter(near) else {
-            return Ok(labels);
-        };
-        let length = |step: Frac, count| step.to_f64() * NS_PER_S as f64 * count as f64;
-        let (start, step) = (times.at(0)?, length(times.step, 1));
-        let touch = |start: i64, before: i64, lasts: f64| {
-            ((i128::from(start) - i128::from(before)) as f64 - lasts).abs() <= step
-        };
-        let mut goes_on = false;
-        for x in &self.made {
-            if x.rate != rate || x.source_id != trace.source_id {
+        let (order, beside) = file.neighbours();
+        for at in order {
+            let Made { told, stated, .. } = &file.made[at];
+            let drift = |rate: f64| (rate / stated.rate - 1.0).abs();
+            let near = |rate: &f64| *rate != stated.rate && drift(*rate) < DRIFT;
+            let Some(rate) = told.rate.map(meant).filter(near) else {
                 continue;
+            };
+            let apart = |&(k, _): &(usize, bool)| {
+                file.made[k].stated.rate == rate && file.made[k].told.step != told.step
+            };
+            if !beside[at].iter().any(apart) {
+                file.made[at].stated = Stated {
+                    rate,
+                    drifted: true,
+                    fitted: drift(rate) * told.count as f64 > LAG,
+                };
             }
-            let after = touch(start, x.start, length(x.step, x.count));
-            let before = touch(x.start, start, length(times.step, times.count as u64));
-            if (after || before) && x.step != times.step {
-                return Ok(labels);
-            }
-            goes_on |= after;
         }
-        Ok(Stated {
-            rate,
-            drifted: true,
-            fitted: goes_on || drift(rate) * times.count as f64 > LAG,
-        })
+        // one that goes on from another ends what is read as one with it
+        for (at, beside) in beside.iter().enumerate() {
+            let stated = file.made[at].stated;
+            let goes_on = (beside.iter())
+                .any(|&(k, before)| before && file.made[k].stated.rate == stated.rate);
+            file.made[at].stated.fitted |= stated.drifted && goes_on;
+        }
+        file
+    }
+
+    /// The stretches by source and in time, and beside each the others of its
+    /// source that touch it, to a step, and whether they come before it.
+    fn neighbours(&self) -> (Vec<usize>, Vec<Vec<(usize, bool)>>) {
+        let place = |k: usize| {
+            let told = &self.made[k].told;
+            (told.source_id.as_str(), i128::from(told.start))
+        };
+        let mut order: Vec<usize> = (0..self.made.len()).collect();
+        order.sort_by_key(|&k| {
+            let told = &self.made[k].told;
+            (place(k), told.count, told.step)
+        });
+        let mut beside = vec![vec![]; order.len()];
+        for &k in &order {
+            let (told, (source_id, start)) = (&self.made[k].told, place(k));
+            let ends = start + told.lasts(told.count) as i128;
+            let step = told.lasts(1) as i128;
+            let first = order.partition_point(|&j| place(j) < (source_id, ends - step));
+            let touching = (order[first..].iter())
+                .take_while(|&&j| place(j) <= (source_id, ends + step))
+                .filter(|&&j| j != k);
+            for &j in touching {
+                beside[k].push((j, false));
+                beside[j].push((k, true));
+            }
+        }
+        (order, beside)
     }
 
     /// Refuse a file that would not be read: the reader joins the stretches
@@ -402,12 +458,12 @@ fn on_grid((read, step): (&Segment, Frac), made: &[Made], rounded: bool) -> Resu
     let past = || Unwritten::Refused("a duration past the fractions held".into());
     let ns = |step: Frac| step.checked_mul(Frac::int(NS_PER_S)).ok_or_else(past);
     let step = ns(step)?;
-    let mut before: Option<&Made> = None;
+    let mut before: Option<&Stretch> = None;
     for record in &read.records {
         let Ok(k) = made.binary_search_by_key(&record.offset, |x| x.offset) else {
             continue;
         };
-        let stretch = &made[k];
+        let stretch = &made[k].told;
         let room = room(stretch.step, rounded);
         let most = match rounded {
             true => room,
@@ -426,8 +482,8 @@ fn on_grid((read, step): (&Segment, Frac), made: &[Made], rounded: bool) -> Resu
         };
         let gap = match before.replace(stretch) {
             Some(before) => {
-                let lasts = ns(before.step)?.to_f64() * before.count as f64;
-                (i128::from(stretch.start) - i128::from(before.start)) as f64 - lasts
+                (i128::from(stretch.start) - i128::from(before.start)) as f64
+                    - before.lasts(before.count)
             }
             None => 0.0,
         };
@@ -456,9 +512,9 @@ fn meant(rate: f64) -> f64 {
     exact.map_or(rate, Frac::to_f64)
 }
 
-/// A trace's records written in order, its stretches added to the file's;
-/// refused where the version does not hold its codes, its publication
-/// version, its samples as encoded, or a start within half a step.
+/// The records of the file's next trace written in order; refused where the
+/// version does not hold its codes, its publication version, its samples as
+/// encoded, or a start within half a step.
 pub fn write(
     trace: &Trace<'_>,
     layout: &Layout,
@@ -484,7 +540,14 @@ pub fn write(
     }
     let encoding = encoding(samples, layout.coding)?;
     let (source_id, channel) = packed_under(trace.source_id, layout.version);
-    let stated = file.rate(trace)?;
+    let same = |told: &Stretch| {
+        (told.source_id.as_str(), told.start, told.count, told.step)
+            == (trace.source_id, first, times.count as u64, times.step)
+    };
+    let Some(made) = (file.made.get(file.done)).filter(|made| same(&made.told)) else {
+        return refused("it is not as it was when its file was begun");
+    };
+    let stated = made.stated;
     let room = room(times.step, false);
     let lag = times.step.to_f64() * NS_PER_S as f64 * LAG;
     let mut packing = Packing {
@@ -529,14 +592,8 @@ pub fn write(
         at += took;
     }
     if let Some(stretch) = packing.read {
-        file.made.push(Made {
-            source_id: trace.source_id.to_string(),
-            rate: stated.rate,
-            offset: stretch.first.offset,
-            start: first,
-            count: stretch.count,
-            step: times.step,
-        });
+        file.made[file.done].offset = stretch.first.offset;
+        file.done += 1;
         (file.read.records(stretch)).map_err(|e| Unwritten::Refused(e.0))?;
     }
     Ok(())
@@ -561,7 +618,7 @@ struct Packing<'a> {
     /// What its records are packed under, as `packed_under` has it.
     source_id: Cow<'a, str>,
     channel: Option<String>,
-    /// The rate in Hz its records state (`Stretches::rate`).
+    /// The rate in Hz its records state (`Stretches::of`).
     rate: f64,
     /// How far in nanoseconds a sample may be from its time, counted from its
     /// record's start by that rate.
@@ -704,6 +761,16 @@ mod tests {
         }
     }
 
+    fn stretch(start: i64, count: u64, step: Frac) -> Stretch {
+        Stretch {
+            source_id: "FDSN:XX_STA_00_H_H_Z".into(),
+            rate: None,
+            start,
+            count,
+            step,
+        }
+    }
+
     /// The records of samples `step` of a second apart from `start`, or why
     /// there are none.
     fn packed(
@@ -716,14 +783,13 @@ mod tests {
         let trace = Trace {
             source_id: "FDSN:XX_STA_00_H_H_Z",
             publication: 4,
-            rate: None,
             times: &Times::of(&time).unwrap(),
             samples: &samples,
         };
         let mut raw = vec![];
-        let mut file = Stretches::default();
+        let mut file = Stretches::of(vec![stretch(start, samples.len() as u64, step)]);
         write(&trace, layout, &mut file, &mut raw).unwrap();
-        assert_eq!(file.made.len(), 1);
+        assert_eq!(file.done, 1);
         file.check(layout).unwrap();
         let mut at = 0;
         std::iter::from_fn(|| {
@@ -784,22 +850,59 @@ mod tests {
             start_ns: 4_000_000 * 10_000_000 + 3_000_000,
             ..one[0].clone()
         };
-        let mut file = Stretches::default();
-        for read in [long, after] {
-            file.made.push(Made {
-                source_id: read.source_id.clone(),
-                rate: 100.0,
-                offset: read.offset,
-                start: read.start_ns,
-                count: read.count,
-                step: Frac::new(1, 100),
-            });
+        let told = |read: &records::Header| stretch(read.start_ns, read.count, Frac::new(1, 100));
+        let mut file = Stretches::of([&long, &after].map(told).into());
+        for (k, read) in [long, after].into_iter().enumerate() {
+            file.made[k].offset = read.offset;
             file.read.records(Segment::of(read).unwrap()).unwrap();
         }
         let Err(Unwritten::Refused(why)) = file.check(&layout(3)) else {
             panic!("written");
         };
         assert!(why.contains("-2999999 ns off their times"), "{why}");
+    }
+
+    #[test]
+    fn rates_are_those_of_the_traces_in_any_order() {
+        // pieces that each end where the next starts: how many parts in a
+        // million their labels are longer than 100 Hz has them, their samples,
+        // and whether they state 100 Hz and end in a record of one sample
+        let pieces = [
+            (20, 100_000, true, true),
+            // beside labels of 100 Hz
+            (20, 100_000, false, false),
+            (0, 100_000, true, false),
+            (60, 100_000, false, false),
+            (90, 100_000, true, true),
+            // too short to have a step fitted, but for the piece before it
+            (90, 500, true, true),
+        ];
+        let mut start = 0;
+        let told = pieces.map(|(parts, count, ..)| {
+            let step = Frac::new(1_000_000 + parts, 100_000_000);
+            let mut told = stretch(start, count, step);
+            told.rate = Some(100.0);
+            start += told.lasts(count) as i64;
+            told
+        });
+        for first in 0..pieces.len() {
+            for back in [false, true] {
+                let mut order: Vec<usize> = (0..pieces.len()).collect();
+                order.rotate_left(first);
+                if back {
+                    order.reverse();
+                }
+                let file = Stretches::of(order.iter().map(|&k| told[k].clone()).collect());
+                for (made, &k) in file.made.iter().zip(&order) {
+                    let (stated, (.., whole, fitted)) = (made.stated, pieces[k]);
+                    assert_eq!(
+                        (stated.rate == 100.0, stated.fitted),
+                        (whole, fitted),
+                        "{k}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

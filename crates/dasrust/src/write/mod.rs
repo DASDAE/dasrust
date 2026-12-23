@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use dasrust_core::io::kernels::mseed::write::{self as mseed, Stretches, Trace};
+use dasrust_core::io::kernels::mseed::write::{self as mseed, Stretch, Stretches, Trace};
 use dasrust_core::io::kernels::sac::write as sac;
 use dasrust_core::io::write::{Unwritten, refused};
 
@@ -62,7 +62,10 @@ impl Patch {
     /// `read` fits the step of such a recording again, and gives its labels
     /// back to a microsecond or so. One that ends within a fifth of a step of
     /// where the rate stated puts it, as a few minutes do, keeps that rate, so
-    /// its labels can come back up to a fifth of a sample off.
+    /// its labels can come back up to a fifth of a sample off. So can those of
+    /// a source that starts with another of the file, has as many samples and
+    /// ends within a fifth of a step of it: `read` gives the two one step, as
+    /// it does in a recorder's own file.
     ///
     /// ```no_run
     /// use dasrust::Mseed;
@@ -152,9 +155,11 @@ impl Spool {
     /// Those that touch to more than a hundredth of a step, or a
     /// microsecond where that is more, and less than half a step are refused
     /// unless `round_times` is set: read as one, the later is off its times.
-    /// Each member's samples are read when it is written, and let go. One
-    /// whose selection left it no sample is passed over, as `iter` does,
-    /// but one a directory's file no longer holds is an error.
+    /// Each member's samples are read when it is written, and let go; its
+    /// times are looked at before the first is, as the rates stated depend on
+    /// all of them, not on the members' order. One whose selection left it no
+    /// sample is passed over, as `iter` does, but one a directory's file no
+    /// longer holds is an error.
     pub fn write_mseed(&self, path: impl AsRef<Path>, options: &Mseed) -> Result<()> {
         Pending::write(path.as_ref(), |out| mseed_spool(self, options, out))?.commit()
     }
@@ -193,6 +198,15 @@ impl Format {
         Ok(named(format!("{name} {version}")))
     }
 
+    /// The format, for errors about a spool's member.
+    #[cfg(feature = "spool")]
+    fn of_member(&self, member: usize) -> Format {
+        Format {
+            name: self.name.clone(),
+            member: Some(member),
+        }
+    }
+
     /// Why a patch was not written.
     fn unwritten(&self, why: Unwritten) -> Error {
         match why {
@@ -228,27 +242,41 @@ fn not_numbers<T>(data: &Data) -> std::result::Result<T, Unwritten> {
 
 #[cfg(feature = "spool")]
 fn mseed_spool(spool: &Spool, options: &Mseed, out: &mut dyn Write) -> Result<()> {
-    let mut format = Format::mseed(options)?;
-    let mut file = Stretches::default();
-    for member in 0..spool.len()? {
-        // not `iter`, which passes over a member whose file has changed
-        let patch = match spool.get(member) {
-            Err(e) if read_empty(&e) => continue,
-            patch => patch?,
-        };
-        format.member = Some(member);
-        mseed_member(&patch, options, &format, (&mut file, out))?;
-    }
-    if format.member.take().is_none() {
+    let format = Format::mseed(options)?;
+    // what one member's records state depends on the others' times, so each is
+    // made twice, its samples read when it is written alone
+    let mut traces = vec![];
+    each_member(spool, |member, patch| {
+        traces.extend(stretches(&patch, options, &format.of_member(member))?);
+        Ok(())
+    })?;
+    if traces.is_empty() {
         return refused("the spool has no members").map_err(|e| format.unwritten(e));
     }
+    let mut file = Stretches::of(traces);
+    each_member(spool, |member, patch| {
+        mseed_member(&patch, options, &format.of_member(member), (&mut file, out))
+    })?;
     file.check(&options.layout())
         .map_err(|e| format.unwritten(e))
 }
 
+/// Each member that a selection left samples, with its place. Not `iter`'s,
+/// which passes over a member whose file has changed.
+#[cfg(feature = "spool")]
+fn each_member(spool: &Spool, mut then: impl FnMut(usize, Patch) -> Result<()>) -> Result<()> {
+    for member in 0..spool.len()? {
+        match spool.get(member) {
+            Err(e) if read_empty(&e) => continue,
+            patch => then(member, patch?)?,
+        }
+    }
+    Ok(())
+}
+
 fn mseed_patch(patch: &Patch, options: &Mseed, out: &mut dyn Write) -> Result<()> {
     let format = Format::mseed(options)?;
-    let mut file = Stretches::default();
+    let mut file = Stretches::of(stretches(patch, options, &format)?);
     mseed_member(patch, options, &format, (&mut file, out))?;
     file.check(&options.layout())
         .map_err(|e| format.unwritten(e))
@@ -257,20 +285,37 @@ fn mseed_patch(patch: &Patch, options: &Mseed, out: &mut dyn Write) -> Result<()
 /// What a miniSEED file is written to, with what is in it so far.
 type Sink<'a> = (&'a mut Stretches, &'a mut dyn Write);
 
+/// Where each of a patch's traces lies in time, in their order, and the rate
+/// its recorder stated.
+fn stretches(patch: &Patch, options: &Mseed, format: &Format) -> Result<Vec<Stretch>> {
+    let refuse = |why| format.unwritten(why);
+    let traces = Traces::of(patch).map_err(refuse)?;
+    let rate = match patch.attrs().get(RATE) {
+        Some(Value::Float(rate)) => Some(*rate),
+        _ => None,
+    };
+    let start = traces.times.at(0).map_err(refuse)?;
+    let ids = source_ids(&traces, options.version, format)?;
+    let stretch = |source_id| Stretch {
+        source_id,
+        rate,
+        start,
+        count: traces.times.count as u64,
+        step: traces.times.step,
+    };
+    Ok(ids.into_iter().map(stretch).collect())
+}
+
 /// One patch's records, trace after trace.
 fn mseed_member(patch: &Patch, options: &Mseed, format: &Format, out: Sink<'_>) -> Result<()> {
     let refuse = |why| format.unwritten(why);
     let traces = Traces::of(patch).map_err(refuse)?;
     let ids = source_ids(&traces, options.version, format)?;
     let publication = publication(patch, options).map_err(refuse)?;
-    let rate = match patch.attrs().get(RATE) {
-        Some(Value::Float(rate)) => Some(*rate),
-        _ => None,
-    };
     let data = patch.data().apart()?;
     by_number!(
         &data.dtype().dtype,
-        T => mseed_traces::<T>(&traces, &data, (&ids, publication, rate), options, format, out),
+        T => mseed_traces::<T>(&traces, &data, (&ids, publication), options, format, out),
         _ => not_numbers(&data).map_err(refuse),
     )
 }
@@ -309,7 +354,7 @@ fn publication(patch: &Patch, options: &Mseed) -> std::result::Result<u8, Unwrit
 fn mseed_traces<T: Sample>(
     traces: &Traces<'_>,
     data: &Data,
-    (ids, publication, rate): (&[String], u8, Option<f64>),
+    (ids, publication): (&[String], u8),
     options: &Mseed,
     format: &Format,
     (file, out): Sink<'_>,
@@ -321,7 +366,6 @@ fn mseed_traces<T: Sample>(
                 let one = Trace {
                     source_id,
                     publication,
-                    rate,
                     times: &traces.times,
                     samples: &samples,
                 };

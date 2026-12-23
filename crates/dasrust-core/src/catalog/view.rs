@@ -1351,8 +1351,6 @@ mod tests {
                 size_bytes: Some(1),
                 path_attrs: None,
                 patches: vec![patch],
-                provisional: false,
-                native: false,
             };
             let plan = crate::index::ingest::UnitPlan::default();
             dir.write(|conn| crate::index::write::write(conn, &[source], &plan).map(drop))

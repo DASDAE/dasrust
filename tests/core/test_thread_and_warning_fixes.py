@@ -4,9 +4,7 @@ each a case that failed before its fix.
 """
 
 import contextvars
-import importlib
 import threading
-import warnings
 from fractions import Fraction
 
 import numpy as np
@@ -110,32 +108,3 @@ def test_numeric_text_among_numbers(text):
         return dc.spool(made).chunk(x=None)
 
     both(chunk)
-
-
-def test_a_module_filter_on_a_held_warning(tmp_path, monkeypatch):
-    """A filter naming the module a held warning came from judges it there,
-    under a stricter one for the rest (item 3; given at dascore's own site
-    since main's 6af6912).
-    """
-    (tmp_path / "vendor_checks.py").write_text(
-        "import warnings\n\n\ndef check():\n"
-        "    warnings.warn('vendor validation warning', UserWarning)\n"
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
-    vendor_checks = importlib.import_module("vendor_checks")
-    original = OptoDASPatchAttrs.from_dict.__func__
-
-    def warned(cls, *args, **kwargs):
-        vendor_checks.check()
-        return original(cls, *args, **kwargs)
-
-    monkeypatch.setattr(OptoDASPatchAttrs, "from_dict", classmethod(warned))
-    path = fetch("opto_das_1.hdf5")
-
-    def read(dc):
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            warnings.filterwarnings("always", module="vendor_checks")
-            return dc.read(path)
-
-    both(read)

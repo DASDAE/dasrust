@@ -149,14 +149,12 @@ fn bytes_no_reader_reads_say_why() {
     };
     assert_eq!(
         why("a.bin", &[0; 64]),
-        "No native reader reads a.bin: no reader claims it."
+        "a.bin was not read: no reader of dasrust's Rust API knows its format. \
+         DASCore reads more formats."
     );
     let after = [&[0; 512][..], b"\x89HDF\r\n\x1a\n"].concat();
     assert_eq!(
         why("a.h5", &after),
-        "No native reader reads a.h5: an HDF5 file after a userblock."
+        "a.h5 was not read: an HDF5 file after a userblock."
     );
-    // text may open an RSF file, which only dascore can tell
-    let error = read_bytes("a.txt", b"some text".to_vec()).unwrap_err();
-    assert!(matches!(error, Error::Undecided { .. }), "{error:?}");
 }

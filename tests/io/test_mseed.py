@@ -17,9 +17,9 @@ import io
 import os
 import re
 import shutil
-import sqlite3
 import struct
 import sys
+import warnings
 from fractions import Fraction
 from time import sleep
 
@@ -34,6 +34,7 @@ from dascore.exceptions import (
     UnknownFiberFormatError,
 )
 from dascore.extensions import ArraySource, Recipe
+from dascore.io.core import FiberIO
 from dascore.utils.downloader import fetch
 from pymseed import DataEncoding
 
@@ -345,6 +346,11 @@ WRITTEN = {
 }
 
 
+# Names a MiniSEED file may have: its own extension, another's, none and an
+# archive's.
+NAMES = ["x.mseed", "x.ms", "x", "XX.ST1..HHZ.2024.002", "x.sac", "x.das"]
+
+
 # Those of one recording, where dascore has a patch a stretch: records off one
 # grid by more than a nanosecond and less than half a sample, or of several
 # encodings.
@@ -592,11 +598,13 @@ class TestWritten:
                 np.testing.assert_array_equal(row, [wanted])
 
     @pytest.mark.parametrize("codes", ["XX__00", "_STA_00", "__"])
-    def test_blank_codes(self, tmp_path, codes):
+    @pytest.mark.parametrize("name", NAMES)
+    def test_blank_codes(self, tmp_path, name, codes):
         """A version 2 file of no station or network is found to be
-        MiniSEED, and read as dascore reads it when told so.
+        MiniSEED, whatever it is called, and read as dascore reads it when
+        told so.
         """
-        path = write(tmp_path / "x.mseed", trace(sid=f"FDSN:{codes}_H_S_F"))
+        path = write(tmp_path / name, trace(sid=f"FDSN:{codes}_H_S_F"))
         with pytest.raises(UnknownFiberFormatError):
             dascore.get_format(path)
         assert _engine.native_format(path) == ("MSEED", "2")
@@ -607,6 +615,28 @@ class TestWritten:
         assert dasrust.get_format(path) == ("MSEED", "2")
         assert len(dasrust.scan(path)) == 1
         assert dasrust.spool(tmp_path).update()[0] == patch
+
+    @pytest.mark.parametrize("name", NAMES)
+    def test_no_other_reader_claims_one(self, tmp_path, name):
+        """No reader of another format in dascore claims any of the files here,
+        so passing over them changes no answer.
+        """
+        FiberIO.manager.load_plugins()
+        readers = [
+            reader
+            for form, versions in FiberIO.manager._format_version.items()
+            for reader in versions.values()
+            if form != "MSEED" and reader.input_type == "file"
+        ]
+        path = tmp_path / name
+        for made in (*WRITTEN.values(), lambda: trace(sid="FDSN:___H_S_F")):
+            path.write_bytes(made())
+            claims = []
+            for reader in readers:
+                # detection takes a detector that raises for a no
+                with contextlib.suppress(Exception):
+                    claims += [reader.name] if reader.get_format(path) else []
+            assert claims == []
 
     @pytest.mark.parametrize("version", [2, 3])
     @pytest.mark.parametrize("encoding", ["text", "int32", "float32"])
@@ -1231,15 +1261,6 @@ def late(path, start=START, encoding="int32"):
     return write(path, raw)
 
 
-def indexed_rows(root):
-    """The row of each source in a directory's index and whether a kernel made
-    it. The id alone may be given again, to the source indexed last.
-    """
-    with contextlib.closing(sqlite3.connect(root / ".dasrust_index.sqlite3")) as conn:
-        rows = conn.execute("SELECT source_path, source_row, native FROM sources")
-        return {path: made for path, *made in rows}
-
-
 @pytest.mark.usefixtures("dascores_keys")
 class TestKeys:
     """The kernel's patches have keys of their own, by which dascore's reader
@@ -1378,29 +1399,29 @@ class TestKeys:
 
     @pytest.mark.parametrize("native", [True, False])
     def test_index_of_the_other_reader(self, tmp_path, native):
-        """An index one reader made is read by the other: its miniSEED files
-        are scanned again once, and the others are not.
+        """An index one reader made is built again, with a warning, when the
+        other opens it, and read as it stands after.
         """
         late(tmp_path / "0.mseed")
         shutil.copy(fetch("h5_simple_1.h5"), tmp_path / "x.h5")
-        shutil.copy(fetch("h5_simple_1.h5"), tmp_path / "y.h5")
         with dasrust.native_readers(native):
             first = dasrust.spool(tmp_path).update()
-            assert len(first) == (3 if native else 5)
-        made, scans = indexed_rows(tmp_path), []
-        for _ in range(2):
-            with dasrust.native_readers(not native):
+            assert len(first) == (2 if native else 4)
+        names = ("dasrust", "dascore")
+        made_by, opened_by = names if native else names[::-1]
+        said = f"by {made_by}'s readers; rescanning .* by {opened_by}'s readers"
+        with dasrust.native_readers(not native):
+            with pytest.warns(UserWarning, match=said):
                 spool = dasrust.spool(tmp_path)
-                rows = [p for p in spool if "station" in p.coords.coord_map]
-                alone = dasrust.read(tmp_path / "0.mseed")
-                assert len(alone) == (3 if native else 1)
-                assert sorted(p.data.tolist() for p in rows) == sorted(
-                    p.data.tolist() for p in alone
-                )
-            now = indexed_rows(tmp_path)
-            scans.append([path for path, row in now.items() if made[path] != row])
-            made = now
-        assert scans == [["0.mseed"], []]
+            rows = [p for p in spool if "station" in p.coords.coord_map]
+            alone = dasrust.read(tmp_path / "0.mseed")
+            assert len(alone) == (3 if native else 1)
+            assert sorted(p.data.tolist() for p in rows) == sorted(
+                p.data.tolist() for p in alone
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                assert len(dasrust.spool(tmp_path)) == len(spool)
 
     @pytest.mark.parametrize("native", [True, False])
     def test_kept_index_of_the_other_reader(self, tmp_path, native):

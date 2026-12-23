@@ -1,9 +1,7 @@
 //! An update's diff of a walk against the stored sources.
 //!
 //! A source is changed when its stats differ from the stored ones (or it
-//! gave no patches and the update retries those, or a native-only scan left
-//! it provisional and the update's host reads fully, or no reader of it is
-//! recorded, as in an index of version 3), stale when the walk no
+//! gave no patches and the update retries those), stale when the walk no
 //! longer finds it, and moved when a stale source and a new one share
 //! `(mtime_ns, size)`, each unique on its side, and the new path keeps
 //! every hive key of the old one. A scoped update compares only the stored
@@ -20,10 +18,6 @@ use crate::index::hive::Rules;
 use crate::index::host::Host;
 use crate::index::walk::{Entry, Listing};
 
-/// The one format whose kernel gives patches keys of its own
-/// (`kernels::own_keys`), by which dascore's reader finds none of them.
-const OWN_KEYS: &str = "source_format = 'MSEED'";
-
 /// A stored source, as the diff reads it.
 #[derive(Clone, Debug)]
 pub struct Stored {
@@ -31,23 +25,14 @@ pub struct Stored {
     pub stats: Option<(i64, i64)>,
     /// Scanned without giving a patch.
     pub unread: bool,
-    /// Left by a native-only scan for a full one.
-    pub provisional: bool,
-    /// Of no recorded reader: made before an index recorded which reader
-    /// made a source's rows, by version 3.
-    pub unknown: bool,
-    /// Of a format whose kernel gives keys of its own, whether the kernel
-    /// made its rows.
-    pub own_keys: Option<bool>,
 }
 
 /// Every stored source, in table order.
 pub fn stored(conn: &Connection) -> Result<Vec<Stored>> {
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT source_path, mtime_ns, size_bytes, COALESCE(source_format, '') = '', \
-         provisional IS 1, native IS NULL, CASE WHEN {OWN_KEYS} THEN native END \
+    let mut stmt = conn.prepare_cached(
+        "SELECT source_path, mtime_ns, size_bytes, COALESCE(source_format, '') = '' \
          FROM sources WHERE base_uri = ''",
-    ))?;
+    )?;
     let rows = stmt.query_map([], |row| {
         let mtime: Option<i64> = row.get(1)?;
         let size: Option<i64> = row.get(2)?;
@@ -55,67 +40,14 @@ pub fn stored(conn: &Connection) -> Result<Vec<Stored>> {
             path: row.get(0)?,
             stats: mtime.zip(size),
             unread: row.get(3)?,
-            provisional: row.get(4)?,
-            unknown: row.get(5)?,
-            own_keys: row.get(6)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Whether the stored source at `path` records no reader of it
-/// (`Stored::unknown`).
-pub fn reader_unknown(conn: &Connection, path: &str) -> Result<bool> {
-    let sql = "SELECT EXISTS (SELECT 1 FROM sources WHERE base_uri = '' AND source_path = ? \
-               AND native IS NULL)";
-    Ok(conn.query_row(sql, [path], |r| r.get(0))?)
-}
-
-/// Whether the index holds a source of the format with keys of its own.
-pub fn holds_own_keys(conn: &Connection) -> Result<bool> {
-    let sql = format!("SELECT EXISTS (SELECT 1 FROM sources WHERE {OWN_KEYS})");
-    Ok(conn.query_row(&sql, [], |r| r.get(0))?)
-}
-
-/// Which reader made its rows of that format (`Metadata::own_keys`).
-pub fn own_keys(conn: &Connection) -> Result<Option<bool>> {
-    Ok(conn.query_row("SELECT own_keys FROM meta_data", [], |r| r.get(0))?)
-}
-
 /// Whether the index holds any source.
 pub fn holds_sources(conn: &Connection) -> Result<bool> {
     Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM sources)", [], |r| r.get(0))?)
-}
-
-/// The stored sources an update scans again though their stats are the
-/// walk's.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Rescan {
-    /// Those that gave no patch (`retry`).
-    pub unread: bool,
-    /// Those a native-only scan left provisional, which a full host reads.
-    pub provisional: bool,
-    /// Every one: a full host's first update over an index a native-only
-    /// host built, so its rows and attrs are made in the order a full
-    /// host's alone makes them.
-    pub all: bool,
-    /// Those of no recorded reader (`Stored::unknown`), once, so the
-    /// update records it.
-    pub unknown: bool,
-    /// Where the index does not record that this host's reader of the
-    /// format with keys of its own made its rows, those the other made:
-    /// the host's is the kernel, or dascore's.
-    pub own_keys: Option<bool>,
-}
-
-impl Rescan {
-    fn wants(&self, s: &Stored) -> bool {
-        self.all
-            || (self.unread && s.unread)
-            || (self.provisional && s.provisional)
-            || (self.unknown && s.unknown)
-            || (self.own_keys.zip(s.own_keys)).is_some_and(|(ours, made)| ours != made)
-    }
 }
 
 /// What one update does.
@@ -149,13 +81,14 @@ fn exists(path: &Path) -> bool {
     }
 }
 
-/// Compare a walk with the stored sources, finding the moves.
+/// Compare a walk with the stored sources, finding the moves; with `retry`,
+/// those that gave no patch are scanned again.
 pub fn plan(
     root: &Path,
     listing: &Listing,
     stored: &[Stored],
     scopes: Option<&[String]>,
-    rescan: Rescan,
+    retry: bool,
     rules: &mut Rules,
     host: &mut dyn Host,
 ) -> Result<Plan> {
@@ -193,7 +126,7 @@ pub fn plan(
     let changed: Vec<&Entry> = entries
         .iter()
         .filter(|e| match by_path.get(e.rel.as_str()) {
-            Some(s) => s.stats != Some((e.mtime, e.size)) || rescan.wants(s),
+            Some(s) => s.stats != Some((e.mtime, e.size)) || (retry && s.unread),
             None => true,
         })
         .collect();
@@ -233,7 +166,7 @@ pub fn plan(
             continue;
         }
         // a source scanned again drops its old row and rescans at its new path
-        if rescan.wants(old) {
+        if retry && old.unread {
             continue;
         }
         moves.push((old.path.clone(), (*new).clone()));
@@ -294,9 +227,6 @@ mod tests {
             path: path.into(),
             stats,
             unread: false,
-            provisional: false,
-            unknown: false,
-            own_keys: None,
         };
         let stored = [stored("a.h5", None), stored(".", Some((1, 2)))];
         let entry = Entry {
@@ -314,7 +244,7 @@ mod tests {
             &listing,
             &stored,
             None,
-            Rescan::default(),
+            false,
             &mut rules,
             &mut Silent,
         );
@@ -329,9 +259,6 @@ mod tests {
             path: path.into(),
             stats: Some(stats),
             unread,
-            provisional: false,
-            unknown: false,
-            own_keys: None,
         }
     }
 
@@ -344,7 +271,7 @@ mod tests {
     }
 
     /// The plan of a whole walk.
-    fn planned(stored: &[Stored], entries: Vec<Entry>, rescan: Rescan) -> Plan {
+    fn planned(stored: &[Stored], entries: Vec<Entry>, retry: bool) -> Plan {
         let listing = Listing {
             entries,
             problems: vec![],
@@ -355,7 +282,7 @@ mod tests {
             &listing,
             stored,
             None,
-            rescan,
+            retry,
             &mut Rules::default(),
             &mut Silent,
         )
@@ -383,113 +310,11 @@ mod tests {
                 entry("new.h5", 7, 8),
             ]
         };
-        let plan = planned(&stored, entries(), Rescan::default());
+        let plan = planned(&stored, entries(), false);
         assert_eq!(rels(&plan.changed), ["grown.h5", "touched.h5", "new.h5"]);
-        let retry = Rescan {
-            unread: true,
-            provisional: false,
-            all: false,
-            unknown: false,
-            own_keys: None,
-        };
-        let plan = planned(&stored, entries(), retry);
+        let plan = planned(&stored, entries(), true);
         let want = ["grown.h5", "touched.h5", "unread.txt", "new.h5"];
         assert_eq!(rels(&plan.changed), want);
-    }
-
-    #[test]
-    fn a_full_host_rescans_what_a_native_only_scan_left() {
-        let mut left = held("raw.h5", (1, 2), false);
-        left.provisional = true;
-        let mut unread = held("notes.txt", (3, 4), true);
-        unread.provisional = true;
-        let stored = [held("same.h5", (1, 2), false), left, unread];
-        let entries = || {
-            vec![
-                entry("same.h5", 1, 2),
-                entry("raw.h5", 1, 2),
-                entry("notes.txt", 3, 4),
-            ]
-        };
-        assert!(
-            planned(&stored, entries(), Rescan::default())
-                .changed
-                .is_empty()
-        );
-        let full = Rescan {
-            unread: false,
-            provisional: true,
-            all: false,
-            unknown: false,
-            own_keys: None,
-        };
-        let plan = planned(&stored, entries(), full);
-        assert_eq!(rels(&plan.changed), ["raw.h5", "notes.txt"]);
-        // one moved is scanned at its new path, not renamed
-        let moved = vec![
-            entry("same.h5", 1, 2),
-            entry("raw2.h5", 1, 2),
-            entry("notes.txt", 3, 4),
-        ];
-        let plan = planned(&stored, moved.clone(), full);
-        assert!(plan.moves.is_empty());
-        assert_eq!(rels(&plan.changed), ["raw2.h5", "notes.txt"]);
-        assert_eq!(plan.stale, ["raw.h5"]);
-        // a native-only host renames it, still provisional
-        let plan = planned(&stored, moved, Rescan::default());
-        assert_eq!(plan.moves.len(), 1);
-    }
-
-    #[test]
-    fn rows_of_the_other_readers_keys_are_scanned_again() {
-        let made = |path, own_keys| Stored {
-            own_keys,
-            ..held(path, (1, 2), false)
-        };
-        let stored = [
-            made("kernels.mseed", Some(true)),
-            made("dascores.mseed", Some(false)),
-            made("other.h5", None),
-        ];
-        let entries = || stored.iter().map(|s| entry(&s.path, 1, 2)).collect();
-        for (own_keys, path) in [(true, "dascores.mseed"), (false, "kernels.mseed")] {
-            let other = Rescan {
-                own_keys: Some(own_keys),
-                ..Rescan::default()
-            };
-            let plan = planned(&stored, entries(), other);
-            assert_eq!(rels(&plan.changed), [path]);
-        }
-    }
-
-    #[cfg(feature = "readers")]
-    #[test]
-    fn one_kernel_gives_keys_of_its_own() {
-        let own = crate::io::kernels::KERNELS.iter().filter(|k| k.own_keys());
-        let mut formats: Vec<&str> = own.flat_map(|k| k.stands_for()).map(|x| x.0).collect();
-        formats.dedup();
-        assert_eq!(OWN_KEYS, format!("source_format = '{}'", formats.join("")));
-    }
-
-    #[test]
-    fn a_source_of_no_recorded_reader_is_scanned_again() {
-        let mut old = held("old.mseed", (1, 2), false);
-        old.unknown = true;
-        let stored = [held("same.mseed", (1, 2), false), old];
-        let entries = || vec![entry("same.mseed", 1, 2), entry("old.mseed", 1, 2)];
-        let once = Rescan {
-            unknown: true,
-            ..Rescan::default()
-        };
-        assert!(
-            planned(&stored, entries(), Rescan::default())
-                .changed
-                .is_empty()
-        );
-        assert_eq!(
-            rels(&planned(&stored, entries(), once).changed),
-            ["old.mseed"]
-        );
     }
 
     #[test]
@@ -499,7 +324,7 @@ mod tests {
             held("gone.h5", (1, 2), false),
             held("kept.h5", (1, 2), false),
         ];
-        let plan = planned(&stored, vec![entry("kept.h5", 1, 2)], Rescan::default());
+        let plan = planned(&stored, vec![entry("kept.h5", 1, 2)], false);
         assert!(plan.moves.is_empty());
         assert_eq!(plan.stale, ["gone.h5"]);
         assert!(plan.changed.is_empty());

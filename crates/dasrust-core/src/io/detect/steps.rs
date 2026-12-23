@@ -16,7 +16,8 @@ pub enum Step {
         detector: Detector,
     },
     /// A built-in reader of another kind of file, which never claims one
-    /// starting with the HDF5 signature; dascore's to try on any other.
+    /// starting with the HDF5 signature or a miniSEED header; dascore's to
+    /// try on any other.
     RuledOut,
     /// Any other reader: dascore's to try.
     Python,
@@ -34,8 +35,8 @@ pub enum Found {
 }
 
 /// Walk the steps over a file: the first claim answers; an ask, a Python
-/// step, or a ruled-out step over a file that is not HDF5, before it makes
-/// the call dascore's.
+/// step, or a ruled-out step over a file it may claim, before it makes the
+/// call dascore's.
 pub fn walk(file: &File, steps: &[Step]) -> Found {
     for step in steps {
         match step {
@@ -48,10 +49,15 @@ pub fn walk(file: &File, steps: &[Step]) -> Found {
                 Answer::No => {}
                 Answer::Ask(why) => return Found::Dascore(why),
             },
-            Step::RuledOut if file.is_hdf5() => {}
+            Step::RuledOut if file.is_hdf5() || is_mseed(file) => {}
             Step::RuledOut => return Found::Dascore("a reader of other files".into()),
             Step::Python => return Found::Dascore("a reader the engine does not judge".into()),
         }
     }
     Found::Unknown
+}
+
+/// Whether a file is miniSEED, as its first 48 bytes tell.
+fn is_mseed(file: &File) -> bool {
+    matches!(Detector::Mseed.answer(file, ""), Answer::Claim(_))
 }

@@ -41,7 +41,7 @@ pub enum Error {
     #[non_exhaustive]
     DType { asked: String, held: String },
     /// A directory's index opened under a decode other than the one its
-    /// rows were made under: the index, and why.
+    /// rows were made under, or made by dasrust's Python: the index, and why.
     #[non_exhaustive]
     Decode { index: PathBuf, why: String },
     /// Patches dascore would merge that this crate does not merge yet,
@@ -176,7 +176,7 @@ impl fmt::Display for Error {
         match self {
             Error::Io(e) => write!(f, "{e}"),
             Error::Unsupported { path, why } => {
-                write!(f, "No native reader reads {}: {why}.", path.display())
+                write!(f, "{} was not read: {why}.", path.display())
             }
             Error::Declined { path, why, .. } => {
                 // an engine's message may end in its own full stop, or a space

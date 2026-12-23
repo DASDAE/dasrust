@@ -1,18 +1,12 @@
 //! The update's host in Rust: the facade's `scan` reads each unit, on the
 //! engine's pool, and a unit no native kernel reads gives no records and is
-//! kept as skipped, with why. It reads with the native kernels alone, so the
-//! update leaves what it reads raw, or not at all, to dasrust's Python
-//! (`Host::native_only`). No native format is a directory, so a directory
-//! is walked, but one the index holds as a source: dasrust's Python judged
-//! it one unit (a Zarr store, an XMLBinary folder), and it is left to that
-//! judgment, its stats the stored ones, which only dasrust's Python
-//! measures. Acquisition keys are judged by dascore's rule. Its records
-//! carry no attr's units, as an attr a read holds with units leaves its
-//! attrs raw, so the update never asks it whether two units are
+//! kept as skipped, with why. No native format is a directory, so every
+//! directory is walked. Acquisition keys are judged by dascore's rule. Its
+//! records carry no attr's units, as an attr a read holds with units leaves
+//! its attrs raw, so the update never asks it whether two units are
 //! compatible. Warnings an update gives are dropped, as a read's are, and
 //! nothing reports progress.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use dasrust_core::error::{Category, Error as CoreError, Kind, Result};
@@ -27,15 +21,14 @@ use crate::error::Error;
 use crate::read::{self, Shift};
 use crate::spool::Skipped;
 
+/// What the Rust API's indexes name its readers (`Host::readers`).
+pub const READERS: &str = "the Rust API";
+
 /// The host of one update.
 #[derive(Default)]
 pub struct Native {
     /// dascore's `directory_index_map_dir`, whose files are not data.
     pub map_dir: Option<PathBuf>,
-    /// The sources of formats no kernel reads, by path, and the stats
-    /// stored for them: a directory the walk finds among them is one unit,
-    /// as dasrust's Python indexed it.
-    pub units: HashMap<PathBuf, (i64, i64)>,
     /// The units the update scanned.
     pub scanned: usize,
     /// What the walk could not read, and why.
@@ -43,19 +36,9 @@ pub struct Native {
     /// Why each unit scanned without a patch gave none, and what was left
     /// out of each that gave some.
     pub unread: Vec<Skipped>,
-    /// The `max_shift` it reads under; None where the index records a snap
-    /// no kernel reads under, so it reads no file and leaves each to
-    /// dasrust's Python.
-    pub shift: Option<Shift>,
-    /// The snap the index records, as it records it.
-    snap: String,
+    /// The `max_shift` it reads under.
+    pub shift: Shift,
     rules: Rules,
-}
-
-/// Why no file is read under a snap other than the formats' defaults,
-/// which the index records as `snap`.
-pub fn under_snap(snap: &str) -> String {
-    format!("its index reads files under snap={snap}, which only dascore's readers read under")
 }
 
 /// A file whose read was refused.
@@ -74,14 +57,12 @@ pub fn refused(path: &Path, why: &Error) -> Skipped {
 }
 
 impl Native {
-    /// A host whose walk leaves out the files of dascore's index map dir,
-    /// takes `units` as they are stored, and reads under the decode the
-    /// index records, (snap as JSON, max_shift).
-    pub fn new(map_dir: Option<PathBuf>, (snap, max_shift): &(String, f64)) -> Native {
+    /// A host whose walk leaves out the files of dascore's index map dir, and
+    /// which reads under `max_shift`.
+    pub fn new(map_dir: Option<PathBuf>, max_shift: f64) -> Native {
         Native {
             map_dir,
-            shift: (snap == "null").then(|| Shift::of(*max_shift)),
-            snap: snap.clone(),
+            shift: Shift::of(max_shift),
             ..Native::default()
         }
     }
@@ -96,8 +77,12 @@ impl Native {
 }
 
 impl Host for Native {
-    fn native_only(&self) -> bool {
+    fn keeps_decode(&self) -> bool {
         true
+    }
+
+    fn readers(&mut self) -> Result<&'static str> {
+        Ok(READERS)
     }
 
     fn index_map_dir(&mut self) -> Result<Option<PathBuf>> {
@@ -105,11 +90,7 @@ impl Host for Native {
     }
 
     fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
-        let unit = |d: &PathBuf| match self.units.get(d) {
-            Some(&(mtime, size)) => Unit::Stats(mtime, size),
-            None => Unit::No,
-        };
-        Ok(dirs.iter().map(unit).collect())
+        Ok(vec![Unit::No; dirs.len()])
     }
 
     fn key_problem(&mut self, value: &str) -> Result<Option<String>> {
@@ -123,17 +104,13 @@ impl Host for Native {
 
     fn scan(&mut self, _root: &Path, units: &[Scan]) -> Result<Vec<Source>> {
         self.scanned += units.len();
-        // under a snap of its own, a file a kernel reads is left unread
-        let shift = self.shift.clone().unwrap_or_default();
-        let reads = pool::each(units.len(), |k| read::file(&units[k].abs, false, &shift));
+        let shift = &self.shift;
+        let reads = pool::each(units.len(), |k| read::file(&units[k].abs, false, shift));
         let mut out = vec![];
         for (unit, read) in units.iter().zip(reads) {
             let skipped = match read {
                 Err(e) => Some(refused(&unit.abs, &e)),
                 Ok(read) if read.found.is_empty() => Skipped::of(&unit.abs, &read),
-                Ok(_) if self.shift.is_none() => {
-                    Some(Skipped::whole(&unit.abs, under_snap(&self.snap)))
-                }
                 Ok(read) => {
                     let left_out = Skipped::of(&unit.abs, &read);
                     let pairs = self.pairs(&unit.rel)?;

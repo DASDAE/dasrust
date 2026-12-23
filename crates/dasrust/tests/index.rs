@@ -1,7 +1,6 @@
 //! Directory spools with no Python: a directory of a miniSEED file of the
 //! test data and SAC files this test writes, opened, selected, changed and
-//! opened again, as a caller who only links the crate opens one. Its index
-//! is the file dascore's Python keeps in the directory.
+//! opened again, as a caller who only links the crate opens one.
 
 #![cfg(feature = "index")]
 
@@ -22,8 +21,8 @@ const MSEED: &str = concat!(
 );
 const MSEED_START: i64 = 1_704_164_645_500_000_000;
 const SECOND: i64 = 1_000_000_000;
-/// The index file dasrust's Python keeps in a directory it can write.
-const INDEX: &str = ".dasrust_index.sqlite3";
+/// The index file the Rust API keeps in a directory it can write.
+const INDEX: &str = ".dasrust_index_rust.sqlite3";
 
 /// A big-endian SAC version 6 file of five float32 samples at 50 Hz of a
 /// station, starting `second` seconds into 2023-07-19T13:14, its other
@@ -142,7 +141,11 @@ fn a_directory_opens_as_the_patches_its_files_hold() {
     let skipped = spool.skipped().unwrap();
     assert_eq!(skipped.len(), 1);
     assert_eq!(skipped[0].path, dir.join("notes.txt"));
-    assert!(skipped[0].why.contains("undecided"), "{}", skipped[0].why);
+    assert!(
+        skipped[0].why.contains("knows its format"),
+        "{}",
+        skipped[0].why
+    );
 }
 
 /// A record of a digitizer's log: text at 0 Hz.
@@ -710,7 +713,7 @@ fn a_directory_merges_as_a_spool_of_its_members_does() {
 
 #[test]
 fn the_index_version_is_the_one_dasrusts_python_writes() {
-    assert_eq!(dasrust::INDEX_VERSION, 7);
+    assert_eq!(dasrust::INDEX_VERSION, 8);
 }
 
 #[test]
@@ -821,7 +824,7 @@ fn an_unwritable_directory_is_indexed_in_the_map_given() {
     };
     assert_eq!(opened.unwrap().len().unwrap(), 3);
     assert!(!dir.join(INDEX).exists());
-    let held: Vec<_> = fs::read_dir(maps.join(".dasrust"))
+    let held: Vec<_> = fs::read_dir(maps.join(".dasrust_rust"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|n| n.starts_with(".dasrust_index_") && n.ends_with(".sqlite3"))

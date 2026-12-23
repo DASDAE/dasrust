@@ -42,10 +42,9 @@ impl Snap {
     }
 }
 
-/// `UserWarning`s a reader gives, each with the qualified name of the
-/// dascore function that issues it; None for what dasrust leaves out of a
-/// file dascore refuses, the file not named.
-pub type Warned = Vec<(String, Option<&'static str>)>;
+/// `UserWarning`s a reader gives, each with whether it tells what dasrust
+/// leaves out of a file dascore refuses, the file not named.
+pub type Warned = Vec<(String, bool)>;
 
 /// What a kernel reads a file under.
 pub struct Ctx<'a> {

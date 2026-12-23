@@ -59,7 +59,7 @@ Every feature but `index` is on by default:
 | feature | adds |
 |---|---|
 | `spool` | memory spools, their selections and merges |
-| `index` | directory spools (`Spool::open`, `update`), on the index of a directory's patches that dasrust's Python shares; it turns on `readers`, and builds SQLite from C |
+| `index` | directory spools (`Spool::open`, `update`), on an index of a directory's patches, beside the one dasrust's Python keeps; it turns on `readers`, and builds SQLite from C |
 | `readers` | reading files: detection and the native kernels of the formats read as bytes; writing miniSEED and SAC |
 | `hdf5` | the HDF5 formats, read without the C library |
 | `parallel` | the engine's pool on threads |

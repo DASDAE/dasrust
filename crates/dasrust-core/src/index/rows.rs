@@ -36,7 +36,7 @@ impl RowIndex for Directory {
         let mut found: HashMap<i64, Row> = HashMap::with_capacity(rows.len());
         // the id column read in the snapshot its rows are, so a column a
         // full update dropped meanwhile is not asked for
-        self.snapshot(|conn, _, attrs, _| {
+        self.snapshot(|conn, _, attrs| {
             let named;
             let sql = match ids {
                 false => &*UNNAMED,

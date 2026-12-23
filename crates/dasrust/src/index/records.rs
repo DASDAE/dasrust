@@ -1,5 +1,4 @@
-//! A scanned file as the index records it, as dasrust's Python update
-//! records a file a kernel reads: each patch's coordinates as the core
+//! A scanned file as the index records it: each patch's coordinates as the core
 //! defines them, its attrs typed as the index types them (`_extract_attrs`),
 //! and the hive pairs its path states over them.
 
@@ -19,17 +18,6 @@ use crate::read::{Found, Read};
 
 /// numpy's not-a-time, which dascore reads as missing.
 const NAT: i64 = i64::MIN;
-
-/// The formats whose complete records are proven dasrust's Python's, table
-/// by table, for every registry file of each and their edits
-/// (`tests/rust_api/test_index.py::TestSettled`); a record of another
-/// format waits provisional for dasrust's Python, complete or not.
-const SETTLES: [&str; 5] = ["DASHDF5", "H5Simple", "MSEED", "SAC", "TDMS"];
-
-/// Whether a format's complete records may settle.
-fn settles(format: &str) -> bool {
-    SETTLES.contains(&format)
-}
 
 /// A walked unit's record: its patches, its stats as the walk measured
 /// them, and the hive pairs its path states, which override the attrs.
@@ -60,10 +48,6 @@ pub fn source(unit: &Scan, read: Read, pairs: Vec<(String, String)>) -> Result<S
         size_bytes: Some(unit.size_bytes),
         path_attrs: (!pairs.is_empty()).then_some(pairs),
         patches,
-        // units dascore may spell otherwise wait for its reading, as do the
-        // formats not proven
-        provisional: read.unproven || !settles(read.format),
-        native: true,
     })
 }
 
@@ -283,12 +267,6 @@ mod tests {
         }
         let raw: Attrs = [("tag", "a")].into_iter().collect();
         assert!(!typed(&raw, &[]).1);
-    }
-
-    #[test]
-    fn only_proven_formats_settle() {
-        assert!(settles("MSEED") && settles("H5Simple"));
-        assert!(!settles("SEGY") && !settles("PRODML"));
     }
 
     #[test]

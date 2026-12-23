@@ -47,22 +47,15 @@ def _read_only(index: Path):
     return closing(sqlite3.connect(f"file:{index}?mode=ro", uri=True))
 
 
-def _set_version(index: Path, change: int, unread: bool = False):
-    """Move an index's stored version, from a process of its own; `unread`,
-    as a newer version makes an index older ones cannot read.
-    """
+def _set_version(index: Path, change: int):
+    """Move an index's stored version, from a process of its own."""
     code = (
         "import sqlite3, sys\n"
         "con = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
         "con.execute('UPDATE meta_data SET index_version = index_version + ?', "
         "(int(sys.argv[2]),))\n"
-        "if sys.argv[3] == 'unread':\n"
-        "    con.execute('UPDATE meta_data SET min_reader_version = index_version')\n"
     )
-    said = "unread" if unread else "read"
-    subprocess.run(
-        [sys.executable, "-c", code, str(index), str(change), said], check=True
-    )
+    subprocess.run([sys.executable, "-c", code, str(index), str(change)], check=True)
 
 
 # Holds an index open while a library rebuilds it: makes it a version
@@ -138,7 +131,7 @@ class TestOpenAfterUpgrade:
         spool = dasrust.spool(root).update()
         with _read_only(root / INDEX) as con:
             (ours,) = con.execute("SELECT index_version FROM meta_data").fetchone()
-        _set_version(root / INDEX, 1, unread=True)
+        _set_version(root / INDEX, 1)
         shutil.copy(root / "0.h5", root / "2.h5")
         said = (
             f"rebuilt as index version {ours + 1} by another version of dasrust "
@@ -155,7 +148,7 @@ class TestOpenAfterUpgrade:
         root = _folder(tmp_path / "data", 2)
         spool = dasrust.spool(root).update()
         assert len(spool.get_contents()) == 2
-        _set_version(root / INDEX, 1, unread=True)
+        _set_version(root / INDEX, 1)
         with pytest.raises(dascore.exceptions.InvalidIndexError, match="rebuilt as"):
             spool.get_contents()
 

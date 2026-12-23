@@ -155,7 +155,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     if parsed.segments.is_empty() && ctx.undecoded {
         return declined(told.join("; "));
     }
-    ctx.warned.extend(told.into_iter().map(|msg| (msg, None)));
+    ctx.warned.extend(told.into_iter().map(|msg| (msg, true)));
     let mut groups: Vec<&Group> = parsed.groups.iter().collect();
     groups.sort_by_key(|g| traces::place(&parsed.segments[g.rows[0]]));
     let made = |group: &&Group| patch(&parsed, group, group.key(&parsed.segments), ctx.limit);

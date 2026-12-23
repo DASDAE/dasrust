@@ -1,20 +1,15 @@
-//! A directory's index for the Rust API: the index dasrust's Python keeps,
-//! in the same file and places, read as it stands, and built or brought up
-//! to date by the core's update with a Rust host. That host reads with the
-//! native kernels alone, so the
-//! sources whose attrs it leaves raw, or that it reads no patch of, wait
-//! provisional for dasrust's Python to read again, which sees them as not
-//! yet indexed. Rows are read back as patches by reading their files again,
-//! so their attrs and coordinates are a read's; the rows of formats no
-//! native kernel reads, and those dascore's reader made, are not shown, and
-//! are listed as skipped.
+//! A directory's index for the Rust API: one of its own, beside the one
+//! dasrust's Python keeps, read as it stands, and built or brought up to
+//! date by the core's update with a Rust host, which reads with the native
+//! kernels alone. Rows are read back as patches by reading their files
+//! again, so their attrs and coordinates are a read's.
 
 mod host;
 mod key;
 mod made;
 mod records;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, OnceLock};
@@ -22,10 +17,9 @@ use std::sync::{Arc, OnceLock};
 use dasrust_core::catalog::made::Row;
 use dasrust_core::catalog::view::Memory;
 use dasrust_core::error::{Error as CoreError, Kind};
-use dasrust_core::index::base::{Directory, Shown};
+use dasrust_core::index::base::Directory;
 use dasrust_core::index::conn::{Fresh, Metadata, outdated};
 use dasrust_core::index::map;
-use dasrust_core::index::schema::INDEX_NAME;
 use dasrust_core::index::sync;
 use dasrust_core::index::update::{self, Update, update};
 use dasrust_core::pool::locked;
@@ -36,7 +30,7 @@ use crate::patch::Patch;
 use crate::read::{self, Read, Shift};
 use crate::spool::Skipped;
 use dasrust_core::values::tolerance::MAX_SHIFT;
-use host::Native;
+use host::{Native, READERS};
 
 /// How a directory spool opens its directory's index (`Spool::open_with`):
 /// the decode its files are read under, and where the index is kept.
@@ -53,9 +47,9 @@ pub struct Open {
     /// written: None for dascore's default (`default_map_dir`).
     pub map_dir: Option<PathBuf>,
     /// The index's own file, made where there is none: None for the one in
-    /// the directory, or else the map's. One given is noted in the map, as
-    /// dasrust's Python notes it, so a later open of a directory that holds
-    /// no index of its own finds it there.
+    /// the directory, or else the map's. One given is noted in the map, so a
+    /// later open of a directory that holds no index finds it there. One
+    /// dasrust's Python made is refused (`Error::Decode`).
     pub index_path: Option<PathBuf>,
 }
 
@@ -118,10 +112,8 @@ pub(crate) struct Indexed {
     /// adopted then (`dir.decode`): the directory and the paths made
     /// absolute, so a change of the working directory since moves none.
     opened: (PathBuf, Open),
-    /// The `max_shift` its files are read under; None where the index
-    /// records a snap other than the formats' defaults, which no kernel
-    /// reads under.
-    shift: Option<Shift>,
+    /// The `max_shift` its files are read under.
+    shift: Shift,
     /// What its rows' patches are made with, where no file is opened.
     rows: made::Rows,
     /// The place of the row last asked for, where the next is looked for.
@@ -134,21 +126,18 @@ impl Indexed {
     /// The index of `root` as it stands, as dascore's `spool(root)` reads
     /// it: no file is read, nor the directory walked. Where no update has
     /// finished building it, as for an index not yet made, it is built
-    /// first, as dasrust's Python builds it when a spool's rows are first
-    /// read. Its file is dasrust's Python's: the one `how` names, else in
-    /// `root`, else where the map of `how` (dascore's
-    /// `directory_index_map_dir`) has it, else, for a directory that cannot
-    /// be written, its fallback there. Its files are read under the decode
-    /// of `how`, else the one the index records, so a decode dasrust's
-    /// Python gave is kept, not rescanned; one the index does not record is
-    /// refused.
+    /// first. Its file is the one `how` names, else in `root`, else where the
+    /// map of `how` (in dascore's `directory_index_map_dir`) has it, else,
+    /// for a directory that cannot be written, its fallback there. Its files
+    /// are read under the decode of `how`, else the one the index records;
+    /// one the index does not record is refused.
     pub fn open(root: &Path, how: &Open) -> Result<Indexed> {
         // a spool of no snap given, as dasrust's Python opens one
         let decode = (how.decode.as_ref()).map(|d| ("null".to_string(), d.max_shift));
         let mut indexed = Indexed::unread(root, how, decode)?;
         indexed.note()?;
         // one that exists is read as it stands, nothing written to it
-        if !indexed.dir.standing().exists() {
+        if !indexed.dir.standing().initial_done {
             indexed.update_in_place()?;
         }
         Ok(indexed)
@@ -180,11 +169,10 @@ impl Indexed {
 
     /// `rows`, bringing the index up to date `updates` times at most.
     fn rows_within(&mut self, updates: usize) -> Result<Memory> {
-        let of =
-            |meta: &Metadata, dir: &Directory| update::standing_of(meta, &dir.decode, (true, true));
+        let of = |meta: &Metadata, dir: &Directory| update::standing_of(meta, &dir.decode, READERS);
         for left in (0..=updates).rev() {
             let dir = &self.dir;
-            let whole = |meta: &Metadata| matches!(of(meta, dir), (at, true) if at.exists());
+            let whole = |meta: &Metadata| matches!(of(meta, dir), (at, true) if at.initial_done);
             if let Some(rows) = dir.held(whole)? {
                 return Ok(rows);
             }
@@ -193,7 +181,6 @@ impl Indexed {
             }
             dir.set_standing(of(&dir.metadata()?, dir).0);
             let updated = self.update_in_place();
-            // (an update that reads no new file leaves such an index as it is)
             if !matches!(updated, Err(Error::Decode { .. })) && !self.dir.writable()? {
                 let msg = format!(
                     "The first update of the index {} never finished, and it cannot be \
@@ -211,8 +198,7 @@ impl Indexed {
         Err(CoreError::text(Kind::InvalidIndex, msg).into())
     }
 
-    /// Note in the map where the index given is kept, as dasrust's Python
-    /// does once it has opened one.
+    /// Note in the map where the index given is kept.
     fn note(&self) -> Result<()> {
         let (root, how) = &self.opened;
         if let (Some(map_dir), Some(path)) = (&how.map_dir, &how.index_path) {
@@ -226,7 +212,6 @@ impl Indexed {
     /// where another scans it again under another decode meanwhile.
     fn update_in_place(&mut self) -> Result<()> {
         let _syncing = locked(&self.dir.syncing);
-        self.host.units = units(&self.dir)?;
         let updated = update(&self.dir, &Update::default(), &mut self.host);
         match updated {
             Err(e) if e.kind == Kind::InvalidIndex && self.decode_moved()? => Err(Error::Decode {
@@ -238,11 +223,10 @@ impl Indexed {
     }
 
     /// Whether the index records a decode other than the one it was opened
-    /// under.
+    /// under, or other readers.
     fn decode_moved(&self) -> Result<bool> {
         let meta = self.dir.metadata()?;
-        let (snap, shift) = &self.dir.decode;
-        Ok(meta.snap.as_deref() != Some(snap.as_str()) || meta.max_shift != Some(*shift))
+        Ok(meta.readers != READERS || !update::same_decode(&self.dir, &meta))
     }
 
     /// The index of `root` opened, its decode (snap as JSON, max_shift)
@@ -275,9 +259,8 @@ impl Indexed {
         let mut dir = Directory::open(&root, &path, false, &fresh)?;
         let meta = dir.metadata()?;
         dir.decode = adopted(&dir, &meta, decode)?;
-        dir.set_standing(update::standing_of(&meta, &dir.decode, (true, true)).0);
-        dir.shown = Shown::Formats(read::readable());
-        let host = Native::new(how.map_dir.clone(), &dir.decode);
+        dir.set_standing(update::standing_of(&meta, &dir.decode, READERS).0);
+        let host = Native::new(how.map_dir.clone(), dir.decode.1);
         let shift = host.shift.clone();
         Ok(Indexed {
             dir: Arc::new(dir),
@@ -297,12 +280,11 @@ impl Indexed {
 
     /// The files the index holds no patch of, by path, and why: those the
     /// walk of the update that built or updated it, if one ran, could not
-    /// read, then, in path order, those no native kernel
-    /// read, and those dasrust's Python read with dascore's reader or as a
-    /// format none reads. A file the update did not scan is asked again why
-    /// it gave no patch, once: a spool's answer is the one it first gave. Of
-    /// those the update did scan, also each that gave patches, with what they
-    /// do not hold (`partly`).
+    /// read, then, in path order, those no native kernel read. A file the
+    /// update did not scan is asked again why it gave no patch, once: a
+    /// spool's answer is the one it first gave. Of those the update did
+    /// scan, also each that gave patches, with what they do not hold
+    /// (`partly`).
     pub fn skipped(&self) -> Result<Vec<Skipped>> {
         if let Some(found) = self.skipped.get() {
             return Ok(found.clone());
@@ -317,38 +299,17 @@ impl Indexed {
         let known: HashMap<&Path, &Skipped> = (unread.into_iter())
             .map(|s| (s.path.as_path(), s))
             .collect();
-        let shift = self.shift.clone().unwrap_or_default();
         for stored in self.dir.unread_sources()? {
             let path = self.dir.file_path(&stored);
             found.push(match known.get(path.as_path()) {
                 Some(&known) => known.clone(),
-                None if path.is_dir() => Skipped::whole(
-                    &path,
-                    "dascore's reader read it as one source, which held no patch",
-                ),
-                None => match read::file(&path, false, &shift).map(|r| Skipped::of(&path, &r)) {
+                None => match read::file(&path, false, &self.shift).map(|r| Skipped::of(&path, &r))
+                {
                     Ok(Some(skipped)) if !skipped.partly => skipped,
-                    Ok(_) if self.shift.is_none() => {
-                        Skipped::whole(&path, host::under_snap(&self.dir.decode.0))
-                    }
                     Ok(_) => Skipped::whole(&path, "it held no patch when it was indexed"),
                     Err(e) => host::refused(&path, &e),
                 },
             });
-        }
-        let readable = read::readable();
-        for (stored, format, version) in self.dir.hidden_sources()? {
-            let path = self.dir.file_path(&stored);
-            // a format a kernel reads is hidden where dascore's reader read it
-            let why = match readable.contains(&(format.clone(), version.clone())) {
-                true => "it was read by dascore's reader".to_string(),
-                false if read::unbuilt_hdf5(&format, &version) => format!(
-                    "it is {format} {version}, an HDF5 format, which dasrust built without its \
-                     hdf5 feature does not read"
-                ),
-                false => format!("it is {format} {version}, which needs dascore's reader"),
-            };
-            found.push(Skipped::whole(&path, why));
         }
         found.sort_by(|a, b| a.path.cmp(&b.path));
         let mut out = self.host.unwalked.clone();
@@ -363,7 +324,8 @@ impl Indexed {
     /// `catalog::made`). A file whose patches are made from their rows is
     /// refused where it changed since it was indexed.
     pub fn patch(&self, held: &Held, row: Option<(&Relation, usize)>) -> Result<Patch> {
-        let (Some((rows, i)), Some(shift)) = (row, &self.shift) else {
+        let shift = &self.shift;
+        let Some((rows, i)) = row else {
             return self.read(held)?.1;
         };
         let Some(row) = Row::of(rows, i) else {
@@ -386,32 +348,15 @@ impl Indexed {
     /// The patch of a row, read from its file as it is now: the patch it
     /// holds under the row's key. Its file is held, so its data and the
     /// file's other members, while it is unchanged, load from the parse this
-    /// read made. A row of an index that records no reader of its
-    /// source, as one of version 3 before an update, whose file no kernel
-    /// reads, is dascore's reader's, and missing here (`Kind::MissingPatch`),
-    /// as an update that records the reader leaves it out. A file of another
-    /// format now is declined, as dascore's reader of the recorded format,
-    /// which it hands the file to, refuses it, and so is one that holds
-    /// several patches where the row records one, which dascore's resolver
-    /// refuses. One that states another version of its format is read as the
-    /// version recorded, as there.
+    /// read made. A file of another format now is declined, as dascore's
+    /// reader of the recorded format, which it hands the file to, refuses
+    /// it, and so is one that holds several patches where the row records
+    /// one, which dascore's resolver refuses. One that states another
+    /// version of its format is read as the version recorded, as there.
     fn read(&self, held: &Held) -> Result<(Read, Result<Patch>)> {
         let path = self.dir.file_path(held.path);
-        let shift = self.shift.clone().unwrap_or_default();
         let recorded = (held.format, held.version);
-        let read = match read::member(&path, &shift, recorded) {
-            Err(e @ (Error::Declined { .. } | Error::Unsupported { .. }))
-                if self.dir.read(|c| sync::reader_unknown(c, held.path))? =>
-            {
-                let msg = format!(
-                    "{e} Its index, made before an index recorded which reader read a \
-                     file, holds the rows dascore's reader made of it; update the spool to \
-                     leave them out."
-                );
-                return Err(CoreError::text(Kind::MissingPatch, msg).into());
-            }
-            read => read?,
-        };
+        let read = read::member(&path, &self.shift, recorded)?;
         if read.format != held.format {
             let why = format!(
                 "it is {} {} now, where its index recorded {} {}; update the spool to index \
@@ -496,48 +441,37 @@ impl<'r> Held<'r> {
     }
 }
 
-/// The directories dasrust's Python indexed as one unit each, which an
-/// update keeps whole, and the stats stored for them: those of formats no
-/// kernel reads, and those that gave no patch.
-fn units(dir: &Directory) -> Result<HashMap<PathBuf, (i64, i64)>> {
-    let mut whole: HashSet<String> = match dir.hiding()?.is_some() {
-        true => (dir.hidden_sources()?.into_iter())
-            .map(|(path, ..)| path)
-            .collect(),
-        false => HashSet::new(),
-    };
-    let unread = dir.unread_sources()?.into_iter();
-    whole.extend(unread.filter(|path| dir.file_path(path).is_dir()));
-    if whole.is_empty() {
-        return Ok(HashMap::new());
-    }
-    Ok((dir.read(sync::stored)?.into_iter())
-        .filter(|s| whole.contains(&s.path))
-        .filter_map(|s| Some((dir.file_path(&s.path), s.stats?)))
-        .collect())
-}
-
 /// dascore's default decode: no snap given, and its `max_shift`.
 fn defaults() -> (String, f64) {
     ("null".into(), MAX_SHIFT.0)
 }
 
 /// The decode an index's files are read under, by its metadata `meta`:
-/// `given`, else the one it records where it holds what an update made,
-/// either host's, else dascore's defaults. A `given` it does not record,
-/// where it holds rows or an update of it finished, is refused: reading
-/// under it would clear the index and scan every file again.
+/// `given`, else the one it records where it holds what an update made, else
+/// dascore's defaults. A `given` it does not record,
+/// where it holds rows or an update of it finished, is refused, and so is an
+/// index scanned with other readers: reading under it would clear the index
+/// and scan every file again.
 fn adopted(
     dir: &Directory,
     meta: &Metadata,
     given: Option<(String, f64)>,
 ) -> Result<(String, f64)> {
-    let held =
-        meta.last_indexed_ns > 0 || meta.native_indexed_ns > 0 || dir.read(sync::holds_sources)?;
+    let held = meta.last_indexed_ns > 0 || dir.read(sync::holds_sources)?;
     let stored = (
         meta.snap.clone().unwrap_or_else(|| "null".into()),
         meta.max_shift.unwrap_or(MAX_SHIFT.0),
     );
+    if held && meta.readers != READERS {
+        let path = dir.path();
+        let why = format!(
+            "The index {} was scanned by {}'s readers, not the Rust API's; give the Rust API \
+             an index of its own.",
+            path.display(),
+            meta.readers,
+        );
+        return Err(Error::Decode { index: path, why });
+    }
     let Some(asked) = given else {
         return Ok(match held {
             true => stored,
@@ -566,8 +500,7 @@ fn adopted(
     Ok(asked)
 }
 
-/// `path` absolute and normalized as Python's `os.path.abspath` makes it,
-/// so it names the directory as dasrust's Python names it in the index map.
+/// `path` absolute and normalized as Python's `os.path.abspath` makes it.
 fn absolute(path: &Path) -> Result<PathBuf> {
     let mut out = PathBuf::new();
     for part in std::path::absolute(path)?.components() {
@@ -582,18 +515,20 @@ fn absolute(path: &Path) -> Result<PathBuf> {
     Ok(out)
 }
 
-/// The folder of dasrust's own map, and fallback files, in dascore's.
-const MAPS: &str = ".dasrust";
+/// The name of the Rust API's index file inside a data directory, where
+/// dasrust's Python keeps `.dasrust_index.sqlite3`.
+const INDEX_NAME: &str = ".dasrust_index_rust.sqlite3";
+/// The folder of the Rust API's own map, and fallback files, in dascore's.
+const MAPS: &str = ".dasrust_rust";
 
-/// The index file of a directory, where dasrust's Python finds it: one of
-/// an earlier version, or with the miniSEED rows of dascore's reader, is
-/// passed over where it cannot be built again.
+/// The index file of a directory: one of an earlier version is passed over
+/// where it cannot be built again.
 fn index_path(root: &Path, map_dir: Option<&Path>) -> Result<PathBuf> {
     let expected = root.join(INDEX_NAME);
     let Some(map_dir) = map_dir.map(|m| m.join(MAPS)) else {
         return Ok(expected);
     };
-    if expected.exists() && !(outdated(&expected, true) && !writable(root)) {
+    if expected.exists() && !(outdated(&expected, READERS) && !writable(root)) {
         return Ok(expected);
     }
     let key = root.as_os_str().as_encoded_bytes();
@@ -701,32 +636,6 @@ mod tests {
         Folder(dir)
     }
 
-    /// Built without HDF5, a row dasrust's Python made of an HDF5 format a
-    /// kernel reads is skipped for that.
-    #[cfg(not(feature = "hdf5"))]
-    #[test]
-    fn a_build_without_hdf5_skips_an_hdf5_row_for_that() {
-        let dir = folder("no-hdf5");
-        let indexed = Indexed::open(&dir, &Open::default()).unwrap();
-        let rows = "INSERT INTO sources (base_uri, source_path, source_format, format_version, \
-                    native) VALUES ('', 'a.h5', 'DASHDF5', '1.0', 1), ('', 'b.h5', 'DASDAE', '1', 0)";
-        indexed.dir.write(|c| Ok(c.execute_batch(rows)?)).unwrap();
-        let why: Vec<String> = indexed
-            .skipped()
-            .unwrap()
-            .into_iter()
-            .map(|s| s.why)
-            .collect();
-        assert_eq!(
-            why,
-            [
-                "it is DASHDF5 1.0, an HDF5 format, which dasrust built without its hdf5 \
-                 feature does not read",
-                "it is DASDAE 1, which needs dascore's reader",
-            ]
-        );
-    }
-
     /// An index that exists is opened as it stands, whatever the decode
     /// asked: one the Rust API built of no file, under a `max_shift` of its
     /// own, is read under it, its file unwritten, and another asked of it
@@ -756,8 +665,7 @@ mod tests {
         let mut indexed = Indexed::open(&dir, &Open::default()).unwrap();
         let held = indexed.rows().unwrap().relation.len();
         assert!(held > 0);
-        let emptied = "DELETE FROM sources; \
-                       UPDATE meta_data SET last_indexed_ns = 0, native_indexed_ns = 0";
+        let emptied = "DELETE FROM sources; UPDATE meta_data SET last_indexed_ns = 0";
         let other = Indexed::open(&dir, &Open::default()).unwrap();
         other.dir.write(|c| Ok(c.execute_batch(emptied)?)).unwrap();
         assert_eq!(indexed.rows().unwrap().relation.len(), held);
@@ -766,7 +674,7 @@ mod tests {
     /// The index's first update as one interrupted before its end leaves it.
     fn unfinish(dir: &Path, forget: &str) {
         let made = Indexed::open(dir, &Open::default()).unwrap();
-        let unmark = "UPDATE meta_data SET last_indexed_ns = 0, native_indexed_ns = 0;";
+        let unmark = "UPDATE meta_data SET last_indexed_ns = 0;";
         let sql = format!("{unmark}{forget}");
         made.dir.write(|c| Ok(c.execute_batch(&sql)?)).unwrap();
     }
@@ -832,34 +740,6 @@ mod tests {
         let sources = indexed.dir.read(sync::stored).unwrap();
         assert_eq!(sources.len(), 1);
         assert_eq!(indexed.dir.metadata().unwrap().max_shift, Some(0.3));
-    }
-
-    /// The decode an update keeps is the snap and the `max_shift` the index
-    /// recorded at the open, a snap no kernel reads under too.
-    #[test]
-    fn an_update_keeps_the_snap_adopted_at_the_open() {
-        let record = |indexed: &Indexed, snap: &str| {
-            let sql = "UPDATE meta_data SET snap = ?";
-            let set = indexed.dir.write(|c| Ok(c.execute(sql, [snap])?));
-            assert_eq!(set.unwrap(), 1);
-        };
-        let dir = folder("snap");
-        fs::copy(MSEED, dir.join("a.mseed")).unwrap();
-        drop(Indexed::open(&dir, &Open::default()).unwrap());
-        for (held, then) in [("null", "[\"time\"]"), ("[\"time\"]", "null")] {
-            let indexed = Indexed::open(&dir, &Open::default()).unwrap();
-            assert_eq!(indexed.dir.decode.0, held);
-            assert_eq!(indexed.update().unwrap().dir.decode.0, held);
-            record(&indexed, then);
-            let refused = indexed.update().map(|i| i.dir.decode.clone());
-            let Err(Error::Decode { why, .. }) = refused else {
-                panic!("an update of an index of another snap: {refused:?}");
-            };
-            assert!(
-                why.contains(&format!("scanned with snap={then} and")),
-                "{why}"
-            );
-        }
     }
 
     /// A spool opened by a relative path updates the directory it opened,
@@ -946,7 +826,7 @@ mod tests {
         // a row of none that can say is read from its file as it is now
         let refused = indexed.patch(&Held::of(&rows, 0), None);
         assert!(
-            matches!(refused, Err(Error::Undecided { .. })),
+            matches!(refused, Err(Error::Unsupported { .. })),
             "{refused:?}"
         );
     }

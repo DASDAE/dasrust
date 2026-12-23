@@ -1,11 +1,7 @@
 //! A file's format, found as dascore's `get_format` finds it: each reader
 //! dascore registers, in its detection order for the file's extension,
-//! asked in turn. The engine runs the detectors of the built-in readers it
-//! judges. The others are passed over for an HDF5 file, which none of them
-//! claims, and for another file where a check of its first bytes or its
-//! name rules them out (`ruled`); a file one of them may claim is
-//! undecided. Moves to the core's `io::native` once the core's features
-//! land.
+//! asked in turn, those with no detector here passed over. Moves to the
+//! core's `io::native` once the core's features land.
 
 use std::path::Path;
 
@@ -13,7 +9,6 @@ use dasrust_core::io::detect::Answer;
 use dasrust_core::io::file::File;
 use dasrust_core::io::readers::{Role, builtin};
 
-use super::ruled::{HEAD_BYTES, rules_out};
 use crate::error::{Error, Result};
 
 /// The snap a reader reads with unless told otherwise: the default of its
@@ -163,44 +158,24 @@ pub fn extension(path: &Path) -> Option<&str> {
 
 /// The format and version of an open file at `path`: the first claim of
 /// the detectors of its extension's order; None where none claims it.
-/// Undecided where a detector cannot tell without dascore, or a reader with
-/// no detector here may claim the file before another does.
+/// Undecided where a detector cannot tell without dascore.
 pub fn detect(file: &File, path: &Path) -> Result<Option<(&'static str, String)>> {
-    let undecided = |why: String| Error::Undecided {
-        path: path.to_path_buf(),
-        why,
-    };
-    let mut head = None;
     for reader in order(extension(path)) {
-        match builtin(reader.name, reader.version) {
-            Some(Role::Detect(detector)) => match detector.answer(file, reader.version) {
-                Answer::Claim(version) => return Ok(Some((reader.name, version))),
-                Answer::No => {}
-                Answer::Ask(why) => return Err(undecided(why)),
-            },
-            // a reader of other files, which never claims an HDF5 one
-            _ if file.is_hdf5() => {}
-            _ => {
-                let head = match &head {
-                    Some(head) => head,
-                    None => head.insert(head_of(file)?),
-                };
-                if !rules_out(reader.name, head, path) {
-                    let (name, version) = (reader.name, reader.version);
-                    let why = format!("{name} {version}, which has no detector here, may claim it");
-                    return Err(undecided(why));
-                }
+        let Some(Role::Detect(detector)) = builtin(reader.name, reader.version) else {
+            continue;
+        };
+        match detector.answer(file, reader.version) {
+            Answer::Claim(version) => return Ok(Some((reader.name, version))),
+            Answer::No => {}
+            Answer::Ask(why) => {
+                return Err(Error::Undecided {
+                    path: path.to_path_buf(),
+                    why,
+                });
             }
         }
     }
     Ok(None)
-}
-
-/// The first bytes of a file, as many as the checks read.
-fn head_of(file: &File) -> Result<Vec<u8>> {
-    let mut head = vec![0; file.stat.size.min(HEAD_BYTES) as usize];
-    file.read_at(&mut head, 0)?;
-    Ok(head)
 }
 
 #[cfg(test)]

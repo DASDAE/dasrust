@@ -56,13 +56,25 @@ def _close(bound, single=2e-7):
     return same
 
 
+def _in_units(patch, made):
+    """What dascore made of a patch, its dimensions in the units they were in
+    (docs/deviations.md, DASDAE/dasrust#28).
+    """
+    units = {dim: patch.get_coord(dim).units for dim in made.dims}
+    units = {k: v for k, v in units.items() if made.get_coord(k).units != v}
+    held = made.attrs
+    out = made.set_units(**units) if units else made
+    return out.update_attrs(history=held.history, data_id=held.data_id)
+
+
 def _called(name, *args, **kwargs):
     """A call of one method for `_both`."""
 
     def call(rust, patch):
-        if rust is None:
-            return getattr(patch, name)(*args, **kwargs)
-        return getattr(rust, name)(patch, *args, **kwargs)
+        if rust is not None:
+            return getattr(rust, name)(patch, *args, **kwargs)
+        out = getattr(patch, name)(*args, **kwargs)
+        return _in_units(patch, out) if name in ("interpolate", "resample") else out
 
     return call
 
@@ -571,6 +583,43 @@ def _counted(positions):
         return samples.update_attrs(data_id=out.attrs.data_id)
 
     return made
+
+
+class TestUnitsOfNewLabels:
+    """`interpolate` and `resample` give labels in the units of those they
+    replace (docs/deviations.md, DASDAE/dasrust#28).
+    """
+
+    @pytest.mark.parametrize("units", ["m", "10 ft", None])
+    @pytest.mark.parametrize(
+        "name, given",
+        [
+            ("interpolate", {"distance": None}),
+            ("interpolate", {"distance": np.array([1.0, 2.5, 9.0])}),
+            ("interpolate", {"distance": np.array([4])}),
+            ("resample", {"distance": 1.0}),
+            ("resample", {"distance": 1.3}),
+            ("resample", {"distance": 5, "samples": True}),
+        ],
+    )
+    def test_kept(self, name, given, units):
+        """By each way to the labels, and the other dimension's too."""
+        patch = _patch((60, 40)).set_units(distance=units)
+        got = getattr(RUST, name)(patch, **given)["coords"]
+        assert got["distance"]["units"] == patch.get_coord("distance").units
+        assert got["time"]["units"] == patch.get_coord("time").units
+
+    def test_what_follows(self):
+        """An integral along the new labels has their units, and a limit with
+        units is taken: 0.05 per metre whichever way it is written.
+        """
+        patch = _patch((60, 40)).update_attrs(data_units="1/s")
+        made = _taken_up(RUST.resample(patch, distance=4.0))
+        area = RUST.integrate(made, "distance")["attrs"]["data_units"]
+        assert q(area) == q("m/s")
+        by_length = RUST.pass_filter(made, distance=(20 * q("m"), None))["data"]
+        by_number = RUST.pass_filter(made, distance=(None, 0.05))["data"]
+        np.testing.assert_array_equal(by_length, by_number)
 
 
 class TestInterpolate:

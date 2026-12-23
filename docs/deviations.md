@@ -501,6 +501,12 @@ Tests: `tests/rust_api/test_process.py::TestInterpolate::test_refusals`; `tests/
 
 Tests: `tests/rust_api/test_process.py::TestInterpolate::test_the_samples_at_their_own_times`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
+### New labels keep the units of the dimension
+
+`Patch::interpolate` and `Patch::resample` give the new labels the units of those they replace, which both take their positions and periods in. dascore puts a plain array in their place, and the units are lost (#28): a later limit with units is then refused, and the data units of an integral or a derivative along the dimension leave the dimension's out, so that strain rate integrated along metres stays `1 / s`. Dates and durations are in seconds in both.
+
+Tests: `tests/rust_api/test_process.py::TestUnitsOfNewLabels`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
 ### `resample` keeps the fractions of a nanosecond
 
 `Patch::resample` along times reckons with the exact step (976562.5 ns at 1024 Hz) and the exact period (1/30 s for 30 Hz), and its labels are the exact grid's, each cut down to its nanosecond as any exact time coordinate's is. dascore cuts the step and the new step to whole nanoseconds and multiplies the cut, so its labels drift off the samples under them:

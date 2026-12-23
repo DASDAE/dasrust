@@ -31,8 +31,8 @@ impl Patch {
     /// label to the last. A coordinate of numbers riding the dimension is
     /// interpolated with the data; one of times or text is left out.
     /// float32 samples stay float32, and integers and bools become float64.
-    /// As with dascore, the dimension loses its units. Only dascore's
-    /// `kind="linear"` is offered.
+    /// The dimension keeps its units, which the positions are in. Only
+    /// dascore's `kind="linear"` is offered.
     ///
     /// ```
     /// # use dasrust::{Attrs, Data, Ratio, exact_time, manager};
@@ -53,20 +53,15 @@ impl Patch {
         let positions = positions.map(column).transpose()?;
         let given = positions.clone().map_or(Arg::Null, Arg::Labels);
         let axis = self.one_axis(dim, &given)?;
+        let held = numbers(self.coords().coord(dim)?, dim)?;
         let positions = match positions {
             Some(positions) => positions,
             None => {
-                let even = change::snap(
-                    &apart(numbers(self.coords().coord(dim)?, dim)?)?,
-                    None,
-                    None,
-                    false,
-                    MAX_INDEX_RUNS,
-                )?;
+                let even = change::snap(&apart(held)?, None, None, false, MAX_INDEX_RUNS)?;
                 even.labels()?.clone()
             }
         };
-        let new = of_labels(positions, Snap::Released)?;
+        let new = of_labels(positions, Snap::Released, held.units.clone())?;
         let (coords, placing) = placed(self.coords(), dim, axis, new)?;
         if self.backend() == Backend::Lazy {
             placing.checked()?;
@@ -224,10 +219,14 @@ fn rider(entry: &Entry, linear: impl Fn() -> Result<Linear>) -> Result<Option<Co
     Ok(Some(Coord::Numeric(out)))
 }
 
-/// The coordinate of these labels.
-pub(super) fn of_labels(labels: Column, snap: Snap) -> Result<Arc<NumericCoord>> {
+/// The coordinate of these labels, in these units.
+pub(super) fn of_labels(
+    labels: Column,
+    snap: Snap,
+    units: Option<Arc<str>>,
+) -> Result<Arc<NumericCoord>> {
     let store = Arc::new(Store::from_column(&labels, vec![labels.len()]));
-    Ok(from_data(store, None, snap, None, None, MAX_INDEX_RUNS)?)
+    Ok(from_data(store, None, snap, units, None, MAX_INDEX_RUNS)?)
 }
 
 /// The numbers of a dimension's coordinate.

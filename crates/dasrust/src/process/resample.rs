@@ -52,10 +52,10 @@ impl Patch {
     /// any other; one with units is that, or a frequency or wavenumber. The
     /// labels must be evenly spaced, and times keep the fractions of a
     /// nanosecond of their step and of the period, so that none drifts off
-    /// its sample. What rides the dimension is left out, and as with dascore
-    /// the dimension loses its units. float32 samples stay float32, and
-    /// integers and bools become float64. dascore's `window` and other kinds
-    /// of `interp_kind` are not offered.
+    /// its sample. The dimension keeps its units, and what rides it is left
+    /// out. float32 samples stay float32, and integers and bools become
+    /// float64. dascore's `window` and other kinds of `interp_kind` are not
+    /// offered.
     ///
     /// The interpolation is linear, and takes up to 5% off a sinusoid of a
     /// tenth of the new rate, 19% off one of a fifth. Dimensions that hold a
@@ -173,7 +173,7 @@ fn along_times(coord: &NumericCoord, length: usize, asked: Asked, lanes: usize) 
             // no step, as of any label alone
             let ns = (0..grid.count.into()).map(|k| grid.tick(k) as i64);
             let labels = Column::times(ns.collect(), TimeTy::ns(delta));
-            return of_labels(labels, Snap::Exact);
+            return of_labels(labels, Snap::Exact, None);
         }
         let range = Range {
             start: Some(Num::ns(grid.origin as i64, delta)),
@@ -260,15 +260,15 @@ fn along_numbers(
     let (first, second) = (labels.get(0), labels.get(1));
     let step = ((second - first)? * Num::PyFloat(length as f64 / num as f64))?;
     let label = |k: usize| first.as_f64() + step.as_f64() * k as f64;
+    let made = |labels: Vec<f64>, snap| of_labels(Column::f64s(labels), snap, coord.units.clone());
     let at = period.filter(|_| !met).map(|period| {
         let ends = [0, num - 1].map(|k| Num::f64(label(k)));
-        let made = intervals::between(ends[0], ends[1], period)?;
-        let made = made.iter().map(|x| x.as_f64()).collect();
-        of_labels(Column::f64s(made), Snap::Released)
+        let at = intervals::between(ends[0], ends[1], period)?;
+        made(at.iter().map(|x| x.as_f64()).collect(), Snap::Released)
     });
     Ok(Sampled {
         num,
-        even: of_labels(Column::f64s((0..num).map(label).collect()), Snap::Exact)?,
+        even: made((0..num).map(label).collect(), Snap::Exact)?,
         at: at.transpose()?,
     })
 }

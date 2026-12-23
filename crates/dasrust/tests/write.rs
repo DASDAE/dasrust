@@ -11,7 +11,7 @@ use dasrust::{
 };
 use dasrust_core::coords::build;
 use dasrust_core::values::{Column, Frac, TimeTy, TimeUnit};
-use libmseed::{ParseFlags, Record};
+use libmseed::{MsReader, ParseFlags, Record};
 
 /// 2024-01-02T03:04:05.5.
 const START: i64 = 1_704_164_645_500_000_000;
@@ -380,6 +380,187 @@ fn a_drifting_clock_is_written_by_its_records() {
             .write_mseed(&path, &Mseed::default().version(3))
             .unwrap();
         assert_eq!(times(&lone(&path)), given);
+    }
+}
+
+/// The patch with the rate its recorder stated.
+fn stating(patch: Patch, rate: f64) -> Patch {
+    let mut attrs = patch.attrs().clone();
+    attrs.insert("sample_rate", rate);
+    Patch::new(patch.data().clone(), patch.coords().clone(), attrs).unwrap()
+}
+
+/// 100 Hz by a clock that loses some parts in a million.
+fn losing(parts: i128, start: i64, count: usize) -> Patch {
+    let step = hz(100) * Ratio::new(1_000_000 + parts, 1_000_000);
+    stating(trace(walk(count), A, start, step), 100.0)
+}
+
+fn stated(patch: &Patch) -> f64 {
+    match patch.attrs().get("sample_rate") {
+        Some(dasrust::Value::Float(rate)) => *rate,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_drifting_clock_keeps_the_rate_its_recorder_stated() {
+    let dir = Dir::new();
+    let path = dir.file("out.mseed");
+    let step = 10_000_000;
+    // some minutes, whose labels the reader leaves on the rate stated, and
+    // recordings long enough to have a step fitted
+    for (parts, count) in [
+        (20, 5_000),
+        (20, 200_000),
+        (-20, 200_000),
+        (114, 60_000),
+        (-190, 60_000),
+        (0, 2_000),
+    ] {
+        let patch = losing(parts, START, count);
+        let given = times(&patch);
+        for version in [2, 3] {
+            let options = Mseed::default().version(version);
+            patch.write_mseed(&path, &options).unwrap();
+            let raw = std::fs::read(&path).unwrap();
+            let mut reader = MsReader::new(&raw[..], ParseFlags::empty());
+            let mut at = 0;
+            while let Some(record) = reader.next_record().unwrap() {
+                assert_eq!(record.sample_rate_hz(), 100.0);
+                let start = record.start_time.as_nanos();
+                for k in 0..record.sample_count as usize {
+                    let off = (start + k as i64 * step).abs_diff(given[at + k]);
+                    assert!(off <= step as u64 / 5, "{off} ns at {}", at + k);
+                }
+                at += record.sample_count as usize;
+            }
+            assert_eq!(at, count);
+            // where the step is fitted again, however often it is written
+            let fitted = parts.unsigned_abs() as usize * count > 200_000;
+            let most = if fitted { step / 1000 } else { step / 5 };
+            let mut back = lone(&path);
+            for _ in 0..3 {
+                assert_eq!(stated(&back), 100.0);
+                assert_eq!(values::<i32>(&back), values::<i32>(&patch));
+                assert!(apart(&times(&back), &given) <= most as u64);
+                back.write_mseed(&path, &options).unwrap();
+                back = lone(&path);
+            }
+        }
+    }
+    // a file is hardly larger than that of a clock that kept its rate, of
+    // samples that vary little, whose records hold the most
+    let quiet: Vec<i32> = walk(200_000).iter().map(|x| x % 5).collect();
+    for version in [2, 3] {
+        let [drifted, kept] = [114, 0].map(|parts| {
+            let step = hz(100) * Ratio::new(1_000_000 + parts, 1_000_000);
+            let patch = stating(trace(quiet.clone(), A, START, step), 100.0);
+            let options = Mseed::default().version(version);
+            patch.write_mseed(&path, &options).unwrap();
+            std::fs::metadata(&path).unwrap().len()
+        });
+        assert!(drifted < kept * 11 / 10, "{drifted} and {kept} bytes");
+    }
+    // a rate that is not that of the labels, or far from any clock's
+    for rate in [100.2, 100.03, 50.0, f64::NAN] {
+        let patch = stating(losing(20, START, 1_000), rate);
+        patch
+            .write_mseed(&path, &Mseed::default().version(3))
+            .unwrap();
+        assert!((stated(&lone(&path)) - 99.998).abs() < 1e-5);
+    }
+    // clocks that kept the rate stated, one in single precision
+    let single = Ratio::new(100_000_000_000, 9_998);
+    for (rate, step) in [
+        (1.0 / 3.0, Ratio::new(3_000_000_000, 1)),
+        (f64::from(99.98f32), single),
+    ] {
+        let patch = stating(trace(walk(100_000), A, START, step), rate);
+        patch
+            .write_mseed(&path, &Mseed::default().version(3))
+            .unwrap();
+        assert_eq!(times(&lone(&path)), times(&patch));
+    }
+}
+
+#[cfg(feature = "spool")]
+#[test]
+fn neighbours_that_drift_apart_are_not_joined() {
+    let dir = Dir::new();
+    let path = dir.file("out.mseed");
+    let count = 200_000;
+    let first = losing(20, START, count);
+    let ends = |patch: &Patch, step: i64| times(patch).last().unwrap() + step;
+    let second = losing(60, ends(&first, 10_000_200), count);
+    let members = [&first, &second];
+    for order in [[0, 1], [1, 0]] {
+        for version in [2, 3] {
+            let spool = dasrust::Spool::new(order.map(|k| members[k].clone())).unwrap();
+            let options = Mseed::default().version(version).record_length(512);
+            spool.write_mseed(&path, &options).unwrap();
+            let mut back = read(&path).unwrap();
+            back.sort_by_key(|p| times(p)[0]);
+            assert_eq!(back.len(), 2);
+            for (back, given) in std::iter::zip(&back, members) {
+                let most = if version == 2 { 2_100_000 } else { 100_000 };
+                assert!(apart(&times(back), &times(given)) <= most);
+            }
+            assert!(back.iter().any(|p| stated(p) == 100.0));
+        }
+    }
+    // the pieces of one recording are one again, at the rate stated, though
+    // the last is too short to have a step fitted alone
+    let pieces = [0..5_000, 5_000..199_000, 199_000..count].map(|part| {
+        let part = Samples::Range(Some(part.start as i64), Some(part.end as i64));
+        first.iselect(&[("time", part)]).unwrap()
+    });
+    let spool = dasrust::Spool::new(pieces).unwrap();
+    spool.write_mseed(&path, &Mseed::default()).unwrap();
+    let back = lone(&path);
+    assert_eq!(stated(&back), 100.0);
+    assert!(apart(&times(&back), &times(&first)) <= 10_000);
+}
+
+#[cfg(feature = "spool")]
+#[test]
+fn members_of_one_recorder_are_read_back_alike_in_any_order() {
+    let dir = Dir::new();
+    let path = dir.file("out.mseed");
+    let count = 200_000;
+    let drifted = losing(20, START, count);
+    // a clock set right where the other ends, which cannot state another rate
+    let ends = times(&drifted).last().unwrap() + 10_000_200;
+    let kept = losing(0, ends, count);
+    // a recording and its end, which alone has no step fitted, of samples
+    // that all fit one record
+    let step = hz(100) * Ratio::new(1_000_020, 1_000_000);
+    let flat = stating(trace(vec![7i32; count], A, START, step), 100.0);
+    let part = |from, to| {
+        let part = Samples::Range(Some(from), Some(to));
+        flat.iselect(&[("time", part)]).unwrap()
+    };
+    // the rate of labels, which one of the first states, is of seven digits in
+    // version 2
+    let pieces = [part(0, 199_000), part(199_000, count as i64)];
+    for (members, version, most) in [
+        (&[drifted.clone(), kept.clone()], 2, 200_000),
+        (&[drifted, kept], 3, 1_000),
+        (&pieces, 2, 1_000),
+        (&pieces, 3, 1_000),
+    ] {
+        let given = members.each_ref().map(times).concat();
+        let [there, back] = [[0, 1], [1, 0]].map(|order| {
+            let spool = dasrust::Spool::new(order.map(|k| members[k].clone())).unwrap();
+            let options = Mseed::default().version(version).record_length(4096);
+            spool.write_mseed(&path, &options).unwrap();
+            let mut read = read(&path).unwrap();
+            read.sort_by_key(|p| times(p)[0]);
+            read.iter().flat_map(times).collect::<Vec<i64>>()
+        });
+        assert_eq!(there, back);
+        let off = apart(&there, &given);
+        assert!(off <= most, "{off} ns off in version {version}");
     }
 }
 

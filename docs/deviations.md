@@ -140,6 +140,12 @@ A manager reads each coordinate it is given again, and dascore does so for a bla
 
 Test: `tests/core/test_deviations.py::TestManager::test_blank_keeps_its_fraction_step`.
 
+### An empty time with a `Fraction` step has a data id
+
+`get_coord(start=np.datetime64("2024-01-01", "ns"), step=Fraction(1, 100), shape=0).data_id` raises ParameterError in dascore ("hash_array does not support object arrays"), whose spools never ask for it. dasrust's spools do, so it has one (#61): that of the same step as a duration where that is whole nanoseconds, else one of its numerator and denominator.
+
+Test: `tests/core/test_deviations.py::TestManager::test_an_empty_time_keeps_a_fraction_step_with_an_id`.
+
 ### A blank's step of a pair of Fractions is held as their quotient
 
 `get_coord(step=(Fraction(1, 2), Fraction(1, 4)), shape=(3,))` keeps the pair as its step in dascore, dumped as `('1/2', '1/4')`, with no id (`data_id` raises ParameterError, "hash_array does not support object arrays."), and a manager given it reads the dumped text back and raises TypeError ("both arguments should be Rational instances"). dasrust holds their quotient, `Fraction(2, 1)`, dumped as `'2'`, with the id dascore gives `get_coord(step=Fraction(2), shape=(3,))`. So it holds a pair of ints past an i128 (`(2**128, 2**128)` as `Fraction(1, 1)`), which dascore keeps, with no id. A pair of ints within an i128 (`(1, 2)`) is the pair in both, and a coordinate with values takes any pair's quotient in both (decided 2026-11-29).
@@ -358,9 +364,9 @@ Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_
 
 ### A window of single samples runs down a descending dimension
 
-A patch of one sample states no step, so where such patches join others down a descending dimension, the direction is the whole stretch's alone. dascore joins the samples of a window that holds only single ones from the lowest label up and puts the descending labels over them (DASDAE/dascore#1843): `distance` of `[4, 3]`, `[2]` and `[1]` in windows of 2 gives the second window the labels `[2, 1]` and the samples of `[1, 2]`. The Rust API joins them down as its grid runs, the first member's attrs and history that of the top label. The Python package does as dascore does (#88). Where a member of the window states its step, or no length is given, all three give each label its own sample, and the same attrs.
+A patch of one sample states no step, so where such patches join others down a descending dimension, the direction is the whole stretch's alone. dascore joins the samples of a window that holds only single ones from the lowest label up and puts the descending labels over them (DASDAE/dascore#1843): `distance` of `[4, 3]`, `[2]` and `[1]` in windows of 2 gives the second window the labels `[2, 1]` and the samples of `[1, 2]`, those of a coordinate along the dimension too. The Python package and the Rust API join them down as the grid runs, the first member's attrs and history that of the top label; such a window's data id is not dascore's. Where a member of the window states its step, or no length is given, all three give the same attrs.
 
-Test: `crates/dasrust/tests/merge.rs::windows_of_single_samples_run_down_their_grid`.
+Tests: `tests/core/test_deviations.py::TestSingleSamplesDown` and `crates/dasrust/tests/merge.rs::windows_of_single_samples_run_down_their_grid`.
 
 ### A merge declines an output whose members it would convert
 
@@ -1005,7 +1011,7 @@ Nor does a patch have a channel twice. Where a file holds a channel twice over t
 
 Files are never joined by a read: that is `chunk`'s, within its tolerance. It joins the files of a drifting recording as it joins dascore's patches of them, with no sample lost, and labels within 0.4 of a sample where the files drift alike. Two files that drift in opposite directions by 0.6 of a sample each were the worst measured, 0.59 of a sample off at their seam.
 
-The Rust API's `write_mseed` writes such a patch again in version 2 by its records, each within a hundredth of a step of its times. Read back, its labels may be up to a fifth of a sample off, by the first of the two rules; version 3 holds the step fitted, and gives them back exactly.
+The Rust API's `write_mseed` writes such a patch again by its records, at the rate the recorder stated, the patch's `sample_rate`, where the clock drifted from it by less than 200 parts in a million: each starts at its time, and is short enough that no sample in it is more than a fifth of a step off. Read back, its labels are where they were, to a microsecond or so, where the step is fitted again, and up to a fifth of a sample off where the first of the two rules keeps the rate stated.
 
 Records are taken in the file's order: where two windows of one recording overlap, and their records could go on either, each goes on the one whose last record is the last before it in the file. Records in no order of time, which follow none before them, are joined by their times after.
 
@@ -1025,9 +1031,15 @@ Tests: `tests/io/test_mseed.py::TestWritten::test_blank_codes`, `tests/rust_api/
 
 ### MiniSEED records at 0 Hz are left out
 
-A digitizer's log is text records at 0 Hz, usually of channel `LOG`, often in one file with the waveforms. Samples at 0 Hz have no times, so dasrust leaves their records out and reads the rest of the file, with a `UserWarning` naming the file and the channels left out; a file of nothing else has no patches, which an update of a directory says in dascore's words ("Failed to scan … MiniSEED sample rate cannot be zero."). dascore's reader raises on the whole file, and an index leaves it out (DASDAE/dascore#1869). The Rust API gives no warnings: `Spool::skipped` of the spool whose open or update scanned the file lists it with the channels, marked `partly` where the rest gave patches, and `read` and `scan` say nothing.
+A digitizer's log is text records at 0 Hz, usually of channel `LOG`, often in one file with the waveforms. Samples at 0 Hz have no times, so dasrust leaves their records out and reads the rest of the file, with a `UserWarning` naming the file and the channels left out; a file of nothing else has no patches, which an update of a directory says in dascore's words ("Failed to scan … MiniSEED sample rate cannot be zero."). dascore's reader raises on the whole file, and an index leaves it out (DASDAE/dascore#1869). The Rust API gives no warnings: `Spool::skipped` of the spool whose open or update scanned the file, or that `Spool::read` made of it, lists it with the channels, marked `partly` where the rest gave patches, and `read` and `scan` say nothing.
 
 Tests: `tests/io/test_mseed.py::TestWritten::test_records_at_0_hz`, `crates/dasrust/tests/index.rs::what_a_file_is_read_without_is_listed`.
+
+### A MiniSEED channel in an encoding that is not read is left out
+
+dascore reads the encodings 0, 1, 3, 4, 5, 10 and 11 (text, integers, floats, Steim-1 and Steim-2), and refuses a file that holds a record in any other ("data type '' not understood"), whatever else is in it. dasrust also reads the gain-ranged and 24-bit samples of older networks, as libmseed decodes them: 12, 13 and 14 (GEOSCOPE) as float32, 16 (CDSN), 30 (SRO) and 32 (DWWSSN) as int32. It leaves the records of another encoding out, as Steim-3's, and reads the rest of the file, with a `UserWarning` naming the file, the traces and their encodings; a file of nothing else is refused, by dascore's reader with its error, and in the Rust API with those names. The Rust API gives no warnings, as of records at 0 Hz: `Spool::skipped` lists the file, marked `undecoded`. An index that left such a file out takes it at `update(retry_unreadable=True)`.
+
+Tests: `tests/io/test_mseed.py::TestWritten::test_gain_ranged`, `::TestWritten::test_encodings_not_read` and `::TestMutated::test_unread`, and `crates/dasrust/tests/index.rs::a_channel_in_an_encoding_not_read_is_listed`.
 
 ### A file mid-write is read as it is on disk
 

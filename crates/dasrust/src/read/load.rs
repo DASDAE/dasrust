@@ -44,6 +44,7 @@ pub fn fill(recipe: &Recipe, natives: &Natives) -> Result<Dense> {
         Some(((path, ..), Failure::Declined(why))) => Error::Declined {
             path: path.to_string().into(),
             why,
+            undecoded: false,
         },
         None => error.into(),
     })
@@ -79,5 +80,9 @@ impl Readers for Reads<'_> {
             locked(&self.failed).insert(window, why)
         })
         .is_ok()
+    }
+
+    fn rows_apart(&self, stored: &Stored) -> bool {
+        self.natives.rows_apart(stored)
     }
 }

@@ -1,7 +1,10 @@
-//! A fill's output buffer. On Linux one of 128 KiB to 32 MiB is a mapping
+//! A fill's output buffer, initialized, so that a reader may be lent the
+//! part of it that it fills. On Linux one of 128 KiB to 32 MiB is a mapping
 //! of its own, and freed it is kept for the next fill of its size, the
 //! newest up to 32 MiB in all: from glibc's heap, which glibc trims as they
-//! are freed, each member's fill faulted every page in again.
+//! are freed, each member's fill faulted every page in again. A larger one is
+//! a mapping there and on macOS, whose pages are zero without being touched:
+//! one a damaged file states, and no reader fills, takes no memory.
 
 use arrow_buffer::{Buffer, MutableBuffer};
 
@@ -18,7 +21,8 @@ pub fn unallocated(len: usize) -> Error {
 }
 
 /// A new buffer of `len` bytes, 64-byte aligned, that `fill` writes through
-/// the address of its first byte; refused where it cannot be allocated.
+/// the address of its first byte, the bytes initialized before; refused
+/// where it cannot be allocated.
 ///
 /// # Safety
 /// `fill` writes every one of the `len` bytes wherever it returns `Ok`.
@@ -26,7 +30,7 @@ pub unsafe fn written<E: From<Error>>(
     len: usize,
     fill: impl FnOnce(*mut u8) -> Result<(), E>,
 ) -> Result<Buffer, E> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(mapping) = kept::Mapping::of(len) {
         let at = mapping.at;
         fill(at.as_ptr())?;
@@ -37,14 +41,12 @@ pub unsafe fn written<E: From<Error>>(
         // which gives the mapping back only when the last of them drops.
         return Ok(unsafe { Buffer::from_custom_allocation(at, len, owner) });
     }
-    let mut bytes = MutableBuffer::try_with_capacity(len).map_err(|_| unallocated(len))?;
+    let mut bytes = MutableBuffer::try_from_len_zeroed(len).map_err(|_| unallocated(len))?;
     fill(bytes.as_mut_ptr())?;
-    // SAFETY: the caller's contract; the capacity holds `len` bytes.
-    unsafe { bytes.set_len(len) };
     Ok(bytes.into())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod kept {
     use std::ptr::NonNull;
     use std::sync::Mutex;
@@ -57,8 +59,12 @@ mod kept {
     /// The most bytes kept: all an idle process holds for outputs.
     pub const KEEP: usize = 32 << 20;
 
-    /// The fewest bytes an output is mapped for: glibc's first map threshold.
-    const LEAST: usize = 128 << 10;
+    /// The fewest bytes an output is mapped for: glibc's first map threshold,
+    /// and elsewhere only what is not kept.
+    const LEAST: usize = match cfg!(target_os = "linux") {
+        true => 128 << 10,
+        false => KEEP + 1,
+    };
 
     /// An output's own anonymous mapping of `len` bytes, whole pages,
     /// unmapped when it drops. Each has one owner at a time: a fill, the
@@ -89,10 +95,10 @@ mod kept {
 
     impl Mapping {
         /// A kept mapping that fits `len` bytes' whole pages, else a new one;
-        /// none for a size not kept, or where the system refuses. The lock is
+        /// none for a size not mapped, or where the system refuses. The lock is
         /// only tried: a child forked while it was held cannot hang.
         pub fn of(len: usize) -> Option<Mapping> {
-            if !(LEAST..=KEEP).contains(&len) {
+            if !(LEAST..=isize::MAX as usize / 2).contains(&len) {
                 return None;
             }
             let len = pages(len);
@@ -122,12 +128,14 @@ mod kept {
     }
 
     /// The owner of an output's mapping: when the buffer's last view drops,
-    /// the mapping is kept, and the oldest kept unmapped past `KEEP`.
+    /// the mapping is kept, but one larger than `KEEP`, and the oldest kept
+    /// unmapped past that.
     pub struct Kept(pub Option<Mapping>);
 
     impl Drop for Kept {
         fn drop(&mut self) {
-            let (Some(mapping), Ok(mut kept)) = (self.0.take(), KEPT.try_lock()) else {
+            let mapping = self.0.take().filter(|m| m.len <= KEEP);
+            let (Some(mapping), Ok(mut kept)) = (mapping, KEPT.try_lock()) else {
                 return;
             };
             kept.push(mapping);
@@ -137,7 +145,7 @@ mod kept {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     mod tests {
         use super::*;
         use crate::kernels::dense::Dense;

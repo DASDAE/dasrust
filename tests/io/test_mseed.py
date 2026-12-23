@@ -21,6 +21,7 @@ import sqlite3
 import struct
 import sys
 from fractions import Fraction
+from time import sleep
 
 import dascore
 import numpy as np
@@ -109,6 +110,20 @@ def split(raw):
         out.append(raw[at : at + record.reclen])
         at += record.reclen
     return out
+
+
+def encoded(raw, encoding):
+    """Records with another encoding stated of their samples."""
+    out = []
+    for record in map(bytearray, split(raw)):
+        if record[:2] == b"MS":
+            record[15] = encoding
+            record = resealed(record)
+        else:
+            (at,) = struct.unpack(">H", record[46:48])
+            record[at + 4] = encoding
+        out.append(bytes(record))
+    return b"".join(out)
 
 
 def interleaved(*traces):
@@ -436,8 +451,8 @@ DECLINED = {
     "cut_short": lambda: cut(station("A"), 100),
     "trailing_bytes": lambda: station("A") + b"\x00" * 20,
     "bad_crc": lambda: flipped(station("A", version=3), 200),
-    # a version 2 record whose blockette 1000 states another encoding
-    "unmapped_encoding": lambda: flipped(station("A", encoding="int32"), 52),
+    # nothing but records in an encoding that is not read
+    "unmapped_encoding": lambda: encoded(station("A", encoding="int32"), 19),
     "no_blockette_1000": lambda: unblocked(station("A", encoding="int32")),
     # a log stating no length, which is taken to reach to the next version 2
     # record, over one of 512 bytes of version 3
@@ -618,6 +633,50 @@ class TestWritten:
                 for ours, alone in zip(found, wanted, strict=True):
                     np.testing.assert_array_equal(ours.data, alone.data)
                     assert ours.get_coord("time") == alone.get_coord("time")
+
+    @pytest.mark.parametrize("version", [2, 3])
+    @pytest.mark.parametrize("encoding", [12, 13, 14, 16, 30, 32])
+    def test_gain_ranged(self, tmp_path, encoding, version):
+        """The encodings of old networks, which dascore reads none of, are
+        read beside another channel as pymseed decodes them.
+        """
+        # numbers from 0 on, whose bits each of these takes, of as many bytes
+        # as its samples or more
+        kind = "int32" if encoding == 12 else "int16"
+        data = np.abs(samples(kind, 600, seed=encoding))
+        plain = records(data, encoding=kind, version=version)
+        raw = encoded(plain, encoding)
+        other = station("B", version=version, count=500)
+        path = write(tmp_path / "x.mseed", other + raw)
+        with pytest.raises(TypeError, match="data type ''"):
+            dascore.read(path)
+        decoded = pymseed.MS3Record.from_buffer(raw, unpack_data=True)
+        wanted = [np.array(r.np_datasamples) for r in decoded]
+        dtype = "float32" if encoding < 16 else "int32"
+        (patch,) = (p for p in dasrust.read(path) if p.get_array("station") == ["STA"])
+        assert patch.data.dtype == dtype
+        np.testing.assert_array_equal(patch.data, [np.concatenate(wanted)])
+
+    @pytest.mark.parametrize("version", [2, 3])
+    def test_encodings_not_read(self, tmp_path, version):
+        """A channel in an encoding nothing decodes is left out with a warning
+        that names it, and the rest is read; alone, its file is dascore's to
+        refuse.
+        """
+        waves = station("A", version=version)
+        other = encoded(station("B", encoding="int16", version=version), 19)
+        rest = dasrust.read(write(tmp_path / "rest.mseed", waves))
+        root = tmp_path / "day"
+        root.mkdir()
+        path = write(root / "x.mseed", waves + other)
+        said = r"x.mseed: .* not read are left out: XX\.B\.00\.HSF \(encoding 19, "
+        for read in (dasrust.read, lambda p: dasrust.spool(p.parent).update()):
+            with pytest.warns(UserWarning, match=said):
+                (patch,) = read(path)
+            np.testing.assert_array_equal(patch.data, rest[0].data)
+            assert patch.coords == rest[0].coords
+        write(path, other)
+        both(lambda dc: dc.read(path))
 
     @pytest.mark.parametrize("version", [2, 3])
     @pytest.mark.parametrize("encoding", sorted(set(ENCODINGS) - {"text"}))
@@ -1472,18 +1531,27 @@ class TestDrift:
 
     @pytest.mark.parametrize("drift", DRIFTS)
     def test_written_again(self, tmp_path, drift):
-        """Version 2 is read back within a fifth of a sample, as a recorder's
-        file is, and version 3 as it was.
+        """It is read back as it was, at the rate the recorder stated, but for
+        the drift of one sample and the rounding of version 2 to microseconds,
+        each time it is written. A clock that drifts by 250 parts in a million
+        is written at the rate of its labels, which version 2 rounds, and is
+        read back from it within a fifth of a sample.
         """
-        write_mseed, again = _engine._rust_api.write_mseed, tmp_path / "y.mseed"
         drifting(tmp_path / "x.mseed", drift, list(range(400, 20_001, 400)))
         (there,) = dasrust.read(tmp_path / "x.mseed")
-        for version, most in ((2, 0.21 * ms(10)), (3, 1)):
-            write_mseed(there, again, version=version)
-            (back,) = dasrust.read(again)
-            np.testing.assert_array_equal(there.data, back.data)
-            off = there.get_array("time") - back.get_array("time")
-            assert np.abs(off.astype("int64")).max() <= most
+        far = abs(drift) == 5
+        for version in (2, 3):
+            back = there
+            for k in range(3):
+                each = abs(drift) / 20_000 * ms(10) + 501
+                most = 0.21 * ms(10) if far and version == 2 else (k + 1) * each
+                again = tmp_path / f"{version}_{k}.mseed"
+                _engine._rust_api.write_mseed(back, again, version=version)
+                (back,) = dasrust.read(again)
+                assert (back.attrs.sample_rate == 100.0) == (not far)
+                np.testing.assert_array_equal(there.data, back.data)
+                off = there.get_array("time") - back.get_array("time")
+                assert np.abs(off.astype("int64")).max() <= most
 
 
 def random_file(seed):
@@ -1579,6 +1647,8 @@ HUGE = pytest.mark.skipif(sys.platform == "win32", reason="11 GiB may be refused
 
 # Those of a start moved by less than half a sample.
 NEAR = {6, 22}
+# Those of a record whose encoding became one that is not read.
+UNREAD = {18, 23, 37}
 
 
 class TestMutated:
@@ -1586,7 +1656,7 @@ class TestMutated:
     scans and reads alike, wherever the kernel takes or leaves the file.
     """
 
-    @pytest.mark.parametrize("drawn", sorted(set(range(40)) - NEAR))
+    @pytest.mark.parametrize("drawn", sorted(set(range(40)) - NEAR - UNREAD))
     def test_scans(self, tmp_path, drawn):
         """A scan."""
         path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
@@ -1596,7 +1666,7 @@ class TestMutated:
         "drawn",
         [
             pytest.param(d, marks=HUGE) if d == 21 else d
-            for d in sorted(set(range(40)) - NEAR)
+            for d in sorted(set(range(40)) - NEAR - UNREAD)
         ],
     )
     def test_reads(self, tmp_path, drawn):
@@ -1617,6 +1687,22 @@ class TestMutated:
         ours, theirs = (dc.read(path) for dc in (dasrust, dascore))
         assert len(ours) < len(theirs)
         assert len({sum(p.data.size for p in spool) for spool in (ours, theirs)}) == 1
+
+    @pytest.mark.parametrize("drawn", sorted(UNREAD))
+    def test_unread(self, tmp_path, drawn):
+        """A record in an encoding that is not read, which dascore refuses the
+        file for, is left out alone, with a warning.
+        """
+        path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
+        with pytest.raises(TypeError, match="data type ''"):
+            dascore.read(path)
+        with pytest.warns(UserWarning, match=r"left out: XX\.B\.00\.HSF \(encoding"):
+            found = list(dasrust.spool(path))
+        counts = {name: 0 for name in "AB"}
+        for patch in found:
+            for name in patch.get_array("station"):
+                counts[name] += patch.shape[1]
+        assert counts["A"] == 700 and 0 < counts["B"] < 700
 
 
 def unpackable(record):
@@ -1784,6 +1870,53 @@ class TestParsedOnce:
         read, parses = self._parses(write(tmp_path / "bands.mseed", raw))
         assert read > 1
         assert parses == 1
+
+    FORMS = ("patch", "file", "directory", "chunks", "read")
+
+    @pytest.fixture(scope="class")
+    def days(self, tmp_path_factory):
+        """A recording for each form, written some seconds ago: one written
+        in the last three is scanned each time, and no call sets when a file
+        changed.
+        """
+        days = tmp_path_factory.mktemp("days")
+        for form in self.FORMS:
+            (days / form).mkdir()
+            write(days / form / "day.mseed", station("A", count=20_000))
+        sleep(3.1)
+        return days
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="a file is not told from one in its place"
+    )
+    @pytest.mark.parametrize("form", FORMS)
+    def test_windows(self, days, form):
+        """Windows of a recording scan its file's records no more, once a
+        patch of it was made, until the file changes.
+        """
+        path = days / form / "day.mseed"
+        spool = dasrust.spool(path.parent if form == "directory" else path)
+        held = spool[0]
+        chunks = spool.chunk(time=10)
+        cut = {
+            "patch": lambda **window: held.select(**window),
+            "file": lambda **window: spool[0].select(**window),
+            "directory": lambda **window: spool[0].select(**window),
+            "chunks": lambda time, **_: chunks[time[0] // 1000],
+            "read": lambda **window: dasrust.read(path, **window)[0],
+        }[form]
+        data = samples("steim2", 20_000)
+        before = _engine.kernel_parses()
+        for start in range(0, 20_000, 1000):
+            patch = cut(time=(start, start + 1000), samples=True)
+            wanted = data[start : start + 1000]
+            np.testing.assert_array_equal(patch.data, [wanted])
+        assert _engine.kernel_parses() == before
+        write(path, station("A", count=20_000, seed=1))
+        np.testing.assert_array_equal(
+            dasrust.read(path)[0].data, [samples("steim2", 20_000, seed=1)]
+        )
+        assert _engine.kernel_parses() == before + 1
 
 
 class TestSwitch:

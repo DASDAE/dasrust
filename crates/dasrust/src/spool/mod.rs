@@ -28,19 +28,21 @@ use dasrust_core::relation::{CoordCol, Def, Family, Relation};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Backend;
 use crate::error::{Error, Result};
-#[cfg(feature = "index")]
-use crate::index::Skipped;
 use crate::merge::Merge;
 use crate::patch::Patch;
 use crate::select::{Patterns, Query, Samples};
 
 #[cfg(feature = "index")]
 mod directory;
+#[cfg(feature = "readers")]
+mod files;
 pub(crate) mod memory;
 mod planning;
 mod query;
 mod texts;
 
+#[cfg(feature = "readers")]
+pub use files::Skipped;
 pub(crate) use planning::Planning;
 pub(crate) use texts::{Held, Texts};
 
@@ -56,9 +58,9 @@ const DERIVED: &str = "update() is only allowed on a root spool; this spool is t
 /// selects them. Cheap to clone; a selection gives a new spool and leaves
 /// this one as it was. Members are made when asked for, by `get`, `iter`
 /// or `load_all`, each from its patch with the selections applied. A
-/// spool holds patches in memory (`Spool::new`) or, with the `index`
-/// feature, which is not a default, opens a directory's index
-/// (`Spool::open`). One set lazy (`set_backend`) hands out patches whose
+/// spool holds patches (`Spool::new`), or those of files (`Spool::read`),
+/// or, with the `index` feature, which is not a default, opens a directory's
+/// index (`Spool::open`). One set lazy (`set_backend`) hands out patches whose
 /// methods compute when their samples are first used.
 #[derive(Clone)]
 pub struct Spool(Arc<Inner>, Option<Backend>);
@@ -126,8 +128,9 @@ pub(crate) trait Source: Send + Sync {
         Ok(patch)
     }
 
-    /// The files it holds no patch of, and why: none of patches in memory.
-    #[cfg(feature = "index")]
+    /// The files it holds no patch of, or not all of, and why: none of
+    /// patches given.
+    #[cfg(feature = "readers")]
     fn skipped(&self) -> Result<Vec<Skipped>> {
         Ok(vec![])
     }
@@ -239,6 +242,14 @@ impl Spool {
     /// dascore's spool holds an instance once. Each row's path names its
     /// patch's instance, the same in every spool.
     pub fn new(patches: impl IntoIterator<Item = Patch>) -> Result<Spool> {
+        Spool::holding(patches, |patches| Arc::new(patches))
+    }
+
+    /// `new`'s spool, its patches held by the source `of` makes of them.
+    fn holding(
+        patches: impl IntoIterator<Item = Patch>,
+        of: impl FnOnce(Patches) -> Arc<dyn Source>,
+    ) -> Result<Spool> {
         let mut seen = HashSet::new();
         let patches: Vec<Patch> = (patches.into_iter())
             .filter(|p| seen.insert(p.instance()))
@@ -248,7 +259,7 @@ impl Spool {
             .collect();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
         let rows = memory::rows(&patches, &paths)?;
-        Ok(Spool::based(Arc::new(Patches(patches)), rows))
+        Ok(Spool::based(of(Patches(patches)), rows))
     }
 
     /// The spool with its contents brought up to date, as dascore's

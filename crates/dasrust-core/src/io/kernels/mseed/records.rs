@@ -8,7 +8,9 @@
 use std::collections::BTreeSet;
 use std::io::Read;
 
-use libmseed::{ByteOrder, Encoding, FormatVersion, MsReader, NsTime, ParseFlags, Record, Samples};
+use libmseed::{
+    ByteOrder, Encoding, FormatVersion, MsReader, NsTime, ParseFlags, Record, SampleType, Samples,
+};
 
 use crate::io::bytes::{self, Stored};
 use crate::io::decline::{Decline, Result, declined};
@@ -26,15 +28,15 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// The kind an encoding's samples are, None for one dascore maps to no
-    /// dtype (`_ENCODING_DTYPE_MAP`).
+    /// The kind an encoding's samples are, None for one the port decodes
+    /// none of. dascore maps the gain-ranged ones to no dtype
+    /// (`_ENCODING_DTYPE_MAP`).
     fn of(encoding: Encoding) -> Option<Kind> {
-        Some(match encoding {
-            Encoding::INT16 | Encoding::INT32 | Encoding::STEIM1 | Encoding::STEIM2 => Kind::Int,
-            Encoding::FLOAT32 => Kind::Float,
-            Encoding::FLOAT64 => Kind::Double,
-            Encoding::TEXT => Kind::Text,
-            _ => return None,
+        encoding.sample_type().map(|samples| match samples {
+            SampleType::Int32 => Kind::Int,
+            SampleType::Float32 => Kind::Float,
+            SampleType::Float64 => Kind::Double,
+            SampleType::Text => Kind::Text,
         })
     }
 
@@ -145,26 +147,61 @@ fn refused(e: libmseed::Error) -> Decline {
     Decline::new(e.to_string())
 }
 
-/// The ids of the sources whose records hold samples at 0 Hz.
-pub type Unrated = BTreeSet<String>;
+/// The sources whose records hold samples that are not read, by their ids:
+/// at 0 Hz, which have no times, and in an encoding nothing here decodes.
+#[derive(Default)]
+pub struct LeftOut {
+    unrated: BTreeSet<String>,
+    unread: BTreeSet<(String, Encoding)>,
+}
 
-/// The headers of a file's records holding samples, in file order, but for
-/// those at 0 Hz, whose samples have no times, and whose they are; declined
-/// where pymseed raises reading the file whole (bytes not a
-/// record, a record cut short, a bad CRC), or where a record is one the
-/// engine leaves to dascore.
-pub fn scan(file: &File) -> Result<(Vec<Header>, Unrated)> {
+impl LeftOut {
+    /// Whether samples were left out for their encoding.
+    pub fn encoded(&self) -> bool {
+        !self.unread.is_empty()
+    }
+
+    /// What was left out, and why, naming the traces: a sentence for each
+    /// cause.
+    pub fn told(&self) -> Vec<String> {
+        let named = |id: &String| label(id, codes(id).each_ref().map(String::as_str));
+        let unrated: Vec<_> = self.unrated.iter().map(named).collect();
+        let unread = self.unread.iter().map(|(id, encoding)| {
+            let (id, number) = (named(id), encoding.0);
+            match encoding.description() {
+                "Unknown" => format!("{id} (encoding {number})"),
+                known => format!("{id} (encoding {number}, {known})"),
+            }
+        });
+        let causes = [
+            ("records at 0 Hz, whose samples have no times,", unrated),
+            ("samples in an encoding that is not read", unread.collect()),
+        ];
+        (causes.into_iter().filter(|(_, traces)| !traces.is_empty()))
+            .map(|(what, traces)| format!("{what} are left out: {}", traces.join(", ")))
+            .collect()
+    }
+}
+
+/// The headers of a file's records holding samples, in file order, and what
+/// of it is left out; declined where pymseed raises reading the file whole
+/// (bytes not a record, a record cut short, a bad CRC), or where a record is
+/// one the engine leaves to dascore.
+pub fn scan(file: &File) -> Result<(Vec<Header>, LeftOut)> {
     let stream = Stream { file, at: 0 };
     let mut reader = MsReader::new(stream, ParseFlags::VALIDATE_CRC);
-    let (mut out, mut unrated) = (vec![], Unrated::new());
+    let (mut out, mut left_out) = (vec![], LeftOut::default());
     while let Some(record) = reader.next_record().map_err(refused)? {
         // (one stating no encoding is of a length found by probing, which may
         // reach over the records after it: `header` declines it)
-        let timeless = record.sample_count > 0 && record.sample_rate_hz() == 0.0;
-        if timeless && record.encoding.is_some() {
-            unrated.insert(record.sid.clone());
-        } else if let Some(header) = header(&record, reader.last_record_offset())? {
-            out.push(header);
+        match record.encoding.filter(|_| record.sample_count > 0) {
+            Some(_) if record.sample_rate_hz() == 0.0 => {
+                left_out.unrated.insert(record.sid.clone());
+            }
+            Some(encoding) if Kind::of(encoding).is_none() => {
+                left_out.unread.insert((record.sid.clone(), encoding));
+            }
+            _ => out.extend(header(&record, reader.last_record_offset())?),
         }
     }
     // the port ends quietly at bytes too few for a record, which pymseed
@@ -172,7 +209,7 @@ pub fn scan(file: &File) -> Result<(Vec<Header>, Unrated)> {
     if reader.position() != file.stat.size {
         return declined("bytes past the last record");
     }
-    Ok((out, unrated))
+    Ok((out, left_out))
 }
 
 /// A record's header, None where it holds no samples (which dascore
@@ -220,7 +257,7 @@ pub fn header(record: &Record, offset: u64) -> Result<Option<Header>> {
         return Ok(None);
     }
     let Some(kind) = Kind::of(encoding) else {
-        return declined("samples of an encoding dascore maps to no dtype");
+        return declined("samples of an encoding that is not read");
     };
     let rate = record.sample_rate_hz();
     if !(rate.is_finite() && rate > 0.0) {

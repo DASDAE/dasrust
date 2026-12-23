@@ -71,30 +71,32 @@ fn a_result_is_held_once() {
     assert!(most("normalize", gain) < 2.25);
 
     #[cfg(feature = "readers")]
-    a_files_bytes_are_let_go();
+    for stations in [1, 4] {
+        a_files_bytes_are_let_go(stations);
+    }
 }
 
 /// A read of a file's bytes holds them once, and its patch not at all.
 #[cfg(feature = "readers")]
-fn a_files_bytes_are_let_go() {
+fn a_files_bytes_are_let_go(stations: usize) {
     use dasrust::{Mseed, exact_time, labels, read_bytes};
+    let count = 400_000 / stations;
+    let named =
+        |start: &str| -> Vec<String> { (0..stations).map(|k| format!("{start}{k}")).collect() };
+    let text = |names: Vec<String>| labels(&names.iter().map(String::as_str).collect::<Vec<_>>());
     let coords = vec![
-        ("seed_id", None, labels(&["XX.STA.00.HHZ"]).unwrap()),
+        ("seed_id", None, text(named("id")).unwrap()),
+        ("station", Some("seed_id"), text(named("ST")).unwrap()),
         (
             "time",
             None,
-            exact_time(0, 10_000_000.into(), 400_000).unwrap(),
+            exact_time(0, 10_000_000.into(), count).unwrap(),
         ),
     ];
     let coords = manager(&["seed_id", "time"], coords).unwrap();
     let samples = (0..400_000).map(|i| (i as f64 * 0.7).sin()).collect();
-    let data = Data::from_vec::<f64>(samples, vec![1, 400_000]).unwrap();
-    let codes = [
-        ("network", "XX"),
-        ("station", "STA"),
-        ("location", "00"),
-        ("channel", "HHZ"),
-    ];
+    let data = Data::from_vec::<f64>(samples, vec![stations, count]).unwrap();
+    let codes = [("network", "XX"), ("location", "00"), ("channel", "HHZ")];
     let patch = Patch::new(data, coords, codes.into_iter().collect()).unwrap();
     let mut raw = vec![];
     patch.write_mseed_to(&mut raw, &Mseed::default()).unwrap();
@@ -112,9 +114,9 @@ fn a_files_bytes_are_let_go() {
         read.set(Some(patch.clone()));
         patch
     };
-    // beside them, the buffer a fill reads into; a copy would be one more
-    assert!(most("read_bytes", day) < samples + 1.25);
+    // they are read into their place, not into a buffer and copied
+    assert!(most("read_bytes", day) < samples + 0.25);
     let kept = (HELD.load(SeqCst) as f64 - others) / size;
-    println!("read_bytes: {kept:.2} of the file kept");
+    println!("read_bytes of {stations}: {kept:.2} of the file kept");
     assert!(read.take().is_some() && kept < samples + 0.25);
 }

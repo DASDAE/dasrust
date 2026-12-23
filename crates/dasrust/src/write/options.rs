@@ -15,15 +15,15 @@ use dasrust_core::io::kernels::sac::write as sac;
 pub struct Mseed {
     /// The format version, 2 or 3; 2 by default, the one every program
     /// reads. Version 3 holds times to the nanosecond, rates in double
-    /// precision and longer codes; it gives back the labels of a clock
-    /// that drifts, which in 2 are up to a fifth of a sample off
-    /// (`Patch::write_mseed`).
+    /// precision and longer codes.
     pub version: u8,
     /// How integers are encoded; floats are written as they are.
     pub encoding: Coding,
     /// The longest record, in bytes, 4096 by default: every record's
     /// length in version 2, a power of two from 256 to 131,072; up to 10
-    /// MiB in version 3.
+    /// MiB in version 3. In version 2 the records of a trace whose clock
+    /// drifted from the rate stated may be of a shorter length, as each
+    /// then has room for fewer samples (`Patch::write_mseed`).
     pub record_length: usize,
     /// The publication version; None, the default, for each patch's
     /// `mseed_publication_version` attr, or without one 1 in version 3 and

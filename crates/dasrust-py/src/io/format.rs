@@ -28,9 +28,11 @@ pub fn local_file(path: &Bound<'_, PyAny>) -> PyResult<Option<PathBuf>> {
 }
 
 /// A file opened natively, or None where it is dascore's to open: an HDF5
-/// file past a userblock or declined, or one that cannot be opened.
+/// file past a userblock or declined, or one that cannot be opened. With
+/// what a kernel parsed of it before, where it is unchanged.
 pub fn open(py: Python<'_>, local: &std::path::Path) -> Option<Arc<File>> {
-    py.detach(|| File::open(local)).ok().flatten().map(Arc::new)
+    let opened = py.detach(|| super::PARSES.open(local));
+    opened.ok().flatten().map(Arc::new)
 }
 
 /// What native detection made of a file.

@@ -127,9 +127,9 @@ impl<'a> Times<'a> {
     }
 
     /// How many samples `step` apart, from `off` nanoseconds beside where as
-    /// many of these start, are each as near them as they must be (`room`).
-    pub fn in_place(&self, step: Frac, off: u64, rounded: bool) -> usize {
-        let left = room(self.step, rounded) - off as f64;
+    /// many of these start, are each within `room` nanoseconds of them.
+    pub fn in_place(&self, step: Frac, off: u64, room: f64) -> usize {
+        let left = room - off as f64;
         let drift = (step.to_f64() - self.step.to_f64()).abs() * NS_PER_S as f64;
         if left < 0.0 {
             0
@@ -235,7 +235,8 @@ mod tests {
             (Frac::new(1001, 3000), 0, false, 4),
             (Frac::new(1002, 3000), 1_900_000, false, 3),
         ] {
-            assert_eq!(times.in_place(step, off, rounded), kept, "{step:?} {off}");
+            let room = room(times.step, rounded);
+            assert_eq!(times.in_place(step, off, room), kept, "{step:?} {off}");
         }
         let rooms =
             [(1, 10), (1, 20_000), (1, 1_000_000)].map(|(n, d)| room(Frac::new(n, d), false));

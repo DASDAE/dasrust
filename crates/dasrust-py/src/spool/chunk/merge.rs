@@ -20,18 +20,20 @@ use crate::convert::numpy;
 use crate::errors::{Raised, dascore, warn_with};
 use crate::py::{Maybe, none};
 
-/// Merge member patches with Python's coordinate and attribute helpers.
+/// Merge member patches with Python's coordinate and attribute helpers,
+/// from the top label where the output's grid runs `down`.
 pub(super) fn merge<'py>(
     py: Python<'py>,
     planned: &Planned,
     patches: &[Bound<'py, PyAny>],
-    streamed: bool,
+    (streamed, down): (bool, bool),
 ) -> PyResult<Bound<'py, PyAny>> {
     let dim = planned.plan.dim.as_str();
     let preparing = python!(py, "dasrust.core._assembly", "prepare_merge")?.call1((
         dim,
         PyList::new(py, patches)?,
         streamed,
+        down,
     ))?;
     let prepared = joined_preparation(preparing)?;
     let coords: Vec<Bound<'py, PyAny>> = prepared.getattr("coords")?.extract()?;
@@ -42,7 +44,7 @@ pub(super) fn merge<'py>(
         split.get_item(0)?.cast_into::<PyDict>()?,
         split.get_item(1)?.cast_into::<PyDict>()?,
     );
-    let coords = merged_coord(py, dim, &coords, &coord_kwargs)?;
+    let coords = merged_coord(py, dim, &coords, &coord_kwargs, down)?;
     python!(py, "dasrust._borrowed", "warn_if_histories_differ")?.call1((attrs, "Merging"))?;
     python!(py, "dasrust.core._assembly", "finish_merge")?.call1((
         dim,
@@ -57,17 +59,28 @@ pub(super) fn merge<'py>(
 /// The members' coordinates merged along `dim`, as dascore's
 /// `_get_merged_coord` merges them: the dimension's coordinates joined as
 /// segments, else, out of order, by their values; dascore's join refuses
-/// dasrust's coordinates, so dasrust's joins them.
+/// dasrust's coordinates, so dasrust's joins them. Members of one sample
+/// state no direction, and dascore joins theirs from the lowest label up:
+/// where their grid runs `down`, they are given from the top one and what
+/// was joined is turned over.
 pub fn merged_coord<'py>(
     py: Python<'py>,
     dim: &str,
     coords: &[Bound<'py, PyAny>],
     kwargs: &Bound<'py, PyDict>,
+    down: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let members: Vec<Bound<'py, PyAny>> = coords
+    let mut members: Vec<Bound<'py, PyAny>> = coords
         .iter()
         .map(|c| c.getattr("coord_map")?.get_item(dim))
         .collect::<PyResult<_>>()?;
+    let mut turned = down;
+    for member in &members {
+        turned = turned && !member.getattr("reverse_sorted")?.is_truthy()?;
+    }
+    if turned {
+        members.reverse();
+    }
     let merge = python!(py, "dasrust._borrowed", "merge_coord_managers")?;
     let kwargs = kwargs.copy()?;
     kwargs.set_item("dim", dim)?;
@@ -76,7 +89,13 @@ pub fn merged_coord<'py>(
         Err(e) if e.is_instance(py, python!(py, "dascore.exceptions", "CoordError")?) => {}
         Err(e) => return Err(e),
     }
-    merge.call((PyList::new(py, coords)?,), Some(&kwargs))
+    let merged = merge.call((PyList::new(py, coords)?,), Some(&kwargs))?;
+    if !turned {
+        return Ok(merged);
+    }
+    python!(py, "dasrust._engine", "get_coord_manager")?
+        .call1((merged,))?
+        .call_method1("flip", (dim,))
 }
 
 /// Concatenate patches in order along a dimension.
@@ -254,8 +273,9 @@ pub fn assembly_coords<'py>(
     dim: &str,
     coords: Vec<Bound<'py, PyAny>>,
     options: &Bound<'py, PyDict>,
+    down: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    merged_coord(py, dim, &coords, options)
+    merged_coord(py, dim, &coords, options, down)
 }
 
 /// Join prepared members without changing the engine's lazy-array handling.

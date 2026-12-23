@@ -17,9 +17,16 @@ pub mod scan;
 pub mod stamp;
 pub mod switch;
 
+use std::sync::LazyLock;
+
+use dasrust_core::io::held::Parses;
 use dasrust_core::io::kernels::{self, Natives};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+
+/// What kernels parsed of the files read last, shared by all reads and
+/// fills but an index's scan of a directory, which reads each file once.
+static PARSES: LazyLock<Parses> = LazyLock::new(Parses::default);
 
 /// dascore's reader of a format and version (`FiberIO.manager.get_fiberio`).
 pub fn fiberio<'py>(
@@ -78,7 +85,7 @@ pub fn natives<'a>(
             found.push((format, version));
         }
     }
-    Ok(Natives::new(found))
+    Ok(Natives::sharing(found, &PARSES))
 }
 
 /// For the tests: how many files the DASDAE kernel decoded and how many

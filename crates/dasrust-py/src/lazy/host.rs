@@ -283,12 +283,12 @@ fn run<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let shape = PyTuple::new(py, recipe.shape())?;
     let out = numpy(py)?
-        .getattr("empty")?
+        .getattr("zeros")?
         .call1((shape, dtype_out(py, recipe.dtype())?))?;
     let (ptr, _, _, _) = layout(&out)?;
     let len: usize = out.getattr("nbytes")?.extract()?;
-    // SAFETY: the new array is C-contiguous, aligned for its dtype, and no
-    // one else holds it until the fill returns.
+    // SAFETY: the new array is C-contiguous, initialized, aligned for its
+    // dtype, and no one else holds it until the fill returns.
     let dest = unsafe { Dest::new(ptr as *mut u8, len) };
     py.detach(|| prepared.run_with(&dest, &mut PyHost { natives }, natives))
         .raised(py)?;

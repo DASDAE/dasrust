@@ -145,11 +145,8 @@ fn a_directory_opens_as_the_patches_its_files_hold() {
     assert!(skipped[0].why.contains("undecided"), "{}", skipped[0].why);
 }
 
-/// A digitizer's log is in no patch: its file is listed by the open that
-/// reads it, as a file of nothing else is by every open.
-#[test]
-fn what_a_file_is_read_without_is_listed() {
-    let dir = directory("left_out");
+/// A record of a digitizer's log: text at 0 Hz.
+fn log_record() -> Vec<u8> {
     let mut log = Record::new("FDSN:XX_01_00_L_O_G", NsTime::from_nanos(MSEED_START));
     log.samples = Some(libmseed::Samples::Text(b"clock locked".to_vec()));
     log.encoding = Some(Encoding::TEXT);
@@ -158,7 +155,15 @@ fn what_a_file_is_read_without_is_listed() {
         flush: true,
         ..Default::default()
     };
-    let raw = log.pack(&options).unwrap().concat();
+    log.pack(&options).unwrap().concat()
+}
+
+/// A digitizer's log is in no patch: its file is listed by the open that
+/// reads it, as a file of nothing else is by every open.
+#[test]
+fn what_a_file_is_read_without_is_listed() {
+    let dir = directory("left_out");
+    let raw = log_record();
     fs::write(dir.join("log.mseed"), &raw).unwrap();
     let waves = fs::read(MSEED).unwrap();
     fs::write(dir.join("small.mseed"), [raw, waves].concat()).unwrap();
@@ -173,6 +178,60 @@ fn what_a_file_is_read_without_is_listed() {
     let both = [logs.clone(), (dir.join("small.mseed"), true)];
     assert_eq!(listed(&spool), both);
     assert_eq!(listed(&Spool::open(&dir).unwrap()), [logs]);
+}
+
+#[test]
+fn a_channel_in_an_encoding_not_read_is_listed() {
+    let dir = directory("not_read");
+    let path = dir.join("small.mseed");
+    // the second of its two records stated in Steim-3
+    let mut raw = fs::read(MSEED).unwrap();
+    let blockette = 512 + usize::from(u16::from_be_bytes([raw[512 + 46], raw[512 + 47]]));
+    assert_eq!(raw[blockette..blockette + 2], 1000u16.to_be_bytes());
+    raw[blockette + 4] = 19;
+    let refused = |raw: &[u8]| {
+        fs::write(&path, raw).unwrap();
+        read(&path).unwrap_err().to_string()
+    };
+    let why = "samples in an encoding that is not read are left out: \
+               XX.STA2.00.HHZ (encoding 19, STEIM-3 integer compression)";
+    let alone = refused(&raw[512..]);
+    assert!(alone.contains(why), "{alone}");
+    fs::write(&path, raw).unwrap();
+    assert_eq!(read(&path).unwrap().len(), 1);
+    let spool = Spool::open(&dir).unwrap();
+    assert_eq!(ids(&spool)[2..], ["XX.STA1.00.HHZ"]);
+    let skipped = spool.skipped().unwrap();
+    let told = skipped.iter().find(|s| s.path == path).unwrap();
+    assert_eq!((told.why.as_str(), told.partly), (why, true));
+    // a warning may pass over a log, but not over waveforms: they are told
+    // apart where a file holds patches, a log or nothing else beside them,
+    // by the open that reads it and, where it gave no patch, by the next
+    let (part, log) = (fs::read(&path).unwrap(), log_record());
+    let files = [
+        ("a_log.mseed", log.clone(), false),
+        ("b_log_waves.mseed", [&log, &part[..512]].concat(), false),
+        ("c_log_steim3.mseed", [&log, &part[512..]].concat(), true),
+        ("d_steim3.mseed", part[512..].to_vec(), true),
+        ("e_all.mseed", [&log[..], &part].concat(), true),
+    ];
+    fs::remove_file(&path).unwrap();
+    for (name, raw, _) in &files {
+        fs::write(dir.join(name), raw).unwrap();
+    }
+    let undecoded = |spool: Spool| -> Vec<(String, bool)> {
+        let skipped = spool.skipped().unwrap().into_iter();
+        let told = skipped.filter(|s| s.path.extension().is_some_and(|e| e == "mseed"));
+        let name = |path: PathBuf| path.file_name().unwrap().to_str().unwrap().to_string();
+        told.map(|s| (name(s.path), s.undecoded)).collect()
+    };
+    let listed = |of: &[usize]| -> Vec<(String, bool)> {
+        of.iter()
+            .map(|&k| (files[k].0.to_string(), files[k].2))
+            .collect()
+    };
+    assert_eq!(undecoded(spool.update().unwrap()), listed(&[0, 1, 2, 3, 4]));
+    assert_eq!(undecoded(Spool::open(&dir).unwrap()), listed(&[0, 2, 3]));
 }
 
 #[test]

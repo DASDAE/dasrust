@@ -77,7 +77,11 @@ pub fn assembled<'py>(
         return placed(patches.remove(0));
     }
     // members in the output coordinate's order
-    let order: Vec<usize> = plan.order(output).into_iter().filter(kept).collect();
+    let order: Vec<usize> = plan
+        .order_on_grid(output)
+        .into_iter()
+        .filter(kept)
+        .collect();
     let at: HashMap<usize, usize> = (0..members.len())
         .filter(kept)
         .enumerate()
@@ -88,7 +92,7 @@ pub fn assembled<'py>(
     // promotes a member at a time (`_stream`)
     let ordered: Vec<&Member> = order.iter().map(|&k| &members[k]).collect();
     let streamed = super::indexed::streams(&plan.rows, dim, &ordered);
-    let merged = merge(py, planned, &patches, streamed)?;
+    let merged = merge(py, planned, &patches, (streamed, plan.descends(output)))?;
     placed(merged)
 }
 
@@ -206,6 +210,11 @@ pub(super) fn output_coord<'py>(
         };
         managers.push(coords);
     }
+    let down = planned.plan.descends(output);
+    if down {
+        let order = planned.plan.order_on_grid(output);
+        managers = order.iter().map(|&k| managers[k].clone()).collect();
+    }
     let options = match managers.len() {
         1 => None,
         _ => Some(planned.merge_py(py)?),
@@ -214,6 +223,7 @@ pub(super) fn output_coord<'py>(
         PyList::new(py, managers)?,
         dim,
         options,
+        down,
     ))?;
     let row = PyDict::new(py);
     if let Some(s) = &planned.plan.stretches[output] {

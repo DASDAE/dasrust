@@ -387,7 +387,8 @@ impl<'py> Ingest<'py> {
     /// The walked units read natively, in order, each None where it is
     /// dascore's to scan: those up to the first a kernel reads on this
     /// thread, the rest read ahead on the pool under the reader hint it
-    /// left, while each unit before leaves that hint as it was.
+    /// left. One after a unit that chose another reader is read ahead all
+    /// the same where the hint now held detects the reader it was read by.
     fn units(&mut self, units: &[Scan]) -> PyResult<Vec<Option<Unit<'py>>>> {
         let mut out = vec![];
         let mut rest = units;
@@ -415,13 +416,29 @@ impl<'py> Ingest<'py> {
         let mut held = true;
         for (unit, ahead) in rest.iter().zip(ahead) {
             let made = match ahead {
-                Some(ahead) if held => self.claimed(unit, ahead),
+                Some(ahead) if held || self.detected_as(unit, &ahead)? => self.claimed(unit, ahead),
                 _ => self.settled(unit),
             }?;
             held = held && same(self)?;
             out.push(made);
         }
         Ok(out)
+    }
+
+    /// Whether the reader hint held now detects a unit as the format and
+    /// version the pool parsed it as.
+    fn detected_as(&mut self, unit: &Scan, ahead: &Ahead) -> PyResult<bool> {
+        let Ahead::Claimed(format, version, Read::Parsed(..), _) = ahead else {
+            return Ok(false);
+        };
+        let Some(file) = open(self.py, &unit.abs) else {
+            return Ok(false);
+        };
+        let detected = self.orders.detect(self.py, &file, &unit.abs, &self.hint);
+        Ok(match passed(self.py, detected)? {
+            Some(Detected::Format(f, v)) => (&f, &v) == (format, version),
+            _ => false,
+        })
     }
 
     /// A unit read on this thread; one the engine cannot settle is

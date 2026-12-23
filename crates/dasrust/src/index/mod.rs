@@ -34,12 +34,13 @@ use dasrust_core::relation::{Relation, text_at};
 use crate::error::{Error, Result};
 use crate::patch::Patch;
 use crate::read::{self, Read, Shift};
+use crate::spool::Skipped;
 use dasrust_core::values::tolerance::MAX_SHIFT;
 use host::Native;
 
 /// How a directory spool opens its directory's index (`Spool::open_with`):
 /// the decode its files are read under, and where the index is kept.
-/// With the `index` feature, as are `Decode` and `Skipped`.
+/// With the `index` feature, as is `Decode`.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct Open {
@@ -102,21 +103,6 @@ impl Decode {
         self.max_shift = max_shift;
         self
     }
-}
-
-/// A file a directory's index holds no patch of, and why: the error a read
-/// of it gives, what kept the walk from reading it, the format dasrust's
-/// Python indexed it as, which no native kernel reads, or that dascore's
-/// reader read it; or a file it holds the patches of, and what of the file is
-/// in none.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Skipped {
-    pub path: PathBuf,
-    pub why: String,
-    /// Whether the file gave patches all the same, `why` saying what was
-    /// left out of it.
-    pub partly: bool,
 }
 
 /// How often an open builds an index that others start again meanwhile.
@@ -328,28 +314,26 @@ impl Indexed {
     fn find_skipped(&self) -> Result<Vec<Skipped>> {
         let (partly, unread): (Vec<_>, Vec<_>) = self.host.unread.iter().partition(|s| s.partly);
         let mut found: Vec<Skipped> = partly.into_iter().cloned().collect();
-        let known: HashMap<&Path, &str> = (unread.iter())
-            .map(|s| (s.path.as_path(), s.why.as_str()))
+        let known: HashMap<&Path, &Skipped> = (unread.into_iter())
+            .map(|s| (s.path.as_path(), s))
             .collect();
         let shift = self.shift.clone().unwrap_or_default();
         for stored in self.dir.unread_sources()? {
             let path = self.dir.file_path(&stored);
-            let why = match known.get(path.as_path()) {
-                Some(why) => why.to_string(),
-                None if path.is_dir() => "dascore's reader read it as one source, which held no \
-                                          patch"
-                    .into(),
-                None => match read::file(&path, false, &shift) {
-                    Ok(read) if read.found.is_empty() => host::no_patch(read),
-                    Ok(_) if self.shift.is_none() => host::under_snap(&self.dir.decode.0),
-                    Ok(_) => "it held no patch when it was indexed".into(),
-                    Err(e) => e.to_string(),
+            found.push(match known.get(path.as_path()) {
+                Some(&known) => known.clone(),
+                None if path.is_dir() => Skipped::whole(
+                    &path,
+                    "dascore's reader read it as one source, which held no patch",
+                ),
+                None => match read::file(&path, false, &shift).map(|r| Skipped::of(&path, &r)) {
+                    Ok(Some(skipped)) if !skipped.partly => skipped,
+                    Ok(_) if self.shift.is_none() => {
+                        Skipped::whole(&path, host::under_snap(&self.dir.decode.0))
+                    }
+                    Ok(_) => Skipped::whole(&path, "it held no patch when it was indexed"),
+                    Err(e) => host::refused(&path, &e),
                 },
-            };
-            found.push(Skipped {
-                path,
-                why,
-                partly: false,
             });
         }
         let readable = read::readable();
@@ -364,11 +348,7 @@ impl Indexed {
                 ),
                 false => format!("it is {format} {version}, which needs dascore's reader"),
             };
-            found.push(Skipped {
-                path,
-                why,
-                partly: false,
-            });
+            found.push(Skipped::whole(&path, why));
         }
         found.sort_by(|a, b| a.path.cmp(&b.path));
         let mut out = self.host.unwalked.clone();
@@ -438,7 +418,11 @@ impl Indexed {
                  it again",
                 read.format, read.version, held.format, held.version,
             );
-            return Err(Error::Declined { path, why });
+            return Err(Error::Declined {
+                path,
+                why,
+                undecoded: false,
+            });
         }
         let patch = match records::keyed(&read.found, held.key)[..] {
             [k] => Ok(read.found[k].patch.clone()),
@@ -459,7 +443,11 @@ impl Indexed {
                      index it again",
                     several.len()
                 );
-                Err(Error::Declined { path, why })
+                Err(Error::Declined {
+                    path,
+                    why,
+                    undecoded: false,
+                })
             }
         };
         Ok((read, patch))

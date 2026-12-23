@@ -16,6 +16,7 @@ use arrow_buffer::Buffer;
 use super::decline::{Decline, Result};
 #[cfg(feature = "hdf5")]
 use super::h5::open::Structure;
+use super::held::Parses;
 use crate::lazy::source::{Identity, Stat, identity_of_open, stat_of};
 
 /// The bytes every HDF5 file starts with, at offset 0 or past a userblock.
@@ -53,8 +54,12 @@ fn signed_at(raw: &Raw, size: u64) -> Option<u64> {
         })
 }
 
-/// What a kernel parsed of a file, of the type it parsed to.
-type Parsed = (TypeId, Result<Arc<dyn Any + Send + Sync>>);
+/// What a kernel parsed of a file, by its type.
+type Made = Arc<dyn Any + Send + Sync>;
+
+/// What a kernel parsed of a file, of the type it parsed to, as `Parses`
+/// holds it.
+pub(super) type Parse = (TypeId, Made);
 
 static PARSES: AtomicUsize = AtomicUsize::new(0);
 
@@ -74,7 +79,9 @@ pub struct File {
     raw: Raw,
     pub(super) h5: Option<Structure>,
     canonical: OnceLock<String>,
-    parsed: OnceLock<Parsed>,
+    parsed: OnceLock<(TypeId, Result<Made>)>,
+    /// What holds the parse once it is made.
+    parses: Option<&'static Parses>,
 }
 
 impl File {
@@ -123,12 +130,35 @@ impl File {
             h5,
             canonical: OnceLock::new(),
             parsed: OnceLock::new(),
+            parses: None,
         }))
+    }
+
+    /// The file with what a kernel parsed of it before.
+    pub(super) fn with_parse(self, (kind, made): Parse) -> File {
+        File {
+            parsed: (kind, Ok(made)).into(),
+            ..self
+        }
+    }
+
+    /// The file, whose parse is held by `parses` once a kernel makes it.
+    pub(super) fn kept_by(self, parses: &'static Parses) -> File {
+        File {
+            parses: Some(parses),
+            ..self
+        }
     }
 
     /// The file's stat on disk; None for one in memory, which has none.
     pub fn on_disk(&self) -> Option<Stat> {
         matches!(self.raw, Raw::Disk(_)).then_some(self.stat)
+    }
+
+    /// What tells the file from every other, and from what it was before a
+    /// change; None where the platform does not.
+    pub(super) fn told(&self) -> Option<(Stat, Identity)> {
+        Some((self.stat, self.identity?))
     }
 
     /// The one spelling of the file's path its ids are derived from
@@ -166,7 +196,10 @@ impl File {
             parse(file)
         };
         let (kind, held) = self.parsed.get_or_init(|| {
-            let made = run(self).map(|t| Arc::new(t) as Arc<dyn Any + Send + Sync>);
+            let made = run(self).map(|t| Arc::new(t) as Made);
+            if let (Some(parses), Ok(made)) = (self.parses, &made) {
+                parses.keep(self, (TypeId::of::<T>(), made.clone()));
+            }
             (TypeId::of::<T>(), made)
         });
         if *kind != TypeId::of::<T>() {

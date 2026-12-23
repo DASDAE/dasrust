@@ -158,6 +158,7 @@ pub fn scan(data: &[u8], names: &[&str]) {
                 sets: &mut sets,
                 kept: vec![],
                 warned: vec![],
+                undecoded: false,
                 held: false,
             };
             let Ok(found) = kernels::found(*kernel, &file, &mut ctx) else {

@@ -95,6 +95,11 @@ pub trait Readers: Sync {
     /// `out`; false where it declines.
     fn read(&self, stored: &Stored, windows: &[(i64, i64)], extent: &[i64], out: &mut [u8])
     -> bool;
+    /// Whether rows of a source no layout locates cost no more read apart
+    /// than together.
+    fn rows_apart(&self, _stored: &Stored) -> bool {
+        false
+    }
 }
 
 /// A host with nothing to read, which notes that it was asked and places
@@ -134,8 +139,9 @@ unsafe impl Sync for Dest {}
 
 impl Dest {
     /// # Safety
-    /// `ptr` is valid for writes of `len` bytes, aligned for the output's
-    /// dtype, and nothing else reads or writes them until the fill returns.
+    /// `ptr` is valid for reads and writes of `len` initialized bytes,
+    /// aligned for the output's dtype, and nothing else reads or writes them
+    /// until the fill returns.
     pub unsafe fn new(ptr: *mut u8, len: usize) -> Dest {
         Dest { ptr, len }
     }
@@ -221,8 +227,8 @@ impl Prepared {
         let fill = |at: *mut u8| {
             // SAFETY: the buffer's allocation holds `len` bytes.
             unsafe { advise_huge(at, len) };
-            // SAFETY: the buffer holds `len` bytes, 64-byte aligned, and
-            // only the fill writes them until it returns.
+            // SAFETY: the buffer holds `len` initialized bytes, 64-byte
+            // aligned, and only the fill writes them until it returns.
             let dest = unsafe { Dest::new(at, len) };
             self.run_with(&dest, host, readers)
         };
@@ -467,7 +473,8 @@ struct Reading<'a> {
 }
 
 /// Read a piece of a stored member natively and place it, a run of rows
-/// at a time; false where the reader declines.
+/// at a time: into its place, where the output holds a run as it is read,
+/// else into a buffer first; false where the reader declines.
 ///
 /// # Safety
 /// The piece is inside its member's box, which is inside the output.
@@ -502,13 +509,21 @@ unsafe fn read_piece(
     // no more than reading them together
     let rows = windows.first().map_or(1, |(a, z)| (z - a) as usize);
     let row = strides.first().map_or(item, |&s| s as usize);
-    let per = if stored.layout.is_some() {
+    let per = if stored.layout.is_some() || read.readers.rows_apart(stored) {
         (RUN_BYTES / row.max(1)).max(1)
     } else {
         rows.max(1)
     };
     let first = axes.iter().position(|&s| s == 0);
     let strides = out_strides(axes, &strides);
+    let as_read = plan.is_none()
+        && (0..block.ndim()).all(|a| {
+            let length = match first == Some(a) {
+                true => per.min(rows),
+                false => (piece.stop[a] - piece.start[a]) as usize,
+            };
+            length <= 1 || strides[a] == layout.strides[a]
+        });
     let mut part = piece.clone();
     let mut done = 0;
     loop {
@@ -521,15 +536,29 @@ unsafe fn read_piece(
             part.stop[a] = part.start[a] + count as i64;
         }
         let bytes = count * row;
-        if read.scratch.len() < bytes {
-            *read.scratch = vec![0; bytes];
+        if as_read {
+            // SAFETY: the run's box is inside the output, initialized, which
+            // holds it end to end as its strides are the run's, and no other
+            // piece has a byte of it.
+            let place = unsafe {
+                let at = dest.ptr.offset(layout.offset(&part.start));
+                std::slice::from_raw_parts_mut(at, bytes)
+            };
+            if !read.readers.read(stored, &run, &extent, place) {
+                return false;
+            }
+        } else {
+            if read.scratch.len() < bytes {
+                *read.scratch = vec![0; bytes];
+            }
+            let buf = &mut read.scratch[..bytes];
+            if !read.readers.read(stored, &run, &extent, buf) {
+                return false;
+            }
+            // SAFETY: the buffer holds the run's window, the run is in the
+            // piece.
+            unsafe { copy_box(&part, buf.as_ptr(), &strides, plan, dest, layout) };
         }
-        let buf = &mut read.scratch[..bytes];
-        if !read.readers.read(stored, &run, &extent, buf) {
-            return false;
-        }
-        // SAFETY: the buffer holds the run's window, the run is in the piece.
-        unsafe { copy_box(&part, buf.as_ptr(), &strides, plan, dest, layout) };
         done += count;
         if done >= rows {
             return true;

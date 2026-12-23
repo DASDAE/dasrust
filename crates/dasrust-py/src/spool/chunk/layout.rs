@@ -24,7 +24,7 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
     {
         return Ok(None);
     }
-    let order = plan.order(output);
+    let order = plan.order_on_grid(output);
     let members: Vec<&Member> = order.iter().map(|&k| &plan.members[output][k]).collect();
     let rows: Vec<usize> = members.iter().map(|m| m.row).collect();
     let named: Vec<&str> = parent.residuals.names().collect();
@@ -143,7 +143,7 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
             given.set_item(&plan.dim, x)?;
             managers.push(get_manager.call1((given, &dims))?);
         }
-        let joined = merged_coord(py, &plan.dim, &managers, &kwargs)?;
+        let joined = merged_coord(py, &plan.dim, &managers, &kwargs, plan.descends(output))?;
         let attrs = PyDict::new(py);
         attrs.set_item("data_id", &data_id)?;
         let attrs = python!(py, "dascore", "PatchAttrs")?.call((), Some(&attrs))?;

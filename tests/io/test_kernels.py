@@ -6,6 +6,8 @@ its methods, unless native readers are off.
 
 import functools
 import importlib
+import os
+import shutil
 import subprocess
 import sys
 
@@ -173,6 +175,27 @@ class TestBuiltin:
             "dasrust._engine.native_counts()\n"
         )
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
+class TestIndexed:
+    """Files a new index reads together."""
+
+    @pytest.mark.parametrize("last", ["decimated_optodas.hdf5", "opto_das_1.hdf5"])
+    def test_each_decoded_once(self, tmp_path, last):
+        """Each file is decoded once, where one of another format stands
+        between two of a format in the folder's own order, in which they are
+        read.
+        """
+        for name in "abc":
+            (tmp_path / f"{name}.h5").touch()
+        names = ["opto_das_1.hdf5", "valencia_febus_example.h5", last]
+        for place, name in zip(os.listdir(tmp_path), names, strict=True):
+            shutil.copyfile(fetch(name), tmp_path / place)
+        before = _engine.native_counts()[0]
+        spool = dasrust.spool(tmp_path).update()
+        assert _engine.native_counts()[0] - before == len(names)
+        formats = spool.get_contents()["source_format"]
+        assert sorted(formats.str.upper()) == ["FEBUS", "OPTODAS", "OPTODAS"]
 
 
 class TestWindowReads:

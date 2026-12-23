@@ -32,7 +32,7 @@ The core is a port of pint's pipeline over a declared subset, and it declines ev
 5. **Arithmetic.** This is Quantity arithmetic with Python's numbers, which keep pint's int and float types (`m/s` has magnitude `1.0`, `m` has `1`), and ordered unit containers that drop a term only on a product or quotient.
 6. **Spelling.** This is pint's `~` format: symbols; the numerator, then each denominator term divided out, each part sorted by canonical name; exponents by `{:n}`; `""` for no units, which dascore makes `"dimensionless"`. dascore's exact form is used where `{:n}` would round an exponent: container order, `symbol ** exponent` with Python's `repr`, joined with ` * `. `num.rs` prints floats as Python does.
 7. **Factors.** First the dimensionality check, which declines fractional dimension exponents rather than port `_clean_exponent`. Then pint's `_get_root_units` of `from / to`: each scale is gathered into a numerator or denominator keyed by Python equality, pint's cancelling loop runs, and the product is taken in pint's order with Python's `**`. The table keeps each definition's scale and reference as pint holds them, so a chain such as foot → yard/3 → 0.9144 m replays exactly: `ft` → `m` is `0.30479999999999996`.
-8. **Simplest units.** Root units, then the default system's base units (`gram` → `kilogram`), with pint's conversion of the root factor and of the magnitude to them: the core declines where either overflows a float (`g**-1000`, `kg**-200`), where pint raises. The result is read back as dascore reads it, and the core declines where it cannot. `strain` is a base unit: `strain` simplifies to `ϵ`, as in dascore, save in the one session that builds pint's disk cache, which says `dimensionless`.
+8. **Simplest units.** Root units, then the default system's base units (`gram` → `kilogram`), with pint's conversion of the root factor and of the magnitude to them: the core declines where either overflows a float (`g**-1000`, `kg**-200`), where pint raises. The result is read back as dascore reads it, and the core declines where it cannot. It also declines the root units a registry built from an empty disk cache holds stale (`STALE`): pint caches strain's root units as none while dascore builds the registry, so a session that started without the disk cache simplifies `strain` to `dimensionless`, and one that started with it to `ϵ`. pint answers as the session holds them.
 
 ## 4. The table
 
@@ -45,7 +45,7 @@ The core is a port of pint's pipeline over a declared subset, and it declines ev
 - the mks base units;
 - the non-ASCII name letters.
 
-The table is of pint 0.26.2 and dascore 1.0.0b1, as its first line says.
+The table is of pint 0.26.2 and dascore 1.0.0b1, as its first line says. It also holds the root units a registry built from an empty disk cache holds stale (`STALE`), found by comparing pint's cache after the build with root units computed afresh.
 
 The generator builds the registry as dascore does, with pint's disk cache in an empty folder of its own, so the table does not depend on the machine's cache. It first checks that the registry is built as the core reads one: the preprocessors, the `~` format, the sort, case sensitivity, float numbers and the suffixes. It refuses otherwise. A prefixed unit that a parse added to the registry is left out, recognised as `get_name` makes one, so an alias of one is kept. `tests/guards/test_units_table.py` fails where the table's releases are not the pins of the `test` extra, and regenerates the table in its own process and compares it with the checked-in one where pint and dascore are those releases.
 
@@ -65,7 +65,7 @@ The lexer, tree, evaluator, printer and factor chain are therefore written here,
 
 - `tests/core/test_units.py` compares each answer the core gives, through the engine's `units_core` hook, with dascore's first call. That call is made in two processes of their own (`tests/core/units_oracle.py`), one that built the registry with an empty pint disk cache and one that built it from the cache the first left, each restoring the registry and every cache as built before each question. The call must neither warn nor log, and factors are compared bit for bit, with ints kept apart from floats. Its cases are every unit key, bare, plural and under every prefix; the strings files and users give; seeded random products, quotients and powers; every unit string dascore reads from the test data files; and strings the core must decline. Each test requires a share of the cases to be answered, so a core that declined everything would fail.
 - The same file compares the Python package's calls with dascore's: units made, set, converted and simplified; units whose spelling reads back otherwise, through a pickle, a copy, a change of dascore's registry and a concatenation; and units whose scales overflow.
-- `crates/dasrust-core/src/units/*` unit tests cover Python's number formats, pint's precedence, the factor chain and overflow.
+- `crates/dasrust-core/src/units/*` unit tests cover Python's number formats, pint's precedence, the factor chain, overflow and the stale root units.
 
 ## 7. What pint costs the Python package
 

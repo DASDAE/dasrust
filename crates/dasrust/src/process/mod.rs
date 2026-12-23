@@ -177,10 +177,11 @@ fn fits(numbers: Option<usize>, what: &str) -> Result<()> {
     }
 }
 
-/// The numbers that transforms of `traces` at `size` samples work in, about:
-/// each thread's own buffers.
-fn working(traces: usize, size: usize) -> usize {
-    dasrust_core::pool::planned().min(traces) * 6 * size
+/// The numbers that transforms at `size` samples of `traces` of `n` work in,
+/// about: each thread's own buffers, and what it gathers and writes back.
+fn working(traces: usize, n: usize, size: usize) -> usize {
+    let threads = dasrust_core::pool::planned_for(traces * n);
+    threads.min(traces) * 6 * size + dasrust_core::kernels::lanes::staged(traces, n, size + 2)
 }
 
 /// Refuse data of `shape`, each sample of so many numbers, where there is no

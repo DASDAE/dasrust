@@ -13,7 +13,7 @@ use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::{CoordManager, Entry};
 use dasrust_core::units::{self, bounds, num::Num as Number, registry::Reads};
 use dasrust_core::values::text::py_list;
-use dasrust_core::values::{Column, DType, FloatTy};
+use dasrust_core::values::{Column, DType};
 
 use super::amount::Amount;
 use super::built::{built, put};
@@ -118,7 +118,9 @@ impl Patch {
     /// come last, after those of the patch other than the time and the
     /// distance, each of whose lines has an image of its own. The attrs
     /// `line_length` and `line_spacing`, the median step from place to
-    /// place, both in metres, tell which wavelengths the line can hold.
+    /// place, both in metres, tell which wavelengths the line can hold, and
+    /// `coherence` whether the values are how well the traces agree
+    /// (`PhaseShift::normalize`).
     ///
     /// ```
     /// # use dasrust::{Attrs, Data, Ratio, exact_time, manager, range};
@@ -167,7 +169,7 @@ impl Patch {
             );
             return Err(refused(Kind::Parameter, message));
         }
-        let (places, rounding) = places(held, distance, options.source_distance.as_ref())?;
+        let (places, spacing) = places(held, distance, options.source_distance.as_ref())?;
         let samples = held.coord(time)?.length()?;
         let step = step(held, time, samples)?;
         let labels = column(phase_velocities)?;
@@ -177,7 +179,7 @@ impl Patch {
             return Err(refused(Kind::Value, "need at least one array to stack"));
         }
         let coords = imaged(held, &others, &labels, grid.labels())?;
-        let attrs = self.imaged_attrs(options.normalize, &places, rounding);
+        let attrs = self.imaged_attrs(options.normalize, &places, spacing);
         let op = kernel::PhaseShift {
             axis: held.axis(time)?,
             line: held.axis(distance)?,
@@ -189,7 +191,13 @@ impl Patch {
             phase_only: options.normalize,
             direction: options.direction,
         };
-        roomy(&op.shape(self.shape()), 1, op.held(self.shape()))?;
+        // integers are held as float64 beside what is made of them
+        let copied = match &self.data().dtype().dtype {
+            DType::Float(_) => 0,
+            _ => self.shape().iter().product(),
+        };
+        let held = op.held(self.shape()).saturating_add(copied);
+        roomy(&op.shape(self.shape()), 1, held)?;
         let made = dtype_of(self.data().float()?);
         let mut call = Call::new("dispersion_phase_shift", "1.3")
             .given("phase_velocities", Arg::Labels(labels))
@@ -229,15 +237,18 @@ impl Patch {
         })
     }
 
-    fn imaged_attrs(&self, normalize: bool, places: &[f64], rounding: f64) -> Attrs {
+    fn imaged_attrs(&self, normalize: bool, places: &[f64], spacing: Option<f64>) -> Attrs {
         let mut attrs = (self.attrs())
             .restated("data_type", "dispersion".into())
-            .noted("category", "dispersion".into());
+            .noted("category", "dispersion".into())
+            .noted("coherence", normalize.into());
         if normalize {
             attrs = attrs.noted("data_units", "dimensionless".into());
         }
-        let (length, spacing) = extent(places, rounding);
-        attrs = attrs.noted("line_length", length.into());
+        let (first, last) = (places.iter()).fold((f64::MAX, f64::MIN), |(first, last), place| {
+            (first.min(*place), last.max(*place))
+        });
+        attrs = attrs.noted("line_length", (last - first).into());
         match spacing {
             Some(spacing) => attrs.noted("line_spacing", spacing.into()),
             // nor one the patch had of its own
@@ -347,8 +358,14 @@ fn hertz(amount: &Amount) -> Result<f64> {
 
 /// The step of a dimension of times, in seconds.
 fn step(coords: &CoordManager, time: &str, samples: usize) -> Result<f64> {
-    if !numbers(coords.coord(time)?, time)?.is_time() {
-        let message = format!("Coordinate {time} holds no times.");
+    let held = numbers(coords.coord(time)?, time)?;
+    // lags are also written as seconds
+    let seconds = time == "lag_time" && matches!(held.units.as_deref(), None | Some("s"));
+    if !held.is_time() && !seconds {
+        let message = format!(
+            "Coordinate {time} holds no times: give it datetimes or timedeltas; a lag_time \
+             may also hold numbers of seconds."
+        );
         return Err(refused(Kind::Type, message));
     }
     if samples < 2 {
@@ -379,8 +396,12 @@ fn checked(velocities: &Column) -> Result<Vec<f64>> {
 }
 
 /// Where the traces lie along the line, in metres, or how far from the
-/// source, and how far apart rounding alone may put two that are one.
-fn places(coords: &CoordManager, dim: &str, source: Option<&Amount>) -> Result<(Vec<f64>, f64)> {
+/// source, and the median step along the line from each to the next.
+fn places(
+    coords: &CoordManager,
+    dim: &str,
+    source: Option<&Amount>,
+) -> Result<(Vec<f64>, Option<f64>)> {
     let coord = numbers(coords.coord(dim)?, dim)?;
     let metres = |number: Number, units: Option<&str>| -> Result<f64> {
         let Some(units) = units else {
@@ -406,14 +427,9 @@ fn places(coords: &CoordManager, dim: &str, source: Option<&Amount>) -> Result<(
     });
     let source = source.transpose()?;
     let labels = coord.labels()?;
-    let rounding = match labels.dtype() {
-        DType::Float(FloatTy::F32) => f64::from(f32::EPSILON),
-        _ => f64::EPSILON,
-    };
     let mut places: Vec<f64> = labels.f64_values().iter().map(|l| l * unit).collect();
-    let mut size = places.iter().fold(0.0, |most: f64, p| most.max(p.abs()));
+    let spacing = spacing(&places);
     if let Some(source) = source {
-        size = size.max(source.abs());
         (places.iter_mut()).for_each(|place| *place = (*place - source).abs());
     }
     if !places.iter().all(|place| place.is_finite()) {
@@ -423,23 +439,18 @@ fn places(coords: &CoordManager, dim: &str, source: Option<&Amount>) -> Result<(
         );
         return Err(refused(Kind::Coord, message));
     }
-    // half a rounding each of two places, and of a source between them twice
-    Ok((places, 4.0 * rounding * size))
+    Ok((places, spacing))
 }
 
-/// How far the places reach, and the median step from each to the next, of
-/// two or more; places that differ by no more than their `rounding`, as
-/// those either side of a source, are one.
-fn extent(places: &[f64], rounding: f64) -> (f64, Option<f64>) {
+/// The median step from each place to the next, of two or more that differ.
+fn spacing(places: &[f64]) -> Option<f64> {
     let mut places = places.to_vec();
     places.sort_by(f64::total_cmp);
-    let length = places[places.len() - 1] - places[0];
     let steps = places.windows(2).map(|pair| pair[1] - pair[0]);
-    let mut steps: Vec<f64> = steps.filter(|step| *step > rounding).collect();
+    let mut steps: Vec<f64> = steps.filter(|step| *step > 0.0).collect();
     steps.sort_by(f64::total_cmp);
     let n = steps.len();
-    let median = (n > 0).then(|| (steps[(n - 1) / 2] + steps[n / 2]) / 2.0);
-    (length, median)
+    (n > 0).then(|| (steps[(n - 1) / 2] + steps[n / 2]) / 2.0)
 }
 
 /// The coordinates of an image: what lies along the `others` alone, the

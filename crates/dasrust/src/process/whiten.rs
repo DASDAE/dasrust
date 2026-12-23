@@ -129,7 +129,7 @@ impl Patch {
         // with a water level every spectrum is held at once
         let traces = self.shape().iter().product::<usize>() / n;
         let spectra = op.water.map_or(0, |_| traces * (size + 2));
-        roomy(self.shape(), 1, spectra + working(traces, size))?;
+        roomy(self.shape(), 1, spectra + working(traces, n, size))?;
         let shown = |x: Option<f64>| x.map_or(Arg::Null, |x| Arg::Amount(x.into()));
         let corners = |band: &Vec<f64>| Arg::Tuple(band.iter().map(|&x| shown(Some(x))).collect());
         let call = Call::new("whiten", "1.1")

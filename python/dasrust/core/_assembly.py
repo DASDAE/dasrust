@@ -36,8 +36,8 @@ def _aligned(patches, dim):
     return aligned, dims
 
 
-def _order(patches, dim):
-    minima, reverse = [], False
+def _order(patches, dim, reverse):
+    minima = []
     for patch in patches:
         coord = patch.get_coord(dim)
         reverse |= bool(coord.reverse_sorted)
@@ -53,12 +53,12 @@ def _offsets(patches, order, axis):
     return offsets
 
 
-def prepare_merge(dim, patches, streamed):
+def prepare_merge(dim, patches, streamed, down):
     """Yield the data join, then prepared members before other warnings."""
     aligned, dims = _aligned(patches, dim)
     axis = dims.index(dim)
     _refuse_mixed([p._data for p in aligned], "Merging patches")
-    order = _order(aligned, dim)
+    order = _order(aligned, dim, down)
     data = yield _engine.assembly_join, ([aligned[k] for k in order], axis, streamed)
     coords = [p.coords for p in aligned]
     attrs = [p.attrs for p in aligned]
@@ -89,9 +89,9 @@ def finish_merge(dim, prepared, coords, attr_options, coord_options, stamped):
     )
 
 
-def merged_coord(dim, coords, options):
+def merged_coord(dim, coords, options, down):
     """Forward quiet coordinate recovery to the native manager boundary."""
-    return _engine.assembly_coords(dim, coords, options)
+    return _engine.assembly_coords(dim, coords, options, down)
 
 
 def _has_coord(patch, name):

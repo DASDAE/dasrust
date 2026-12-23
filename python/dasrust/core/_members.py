@@ -66,13 +66,13 @@ def on_grid(patch, dim, row):
     return out
 
 
-def joined_managers(managers, dim, options):
+def joined_managers(managers, dim, options, down):
     """Join recovered coordinates without the load's merge warnings."""
     if len(managers) == 1:
         return managers[0]
     _, options = _split_coord_merge_kwargs(options)
     options["warn"] = False
-    return _engine.get_coord_manager(merged_coord(dim, managers, options))
+    return _engine.get_coord_manager(merged_coord(dim, managers, options, down))
 
 
 def finished_coords(coords, dim, row, grid, projection):

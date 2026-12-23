@@ -85,7 +85,7 @@ pub fn merged<'py>(
         return Ok(None);
     }
     let members: Vec<&Member> = plan
-        .order(output)
+        .order_on_grid(output)
         .iter()
         .map(|&k| &plan.members[output][k])
         .collect();
@@ -152,7 +152,7 @@ pub fn merged<'py>(
         true => stretch_held(py, planned, output, &members, &sized, axis)?,
         false => None,
     };
-    let Some(coords) = coords(py, planned, &dims, axis, &sized, grid)? else {
+    let Some(coords) = coords(py, (planned, output), &dims, axis, &sized, grid)? else {
         return Ok(None);
     };
     let offsets: Vec<i64> = sized
@@ -428,7 +428,7 @@ fn templated<'a, 'py>(
     if !rows.iter().all(one) {
         return Ok(None);
     }
-    let order = plan.order(output);
+    let order = plan.order_on_grid(output);
     let mut rows: Vec<Option<made::Row<'a>>> = rows.into_iter().map(Some).collect();
     let rows: Vec<made::Row<'a>> = order.iter().filter_map(|&k| rows[k].take()).collect();
     let (mut placed, mut coords) = (vec![], vec![]);
@@ -1029,7 +1029,7 @@ pub(super) fn unchanged(
 /// the others state alike; None where one does not.
 fn coords<'py>(
     py: Python<'py>,
-    planned: &Planned,
+    (planned, output): (&Planned, usize),
     dims: &[&str],
     axis: usize,
     sized: &[Sized],
@@ -1075,7 +1075,8 @@ fn coords<'py>(
             let split =
                 python!(py, "dasrust._borrowed", "_split_coord_merge_kwargs")?.call1((merge,))?;
             let kwargs = split.get_item(1)?.cast_into::<PyDict>()?;
-            merged_coord(py, &planned.plan.dim, &managers, &kwargs).map(Some)
+            let down = planned.plan.descends(output);
+            merged_coord(py, &planned.plan.dim, &managers, &kwargs, down).map(Some)
         }
     }
 }

@@ -1077,6 +1077,74 @@ class TestGlobs:
             assert bool(np.asarray(indexer)[0]) is want, dc.__name__
 
 
+class TestSingleSamplesDown:
+    """Windows of single samples cut from a descending dimension."""
+
+    @staticmethod
+    def spool(dc, source, path, rider=True, depth=False, tops=(4.0, 2.0, 1.0)):
+        """Patches of two samples, one and one, each sample its own label."""
+        patches = []
+        for labels in ([tops[0], tops[0] - 1], [tops[1]], [tops[2]]):
+            coords = {"distance": np.array(labels)}
+            if rider:
+                marks = np.array([f"m{x:g}" for x in labels])
+                coords["mark"] = ("distance", marks)
+            if depth:
+                coords["depth"] = ("distance", np.array(labels))
+            patches.append(dc.Patch(np.array(labels), coords, ("distance",)))
+        if source == "memory":
+            return dc.spool(patches)
+        for number, patch in enumerate(patches):
+            patch.io.write(path / f"{number}.h5", "DASDAE")
+        return dc.spool(path).update()
+
+    @pytest.mark.parametrize("rider", [True, False])
+    @pytest.mark.parametrize("source", ["memory", "directory"])
+    @pytest.mark.parametrize(
+        ("kwargs", "labels"),
+        [
+            ({"distance": 2.0}, [[4, 3], [2, 1]]),
+            ({"distance": 2.0, "overlap": 1.0}, [[4, 3], [3, 2], [2, 1]]),
+            ({"distance": None}, [[4, 3, 2, 1]]),
+        ],
+        ids=["windows", "overlapping", "whole"],
+    )
+    def test_samples_stay_with_their_labels(
+        self, tmp_path, source, rider, kwargs, labels
+    ):
+        """Data and riders run down with the labels."""
+        spool = self.spool(dasrust, source, tmp_path, rider).chunk(**kwargs)
+        found = [patch.get_array("distance").tolist() for patch in spool]
+        assert found == labels
+        for patch, held in zip(spool, labels, strict=True):
+            assert patch.data.tolist() == held
+            if rider:
+                assert patch.get_array("mark").tolist() == [f"m{x}" for x in held]
+
+    @pytest.mark.parametrize("source", ["memory", "directory"])
+    @pytest.mark.parametrize("name", ["distance", "depth"])
+    def test_selected(self, tmp_path, source, name):
+        """A selection of the windows, by their labels or by a rider's."""
+        spool = self.spool(dasrust, source, tmp_path, depth=True)
+        windows = spool.chunk(distance=2.0, conflict="drop")
+        (patch,) = windows.select(**{name: (1.5, 2.5)})
+        assert patch.data.tolist() == patch.get_array("distance").tolist() == [2]
+
+    @pytest.mark.parametrize("source", ["memory", "directory"])
+    def test_filled(self, tmp_path, source):
+        """Windows of a stretch whose gap was filled."""
+        spool = self.spool(dasrust, source, tmp_path, tops=(7.0, 3.0, 2.0))
+        windows = spool.fill_gaps(distance=5, fill_value=0.0).chunk(distance=2.0)
+        found = [(p.get_array("distance").tolist(), p.data.tolist()) for p in windows]
+        assert found == [([7, 6], [7, 6]), ([5, 4], [0, 0]), ([3, 2], [3, 2])]
+
+    def test_dascore_joins_them_upwards(self, tmp_path):
+        """Ascending samples under the descending labels."""
+        window = self.spool(dascore, "memory", tmp_path).chunk(distance=2.0)[1]
+        assert window.get_array("distance").tolist() == [2, 1]
+        assert window.data.tolist() == [1, 2]
+
+
 class TestStepPastU64:
     """A grid's Python-int step past u64."""
 

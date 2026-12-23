@@ -391,9 +391,7 @@ class TestSelectByArray:
         queries = {name: np.array([], dtype)}
         rust, python = _both(_selected(queries), _nslc_patch(0))
         assert rust.error is None and rust.value["data"].size == 0
-        # (dasrust's Python refuses text on numbers, as dascore does not)
-        if (name, dtype) != ("channel", "U1"):
-            _assert_same(rust, python)
+        _assert_same(rust, python)
 
     def test_text_on_numbers(self):
         """Refused."""

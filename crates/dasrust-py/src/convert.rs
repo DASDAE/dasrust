@@ -260,13 +260,20 @@ pub fn window_view<'py>(
     array.get_item(py.get_type::<PySlice>().call1((offset, stop, stride))?)
 }
 
-/// Numbers, as a column of their own dtype (at least 1-D).
+/// Numbers, as a column of their own dtype (at least 1-D). No values of
+/// another kind are no numbers.
 pub fn column_in(values: &Bound<'_, PyAny>) -> PyResult<Column> {
     let values = numpy(values.py())?
         .getattr("atleast_1d")?
         .call1((values,))?;
     let store = store_copy(&values)?;
-    let column = store.column().cloned();
+    let none = || {
+        values
+            .len()
+            .is_ok_and(|n| n == 0)
+            .then(|| Column::f64s(vec![]))
+    };
+    let column = store.column().cloned().or_else(none);
     column.ok_or_else(|| PyTypeError::new_err("the values to query by are numbers"))
 }
 

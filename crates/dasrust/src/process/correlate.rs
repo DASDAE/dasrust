@@ -194,7 +194,11 @@ impl Patch {
         let reach = most.map_or(reach, |most| most.min(reach));
         let size = transform_length(samples + reach);
         let spectra = traces * (size + 2);
-        roomy(&op.shape(self.shape()), 1, spectra + working(traces, size))?;
+        roomy(
+            &op.shape(self.shape()),
+            1,
+            spectra + working(traces, samples, size),
+        )?;
         let lag_dim = options.lag_dim.as_deref().map_or(Arg::Null, Arg::from);
         let max_lag = Arg::from(options.max_lag.as_ref());
         let call = Call::new("correlate", "1.3")

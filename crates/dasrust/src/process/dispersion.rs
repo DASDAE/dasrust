@@ -191,7 +191,13 @@ impl Patch {
             phase_only: options.normalize,
             direction: options.direction,
         };
-        roomy(&op.shape(self.shape()), 1, op.held(self.shape()))?;
+        // integers are held as float64 beside what is made of them
+        let copied = match &self.data().dtype().dtype {
+            DType::Float(_) => 0,
+            _ => self.shape().iter().product(),
+        };
+        let held = op.held(self.shape()).saturating_add(copied);
+        roomy(&op.shape(self.shape()), 1, held)?;
         let made = dtype_of(self.data().float()?);
         let mut call = Call::new("dispersion_phase_shift", "1.3")
             .given("phase_velocities", Arg::Labels(labels))

@@ -362,7 +362,7 @@ Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `:
 
 Along every other dimension the bound is `max_shift` by default, a fifth of a step: sections join only if one spacing keeps every label within that. A clock may drift, a cable does not. Of 1,000 channels 1 m apart and 1,000 that follow 1.04 m apart, dascore labels the one at 1,000 m 1,019.99 m; the Rust API gives two patches. Two things follow. A `tolerance` bridges a gap of a sample or more there only with a `max_drift` as well, as its patch is spread over the gap. Integers 25 and then 26 apart stay two patches, which dascore joins. `max_drift(f64::INFINITY)` is dascore's rule. The rule goes by the name `time`: dates along a dimension of another name have the bound.
 
-The bound is that of one merge: merging what was merged moves labels anew. Under dascore's rule or a `max_drift` of more than half a step a second merge can lose a sample: the last label of the merged patch may lie so near to the first of the next member that the two pass for one recorded twice.
+The bound is that of one merge: merging what was merged moves labels anew. So a second merge can lose a sample where the steps differ by per cents: the last label of the merged patch may be moved to within a fifth of a step of the first of the next member, and the two pass for one recorded twice. Under the bound of a fifth of a step this takes a member that starts less than two fifths of a step past the end before it; where labels are moved by 0.6 of a step or more, any.
 
 float32 labels of some millions are known to four units in their last place, as in dascore, which may be whole steps: samples that two patches hold may come out twice there, and labels be moved by a step or more.
 

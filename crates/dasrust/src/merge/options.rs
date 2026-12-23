@@ -55,9 +55,9 @@ pub struct Merge {
     /// drifts there. `f64::INFINITY` is dascore's rule there too.
     ///
     /// The bound is that of one merge: merging what was merged moves labels
-    /// anew. Under more than half a step a second merge may take the first
-    /// sample of the next member for the last of the merged patch, which was
-    /// moved near to it, and drop it.
+    /// anew. Where steps differ by per cents a second merge may take the
+    /// first sample of the next member for the last of the merged patch,
+    /// which was moved near to it, and drop it.
     ///
     /// Along `time`, of files whose steps differ slightly, as
     /// those of a clock that drifts do, those join that fit one step: under

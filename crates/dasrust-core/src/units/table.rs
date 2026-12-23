@@ -1718,12 +1718,6 @@ pub static BASE: &[(u16, &[(Ref, Num)])] = &[
     (1, &[(Ref::Unit(1), Float(1.0))]),
 ];
 
-/// The units, each to the power one, whose root units pint caches stale
-/// where a session builds the registry from an empty disk cache.
-pub static STALE: &[u16] = &[
-    77,
-];
-
 /// The non-ASCII letters of the names and prefixes, sorted: each starts
 /// and continues a Python identifier.
 pub static LETTERS: &[char] = &[

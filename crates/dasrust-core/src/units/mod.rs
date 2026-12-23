@@ -259,11 +259,9 @@ mod tests {
     }
 
     #[test]
-    fn stale_root_units_are_left_to_pint() {
-        // a cold build caches strain's root units before dascore makes it
-        // a base unit: dimensionless in that session, strain in another
+    fn strain_is_a_base_unit() {
         for text in ["strain", "ϵ", "ε**1.0", "strains"] {
-            assert_eq!(simplest(Some(text)), None, "{text}");
+            assert_eq!(simplest(Some(text)), Some(Some("ϵ".into())), "{text}");
         }
         assert_eq!(spelled("strain"), Some(Some("ϵ".into())));
         assert_eq!(simplest(Some("strain/s")), Some(Some("ϵ / s".into())));

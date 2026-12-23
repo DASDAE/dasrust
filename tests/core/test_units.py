@@ -249,15 +249,6 @@ class TestNames:
         assert _engine.units_core("spelled", then) == (False, None)
         both(lambda dc: dc.get_coord(data=np.arange(3.0), units=then).unit_str)
 
-    @pytest.mark.parametrize("text", ["strain", "ϵ", "strains", "ε**1.0"])
-    def test_stale_root_units_are_left_to_dascore(self, text):
-        """Strain's simplest units are dimensionless where pint built the
-        registry from an empty disk cache and strain otherwise; the core
-        leaves them to dascore.
-        """
-        assert check("simplest", [(text,)]) == (0, [])
-        both(lambda dc: dc.get_coord(data=np.arange(3.0), units=text).simplify_units())
-
     @pytest.mark.parametrize(
         "text", ["g**-1000", "kg**-200", "s/kg**1000", "m**((-2)**127)"]
     )

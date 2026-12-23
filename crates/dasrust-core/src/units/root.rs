@@ -7,7 +7,7 @@
 use super::num::Num::{self, Int};
 use super::registry::{Ref, Unit};
 
-use super::table::{BASE, DIMS, STALE};
+use super::table::{BASE, DIMS};
 use super::terms::Terms;
 
 /// The index of the dimensionless dimension, `[]`, which pint drops.
@@ -72,16 +72,8 @@ fn add_to(side: &mut Side, scale: Num, exp: Num) -> Option<()> {
     Some(())
 }
 
-/// pint's `_get_root_units`; None for units whose root units pint may
-/// answer from a stale cache entry (`STALE`), which a session holds where
-/// it built the registry from an empty disk cache.
+/// pint's `_get_root_units`.
 pub fn root(units: &Terms<Unit>) -> Option<Root> {
-    if let [(Unit::Def(u), e)] = units.0[..]
-        && e.same(Int(1))
-        && STALE.contains(&u)
-    {
-        return None;
-    }
     let mut acc: Terms<Unit> = Terms::default();
     let (mut up, mut down): (Side, Side) = (vec![], vec![]);
     for &(unit, exp) in &units.0 {

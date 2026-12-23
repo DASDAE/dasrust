@@ -1024,37 +1024,28 @@ fn sections_of_other_spacings_stay_apart() {
     assert!((0.199..0.2002).contains(&off), "{off}");
 }
 
-/// Integers need no grid: channels 25 and then 26 apart join with their own
-/// labels, whole and in windows.
+/// Integers follow the same rule: channels 25 and then 26 apart stay two
+/// patches, of one spacing they join.
 #[test]
-fn sections_of_integers_keep_their_labels() {
+fn sections_of_integers_join_by_their_spacing() {
     let of = |start: i64, step: i64, from: usize| {
         let distance = range(start, step, 100, None).unwrap();
         let coords = manager(&["distance"], vec![("distance", None, distance)]).unwrap();
-        let data: Vec<f64> = (from..from + 100).map(|k| k as f64).collect();
-        Patch::new(
-            Data::from_vec(data, vec![100]).unwrap(),
-            coords,
-            Attrs::new(),
-        )
-        .unwrap()
+        let data = (from..from + 100).map(|k| k as f64).collect();
+        let data = Data::from_vec(data, vec![100]).unwrap();
+        Patch::new(data, coords, Attrs::new()).unwrap()
     };
-    for (one, two) in [(25, 26), (1000, 1040)] {
-        let parts = [of(0, one, 0), of(100 * one, two, 100)];
-        let whole = joined(&parts, &Merge::default());
-        assert_eq!(shapes(&whole), [[200]]);
-        assert_eq!(channels(&whole), (0..200).collect::<Vec<_>>());
-        assert_eq!(distances(&whole), distances(&parts));
-        // the channels below 160 steps of the first
-        let window = Merge::default().length((160 * one) as f64);
-        let window = joined(&parts, &window);
-        assert_eq!(shapes(&window), [[158]]);
-        assert_eq!(channels(&window), (0..158).collect::<Vec<_>>());
+    for (step, sizes) in [(25, vec![[200]]), (26, vec![[100], [100]])] {
+        let parts = [of(0, 25, 0), of(2500, step, 100)];
+        let made = joined(&parts, &Merge::default());
+        assert_eq!(shapes(&made), sizes);
+        assert_eq!(channels(&made), (0..200).collect::<Vec<_>>());
+        assert_eq!(distances(&made), distances(&parts));
     }
 }
 
-/// No channel is lost or given twice, whatever the sections' spacings and
-/// seams, by one merge, by merging what it made again, or in turns.
+/// Merging again what was merged loses no channel (`merge_random.rs` holds
+/// many more cases).
 #[test]
 fn merging_again_keeps_every_channel_once() {
     let how = Merge::default();
@@ -1067,57 +1058,6 @@ fn merging_again_keeps_every_channel_once() {
     let once = joined(&parts, &how);
     assert_eq!(channels(&once), (0..300).collect::<Vec<_>>());
     assert_eq!(channels(&joined(&once, &how)), (0..300).collect::<Vec<_>>());
-    let mut state = 7u64;
-    let mut random = |low: f64, high: f64| {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        low + (high - low) * ((state >> 33) as f64 / (1u64 << 31) as f64)
-    };
-    let mut joins = 0;
-    for case in 0..400 {
-        let sign = if case % 2 == 0 { 1.0 } else { -1.0 };
-        let spread = [0.0, 0.0005, 0.005, 0.04][case / 2 % 4];
-        let doubled = case % 5 == 0;
-        let (mut parts, mut at, mut from) = (vec![], 0.0, 0);
-        for k in 0..2 + random(0.0, 6.0) as usize {
-            let step = 1.0 + random(-spread, spread);
-            // (no section lies within the one before)
-            let n = if doubled { 4 } else { 2 } + random(0.0, 200.0) as usize;
-            // up to a fifth of a step off, or with channels of the one before
-            if doubled && k > 0 {
-                let twice = random(0.0, 3.0) as usize;
-                (at, from) = (at - twice as f64, from - twice.min(from));
-            } else if k > 0 {
-                at += random(-0.19, 0.19);
-            }
-            parts.push(cable(sign * at, sign * step, n, from));
-            (at, from) = (at + step * n as f64, from + n);
-        }
-        let all: Vec<usize> = (0..from).collect();
-        let found = |patches: &[Patch], way: &str| {
-            let mut found = channels(patches);
-            found.sort();
-            assert_eq!(found, all, "case {case}, {way}");
-        };
-        if doubled && spread > 0.0005 {
-            continue; // (channels of two spacings are not at one place)
-        }
-        let once = joined(&parts, &how);
-        joins += parts.len() - once.len();
-        found(&once, "once");
-        found(&joined(&once, &how), "twice");
-        for backward in [false, true] {
-            let mut turns: Vec<Patch> = vec![];
-            for k in 0..parts.len() {
-                let k = if backward { parts.len() - 1 - k } else { k };
-                turns.push(parts[k].clone());
-                turns = joined(&turns, &how);
-            }
-            found(&turns, "in turns");
-        }
-    }
-    assert!(joins > 400, "{joins}");
 }
 
 /// Of a channel that two sections hold, a fifth of a step off or less, one
@@ -1128,6 +1068,40 @@ fn channels_held_twice_are_kept_once_where_spacings_differ() {
     let apart = joined(&parts, &Merge::default());
     assert_eq!(shapes(&apart), [[1000], [998]]);
     assert_eq!(channels(&apart), (0..1998).collect::<Vec<_>>());
+}
+
+/// A bound that parts two members drops only what both hold: the first of
+/// the second, 0.23 of a step past the end, was lost, along times too.
+#[test]
+fn a_bound_loses_no_sample() {
+    let parts = [cable(0.0, 1.0, 100, 0), cable(99.23, 0.96, 100, 100)];
+    for how in [Merge::default(), Merge::default().max_drift(1.0)] {
+        let apart = joined(&parts, &how);
+        assert_eq!(channels(&apart), (0..200).collect::<Vec<_>>());
+        assert_eq!(distances(&apart), distances(&parts));
+    }
+    let ticks = |x: f64| (x * STEP as f64) as i64;
+    let days = [
+        stepped(T0, (STEP, 1), 100),
+        stepped(T0 + ticks(99.23), (ticks(0.96), 1), 100),
+    ];
+    let (merged, off) = drifted(&days, Some(1.0));
+    let sizes: Vec<_> = merged.iter().map(|p| p.unwrap().shape()[0]).collect();
+    assert_eq!((sizes, off), (vec![100, 100], vec![0, 0]));
+}
+
+/// Along a cable a tolerance joins no other spacing, and bridges a gap only
+/// where `max_drift` allows what that moves.
+#[test]
+fn a_tolerance_needs_a_max_drift_along_a_cable() {
+    let steps = |steps| Merge::default().tolerance(Tolerance::Steps(steps));
+    let parts = [cable(0.0, 1.0, 1000, 0), cable(1000.0, 1.04, 1000, 1000)];
+    for how in [steps(0.0), steps(1.5)] {
+        assert_eq!(distances(&joined(&parts, &how)), distances(&parts));
+    }
+    let gap = [cable(0.0, 1.0, 10, 0), cable(11.0, 1.0, 10, 10)];
+    assert_eq!(shapes(&joined(&gap, &steps(2.0))), [[10], [10]]);
+    assert_eq!(shapes(&joined(&gap, &steps(2.0).max_drift(1.0))), [[20]]);
 }
 
 /// Options dascore refuses are refused with its message as it plans.

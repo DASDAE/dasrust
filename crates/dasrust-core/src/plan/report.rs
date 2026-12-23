@@ -643,7 +643,6 @@ fn judge_as<T: Label>(
         tolerance: &[tolerance],
         max_shift,
         max_drift: None,
-        integers: false,
     };
     let judged = seams(&input)?;
     // the gaps a kept row opens, by their lower edge

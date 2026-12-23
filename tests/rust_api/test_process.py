@@ -2173,6 +2173,75 @@ class TestAsDascore:
         _same_transform(whole["data"], np.asarray(patch.data))
         assert not DFT_NOTES & whole["attrs"].keys()
 
+    @pytest.mark.parametrize("complex_first", [True, False])
+    @pytest.mark.parametrize("both", [True, False])
+    def test_half_a_merged_spectrum(self, both, complex_first):
+        """Is of complex samples where one member's is: a merge keeps the note,
+        though it is private.
+        """
+        patch = _patch((8, 75))
+        analytic = patch.hilbert("time")
+        other = analytic if both else patch.new(data=np.asarray(patch.data) + 0)
+        members = []
+        for k, of in enumerate(
+            (analytic, other) if complex_first else (other, analytic)
+        ):
+            part = of.select(distance=(4 * k, 4 * k + 4), samples=True)
+            members.append(_taken_up(RUST.dft(part, "time", pad=False)))
+        merged = RUST.spool(members, [], after=[("merge", "distance")])[1]
+        (merged,) = map(_taken_up, merged)
+        assert merged.shape == (8, 75)
+        with pytest.raises(CoordDataError, match="as dft gave it"):
+            RUST.idft(merged.select(ft_time=(0, None)))
+
+    def test_half_a_merged_spectrum_of_real_samples(self):
+        """Is inverted as before the merge."""
+        patch, members = _patch((8, 75)), []
+        for start in (0, 4):
+            part = patch.select(distance=(start, start + 4), samples=True)
+            members.append(_taken_up(RUST.dft(part, "time", pad=False)))
+        (merged,) = RUST.spool(members, [], after=[("merge", "distance")])[1]
+        back = RUST.idft(_taken_up(merged).select(ft_time=(0, None)))
+        _same_transform(back["data"], np.asarray(patch.data))
+        assert not DFT_NOTES & back["attrs"].keys()
+
+    def test_a_data_type_given_between_transforms(self):
+        """Is that of the samples, not the one noted before it."""
+        spectrum = _taken_up(RUST.dft(NOISE, "distance"))
+        spectrum = spectrum.update_attrs(data_type="displacement")
+        spectrum = _taken_up(RUST.dft(spectrum, "time"))
+        assert spectrum.attrs.data_type == "fourier_transform"
+        assert RUST.idft(spectrum)["attrs"]["data_type"] == "displacement"
+
+    @pytest.mark.parametrize("stale", ["one frequency", "inverted by dascore"])
+    def test_notes_are_of_the_samples_transformed(self, stale):
+        """Not of an earlier spectrum, of which nothing is transformed yet:
+        neither that the samples were complex nor their data type.
+        """
+        patch = _patch((8, 16)).update_attrs(data_type="velocity").hilbert("time")
+        spectrum = _taken_up(RUST.dft(patch, "time"))
+        if stale == "one frequency":
+            left = spectrum.abs().select(ft_time=(0, 0)).squeeze("ft_time")
+        else:
+            left = spectrum.idft().real()
+        left = left.update_attrs(data_type="strain")
+        assert left.attrs.model_dump()["_dft_complex"]
+        back = RUST.idft(_taken_up(RUST.dft(left, "distance", real=True)))
+        _same_transform(back["data"], np.asarray(left.data))
+        assert back["attrs"]["data_type"] == "strain"
+        assert not DFT_NOTES & back["attrs"].keys()
+
+    @pytest.mark.parametrize("real", [None, True])
+    def test_a_dimension_named_as_frequencies(self, real):
+        """Was not transformed: nothing waits for its inverse."""
+        patch = _patch((6, 16)).rename_coords(time="ft_time")
+        patch = patch.update_attrs(data_type="strain")
+        spectrum = _taken_up(RUST.dft(patch, "distance", real=real))
+        back = RUST.idft(spectrum, "distance")
+        _same_transform(back["data"], np.asarray(patch.data))
+        assert back["attrs"]["data_type"] == "strain"
+        assert not DFT_NOTES & back["attrs"].keys()
+
     def test_half_the_spectrum_of_real_samples(self):
         """Holds them all, whether `dft` or a selection left the rest out."""
         patch = _patch((4, 75))

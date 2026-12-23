@@ -28,7 +28,7 @@ use super::grown::{about_zero, extended, extra};
 use super::rate::{Spaced, even, seconds, spaced};
 use super::units::pints;
 use super::{PLACED, by_float, refused};
-use crate::attrs::{Attrs, Value};
+use crate::attrs::{Attrs, COMPLEX, Value};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::{Data, dtype_of};
 use crate::error::Result;
@@ -98,6 +98,13 @@ fn inverse(dim: &str) -> String {
     }
 }
 
+/// The labels a dimension of frequencies was made from, which `dft` leaves
+/// beside the patch and `stft` along its windows; None of a dimension that
+/// is only named as theirs are.
+fn old_labels<'a>(coords: &'a CoordManager, dim: &str) -> Option<&'a Entry> {
+    coords.entry(dim.strip_prefix("ft_")?)
+}
+
 /// Where a coordinate riding a dimension waits while it is transformed.
 fn parked(dim: &str, name: &str) -> String {
     format!("_{dim}_associated_{name}")
@@ -110,11 +117,14 @@ fn unpadded(dim: &str) -> String {
 
 /// What `dft` notes of the samples until they are back; dascore notes the
 /// first three.
-const NOTES: [&str; 4] = [
-    "_pre_dft_data_type",
-    "_dft_output",
-    "_dft_padded",
-    "_dft_complex",
+const NOTES: [&str; 4] = ["_pre_dft_data_type", "_dft_output", "_dft_padded", COMPLEX];
+
+/// The data types `dft` gives a spectrum, dascore's other outputs' too.
+const SPECTRA: [&str; 4] = [
+    "fourier_transform",
+    "amplitude_spectrum",
+    "power_spectrum",
+    "power_spectral_density",
 ];
 
 impl Patch {
@@ -250,7 +260,7 @@ impl Patch {
             unheld(held, &inverse(dim))?;
             even(held, dim, "idft")?;
             let one_sided = one_sided(held.coord(dim)?)?;
-            if one_sided && self.attrs().get("_dft_complex") == Some(&Value::Bool(true)) {
+            if one_sided && self.attrs().get(COMPLEX) == Some(&Value::Bool(true)) {
                 let message = format!(
                     "{dim} holds no frequencies below zero, and the samples were complex, \
                      which need them: idft takes a spectrum as dft gave it."
@@ -311,27 +321,35 @@ impl Patch {
         })
     }
 
-    /// The dimensions `dft` transformed: the frequencies, but for those of
-    /// `stft`'s windows.
+    /// The dimensions `dft` transformed that are not inverted yet: those
+    /// whose old labels wait beside the patch.
     fn transformed(&self) -> impl Iterator<Item = &String> {
-        let held = self.dims();
-        (held.iter()).filter(|dim| dim.starts_with("ft_") && !held.contains(&inverse(dim)))
+        let coords = self.coords();
+        let waits = |dim: &String| old_labels(coords, dim).is_some_and(|old| old.dims.is_empty());
+        self.dims().iter().filter(move |dim| waits(dim))
     }
 
     /// The attrs of a spectrum along these dimensions (`_get_dft_attrs`),
-    /// with the data type the samples had before the first of them was
-    /// transformed.
+    /// with what the samples were before the first of them was transformed:
+    /// noted anew where none is transformed yet, whatever notes an earlier
+    /// spectrum left.
     fn spectral_attrs(&self, dims: &[String]) -> Result<Attrs> {
         let mut attrs = self.attrs_along(dims.iter(), false)?;
-        let noted = attrs.get("_pre_dft_data_type").is_some();
-        if let Some(kind) = attrs.get("data_type").filter(|_| !noted).cloned() {
+        let first = self.transformed().next().is_none();
+        if first {
+            attrs = attrs.without(&NOTES);
+            // half the spectrum of complex samples is not that of real ones
+            if self.data().number()?.is_complex() {
+                attrs = attrs.noted(COMPLEX, true.into());
+            }
+        }
+        // a spectrum given another data type since is of samples of that
+        let named = |kind: &Value| matches!(kind, Value::Str(kind) if SPECTRA.contains(&&**kind));
+        let kind = attrs.get("data_type").cloned();
+        if let Some(kind) = kind.filter(|kind| first || !named(kind)) {
             attrs = attrs.noted("_pre_dft_data_type", kind);
         }
-        // half the spectrum of complex samples is not that of real ones
-        if attrs.get("_dft_output").is_none() && self.data().number()?.is_complex() {
-            attrs = attrs.noted("_dft_complex", true.into());
-        }
-        let attrs = attrs.restated("data_type", "fourier_transform".into());
+        let attrs = attrs.restated("data_type", SPECTRA[0].into());
         Ok(attrs.noted("_dft_output", "FFT".into()))
     }
 }
@@ -544,7 +562,7 @@ fn frequencies(coord: &Coord, step: Num, real: bool) -> Result<Coord> {
 /// a dimension not in `dims` is transformed: the samples are complex then,
 /// and half of what gives them is not there.
 pub(super) fn whole(coords: &CoordManager, real: &str, dims: &[String]) -> Result<()> {
-    let left = |dim: &&String| dim.starts_with("ft_") && !dims.contains(dim);
+    let left = |dim: &&String| old_labels(coords, dim).is_some() && !dims.contains(dim);
     let Some(left) = coords.dims.iter().find(left) else {
         return Ok(());
     };

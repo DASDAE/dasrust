@@ -11,7 +11,7 @@ use dasrust_core::plan::output::Conflict;
 use dasrust_core::values::ids::folded;
 use dasrust_core::values::text::py_list;
 
-use crate::attrs::{Attrs, Value, base_attrs};
+use crate::attrs::{Attrs, COMPLEX, Value, base_attrs};
 use crate::error::Result;
 use crate::ids;
 use crate::patch::{Patch, null, values_equal};
@@ -79,6 +79,11 @@ pub(crate) fn combined(
         if let Some(v) = first.get(name).filter(|v| !default(name, v)) {
             kept.push((name, v.clone()));
         }
+    }
+    // private, but of the samples: what one member's were, the merge's are
+    let complex = Value::Bool(true);
+    if members.iter().any(|a| a.get(COMPLEX) == Some(&complex)) {
+        kept.push((COMPLEX, complex));
     }
     kept.push(("origin_id", Value::from(origin(members))));
     kept.push((

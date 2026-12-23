@@ -3,6 +3,10 @@
 
 use std::sync::Arc;
 
+/// `dft`'s note that the samples of a spectrum were complex. Private, but of
+/// the samples, so a merge keeps it.
+pub(crate) const COMPLEX: &str = "_dft_complex";
+
 /// One attribute's value.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]

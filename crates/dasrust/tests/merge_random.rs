@@ -111,7 +111,7 @@ fn sections(kind: Kind, lie: Lie, random: &mut Random) -> Vec<Section> {
         let off = match lie {
             Lie::Off | Lie::Spaced if k > 0 && !rounded => random.between(-0.19, 0.19),
             // (one 0.2 steps past the end or less is taken for its last)
-            Lie::Near if k > 0 && !rounded => random.between(-0.75, 0.5),
+            Lie::Near if k > 0 && !rounded => random.between(-0.79, 0.5),
             _ => 0.0,
         };
         let twice = match lie {

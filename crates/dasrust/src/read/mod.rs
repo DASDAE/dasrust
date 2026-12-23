@@ -67,9 +67,9 @@ impl Default for Shift {
 /// reuses one parse (`read`).
 ///
 /// Unsupported where no native reader reads the file (no detector claims
-/// it, its format has no kernel here, or it is a DASDAE file, whose
-/// decoder this does not run yet); declined where its kernel refuses it;
-/// undecided where a detector cannot tell its format without dascore.
+/// it, only dascore can tell its format, that has no kernel here, or it is a
+/// DASDAE file, whose decoder this does not run yet); declined where its
+/// kernel refuses it.
 ///
 /// A miniSEED file's channels in an encoding that is not read (Steim-3, say)
 /// are left out without a word, as its records at 0 Hz are; `Spool::read`

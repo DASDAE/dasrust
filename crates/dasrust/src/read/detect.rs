@@ -9,7 +9,7 @@ use dasrust_core::io::detect::Answer;
 use dasrust_core::io::file::File;
 use dasrust_core::io::readers::{Role, builtin};
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 /// The snap a reader reads with unless told otherwise: the default of its
 /// `get_metadata`'s `snap` (`_default_snap`).
@@ -158,7 +158,7 @@ pub fn extension(path: &Path) -> Option<&str> {
 
 /// The format and version of an open file at `path`: the first claim of
 /// the detectors of its extension's order; None where none claims it.
-/// Undecided where a detector cannot tell without dascore.
+/// Refused where a detector cannot tell without dascore.
 pub fn detect(file: &File, path: &Path) -> Result<Option<(&'static str, String)>> {
     for reader in order(extension(path)) {
         let Some(Role::Detect(detector)) = builtin(reader.name, reader.version) else {
@@ -168,10 +168,7 @@ pub fn detect(file: &File, path: &Path) -> Result<Option<(&'static str, String)>
             Answer::Claim(version) => return Ok(Some((reader.name, version))),
             Answer::No => {}
             Answer::Ask(why) => {
-                return Err(Error::Undecided {
-                    path: path.to_path_buf(),
-                    why,
-                });
+                return Err(super::unsupported(path, why));
             }
         }
     }

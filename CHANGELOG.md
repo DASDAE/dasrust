@@ -28,6 +28,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: spools added together list a spool of one file by the path it was given, as dascore does, and `select(source_path=...)` finds it by that. The file's folder was put before it (`sub/sub/a.h5` for `sub/a.h5`).
 - Fixed: a MiniSEED channel code of one or two letters, or none, is read as the file holds it, `HZ`, `Z` or empty (#69). `source_id` is as before.
 - Fixed: detecting the format of a damaged HDF5 file whose group holds a name with a slash in it no longer panics. Such a file is left to dascore; the Rust API gives an error.
+- A MiniSEED file is scanned once, not once for each window: what a scan of its records found is held for the 64 files read last, by their size, time and inode, and shared by `read`, `scan` and the patches of a spool (#108). Of a day in a file of 32 MB, 1,000 samples took 118 ms and read the file twice, and take 0.6 ms and read 2.6 kB. No file is kept open. A file written in the last few seconds is scanned each time, as before, and so is every file on Windows, which does not tell one from another put in its place.
 
 ### Rust API
 

@@ -9,8 +9,7 @@ pub mod sac;
 pub mod segy;
 pub mod tdms;
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -18,6 +17,7 @@ use crate::coords::Coord;
 use crate::coords::string::StringCoord;
 use crate::io::decline::{Decline, Result};
 use crate::io::file::{File, read_exact_at};
+use crate::io::held::{Held, Parses};
 use crate::io::plain;
 use crate::lazy::fill::Readers;
 use crate::lazy::source::{
@@ -237,24 +237,10 @@ pub enum Failure {
     Declined(String),
 }
 
-/// The most files a fill holds open; the one used longest ago is let go
-/// for another, and opened again if it is read again.
-const HELD_FILES: usize = 64;
-
-/// The files a fill holds, each with when it was last asked for.
-#[derive(Default)]
-struct Held {
-    files: HashMap<PathBuf, (Arc<Opened>, u64)>,
-    clock: u64,
-}
-
-impl Held {
+impl Held<Arc<Opened>> {
     /// The file at a path, held from now on, opened or not.
-    fn get(&mut self, path: &Path) -> Arc<Opened> {
-        self.clock += 1;
-        let now = self.clock;
-        if let Some((found, used)) = self.files.get_mut(path) {
-            *used = now;
+    fn opened(&mut self, path: &Path) -> Arc<Opened> {
+        if let Some(found) = self.get(path) {
             return found.clone();
         }
         let made = Arc::new(Opened::default());
@@ -265,25 +251,12 @@ impl Held {
     /// The file parsed held at a path, where it is the one of this stat and
     /// identity.
     fn same(&mut self, path: &Path, there: (Stat, Option<Identity>)) -> Option<Arc<File>> {
-        let file = self.files.get(path)?.0.parsed.get()?.clone();
+        let file = self.peek(path)?.parsed.get()?.clone();
         if there != (file.stat, file.identity) {
             return None;
         }
         self.get(path);
         Some(file)
-    }
-
-    /// Hold a file at a path, in place of any held there; the one used
-    /// longest ago is let go where as many as may be are held.
-    fn put(&mut self, path: &Path, opened: Arc<Opened>) {
-        self.clock += 1;
-        if !self.files.contains_key(path) && self.files.len() >= HELD_FILES {
-            let oldest = self.files.iter().min_by_key(|(_, (_, used))| *used);
-            if let Some(path) = oldest.map(|(p, _)| p.clone()) {
-                self.files.remove(&path);
-            }
-        }
-        self.files.insert(path.to_path_buf(), (opened, self.clock));
     }
 }
 
@@ -293,14 +266,25 @@ impl Held {
 pub struct Natives {
     /// The (format, version) pairs read natively, uppercased formats.
     pub formats: Vec<(String, String)>,
-    held: Mutex<Held>,
+    held: Mutex<Held<Arc<Opened>>>,
+    /// Where the parses of its files are held past it.
+    parses: Option<&'static Parses>,
 }
 
 impl Natives {
     pub fn new(formats: Vec<(String, String)>) -> Natives {
         Natives {
             formats,
-            held: Mutex::default(),
+            ..Natives::default()
+        }
+    }
+
+    /// The kernels of one fill of many, which share what they parse of a
+    /// file through `parses`.
+    pub fn sharing(formats: Vec<(String, String)>, parses: &'static Parses) -> Natives {
+        Natives {
+            parses: Some(parses),
+            ..Natives::new(formats)
         }
     }
 
@@ -340,9 +324,9 @@ impl Natives {
     /// again, as that may pass.
     pub fn let_go(&self, file: &Arc<File>) {
         let mut held = locked(&self.held);
-        let parsed = (held.files.get(&file.path)).and_then(|(opened, _)| opened.parsed.get());
+        let parsed = (held.peek(&file.path)).and_then(|opened| opened.parsed.get());
         if parsed.is_some_and(|held| Arc::ptr_eq(held, file)) {
-            held.files.remove(&file.path);
+            held.remove(&file.path);
         }
     }
 
@@ -351,19 +335,19 @@ impl Natives {
     /// next read of the path opens the file there.
     pub fn forget_replaced(&self, path: &Path, stat: Stat) {
         let mut held = locked(&self.held);
-        let Some((opened, _)) = held.files.get(path) else {
+        let Some(opened) = held.peek(path) else {
             return;
         };
         let parsed = opened.parsed.get().map(|file| file.stat);
         let plain = (opened.plain.get()).and_then(|plain| plain.as_ref().map(|(_, at, _)| *at));
         if parsed.into_iter().chain(plain).any(|at| at != stat) {
-            held.files.remove(path);
+            held.remove(path);
         }
     }
 
     /// The fill's file at a path, opened or not.
     fn opened(&self, path: &Path) -> Arc<Opened> {
-        locked(&self.held).get(path)
+        locked(&self.held).opened(path)
     }
 
     /// The file parsed: opened again where it failed to open or parse
@@ -373,7 +357,11 @@ impl Natives {
         if let Some(file) = opened.parsed.get() {
             return Ok(file.clone());
         }
-        let file = match File::open(path) {
+        let file = match self.parses {
+            Some(parses) => parses.open(path),
+            None => File::open(path),
+        };
+        let file = match file {
             Ok(Some(file)) => file,
             Ok(None) => match std::fs::File::open(path) {
                 Err(error) => return Err(Failure::Io(error)),
@@ -453,7 +441,12 @@ impl Natives {
                 return Err(Failure::Declined(CHANGED.into()));
             }
             let read = kernel.read(&file, &stored.key, &windows, &stored.dtype, out);
-            read.map_err(|why| Failure::Declined(why.0))
+            read.map_err(|why| {
+                if let Some(parses) = self.parses {
+                    parses.forget(path);
+                }
+                Failure::Declined(why.0)
+            })
         };
         if !self.plain(stored, &windows, &extent, out) {
             parsed(out)?;
@@ -579,25 +572,5 @@ mod tests {
             .collect();
         held.dedup();
         assert_eq!(held, groups.into_iter().filter(present).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn held_files_let_the_oldest_go() {
-        let mut held = Held::default();
-        let path = |i: usize| PathBuf::from(format!("f{i}"));
-        let first = held.get(&path(0));
-        for i in 1..HELD_FILES {
-            held.get(&path(i));
-        }
-        // asked again, the first is the newest
-        assert!(Arc::ptr_eq(&first, &held.get(&path(0))));
-        held.get(&path(HELD_FILES));
-        assert_eq!(held.files.len(), HELD_FILES);
-        assert!(!held.files.contains_key(&path(1)));
-        assert!(Arc::ptr_eq(&first, &held.get(&path(0))));
-        // one let go is opened again
-        let again = held.get(&path(1));
-        assert!(!Arc::ptr_eq(&again, &held.get(&path(0))));
-        assert_eq!(held.files.len(), HELD_FILES);
     }
 }

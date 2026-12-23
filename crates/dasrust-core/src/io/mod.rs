@@ -8,6 +8,7 @@ pub mod detect;
 pub mod file;
 #[cfg(feature = "hdf5")]
 pub mod h5;
+pub mod held;
 pub mod kernels;
 #[cfg(test)]
 mod pin;

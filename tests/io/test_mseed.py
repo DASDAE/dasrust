@@ -1785,6 +1785,40 @@ class TestParsedOnce:
         assert read > 1
         assert parses == 1
 
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="a file is not told from one in its place"
+    )
+    @pytest.mark.parametrize("form", ["patch", "file", "directory", "chunks", "read"])
+    def test_windows(self, tmp_path, form):
+        """Windows of a recording scan its file's records no more, once a
+        patch of it was made, until the file changes. (What was written a
+        moment ago is scanned each time.)
+        """
+        path = write(tmp_path / "day.mseed", station("A", count=20_000))
+        os.utime(path, (1_700_000_000, 1_700_000_000))
+        spool = dasrust.spool(tmp_path if form == "directory" else path)
+        held = spool[0]
+        chunks = spool.chunk(time=10)
+        cut = {
+            "patch": lambda **window: held.select(**window),
+            "file": lambda **window: spool[0].select(**window),
+            "directory": lambda **window: spool[0].select(**window),
+            "chunks": lambda time, **_: chunks[time[0] // 1000],
+            "read": lambda **window: dasrust.read(path, **window)[0],
+        }[form]
+        data = samples("steim2", 20_000)
+        before = _engine.kernel_parses()
+        for start in range(0, 20_000, 1000):
+            patch = cut(time=(start, start + 1000), samples=True)
+            wanted = data[start : start + 1000]
+            np.testing.assert_array_equal(patch.data, [wanted])
+        assert _engine.kernel_parses() == before
+        write(path, station("A", count=20_000, seed=1))
+        np.testing.assert_array_equal(
+            dasrust.read(path)[0].data, [samples("steim2", 20_000, seed=1)]
+        )
+        assert _engine.kernel_parses() == before + 1
+
 
 class TestSwitch:
     """With native readers off, the MiniSEED readers are dascore's (a

@@ -1393,7 +1393,7 @@ DIMS = (*BOTH, ("time",), BOTH, BOTH[::-1], None, (), "tim")
 NORMS = ("l1", "l2", "max", "bit")
 NAN, INF = float("nan"), float("inf")
 EXACT = np.testing.assert_array_equal
-LINE = ("line_length", "line_spacing")
+LINE = ("line_length", "line_spacing", "coherence")
 FILTERED = {"of": _of_floats}
 HZ, S, MS, M, FT, PERCENT = map(q, ("Hz", "s", "ms", "m", "ft", "percent"))
 # one call or a few of each way a method goes, made on every patch
@@ -2005,6 +2005,24 @@ class TestDispersion:
             attrs = self._image(patch, source_distance=source)["attrs"]
             assert attrs["line_spacing"] == pytest.approx(step, rel=0.03)
 
+    @pytest.mark.parametrize("source", [23.1, 23.0, 0.5])
+    def test_sides_that_do_not_mirror(self, source):
+        """The spacing is that of the line, however its two sides lie about
+        the source; the length is that of the distances from it.
+        """
+        patch = _patch((24, 97)).update_coords(distance=np.arange(24) * 2.0)
+        attrs = self._image(patch, source_distance=source)["attrs"]
+        assert attrs["line_spacing"] == 2.0
+        far = np.abs(np.arange(24) * 2.0 - source)
+        assert attrs["line_length"] == pytest.approx(np.ptp(far))
+
+    def test_steps_float32_can_hold(self):
+        """They are steps, however far from zero."""
+        labels = 500_000 + np.arange(12, dtype="float32") / 8
+        labels[-1] += 1
+        patch = _patch((12, 97)).update_coords(distance=labels)
+        assert self._image(patch)["attrs"]["line_spacing"] == 0.125
+
     def test_a_trace_far_off(self):
         """One far trace makes no roundings of the steps of the others."""
         patch = _patch((4, 97)).update_coords(distance=[0.0, 0.1, 0.2, 1000.0])
@@ -2066,6 +2084,34 @@ class TestDispersion:
         said = ran.stdout.split()
         assert said == sorted(said, reverse=True)
         assert set(said) == {"refused", "made"}
+
+    @pytest.mark.parametrize("units", ["s", None])
+    def test_lags_in_seconds(self, passing, units):
+        """Numbers along lag_time are seconds, as other programs write lags."""
+        lags = passing.rename_coords(time="lag_time")
+        seconds = dasrust.get_coord(start=0.0, step=0.01, shape=400, units=units)
+        got = self._image(lags.update_coords(lag_time=seconds))
+        expected = self._image(passing)
+        _same_image(got["data"], expected["data"])
+        shown = [one["coords"]["frequency"]["values"] for one in (got, expected)]
+        np.testing.assert_allclose(*shown, rtol=1e-12)
+
+    @pytest.mark.parametrize("dim, units", [("lag_time", "m"), ("time", "s")])
+    def test_numbers_that_are_no_times(self, passing, dim, units):
+        """Refused, with what to do."""
+        labels = dasrust.get_coord(start=0.0, step=0.01, shape=400, units=units)
+        patch = passing.rename_coords(time=dim).update_coords(**{dim: labels})
+        with pytest.raises(TypeError, match=f"{dim} holds no times: give it"):
+            self._image(patch)
+
+    @pytest.mark.parametrize("normalize", ["phase", None])
+    def test_coherence(self, normalize):
+        """It says whether the values are how well the traces agree, which
+        the units of strain, or of no unit, do not.
+        """
+        patch = NOISE.update_attrs(data_units="dimensionless", coherence="mine")
+        attrs = self._image(patch, normalize=normalize)["attrs"]
+        assert attrs["coherence"] is (normalize == "phase")
 
     def test_a_step_of_no_whole_nanosecond(self):
         """The frequencies are those of the step itself."""

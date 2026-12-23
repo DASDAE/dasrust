@@ -42,10 +42,20 @@ pub struct Merge {
     pub max_shift: Option<f64>,
     /// The most steps, any number of them, a label may be moved onto the
     /// one even grid of its merged patch, counted over the whole of it and
-    /// not at a seam alone; None, the default and dascore's rule, for any
-    /// number. A member that touches the ones before it, but whose labels
-    /// no even grid from the patch's first label would keep so near, starts
-    /// a patch of its own. So of files whose steps differ slightly, as
+    /// not at a seam alone. A member that touches the ones before it, but
+    /// whose labels no even grid from the patch's first label would keep so
+    /// near, starts a patch of its own; one of integers joins them, and all
+    /// keep their own labels.
+    ///
+    /// None, the default, is dascore's rule along `time`: any number. Along
+    /// another dimension it is `max_shift`, a fifth of a step, but where a
+    /// `tolerance` joins members across gaps: no clock drifts there, so
+    /// members whose steps differ are not of one spacing, and labels moved
+    /// further could reach those of the next member, which a later merge
+    /// would take for recorded twice. `f64::INFINITY` is dascore's rule
+    /// there too.
+    ///
+    /// Along `time`, of files whose steps differ slightly, as
     /// those of a clock that drifts do, those join that fit one step: under
     /// a small number, a recording whose drift changes from day to day
     /// stays apart day by day, as two days of 100 Hz fit within a fifth of
@@ -231,6 +241,13 @@ pub(crate) struct Resolved {
 }
 
 impl Resolved {
+    /// The most steps a label may be moved along `dim`, None for any number.
+    pub fn drift(&self, dim: &str) -> Option<f64> {
+        let spaced = dim != "time" && self.steps.is_none();
+        let still = || self.max_shift.unwrap_or(MAX_SHIFT.0);
+        self.max_drift.or_else(|| spaced.then(still))
+    }
+
     /// The tolerance and `max_shift`, refused where dascore refuses them
     /// (`GapTolerance.from_user`, `resolve_max_shift`), tolerance first,
     /// then `max_drift`, which dascore has not.

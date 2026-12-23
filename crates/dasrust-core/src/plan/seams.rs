@@ -83,6 +83,10 @@ pub struct SeamInput<'a, T> {
     /// The most steps one grid over a whole stretch may move a label; None
     /// for any number.
     pub max_drift: Option<f64>,
+    /// Whether the labels are integers, not times: where `max_drift` lets
+    /// no grid hold a stretch of them it keeps its members' own, so none
+    /// that touches it is parted from it.
+    pub integers: bool,
 }
 
 /// A row's labels kept, from `low` to `last`, `own` apart.
@@ -141,8 +145,9 @@ impl<T: Label> Even<T> {
 /// within the cell's `tolerance`; otherwise its labels past the end
 /// start a new stretch, and a row with none is dropped. Under `max_drift` a
 /// row joins only where some step keeps each label of the whole stretch
-/// within that many steps of where it counts to from the first. Stretch
-/// numbers run on across cells, which are taken in code order.
+/// within that many steps of where it counts to from the first, or touches
+/// labels that are integers, which need no grid. Stretch numbers run on across
+/// cells, which are taken in code order.
 pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
     let n = input.cells.len();
     let lat = input.lattice;
@@ -276,7 +281,9 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
             prec: precision_of(ticks, own_o[i], narrow_o[i], low, last[i]),
         };
         let longer = (input.max_drift).map(|most| even.with(&row(eff[i]), most));
-        if joins && longer.is_some_and(|even| !even.fits()) {
+        let fits = longer.is_none_or(|even| even.fits());
+        let drifted = joins && !fits && !(input.integers && by_shift);
+        if drifted {
             (joins, by_tolerance) = (false, false);
         }
         let unstepped = if first[i] > reach[i] {
@@ -286,6 +293,10 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
         };
         let fresh = if stepless[i] {
             unstepped
+        } else if drifted {
+            // parted by the drift alone: what it recorded twice is known as
+            // where it joins
+            eff[i]
         } else if first[i] > reach[i] {
             first[i]
         } else {

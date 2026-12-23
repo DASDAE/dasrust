@@ -941,6 +941,195 @@ fn a_max_drift_holds_for_any_members() {
     assert!(joined > 300, "{joined}");
 }
 
+/// A section of a cable: channels at these distances, each sample saying
+/// which channel it is.
+fn section(at: &[f64], from: usize) -> Patch {
+    let distance = array(at, &[at.len()], Some("m")).unwrap();
+    let coords = manager(&["distance"], vec![("distance", None, distance)]).unwrap();
+    let channels: Vec<f64> = (from..from + at.len()).map(|k| k as f64).collect();
+    let data = Data::from_vec(channels, vec![at.len()]).unwrap();
+    Patch::new(data, coords, Attrs::new()).unwrap()
+}
+
+/// `n` channels `step` apart from `start`, the first of them number `from`.
+fn cable(start: f64, step: f64, n: usize, from: usize) -> Patch {
+    let at: Vec<f64> = (0..n).map(|k| start + step * k as f64).collect();
+    section(&at, from)
+}
+
+/// The channels of merged patches, in their order.
+fn channels(patches: &[Patch]) -> Vec<usize> {
+    let of = |p: &Patch| {
+        p.view::<f64>()
+            .unwrap()
+            .iter()
+            .map(|k| *k as usize)
+            .collect()
+    };
+    patches
+        .iter()
+        .flat_map(|p| -> Vec<usize> { of(p) })
+        .collect()
+}
+
+/// The labels of merged patches along `distance`, in their order.
+fn distances(patches: &[Patch]) -> Vec<f64> {
+    let of = |p: &Patch| match coordinate(p.coords(), "distance")
+        .unwrap()
+        .labels()
+        .unwrap()
+    {
+        Some(Labels::Float(at)) => at,
+        Some(Labels::Int(at)) => at.into_iter().map(|x| x as f64).collect(),
+        other => panic!("{other:?}"),
+    };
+    patches.iter().flat_map(of).collect()
+}
+
+/// Merges along `distance`, each output loaded, so that the next plans over
+/// what this one made.
+fn joined(patches: &[Patch], how: &Merge) -> Vec<Patch> {
+    let merged = Spool::new(patches.to_vec()).unwrap();
+    let merged = merged.merge_with("distance", how).unwrap();
+    merged.iter().map(|p| p.unwrap().load().unwrap()).collect()
+}
+
+/// Sections of a cable whose channels lie 1 m and 1.04 m apart stay apart by
+/// default, as no clock drifts there: on one grid the channel at 1,000 m
+/// was said to be at 1,019.99 m.
+#[test]
+fn sections_of_other_spacings_stay_apart() {
+    for sign in [1.0, -1.0] {
+        let parts = [
+            cable(0.0, sign, 1000, 0),
+            cable(1000.0 * sign, 1.04 * sign, 1000, 1000),
+        ];
+        let own = distances(&parts);
+        let mut apart = joined(&parts, &Merge::default());
+        assert_eq!(shapes(&apart), [[1000], [1000]]);
+        apart.sort_by_key(|p| channels(std::slice::from_ref(p))[0]);
+        assert_eq!(channels(&apart), (0..2000).collect::<Vec<_>>());
+        assert_eq!(distances(&apart), own);
+        let one = joined(&parts, &Merge::default().max_drift(f64::INFINITY));
+        assert_eq!(shapes(&one), [[2000]]);
+        assert!((distances(&one)[1000] - sign * 1019.99).abs() < 1e-3);
+    }
+    // nearly one spacing: the even step would move the 500th by 0.25 m, and
+    // is held to what moves none by more than 0.2 m
+    let parts = [cable(0.0, 1.0, 1000, 0), cable(1000.0, 1.0005, 1000, 1000)];
+    let one = joined(&parts, &Merge::default());
+    assert_eq!(channels(&one), (0..2000).collect::<Vec<_>>());
+    let off = distances(&one).into_iter().zip(distances(&parts));
+    let off = off.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    assert!((0.199..0.2002).contains(&off), "{off}");
+}
+
+/// Integers need no grid: channels 25 and then 26 apart join with their own
+/// labels, whole and in windows.
+#[test]
+fn sections_of_integers_keep_their_labels() {
+    let of = |start: i64, step: i64, from: usize| {
+        let distance = range(start, step, 100, None).unwrap();
+        let coords = manager(&["distance"], vec![("distance", None, distance)]).unwrap();
+        let data: Vec<f64> = (from..from + 100).map(|k| k as f64).collect();
+        Patch::new(
+            Data::from_vec(data, vec![100]).unwrap(),
+            coords,
+            Attrs::new(),
+        )
+        .unwrap()
+    };
+    for (one, two) in [(25, 26), (1000, 1040)] {
+        let parts = [of(0, one, 0), of(100 * one, two, 100)];
+        let whole = joined(&parts, &Merge::default());
+        assert_eq!(shapes(&whole), [[200]]);
+        assert_eq!(channels(&whole), (0..200).collect::<Vec<_>>());
+        assert_eq!(distances(&whole), distances(&parts));
+        // the channels below 160 steps of the first
+        let window = Merge::default().length((160 * one) as f64);
+        let window = joined(&parts, &window);
+        assert_eq!(shapes(&window), [[158]]);
+        assert_eq!(channels(&window), (0..158).collect::<Vec<_>>());
+    }
+}
+
+/// No channel is lost or given twice, whatever the sections' spacings and
+/// seams, by one merge, by merging what it made again, or in turns.
+#[test]
+fn merging_again_keeps_every_channel_once() {
+    let how = Merge::default();
+    // on one grid the second's last label came 0.07 m from the third's first
+    let parts = [
+        cable(0.0, 1.0, 100, 0),
+        cable(100.0, 0.971, 100, 100),
+        cable(197.1, 0.971, 100, 200),
+    ];
+    let once = joined(&parts, &how);
+    assert_eq!(channels(&once), (0..300).collect::<Vec<_>>());
+    assert_eq!(channels(&joined(&once, &how)), (0..300).collect::<Vec<_>>());
+    let mut state = 7u64;
+    let mut random = |low: f64, high: f64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        low + (high - low) * ((state >> 33) as f64 / (1u64 << 31) as f64)
+    };
+    let mut joins = 0;
+    for case in 0..400 {
+        let sign = if case % 2 == 0 { 1.0 } else { -1.0 };
+        let spread = [0.0, 0.0005, 0.005, 0.04][case / 2 % 4];
+        let doubled = case % 5 == 0;
+        let (mut parts, mut at, mut from) = (vec![], 0.0, 0);
+        for k in 0..2 + random(0.0, 6.0) as usize {
+            let step = 1.0 + random(-spread, spread);
+            // (no section lies within the one before)
+            let n = if doubled { 4 } else { 2 } + random(0.0, 200.0) as usize;
+            // up to a fifth of a step off, or with channels of the one before
+            if doubled && k > 0 {
+                let twice = random(0.0, 3.0) as usize;
+                (at, from) = (at - twice as f64, from - twice.min(from));
+            } else if k > 0 {
+                at += random(-0.19, 0.19);
+            }
+            parts.push(cable(sign * at, sign * step, n, from));
+            (at, from) = (at + step * n as f64, from + n);
+        }
+        let all: Vec<usize> = (0..from).collect();
+        let found = |patches: &[Patch], way: &str| {
+            let mut found = channels(patches);
+            found.sort();
+            assert_eq!(found, all, "case {case}, {way}");
+        };
+        if doubled && spread > 0.0005 {
+            continue; // (channels of two spacings are not at one place)
+        }
+        let once = joined(&parts, &how);
+        joins += parts.len() - once.len();
+        found(&once, "once");
+        found(&joined(&once, &how), "twice");
+        for backward in [false, true] {
+            let mut turns: Vec<Patch> = vec![];
+            for k in 0..parts.len() {
+                let k = if backward { parts.len() - 1 - k } else { k };
+                turns.push(parts[k].clone());
+                turns = joined(&turns, &how);
+            }
+            found(&turns, "in turns");
+        }
+    }
+    assert!(joins > 400, "{joins}");
+}
+
+/// Of a channel that two sections hold, a fifth of a step off or less, one
+/// is kept, also where their spacings keep them apart.
+#[test]
+fn channels_held_twice_are_kept_once_where_spacings_differ() {
+    let parts = [cable(0.0, 1.0, 1000, 0), cable(998.1, 1.04, 1000, 998)];
+    let apart = joined(&parts, &Merge::default());
+    assert_eq!(shapes(&apart), [[1000], [998]]);
+    assert_eq!(channels(&apart), (0..1998).collect::<Vec<_>>());
+}
+
 /// Options dascore refuses are refused with its message as it plans.
 #[test]
 fn options_dascore_refuses_are_refused_as_it_refuses_them() {

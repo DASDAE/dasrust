@@ -333,6 +333,7 @@ fn plan_as<T: Label>(
         tolerance: &tolerance,
         max_shift,
         max_drift: args.max_drift,
+        integers: T::TICKS && !time,
     })?;
     // where only `tolerance` joins a seam wider than 1.5 steps
     // (a fill spreads no labels)

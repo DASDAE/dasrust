@@ -193,6 +193,7 @@ fn merge_in(options: &Bound<'_, PyDict>) -> PyResult<Merge> {
                 _ => Missing::Drop,
             }),
             "max_shift" => merge.max_shift(value.extract()?),
+            "max_drift" => merge.max_drift(value.extract()?),
             given @ ("length" | "overlap") => match (given, amount_in(&value)?) {
                 (_, None) => merge,
                 ("length", Some(length)) => merge.length(length),

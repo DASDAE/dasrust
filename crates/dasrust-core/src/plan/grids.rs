@@ -68,7 +68,8 @@ fn clamped((num, den): (i128, i128), (low, high): (f64, f64)) -> i128 {
 /// that it spreads the stretch evenly between its end labels. Under a
 /// `max_drift` no label lies further than that many steps from its
 /// position: neither step may put one there, the even one moved as little
-/// as that takes (`seams` joins no row that leaves no such step). `ticks`
+/// as that takes (`seams` joins no row that leaves no such step, but of
+/// integers, whose stretch then has no grid). `ticks`
 /// says the labels count ticks (`time` that they are nanoseconds), whatever
 /// `T` the frame holds them in. Returns each partition's grid, whether it
 /// relabels its rows, and how far it moves each row's labels at most, in
@@ -196,6 +197,10 @@ pub fn fit_grids<T: Label>(
     for p in 0..n_parts {
         if !has[p] {
             grids.push(Grid::None);
+            continue;
+        }
+        if ticks && !time && drift[p].0 > drift[p].1 {
+            grids.push(Grid::None); // integers no grid holds keep their labels
             continue;
         }
         let pick = chosen[p].map(|x| x.2);

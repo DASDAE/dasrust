@@ -10,6 +10,7 @@ in the last bits, and a filtered sample by `_close`'s bounds.
 
 import functools
 import itertools
+import os
 import re
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 from dascore import patch_function
-from dascore.exceptions import CoordDataError, CoordError, ParameterError
+from dascore.exceptions import CoordDataError, CoordError, ParameterError, UnitError
 from dascore.units import get_quantity as q
 from scipy.interpolate import interp1d
 from scipy.signal import (
@@ -708,6 +709,41 @@ for call in (
         call()
     except MemoryError as error:
         print(error)
+"""
+
+
+# Likewise: an image of few velocities, of spectra larger than it and as large
+# as what they are gathered in.
+NO_ROOM_FOR_SPECTRA = """
+import resource
+
+import numpy as np
+
+import dasrust
+from dasrust import _engine
+
+rust = _engine._rust_api
+coords = {
+    "distance": np.arange(40.0),
+    "time": np.arange(100) * np.timedelta64(10**7, "ns"),
+}
+data = np.random.default_rng(0).normal(size=(40, 100))
+patch = dasrust.Patch(data=data, coords=coords, dims=("distance", "time"))
+rust.dispersion_phase_shift(patch, np.array([100.0, 200.0]))
+with open("/proc/self/statm") as file:
+    held = int(file.read().split()[0]) * resource.getpagesize()
+for room in range(16, 160, 8):
+    limit = held + (room << 20)
+    resource.setrlimit(resource.RLIMIT_AS, (limit, resource.RLIM_INFINITY))
+    try:
+        rust.dispersion_phase_shift(
+            patch, np.array([100.0, 200.0]), approx_resolution=100 / 131072
+        )
+    except MemoryError as error:
+        assert "fit in memory" in str(error)
+        print("refused")
+    else:
+        print("made")
 """
 
 
@@ -1876,6 +1912,77 @@ class TestDispersion:
         patch = _patch((21, 97)).update_coords(distance=np.arange(21) * 0.1)
         attrs = self._image(patch, source_distance=1.0)["attrs"]
         assert attrs["line_spacing"] == pytest.approx(0.1)
+
+    def test_far_sides_of_a_source(self):
+        """The rounding is that of the places, not of how far they are."""
+        for kind, step in (("float64", 0.1), ("float32", 2.0)):
+            labels = (5e5 + 0.1 + np.arange(21) * step).astype(kind)
+            patch = _patch((21, 97)).update_coords(distance=labels)
+            source = 5e5 + 0.1 + 10 * step
+            attrs = self._image(patch, source_distance=source)["attrs"]
+            assert attrs["line_spacing"] == pytest.approx(step, rel=0.03)
+
+    def test_a_trace_far_off(self):
+        """One far trace makes no roundings of the steps of the others."""
+        patch = _patch((4, 97)).update_coords(distance=[0.0, 0.1, 0.2, 1000.0])
+        assert self._image(patch)["attrs"]["line_spacing"] == pytest.approx(0.1)
+
+    def test_no_spacing_of_the_patch(self):
+        """A line of no spacing has none, also where the patch stated one."""
+        patch = PATCHES["(1, 97)"].update_attrs(line_spacing=17.0, line_length=3.0)
+        attrs = self._image(patch)["attrs"]
+        assert "line_spacing" not in attrs
+        assert attrs["line_length"] == 0
+
+    @pytest.mark.parametrize("kind", ["int16", "float32", "float64"])
+    @pytest.mark.parametrize("n", [400, 722, 1009])
+    def test_constant_traces(self, kind, n):
+        """They hold no wave, and the rounding of their spectra is none."""
+        patch = _patch((4, n)).new(data=np.ones((4, n), kind))
+        image = self._image(patch, approx_freq=(1, 40))["data"]
+        assert not image.any()
+
+    def test_where_the_line_starts(self, passing):
+        """The image is that of a line from zero, for any frequencies."""
+        far = passing.update_coords(distance=5e5 + passing.get_array("distance"))
+        near, moved = self._image(passing), self._image(far)
+        np.testing.assert_array_equal(moved["data"], near["data"])
+        some = self._image(far, approx_freq=(25, 30))
+        at = np.isin(
+            near["coords"]["frequency"]["values"], some["coords"]["frequency"]["values"]
+        )
+        _same_image(some["data"], near["data"][:, at])
+
+    @pytest.mark.parametrize("units", ["dimensionless", "m/m", "percent", "s"])
+    def test_units_of_no_length(self, units):
+        """Refused as dascore does; only distances of no unit are metres."""
+        patch = NOISE.set_units(distance=units)
+        rust, python = _both(_called("dispersion_phase_shift", self.SPEEDS), patch)
+        _refused_alike(rust, python)
+        assert isinstance(rust.error, UnitError)
+
+    @pytest.mark.parametrize("place", [np.nan, np.inf, None])
+    def test_missing_places(self, place):
+        """A trace whose place is not known, or a line of no places."""
+        if place is None:
+            coords = {"time": NOISE.get_coord("time")}
+            patch = type(NOISE)(data=NOISE.data, coords=coords, dims=NOISE.dims)
+        else:
+            patch = NOISE.update_coords(distance=[*np.arange(6.0), place])
+        with pytest.raises(CoordError, match="every trace along distance"):
+            self._image(patch)
+
+    def test_refused_where_it_does_not_fit(self):
+        """What it holds on the way is counted: it is refused or made, and
+        the process goes on.
+        """
+        env = os.environ | {"DASRUST_NUM_THREADS": "1"}
+        script = [sys.executable, "-c", NO_ROOM_FOR_SPECTRA]
+        ran = subprocess.run(script, env=env, capture_output=True, text=True)
+        assert ran.returncode == 0, ran.stderr
+        said = ran.stdout.split()
+        assert said == sorted(said, reverse=True)
+        assert set(said) == {"refused", "made"}
 
     def test_a_step_of_no_whole_nanosecond(self):
         """The frequencies are those of the step itself."""

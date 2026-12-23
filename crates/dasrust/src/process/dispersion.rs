@@ -11,9 +11,9 @@ use dasrust_core::kernels::phase_shift as kernel;
 use dasrust_core::manager::build::Input;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::{CoordManager, Entry};
-use dasrust_core::units::{bounds, num::Num as Number, registry::Reads};
+use dasrust_core::units::{self, bounds, num::Num as Number, registry::Reads};
 use dasrust_core::values::text::py_list;
-use dasrust_core::values::{Column, DType};
+use dasrust_core::values::{Column, DType, FloatTy};
 
 use super::amount::Amount;
 use super::built::{built, put};
@@ -167,7 +167,7 @@ impl Patch {
             );
             return Err(refused(Kind::Parameter, message));
         }
-        let places = places(held, distance, options.source_distance.as_ref())?;
+        let (places, rounding) = places(held, distance, options.source_distance.as_ref())?;
         let samples = held.coord(time)?.length()?;
         let step = step(held, time, samples)?;
         let labels = column(phase_velocities)?;
@@ -177,7 +177,7 @@ impl Patch {
             return Err(refused(Kind::Value, "need at least one array to stack"));
         }
         let coords = imaged(held, &others, &labels, grid.labels())?;
-        let attrs = self.imaged_attrs(options.normalize, &places);
+        let attrs = self.imaged_attrs(options.normalize, &places, rounding);
         let op = kernel::PhaseShift {
             axis: held.axis(time)?,
             line: held.axis(distance)?,
@@ -189,8 +189,7 @@ impl Patch {
             phase_only: options.normalize,
             direction: options.direction,
         };
-        // the image twice, and the spectra
-        roomy(&op.shape(self.shape()), 2, op.held(self.shape()))?;
+        roomy(&op.shape(self.shape()), 1, op.held(self.shape()))?;
         let made = dtype_of(self.data().float()?);
         let mut call = Call::new("dispersion_phase_shift", "1.3")
             .given("phase_velocities", Arg::Labels(labels))
@@ -230,18 +229,19 @@ impl Patch {
         })
     }
 
-    fn imaged_attrs(&self, normalize: bool, places: &[f64]) -> Attrs {
+    fn imaged_attrs(&self, normalize: bool, places: &[f64], rounding: f64) -> Attrs {
         let mut attrs = (self.attrs())
             .restated("data_type", "dispersion".into())
             .noted("category", "dispersion".into());
         if normalize {
             attrs = attrs.noted("data_units", "dimensionless".into());
         }
-        let (length, spacing) = extent(places);
+        let (length, spacing) = extent(places, rounding);
         attrs = attrs.noted("line_length", length.into());
         match spacing {
             Some(spacing) => attrs.noted("line_spacing", spacing.into()),
-            None => attrs,
+            // nor one the patch had of its own
+            None => attrs.without(&["line_spacing"]),
         }
     }
 }
@@ -379,8 +379,8 @@ fn checked(velocities: &Column) -> Result<Vec<f64>> {
 }
 
 /// Where the traces lie along the line, in metres, or how far from the
-/// source.
-fn places(coords: &CoordManager, dim: &str, source: Option<&Amount>) -> Result<Vec<f64>> {
+/// source, and how far apart rounding alone may put two that are one.
+fn places(coords: &CoordManager, dim: &str, source: Option<&Amount>) -> Result<(Vec<f64>, f64)> {
     let coord = numbers(coords.coord(dim)?, dim)?;
     let metres = |number: Number, units: Option<&str>| -> Result<f64> {
         let Some(units) = units else {
@@ -390,30 +390,52 @@ fn places(coords: &CoordManager, dim: &str, source: Option<&Amount>) -> Result<V
         Ok(read.ok_or_else(|| pints_along("a place", dim))??.float())
     };
     let units = coord.units.as_deref();
+    if let Some(units) = units {
+        let read = units::times(Number::Int(1), units, &mut Reads::default());
+        let (_, read) = read.ok_or_else(|| pints_along("the places", dim))?;
+        if read.is_empty() {
+            let message =
+                "Cannot convert from 'dimensionless' (dimensionless) to 'meter' ([length])";
+            return Err(refused(Kind::Unit, message));
+        }
+    }
     let unit = metres(Number::Float(1.0), units)?;
     let source = source.map(|source| match source.parts() {
         (number, None) => metres(number, units),
         (number, stated) => metres(number, stated),
     });
     let source = source.transpose()?;
-    let labels = coord.labels()?.f64_values();
-    let places = labels.iter().map(|label| label * unit);
-    Ok(match source {
-        None => places.collect(),
-        Some(source) => places.map(|place| (place - source).abs()).collect(),
-    })
+    let labels = coord.labels()?;
+    let rounding = match labels.dtype() {
+        DType::Float(FloatTy::F32) => f64::from(f32::EPSILON),
+        _ => f64::EPSILON,
+    };
+    let mut places: Vec<f64> = labels.f64_values().iter().map(|l| l * unit).collect();
+    let mut size = places.iter().fold(0.0, |most: f64, p| most.max(p.abs()));
+    if let Some(source) = source {
+        size = size.max(source.abs());
+        (places.iter_mut()).for_each(|place| *place = (*place - source).abs());
+    }
+    if !places.iter().all(|place| place.is_finite()) {
+        let message = format!(
+            "dispersion_phase_shift needs the place of every trace along {dim}, and some are \
+             missing or not finite."
+        );
+        return Err(refused(Kind::Coord, message));
+    }
+    // half a rounding each of two places, and of a source between them twice
+    Ok((places, 4.0 * rounding * size))
 }
 
 /// How far the places reach, and the median step from each to the next, of
-/// two or more; places that differ by rounding alone, as those either side
-/// of a source, are one.
-fn extent(places: &[f64]) -> (f64, Option<f64>) {
+/// two or more; places that differ by no more than their `rounding`, as
+/// those either side of a source, are one.
+fn extent(places: &[f64], rounding: f64) -> (f64, Option<f64>) {
     let mut places = places.to_vec();
     places.sort_by(f64::total_cmp);
     let length = places[places.len() - 1] - places[0];
-    let least = 1e-3 * length / places.len() as f64;
     let steps = places.windows(2).map(|pair| pair[1] - pair[0]);
-    let mut steps: Vec<f64> = steps.filter(|step| *step > least).collect();
+    let mut steps: Vec<f64> = steps.filter(|step| *step > rounding).collect();
     steps.sort_by(f64::total_cmp);
     let n = steps.len();
     let median = (n > 0).then(|| (steps[(n - 1) / 2] + steps[n / 2]) / 2.0);

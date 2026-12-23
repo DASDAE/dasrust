@@ -14,7 +14,7 @@ use std::ops::Range;
 use ndarray::{ArrayD, ArrayViewD, IxDyn};
 use realfft::RealFftPlanner;
 
-use super::lanes::{Sample, laid, slices_into};
+use super::lanes::{Sample, laid, slices_into, staged};
 use crate::pool;
 
 /// Traces turned together: few enough for the turns and a frequency of
@@ -23,6 +23,11 @@ const BLOCK: usize = 256;
 
 /// Frequencies after which the turns are made anew.
 const ANEW: usize = 64;
+
+/// The size of a frequency that is only the rounding of its transform, at
+/// most, over the sum of the samples' sizes: at most 3.8 `EPSILON` measured,
+/// of constant traces of many lengths.
+const ROUNDING: f64 = 16.0 * f64::EPSILON;
 
 /// Sums taken side by side, as vector code has them.
 const SIDE: usize = 8;
@@ -54,7 +59,8 @@ pub struct PhaseShift {
     /// folded to them, a shorter one filled with zeros.
     pub length: usize,
     /// Whether each spectrum is divided by its size. A trace that is not
-    /// finite then counts as zeros.
+    /// finite then counts as zeros, and so does a frequency a trace does not
+    /// hold, but for the rounding of its transform.
     pub phase_only: bool,
     pub direction: Direction,
 }
@@ -69,10 +75,19 @@ impl PhaseShift {
             .collect()
     }
 
-    /// The numbers of the spectra it holds on the way.
+    /// The numbers it holds at once beside its image, at most: the spectra,
+    /// and what makes them or the rows made of them.
     pub fn held(&self, shape: &[usize]) -> usize {
-        let traces = self.others(shape).map(|axis| shape[axis]);
-        2 * self.bins.len() * traces.product::<usize>() * self.places.len()
+        let of = |lengths: &[usize]| lengths.iter().fold(1, |n: usize, l| n.saturating_mul(*l));
+        let others: Vec<usize> = self.others(shape).map(|axis| shape[axis]).collect();
+        let (images, bins, threads) = (of(&others), self.bins.len(), pool::planned());
+        let traces = of(&[images, self.places.len()]);
+        // a transform's plan, and each thread's buffers for it
+        let transforms = of(&[8, self.length, threads + 1]);
+        let making = staged(traces, shape[self.axis], 2 * bins).saturating_add(transforms);
+        let velocities = self.velocities.len();
+        let stacking = of(&[velocities + 4 * threads.min(velocities), images, bins]);
+        of(&[2, bins, traces]).saturating_add(making.max(stacking))
     }
 
     fn others(&self, shape: &[usize]) -> impl Iterator<Item = usize> {
@@ -125,17 +140,20 @@ impl PhaseShift {
         let of = |buffers: &mut (Vec<f64>, Vec<_>, Vec<_>), trace: &[T], out: &mut [f64]| {
             let (input, spectrum, scratch) = buffers;
             input.fill(0.0);
+            let mut sizes = 0.0;
             for part in trace.chunks(self.length) {
                 for (sum, v) in input.iter_mut().zip(part) {
                     *sum += v.wide();
+                    sizes += v.wide().abs();
                 }
             }
+            let least = ROUNDING * sizes;
             (forward.process_with_scratch(input, spectrum, scratch)).expect("the lengths");
             let (re, im) = out.split_at_mut(bins);
             for ((re, im), c) in re.iter_mut().zip(im).zip(&spectrum[self.bins.clone()]) {
                 let size = c.re.hypot(c.im);
                 (*re, *im) = match self.phase_only {
-                    true if size > 0.0 && size.is_finite() => (c.re / size, c.im / size),
+                    true if size > least && size.is_finite() => (c.re / size, c.im / size),
                     true => (0.0, 0.0),
                     false => (c.re, c.im),
                 };
@@ -178,13 +196,15 @@ impl PhaseShift {
         fn run(op: &PhaseShift, v: f64, spectra: &[f64], first: usize, sums: &mut [[f64; 4]]) {
             let (channels, bins) = (op.places.len(), op.bins.len());
             let block = first..channels.min(first + BLOCK);
+            // from the first, as far places have many cycles to round
+            let origin = op.places[0];
             let places = &op.places[block.clone()];
             let row = spectra.len() / (2 * bins);
             let (re, im) = spectra.split_at(bins * row);
             let turns = |bin: usize| -> (Vec<f64>, Vec<f64>) {
                 let frequency = bin as f64 * op.apart;
                 let turned = places.iter().map(|place| {
-                    let cycles = frequency * place / v;
+                    let cycles = frequency * (place - origin) / v;
                     (TAU * (cycles - cycles.round())).sin_cos()
                 });
                 turned.map(|(sin, cos)| (cos, sin)).unzip()
@@ -364,6 +384,39 @@ mod tests {
         let mut kept = x.clone();
         kept.slice_mut(ndarray::s![.., 0, 3..5]).fill(0.0);
         assert_close(&got, &op.of(&kept.view()));
+    }
+
+    #[test]
+    fn a_frequency_no_trace_holds_counts_as_zero() {
+        // lengths of small factors, of a large one, and folded
+        for (n, length) in [(400, 400), (722, 722), (1009, 1009), (900, 300)] {
+            let op = PhaseShift {
+                phase_only: true,
+                ..op(20, length)
+            };
+            let of = |make: fn(f64) -> f64| {
+                let at = |ix: IxDyn| make(ix[0] as f64);
+                op.of(&ArrayD::from_shape_fn(IxDyn(&[n, 2, 20]), at).view())
+            };
+            assert!(of(|_| 0.1).iter().all(|v| *v == 0.0), "{length}");
+            // a small wave beside a large constant is still there
+            let wave = of(|at| 1e6 + 1e-3 * (at * 0.7).sin());
+            assert!(wave.iter().any(|v| *v > 0.1), "{length}");
+        }
+    }
+
+    #[test]
+    fn where_the_line_starts_does_not_matter() {
+        let near = PhaseShift {
+            places: (0..20).map(|k| f64::from(k) * 2.0).collect(),
+            ..op(20, 64)
+        };
+        let far = PhaseShift {
+            places: near.places.iter().map(|place| place + 5e5).collect(),
+            ..near.clone()
+        };
+        let x = noise([64, 2, 20]);
+        assert_eq!(far.of(&x.view()), near.of(&x.view()));
     }
 
     #[test]

@@ -608,12 +608,17 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_
 
 ### An image of dispersion states its line, and may be of waves the other way
 
-`Patch::dispersion_phase_shift` gives dascore's image, coordinates, history and id. Each value is within 1e-13 of the image's largest (at most 1.7e-14 measured), and within 5e-7 for float32 data (9e-8 measured), which dascore transforms in float32 and the engine in float64. It has more than dascore's:
+`Patch::dispersion_phase_shift` gives dascore's image, coordinates, history and id. Each value is within 1e-13 of the image's largest (at most 5.5e-14 measured), and within 5e-7 for float32 data (1e-7 measured), which dascore transforms in float32 and the engine in float64. It has more than dascore's:
 
-- The attrs `line_length`, from the first trace to the last, and `line_spacing`, the median step from one place to the next, both in metres and of the distances from the source where one is given. The image has no distances left to tell them by, and they bound the wavelengths it can hold: twice the spacing, and about the length. An image of one trace has no `line_spacing`.
+- The attrs `line_length`, from the first trace to the last, and `line_spacing`, the median step from one place to the next, both in metres and of the distances from the source where one is given. The image has no distances left to tell them by, and they bound the wavelengths it can hold: twice the spacing, and about the length. An image of one trace has no `line_spacing`, not even one that the patch's own attrs state.
 - `PhaseShift::direction`: `Direction::Decreasing` images waves that travel towards smaller distances, as dascore does of the distances negated, and `Direction::Both` is the mean of the two images. Both cost what one does. The history and the id name a direction only where it is not dascore's.
 
-Times that are not evenly sampled are refused (`Kind::Coord`). dascore transforms them as if every step were the first, or, where the first runs backwards, says that the frequencies are no array. Times given as plain numbers, of which dascore's division fails, are refused in the engine's words, as are fewer than two (`Kind::Parameter`; dascore raises `IndexError`).
+Its values are others where dascore's are made of rounding:
+
+- A frequency that a trace does not hold counts as zero under `normalize`: one of a size below 16 float64 roundings of the sum of the trace's absolute samples. dascore counts one as zero where its transform gives exactly that, as it does of a constant trace of 400 samples; in one of 722 or 1500 it divides the rounding by its own size and stacks it as if it were a wave.
+- The places are taken from the first trace, so a line that starts at 500 km has the image of the same line from zero. dascore turns the spectra by the distances as they are, which are many cycles, and its values there are off by up to 1e-10 (measured from 100 m/s and up to 50 Hz).
+
+A place that is missing (NaN) or infinite, and a line without a coordinate, are refused (`Kind::Coord`); dascore's image of them is NaN throughout. Times that are not evenly sampled are refused (`Kind::Coord`). dascore transforms them as if every step were the first, or, where the first runs backwards, says that the frequencies are no array. Times given as plain numbers, of which dascore's division fails, are refused in the engine's words, as are fewer than two (`Kind::Parameter`; dascore raises `IndexError`).
 
 Tests: `tests/rust_api/test_process.py::TestDispersion`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `crates/dasrust-core/src/kernels/phase_shift.rs`.
 

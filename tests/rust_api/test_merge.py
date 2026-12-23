@@ -111,10 +111,24 @@ def _python(patches, dim="time", **selected):
     return list(spool.chunk(**{dim: None}))
 
 
+def _whatever_moves(after):
+    """Merges that move labels however far, as dascore's do: along another
+    dimension than time the Rust API's own bound is a fifth of a step
+    (docs/deviations.md, DASDAE/dasrust#75).
+    """
+    out = []
+    for step in after:
+        if step[0] == "merge" and step[1] != "time":
+            options = step[2] if len(step) > 2 else {}
+            step = ("merge", step[1], {"max_drift": float("inf")} | options)
+        out.append(step)
+    return out
+
+
 def _rust(patches, dim="time", **selected):
     samples = selected.pop("samples", False)
     steps = [(selected, samples)] if selected else []
-    return RUST.spool(patches, steps, after=[("merge", dim)])[1]
+    return RUST.spool(patches, steps, after=_whatever_moves([("merge", dim)]))[1]
 
 
 def _assert_same(got, patch):
@@ -163,7 +177,7 @@ def _assert_after(patches, steps, dim="time"):
         else:
             spool = spool.select(samples=kind == "iselect", **arg)
     length, rust, _ = RUST.spool(
-        patches, [], members="each", after=[("merge", dim), *steps]
+        patches, [], members="each", after=_whatever_moves([("merge", dim), *steps])
     )
     assert length == len(spool)
     for k, got in enumerate(rust):
@@ -186,7 +200,7 @@ def _assert_options(patches, dim="time", length=None, **options):
         return spool, len(spool)
 
     made, refused = _outcome(python)
-    after = [("merge", dim, options | {"length": length})]
+    after = _whatever_moves([("merge", dim, options | {"length": length})])
     rust, declined = _outcome(
         lambda: RUST.spool(patches, [], members="each", after=after)
     )
@@ -673,7 +687,7 @@ class TestSeeded:
         for members in ("get", "load_all", "each"):
             outcome, error = _outcome(
                 lambda m=members: RUST.spool(
-                    patches, steps, members=m, after=[("merge", dim)]
+                    patches, steps, members=m, after=_whatever_moves([("merge", dim)])
                 )
             )
             if error is not None:

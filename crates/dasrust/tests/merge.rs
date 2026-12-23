@@ -941,6 +941,169 @@ fn a_max_drift_holds_for_any_members() {
     assert!(joined > 300, "{joined}");
 }
 
+/// A section of a cable: channels at these distances, each sample saying
+/// which channel it is.
+fn section(at: &[f64], from: usize) -> Patch {
+    let distance = array(at, &[at.len()], Some("m")).unwrap();
+    let coords = manager(&["distance"], vec![("distance", None, distance)]).unwrap();
+    let channels: Vec<f64> = (from..from + at.len()).map(|k| k as f64).collect();
+    let data = Data::from_vec(channels, vec![at.len()]).unwrap();
+    Patch::new(data, coords, Attrs::new()).unwrap()
+}
+
+/// `n` channels `step` apart from `start`, the first of them number `from`.
+fn cable(start: f64, step: f64, n: usize, from: usize) -> Patch {
+    let at: Vec<f64> = (0..n).map(|k| start + step * k as f64).collect();
+    section(&at, from)
+}
+
+/// The channels of merged patches, in their order.
+fn channels(patches: &[Patch]) -> Vec<usize> {
+    let of = |p: &Patch| {
+        p.view::<f64>()
+            .unwrap()
+            .iter()
+            .map(|k| *k as usize)
+            .collect()
+    };
+    patches
+        .iter()
+        .flat_map(|p| -> Vec<usize> { of(p) })
+        .collect()
+}
+
+/// The labels of merged patches along `distance`, in their order.
+fn distances(patches: &[Patch]) -> Vec<f64> {
+    let of = |p: &Patch| match coordinate(p.coords(), "distance")
+        .unwrap()
+        .labels()
+        .unwrap()
+    {
+        Some(Labels::Float(at)) => at,
+        Some(Labels::Int(at)) => at.into_iter().map(|x| x as f64).collect(),
+        other => panic!("{other:?}"),
+    };
+    patches.iter().flat_map(of).collect()
+}
+
+/// Merges along `distance`, each output loaded, so that the next plans over
+/// what this one made.
+fn joined(patches: &[Patch], how: &Merge) -> Vec<Patch> {
+    let merged = Spool::new(patches.to_vec()).unwrap();
+    let merged = merged.merge_with("distance", how).unwrap();
+    merged.iter().map(|p| p.unwrap().load().unwrap()).collect()
+}
+
+/// Sections of a cable whose channels lie 1 m and 1.04 m apart stay apart by
+/// default, as no clock drifts there: on one grid the channel at 1,000 m
+/// was said to be at 1,019.99 m.
+#[test]
+fn sections_of_other_spacings_stay_apart() {
+    for sign in [1.0, -1.0] {
+        let parts = [
+            cable(0.0, sign, 1000, 0),
+            cable(1000.0 * sign, 1.04 * sign, 1000, 1000),
+        ];
+        let own = distances(&parts);
+        let mut apart = joined(&parts, &Merge::default());
+        assert_eq!(shapes(&apart), [[1000], [1000]]);
+        apart.sort_by_key(|p| channels(std::slice::from_ref(p))[0]);
+        assert_eq!(channels(&apart), (0..2000).collect::<Vec<_>>());
+        assert_eq!(distances(&apart), own);
+        let one = joined(&parts, &Merge::default().max_drift(f64::INFINITY));
+        assert_eq!(shapes(&one), [[2000]]);
+        assert!((distances(&one)[1000] - sign * 1019.99).abs() < 1e-3);
+    }
+    // nearly one spacing: the even step would move the 500th by 0.25 m, and
+    // is held to what moves none by more than 0.2 m
+    let parts = [cable(0.0, 1.0, 1000, 0), cable(1000.0, 1.0005, 1000, 1000)];
+    let one = joined(&parts, &Merge::default());
+    assert_eq!(channels(&one), (0..2000).collect::<Vec<_>>());
+    let off = distances(&one).into_iter().zip(distances(&parts));
+    let off = off.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    assert!((0.199..0.2002).contains(&off), "{off}");
+}
+
+/// Integers follow the same rule: channels 25 and then 26 apart stay two
+/// patches, of one spacing they join.
+#[test]
+fn sections_of_integers_join_by_their_spacing() {
+    let of = |start: i64, step: i64, from: usize| {
+        let distance = range(start, step, 100, None).unwrap();
+        let coords = manager(&["distance"], vec![("distance", None, distance)]).unwrap();
+        let data = (from..from + 100).map(|k| k as f64).collect();
+        let data = Data::from_vec(data, vec![100]).unwrap();
+        Patch::new(data, coords, Attrs::new()).unwrap()
+    };
+    for (step, sizes) in [(25, vec![[200]]), (26, vec![[100], [100]])] {
+        let parts = [of(0, 25, 0), of(2500, step, 100)];
+        let made = joined(&parts, &Merge::default());
+        assert_eq!(shapes(&made), sizes);
+        assert_eq!(channels(&made), (0..200).collect::<Vec<_>>());
+        assert_eq!(distances(&made), distances(&parts));
+    }
+}
+
+/// Merging again what was merged loses no channel (`merge_random.rs` holds
+/// many more cases).
+#[test]
+fn merging_again_keeps_every_channel_once() {
+    let how = Merge::default();
+    // on one grid the second's last label came 0.07 m from the third's first
+    let parts = [
+        cable(0.0, 1.0, 100, 0),
+        cable(100.0, 0.971, 100, 100),
+        cable(197.1, 0.971, 100, 200),
+    ];
+    let once = joined(&parts, &how);
+    assert_eq!(channels(&once), (0..300).collect::<Vec<_>>());
+    assert_eq!(channels(&joined(&once, &how)), (0..300).collect::<Vec<_>>());
+}
+
+/// Of a channel that two sections hold, a fifth of a step off or less, one
+/// is kept, also where their spacings keep them apart.
+#[test]
+fn channels_held_twice_are_kept_once_where_spacings_differ() {
+    let parts = [cable(0.0, 1.0, 1000, 0), cable(998.1, 1.04, 1000, 998)];
+    let apart = joined(&parts, &Merge::default());
+    assert_eq!(shapes(&apart), [[1000], [998]]);
+    assert_eq!(channels(&apart), (0..1998).collect::<Vec<_>>());
+}
+
+/// A bound that parts two members drops only what both hold: the first of
+/// the second, 0.23 of a step past the end, was lost, along times too.
+#[test]
+fn a_bound_loses_no_sample() {
+    let parts = [cable(0.0, 1.0, 100, 0), cable(99.23, 0.96, 100, 100)];
+    for how in [Merge::default(), Merge::default().max_drift(1.0)] {
+        let apart = joined(&parts, &how);
+        assert_eq!(channels(&apart), (0..200).collect::<Vec<_>>());
+        assert_eq!(distances(&apart), distances(&parts));
+    }
+    let ticks = |x: f64| (x * STEP as f64) as i64;
+    let days = [
+        stepped(T0, (STEP, 1), 100),
+        stepped(T0 + ticks(99.23), (ticks(0.96), 1), 100),
+    ];
+    let (merged, off) = drifted(&days, Some(1.0));
+    let sizes: Vec<_> = merged.iter().map(|p| p.unwrap().shape()[0]).collect();
+    assert_eq!((sizes, off), (vec![100, 100], vec![0, 0]));
+}
+
+/// Along a cable a tolerance joins no other spacing, and bridges a gap only
+/// where `max_drift` allows what that moves.
+#[test]
+fn a_tolerance_needs_a_max_drift_along_a_cable() {
+    let steps = |steps| Merge::default().tolerance(Tolerance::Steps(steps));
+    let parts = [cable(0.0, 1.0, 1000, 0), cable(1000.0, 1.04, 1000, 1000)];
+    for how in [steps(0.0), steps(1.5)] {
+        assert_eq!(distances(&joined(&parts, &how)), distances(&parts));
+    }
+    let gap = [cable(0.0, 1.0, 10, 0), cable(11.0, 1.0, 10, 10)];
+    assert_eq!(shapes(&joined(&gap, &steps(2.0))), [[10], [10]]);
+    assert_eq!(shapes(&joined(&gap, &steps(2.0).max_drift(1.0))), [[20]]);
+}
+
 /// Options dascore refuses are refused with its message as it plans.
 #[test]
 fn options_dascore_refuses_are_refused_as_it_refuses_them() {

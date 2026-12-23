@@ -356,11 +356,19 @@ dascore's `chunk(group=...)` takes attrs, and refuses another name no patch hold
 
 Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `::patches_of_several_stations_merge_by_all_their_labels`, `::stations_merge_again_after_a_selection_by_samples` and `::labels_and_attrs_group_together`, `crates/dasrust/tests/index.rs::files_of_several_stations_merge_by_their_labels`.
 
-### A merge may bound how far it moves labels
+### A merge bounds how far it moves labels, but along time
 
-`chunk` joins members whose steps are within 5 % of each other where each starts within a fifth of a step of where the one before it ends, and lays their labels on one even grid, whatever that moves them by: 1,000 samples at 99 Hz after 1,000 at 100 Hz make one patch, labels up to 5 samples off (#75). The Rust API plans the same by default. Under `Merge::max_drift` it joins a member only where one step keeps every label of the whole stretch within that many steps of its own, and starts another patch otherwise. `Spool::label_shifts` gives how far labels were moved, as the `shift` of dascore's chunk plan does of each member.
+`chunk` joins members whose steps are within 5 % of each other where each starts within a fifth of a step of where the one before it ends, and lays their labels on one even grid, whatever that moves them by: 1,000 samples at 99 Hz after 1,000 at 100 Hz make one patch, labels up to 5 samples off (#75). The Rust API plans the same along `time` by default. Under `Merge::max_drift` it joins a member only where one step keeps every label of the whole stretch within that many steps of its own, and starts another patch otherwise. A member parted so leaves out what it recorded twice, the labels a fifth of a step or less past the end before it.
 
-Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch` and `::a_max_drift_holds_for_any_members`.
+Along every other dimension the bound is `max_shift` by default, a fifth of a step: sections join only if one spacing keeps every label within that. A clock may drift, a cable does not. Of 1,000 channels 1 m apart and 1,000 that follow 1.04 m apart, dascore labels the one at 1,000 m 1,019.99 m; the Rust API gives two patches. Two things follow. A `tolerance` bridges a gap of a sample or more there only with a `max_drift` as well, as its patch is spread over the gap. Integers 25 and then 26 apart stay two patches, which dascore joins. `max_drift(f64::INFINITY)` is dascore's rule. The rule goes by the name `time`: dates along a dimension of another name have the bound.
+
+The bound is that of one merge: merging what was merged moves labels anew. So a second merge can lose a sample where the steps differ by per cents: the last label of the merged patch may be moved to within a fifth of a step of the first of the next member, and the two pass for one recorded twice. Under the bound of a fifth of a step this takes a member that starts less than two fifths of a step past the end before it; where labels are moved by 0.6 of a step or more, any.
+
+float32 labels of some millions are known to four units in their last place, as in dascore, which may be whole steps: samples that two patches hold may come out twice there, and labels be moved by a step or more.
+
+`Spool::label_shifts` gives how far labels were moved, as the `shift` of dascore's chunk plan does of each member.
+
+Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch`, `::a_max_drift_holds_for_any_members`, `::sections_of_other_spacings_stay_apart`, `::merging_again_keeps_every_channel_once`, `::channels_held_twice_are_kept_once_where_spacings_differ`, `::a_bound_loses_no_sample` and `::a_tolerance_needs_a_max_drift_along_a_cable`; `crates/dasrust/tests/merge_random.rs`.
 
 ### Windows may start at whole multiples of their distance
 

@@ -1148,6 +1148,8 @@ fn a_moved_directorys_patches_are_made_from_their_rows() {
         let dir = was.with_extension("now");
         let _ = fs::remove_dir_all(&dir);
         fs::rename(&was, &dir).unwrap();
+        // (as the made ones name it, whose files are away: through no link)
+        let dir = fs::canonicalize(&dir).unwrap();
         let path = |k: usize| dir.join(format!("{k}.mseed"));
         let expected: Vec<Patch> = (0..files.len())
             .flat_map(|k| read(path(k)).unwrap())

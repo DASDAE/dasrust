@@ -1,8 +1,9 @@
 //! What is held of the files read last: the files a fill keeps open
 //! (`kernels::Natives`), and what kernels parsed of files, kept past the
 //! fills that parsed them (`Parses`). A parse is held only of a file last
-//! written three seconds or more before it was opened, longer than any tick
-//! of a file system's clock, so that a write since shows by its time.
+//! changed, by the later of its two times (one can be put back), three
+//! seconds or more before it was opened, longer than any tick of a file
+//! system's clock, so that a write since shows by its time.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use crate::lazy::source::{Identity, Stat};
 /// for another.
 pub const HELD_FILES: usize = 64;
 
-/// How long before it was opened a file whose parse is held was written, in
+/// How long before it was opened a file whose parse is held was changed, in
 /// nanoseconds: FAT's tick of two seconds, and the lag of a system's clock.
 const SETTLED: i128 = 3_000_000_000;
 
@@ -96,7 +97,12 @@ impl Parses {
     /// is unchanged since; else what a kernel parses of it is held from
     /// then on.
     pub fn open(&'static self, path: &Path) -> Result<Option<File>> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        self.open_at(path, SystemTime::now())
+    }
+
+    /// `open`, at this time by the system's clock.
+    fn open_at(&'static self, path: &Path, now: SystemTime) -> Result<Option<File>> {
+        let now = now.duration_since(UNIX_EPOCH);
         let Some(file) = File::open(path)? else {
             return Ok(None);
         };
@@ -104,8 +110,9 @@ impl Parses {
             let kept = held.get(path)?;
             (Some(kept.file) == file.told()).then(|| kept.parse.clone())
         });
-        let written = i128::from(file.stat.mtime_ns);
-        let settled = now.is_ok_and(|now| written + SETTLED <= now.as_nanos() as i128);
+        let written = file.stat.mtime_ns;
+        let changed = file.identity.map_or(written, |id| id.ctime_ns.max(written));
+        let settled = now.is_ok_and(|now| i128::from(changed) + SETTLED <= now.as_nanos() as i128);
         Ok(Some(match parse {
             Some(parse) => file.with_parse(parse),
             None if settled => file.kept_by(self),
@@ -170,13 +177,7 @@ mod tests {
         );
     }
 
-    /// State that a file was written some seconds ago.
-    #[cfg(unix)]
-    fn written_ago(path: &Path, seconds: u64) {
-        let then = SystemTime::now() - Duration::from_secs(seconds);
-        let file = std::fs::File::options().write(true).open(path).unwrap();
-        file.set_modified(then).unwrap();
-    }
+    const MINUTE: Duration = Duration::from_secs(60);
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -185,7 +186,7 @@ mod tests {
         let dir = crate::tempdir::Dir::new("forked");
         let path = dir.path().join("rows.bin");
         std::fs::write(&path, [1u8; 8]).unwrap();
-        written_ago(&path, 60);
+        let later = SystemTime::now() + MINUTE;
         let held = PARSES.0.lock().unwrap();
         // SAFETY: the child opens, parses and allocates (the allocator is
         // fork-safe, the lock only tried), and leaves with `_exit`; the
@@ -195,7 +196,7 @@ mod tests {
         if child == 0 {
             // SAFETY: sets the child's own alarm.
             unsafe { libc::alarm(20) };
-            let read = PARSES.open(&path).is_ok_and(|file| {
+            let read = PARSES.open_at(&path, later).is_ok_and(|file| {
                 file.is_some_and(|file| file.parsed(|file| Ok(file.stat.size)).is_ok())
             });
             PARSES.forget(&path);
@@ -215,12 +216,11 @@ mod tests {
         static PARSES: std::sync::LazyLock<Parses> = std::sync::LazyLock::new(Parses::default);
         let dir = crate::tempdir::Dir::new("parses");
         let path = dir.path().join("rows.bin");
-        let write = |bytes: &[u8], ago| {
-            std::fs::write(&path, bytes).unwrap();
-            written_ago(&path, ago);
-        };
-        write(&[1; 8], 60);
-        let opened = || PARSES.open(&path).unwrap().unwrap();
+        let write = |bytes: &[u8]| std::fs::write(&path, bytes).unwrap();
+        write(&[1; 8]);
+        // a minute after it was written: no test sets when a file changed
+        let later = || PARSES.open_at(&path, SystemTime::now() + MINUTE);
+        let opened = || later().unwrap().unwrap();
         let parsed = |file: &File| *file.parsed(|file| Ok(file.stat.size)).unwrap();
         let unparsed = |file: &File| *file.parsed(|_| -> Result<u64> { panic!() }).unwrap();
         assert_eq!(parsed(&opened()), 8);
@@ -231,21 +231,29 @@ mod tests {
         assert!(declined.is_err());
         assert_eq!(parsed(&opened()), 8);
         // nor is a file that changed what it was
-        write(&[2; 16], 60);
+        write(&[2; 16]);
         assert_eq!(parsed(&opened()), 16);
         assert_eq!(unparsed(&opened()), 16);
         // nor one written so lately that a coarse clock would not tell it
-        // from the file written over it in the same tick
-        write(&[3; 24], 1);
-        let mut looked = 0;
-        for _ in 0..2 {
-            let look = |_: &File| {
-                looked += 1;
-                Ok(looked)
-            };
-            opened().parsed(look).unwrap();
-        }
-        assert_eq!(looked, 2);
+        // from the file written over it in the same tick, be its time of
+        // writing put back, as a copy's is
+        let looks = || {
+            let mut looked = 0;
+            for _ in 0..2 {
+                let look = |_: &File| {
+                    looked += 1;
+                    Ok(looked)
+                };
+                let file = PARSES.open(&path).unwrap().unwrap();
+                file.parsed(look).unwrap();
+            }
+            looked
+        };
+        write(&[3; 24]);
+        assert_eq!(looks(), 2);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() - MINUTE).unwrap();
+        assert_eq!(looks(), 2);
         // the file is not kept open
         std::fs::remove_file(&path).unwrap();
         assert!(PARSES.open(&path).unwrap().is_none());

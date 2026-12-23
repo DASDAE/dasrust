@@ -21,6 +21,7 @@ import sqlite3
 import struct
 import sys
 from fractions import Fraction
+from time import sleep
 
 import dascore
 import numpy as np
@@ -1870,18 +1871,31 @@ class TestParsedOnce:
         assert read > 1
         assert parses == 1
 
+    FORMS = ("patch", "file", "directory", "chunks", "read")
+
+    @pytest.fixture(scope="class")
+    def days(self, tmp_path_factory):
+        """A recording for each form, written some seconds ago: one written
+        in the last three is scanned each time, and no call sets when a file
+        changed.
+        """
+        days = tmp_path_factory.mktemp("days")
+        for form in self.FORMS:
+            (days / form).mkdir()
+            write(days / form / "day.mseed", station("A", count=20_000))
+        sleep(3.1)
+        return days
+
     @pytest.mark.skipif(
         sys.platform == "win32", reason="a file is not told from one in its place"
     )
-    @pytest.mark.parametrize("form", ["patch", "file", "directory", "chunks", "read"])
-    def test_windows(self, tmp_path, form):
+    @pytest.mark.parametrize("form", FORMS)
+    def test_windows(self, days, form):
         """Windows of a recording scan its file's records no more, once a
-        patch of it was made, until the file changes. (What was written a
-        moment ago is scanned each time.)
+        patch of it was made, until the file changes.
         """
-        path = write(tmp_path / "day.mseed", station("A", count=20_000))
-        os.utime(path, (1_700_000_000, 1_700_000_000))
-        spool = dasrust.spool(tmp_path if form == "directory" else path)
+        path = days / form / "day.mseed"
+        spool = dasrust.spool(path.parent if form == "directory" else path)
         held = spool[0]
         chunks = spool.chunk(time=10)
         cut = {

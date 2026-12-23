@@ -279,7 +279,9 @@ impl From<NumError> for Error {
             }
             NumError::Overflows { op, ty } => {
                 let message = match ty.dtype().itemsize() < 8 {
-                    true => "{} overflows {}; convert the coordinate to int64 first",
+                    true => {
+                        "{} overflows {}; convert the coordinate, with its units, to int64 first"
+                    }
                     // no wider type to convert to
                     false => "{} overflows {}",
                 };

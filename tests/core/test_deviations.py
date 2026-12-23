@@ -1081,7 +1081,9 @@ class TestIntegerOverflow:
         """The labels wrap in dascore; dasrust refuses and says what to do."""
         with pytest.raises(OverflowError) as info:
             _shifted_past_int8(dasrust)
-        said = "add overflows int8; convert the coordinate to int64 first"
+        said = (
+            "add overflows int8; convert the coordinate, with its units, to int64 first"
+        )
         assert str(info.value) == said
         assert _shifted_past_int8(dascore)[-1] < 0
 

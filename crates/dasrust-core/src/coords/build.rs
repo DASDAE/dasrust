@@ -775,8 +775,7 @@ pub fn frac_text(f: Frac) -> String {
 }
 
 /// Neighbour spacings (`_diffs`): signed even for unsigned labels (cast to
-/// int64 as numpy casts), in the labels' type, overflow refused as dasrust
-/// refuses it unless wrapping is set.
+/// int64 as numpy casts), in the labels' type, overflow refused.
 pub fn diffs(values: &Column) -> Result<Column> {
     fn signed<T: Native + Into<i64>>(v: &Values<T>) -> Column {
         Column::i64s(v.pairs().map(|(a, b)| b.into() - a.into()).collect())
@@ -784,13 +783,10 @@ pub fn diffs(values: &Column) -> Result<Column> {
     fn checked<T: Native>(
         v: &Values<T>,
         checked: fn(T, T) -> Option<T>,
-        wrapping: fn(T, T) -> T,
         ty: IntTy,
     ) -> Result<Values<T>> {
         let ty = NumTy::Int(ty);
-        let out = v
-            .pairs()
-            .map(|(a, b)| subtract((b, a), checked, wrapping, ty));
+        let out = v.pairs().map(|(a, b)| subtract((b, a), checked, ty));
         Ok(Values::owned(
             out.collect::<std::result::Result<_, NumError>>()?,
         ))
@@ -803,20 +799,20 @@ pub fn diffs(values: &Column) -> Result<Column> {
         Column::U64(v) => {
             let cast = v.pairs().map(|(a, b)| (a as i64, b as i64));
             let ty = NumTy::Int(IntTy::I64);
-            let out = cast.map(|(a, b)| subtract((b, a), i64::checked_sub, i64::wrapping_sub, ty));
+            let out = cast.map(|(a, b)| subtract((b, a), i64::checked_sub, ty));
             Column::i64s(out.collect::<std::result::Result<_, NumError>>()?)
         }
-        Column::I8(v) => Column::I8(checked(v, i8::checked_sub, i8::wrapping_sub, IntTy::I8)?),
-        Column::I16(v) => Column::I16(checked(v, i16::checked_sub, i16::wrapping_sub, IntTy::I16)?),
-        Column::I32(v) => Column::I32(checked(v, i32::checked_sub, i32::wrapping_sub, IntTy::I32)?),
-        Column::I64(v) => Column::I64(checked(v, i64::checked_sub, i64::wrapping_sub, IntTy::I64)?),
+        Column::I8(v) => Column::I8(checked(v, i8::checked_sub, IntTy::I8)?),
+        Column::I16(v) => Column::I16(checked(v, i16::checked_sub, IntTy::I16)?),
+        Column::I32(v) => Column::I32(checked(v, i32::checked_sub, IntTy::I32)?),
+        Column::I64(v) => Column::I64(checked(v, i64::checked_sub, IntTy::I64)?),
         Column::F32(v) => Column::F32(Values::owned(v.pairs().map(|(a, b)| b - a).collect())),
         Column::F64(v) => Column::F64(float(v)),
         Column::Time(v, t) => {
             let (nat, ty) = (crate::values::NAT, NumTy::Time(t.with_delta(true)));
             let out = v.pairs().map(|(a, b)| match a == nat || b == nat {
                 true => Ok(nat),
-                false => subtract((b, a), i64::checked_sub, i64::wrapping_sub, ty),
+                false => subtract((b, a), i64::checked_sub, ty),
             });
             Column::times(
                 out.collect::<std::result::Result<_, NumError>>()?,

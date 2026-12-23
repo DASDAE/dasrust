@@ -426,8 +426,17 @@ impl Spool {
     /// alone, the next stretch's windows from its first sample. It plans over the rows the view
     /// presents under its selections, as dascore's spool plans over its
     /// frame, those a selection emptied left out, and refuses here what
-    /// dascore refuses when planning. Each output is assembled when a read
-    /// of the merged spool reaches it, and refused there where its members
+    /// dascore refuses when planning.
+    ///
+    /// Along `time`, patches whose steps differ by less than 5 % are joined
+    /// on their mean step, and labels can move by many samples.
+    /// `Merge::max_drift` limits that.
+    ///
+    /// Where patches overlap, the samples of the one that starts first are
+    /// kept and the later one's are left out, also where they lie between
+    /// the first one's labels.
+    ///
+    /// Each output is assembled when a read of the merged spool reaches it, and refused there where its members
     /// cannot merge, as dascore assembles one; its samples are read only
     /// when viewed or loaded. What needs units converted or dtypes promoted
     /// is declined as `Error::Unmerged`, and an option set to what only
@@ -436,20 +445,6 @@ impl Spool {
     pub fn merge_with(&self, dim: &str, options: &Merge) -> Result<Spool> {
         let (merged, rows) = crate::merge::merged(self, dim, options)?;
         Ok(Spool::based(Arc::new(merged), rows).on(self.1))
-    }
-
-    /// How far the merge that made this spool's patches moved labels along
-    /// its dimension onto each one's even grid, at most, in steps of the
-    /// grid, in order: 0 where the members' labels are the patch's. For a
-    /// window, over the whole of each member it reads a part of. None where
-    /// the spool's patches are no merge's outputs, or a selection by text
-    /// made them anew. A merge of a merge moves them from the first one's
-    /// members, where it plans over those, as dascore does.
-    pub fn label_shifts(&self) -> Result<Option<Vec<f64>>> {
-        let Some(merged) = self.0.source.merged() else {
-            return Ok(None);
-        };
-        merged.label_shifts(&*self.realized()?)
     }
 
     /// The spool of the members joined end to end along `dim`

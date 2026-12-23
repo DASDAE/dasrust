@@ -310,7 +310,7 @@ pub fn found<'py>(
             let found = match spelled.get(text) {
                 Some(found) => found.clone(),
                 None => {
-                    let parsed = crate::edge::units_text(py, text);
+                    let parsed = crate::edge::units(&PyString::new(py, text));
                     let found = stopping(py, &stopped, parsed)?;
                     spelled.insert(text.to_string(), found.clone());
                     found
@@ -524,13 +524,13 @@ fn kernel_made<'py>(
         for then in &found.then {
             cache.convert(&shared, then, &mut held)?;
         }
-        for (msg, site) in &warned {
+        for (msg, left_out) in &warned {
             let category = python!(py, "builtins", "UserWarning")?;
-            let said = match site {
-                Some(site) => (msg, site).into_pyobject(py)?.into_any(),
-                None => PyString::new(py, &format!("{place}: {msg}")).into_any(),
+            let msg = match left_out {
+                true => PyString::new(py, &format!("{place}: {msg}")),
+                false => PyString::new(py, msg),
             };
-            held.push((category.clone().unbind(), said.unbind()));
+            held.push((category.clone().unbind(), msg.into_any().unbind()));
         }
         if !kept.is_empty() {
             let category = python!(py, "dascore.warnings", "SnapWarning")?;

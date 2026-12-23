@@ -12,9 +12,8 @@ use crate::patch::Patch;
 use crate::read::{self, Read, Shift};
 
 /// A file that gave a spool no patch, and why: the error a read of it gives,
-/// what kept the walk of its directory from reading it, the format dasrust's
-/// Python indexed it as, which no native kernel reads, or that dascore's
-/// reader read it; or a file that gave patches, and what of it is in none.
+/// what kept the walk of its directory from reading it; or a file that gave
+/// patches, and what of it is in none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Skipped {

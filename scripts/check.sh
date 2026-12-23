@@ -50,9 +50,11 @@ rust() {
     cargo test "${core[@]}"
     cargo test "${core[@]}" --features spool,readers
     # the Rust API without its features: patches, data and selection; and
-    # its spools and reads on the calling thread
+    # its spools and reads on the calling thread; and directory spools
+    # without HDF5
     cargo test "${api[@]}"
     cargo test "${api[@]}" --features spool,readers
+    cargo test "${api[@]}" --features index,parallel
     # the core for WebAssembly, where that target is installed: alone, its
     # spools, and its readers (with the kernels and HDF5); and the Rust API
     # with all but the index and threads

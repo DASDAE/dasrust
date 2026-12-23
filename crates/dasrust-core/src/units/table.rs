@@ -6,16 +6,6 @@
 use super::num::Num::{self, Float, Int};
 use super::registry::{Def, Dim, Prefix, Ref};
 
-/// The pint release the table was generated from.
-pub const PINT: &str = "0.26.2";
-/// The dascore release whose registry the table holds.
-pub const DASCORE: &str = "1.0.0b1";
-/// The digest of the registry's definitions (`fingerprint` in the
-/// generator), which a session's registry has where none has changed.
-pub const REGISTRY: &str = "091dbec8b495d1107bca1530f087a949";
-/// pint's default system, whose base units `BASE` lists.
-pub const SYSTEM: &str = "mks";
-
 /// Each unit pint defines, in its order.
 pub static DEFS: &[Def] = &[
     Def { name: "meter", symbol: "m", scale: Int(1), base: true, native: true, reference: &[(Ref::Dim(0), Int(1))] },

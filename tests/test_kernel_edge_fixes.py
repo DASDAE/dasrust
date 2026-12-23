@@ -11,9 +11,8 @@ import pyarrow as pa
 import pytest
 
 import dasrust
+from test_kernels import computed
 from test_spectral_analyses import numpys
-
-TINY = np.nextafter(np.float32(0), np.float32(1))
 
 
 def _both(call, make):
@@ -40,9 +39,22 @@ def test_an_empty_outer_axis_of_stalta():
     assert theirs.shape == ours.shape == (0, 8, 2)
 
 
-def test_a_subnormal_detrend_is_scipys():
-    """A lane among the subnormal floats detrends as scipy does (kernels-a B2)."""
-    numpys(lambda p: p.detrend("time"), np.array([[TINY, 0, 0]], dtype=np.float32))
+def test_a_lane_of_tiny_samples_is_the_engines():
+    """Samples below 1e-30 in float32 lose accuracy, not the engine
+    (docs/deviations.md): a trace of them beside an ordinary one.
+    """
+    data = np.random.default_rng(1).standard_normal((2, 500)).astype("f4")
+    data[1] *= np.float32(1e-33)
+    coords = {"distance": np.arange(2.0), "time": np.arange(500.0)}
+
+    def make(dc):
+        return dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+
+    call = lambda p: p.detrend("time")  # noqa: E731
+    expected = np.asarray(call(make(dascore)).data)
+    got, ran = computed(call, make(dasrust))
+    assert ran
+    assert np.abs(got - expected)[1].max() < 1e-6 * np.abs(expected[1]).max()
 
 
 def test_a_zero_peak_amplitude_keeps_numpys_sign():
@@ -68,23 +80,7 @@ def test_nat_exports_as_null(dtype):
     assert ours.equals(theirs)
 
 
-@pytest.mark.parametrize(
-    ("dtype", "amplitude", "step", "normalize"),
-    [("f8", 1.0, 1e-200, False), ("f4", 1e-20, 1e-30, True)],
-    ids=["underflow", "float32"],
-)
-def test_correlate_past_its_steps_float(dtype, amplitude, step, normalize):
-    """Spectra times the step that leave the normal floats are numpy's
-    (kernels-b B3).
-    """
-    data = np.zeros((2, 8), dtype=dtype)
-    data[:, 3] = amplitude
-    call = lambda p: p.correlate(distance=0, samples=True, normalize=normalize)  # noqa: E731
-    with np.errstate(all="ignore"):
-        numpys(call, data, step=step)
-
-
-@pytest.mark.parametrize(("amplitude", "step"), [(1e200, 1e150), (1e-200, 1e-200)])
+@pytest.mark.parametrize(("amplitude", "step"), [(1e200, 1e150)])
 def test_a_slope_filter_past_its_steps_float(amplitude, step):
     """A float64 spectrum times the step past the floats is numpy's (kernels-b B4)."""
     data = np.zeros((4, 8))

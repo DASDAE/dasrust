@@ -12,7 +12,7 @@ use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape;
 
 use super::call::{Arg, Call};
-use super::filter::{filtered, padded, unstable};
+use super::filter::filtered;
 use super::rate::unsegmented;
 use super::{PLACED, by_float, fits, refused, regridded};
 use crate::coords::MAX_INDEX_RUNS;
@@ -143,8 +143,18 @@ impl Patch {
 /// samples; float32 ones are run in float64, as `pass_filter` runs them.
 fn smoothing(length: usize, factor: usize) -> Result<Sections> {
     let designed = design::chebyshev(8, 0.05, 0.8 / factor as f64)?;
-    let sections = Sections::new(designed, true).ok_or_else(|| failed(&unstable()))?;
-    padded(length, sections.edge).map_err(|e| failed(&e))?;
+    let sections = Sections::new(designed, true).ok_or_else(|| {
+        failed(&format!(
+            "no filter is stable for a factor of {factor}; decimate in several steps"
+        ))
+    })?;
+    if length <= sections.edge {
+        let edge = sections.edge;
+        return Err(failed(&format!(
+            "the trace has {length} samples and the filter needs more than {edge}; use a longer \
+             one, or no filter"
+        )));
+    }
     Ok(sections)
 }
 
@@ -152,9 +162,7 @@ fn smoothing(length: usize, factor: usize) -> Result<Sections> {
 /// ends.
 fn weighing(axis: usize, factor: usize) -> Result<Correlation> {
     if factor == 1 {
-        let why = "Invalid cutoff frequency: frequencies must be greater than 0 and less than \
-                   fs/2.";
-        return Err(failed(&refused(Kind::Value, why)));
+        return Err(failed("a factor of 1 keeps every sample; use no filter"));
     }
     let what = format!("The weights of a factor of {factor}");
     fits(factor.checked_mul(20), &what)?;
@@ -177,15 +185,7 @@ fn weighed(data: &Data, pass: &Correlation, factor: usize) -> Result<Data> {
     Data::made(out, float)
 }
 
-/// `_apply_scipy_decimation`'s refusal, for what scipy refuses.
-fn failed(why: &Error) -> Error {
-    let why = match why {
-        Error::Core(e) => e.message(),
-        other => other.to_string(),
-    };
-    let message = format!(
-        "Scipy decimation failed. This can happen for dimensions with few elements. Consider \
-         setting filter_type to False. The raised exception was {why}"
-    );
-    refused(Kind::FilterValue, message)
+/// The refusal of a filter that cannot run (`Kind::FilterValue`).
+fn failed(why: &str) -> Error {
+    refused(Kind::FilterValue, format!("decimate: {why}."))
 }

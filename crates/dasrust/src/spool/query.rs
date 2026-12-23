@@ -13,7 +13,7 @@ use dasrust_core::catalog::view::{CoordMeta, Meta};
 use dasrust_core::error::{Arg, Kind};
 use dasrust_core::relation::defs::Bound;
 use dasrust_core::relation::{Family, Kind as Of};
-use dasrust_core::units::{self, registry::Reads};
+use dasrust_core::units::{self};
 use dasrust_core::values::glob::{self, Glob};
 use dasrust_core::values::num::{NAT, Num};
 use dasrust_core::values::text::{py_float, py_list, py_repr};
@@ -574,7 +574,7 @@ fn spellings(text: &str) -> Option<Vec<String>> {
     if text.contains(['?', '[']) {
         return None;
     }
-    let stored = units::spelled(text, &mut Reads::default())??;
+    let stored = units::spelled(text)??;
     Some(match stored == text {
         true => vec![stored],
         false => vec![text.to_string(), stored],

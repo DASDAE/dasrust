@@ -220,9 +220,8 @@ class TestEngineWindows:
     @pytest.mark.parametrize("step", [8, 1])
     @pytest.mark.parametrize("name", ["max", "min"])
     def test_extremes_of_signed_zeros(self, name, step):
-        """
-        A window whose extreme is zero gives dascore's zero, signed as it
-        is: a window holding zeros of both signs is numpy's.
+        """A window whose extreme is zero, holding zeros of either sign, is
+        the engine's: a zero may have either sign (docs/deviations.md).
         """
 
         def call(p):
@@ -235,17 +234,9 @@ class TestEngineWindows:
         data[2, 40], data[2, 42] = 0.0, -0.0
         data[3, 40], data[3, 42] = -0.0, 0.0
         expected = call(signal(dascore, 300, "float64").new(data=data)).data
-        one_sign = data.copy()
-        one_sign[2:4, 32:48] = sign
-        ours = signal(dasrust, 300, "float64")
-        got, ran = computed(call, ours.new(data=data))
-        assert not ran
-        np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
-        theirs = call(signal(dascore, 300, "float64").new(data=one_sign)).data
-        got, ran = computed(call, ours.new(data=one_sign))
+        got, ran = computed(call, signal(dasrust, 300, "float64").new(data=data))
         assert ran
-        np.testing.assert_array_equal(got, theirs)
-        np.testing.assert_array_equal(np.signbit(got), np.signbit(theirs))
+        np.testing.assert_array_equal(got, expected)
 
     def test_stepped_sum_is_numpys(self):
         """A sum of windows a step apart is numpy's, which sums a few faster."""
@@ -386,7 +377,7 @@ class TestAcrossRows:
 
     @pytest.mark.parametrize("step", [10, 1])
     def test_signed_zeros(self, step):
-        """A zero extreme of a window holding zeros of both signs is numpy's."""
+        """A zero extreme of a window holding zeros of both signs is the engine's."""
 
         def call(p):
             return p.window(distance=16, step=step, samples=True).max()
@@ -395,15 +386,8 @@ class TestAcrossRows:
         data[20, 40], data[22, 40] = 0.0, -0.0
         expected = call(rows(dascore, "float64").new(data=data)).data
         got, ran = computed(call, rows(dasrust, "float64").new(data=data))
-        assert not ran
-        np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
-        data = data.copy()
-        data[22, 40] = 0.0
-        expected = call(rows(dascore, "float64").new(data=data)).data
-        got, ran = computed(call, rows(dasrust, "float64").new(data=data))
         assert ran
         np.testing.assert_array_equal(got, expected)
-        np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
 
     @pytest.mark.parametrize("size, step", [(4, 2), (30, 1)])
     def test_overflow_is_numpys(self, size, step):

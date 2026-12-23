@@ -19,7 +19,6 @@ import dascore
 import h5py
 import numpy as np
 import pandas as pd
-import pint
 import pytest
 from dascore.io.pickle.core import PickleIO
 from dascore.utils.downloader import fetch
@@ -42,192 +41,31 @@ class TestEmpty:
 
 
 class TestUnits:
-    """Unit answers that dascore caches by what the session asked first.
+    """dasrust spells a coordinate's units as it makes it."""
 
-    Off the releases the units core's table is of, dascore answers every
-    unit string, and the answers are its own.
-    """
-
-    on = dasrust._engine.units_core("on")[1]
-
-    @staticmethod
-    def fresh():
-        """Empty dascore's and pint's caches, as a session starts them."""
+    def test_rounded_exponents_keep_their_order(self):
+        """A rounded exponent is spelled in the first order met, which
+        dascore keeps in a cache. Where units in another order were
+        simplified before, dascore, which waits for `unit_str`, spells
+        those first, and dasrust the coordinate's own.
+        """
         units = dascore.units
-        for found in vars(units.get_registry()._cache).values():
-            found.clear()
-        units.get_registry()._base_units_cache.clear()
-        for name in dir(units):
-            getattr(getattr(units, name), "cache_clear", lambda: None)()
-
-    @pytest.mark.parametrize(
-        ("before", "own", "to", "theirs", "fresh"),
-        [
-            (("mm*mile", "cm**2"), "mile*mm", "cm**2", 16093.439999999999, 16093.44),
-            (("0.001 km", "ft"), "m", "ft", 3.280839895013124, 3.2808398950131235),
-        ],
-    )
-    def test_conversion_factors_are_a_first_calls(self, before, own, to, theirs, fresh):
-        """Quantities equal by value, in another order or of another
-        magnitude and unit, reuse an earlier conversion's factors.
-        """
-
-        def converted(dc):
-            self.fresh()
-            dascore.units.conversion_factors(*before)
-            coord = dc.get_coord(data=np.array([1.0]), units=own)
-            return coord.convert_units(to).values[0]
-
-        assert converted(dascore) == theirs
-        assert converted(dasrust) == (fresh if self.on else theirs)
-        self.fresh()
-        assert dascore.units.conversion_factors(own, to)[0] == fresh
-
-    @pytest.mark.parametrize(
-        ("before", "own", "to", "cached"),
-        [
-            (
-                ("m", "12 inch"),
-                "m",
-                "ft",
-                (39.37007874015748, 0.0, 0.08333333333333333),
-            ),
-            (("1.0 min", "s"), "min", "s", (60.0, 0.0, 1.0)),
-        ],
-    )
-    def test_cached_factors_are_an_earlier_calls(self, before, own, to, cached):
-        """After a conversion equal by value, dascore's factors are that
-        one's, of their types; the core's are a first call's.
-        """
-        self.fresh()
-        dascore.units.conversion_factors(*before)
-        theirs = dascore.units.conversion_factors(own, to)
-        self.fresh()
-        first = dascore.units.conversion_factors(own, to)
-        assert repr(theirs) == repr(cached) != repr(first)
-        if self.on:
-            assert repr(dasrust._engine.units_core("factors", own, to)) == repr(
-                (True, first)
-            )
-
-    @pytest.mark.parametrize(
-        ("before", "spells"),
-        [
-            (
-                lambda units: units.get_quantity_str(units.get_quantity("s**(1/3)*m")),
-                False,
-            ),
-            (
-                lambda units: (
-                    units.get_factor_and_unit("s**(1/3)*m", simplify=True),
-                    units._unit_to_str.cache_clear(),
-                ),
-                True,
-            ),
-        ],
-        ids=["spelling", "base units"],
-    )
-    def test_rounded_exponents_keep_their_order(self, before, spells):
-        """A rounded exponent is spelled in the first order dascore met,
-        whether it spelled the units or found their base units first.
-        dasrust spells a coordinate's units as it makes it, where dascore
-        waits for `unit_str`, so with dascore answering, that spelling
-        comes first where `spells`.
-        """
 
         def spelled(dc):
-            self.fresh()
-            before(dascore.units)
+            for found in vars(units.get_registry()._cache).values():
+                found.clear()
+            units.get_registry()._base_units_cache.clear()
+            for name in dir(units):
+                getattr(getattr(units, name), "cache_clear", lambda: None)()
+            units.get_factor_and_unit("s**(1/3)*m", simplify=True)
+            units._unit_to_str.cache_clear()
             coord = dc.get_coord(data=np.array([1.0]), units="m*s**(1/3)")
-            # simplified first, as reading the units' own spelling would
-            # cache it for the simplified units too
-            simplest = coord.simplify_units().unit_str
-            return simplest, coord.unit_str
+            return coord.simplify_units().unit_str, coord.unit_str
 
         first = "s ** 0.3333333333333333 * m ** 1"
         own = "m ** 1 * s ** 0.3333333333333333"
-        self.fresh()
-        fresh = dascore.get_coord(data=np.array([1.0]), units="m*s**(1/3)")
-        assert (fresh.simplify_units().unit_str, fresh.unit_str) == (own, own)
         assert spelled(dascore) == (first, first)
-        assert spelled(dasrust) == ((own, own) if self.on or spells else (first, first))
-
-    LATER = """
-import warnings; warnings.simplefilter("ignore")
-import pint; pint.__version__ = {pint!r}
-import numpy as np
-import dascore.units as du
-import dasrust
-import {lib} as dc
-ureg = du.get_registry()
-dasrust.get_coord(data=np.array([1.0]), units="km/s").convert_units("m/s")
-before = dc.get_coord(data=np.array([1.0]), units={units!r})
-{change}
-def tried(f):
-    try:
-        return f()
-    except Exception as error:
-        return type(error).__name__, [e["msg"] for e in error.errors()]
-print(repr((tried(lambda: {kept}), tried(lambda: {after}))))
-"""
-
-    def later(self, units, change, kept, after) -> list[str]:
-        """What dasrust and dascore give, each in a process of its own under
-        this pint's version, of a coordinate made while the core answers
-        and then `change` made, and of one made after.
-        """
-        out = []
-        for lib in ("dasrust", "dascore"):
-            script = self.LATER.format(
-                lib=lib,
-                pint=pint.__version__,
-                units=units,
-                change=change,
-                kept=kept,
-                after=after,
-            )
-            done = subprocess.run(
-                [sys.executable, "-c", script],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            out.append(done.stdout.strip())
-        return out
-
-    def test_units_keep_the_tables_reading_of_a_made_prefix(self):
-        """A prefixed unit pint makes on first use, its prefix redefined:
-        dascore's coordinate holds the unit pint made then, dasrust's the
-        name, which pint makes again under the new prefix. One made after
-        reads as pint does in both.
-        """
-        ours, theirs = self.later(
-            "qm",
-            'ureg.define("quecto- = 1e-27 = q-")',
-            "before.convert_units('m').values.tolist()",
-            "dc.get_coord(data=np.array([1.0]), units='qs')"
-            ".convert_units('s').values.tolist()",
-        )
-        assert theirs == repr(([1e-30], [1e-27]))
-        assert ours == (repr(([1e-27], [1e-27])) if self.on else theirs)
-
-    def test_units_keep_the_tables_reading_of_a_magnitude(self):
-        """A magnitude setting changed: dascore's coordinate holds the float
-        it made, dasrust's quantity is made again under the setting. Units
-        given after are refused in both, as their quantity has no hash.
-        """
-        ours, theirs = self.later(
-            "m/m",
-            "ureg.force_ndarray = True",
-            "type(before.units.magnitude).__name__",
-            "dc.get_coord(data=np.array([1.0]), units='mm/s')",
-        )
-        refused = (
-            "ValidationError",
-            ["Value error, Units must name a single unit, got 'mm/s'."],
-        )
-        assert theirs == repr(("float", refused))
-        assert ours == (repr(("ndarray", refused)) if self.on else theirs)
+        assert spelled(dasrust) == (own, own)
 
 
 class TestManager:
@@ -318,21 +156,11 @@ class TestIncidental:
 
     def test_no_numpy_warnings_or_validator_input(self):
         """Where dascore warns of overflow and shows its input, dasrust does neither."""
-        before = dasrust.set_integer_wrapping(True)
-        try:
-            made = run(_int8_overflow, dasrust)
-        finally:
-            dasrust.set_integer_wrapping(before)
-        assert isinstance(made.error, ValidationError) and not made.warnings
-        assert "exceeds the int8 range" in str(made.error)
+        made = run(_int8_overflow, dasrust)
+        assert isinstance(made.error, OverflowError) and not made.warnings
         take_ledger()
         both(_int8_overflow)
-        counted = take_ledger()
-        assert counted == {
-            "RuntimeWarning": 1,
-            "ValidationError input": 1,
-            "integer overflow": 1,
-        }
+        assert take_ledger() == {"integer overflow": 1}
 
 
 def _report(path, on_error="warn"):
@@ -1250,32 +1078,14 @@ class TestIntegerOverflow:
     """Integer overflow raises where numpy wraps."""
 
     def test_refused_where_numpy_wraps(self):
-        """The labels wrap in dascore; dasrust refuses, naming the opt-out, and
-        wraps alike inside it.
-        """
-        with pytest.raises(OverflowError, match=r"dasrust.integer_wrapping\(\)"):
+        """The labels wrap in dascore; dasrust refuses and says what to do."""
+        with pytest.raises(OverflowError) as info:
             _shifted_past_int8(dasrust)
+        said = (
+            "add overflows int8; convert the coordinate, with its units, to int64 first"
+        )
+        assert str(info.value) == said
         assert _shifted_past_int8(dascore)[-1] < 0
-        with dasrust.integer_wrapping():
-            wrapped = _shifted_past_int8(dasrust)
-        np.testing.assert_array_equal(wrapped, _shifted_past_int8(dascore))
-        with pytest.raises(OverflowError):
-            _shifted_past_int8(dasrust)
-
-    def test_setting_for_the_process(self):
-        """`set_integer_wrapping` sets it until set back, giving the setting
-        before; the context manager restores whatever was set.
-        """
-        before = dasrust.set_integer_wrapping(True)
-        try:
-            assert not before
-            with dasrust.integer_wrapping(False), pytest.raises(OverflowError):
-                _shifted_past_int8(dasrust)
-            np.testing.assert_array_equal(
-                _shifted_past_int8(dasrust), _shifted_past_int8(dascore)
-            )
-        finally:
-            dasrust.set_integer_wrapping(before)
 
     @pytest.mark.parametrize(
         "labels",
@@ -1286,15 +1096,16 @@ class TestIntegerOverflow:
         ],
     )
     def test_inferred_spacings(self, labels):
-        """The spacings labels infer their grid from overflow too: refused,
-        and as numpy's wrapped ones inside the opt-out.
+        """The spacings labels infer their grid from overflow too, refused;
+        converted to int64 as the error says, they are dascore's.
         """
         with pytest.raises(OverflowError, match="subtract overflows"):
             dasrust.get_coord(data=labels)
-        both(lambda dc: dc.get_coord(data=labels))
+        if labels.dtype != np.int64:
+            both(lambda dc: dc.get_coord(data=labels.astype(np.int64)))
 
-    def test_compared_wrapping(self):
-        """The comparator compares a refusal with dascore's wrap, counted."""
+    def test_counted(self):
+        """The comparator counts a refusal beside dascore's wrap."""
         take_ledger()
         both(_shifted_past_int8)
         assert take_ledger()["integer overflow"] == 1

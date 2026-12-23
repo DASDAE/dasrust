@@ -151,10 +151,8 @@ class TestChained:
         ) == (1, 3)
         np.testing.assert_array_equal(values, call(dascore.spool(shot_file)[0]).data)
 
-    def test_pow_coord_along_distance_is_numpys(self, shot_file):
-        """A curve along distance alone ties with the chain split at it, so it
-        is numpy's: the chain runs twice, the curve bridged between.
-        """
+    def test_pow_coord_along_distance(self, shot_file):
+        """A curve along distance alone is a step of the chain, as one along time."""
 
         def call(patch):
             demeaned = patch.detrend("time", type="constant")
@@ -163,5 +161,5 @@ class TestChained:
         before = dasrust._engine.kernel_counts()
         values = np.asarray(call(dasrust.spool(shot_file)[0]).data)
         after = {k: v - before[k] for k, v in dasrust._engine.kernel_counts().items()}
-        assert (after["runs"], after["computed"], after["bridged"]) == (2, 2, 1)
+        assert (after["runs"], after["computed"], after["bridged"]) == (1, 3, 0)
         np.testing.assert_array_equal(values, call(dascore.spool(shot_file)[0]).data)

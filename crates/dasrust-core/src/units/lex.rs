@@ -35,18 +35,6 @@ pub enum Op {
     Close,
 }
 
-/// Whether two strings' tokens are the same, numbers of one type and value.
-pub fn same(a: &[Token], b: &[Token]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|pair| match pair {
-            (Token::Name(x), Token::Name(y)) => x == y,
-            (Token::Number(x), Token::Number(y)) => x.identical(*y),
-            (Token::Op(x), Token::Op(y)) => x == y,
-            (Token::End, Token::End) => true,
-            _ => false,
-        })
-}
-
 /// The tokens pint evaluates a unit string as; None where the string is
 /// outside the core's subset.
 pub fn tokens(text: &str) -> Option<Vec<Token>> {

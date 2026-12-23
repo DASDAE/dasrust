@@ -2,7 +2,7 @@
 
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::{detect, lanes};
-use dasrust_core::units::{bounds, num::Num, registry::Reads, times};
+use dasrust_core::units::{bounds, num::Num, times};
 
 use super::amount::Amount;
 use super::call::{Arg, Call};
@@ -77,7 +77,7 @@ impl Patch {
         {
             attrs = with_units(&attrs, true, &[units])?;
             // a number in the units scales both means, as dascore's do
-            let number = times(Num::Int(1), units, &mut Reads::default());
+            let number = times(Num::Int(1), units);
             let number = number.ok_or_else(|| pints(units))?.0.float();
             op.scale = (number != 1.0).then_some(number);
         }
@@ -111,7 +111,7 @@ fn exceeds(long: &Amount, short: &Amount) -> Result<bool> {
     let ((high, of), (low, to)) = (long.parts(), short.parts());
     let (high, low) = match (of, to) {
         (Some(of), Some(to)) if of != to => {
-            let read = bounds::converted((high, of), Some(to), &mut Reads::default());
+            let read = bounds::converted((high, of), Some(to));
             (read.ok_or_else(|| pints(of))??, low)
         }
         (Some(of), None) => (beside(high, of, low)?, low),
@@ -127,20 +127,13 @@ fn exceeds(long: &Amount, short: &Amount) -> Result<bool> {
 /// A number of units as pint compares it with a plain one: of no dimension,
 /// or with none or NaN, which are the same in any units.
 fn beside(number: Num, units: &str, plain: Num) -> Result<Num> {
-    let read = bounds::converted(
-        (number, units),
-        Some("dimensionless"),
-        &mut Reads::default(),
-    );
+    let read = bounds::converted((number, units), Some("dimensionless"));
     read.ok_or_else(|| pints(units))?.or_else(|_| {
         if plain.float() == 0.0 || plain.float().is_nan() {
             return Ok(number);
         }
-        let class = match plain {
-            Num::Int(_) => "int",
-            Num::Float(_) => "float",
-        };
-        let message = format!("Cannot compare PlainQuantity and <class '{class}'>");
+        let message =
+            "stalta: one window has units and the other has none; give both the same way.";
         Err(refused(Kind::Value, message))
     })
 }

@@ -3,8 +3,8 @@ The engine's K7 smoothing: `median_filter`, `hampel_filter`,
 `gaussian_filter`, `savgol_filter` and `notch_filter`.
 Each gives dascore's result bit for bit, float32 and float64, on every
 view, a zero's sign included, but `savgol_filter`'s refitted ends in its
-default mode (within the bound in `docs/deviations.md`); chained, in one
-engine call.
+default mode (within the bound in `docs/deviations.md`) and the sign of a
+zero in the approximate `hampel_filter`; chained, in one engine call.
 """
 
 import dascore
@@ -135,7 +135,7 @@ class TestExact:
         matches(call, deep(dascore), deep(dasrust))
 
     def test_sobel_is_scipys(self):
-        """The Sobel gradient's two short correlations lose to scipy's at one thread."""
+        """The Sobel gradient is scipy's, which is as quick."""
         call = lambda p: p.sobel_filter("time")  # noqa: E731
         matches(call, record(dascore, "float64"), record(dasrust, "float64"), run=False)
 
@@ -160,13 +160,13 @@ class TestHampel:
         ours = shape(record(dasrust, dtype, zeros=False))
         matches(HAMPEL[name], theirs, ours)
 
-    def test_a_zero_median_is_dascores(self):
-        """An outlier replaced by a zero median: its sign is bottleneck's to pick."""
+    def test_a_zero_median(self):
+        """An outlier replaced by a zero median, which may have either sign."""
         call = HAMPEL["hampel_time"]
         expected = outcome(call, record(dascore, "float64"))
         got, ran = computed(call, record(dasrust, "float64"))
-        assert not ran
-        np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
+        assert ran
+        np.testing.assert_array_equal(got, expected)
 
 
 class TestFitted:
@@ -219,15 +219,6 @@ class TestFitted:
             pytest.skip("the engine's")
         matches(call, record(dascore, dtype), record(dasrust, dtype), run=False)
 
-    def test_huge_windows_are_scipys(self):
-        """Samples near the float's limit overflow scipy's fit, as it reports."""
-        data = np.full((20, 200), 1e308)
-        call = FITTED["savgol_1"]
-        expected = call(record(dascore, "float64").new(data=data)).data
-        got, ran = computed(call, record(dasrust, "float64").new(data=data))
-        assert not ran and np.isinf(expected).any()
-        np.testing.assert_array_equal(got, expected)
-
     def test_long_windows_are_scipys(self):
         """A window longer than the lane raises scipy's error."""
         call = lambda p: p.savgol_filter(polyorder=2, distance=31, **S)  # noqa: E731
@@ -277,12 +268,9 @@ class TestChained:
         np.testing.assert_array_equal(values, expected)
 
     @pytest.mark.parametrize("mode", ["reflect", "nearest", "constant", "wrap"])
-    def test_sobel_along_distance(self, record_file, mode):
-        """The Sobel gradient along distance chains, bit for bit; along time
-        (the last axis) it is scipy's, the chain split at it, as it lost there.
-        """
-        steps = {"distance": (1, 3, 0), "time": (2, 2, 1)}
-        for dim, counts in steps.items():
+    def test_sobel_splits_the_chain(self, record_file, mode):
+        """The Sobel gradient is scipy's, the chain split at it."""
+        for dim in ("distance", "time"):
 
             def call(patch):
                 demeaned = patch.detrend("time", type="constant")
@@ -293,7 +281,7 @@ class TestChained:
             after = {
                 k: v - before[k] for k, v in dasrust._engine.kernel_counts().items()
             }
-            assert (after["runs"], after["computed"], after["bridged"]) == counts
+            assert (after["runs"], after["computed"], after["bridged"]) == (2, 2, 1)
             expected = call(dascore.spool(record_file)[0]).data
             assert values.dtype == expected.dtype
             np.testing.assert_array_equal(values, expected)

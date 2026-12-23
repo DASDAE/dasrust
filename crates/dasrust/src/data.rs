@@ -267,7 +267,7 @@ impl Drop for Step {
     }
 }
 
-/// The array a step keeps: of a window of a larger one a copy, which lets
+/// The array to keep: of a window of a larger one a copy, which lets
 /// the larger go. Its axes lie in memory in the order they did, which the
 /// kernels' sums follow, so that they add up to the same.
 fn compact(dense: &Dense, dtype: &CoordDType) -> Result<Dense> {
@@ -546,16 +546,14 @@ impl Data {
 
     /// The samples as the kernels take them: float32 and float64 where they
     /// lie, unless they share bytes (a broadcast), and integers and bools
-    /// as float64, as numpy promotes them. Refused for any other. Lazy
-    /// samples are read for the caller alone, and these data stay lazy.
+    /// as float64, as numpy promotes them. Refused for any other.
     pub(crate) fn floats(&self) -> Result<(Dense, Float)> {
         let float = self.float()?;
-        let read = self.apart()?;
         let dense = match &self.dtype().dtype {
-            DType::Float(FloatTy::F32) => read.distinct::<f32>()?,
-            DType::Float(FloatTy::F64) => read.distinct::<f64>()?,
+            DType::Float(FloatTy::F32) => self.distinct::<f32>()?,
+            DType::Float(FloatTy::F64) => self.distinct::<f64>()?,
             DType::Bool => {
-                let held = lanes::view::<u8>(read.loaded()?);
+                let held = lanes::view::<u8>(self.loaded()?);
                 // any byte but zero is true
                 let out = held.map(|x| lanes::dense_of(x.mapv(|b| (b != 0) as u8 as f64)));
                 out.ok_or_else(|| outside("Samples"))?
@@ -563,7 +561,7 @@ impl Data {
             held => by_number!(held, T => {
                 // the arm for f64, taken above, casts it to itself
                 #[allow(clippy::unnecessary_cast)]
-                let out = read.view::<T>()?.mapv(|v| v as f64);
+                let out = self.view::<T>()?.mapv(|v| v as f64);
                 lanes::dense_of(out)
             }, _ => unreachable!("samples `float` takes")),
         };
@@ -571,10 +569,10 @@ impl Data {
     }
 
     /// These data in memory, read into a cache of their own where they are
-    /// lazy, so a patch, and the spool it is of, does not keep what one
-    /// operation read. What a step makes is kept, for as long as a patch
-    /// holds it: it is the step's work, not a read, that would be repeated.
-    pub(crate) fn apart(&self) -> Result<Data> {
+    /// lazy, so a step on the lazy backend lets go of what it read. What a
+    /// step makes is kept, for as long as a patch holds it: it is the step's
+    /// work, not a read, that would be repeated.
+    fn apart(&self) -> Result<Data> {
         if self.is_loaded() || matches!(self.origin, Origin::Step(_)) {
             self.load()?;
             return Ok(self.clone());
@@ -659,13 +657,11 @@ impl Data {
         match self.backend {
             Backend::Memory => {
                 let made = stated(run(self)?, &shape, &dtype)?.on(Backend::Memory);
-                if made.is_pending() {
-                    made.load()?;
-                }
+                made.load()?;
                 Ok(made)
             }
             Backend::Lazy => {
-                let work = Work::run(move |data| run(&data[0]));
+                let work = Work::run(move |data| run(&data[0].apart()?));
                 Ok(Data::pending(
                     name,
                     vec![self.clone()],
@@ -765,12 +761,8 @@ impl Data {
             })
         }
         match self.dtype() {
-            dtype if *dtype == native::<Complex<f32>>() => {
-                Ok((held::<f32>(&self.apart()?)?, Float::C64))
-            }
-            dtype if *dtype == native::<Complex<f64>>() => {
-                Ok((held::<f64>(&self.apart()?)?, Float::C128))
-            }
+            dtype if *dtype == native::<Complex<f32>>() => Ok((held::<f32>(self)?, Float::C64)),
+            dtype if *dtype == native::<Complex<f64>>() => Ok((held::<f64>(self)?, Float::C128)),
             _ => self.floats(),
         }
     }
@@ -939,8 +931,10 @@ impl Data {
     }
 
     /// The samples within `spans`, one `start..stop` per axis: the recipe
-    /// sliced, and the array in memory viewed again, not copied. Of those a
-    /// step is still to make, the part of them copied, once it has run.
+    /// sliced, and the array in memory viewed again, not copied. Of an array
+    /// read from a file, a copy, so that a window kept does not hold the
+    /// file's samples; of those a step is still to make, the part of them
+    /// copied, once it has run.
     pub(crate) fn sliced(&self, spans: &[(usize, usize)]) -> Result<Data> {
         let windows: Vec<(i64, i64)> = spans.iter().map(|&(a, z)| (a as i64, z as i64)).collect();
         let shape: Vec<usize> = spans.iter().map(|(a, z)| z - a).collect();
@@ -952,7 +946,10 @@ impl Data {
             .loaded
             .dense
             .get()
-            .map(|d| dense_window(d, spans))
+            .map(|d| match (dense_window(d, spans)?, &self.readers) {
+                (window, Some(_)) => compact(&window, self.dtype()),
+                (window, None) => Ok(window),
+            })
             .transpose()?;
         Ok(Data {
             stored: self.stored.as_ref().map(|s| s.sliced(spans)),
@@ -1469,6 +1466,22 @@ mod tests {
         assert_eq!(listed(view.view()), [6, 7, 10, 11]);
         let whole = data.view::<i32>().unwrap();
         assert_eq!(view.as_ptr(), &whole[[1, 2]] as *const i32);
+    }
+
+    #[cfg(feature = "readers")]
+    #[test]
+    fn a_window_of_a_file_does_not_hold_the_file() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/data/mseed_small.mseed"
+        );
+        let data = crate::read(path).unwrap().remove(0).data().clone();
+        data.load().unwrap();
+        let spans = [(0, data.shape()[0]), (3, 9)];
+        let window = data.sliced(&spans).unwrap();
+        let held = window.loaded().unwrap();
+        assert_eq!(held.buffer().len(), held.size() * held.itemsize());
+        assert!(held.buffer().len() < data.loaded().unwrap().buffer().len());
     }
 
     #[test]

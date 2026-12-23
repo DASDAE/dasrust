@@ -3,9 +3,7 @@
 //! deviations from it (a zero read as the float's epsilon), and each sample
 //! whose deviation over that is past the threshold replaced by its median,
 //! each operation numpy's in the data's float, so the results are dascore's
-//! bit for bit. Where dascore's moving median is bottleneck's, whose heaps
-//! choose among zeros of both signs their own way, an outlier replaced by a
-//! zero median is dascore's to replace.
+//! bit for bit but for the sign of a zero.
 
 use ndarray::{ArrayD, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis, Zip};
 
@@ -119,9 +117,6 @@ impl Hampel {
         let mut out: ArrayD<T> = laid(x.shape(), &order);
         let (eps, narrow) = (T::epsilon(), T::narrow(self.threshold));
         let (wide, threshold) = (self.wide, self.threshold);
-        // bottleneck's heaps pick among zeros of both signs their own way
-        let signed = matches!(self.medians, Medians::Separable { trailing: true, .. });
-        let mut unsure = false;
         let (med, deviation, mad) = (
             med.as_slice().expect("C-ordered medians"),
             deviation.as_slice().expect("C-ordered deviations"),
@@ -135,11 +130,10 @@ impl Hampel {
                     true => ratio.wide() > threshold,
                     false => ratio > narrow,
                 };
-                unsure |= outlier && signed && m == T::zero();
                 *o = if outlier { m } else { v };
             },
         );
-        (!unsure).then_some(out)
+        Some(out)
     }
 }
 
@@ -216,8 +210,7 @@ fn trailing_columns<T: Sample>(mut block: ndarray::ArrayViewMut2<'_, T>, size: u
 /// The median of the window of `size` ending at sample `e` (the first ones
 /// short), `window` holding the one ending at `e - 1` sorted and taking
 /// sample `e` in: the middle sample, or the two middle ones' mean in
-/// float64 (a zero's sign aside, which `despiked` leaves to dascore where
-/// it shows).
+/// float64.
 fn moved(window: &mut [f64], e: usize, size: usize, sample: impl Fn(usize) -> f64) -> f64 {
     let v = sample(e);
     let c = (e + 1).min(size);

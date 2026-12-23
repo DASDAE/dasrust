@@ -78,27 +78,6 @@ fn factors<T: Sample>(step: f64, cycles: &[f64], size: usize) -> Vec<Complex<T>>
         .collect()
 }
 
-/// Which values hold their bound: zeros, or values with one far enough
-/// above the normal floats that rounding among the subnormals is no part
-/// of it. Each value is told, with no running maximum, so the loops that
-/// tell it stay vector code.
-#[derive(Clone, Copy, Default)]
-struct Floor {
-    above: bool,
-    nonzero: bool,
-}
-
-impl Floor {
-    fn tell<T: Sample>(&mut self, v: T) {
-        self.above |= v.abs() >= T::min_positive_value() / T::epsilon();
-        self.nonzero |= v != T::zero();
-    }
-
-    fn holds(self) -> bool {
-        self.above || !self.nonzero
-    }
-}
-
 /// A complex number's reciprocal, scaled by its magnitude so that neither
 /// its square nor the quotient leaves the floats where the reciprocal does
 /// not.
@@ -176,8 +155,7 @@ impl Stft {
     }
 
     /// The windows' spectra; None where a sample or a bin is not finite
-    /// (numpy's to take by its rules), or where a window's bins lie among
-    /// the subnormal floats, whose rounding the bound does not hold.
+    /// (numpy's to take by its rules).
     pub fn of<T: Sample + FftNum>(&self, x: &ArrayViewD<'_, T>) -> Option<Dense> {
         if !self.fits(x.shape()) || !all_finite(x) {
             return None;
@@ -225,14 +203,10 @@ impl Stft {
                     // the transform writes over its input
                     input[tiles.size..].fill(T::zero());
                     (forward.process_with_scratch(input, spectrum, scratch)).expect("the lengths");
-                    let mut floor = Floor::default();
                     for (c, f) in spectrum.iter_mut().zip(&factors) {
                         *c = *c * *f;
                         ok &= finite(c);
-                        floor.tell(c.re);
-                        floor.tell(c.im);
                     }
-                    ok &= floor.holds();
                 }
                 if !ok {
                     declined.store(true, Relaxed);
@@ -324,7 +298,7 @@ impl Istft {
     }
 
     /// The lanes blended back; None where a bin or a sample made is not
-    /// finite, or a lane's windows lie among the subnormal floats.
+    /// finite.
     pub fn of<T: Sample + FftNum>(&self, x: &ArrayViewD<'_, Complex<T>>) -> Option<Dense> {
         if !self.fits(x.shape()) {
             return None;
@@ -420,11 +394,6 @@ impl Istft {
                 for (t, &v) in tile.iter_mut().zip(&made[..size]) {
                     *t = v * norm;
                 }
-            }
-            let mut floor = Floor::default();
-            tiled.iter().for_each(|&v| floor.tell(v));
-            if !any && !floor.holds() {
-                return declined.store(true, Relaxed);
             }
             summed.fill(T::zero());
             for &(k, place) in &turns {

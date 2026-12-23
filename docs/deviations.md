@@ -101,36 +101,11 @@ Tests: `tests/core/test_deviations.py::TestPast64Bits`.
 
 ## Units
 
-The first two come from caches pint and dascore keep. Writing to those caches directly (pint's `_cache` and `_base_units_cache`, dascore's `lru_cache`s) is unsupported: the units core never reads them.
-
-### A conversion's factors are its own
-
-Converting a coordinate takes the factors pint gives a session's first call for those units (`docs/design/units.md` §6). dascore caches factors by value: its `_get_conversion_factors` by the two quantities, which compare by value, so any earlier conversion between quantities equal by value answers a later one. That includes units in another order, or another magnitude and unit of the same size. pint caches root units by the quotient of the two units, a container that ignores order. The earlier factors can differ in the last place, or in type:
-
-- After `conversion_factors("mm*mile", "cm**2")`, a coordinate in `mile*mm` converts to `cm**2` by 16093.439999999999 in dascore and by 16093.44 in dasrust, as dascore's first conversion of it gives.
-- After `conversion_factors("0.001 km", "ft")`, a coordinate in `m` converts to `ft` by 3.280839895013124 in dascore and by 3.2808398950131235 in dasrust.
-- After `conversion_factors("m", "12 inch")`, dascore's factors from `m` to `ft` are `(39.37007874015748, 0.0, 0.08333333333333333)`, and dasrust's `(3.2808398950131235, 0.0, 1.0)`. After `("1.0 min", "s")`, dascore's from `min` to `s` are floats, `(60.0, 0.0, 1.0)`, and dasrust's are `(60, 0, 1.0)`.
-
-Integer factors stay ints where a first call gives ints, and floats where it gives floats.
-
-Test: `tests/core/test_deviations.py::TestUnits::test_conversion_factors_are_a_first_calls`.
-
 ### A rounded exponent is spelled in the units' own order
 
-Units whose exponent the six-digit format would round are spelled term by term, in the order the units hold their terms. dascore takes that order from caches keyed by unit, which ignore order, so the first order a session meets wins for every later order of the same units. Two caches do this. dascore caches each spelling: after `s**(1/3)*m` is spelled, a coordinate in `m*s**(1/3)` reads `s ** 0.3333333333333333 * m ** 1` in dascore. pint caches each unit's base units: after `get_factor_and_unit("s**(1/3)*m", simplify=True)`, `simplify_units()` of a coordinate in `m*s**(1/3)` gives the same in dascore, even with the spelling cache emptied. dasrust gives `m ** 1 * s ** 0.3333333333333333` for both, as dascore spells it first.
+Units whose exponent the six-digit format would round are spelled term by term, in the order the units hold their terms. dascore caches each spelling by unit, which ignores order, so the first order a session spells wins. dasrust spells a coordinate's units as it makes it, where dascore waits for `unit_str`. So after `get_factor_and_unit("s**(1/3)*m", simplify=True)`, a coordinate in `m*s**(1/3)` and its `simplify_units()` read `s ** 0.3333333333333333 * m ** 1` in dascore and `m ** 1 * s ** 0.3333333333333333` in dasrust.
 
 Test: `tests/core/test_deviations.py::TestUnits::test_rounded_exponents_keep_their_order`.
-
-### Units keep the table's reading through a later registry change
-
-A coordinate made while the units core answered keeps its units as the table read them when it was made. Where a later change to dascore's registry or its settings would read them otherwise, their quantity is made again from the table's reading, by the units' names (`docs/design/units.md` §1). dascore keeps the quantity object it made, so the two differ where pint would make a definition only on first use, or apply changed magnitude settings, at that later point:
-
-- A prefixed unit pint makes on first use, its prefix redefined. After `get_coord(units="qm")` and `define("quecto- = 1e-27 = q-")`, dascore's coordinate holds the `quectometer` pint made as it read `qm`, under the old prefix, and converts to `m` by 1e-30. dasrust's names `quectometer`, which pint then makes under the new prefix, and converts by 1e-27.
-- A magnitude setting. After `get_coord(units="m/m")` and `ureg.force_ndarray = True`, dascore's `units.magnitude` is the float it made, and dasrust's an array.
-
-Coordinates made after the change, and every later one, read their units through pint and hold its quantity, as dascore does: a coordinate in `qs` made after the prefix's change converts by 1e-27 in both, and with `force_ndarray` set, both refuse units given to a coordinate ("Units must name a single unit").
-
-Tests: `tests/core/test_deviations.py::TestUnits::test_units_keep_the_tables_reading_of_a_made_prefix`, `tests/core/test_deviations.py::TestUnits::test_units_keep_the_tables_reading_of_a_magnitude`.
 
 ## Coordinate managers
 
@@ -184,7 +159,7 @@ The `dasrust` crate (`docs/design/rust-api.md`) gives dascore's answers to a Rus
 
 ### `update_attrs` takes values unvalidated
 
-`Patch::update_attrs` keeps each value as given, where dascore validates the attrs: `tag=5` stays an int, which dascore refuses. It spells `data_units` through the units core, as dascore does (`m/s` is held as `m / s`, and its id encodes the quantity dascore reads), but keeps as given the units the core leaves to pint, such as `2 m`, and those pint cannot hash, such as `kg**-200`, which dascore refuses. Its id holds those as text. It finds the units changed as dascore does, where their spellings differ or, spelled alike, their quantities do (`nmile`, a nanomile, is spelled `nmi`, a nautical mile). Where the units given are the units held as a quantity but spelled otherwise (`Hz`, then `1/s`), dascore's `update_attrs` finds no change, and the patch it builds stamps the id dascore's `update` derives over the whole attrs; the Rust API stamps update_attrs's. Units the core leaves to pint compare as text: `degC` given where `°C` is held is a change here and none in dascore. It does not warn of names that are coordinates'. The Rust API has no attrs model.
+`Patch::update_attrs` keeps each value as given, where dascore validates the attrs: `tag=5` stays an int, which dascore refuses. It spells `data_units` through the units core, as dascore does (`m/s` is held as `m / s`, and its id encodes the quantity dascore reads), but keeps as given the units the core leaves to pint, such as `2 m`. Its id holds those as text. It finds the units changed as dascore does, where their spellings differ or, spelled alike, their quantities do (`nmile`, a nanomile, is spelled `nmi`, a nautical mile). Where the units given are the units held as a quantity but spelled otherwise (`Hz`, then `1/s`), dascore's `update_attrs` finds no change, and the patch it builds stamps the id dascore's `update` derives over the whole attrs; the Rust API stamps update_attrs's. Units the core leaves to pint compare as text: `degC` given where `°C` is held is a change here and none in dascore. It does not warn of names that are coordinates'. The Rust API has no attrs model.
 
 Tests: `tests/rust_api/test_patch.py::TestDeviations::test_update_attrs_takes_values_unvalidated`, `test_units_spelled_otherwise_stamp_update_attrs` and `test_units_left_to_pint_change_as_text`.
 
@@ -302,35 +277,29 @@ Text on a spool's text coordinate keeps the members whose coordinate holds a lab
 
 Tests: `tests/rust_api/test_spool.py::TestDeviations::test_text_selects_a_spools_text_coordinates`, `tests/rust_api/test_spool.py::TestDeviations::test_rows_of_several_labels_are_trimmed`, `tests/rust_api/test_spool.py::TestDeviations::test_read_traces_select_by_their_codes`, and `crates/dasrust/tests/spool.rs::text_selects_text_coordinates_by_one_glob_rule`, `crates/dasrust/tests/spool.rs::rows_of_several_labels_are_trimmed_to_those_matching`.
 
-### A directory format is walked into until dasrust indexes it
+### A directory format is walked into
 
-dascore reads a Zarr store or an XMLBinary folder as one source. No native kernel reads a directory, so the Rust API's build or update of an index walks into one it finds no row of as any folder: a file in it a kernel reads is a member, and the others are listed in `skipped()`. Once dasrust's update has indexed it as one source, the Rust API leaves that row as it stands and lists the store in `skipped()`: as needing dascore's reader, or, where it gave no patch, as one source that held none.
+dascore reads a Zarr store or an XMLBinary folder as one source. No native kernel reads a directory, so the Rust API's build or update of an index walks into one it finds no row of as any folder: a file in it a kernel reads is a member, and the others are listed in `skipped()`.
 
-Tests: `tests/rust_api/test_index.py::TestDeviations::test_a_directory_format_is_walked`, and `TestPythonRows::test_a_folder_dasrust_indexed_whole_and_unread_is_kept`.
+Test: `tests/rust_api/test_index.py::TestDeviations::test_a_directory_format_is_walked`.
 
 ### Files only dascore reads are skipped
 
-A file dascore reads and no native kernel does (DASDAE, whose decoder is not run yet, a format with no kernel, a file a kernel declines or dascore alone decides) gives a directory spool no member; `skipped()` lists it, with why. A row dasrust's update made of one is not shown to the Rust API: the index records which sources a native kernel read (`sources.native`), so a file of a format a kernel reads that dasrust read with dascore's reader is skipped ("it was read by dascore's reader").
+A file dascore reads and no native kernel does (DASDAE, whose decoder is not run yet, a format with no kernel, a file a kernel declines or dascore alone decides) gives a directory spool no member; `skipped()` lists it, with why.
 
-Test: `tests/rust_api/test_index.py::TestDeviations::test_files_only_dascore_reads_are_skipped`, `TestPythonRows::test_rows_of_formats_read_natively_are_members` and `::test_rows_dascore_read_are_skipped`, and `TestSchema::test_the_index_dasrust_0_0_1_wrote`.
+Test: `tests/rust_api/test_index.py::TestDeviations::test_files_only_dascore_reads_are_skipped`.
 
-### Raw attrs select as read until dasrust updates them
+### Raw attrs select as read
 
-dascore's spool selects every file's attrs as its reader validated them. A Rust build or update of an index indexes the attrs of a format whose read gives them raw (each but MiniSEED, SAC and the `PatchAttrs` formats) as read, provisional, so a select on them, the Rust API's or dasrust's spool's before its update, can keep other rows than dasrust's update gives (on the registry, `gauge_length=(0, 20)` keeps fewer) until that update replaces those rows with validated ones; from then on both select alike.
+dascore's spool selects every file's attrs as its reader validated them. The Rust API's index holds the attrs of a format whose read gives them raw (each but MiniSEED, SAC and the `PatchAttrs` formats) as read, so a select on them can keep other rows than dasrust's spool does (on the registry, `gauge_length=(0, 20)` keeps fewer).
 
-Tests: `tests/rust_api/test_index.py::TestDeviations::test_raw_attrs_select_as_read_until_updated`, and `TestAsItStands::test_a_read_sees_what_the_rust_api_shows`.
-
-### A spool shows what the Rust API left until its update
-
-dascore's `spool(dir)` reads an index that exists as it stands, and scans no file until `update()`; so does dasrust's, an index existing where either library's first update finished (`meta_data.last_indexed_ns`, or the Rust API's `native_indexed_ns`). An index the Rust API built or added to holds rows dascore's update would not make, which dasrust's spool shows as the Rust API's spool shows them until its `update()` reads those sources again: the rows of files whose reads gave raw attrs, or of a format not proven, with their attrs as read (columns dascore's contents would not hold, and selects keeping the rows the Rust API's keep), and no row of a file only dascore reads, such as a DASDAE file, which `get_unread_sources()` lists. The update reads those sources and only those, every file where the Rust API built the index, and the index is then the one dasrust alone makes, its columns in the same order. A read-only spool of an index file reads one the Rust API built.
-
-Tests: `tests/rust_api/test_index.py::TestAsItStands`, and `TestPythonAfterRust`.
+Test: `tests/rust_api/test_index.py::TestDeviations::test_raw_attrs_select_as_read`.
 
 ### An open reads under the decode its index records
 
-dascore's `spool(dir)` under a `max_shift` or snap other than the one its index was scanned with warns, clears the index and scans every file again. The Rust API's `Spool::open(dir)` reads under the decode the index records instead, and `update` too, so neither clears an index dasrust's Python built under another `max_shift` or a snap: a file an update adds is read under that `max_shift`, and under a snap no native kernel reads under it reads no file, leaving the new ones unread for dasrust's Python, and the spool skips the rows dascore's readers made. A decode given (`Open::decode`) that the index does not record is refused (`Error::Decode`), the index left as it is: an open writes nothing to an index that exists. An update is refused the same way, writing nothing, where another update scanned the index again under another decode since the spool was opened.
+dascore's `spool(dir)` under a `max_shift` or snap other than the one its index was scanned with warns, clears the index and scans every file again. The Rust API's `Spool::open(dir)` reads under the decode the index records instead, and `update` too, so neither clears an index built under another `max_shift`: a file an update adds is read under that one. A decode given (`Open::decode`) that the index does not record is refused (`Error::Decode`), the index left as it is: an open writes nothing to an index that exists. An update is refused the same way, writing nothing, where another update scanned the index again under another decode since the spool was opened.
 
-Tests: `tests/rust_api/test_index.py::TestDecode`, `crates/dasrust/tests/index.rs`'s `an_index_is_read_under_the_decode_it_records` and `an_update_keeps_the_decode_the_open_adopted`, `crates/dasrust/src/index/mod.rs`'s `an_open_of_an_index_that_exists_writes_nothing`, `an_update_keeps_the_snap_adopted_at_the_open` and `an_update_after_another_changed_the_decode_is_refused`, and `crates/dasrust-core/src/index/update.rs`'s `an_update_overtaken_under_another_decode_writes_nothing`.
+Tests: `crates/dasrust/tests/index.rs`'s `an_index_is_read_under_the_decode_it_records` and `an_update_keeps_the_decode_the_open_adopted`, `crates/dasrust/src/index/mod.rs`'s `an_open_of_an_index_that_exists_writes_nothing` and `an_update_after_another_changed_the_decode_is_refused`, and `crates/dasrust-core/src/index/update.rs`'s `an_update_overtaken_under_another_decode_writes_nothing`.
 
 ### A directory's warnings go unsaid
 
@@ -367,8 +336,6 @@ As in dascore, with a bound and without:
 - A joined member drops its first sample if that lies 0.2 to 0.28 steps past the end before it and its steps are some per cents smaller; under a wider `tolerance`, also if it lies further.
 - A second merge can drop a sample where steps differ by per cents, as it goes by the labels that the first one moved. Merge all pieces in one call.
 - float32 labels are known to four units in their last place. At 65 km and 0.25 m a channel these are an eighth of a step, so a member's first sample is dropped up to 0.33 steps past the end before it. In the millions they may be whole steps: samples that two patches hold may come out twice, and labels be moved by a step or more.
-
-`Spool::label_shifts` gives how far labels were moved, as the `shift` of dascore's chunk plan does of each member.
 
 Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch`, `::a_max_drift_holds_for_any_members`, `::sections_of_other_spacings_stay_apart`, `::merging_again_keeps_every_channel_once`, `::channels_held_twice_are_kept_once_where_spacings_differ`, `::a_bound_loses_no_sample` and `::a_tolerance_needs_a_max_drift_along_a_cable`; `crates/dasrust/tests/merge_random.rs`.
 
@@ -516,6 +483,8 @@ Test: `tests/rust_api/test_process.py::TestTaper::test_shuffled_labels`.
 By the weights, the two are within 5 epsilons of float32 times the root of their number (20 times the factor, and one).
 
 scipy pads the weights with zeros, so one sample of its result may read a sample by a weight of zero, and is NaN where that one is NaN or infinite. The Rust API sums only the weights there are, so such a sample is the sum of the others.
+
+Where the filter cannot run, as on a trace too short for it, the error (`Kind::FilterValue`) says so in the Rust API's words, not scipy's. So does the one of `stalta` for one window with units and one without.
 
 Tests: `tests/rust_api/test_process.py::TestDecimate::test_scipys_designs`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestDecimate::test_single_samples_are_filtered_in_float64`; `tests/rust_api/test_process.py::TestDecimate::test_a_missing_sample_reaches_its_weights`.
 
@@ -695,15 +664,17 @@ Test: `tests/core/test_deviations.py::TestIncidental`.
 
 ### Integer overflow raises
 
-numpy wraps integer arithmetic past its type, silently on arrays and with a RuntimeWarning on scalars, and dascore computes on the wrapped values. dasrust raises OverflowError instead ("add overflows int8; dasrust.integer_wrapping() wraps it as numpy does") wherever it computes on numbers as numpy would: a coordinate's start, stop and step, the spacings it infers its grid from (`np.diff` of its labels), its labels shifted by `update`, relative selections, and durations scaled by floats past int64 (which numpy makes NaT). Times added, subtracted or multiplied by integers past int64 raise numpy's own OverflowError ("Overflow in datetime64 + timedelta64 addition") in both, wrapping or not. `with dasrust.integer_wrapping(): ...` restores numpy's wrapping for a block of code, the way to opt out; `dasrust.set_integer_wrapping(True)` sets it for the process (decided 2026-11-23). The boundary comparator runs a call dasrust refused this way again inside the opt-out, and compares that with dascore's outcome, counting the refusal in its ledger.
+numpy wraps integer arithmetic past its type, silently on arrays and with a RuntimeWarning on scalars, and dascore computes on the wrapped values. dasrust raises OverflowError instead ("add overflows int8; convert the coordinate, with its units, to int64 first"; `coord.update(data=coord.data.astype("int64"))` keeps the units, where an array given to `update_coords` has none) wherever it computes on numbers as numpy would: a coordinate's start, stop and step, the spacings it infers its grid from (`np.diff` of its labels), its labels shifted by `update`, relative selections, and durations scaled by floats past int64 (which numpy makes NaT). Times added, subtracted or multiplied by integers past int64 raise numpy's own OverflowError ("Overflow in datetime64 + timedelta64 addition") in both. The boundary comparator counts such a refusal in its ledger and does not compare it with dascore's wrapped result.
 
 Test: `tests/core/test_deviations.py::TestIntegerOverflow`.
 
-### A native read's warnings repeat under the default filter
+### A native read's warnings come from the caller's line, and repeat
 
-A file a kernel reads gives the warnings dascore's reader would, held while it is read and given afterwards: one Python issued from where Python recorded it, into that module's registry; the SEG-Y kernel's date warning from the line of dascore's `_get_time_from_header` that issues it; a snap warning from the first frame outside dascore and dasrust, where dascore gives its own from the first frame outside dascore (which, for a spool made through its `singledispatch`, is a frame of `functools`). A warning dascore issues through a helper with a `stacklevel` is recorded at the frame that called into the engine, so a filter on dascore's module misses it there. The warnings are held under `catch_warnings`, and each change to the filters makes Python forget what every registry holds, so under the default filter a repeat that dascore's registry would hold back is shown again: nine reads, scans and spool loads of one undated SEG-Y file give its warning 12 times, dascore 5 times. Catching them without changing the filters (at `warnings._showwarnmsg`) would keep the registries, but is not safe across threads or under a `catch_warnings` nested in the held call (the lead, 2026-11-28: keep this logged). Under "always", "error" and "ignore" they agree. One Python issued is given under the module loaded from its file, so a filter on the module that issued it judges it there; a warning issued under another module's name (`warnings.warn_explicit(module=...)`, or code run from a string) is given under its file's module, or none, and a filter on the name it was issued under misses it.
+A file a kernel reads gives the warnings dascore's reader would, with their class and text, at the first line outside dascore and dasrust. dascore gives some of them from a line of its own, as the one of a SEG-Y file with no valid date, so a filter on dascore's module catches them there and not here; one on the text catches both.
 
-Tests: `tests/io/test_segy.py::TestWarnings` (`test_where`, `test_snap_where`, `test_repeats`), `tests/core/test_thread_and_warning_fixes.py::test_a_module_filter_on_a_held_warning`.
+They are held under `catch_warnings` while the file is read and given afterwards, and each change to the filters makes Python forget what it has shown, so under the default filter a repeat that dascore would hold back is shown again: three rounds of a scan, a read and a spool load of one undated SEG-Y file give its warning 12 times, dascore 4 times. Catching them without changing the filters (at `warnings._showwarnmsg`) is not safe across threads or under a `catch_warnings` nested in the held call. Under "always", "error" and "ignore" they agree.
+
+Tests: `tests/io/test_segy.py::TestWarnings` (`test_where`, `test_snap_where`, `test_repeats`).
 
 ### A read of a file failing in two patches names the first patch's error
 
@@ -871,7 +842,7 @@ Test: `tests/io/test_rows.py::TestDroppedValueSaidOnce`.
 
 ### A member made from its index row describes its file as indexed
 
-A member made from its index row (as above) states what the index read from its file, where dascore's read opens the file each time. Only the stat tells a changed file, as for every lazy read (DAS files are written once; decided 2026-11-24): a file rewritten in place keeping its size, its mtime set back, hands out what its row states until an update reads it again.
+A member made from its index row (as above) states what the index read from its file, where dascore's read opens the file each time. Only the stat tells a changed file, as for every lazy read (DAS files are written once; decided 2026-11-24): a file rewritten in place keeping its size, its mtime set back, hands out what its row states until an update reads it again. A file rewritten in place at the same size within one tick of the file system's clock is not seen to have changed (#124).
 
 Test: `tests/io/test_rows.py::TestRewrittenInPlace`.
 
@@ -988,11 +959,11 @@ Both rebuild an index of an older version in the same file, in one write transac
 
 Tests: `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
 
-### A newer index is read where it says so
+### An older index that cannot be written is as none
 
-dascore builds an index of an older version again and refuses a newer one. dasrust's index records, beside its version, the oldest version that reads and writes it (`meta_data.min_reader_version`). An index of any earlier version is built again at its first use, as dascore's is: since version 5 a MiniSEED recording is one patch, and since version 6 its key names the sample type, which the rows of earlier versions do not hold. In a folder that cannot be written it is as none: the index is kept where that of a folder without one is, in dascore's index map, until the folder holds one this version reads. (A version that only adds columns adds them to an earlier index in place, `MIGRATES_FROM`; there is none now.) A newer index whose `min_reader_version` is 6 or older is read and written as it is, its later columns left be, so dasrust and a newer release can share a directory; one asking a newer reader is refused (`InvalidIndexError`: "Spool index version 7 was written by a newer dasrust, which this version (index version 6) cannot read. Upgrade dasrust, or give this version its own index.").
+An older index is built again; a newer one is refused, as in dascore (`InvalidIndexError`: "Spool index version 9 was written by a newer dasrust, which this version (index version 8) cannot read. Upgrade dasrust, or give this version its own index."). In a folder that cannot be written, where dascore raises `sqlite3.OperationalError`, an older one is as none: the index is kept where that of a folder without one is, in dascore's index map, until the folder holds one this version reads.
 
-Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals` and `crates/dasrust-core/src/index/conn.rs`'s `a_newer_index_this_version_reads_is_read_and_written_as_it_is`.
+Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals`.
 
 ### Two Windows paths are taken otherwise
 
@@ -1005,9 +976,9 @@ Test: `tests/core/test_update_batches.py::TestPaths::test_a_path_relative_to_its
 
 ### An update of an index it cannot write names the index
 
-dascore's update of an index it cannot write, the file or its folder read-only, raises SQLite's own `sqlite3.OperationalError`, "attempt to write a readonly database". dasrust's Python and the Rust API raise `InvalidIndexError` (`Kind::InvalidIndex`), as they raise each failure of SQLite's, and name the index before SQLite's reason: "Cannot write the index /data/.dasrust_index.sqlite3: attempt to write a readonly database". SQLite's other refusals of a write (a file it cannot open for writing, a full disk, an I/O error, permission denied) name the index the same way. An update that finds no file changed writes nothing and succeeds on an index it cannot write, dasrust's Python's update of a read-only archive the Rust API built among them, which would read every file again were the index writable.
+dascore's update of an index it cannot write, the file or its folder read-only, raises SQLite's own `sqlite3.OperationalError`, "attempt to write a readonly database". dasrust's Python and the Rust API raise `InvalidIndexError` (`Kind::InvalidIndex`), as they raise each failure of SQLite's, and name the index before SQLite's reason: "Cannot write the index /data/.dasrust_index.sqlite3: attempt to write a readonly database". SQLite's other refusals of a write (a file it cannot open for writing, a full disk, an I/O error, permission denied) name the index the same way. An update that finds no file changed writes nothing and succeeds on an index it cannot write. `update(retry_unreadable=True)` raises there, as in dascore, where files gave no patch, since it reads them again.
 
-Tests: `tests/core/test_deviations.py::TestIndexWrites::test_an_index_that_cannot_be_written_is_named`, `tests/rust_api/test_index.py::TestOpen::test_a_read_only_archive` and `::test_a_read_only_archive_the_rust_api_built`, and `crates/dasrust/tests/index.rs::a_read_only_archive_opens_as_its_index_stands`.
+Tests: `tests/core/test_deviations.py::TestIndexWrites::test_an_index_that_cannot_be_written_is_named`, `tests/rust_api/test_index.py::TestOpen::test_a_read_only_archive` and `::test_a_read_only_archive_unchanged`, and `crates/dasrust/tests/index.rs::a_read_only_archive_opens_as_its_index_stands`.
 
 ### A file whose mtime passes 2262 is left out
 
@@ -1090,7 +1061,7 @@ Records are taken in the file's order: where two windows of one recording overla
 
 A patch's `source_patch_key` is dascore's key with the sample type, the step in nanoseconds and a digest of its rows' source ids after it (`v2:XX.00.HHZ:1700000000000000000:100:8640000:i@10000000/1:5b1c0e…`), so its `origin_id` and `data_id` are not dascore's either. dascore's reader joins fewer records, and could have other rows by the same key: it has none by this one, nor the kernel by dascore's. The digest tells the rows: where a station is added to a file, the patch of those that start with it is another one, and one not read yet is refused until the spool is updated, where its place in the group would give another station's samples (#103). It also tells two ids whose codes joined by dots are alike, which are one key in dascore, with the samples of the last for both. For the same reason a spool set to dascore's lazy backend holds a MiniSEED patch as dasrust's lazy array, as `Patch.set_backend` does.
 
-Where the kernel leaves a file to dascore's reader, and in `dasrust.read_array`, which is dascore's, the patches and their keys are dascore's. An index records which of the two made its MiniSEED rows (`meta_data.own_keys`), as dascore's reads them all where the installed dascore is not the release dasrust is pinned to, or under `native_readers(False)`. Opened with the other, it scans those files again, once, and no others, and brings the index up to date with the directory. One in a folder that cannot be written is as none, and one is built in the index map, as for an index of an older version.
+Where the kernel leaves a file to dascore's reader, and in `dasrust.read_array`, which is dascore's, the patches and their keys are dascore's. An index records whose readers scanned its files (`meta_data.readers`): dasrust's, or dascore's alone, as where the installed dascore is not the release dasrust is pinned to, or under `native_readers(False)`. An index is built again, with a warning, when it is opened under other reading settings: these as another `snap` or `max_shift`. dascore empties and warns where such a spool is opened, dasrust where its rows are first read, so spools open on the index keep theirs until then. While another process scans it again, a spool open on it sees the rows written so far, none at first. One that other readers scanned in a folder that cannot be written is as none, and one is built in the index map, as for an index of an older version.
 
 A load the kernel fails, as of a record that does not unpack, is not asked of dascore's reader: it raises `InvalidFiberFileError` with the file, the record's start and place in it, and what the kernel found, where dascore raises pymseed's `MiniSEEDError`. Parts of the recording beside such a record load.
 
@@ -1098,9 +1069,9 @@ Tests: `tests/io/test_mseed.py::TestRecordings` (against ObsPy's traces, and aga
 
 ### A MiniSEED 2 file may lack a station or a network
 
-dascore takes a file for MiniSEED 2 where its first record has a station and a network, and a channel or none. SEED pads a code that is absent with spaces, and files of synthetic data, of a temporary network or converted from another format often have no network, so dascore's `read` of one raises `UnknownFiberFormatError`, though its reader reads the file when told its format and version, and an index of a directory leaves the file out. dasrust's detector takes a blank station or network as dascore's takes a blank channel, the rest of the header judged as before, and the codes are read empty. The Rust API finds such a file under any name. The Python package does in `get_format`, `read`, `scan` and an index, where the file is named `.mseed`, `.msd` or `.miniseed`. It leaves a file of another name to dascore's detection, as it does an index under a stated snap or with a client, and the functions of `dasrust.io`, and these refuse the file as before. An index that left one out takes it at `update(retry_unreadable=True)`.
+dascore takes a file for MiniSEED 2 where its first record has a station and a network, and a channel or none. SEED pads a code that is absent with spaces, and files of synthetic data, of a temporary network or converted from another format often have no network, so dascore's `read` of one raises `UnknownFiberFormatError`, though its reader reads the file when told its format and version, and an index of a directory leaves the file out. dasrust's detector takes a blank station or network as dascore's takes a blank channel, the rest of the header judged as before, and the codes are read empty. MiniSEED is told by its first 48 bytes, whatever the file is called: a reader of dascore's with no detector here is not asked of a file that has a MiniSEED header, which none of them claims. An index under a stated snap or with a client, and the functions of `dasrust.io`, are dascore's, and refuse the file as before. An index that left one out takes it at `update(retry_unreadable=True)`.
 
-Tests: `tests/io/test_mseed.py::TestWritten::test_blank_codes`, `tests/rust_api/test_write.py::TestMseed::test_blank_codes`.
+Tests: `tests/io/test_mseed.py::TestWritten::test_blank_codes` and `test_no_other_reader_claims_one`, `tests/io/test_detect_bytes.py` (`test_registry_files_taken`: no other example file is taken for MiniSEED), `tests/rust_api/test_write.py::TestMseed::test_blank_codes`.
 
 ### MiniSEED records at 0 Hz are left out
 
@@ -1132,6 +1103,12 @@ Under `set_backend("dasrust")`, `detrend` (linear) fits each lane's least-square
 
 Tests: `tests/test_kernels.py::TestDetrend`, and the bounded forms of `tests/proc/test_backend_gate.py`.
 
+### Tiny samples lose accuracy in float32
+
+Samples smaller than 1e-30 lose accuracy in float32, and in `correlate`, which multiplies them, those smaller than 1e-19. The engine computes them as any others; its last digits then differ from dascore's.
+
+Test: `tests/test_kernel_edge_fixes.py::test_a_lane_of_tiny_samples_is_the_engines`.
+
 ### A broadcast of a writable array may sum differently in the last place
 
 A dasrust array copies bytes another array can still write (a writable base) before the engine reads them, so a broadcast view of a writable array (`np.broadcast_to` of one) becomes a dense copy. numpy's reductions over the broadcast decide their order from the copies they make of the view; the engine sums the dense copy in its own order, so such a sum may differ from dascore's in the last place. Accepted by the lead (brief K2). Views whose samples share bytes and are not copied go to the bridge and match.
@@ -1140,9 +1117,9 @@ Test: `tests/test_backend_fixes.py::TestOrders::test_broadcast_view`.
 
 ### Windows: a detrend in each window, and the reductions of windows
 
-Under `set_backend("dasrust")`, `patch.window(...).detrend(...)` detrends each window as the linear detrend above, so the blend is within 16 epsilons of the dtype times the data's largest magnitude of dascore's (measured at most 0.9); the other operations the engine blends (demean, normalize, standardize) match bit for bit. The reductions of windows (`mean` and `sum` a window at every sample, `max`, `min`) are summed in float64 from runs within blocks of the window's length (compensated for float64 data), where dascore sums each window in the data's dtype (numpy, pairwise) or keeps running sums (pandas): a window's mean agrees within log2 of its length plus three epsilons of the data's dtype times the data's largest magnitude, its sum within its length times that; extremes exactly. Along an axis whose lanes are strided (distance, in a patch laid out distance by time), windows shorter than 24 steps are read whole across rows instead (K9): each window's rows added in turn to zero in the data's dtype, a mean divided in float64 and rounded to the dtype, as numpy reduces a window across rows, so those sums and means are dascore's bit for bit (dascore takes pandas' running sums only for windows of 100 steps or more, which the runs take, within the bound above). Stepped sums and means along such an axis are the engine's only where read whole, so they are dascore's bits; in a layout the rows cannot take (the axis contiguous, or the output's rows lying otherwise than the data's), numpy reduces them.
+Under `set_backend("dasrust")`, `patch.window(...).detrend(...)` detrends each window as the linear detrend above, so the blend is within 16 epsilons of the dtype times the data's largest magnitude of dascore's (measured at most 0.9); the other operations the engine blends (demean, normalize, standardize) match bit for bit. The reductions of windows (`mean` and `sum` a window at every sample, `max`, `min`) are summed in float64 from runs within blocks of the window's length (compensated for float64 data), where dascore sums each window in the data's dtype (numpy, pairwise) or keeps running sums (pandas): a window's mean agrees within log2 of its length plus three epsilons of the data's dtype times the data's largest magnitude, its sum within its length times that; extremes exactly. A result of zero may have either sign: the engine takes -0 and 0 as equal, in the extremes of windows and in the approximate `hampel_filter`. Along an axis whose lanes are strided (distance, in a patch laid out distance by time), windows shorter than 24 steps are read whole across rows instead (K9): each window's rows added in turn to zero in the data's dtype, a mean divided in float64 and rounded to the dtype, as numpy reduces a window across rows, so those sums and means are dascore's bit for bit (dascore takes pandas' running sums only for windows of 100 steps or more, which the runs take, within the bound above). Stepped sums and means along such an axis are the engine's only where read whole, so they are dascore's bits; in a layout the rows cannot take (the axis contiguous, or the output's rows lying otherwise than the data's), numpy reduces them.
 
-Tests: `tests/proc/test_backend_windows.py::TestEngineWindows` and `::TestAcrossRows`, `tests/test_chains.py::TestWindows`, `tests/test_window_sum_fixes.py`.
+Tests: `tests/proc/test_backend_windows.py::TestEngineWindows` and `::TestAcrossRows`, `tests/test_chains.py::TestWindows`, `tests/test_window_sum_fixes.py`, `tests/test_smoothing.py::TestHampel`.
 
 ### Transforms are rustfft's, within a bound of scipy's
 
@@ -1158,7 +1135,7 @@ Under the dasrust backend (K10), `stft` of real data along the last axis (not de
 - `stft`: each bin within 4 epsilons of the data's float times log2 of the FFT's length times its window's largest magnitude of dascore's result (measured at most 0.35 of it; dascore's own float32 and float64 results lie within 0.12 of it of a long-double reference, `.scratch/timing-k10/bounds.txt` in the kernels worktree).
 - `istft`: each sample within 4 epsilons of the data's float times log2 of the FFT's length times the largest sum of the dual window's magnitudes over the windows covering a sample, times the lane's largest magnitude of its windows' inverses (measured at most 0.13 of it; dascore's own within 0.05). Each bin is multiplied by the reciprocal of its factor where numpy divides by it.
 
-A transposed patch (the windowed axis not the last), a detrended stft, complex data, several windowed axes, data holding NaN, an `istft` of a stack missing windows or interpolated (which dascore places one window at a time), and windows whose spectra or inverses lie among the subnormal floats (below the smallest normal float over the epsilon, where rounding is absolute, not relative; the counterpart review) run dascore's kernels. A factor's reciprocal is scaled by its magnitude, so steps whose squares leave the floats (1e155, 1e-156) invert as numpy's do.
+A transposed patch (the windowed axis not the last), a detrended stft, complex data, several windowed axes, data holding NaN, and an `istft` of a stack missing windows or interpolated (which dascore places one window at a time) run dascore's kernels. A factor's reciprocal is scaled by its magnitude, so steps whose squares leave the floats (1e155, 1e-156) invert as numpy's do.
 
 Tests: `tests/test_stft.py`, `tests/test_chains.py::TestK10Families`.
 
@@ -1173,18 +1150,18 @@ Under the dasrust backend (K8), `whiten`, `correlate` (sources among the traces)
 
 `fbe`'s rolling mean is the window reductions' (above): its energy is within the mean's bound through the root and the logarithm (measured at most 0.08 of it); its filter is `pass_filter`'s, bit for bit. So are `stalta`'s two: its ratio within their bounds carried through the quotient, `(b_short + |ratio| b_long) / |long-term mean|` (measured at most 0.37 of it); `kurtosis` is dascore's numba loops' bit for bit. The spectral entropy, kurtosis and flatness take logarithms, exponentials and powers, which numpy's vector loops round their own way: within 64 epsilons of the power's float times the result's magnitude, at least one (measured at most 0.02 of it); the centroid, the median and peak frequencies and the peak amplitude are numpy's bit for bit.
 
-Where the engine's own rounding, or its leaving dascore's step out, would not follow dascore's past the floats, dascore's kernel runs (the counterpart review, K8): an unsmoothed whitening of a zero bin, a whitened lane whose spectrum times the step would be subnormal or near the largest float, lags past the float, a float32 slope filter whose transform could overflow, descriptors of powers past the float, and a `stalta` long-term mean within its bound of zero.
+Where the engine's own rounding, or its leaving dascore's step out, would not follow dascore's past the floats, dascore's kernel runs (the counterpart review, K8): an unsmoothed whitening of a zero bin, a whitened lane whose spectrum times the step would be near the largest float, lags past the float, a float32 slope filter whose transform could overflow, descriptors of powers past the float, and a `stalta` long-term mean within its bound of zero.
 
 Tests: `tests/test_spectral_analyses.py` (`TestReview` for those).
 
 
 ### `savgol_filter`'s refitted ends are within a bound
 
-In its default mode (`"interp"`), dascore's `savgol_filter` fits a polynomial to the first and last windows of each lane (scipy's scaled least squares, `polyfit`) and evaluates it at the samples within half a window of each end. The engine (K7, float64 data, a polynomial of order three at most) applies the linear map that fit makes of a window instead, the fit of each unit sample worked out once by numpy's `polyfit` when the step is made, so each refitted sample agrees within 512 epsilons of float64 times the largest magnitude in its window (measured at most 111 over random, alternating and offset lanes of five to 101 samples; the error grows about fourfold an order with the fit's conditioning, and order four on seven samples was 651 epsilons off, so higher orders run scipy's). A window holding a sample past 1e150 runs scipy's, whose fit then overflows where the map would not. The samples away from the ends, and every other mode, are scipy's bit for bit. Float32 data in this mode run dascore's kernel, which widens them to float64 for scipy and casts the result back. Tests: `tests/test_smoothing.py::TestFitted`.
+In its default mode (`"interp"`), dascore's `savgol_filter` fits a polynomial to the first and last windows of each lane (scipy's scaled least squares, `polyfit`) and evaluates it at the samples within half a window of each end. The engine (K7, float64 data, a polynomial of order three at most) applies the linear map that fit makes of a window instead, the fit of each unit sample worked out once by numpy's `polyfit` when the step is made, so each refitted sample agrees within 512 epsilons of float64 times the largest magnitude in its window (measured at most 111 over random, alternating and offset lanes of five to 101 samples; the error grows about fourfold an order with the fit's conditioning, and order four on seven samples was 651 epsilons off, so higher orders run scipy's). A window of samples past 1e150, where scipy's fit overflows, is fitted all the same. The samples away from the ends, and every other mode, are scipy's bit for bit. Float32 data in this mode run dascore's kernel, which widens them to float64 for scipy and casts the result back. Tests: `tests/test_smoothing.py::TestFitted`.
 
 ### Separate directory index and map
 
-dasrust writes `.dasrust_index.sqlite3`, with identity `dasrust_spool_index` and its own schema version (it records which reader read each source and what the Rust API left provisional). It neither opens nor upgrades dascore's index or legacy `.dascore_index.h5`. An archive already indexed by dascore is indexed again on first use through dasrust, costing one extra scan and index file. PB1 decision 1 separates the formats so dependency index changes no longer force dasrust schema updates.
+dasrust writes `.dasrust_index.sqlite3`, with identity `dasrust_spool_index` and its own schema version. Python and the Rust API each keep an index of their own in the folder, the Rust API's `.dasrust_index_rust.sqlite3`, and its map in `.dasrust_rust`. It neither opens nor upgrades dascore's index or legacy `.dascore_index.h5`. An archive already indexed by dascore is indexed again on first use through dasrust, costing one extra scan and index file. PB1 decision 1 separates the formats so dependency index changes no longer force dasrust schema updates.
 
 The public `directory_index_map_dir` setting also controls dasrust's cache location, in a hidden `.dasrust` child. Its `.dasrust_index_map.sqlite3` map and `.dasrust_index_<digest>.sqlite3` fallback files are separate. No additional configuration option is needed. If that map directory sits inside an archive, dasrust excludes its non-hidden `<64 hex digits>.json` and `_dascore_index_*` artifacts, while dascore reports them as unread sources at the pin; ordinary files there remain visible. Missing or unreadable map caches are treated as misses, and explicit paths are recorded only after successful index validation. Tests: `tests/core/test_index_coexistence.py::TestIndependentIndexes`.
 

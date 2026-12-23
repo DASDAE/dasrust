@@ -15,7 +15,8 @@ TypeError, OverflowError, ZeroDivisionError or MemoryError, numpy's ufunc
 refusals and allocation failures among them), which still matches by that
 builtin class; numpy's RuntimeWarnings and deprecations, and the warnings
 pandas issues about its own next versions, from inside dascore's frames;
-and the input a pydantic ValidationError shows.
+and the input a pydantic ValidationError shows. So is an integer overflow
+that dasrust refuses, beside which dascore's wrapped value says nothing.
 
 A spool's contents and reports type a column by its kind where dascore's
 infers it from the rows (docs/deviations.md): outside the base, size, time,
@@ -30,6 +31,7 @@ memory, an object array's labels): an id dascore gives differently when the
 call runs again pairs with dasrust's, one to one throughout.
 """
 
+import re
 import reprlib
 import traceback
 import warnings
@@ -156,29 +158,17 @@ def both(fn: Callable, *args, **kwargs) -> Outcome:
     """Run fn(dc, ...) with dc as dascore and as dasrust; compare the outcomes."""
     __tracebackhide__ = True
     expected = run(fn, dascore, *args, **kwargs)
-    actual = wrapped(run(fn, dasrust, *args, **kwargs), fn, *args, **kwargs)
+    actual = run(fn, dasrust, *args, **kwargs)
     assert_same(expected, actual, lambda: run(fn, dascore, *args, **kwargs))
     return actual
 
 
-def wrapped(outcome: Outcome, fn: Callable, *args, **kwargs) -> Outcome:
-    """
-    DASRust's outcome, or where dasrust refused an integer overflow numpy wraps
-    (docs/deviations.md), raised or kept among its results, its outcome run
-    again wrapping, counted.
-    """
-    if not (_refused(outcome.error) or _refused(outcome.value)):
-        return outcome
-    LEDGER["integer overflow"] += 1
-    with dasrust.integer_wrapping():
-        return run(fn, dasrust, *args, **kwargs)
-
-
 def _refused(obj) -> bool:
-    """Whether obj is, or holds, dasrust's refusal of an integer overflow."""
-    if isinstance(obj, list | tuple):
-        return any(_refused(x) for x in obj)
-    return isinstance(obj, OverflowError) and "integer_wrapping()" in str(obj)
+    """Whether obj is dasrust's refusal of an integer overflow, where dascore
+    goes on with numpy's wrapped value (docs/deviations.md).
+    """
+    said = r"(add|subtract|multiply|divide) overflows \w+"
+    return isinstance(obj, OverflowError) and bool(re.match(said, str(obj)))
 
 
 def take_ledger() -> Counter[str]:
@@ -308,6 +298,9 @@ class _Comparer:
 
     def outcomes(self, expected: Outcome, actual: Outcome) -> None:
         self._expected = expected
+        if _refused(actual.error):
+            self.incidental["integer overflow"] += 1
+            return
         if expected.error is not None or actual.error is not None:
             if expected.error is None or actual.error is None:
                 given = [
@@ -319,9 +312,14 @@ class _Comparer:
         else:
             root = next((n for t, n in _ROOTS if isinstance(expected.value, t)), None)
             self.compare(expected.value, actual.value, root or "result")
-        self._warnings(expected.warnings, actual.warnings)
+        # (dascore warns of what it makes of wrapped values)
+        if not self.incidental["integer overflow"]:
+            self._warnings(expected.warnings, actual.warnings)
 
     def compare(self, a, b, path: str) -> None:
+        if _refused(b):
+            self.incidental["integer overflow"] += 1
+            return
         if isinstance(a, BaseException) and isinstance(b, BaseException):
             return self._error(a, b, path)
         if isinstance(a, np.dtype) and isinstance(b, np.dtype):
@@ -488,6 +486,8 @@ class _Comparer:
             self._value(key, a[key], b[key], f"{path}[{key!r}]")
 
     def _sequence(self, a, b, path):
+        # a chain of calls ends where dasrust refuses an overflow
+        a = a[: len(b)] if len(b) and _refused(b[-1]) else a
         if len(a) != len(b):
             _fail(path, f"length {len(a)} != {len(b)}")
         for i, (x, y) in enumerate(zip(a, b, strict=True)):

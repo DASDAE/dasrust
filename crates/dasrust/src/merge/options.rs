@@ -62,7 +62,6 @@ pub struct Merge {
     /// a small number, a recording whose drift changes from day to day
     /// stays apart day by day, as two days of 100 Hz fit within a fifth of
     /// a step only where their steps agree to some 7 parts in 10^8.
-    /// `Spool::label_shifts` gives how far labels were moved.
     pub max_drift: Option<f64>,
     /// The length of the windows each stretch is cut into; None, the
     /// default, for one patch of it.

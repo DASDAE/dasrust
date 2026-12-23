@@ -147,8 +147,8 @@ impl Lags {
     }
 
     /// The lags of two-axis data the correlation fits, into `out`; those of
-    /// a trace whose spectrum leaves the normal floats where dascore scales
-    /// it are NaN, unless `any` is what is wanted.
+    /// a trace whose spectrum could overflow where dascore scales it are
+    /// NaN, unless `any` is what is wanted.
     fn make<T: Sample + FftNum>(
         &self,
         x: &ArrayViewD<'_, T>,
@@ -256,19 +256,11 @@ fn finite<T: Sample>(out: ArrayD<T>) -> Option<ArrayD<T>> {
     out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
-/// Whether dascore's spectrum times `step`, and its products with another
-/// of the same scale, stay among the normal floats (or are zero), as the
-/// engine, leaving the step out, assumes; else its lags underflow or
-/// overflow where the engine's do not, and the spectrum is NaN. Judged
-/// from the lane's largest sample `top` of `n`: the spectrum's peak lies
-/// between it (Parseval's) and `n` times it.
+/// Whether the products of dascore's spectrum times `step` with another of
+/// the same scale stay finite, judged from the lane's largest sample `top`
+/// of `n`: the spectrum's peak is at most `n` times it.
 fn scaled_fits<T: Sample>(top: T, n: usize, step: f64) -> bool {
-    let low = top.wide() * step.abs();
-    let high = low * n as f64;
-    top == T::zero()
-        || (T::narrow(low).is_normal()
-            && T::narrow(low * low).is_normal()
-            && T::narrow(high * high).is_finite())
+    T::narrow((top.wide() * step * n as f64).powi(2)).is_finite()
 }
 
 /// The lags of a transform, each times `norm`, into `out` with lag zero in
@@ -290,12 +282,9 @@ fn centred<T: Sample>(lane: &[T], mut out: ArrayViewMut1<'_, T>, norm: T) {
 /// root of its energy (Parseval's, in float64: the bins but the zeroth and,
 /// for even `m`, the last stand for two), as dascore's `_unit_energy`
 /// scales it; a trace of no energy left zeros. `order` is numpy's along the
-/// spectrum's axis. Where its energy, or what dascore computes it from
-/// (the spectrum times `step` in its float, the powers' sum times the step
-/// squared, `m` times it), or the unit spectrum and its products times the
-/// step and its square, leaves the normal floats, the spectrum is NaN,
-/// so the lags are numpy's (`finite`); unless `any` is what is wanted, and
-/// the energy is one.
+/// spectrum's axis. Where its energy, or dascore's, which has the step
+/// squared, overflows, the spectrum is NaN, so the lags are numpy's
+/// (`finite`); unless `any` is what is wanted, and the energy is finite.
 fn unit_energy<T: Sample>(
     spectrum: &mut [Complex<T>],
     m: usize,
@@ -314,20 +303,7 @@ fn unit_energy<T: Sample>(
     }
     let energy = (2.0 * total - edges) / m as f64;
     let norm = T::narrow(energy.sqrt());
-    let squared = step * step;
-    let peak = powers.iter().fold(0.0, |a: f64, &b| a.max(b));
-    let theirs = total * squared;
-    // dascore's unit spectrum is the engine's times the step, and its
-    // products with another the engine's times the step squared
-    let unit = (peak / energy).sqrt() * step.abs();
-    let fits = (peak == 0.0
-        || (T::narrow(peak.sqrt() * step.abs()).is_normal()
-            && T::narrow(unit).is_normal()
-            && T::narrow(unit * unit).is_normal()))
-        && (2.0 * theirs).is_finite()
-        && (total == 0.0 || total.is_normal() && theirs.is_normal())
-        && (m as f64 * squared).is_normal();
-    if !(norm.is_finite() && (fits || any)) {
+    if !(norm.is_finite() && (any || (2.0 * total * step * step).is_finite())) {
         spectrum.fill(Complex::new(T::nan(), T::nan()));
         return;
     }
@@ -431,26 +407,6 @@ mod tests {
         };
         assert_eq!(op(Some(10)).transformed(1000), transform_length(1010));
         assert_eq!(op(None).transformed(1000), transform_length(1999));
-    }
-
-    #[test]
-    fn products_past_the_normal_floats_are_numpys() {
-        // energies, then products, subnormal but for dascore's step
-        let op = |normalize, step| Lags {
-            axis: 1,
-            source_axis: 0,
-            pad: (0, 1),
-            length: 3,
-            most: None,
-            sources: vec![0],
-            normalize,
-            step,
-            scale: 1.0,
-        };
-        let small = Array2::from_elem((2, 2), 2f64.powi(-538)).into_dyn();
-        assert!(op(true, 2f64.powi(30)).correlated(&small.view()).is_none());
-        let small = Array2::from_elem((2, 2), 2f32.powi(-75)).into_dyn();
-        assert!(op(false, 8192.0).correlated(&small.view()).is_none());
     }
 
     #[test]

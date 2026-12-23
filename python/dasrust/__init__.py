@@ -10,12 +10,10 @@ from dasrust._engine import Array as Array
 from dasrust._engine import __version__ as __version__
 from dasrust._engine import get_format as get_format
 from dasrust._engine import get_num_threads as get_num_threads
-from dasrust._engine import integer_wrapping as integer_wrapping
 from dasrust._engine import native_readers as native_readers
 from dasrust._engine import read as read
 from dasrust._engine import scan as scan
 from dasrust._engine import scan_to_df as scan_to_df
-from dasrust._engine import set_integer_wrapping as set_integer_wrapping
 from dasrust._engine import set_num_threads as set_num_threads
 from dasrust._engine import write as write
 from dasrust.core import CoordManager as CoordManager

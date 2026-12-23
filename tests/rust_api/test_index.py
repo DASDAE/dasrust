@@ -1,10 +1,8 @@
 """
 The Rust API's directory spools (`crates/dasrust`) against
 `dasrust.spool(directory).update()`, which the boundary suite keeps equal to
-dascore's, through `_engine._rust_api`. Both keep one index of a directory,
-in the same file: the Rust API's scans leave the sources whose attrs they
-leave raw, or that no native kernel reads, provisional, which dasrust's
-queries do not show until its update reads them again.
+dascore's, through `_engine._rust_api`. Each keeps an index of its own in a
+directory.
 
 Directories of the registry files the Rust API reads, of MiniSEED files
 under hive folders and of SAC files, each with a file no kernel reads:
@@ -18,15 +16,13 @@ import os
 import re
 import shutil
 import sqlite3
-import warnings
 from itertools import pairwise
 from pathlib import Path
 
 import dascore as dc
 import numpy as np
-import pandas as pd
 import pytest
-from dascore.exceptions import InvalidSpoolQueryError, MissingPatchError
+from dascore.exceptions import MissingPatchError
 from dascore.utils.downloader import fetch
 
 import dasrust
@@ -36,6 +32,7 @@ from parity import counted
 
 RUST = _engine._rust_api
 INDEX = ".dasrust_index.sqlite3"
+RUST_INDEX = ".dasrust_index_rust.sqlite3"
 START = 1_700_000_000_000_000_000
 SECOND = 1_000_000_000
 # A file no native kernel reads, which neither library reads a patch of.
@@ -117,10 +114,10 @@ def _python(root):
 
 
 def _rust(root, *selects, members=True, again=False, update=False, index=None):
-    """The Rust API's spool of a directory, its index `index`, or where
-    dascore's config puts dasrust's, updated where `update`, put through
-    `selects` in turn, each a dict of selectors: its members read, once
-    more where `again`, or only counted.
+    """The Rust API's spool of a directory, its index `index`, or the one it
+    keeps, its map in the folder dascore's config names, updated where
+    `update`, put through `selects` in turn, each a dict of selectors: its
+    members read, once more where `again`, or only counted.
     """
     maps = dc.get_config().directory_index_map_dir
     steps = [(dict(s), False) for s in selects]
@@ -161,51 +158,31 @@ def _same_members(rust, members):
         READ._same_attrs(made, patch, form, made["complete"])
 
 
-def _sources(root):
-    """Each source of a directory's index, by stored path: whether it is
-    provisional, and whether it holds a patch of raw attrs, or none.
-    """
-    sql = (
-        "SELECT s.source_path, s.provisional, "
-        "count(p.patch_row) = 0 OR max(p.attrs_complete = 0) "
-        "FROM sources s LEFT JOIN patches p ON p.source_row = s.source_row "
-        "GROUP BY s.source_row"
-    )
-    with contextlib.closing(sqlite3.connect(root / INDEX)) as conn:
-        rows = conn.execute(sql).fetchall()
-    return {path: (bool(mark), bool(left)) for path, mark, left in rows}
-
-
-def _rows(root):
+def _rows(root, index=INDEX):
     """Each source's row and its patches' rows, by stored path."""
     sql = (
         "SELECT s.source_path, s.source_row, group_concat(p.patch_row) "
         "FROM sources s LEFT JOIN patches p ON p.source_row = s.source_row "
         "GROUP BY s.source_row"
     )
-    with contextlib.closing(sqlite3.connect(root / INDEX)) as conn:
+    with contextlib.closing(sqlite3.connect(root / index)) as conn:
         return {path: (row, patches) for path, row, patches in conn.execute(sql)}
 
 
-def _provisional(root):
-    return {path for path, (mark, _) in _sources(root).items() if mark}
-
-
-def _snapshot(root):
+def _snapshot(root, index=INDEX):
     """A directory's index as its rows state it, row ids aside: each
     source and its patches, each patch's attrs by name and its coordinates
     by their definitions; the attrs it knows, in the order its frame lists
     them, its metadata and its coordinate variants.
     """
-    with contextlib.closing(sqlite3.connect(root / INDEX)) as conn:
+    with contextlib.closing(sqlite3.connect(root / index)) as conn:
         query = conn.execute
         meta = query(
             "SELECT what_is_this, index_version, patch_count, snap, max_shift, "
             "max_time_span FROM meta_data"
         ).fetchall()
         known = query(
-            "SELECT attr_name, value_kind, units, provisional IS 1 FROM attr_meta "
-            "ORDER BY rowid"
+            "SELECT attr_name, value_kind, units FROM attr_meta ORDER BY rowid"
         ).fetchall()
         named = {
             c: (n, k)
@@ -262,7 +239,7 @@ class TestMembers:
         (path, why), *rest = rust["skipped"]
         assert not rest
         assert Path(path) == registry / NOTES
-        assert "undecided" in why
+        assert "knows its format" in why
 
     def test_traces(self, traces):
         """MiniSEED files, their hive folders' attrs over their own: those
@@ -385,12 +362,9 @@ class TestMadeFromRows:
     """A member made from its index row is the one its file's read gives."""
 
     @pytest.mark.parametrize("name", ["registry", "traces", "sacs", "days", "stations"])
-    @pytest.mark.parametrize("first", ["rust", "python"])
-    def test_as_read(self, request, name, first):
-        """Every member, once the rows are known, either library having made
-        the index.
-        """
-        root = _indexed_first(request.getfixturevalue(name), first)
+    def test_as_read(self, request, name):
+        """Every member, once the rows are known."""
+        root = request.getfixturevalue(name)
         rust = _rust(root, again=True)
         python = [(p, f) for p, f in _members(_python(root)) if f != "DASDAE"]
         _same_members(rust, python)
@@ -528,6 +502,7 @@ class TestSelect:
         path.write_bytes(two("AAA", "BBB"))
         (root / "z.mseed").write_bytes(two("CCC", "DDD"))
         _python(root)
+        _rust(root, members=False)
         dc.spool(root).update(progress=None)
         path.write_bytes(two("EEE", "BBB", n=700))
         maps = dc.get_config().directory_index_map_dir
@@ -560,6 +535,7 @@ class TestSelect:
         _trace(path, "ANMO", "HHZ", 0)
         _trace(root / "b.mseed", "ANMO", "BHN", 0)
         _python(root)
+        _rust(root, members=False)
         dc.spool(root).update(progress=None)
         SAC.write(path)
         for library in (dc, dasrust):
@@ -594,6 +570,7 @@ class TestSelect:
         root, path = _hived(tmp_path)
         path.write_bytes(_channels(before))
         _python(root)
+        _rust(root, members=False)
         dc.spool(root).update(progress=None)
         path.write_bytes(_channels(after))
         maps = dc.get_config().directory_index_map_dir
@@ -660,17 +637,8 @@ def days(tmp_path):
     return root
 
 
-def _indexed_first(root, first):
-    """The directory, its index built by the library `first` names."""
-    if first == "rust":
-        _rust(root, members=False)
-    else:
-        _python(root)
-    return root
-
-
-def _beyond(root):
-    """Edit the index so one MiniSEED day's times hold more runs than it
+def _beyond(root, index):
+    """Edit an index so one MiniSEED day's times hold more runs than it
     keeps, as a coordinate of more than `MAX_INDEX_RUNS` runs is stored:
     no kernel reads one.
     """
@@ -680,7 +648,7 @@ def _beyond(root):
         "JOIN patches p USING (patch_row) JOIN sources s USING (source_row) "
         "WHERE pc.coord_name = 'time' AND s.source_path = ?)"
     )
-    with contextlib.closing(sqlite3.connect(root / INDEX)) as conn, conn:
+    with contextlib.closing(sqlite3.connect(root / index)) as conn, conn:
         changed = conn.execute(sql, ("station=ANMO/XX.ANMO.00.HHZ.3.mseed",)).rowcount
     assert changed == 1
 
@@ -740,20 +708,18 @@ CUT = ("selected first", "selection in a gap", "merged, selected, merged")
 
 class TestMerge:
     """A directory spool's merges make dasrust's outputs, and open the
-    files dasrust's planning opens, either library having built the index.
+    files dasrust's planning opens.
     """
 
     def _same(self, root, case):
         """The Rust API's merge of the directory is dasrust's, the DASDAE
         file's output aside: the files planning decodes, and the outputs,
-        in order. The Rust API's first, so the rows it left provisional
-        stand as it left them.
+        in order.
         """
         maps = dc.get_config().directory_index_map_dir
         steps, after, merged = MERGES[case]
         planned, _ = counted(lambda: RUST.open_spool(root, steps, False, maps, after))
         rust = RUST.open_spool(root, steps, False, maps, after, "iter")["answers"]
-        _python(root)
         assert planned == counted(lambda: len(merged(dasrust.spool(root))))[0]
         python = [p for p in merged(dasrust.spool(root)) if _ours(p)]
         assert len(rust) == len(python)
@@ -762,25 +728,26 @@ class TestMerge:
         return planned
 
     @pytest.mark.parametrize("case", MERGES)
-    @pytest.mark.parametrize("first", ["rust", "python"])
-    def test_merges(self, days, first, case):
+    def test_merges(self, days, case):
         """MiniSEED days with gaps and overlaps, the stepless file and the
         skipped DASDAE file among them.
         """
-        root = _indexed_first(days, first)
-        assert (DASDAE in _provisional(root)) == (first == "rust")
-        planned = self._same(root, case)
+        _rust(days, members=False)
+        _python(days)
         # planning opens the stepless file a selection of times cuts, and
         # no other
-        assert planned == (case in CUT)
+        assert self._same(days, case) == (case in CUT)
 
     @pytest.mark.parametrize("case", MERGES)
     def test_runs_beyond_the_index(self, days, case):
         """A row whose times hold more runs than its index keeps is opened
         to plan, as dasrust's planning opens it.
         """
-        before = self._same(_indexed_first(days, "rust"), case)
-        _beyond(days)
+        _rust(days, members=False)
+        _python(days)
+        before = self._same(days, case)
+        for index in (INDEX, RUST_INDEX):
+            _beyond(days, index)
         planned = self._same(days, case)
         # opened where the merge reaches it, and not within the gap
         assert (planned > before) == (case != "selection in a gap")
@@ -819,48 +786,9 @@ class TestMerge:
         assert (len(again), scans) == (len(rust), 1)
 
 
-class TestCategory:
-    """What the Rust API's scans leave provisional for dasrust's."""
-
-    def test_raw_and_unread_sources(self, registry):
-        """A source of raw attrs, or of no patch, is provisional; complete
-        reads' are ordinary rows.
-        """
-        shutil.copy2(fetch(DASDAE), registry / DASDAE)
-        _rust(registry, members=False)
-        sources = _sources(registry)
-        assert all(mark == left for mark, left in sources.values())
-        provisional = _provisional(registry)
-        assert {NOTES, DASDAE, "prodml_2.0.h5", "conoco_segy_1.sgy"} <= provisional
-        ordinary = {"etna_9n_3chan_10s.mseed", "h5_simple_1.h5", "PoroTomo_iDAS_1.h5"}
-        assert not ordinary & provisional
-
-    def test_sacs_and_traces_are_ordinary(self, sacs, traces):
-        """MiniSEED's and SAC's rows are ordinary: only the files no kernel
-        reads are provisional.
-        """
-        for root, unread in ((sacs, "no_samples.sac"), (traces, NOTES)):
-            _rust(root, members=False)
-            assert _provisional(root) == {unread}
-
-    def test_ordinary_rows_are_dasruts(self, registry):
-        """An ordinary row of the Rust API's is dasrust's row of the file."""
-        _rust(registry, members=False)
-        ordinary = set(_sources(registry)) - _provisional(registry)
-
-        def kept(snapshot):
-            return [s for s in snapshot[2] if dict(s[0])["source_path"] in ordinary]
-
-        rust = kept(_snapshot(registry))
-        (registry / INDEX).unlink()
-        _python(registry)
-        assert rust == kept(_snapshot(registry))
-
-
-# The formats whose rows the Rust API leaves settled: those whose files'
-# rows are dasrust's, table by table, for every registry file of the
-# format and the edits below. Others are provisional, complete or not.
-SETTLED = {"DASHDF5", "H5Simple", "MSEED", "SAC", "TDMS"}
+# The formats whose rows of complete attrs are dasrust's, table by table, for
+# every registry file of the format and the edits below.
+ALIKE = {"DASHDF5", "H5Simple", "MSEED", "SAC", "TDMS"}
 
 # Registry files edited as dascore reads them otherwise than as stated: a
 # coordinate's units in another spelling, and numbers of numpy's own types.
@@ -876,29 +804,27 @@ EDITED = {
 
 def _alone(tmp_path, place):
     """The indexes the Rust API and dasrust make of one file alone in a
-    directory, in turn: the file's format, whether the Rust API's row is
-    provisional, and both snapshots.
+    directory: the file's format, whether the Rust API's row holds patches,
+    all of complete attrs, and both snapshots.
     """
     root = tmp_path / "alone"
     root.mkdir()
     name = place(root)
     _rust(root, members=False)
-    form = dasrust.get_format(root / name)[0]
-    provisional, rust = bool(_provisional(root)), _snapshot(root)
-    (root / INDEX).unlink()
     _python(root)
-    return form, provisional, rust, _snapshot(root)
+    with contextlib.closing(sqlite3.connect(root / RUST_INDEX)) as conn:
+        whole = conn.execute("SELECT min(attrs_complete) FROM patches").fetchone()
+    form = dasrust.get_format(root / name)[0]
+    return form, whole == (1,), _snapshot(root, RUST_INDEX), _snapshot(root)
 
 
-class TestSettled:
-    """A source the Rust API settles is the one dasrust's update makes, of
-    the formats proven so, and no other.
+class TestRows:
+    """A file's rows of complete attrs are those dasrust's update makes, of
+    the formats alike.
     """
 
-    def _check(self, form, provisional, rust, python):
-        if form not in SETTLED:
-            assert provisional, form
-        if not provisional:
+    def _check(self, form, whole, rust, python):
+        if form in ALIKE and whole:
             assert rust == python
 
     @pytest.mark.parametrize("name", sorted(READ.NATIVE))
@@ -909,13 +835,13 @@ class TestSettled:
 
     @pytest.mark.parametrize("case", sorted(EDITED))
     def test_edited(self, tmp_path, case):
-        """Registry files edited, which the Rust API settles as dasrust."""
+        """Registry files edited."""
         name, edit = EDITED[case]
         made = edited(tmp_path, name, edit)
         place = lambda root: shutil.copy2(made, root / name).name  # noqa: E731
-        form, provisional, rust, python = _alone(tmp_path, place)
-        assert not provisional
-        self._check(form, provisional, rust, python)
+        form, whole, rust, python = _alone(tmp_path, place)
+        assert whole
+        self._check(form, whole, rust, python)
 
     @pytest.mark.parametrize("case", sorted(SAC.WRITTEN))
     def test_sac(self, tmp_path, case):
@@ -924,18 +850,17 @@ class TestSettled:
         place = lambda root: shutil.copy2(made, root / made.name).name  # noqa: E731
         self._check(*_alone(tmp_path, place))
 
-    def test_every_settled_format_is_seen(self, tmp_path):
-        """Each format the Rust API settles has a file here it settles."""
+    def test_every_format_alike_is_seen(self, tmp_path):
+        """Each format alike has a file here of complete attrs."""
         seen = set()
         for name in READ.NATIVE:
-            if READ.NATIVE[name]:
-                root = tmp_path / name
-                root.mkdir()
-                shutil.copy2(fetch(name), root / name)
-                _rust(root, members=False)
-                if not _provisional(root):
-                    seen.add(dasrust.get_format(root / name)[0])
-        assert seen | {"SAC"} == SETTLED
+            root = tmp_path / name
+            root.mkdir()
+            place = lambda at, name=name: shutil.copy2(fetch(name), at / name).name  # noqa: E731
+            form, whole, *_ = _alone(root, place)
+            if whole:
+                seen.add(form)
+        assert seen | {"SAC"} >= ALIKE
 
 
 def _hive_days(root, folder):
@@ -1025,320 +950,53 @@ class TestMergeAgainstDascore:
         assert codes == {library: wanted for library in codes}
 
 
-class TestPythonAfterRust:
-    """The update dasrust makes of a directory the Rust API indexed first."""
-
-    @pytest.mark.parametrize("name", ["registry", "traces", "sacs"])
-    def test_rows_equal_a_python_only_update(self, request, name):
-        """Its rows are those dasrust's update alone gives the directory, and
-        no attr is left that only provisional rows brought.
-        """
-        root = request.getfixturevalue(name)
-        _rust(root, members=False)
-        _python(root)
-        after = _snapshot(root)
-        (root / INDEX).unlink()
-        _python(root)
-        assert after == _snapshot(root)
-
-    def test_a_provisional_source_moved_is_read_where_it_went(self, registry, tmp_path):
-        """A source the Rust API left provisional, then moved into a hive
-        folder, is read by dasrust's update at its new path, its folder's
-        pair with it: the index is the one dasrust's updates alone make,
-        before the file was added and after it was moved.
-        """
-        name = "terra15_das_1_trimmed.hdf5"
-        shutil.move(registry / name, tmp_path / name)
-        _python(registry)
-        shutil.move(tmp_path / name, registry / name)
-        _rust(registry, members=False, update=True)
-        assert _provisional(registry) == {name}
-        (registry / "kind=moved").mkdir()
-        (registry / name).rename(registry / "kind=moved" / name)
-        rows = _rows(registry)
-        _rust(registry, members=False, update=True)
-        moved = f"kind=moved/{name}"
-        assert _rows(registry)[moved] == rows[name]
-        assert _provisional(registry) == {moved}
-        # the folder's pair is the moved row's alone, provisional with it
-        sql = "SELECT provisional FROM attr_meta WHERE attr_name = 'kind'"
-        with contextlib.closing(sqlite3.connect(registry / INDEX)) as conn:
-            assert conn.execute(sql).fetchall() == [(1,)]
-        decoded = _decoded(lambda: _python(registry))[0]
-        assert (decoded, _provisional(registry)) == (1, set())
-        after = _snapshot(registry)
-        (registry / INDEX).unlink()
-        shutil.move(registry / moved, tmp_path / name)
-        _python(registry)
-        shutil.move(tmp_path / name, registry / moved)
-        _python(registry)
-        assert after == _snapshot(registry)
-
-    def test_only_provisional_sources_are_scanned(self, registry, tmp_path):
-        """On an index dasrust made, its update reads the provisional
-        sources the Rust API added and no other: the rest keep their rows,
-        and their files are not decoded.
-        """
-        aside = tmp_path / "aside"
-        aside.mkdir()
-        for name in READ.NATIVE:
-            shutil.move(registry / name, aside / name)
-        _python(registry)
-        for name in READ.NATIVE:
-            shutil.move(aside / name, registry / name)
-        _rust(registry, members=False, update=True)
-        rows = {p: r for p, (r, _) in _rows(registry).items()}
-        ordinary = {p: r for p, r in rows.items() if p not in _provisional(registry)}
-        decoded = _decoded(lambda: _python(registry))[0]
-        after = {p: r for p, (r, _) in _rows(registry).items()}
-        assert not _provisional(registry)
-        assert {p: after[p] for p in ordinary} == ordinary
-        (registry / INDEX).unlink()
-        alone, _ = _decoded(lambda: _python(registry))
-        # the notes dasrust indexed are no file a kernel decodes
-        assert decoded == alone - len(set(ordinary) - {NOTES})
-
-    def test_traces_are_not_read_again(self, traces):
-        """MiniSEED's rows the Rust API adds to an index dasrust made stand:
-        the update decodes no file, and the index is the one its update
-        alone makes.
-        """
-        _python(traces)
-        for k in range(3):
-            _trace(traces / f"XX.NEW.00.HHZ.{k}.mseed", "NEW", "HHZ", k, seed=20 + k)
-        _rust(traces, members=False, update=True)
-        decoded, spool = _decoded(lambda: _python(traces))
-        assert (decoded, len(spool)) == (0, len(TRACES) + 3)
-        after = _snapshot(traces)
-        # Windows removes no file that is open
-        del spool
-        (traces / INDEX).unlink()
-        for k in range(3):
-            (traces / f"XX.NEW.00.HHZ.{k}.mseed").rename(traces.parent / f"{k}.mseed")
-        _python(traces)
-        for k in range(3):
-            (traces.parent / f"{k}.mseed").rename(traces / f"XX.NEW.00.HHZ.{k}.mseed")
-        _python(traces)
-        assert after == _snapshot(traces)
-
-
-def _contents(root):
-    """What dasrust's spool of a directory lists, with no update asked: its
-    contents, in its order and its columns', and its unread sources.
-    """
-    spool = dasrust.spool(root)
-    contents = spool.get_contents().drop(columns=["patch_row"], errors="ignore")
-    return contents, sorted(p.name for p in spool.get_unread_sources())
-
-
-class TestScoped:
-    """dasrust's update of some paths over an index the Rust API built."""
-
-    def test_its_paths_alone_are_read(self, traces):
-        """It reads those paths alone, with no warning, and leaves the rest
-        to dasrust's first update of the whole directory, which reads every
-        file again.
-        """
-        _rust(traces, members=False)
-        _trace(traces / "XX.NEW.00.HHZ.0.mseed", "NEW", "HHZ", 1)
-        paths = ["XX.NEW.00.HHZ.0.mseed"]
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            spool = dasrust.spool(traces)
-            decoded, spool = _decoded(lambda: spool.update(paths=paths, progress=None))
-        assert [str(w.message) for w in caught if "paths" in str(w.message)] == []
-        assert (decoded, len(spool)) == (1, len(TRACES) + 1)
-        assert _meta(traces, "last_indexed_ns") == (0,)
-        decoded, _ = _decoded(lambda: _python(traces))
-        assert decoded == len(TRACES) + 1
-
-
-class TestAsItStands:
-    """dasrust's spool reads an index the Rust API built or added to as it
-    stands, scanning and writing nothing, and shows its rows as the Rust API
-    shows them, those left provisional too, until `update()` reads those
-    again.
+class TestTwoIndexes:
+    """Each library keeps an index of its own, and neither opens the
+    other's.
     """
 
-    def test_a_read_sees_what_the_rust_api_shows(self, registry):
-        """The registry's files, most left provisional with raw attrs: the
-        rows, members, unread files and selects of the Rust API's spool.
-        """
-        rust = _rust(registry)
-        provisional = _provisional(registry)
-        assert len(provisional) > 1
-        stat = _stat(registry / INDEX)
-        decoded, _ = counted(lambda: len(dasrust.spool(registry)))
-        spool = dasrust.spool(registry)
-        assert (decoded, _stat(registry / INDEX)) == (0, stat)
-        assert _provisional(registry) == provisional
-        assert len(spool) == rust["len"]
-        _same_members(rust, _members(spool))
-        unread = [Path(p).name for p in spool.get_unread_sources()]
-        assert unread == [Path(p).name for p, _ in rust["skipped"]] == [NOTES]
-        for select in ({"gauge_length": (0, 20)}, {"cpu_timestamp": (0, None)}):
-            rust = _rust(registry, select, members=False)
-            assert len(dasrust.spool(registry).select(**select)) == rust["len"]
-
-    def test_an_update_reads_what_the_rust_api_left(self, traces):
-        """Files the Rust API added to dasrust's index, provisional, stay so
-        through a spool's reads, and its update reads them, and only them,
-        as dasrust's update after adding them reads them: the index is the
-        one it makes.
-        """
-        _python(traces)
-        rows = _rows(traces)
-        for k in range(2):
-            shutil.copy2(fetch("silixa_h5_idas2_1.h5"), traces / f"silixa_{k}.h5")
-        shutil.copy2(fetch(DASDAE), traces / "event.h5")
-        _rust(traces, members=False, update=True)
-        added = ["silixa_0.h5", "silixa_1.h5", "event.h5"]
-        assert _provisional(traces) == set(added)
-        stat = _stat(traces / INDEX)
-        decoded, _ = counted(lambda: dasrust.spool(traces).get_contents())
-        assert (decoded, _stat(traces / INDEX)) == (0, stat)
-        assert _provisional(traces) == set(added)
-        assert len(dasrust.spool(traces)) == len(TRACES) + 2
-        decoded, _ = counted(lambda: dasrust.spool(traces).update(progress=None))
-        assert _provisional(traces) == set()
-        assert len(dasrust.spool(traces)) == len(TRACES) + 3
-        assert {p: r for p, r in _rows(traces).items() if p in rows} == rows
-        after = _snapshot(traces)
-        (traces / INDEX).unlink()
-        for name in added:
-            (traces / name).rename(traces.parent / name)
-        _python(traces)
-        for name in added:
-            (traces.parent / name).rename(traces / name)
-        # the same decodes, in the same walk: the Silixa files, and again
-        # one read ahead under a reader hint the DASDAE file changed, where
-        # readdir lists it between them
-        assert counted(lambda: _python(traces))[0] == decoded
-        assert after == _snapshot(traces)
-
-    def test_a_directory_the_rust_api_indexed_alone(self, tmp_path):
-        """DASDAE files, which the Rust API reads none of: no member and
-        unread until an update, which makes them dasrust's spool's as if it
-        alone had indexed them.
-        """
-        root = tmp_path / "events"
-        root.mkdir()
-        for k in range(3):
-            shutil.copy2(fetch(DASDAE), root / f"event_{k}.h5")
-        opened = _rust(root, members=False)
-        assert (opened["len"], len(opened["skipped"])) == (0, 3)
-        seen, unread = _contents(root)
-        assert (len(seen), len(unread), len(_provisional(root))) == (0, 3, 3)
-        _python(root)
-        seen, unread = _contents(root)
-        assert (len(seen), unread, _provisional(root)) == (3, [], set())
-        (root / INDEX).unlink()
-        alone, unread_alone = _contents(root)
-        pd.testing.assert_frame_equal(seen, alone)
-        assert unread == unread_alone
-
-    @pytest.mark.parametrize("name", ["registry", "traces", "sacs"])
-    def test_columns_follow_dasrusts_order(self, request, name):
-        """After a Rust open, the contents an update gives have their
-        columns in the order of dasrust's spool alone, unsorted.
-        """
-        root = request.getfixturevalue(name)
-        _rust(root, members=False)
-        _python(root)
-        seen, unread = _contents(root)
-        (root / INDEX).unlink()
-        alone, unread_alone = _contents(root)
-        assert list(seen.columns) == list(alone.columns)
-        pd.testing.assert_frame_equal(seen, alone)
-        assert unread == unread_alone
-
-    def test_an_attr_only_provisional_rows_hold_goes_with_them(self, registry):
-        """An attr only provisional rows hold selects as the Rust API's does
-        until the update, which leaves it no row and no column.
-        """
-        _rust(registry, members=False)
-        assert len(dasrust.spool(registry).select(cpu_timestamp=(0, None))) == 1
-        match = "'cpu_timestamp' is neither an attribute"
-        with pytest.raises(InvalidSpoolQueryError, match=match):
-            _python(registry).select(cpu_timestamp=(0, None))
-
-    def test_a_read_only_spool_reads_an_index_the_rust_api_built(self, traces):
-        """A read-only spool of an index file, which refuses one whose first
-        update never finished, as dascore's does, reads one the Rust API's
-        first update finished, as it stands.
-        """
-        _rust(traces, members=False)
-        stat = _stat(traces / INDEX)
-        assert len(dasrust.spool(index=traces / INDEX)) == len(TRACES)
-        assert _stat(traces / INDEX) == stat
-
-
-class TestPythonRows:
-    """The rows dasrust indexed, read by the Rust API."""
-
-    def test_rows_of_formats_read_natively_are_members(self, registry):
-        """The rows dasrust made of formats a native kernel reads are
-        members, read from their files; DASDAE's is skipped; nothing is
-        scanned again.
+    def test_each_scans_for_itself(self, registry):
+        """The files each made are those it makes alone, whichever is first,
+        and the other's is left as it is.
         """
         shutil.copy2(fetch(DASDAE), registry / DASDAE)
-        spool = _python(registry)
-        rust = _rust(registry)
-        assert rust["scanned"] == 0
-        _same_members(rust, _members(spool, lambda form: form != "DASDAE"))
-        why = dict(rust["skipped"])[str(registry / DASDAE)]
-        assert why == "it is DASDAE 1, which needs dascore's reader"
+        rust = _rust(registry, members=False)
+        ours = _stat(registry / RUST_INDEX)
+        assert not (registry / INDEX).exists()
+        python = _python(registry)
+        assert (len(python), _stat(registry / RUST_INDEX)) == (rust["len"] + 1, ours)
+        theirs = _stat(registry / INDEX)
+        again = _rust(registry, members=False, update=True)
+        assert (again["scanned"], again["len"]) == (0, rust["len"])
+        assert _stat(registry / INDEX) == theirs
+        first = _snapshot(registry), _snapshot(registry, RUST_INDEX)
+        # Windows removes no file that is open
+        del python
+        for index in (INDEX, RUST_INDEX):
+            (registry / index).unlink()
+        _python(registry)
+        _rust(registry, members=False)
+        assert first == (_snapshot(registry), _snapshot(registry, RUST_INDEX))
 
-    def test_rows_dascore_read_are_skipped(self, tmp_path):
-        """A file of a format a kernel reads that the kernel declines, which
-        dasrust read with dascore's reader, is no member but skipped.
+    def test_one_file_given_to_both(self, traces, tmp_path):
+        """A file one library was given is not read by the other as its own:
+        the Rust API refuses dasrust's, left as it is, and dasrust builds
+        the Rust API's again, with a warning.
         """
-        root = tmp_path / "data"
-        root.mkdir()
-        cf = set_attr("time", "units", "seconds since 2020-01-01")
-        shutil.copy2(edited(tmp_path, "h5_simple_2.h5", cf), root / "cf.h5")
-        shutil.copy2(fetch("h5_simple_1.h5"), root / "plain.h5")
-        spool = _python(root)
-        assert len(spool) == 2
-        rust = _rust(root)
-        assert (rust["scanned"], rust["len"]) == (0, 1)
-        paths = spool.get_contents()["source_path"]
-        plain = [m for m, path in zip(_members(spool), paths) if path == "plain.h5"]
-        _same_members(rust, plain)
-        why = "it was read by dascore's reader"
-        assert rust["skipped"] == [(str(root / "cf.h5"), why)]
-
-    def test_a_folder_dasrust_indexed_whole_and_unread_is_kept(self, traces):
-        """A folder dasrust indexed as one source that gave no patch, as it
-        indexes a directory format it cannot read, is kept as it is: not
-        walked into, its row not dropped.
-        """
-        _python(traces)
-        folder = traces / "kind=raw"
-        stat = folder.stat()
-        with contextlib.closing(sqlite3.connect(traces / INDEX)) as conn, conn:
-            conn.execute("DELETE FROM sources WHERE source_path LIKE 'kind=raw/%'")
-            conn.execute(
-                "INSERT INTO sources (base_uri, source_path, mtime_ns, size_bytes, "
-                "path_attrs) VALUES ('', 'kind=raw', ?, ?, NULL)",
-                (stat.st_mtime_ns, stat.st_size),
-            )
-        rows = _rows(traces)
-        rust = _rust(traces, members=False)
-        assert rust["scanned"] == 0
-        assert _rows(traces) == rows
-        why = dict(rust["skipped"])[str(folder)]
-        assert why == "dascore's reader read it as one source, which held no patch"
-
-    def test_an_unchanged_directory_is_not_scanned(self, traces):
-        """The index dasrust made of an unchanged directory is read as it is."""
-        _python(traces)
-        decoded, rust = _decoded(lambda: _rust(traces, members=False))
-        assert (decoded, rust["scanned"], rust["len"]) == (0, 0, len(TRACES))
+        index = tmp_path / "index.sqlite3"
+        dasrust.spool(traces, index=index).update(progress=None)
+        stat = _stat(index)
+        with pytest.raises(Exception, match="scanned by dasrust's readers"):
+            _rust(traces, members=False, index=index)
+        assert _stat(index) == stat
+        index = tmp_path / "rust.sqlite3"
+        _rust(traces, members=False, index=index)
+        with pytest.warns(UserWarning, match="by the Rust API's readers; rescanning"):
+            assert len(dasrust.spool(traces, index=index)) == len(TRACES)
 
 
-def _meta(root, *columns):
-    with contextlib.closing(sqlite3.connect(root / INDEX)) as conn:
+def _meta(root, *columns, index=INDEX):
+    with contextlib.closing(sqlite3.connect(root / index)) as conn:
         sql = f"SELECT {', '.join(columns)} FROM meta_data"
         return conn.execute(sql).fetchone()
 
@@ -1367,91 +1025,69 @@ def _released(tmp_path):
     return root
 
 
-def _readers(root):
-    """Each source's recorded reader: 1 a kernel, 0 dascore's, None none."""
-    with contextlib.closing(sqlite3.connect(root / INDEX)) as conn:
-        return dict(conn.execute("SELECT source_path, native FROM sources"))
+# How each library opens a directory, and the index it keeps there.
+USES = {
+    "rust": (lambda root: _rust(root, members=False), RUST_INDEX),
+    "python": (lambda root: len(dasrust.spool(root)), INDEX),
+}
 
 
 class TestSchema:
-    """The index's version is 7: an older index is built again, and a newer
-    one is read where it says this version reads it.
+    """The index's version is 8: an older index is built again; a newer one
+    is refused.
     """
 
     def test_version(self, traces):
-        """The Rust API writes version 7, read by version 7 on."""
+        """The Rust API writes version 8."""
         _rust(traces, members=False)
-        meta = _meta(traces, "what_is_this", "index_version", "min_reader_version")
-        assert meta == ("dasrust_spool_index", 7, 7)
+        meta = _meta(traces, "what_is_this", "index_version", index=RUST_INDEX)
+        assert meta == ("dasrust_spool_index", 8)
 
-    @pytest.mark.parametrize("first", ["rust", "python"])
-    def test_an_older_index_is_rebuilt(self, traces, first):
-        """An index of version 6 is built again by whichever opens it."""
-        _python(traces)
-        with contextlib.closing(sqlite3.connect(traces / INDEX)) as conn:
-            conn.execute("UPDATE meta_data SET index_version = 6")
+    @pytest.mark.parametrize("library", USES)
+    def test_an_older_index_is_rebuilt(self, traces, library):
+        """An index of version 7 is built again by the library that made it."""
+        use, index = USES[library]
+        use(traces)
+        with contextlib.closing(sqlite3.connect(traces / index)) as conn:
+            conn.execute("UPDATE meta_data SET index_version = 7")
             conn.commit()
-        if first == "rust":
-            assert _rust(traces, members=False)["scanned"] == len(TRACES) + 1
-        else:
-            assert len(_python(traces)) == len(TRACES)
-        assert _meta(traces, "index_version") == (7,)
-        assert _rust(traces, members=False)["scanned"] == 0
+        assert _decoded(lambda: use(traces))[0] == len(TRACES)
+        assert _meta(traces, "index_version", index=index) == (8,)
+        assert _decoded(lambda: use(traces))[0] == 0
 
-    def test_a_newer_index_is_read_where_it_says_so(self, traces):
-        """An index a later version made, adding a column to every table and
-        saying version 7 reads it, is read and written as it is, by each
-        library's update a file that brings an attr; one asking a newer
-        reader is refused.
-        """
-        _python(traces)
-        with contextlib.closing(sqlite3.connect(traces / INDEX)) as conn:
-            named = "SELECT name FROM sqlite_master WHERE type = 'table'"
-            tables = [name for (name,) in conn.execute(named)]
-            for name in tables:
-                conn.execute(f"ALTER TABLE {name} ADD COLUMN later TEXT")
-            conn.execute("UPDATE meta_data SET index_version = 8")
-            conn.commit()
-        assert {"attr_meta", "coord_variants", "patch_row_floor"} < set(tables)
-        _trace(traces / "site=a/XX.NEW.00.HHZ.0.mseed", "NEW", "HHZ", 1)
-        opened = _rust(traces, members=False, update=True)
-        assert (opened["scanned"], opened["len"]) == (1, len(TRACES) + 1)
-        _trace(traces / "shot=b/XX.NEW.00.HHZ.1.mseed", "NEW", "HHZ", 3)
-        assert len(_python(traces)) == len(TRACES) + 2
-        assert _rust(traces, {"shot": "b"}, members=False)["len"] == 1
-        assert len(dasrust.spool(traces).select(site="a")) == 1
-        assert _meta(traces, "index_version") == (8,)
-        with contextlib.closing(sqlite3.connect(traces / INDEX)) as conn:
-            conn.execute("UPDATE meta_data SET min_reader_version = 8")
+    @pytest.mark.parametrize("library", USES)
+    def test_a_newer_index_is_refused(self, traces, library):
+        """By each library, the index left as it is."""
+        use, index = USES[library]
+        use(traces)
+        with contextlib.closing(sqlite3.connect(traces / index)) as conn:
+            conn.execute("UPDATE meta_data SET index_version = 9")
             conn.commit()
         with pytest.raises(Exception, match="written by a newer dasrust"):
-            _rust(traces, members=False)
-        with pytest.raises(Exception, match="written by a newer dasrust"):
-            len(dasrust.spool(traces))
+            use(traces)
+        assert _meta(traces, "index_version", index=index) == (9,)
 
-    @pytest.mark.parametrize("first", ["rust", "python"])
-    def test_the_index_dasrust_0_0_1_wrote(self, tmp_path, first):
+    def test_the_index_dasrust_0_0_1_wrote(self, tmp_path):
         """The index dasrust 0.0.1 wrote, of a file its kernel declined among
-        others, is built again by the first use of either library, and read
-        as it stands after.
+        others, is built again by dasrust's first use, and read as it stands
+        after; the Rust API leaves it and builds its own.
         """
         root = _released(tmp_path)
-        uses = {"rust": lambda: _rust(root, members=False)}
-        uses["python"] = lambda: len(dasrust.spool(root))
-        assert _decoded(uses[first])[0] == 3
-        assert _meta(root, "index_version", "min_reader_version") == (7, 7)
-        files = ["ok.mseed", "station=ANMO/hive.mseed", "text_with_numbers.mseed"]
-        assert _readers(root) == dict.fromkeys(files, 1)
-        # the last file's text and numbers, one patch then, are two
+        before = (root / INDEX).read_bytes()
         rust = _rust(root, members=False)
+        assert (rust["scanned"], (root / INDEX).read_bytes()) == (3, before)
+        use, _ = USES["python"]
+        assert _decoded(lambda: use(root))[0] == 3
+        assert _meta(root, "index_version") == (8,)
+        # the last file's text and numbers, one patch then, are two
         assert (len(_python(root)), rust["len"], rust["skipped"]) == (4, 4, [])
-        for again in uses.values():
-            assert _decoded(again)[0] == 0
+        for use, _ in USES.values():
+            assert _decoded(lambda use=use: use(root))[0] == 0
 
     def test_a_read_only_archive_dasrust_0_0_1_indexed(self, tmp_path):
         """The same, an archive that cannot be written: its index is as none,
-        and left as it is, and the two libraries share one in the cache, or
-        where told to keep it, until the archive holds one they read.
+        and left as it is, and each library keeps its own in the cache, or
+        where told to keep it.
         """
         root = _released(tmp_path)
         before = (root / INDEX).read_bytes()
@@ -1471,19 +1107,14 @@ class TestSchema:
                 pytest.skip("the filesystem lets a read-only directory be written")
             assert [scanned(), scanned()] == [3, 0]
             assert len(dasrust.spool(root).update(progress=None)) == 4
-            cached = dasrust.spool(root).indexer.index_path
-            assert cached.parent == (
-                dc.get_config().directory_index_map_dir / ".dasrust"
-            )
+            maps = dc.get_config().directory_index_map_dir
+            assert dasrust.spool(root).indexer.index_path.parent == maps / ".dasrust"
             elsewhere = tmp_path / "index.sqlite3"
-            assert [scanned(index=elsewhere), scanned(index=elsewhere)] == [3, 0]
-            assert dasrust.spool(root).indexer.index_path == elsewhere
+            assert [scanned(index=elsewhere), scanned()] == [3, 0]
+            theirs = tmp_path / "python.sqlite3"
+            assert len(dasrust.spool(root, index=theirs)) == 4
+            assert dasrust.spool(root).indexer.index_path == theirs
             assert (root / INDEX).read_bytes() == before
-            allow(True)
-            (root / INDEX).write_bytes(elsewhere.read_bytes())
-            allow(False)
-            assert scanned() == 0
-            assert dasrust.spool(root).indexer.index_path == root / INDEX
         finally:
             allow(True)
 
@@ -1508,23 +1139,23 @@ class TestOpen:
 
     def test_no_index_is_built(self, traces):
         """With no index, an open builds one, every file scanned."""
-        assert not (traces / INDEX).exists()
+        assert not (traces / RUST_INDEX).exists()
         opened = _rust(traces, members=False)
         assert (opened["scanned"], opened["len"]) == (len(TRACES) + 1, len(TRACES))
-        assert (traces / INDEX).exists()
+        assert (traces / RUST_INDEX).exists()
 
-    @pytest.mark.parametrize("first", ["rust", "python"])
-    def test_an_index_is_read_as_it_stands(self, traces, first):
-        """A directory changed since its index was made, by either library:
-        the open scans and writes nothing, and its rows are those dasrust's
-        spool lists before an update.
+    def test_an_index_is_read_as_it_stands(self, traces):
+        """A directory changed since its index was made: the open scans and
+        writes nothing, and its rows are those dasrust's spool of one made
+        then lists before an update.
         """
-        _rust(traces, members=False) if first == "rust" else _python(traces)
+        _rust(traces, members=False)
+        _python(traces)
         _changed(traces)
-        stat = _stat(traces / INDEX)
+        stat = _stat(traces / RUST_INDEX)
         decoded, opened = _decoded(lambda: _rust(traces, members=False))
         assert (decoded, opened["scanned"], opened["len"]) == (0, 0, len(TRACES))
-        assert _stat(traces / INDEX) == stat
+        assert _stat(traces / RUST_INDEX) == stat
         assert opened["len"] == len(dasrust.spool(traces))
         # members of the files unchanged read as dasrust's
         kept = {"kind": "raw"}
@@ -1537,14 +1168,14 @@ class TestOpen:
         dasrust's spool scans them when its rows are first read.
         """
         _rust(traces, members=False)
-        with contextlib.closing(sqlite3.connect(traces / INDEX)) as conn, conn:
+        with contextlib.closing(sqlite3.connect(traces / RUST_INDEX)) as conn, conn:
             conn.execute("PRAGMA foreign_keys = ON")
             conn.execute("DELETE FROM sources WHERE source_path LIKE 'kind=raw/%'")
-            conn.execute("UPDATE meta_data SET native_indexed_ns = 0")
+            conn.execute("UPDATE meta_data SET last_indexed_ns = 0")
         opened = _rust(traces, members=False)
         cut = len(list((traces / "kind=raw").iterdir()))
         assert (opened["scanned"], opened["len"]) == (cut, len(TRACES))
-        assert _meta(traces, "native_indexed_ns")[0] > 0
+        assert _meta(traces, "last_indexed_ns", index=RUST_INDEX)[0] > 0
 
     def test_a_read_only_archive(self, traces):
         """An archive its index sits in that cannot be written, its files
@@ -1552,6 +1183,7 @@ class TestOpen:
         update is refused as dasrust's is, naming the index.
         """
         _python(traces)
+        _rust(traces, members=False)
         _trace(traces / "XX.NEW.00.HHZ.0.mseed", "NEW", "HHZ", 1)
         os.utime(traces / "kind=raw/XX.ANMO.00.HHZ.2.mseed", ns=(0, 0))
         paths = [traces, *traces.rglob("*")]
@@ -1560,25 +1192,27 @@ class TestOpen:
         try:
             if os.access(traces, os.W_OK):
                 pytest.skip("the filesystem lets a read-only directory be written")
-            stat = _stat(traces / INDEX)
+            stat = _stat(traces / RUST_INDEX)
             rust = _rust(traces)
             assert (rust["scanned"], rust["len"]) == (0, len(TRACES))
             _same_members(rust, _members(dasrust.spool(traces)))
-            assert _stat(traces / INDEX) == stat
-            refused = f"Cannot write the index {traces / INDEX}: attempt to write a"
-            refused = f"^{re.escape(refused)} readonly database$"
-            with pytest.raises(dc.exceptions.InvalidIndexError, match=refused):
-                _python(traces)
-            with pytest.raises(dc.exceptions.InvalidIndexError, match=refused):
-                _rust(traces, members=False, update=True)
+            assert _stat(traces / RUST_INDEX) == stat
+            updates = {
+                INDEX: lambda: _python(traces),
+                RUST_INDEX: lambda: _rust(traces, members=False, update=True),
+            }
+            for index, update in updates.items():
+                refused = f"Cannot write the index {traces / index}: attempt to write a"
+                refused = f"^{re.escape(refused)} readonly database$"
+                with pytest.raises(dc.exceptions.InvalidIndexError, match=refused):
+                    update()
         finally:
             for path in paths:
                 path.chmod(0o755 if path.is_dir() else 0o644)
 
-    def test_a_read_only_archive_the_rust_api_built(self, traces):
-        """One the Rust API built: dasrust's update, nothing changed, leaves
-        it as it stands, as the Rust API's does, though it would read every
-        file again were the index writable.
+    def test_a_read_only_archive_unchanged(self, traces):
+        """Its update, no file changed, writes nothing and succeeds; each
+        library with no index there keeps one in the map.
         """
         _rust(traces, members=False)
         paths = [traces, *traces.rglob("*")]
@@ -1587,11 +1221,11 @@ class TestOpen:
         try:
             if os.access(traces, os.W_OK):
                 pytest.skip("the filesystem lets a read-only directory be written")
-            stat = _stat(traces / INDEX)
-            decoded, spool = _decoded(lambda: _python(traces))
-            assert (decoded, len(spool)) == (0, len(TRACES))
-            assert _stat(traces / INDEX) == stat
+            stat = _stat(traces / RUST_INDEX)
             assert _rust(traces, members=False, update=True)["scanned"] == 0
+            assert _stat(traces / RUST_INDEX) == stat
+            assert len(_python(traces)) == len(TRACES)
+            assert not (traces / INDEX).exists()
         finally:
             for path in paths:
                 path.chmod(0o755 if path.is_dir() else 0o644)
@@ -1678,119 +1312,42 @@ class TestSkipped:
 
 
 class TestLocations:
-    """The Rust API keeps a directory's index where dasrust keeps it."""
+    """The Rust API keeps an index as dasrust does: in the directory, where
+    it was given one, or in the map.
+    """
 
     def test_an_unwritable_directory_is_indexed_in_the_map(self, traces, tmp_path):
-        """Its index is dasrust's fallback under its map, which dasrust then
-        reads as its own.
-        """
-        traces.chmod(0o555)
-        try:
-            if os.access(traces, os.W_OK):
-                pytest.skip("the filesystem lets a read-only directory be written")
-            with dc.config_context(directory_index_map_dir=tmp_path / "maps"):
-                assert _rust(traces, members=False)["len"] == len(TRACES)
-                held = list(
-                    (tmp_path / "maps" / ".dasrust").glob(".dasrust_index_*.sqlite3")
-                )
-                assert len(held) == 1
-                assert not (traces / INDEX).exists()
-                spool = _python(traces)
-                assert len(spool) == len(TRACES)
-                assert spool.indexer.index_path == held[0]
-                assert list((tmp_path / "maps" / ".dasrust").glob("*.sqlite3")) == held
-        finally:
-            traces.chmod(0o755)
-
-    def test_a_mapped_index_is_opened(self, traces, tmp_path):
-        """An index dasrust was given, and mapped, is the one opened."""
-        index = tmp_path / "elsewhere.sqlite3"
-        with dc.config_context(directory_index_map_dir=tmp_path / "maps"):
-            dasrust.spool(traces, index_path=index).update(progress=None)
-            decoded, rust = _decoded(lambda: _rust(traces, members=False))
-        assert (decoded, rust["scanned"], rust["len"]) == (0, 0, len(TRACES))
-        assert not (traces / INDEX).exists()
-
-    def test_python_and_rust_share_a_custom_map(self, traces, tmp_path):
-        """The Rust API, given the map folder dasrust's Python's config
-        sets, and dasrust's Python keep an unwritable directory's index in
-        one file there.
-        """
+        """Each library's is a file of its own folder there."""
         maps = tmp_path / "maps"
         traces.chmod(0o555)
-        old = dc.get_config()
         try:
             if os.access(traces, os.W_OK):
                 pytest.skip("the filesystem lets a read-only directory be written")
-            dc.set_config(directory_index_map_dir=maps)
-            assert len(_python(traces)) == len(TRACES)
-            dc.set_config(old)
-            held = list((maps / ".dasrust").glob(".dasrust_index_*.sqlite3"))
-            assert len(held) == 1
-            opened = RUST.open_spool(traces, [], False, maps)
-            assert (opened["scanned"], opened["len"]) == (0, len(TRACES))
-            assert list((maps / ".dasrust").glob(".dasrust_index_*.sqlite3")) == held
+            with dc.config_context(directory_index_map_dir=maps):
+                for scanned in (len(TRACES) + 1, 0):
+                    rust = _rust(traces, members=False)
+                    assert (rust["scanned"], rust["len"]) == (scanned, len(TRACES))
+                spool = _python(traces)
+                assert len(spool) == len(TRACES)
+                held = {p.parent.name for p in maps.rglob(".dasrust_index_*.sqlite3")}
+                assert held == {".dasrust", ".dasrust_rust"}
+                assert spool.indexer.index_path.parent == maps / ".dasrust"
+            assert not (traces / INDEX).exists()
+            assert not (traces / RUST_INDEX).exists()
         finally:
-            dc.set_config(old)
             traces.chmod(0o755)
 
-
-class TestDecode:
-    """The Rust API reads a directory under the decode its index records."""
-
-    def test_a_python_max_shift_is_kept(self, registry, tmp_path):
-        """An index dasrust made under another `max_shift` is read as it
-        is, no file scanned again, and a file added is read under it as
-        dasrust reads it.
+    def test_an_index_given_is_mapped(self, traces, tmp_path):
+        """One the Rust API was given is the one its next open finds, and
+        not dasrust's.
         """
-        added = "h5_simple_1.h5"
-
-        def without():
-            shutil.move(registry / added, tmp_path / added)
-            with dc.config_context(max_shift=0.3):
-                _python(registry)
-            rows = _rows(registry)
-            shutil.move(tmp_path / added, registry / added)
-            return rows
-
-        rows = without()
-        opened = _rust(registry, members=False, update=True)
-        assert opened["scanned"] == 1
-        assert {p: r for p, r in _rows(registry).items() if p != added} == rows
-        assert _meta(registry, "snap", "max_shift") == ("null", 0.3)
-        assert not _provisional(registry) & {added}
-        rust = _snapshot(registry)
-        # dasrust adds the file last too: the order its walk meets it in
-        # among the others, which a file system decides, orders the attrs
-        (registry / INDEX).unlink()
-        without()
-        with dc.config_context(max_shift=0.3):
-            _python(registry)
-        assert rust == _snapshot(registry)
-
-    def test_a_python_snap_is_kept(self, traces):
-        """An index dasrust made under a snap of its own is not scanned
-        again: its rows, which dascore's readers made, are skipped, and a
-        file added is left to dasrust, which reads it under that snap.
-        """
-        dasrust.spool(traces, snap=True).update(progress=None)
-        rows = _rows(traces)
-        new = traces / "XX.NEW.00.HHZ.0.mseed"
-        _trace(new, "NEW", "HHZ", 1)
-        opened = _rust(traces, members=False, update=True)
-        assert (opened["scanned"], opened["len"]) == (1, 0)
-        why = dict(opened["skipped"])
-        snapped = (
-            "its index reads files under snap=true, which only dascore's readers "
-            "read under"
-        )
-        assert why.pop(str(new)) == snapped
-        assert "undecided" in why.pop(str(traces / NOTES))
-        assert set(why.values()) == {"it was read by dascore's reader"}
-        assert {p: r for p, r in _rows(traces).items() if "NEW" not in p} == rows
-        assert _meta(traces, "snap") == ("true",)
-        spool = dasrust.spool(traces, snap=True).update(progress=None)
-        assert len(spool) == len(TRACES) + 1
+        index = tmp_path / "elsewhere.sqlite3"
+        with dc.config_context(directory_index_map_dir=tmp_path / "maps"):
+            _rust(traces, members=False, index=index)
+            decoded, rust = _decoded(lambda: _rust(traces, members=False))
+            assert (decoded, rust["scanned"], rust["len"]) == (0, 0, len(TRACES))
+            assert not (traces / RUST_INDEX).exists()
+            assert dasrust.spool(traces).indexer.index_path == traces / INDEX
 
 
 class TestDeviations:
@@ -1798,8 +1355,7 @@ class TestDeviations:
 
     def test_a_directory_format_is_walked(self, tmp_path):
         """A Zarr store is one source to dascore, which reads it. The Rust
-        API walks into one dasrust has not indexed, and skips each file it
-        holds; one dasrust has indexed it leaves as dasrust indexed it.
+        API walks into it, and skips each file it holds.
         """
         dc.write(dc.get_example_patch(), tmp_path / "store.zarr", "ZARR")
         rust = _rust(tmp_path, members=False)
@@ -1808,11 +1364,6 @@ class TestDeviations:
         assert skipped == {"store.zarr"}
         assert len(rust["skipped"]) > 1
         assert len(_python(tmp_path)) == 1
-        rust = _rust(tmp_path, members=False)
-        assert (rust["scanned"], rust["len"]) == (0, 0)
-        why = "it is ZARR 3, which needs dascore's reader"
-        assert rust["skipped"] == [(str(tmp_path / "store.zarr"), why)]
-        assert len(dasrust.spool(tmp_path)) == 1
 
     def test_files_only_dascore_reads_are_skipped(self, tmp_path):
         """A DASDAE file, which dascore reads, holds no member here."""
@@ -1822,13 +1373,10 @@ class TestDeviations:
         assert "DASDAE" in rust["skipped"][0][1]
         assert len(_python(tmp_path)) == 1
 
-    def test_raw_attrs_select_as_read_until_updated(self, registry):
+    def test_raw_attrs_select_as_read(self, registry):
         """A select of the Rust API reads the attrs of a format whose read
-        gives them raw as read, until dasrust's update replaces its rows:
-        then it selects as dasrust's spool does.
+        gives them raw as read, where dasrust's reads them validated.
         """
         gauge = {"gauge_length": (0, 20)}
-        before = _rust(registry, gauge, members=False)["len"]
-        python = len(_python(registry).select(**gauge))
-        after = _rust(registry, gauge, members=False)["len"]
-        assert (before < python, after) == (True, python)
+        rust = _rust(registry, gauge, members=False)["len"]
+        assert rust < len(_python(registry).select(**gauge))

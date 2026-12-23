@@ -81,7 +81,7 @@ class TestKernels:
         call = lambda p: p.correlate(distance=0, samples=True, normalize=True)  # noqa: E731
         numpys(call, data)
 
-    @pytest.mark.parametrize(("step", "peak"), [(1e150, 1e5), (1e-200, 1.0)])
+    @pytest.mark.parametrize(("step", "peak"), [(1e150, 1e5)])
     def test_a_normalized_energy_dascore_cannot_hold_is_numpys(self, step, peak):
         """Spectra times a step whose powers leave the normal floats are
         numpy's, which keeps the step (the counterpart review).

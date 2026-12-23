@@ -4,8 +4,8 @@ use dasrust_core::error::Kind;
 use dasrust_core::kernels::design::{self, butterworth};
 use dasrust_core::kernels::filter::Sections;
 use dasrust_core::kernels::lanes;
+use dasrust_core::units::bounds;
 use dasrust_core::units::num::Num;
-use dasrust_core::units::{bounds, registry::Reads};
 use dasrust_core::values::text::py_float;
 
 use super::amount::{Amount, Band};
@@ -135,7 +135,7 @@ impl Patch {
         }
         let given = given.map(|end| end.map(|(n, units)| (n, units.unwrap_or("dimensionless"))));
         let to = self.coords().coord(dim)?.units().map(|u| &**u);
-        let limits = bounds::inverted(given, to, dim, &mut Reads::default());
+        let limits = bounds::inverted(given, to, dim);
         Ok(limits.ok_or_else(|| pints_along("a filter", dim))??)
     }
 }
@@ -234,12 +234,12 @@ mod tests {
     }
 
     #[test]
-    fn a_lazy_patch_is_read_and_stays_lazy() {
+    fn a_lazy_patch_is_read_once_and_keeps_its_samples() {
         let lazy = patch(constant(DType::named("float32").unwrap()), Attrs::new());
         let out = lazy
             .pass_filter("time", Band::below(10), &PassFilter::default())
             .unwrap();
-        assert!(out.is_loaded() && !lazy.is_loaded());
+        assert!(out.is_loaded() && lazy.is_loaded());
         // a low pass keeps a constant
         let samples = out.view::<f32>().unwrap();
         assert!(samples.iter().all(|v| (v - 2.0).abs() < 1e-6));

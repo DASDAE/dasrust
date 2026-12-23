@@ -9,7 +9,7 @@ use std::sync::Arc;
 use dasrust_core::coords::float_grid::{FloatTerms, Linspace};
 use dasrust_core::error::{Category, Result};
 use dasrust_core::index::fetch::bounds_of;
-use dasrust_core::index::host::{Host, Scan, Unit};
+use dasrust_core::index::host::{Host, OWN_READERS, Scan, Unit};
 use dasrust_core::index::records::{Attr, Coord, Patch, Source as Record, Value};
 use dasrust_core::index::walk::Problem;
 use dasrust_core::io::kernels::KERNELS;
@@ -246,12 +246,15 @@ impl<'py> PyHost<'py> {
     }
 }
 
-/// Whether the kernel of miniSEED reads it, whose keys are its own, and not
-/// dascore's reader (`Host::own_keys`).
-pub(super) fn own_keys(py: Python<'_>) -> PyResult<bool> {
+/// Whose readers scan files here (`Host::readers`): dasrust's, where the
+/// kernel of miniSEED, whose keys are its own, reads it, or dascore's.
+pub(super) fn readers(py: Python<'_>) -> PyResult<&'static str> {
     let own = KERNELS.iter().filter(|k| k.own_keys());
     let formats = own.flat_map(|k| k.stands_for()).copied();
-    Ok(!crate::io::natives(py, formats)?.formats.is_empty())
+    Ok(match crate::io::natives(py, formats)?.formats.is_empty() {
+        true => "dascore",
+        false => OWN_READERS,
+    })
 }
 
 impl Host for PyHost<'_> {
@@ -269,8 +272,8 @@ impl Host for PyHost<'_> {
         .map_err(host)
     }
 
-    fn own_keys(&mut self) -> Result<bool> {
-        own_keys(self.py).map_err(host)
+    fn readers(&mut self) -> Result<&'static str> {
+        readers(self.py).map_err(host)
     }
 
     fn start_scan(&mut self, total: usize) -> Result<()> {
@@ -442,9 +445,6 @@ pub fn record(r: &Bound<'_, PyAny>) -> PyResult<Record> {
         size_bytes: opt(r, "size_bytes")?,
         path_attrs,
         patches,
-        provisional: false,
-        // dascore's reader made it
-        native: false,
     })
 }
 

@@ -82,8 +82,7 @@ class TestRows:
         call = {**ROWS, **CHAINED}[name]
         before = dasrust._engine.kernel_counts()["computed"]
         got = np.asarray(call(dasrust.spool(tmp_path / "three.h5")[0]).data)
-        ran = name != "roll"
-        assert dasrust._engine.kernel_counts()["computed"] == before + ran
+        assert dasrust._engine.kernel_counts()["computed"] == before + 1
         expected = call(dascore.spool(tmp_path / "three.h5")[0]).data
         np.testing.assert_array_equal(got, expected)
 

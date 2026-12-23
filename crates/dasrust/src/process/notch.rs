@@ -4,7 +4,7 @@ use dasrust_core::error::Kind;
 use dasrust_core::kernels::design;
 use dasrust_core::kernels::iir::{self, Filtfilt};
 use dasrust_core::kernels::lanes;
-use dasrust_core::units::{bounds, registry::Reads};
+use dasrust_core::units::bounds;
 use dasrust_core::values::text::{py_float, py_repr};
 
 use super::amount::Amount;
@@ -92,7 +92,7 @@ impl Patch {
                 return Err(refused(Kind::Unit, message));
             }
             ((number, Some(units)), Some(to)) => {
-                let inverted = bounds::inverse((number, units), to, &mut Reads::default());
+                let inverted = bounds::inverse((number, units), to);
                 inverted
                     .ok_or_else(|| pints_along("a filter", dim))??
                     .float()

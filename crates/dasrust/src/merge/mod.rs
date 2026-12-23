@@ -45,9 +45,6 @@ pub(crate) struct Merged {
     /// Each output's regrid operation, worked out once when an assembly's
     /// attrs are first read.
     regrids: Vec<grid::Regrid>,
-    /// How far each output's grid moves labels at most, in steps; none of a
-    /// concatenation, which has no grid.
-    shifts: Vec<f64>,
 }
 
 impl Merged {
@@ -69,15 +66,6 @@ impl Merged {
         (row.checked_sub(1).and_then(|k| usize::try_from(k).ok()))
             .filter(|&k| k < self.plan.members.len())
             .ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))
-    }
-
-    /// `Spool::label_shifts` of these rows.
-    pub(crate) fn label_shifts(&self, rows: &Relation) -> Result<Option<Vec<f64>>> {
-        let shift = |i| Ok(self.shifts[self.output(rows, i)?]);
-        let chunked = self.plan.mode == Mode::Chunk;
-        chunked
-            .then(|| (0..rows.len()).map(shift).collect())
-            .transpose()
     }
 }
 
@@ -109,8 +97,8 @@ pub(crate) fn merged(spool: &Spool, dim: &str, options: &Merge) -> Result<(Merge
     let resolved = options.resolved()?;
     let planning = spool.planning(dim)?;
     let made_by = (planning.parent.clone(), planning.over.outer.clone());
-    let (plan, rows, shifts) = plan::planned(planning, dim, (&resolved, options))?;
-    Ok((made(plan, made_by, shifts), rows))
+    let (plan, rows) = plan::planned(planning, dim, (&resolved, options))?;
+    Ok((made(plan, made_by), rows))
 }
 
 /// The spool's members joined end to end along `dim` by these options, and
@@ -123,16 +111,15 @@ pub(crate) fn concatenated(
     let planning = spool.planning(dim)?;
     let made_by = (planning.parent.clone(), planning.over.outer.clone());
     let (plan, rows) = concat::planned(planning, dim, options)?;
-    Ok((made(plan, made_by, vec![]), rows))
+    Ok((made(plan, made_by), rows))
 }
 
-fn made(plan: Planned, (parent, outer): (Spool, Residuals), shifts: Vec<f64>) -> Merged {
+fn made(plan: Planned, (parent, outer): (Spool, Residuals)) -> Merged {
     let regrids = plan.members.iter().map(|_| Default::default()).collect();
     Merged {
         plan,
         parent,
         outer,
         regrids,
-        shifts,
     }
 }

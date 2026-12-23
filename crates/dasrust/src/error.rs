@@ -23,9 +23,6 @@ pub enum Error {
         why: String,
         undecoded: bool,
     },
-    /// A file whose format a detector cannot tell without asking dascore.
-    #[non_exhaustive]
-    Undecided { path: PathBuf, why: String },
     /// A selection or transpose a patch refuses: what dascore raises (its
     /// exception's name less `Error`, or Python's `TypeError` for a value
     /// of a kind this crate does not read as dascore converts it), and why.
@@ -41,7 +38,7 @@ pub enum Error {
     #[non_exhaustive]
     DType { asked: String, held: String },
     /// A directory's index opened under a decode other than the one its
-    /// rows were made under: the index, and why.
+    /// rows were made under, or made by dasrust's Python: the index, and why.
     #[non_exhaustive]
     Decode { index: PathBuf, why: String },
     /// Patches dascore would merge that this crate does not merge yet,
@@ -176,16 +173,13 @@ impl fmt::Display for Error {
         match self {
             Error::Io(e) => write!(f, "{e}"),
             Error::Unsupported { path, why } => {
-                write!(f, "No native reader reads {}: {why}.", path.display())
+                write!(f, "{} was not read: {why}.", path.display())
             }
             Error::Declined { path, why, .. } => {
                 // an engine's message may end in its own full stop, or a space
                 let why = why.trim_end();
                 let stop = if why.ends_with('.') { "" } else { "." };
                 write!(f, "{} was not read: {why}{stop}", path.display())
-            }
-            Error::Undecided { path, why } => {
-                write!(f, "The format of {} is undecided: {why}.", path.display())
             }
             Error::Select { kind, message } => write!(f, "{kind:?}: {message}"),
             Error::Shape { expected, found } => {

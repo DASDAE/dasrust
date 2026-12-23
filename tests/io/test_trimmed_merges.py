@@ -219,9 +219,22 @@ def _query(members: Members, trim: str) -> dict:
     return query
 
 
-def _spool(dc, members: Members, folder: str) -> "dascore.BaseSpool":
+# The index a folder has for reads with native readers off.
+OFF = ".off.sqlite3"
+
+
+def _indexed(folder):
+    """Index a folder for dasrust, and for its reads with native readers off:
+    an index is built again where it is opened under the other setting.
+    """
+    dasrust.spool(folder).update(progress=None)
+    with dasrust.native_readers(False):
+        dasrust.spool(folder, index=folder / OFF).update(progress=None)
+
+
+def _spool(dc, members: Members, folder: str, **index) -> "dascore.BaseSpool":
     """A library's spool of one folder of the members, indexed."""
-    spool = dc.spool(members.folders[folder])
+    spool = dc.spool(members.folders[folder], **index)
     if dc is dascore:
         spool = spool.update(progress=None)
     if members.band is not None:
@@ -251,11 +264,12 @@ def _compared(members, monkeypatch, view):
     """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        dasrust.spool(members.folders["dasrust"]).update(progress=None)
+        _indexed(members.folders["dasrust"])
         theirs, again = (_spool(dascore, members, x) for x in ("dascore", "again"))
     theirs, again = run(view, theirs), run(view, again)
     with dasrust.native_readers(False):
-        expected = run(view, _spool(dasrust, members, "dasrust"))
+        off = members.folders["dasrust"] / OFF
+        expected = run(view, _spool(dasrust, members, "dasrust", index=off))
     _natively(monkeypatch)
     actual = run(view, _spool(dasrust, members, "dasrust"))
     assert theirs.error is None and len(theirs.value) == 1
@@ -362,7 +376,7 @@ class TestLoaded:
         no longer hash to their rows' ids.
         """
         members = _write_members(tmp_path, PRODML)
-        dasrust.spool(members.folders["dasrust"]).update(progress=None)
+        _indexed(members.folders["dasrust"])
         moved = members.folders["dasrust"].rename(tmp_path / "moved")
         members.folders["dasrust"] = moved
         _compared(members, monkeypatch, _merged(_query(members, "time")))
@@ -373,7 +387,7 @@ class TestLoaded:
         and iteration skips it.
         """
         members = _write_members(tmp_path, PRODML)
-        dasrust.spool(members.folders["dasrust"]).update(progress=None)
+        _indexed(members.folders["dasrust"])
         first, second = sorted(members.folders["dasrust"].glob("*.h5"))[:2]
         with h5py.File(first, "a") as h5:
             day = 86_400 * 1_000_000_000
@@ -382,7 +396,8 @@ class TestLoaded:
         second.unlink()
         view = _merged({"distance": (0, 100)})
         with dasrust.native_readers(False):
-            expected = run(view, _spool(dasrust, members, "dasrust"))
+            off = members.folders["dasrust"] / OFF
+            expected = run(view, _spool(dasrust, members, "dasrust", index=off))
         actual = run(view, _spool(dasrust, members, "dasrust"))
         assert expected.error is None and "Skipping patch" in expected.warnings[0][1]
         assert_same(expected, actual)

@@ -7,7 +7,6 @@
 mod attrs;
 pub mod detect;
 pub(crate) mod load;
-mod ruled;
 
 use std::cell::Cell;
 use std::path::Path;
@@ -19,7 +18,7 @@ use dasrust_core::io::kernels::found::{self, Constant, Ctx, NameSet, Named, Snap
 use dasrust_core::io::kernels::{self, Kernel};
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{OnChange, Source, Stat, Stored};
-use dasrust_core::units::{self, registry::Reads};
+use dasrust_core::units::{self};
 use dasrust_core::values::ids::read::{Ids, Origin, SnapNames, read_operation, stamp};
 use dasrust_core::values::tolerance::MAX_SHIFT;
 use dasrust_core::values::{CoordDType, DType, Opaque};
@@ -68,9 +67,9 @@ impl Default for Shift {
 /// reuses one parse (`read`).
 ///
 /// Unsupported where no native reader reads the file (no detector claims
-/// it, its format has no kernel here, or it is a DASDAE file, whose
-/// decoder this does not run yet); declined where its kernel refuses it;
-/// undecided where a detector cannot tell its format without dascore.
+/// it, only dascore can tell its format, that has no kernel here, or it is a
+/// DASDAE file, whose decoder this does not run yet); declined where its
+/// kernel refuses it.
 ///
 /// A miniSEED file's channels in an encoding that is not read (Steim-3, say)
 /// are left out without a word, as its records at 0 Hz are; `Spool::read`
@@ -154,9 +153,7 @@ fn unsupported(path: &Path, why: String) -> Error {
 
 /// What a read finds in a file: the format and version it was read as,
 /// its patches, what of the file no patch holds and whether waveforms in an
-/// encoding that is not read are among it, and whether it kept a unit
-/// string as stated, which the units core leaves to pint, so dascore may
-/// spell it otherwise.
+/// encoding that is not read are among it.
 #[cfg_attr(not(feature = "index"), allow(dead_code))]
 pub(crate) struct Read {
     pub format: &'static str,
@@ -164,7 +161,6 @@ pub(crate) struct Read {
     pub found: Vec<Found>,
     pub left_out: Option<String>,
     pub undecoded: bool,
-    pub unproven: bool,
 }
 
 /// A patch a read found, with what its kernel states of it beside: the
@@ -183,27 +179,6 @@ impl Read {
     pub fn patches(self) -> Vec<Patch> {
         self.found.into_iter().map(|f| f.patch).collect()
     }
-}
-
-/// The formats and versions whose files a read reads with a native kernel:
-/// every reader's but DASDAE's and those with no kernel here.
-#[cfg(feature = "index")]
-pub(crate) fn readable() -> Vec<(String, String)> {
-    use detect::{READERS, Reader};
-    let read = |r: &&Reader| kernels::kernel(r.name, r.version).is_some_and(|k| k.name() != DASDAE);
-    (READERS.iter().filter(read))
-        .map(|r| (r.name.to_string(), r.version.to_string()))
-        .collect()
-}
-
-/// Whether a format is one of HDF5 files, other than DASDAE, which no build
-/// reads, in a build without the `hdf5` feature.
-#[cfg(feature = "index")]
-pub(crate) fn unbuilt_hdf5(name: &str, version: &str) -> bool {
-    let hdf5 = |r: &detect::Reader| r.extensions.iter().any(|e| *e == "h5" || *e == "hdf5");
-    !cfg!(feature = "hdf5")
-        && name != "DASDAE"
-        && (detect::READERS.iter()).any(|r| r.name == name && r.version == version && hdf5(r))
 }
 
 /// A file read under each format's default snap and `shift`, its file held
@@ -234,6 +209,10 @@ pub(crate) fn member(path: &Path, shift: &Shift, recorded: (&str, &str)) -> Resu
     read
 }
 
+/// Why a file no detector claims is not read.
+const UNKNOWN: &str =
+    "no reader of dasrust's Rust API knows its format. DASCore reads more formats";
+
 /// The patches of an open file, read by the reader of the format it is
 /// found to be, of the version `recorded` states where it names that format:
 /// their data lazy, or loaded where the file is in memory.
@@ -248,7 +227,7 @@ fn read_as(
         return Err(unsupported(path, "a path that is not UTF-8".into()));
     }
     let Some((name, version)) = detect(file, path)? else {
-        return Err(unsupported(path, "no reader claims it".into()));
+        return Err(unsupported(path, UNKNOWN.into()));
     };
     let version = match recorded {
         Some((format, version)) if format == name => version.to_string(),
@@ -262,16 +241,16 @@ fn read_as(
     }
     let reader = reader_of(name, &version)
         .ok_or_else(|| unsupported(path, format!("{name} {version} is no reader dascore has")))?;
-    let (unproven, undecoded) = (Cell::new(false), Cell::new(false));
+    let undecoded = Cell::new(false);
     let default = reader_snap(reader.snap);
-    let (found, warned) = found_in(kernel, file, reader.snap, shift, (&unproven, &undecoded))
-        .map_err(|why| Error::Declined {
+    let (found, warned) =
+        found_in(kernel, file, reader.snap, shift, &undecoded).map_err(|why| Error::Declined {
             path: path.to_path_buf(),
             why: why.0,
             undecoded: undecoded.get(),
         })?;
     let left_out: Vec<_> = (warned.into_iter())
-        .filter_map(|(why, site)| site.is_none().then_some(why))
+        .filter_map(|(why, left_out)| left_out.then_some(why))
         .collect();
     let reader = (name, version.as_str());
     let count = found.patches.len();
@@ -320,7 +299,6 @@ fn read_as(
         found: out,
         left_out: (!left_out.is_empty()).then(|| left_out.join("; ")),
         undecoded: undecoded.get(),
-        unproven: unproven.get(),
     })
 }
 
@@ -358,30 +336,21 @@ fn reader_snap(snap: Snapped) -> SnapNames {
 /// What a kernel finds in a file under a snap and a `max_shift`, with
 /// dascore's default `max_index_runs`, unit text spelled as dascore spells it
 /// (`get_quantity_str`) and TDMS's names in the order dascore states them.
-/// Text the units core leaves to pint, or whose quantity pint may not hash,
-/// is kept as stated, and `unproven` set; `undecoded` is set where the file,
-/// read or declined, holds waveforms in an encoding that is not read. Beside
-/// it the warnings dascore's reader or dasrust's Python gives.
+/// Text the units core leaves to pint is kept as stated; `undecoded` is set
+/// where the file, read or declined, holds waveforms in an encoding that is
+/// not read. Beside it the warnings dascore's reader or dasrust's Python
+/// gives.
 fn found_in(
     kernel: &dyn Kernel,
     file: &File,
     snap: Snapped,
     shift: &Shift,
-    (unproven, undecoded): (&Cell<bool>, &Cell<bool>),
+    undecoded: &Cell<bool>,
 ) -> std::result::Result<(found::Found, Warned), Decline> {
-    let mut reads = Reads::default();
     let mut units = |text: &str| {
-        let spelled = match units::spelling(text, &mut reads) {
-            Some(Some(found)) if found.hashes => Some(Arc::from(found.shown)),
-            Some(None) => None,
-            Some(Some(found)) => {
-                unproven.set(true);
-                Some(Arc::from(found.shown))
-            }
-            None => {
-                unproven.set(true);
-                Some(text.trim()).filter(|t| !t.is_empty()).map(Arc::from)
-            }
+        let spelled = match units::spelled(text) {
+            Some(found) => found.map(Arc::from),
+            None => Some(text.trim()).filter(|t| !t.is_empty()).map(Arc::from),
         };
         Ok::<_, Decline>(spelled)
     };
@@ -556,8 +525,8 @@ mod tests {
         let (name, version) = detect(&file, &path).unwrap().unwrap();
         let kernel = kernels::kernel(name, &version).unwrap();
         let snap = reader_of(name, &version).unwrap().snap;
-        let told = (&Cell::new(false), &Cell::new(false));
-        let (found, _) = found_in(kernel, &file, snap, &Shift::default(), told).unwrap();
+        let undecoded = Cell::new(false);
+        let (found, _) = found_in(kernel, &file, snap, &Shift::default(), &undecoded).unwrap();
         let patch = &found.patches[0];
         let stored = stored(&file, (name, &version), patch, (0, 1), "").unwrap();
         let recipe = recipe(stored, &patch.coords.shape().unwrap(), None);

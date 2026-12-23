@@ -170,10 +170,8 @@ impl<T: Sample + FftNum> Lane<T> {
     }
 
     /// The lane's one-sided spectrum into `half`, padded with zeros;
-    /// false where dascore's spectrum, times the step, would leave the
-    /// normal floats (its largest bin within a mantissa of the smallest
-    /// normal, or near the largest), whose rounding the engine, leaving the
-    /// step out, would not follow.
+    /// false where dascore's spectrum, times the step, would come near the
+    /// largest float, which the engine leaves the step out of.
     fn transform(
         &mut self,
         forward: &dyn realfft::RealToComplex<T>,
@@ -187,9 +185,7 @@ impl<T: Sample + FftNum> Lane<T> {
         (forward.process_with_scratch(&mut self.input, &mut self.half, &mut self.scratch))
             .expect("the lengths");
         let top = (self.half.iter()).fold(0.0f64, |a, z| a.max(magnitude(*z).wide()));
-        let scaled = top * step.abs();
-        let (least, most) = (T::min_positive_value().wide(), T::max_value().wide());
-        scaled == 0.0 || (scaled >= least / T::epsilon().wide() && scaled <= most / 16.0)
+        top * step.abs() <= T::max_value().wide() / 16.0
     }
 
     /// `half`'s amplitudes smoothed over `window` bins into `smooth`, as

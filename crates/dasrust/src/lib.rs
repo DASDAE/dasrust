@@ -72,8 +72,7 @@ pub use write::{Mseed, Sac};
 pub use dasrust_core::coords::Coord;
 /// What dascore raises for a refusal: its exception's name less `Error`.
 pub use dasrust_core::error::Kind;
-/// The version of the directory index this build reads and writes, which it
-/// shares with dasrust's Python of the same version.
+/// The version of the directory index this build reads and writes.
 #[cfg(feature = "index")]
 pub use dasrust_core::index::schema::INDEX_VERSION;
 /// How miniSEED encodes integers.

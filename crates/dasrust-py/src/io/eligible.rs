@@ -12,8 +12,8 @@ use pyo3::prelude::*;
 use pyo3::types::PyType;
 
 /// The dascore release the engine was written against, as the package's
-/// `[project].dependencies` pins it (read at build time, `build.rs`).
-pub const PIN: &str = env!("DASRUST_DASCORE_PIN");
+/// `[project].dependencies` pins it (`tests/guards/test_pin_changes.py`).
+pub const PIN: &str = "1.0.0b1";
 
 /// Whether the installed dascore is the pin, as found at import.
 static PINNED: OnceLock<bool> = OnceLock::new();

@@ -16,7 +16,7 @@ use dasrust_core::manager::build::Input;
 use dasrust_core::manager::index::{Item, index_coord};
 use dasrust_core::manager::reshape::{disassociate, drop_coords, nested};
 use dasrust_core::manager::{CoordManager, Entry};
-use dasrust_core::units::{self, registry::Reads};
+use dasrust_core::units::{self};
 use dasrust_core::values::text::{py_repr, py_tuple};
 use dasrust_core::values::{FloatTy, Num};
 use ndarray::{ArrayD, IxDyn};
@@ -523,7 +523,7 @@ pub(super) fn frequencies(coord: &Coord, step: Num, real: bool) -> Result<Coord>
     let units = match coord.units() {
         None => None,
         Some(units) => {
-            let made = units::frequency(units, &mut Reads::default());
+            let made = units::frequency(units);
             Some(Arc::from(made.ok_or_else(|| pints(units))?))
         }
     };

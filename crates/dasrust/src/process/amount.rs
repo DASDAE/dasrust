@@ -2,7 +2,7 @@
 //! the units the operation reads them in, or numbers of stated units.
 
 use dasrust_core::units::num::Num;
-use dasrust_core::units::{self, registry::Reads};
+use dasrust_core::units::{self};
 use dasrust_core::values::text::py_float;
 
 /// A number, or a number of units: `2.5`, `10`, `(200.0, "ft")`, the units
@@ -66,7 +66,7 @@ impl Amount {
     /// "0 Hz" is), which dascore reads as none.
     pub(crate) fn is_nan(&self) -> bool {
         let (number, units) = self.parts();
-        let read = units.and_then(|text| units::times(number, text, &mut Reads::default()));
+        let read = units.and_then(|text| units::times(number, text));
         read.map_or(number, |(number, _)| number).float().is_nan()
     }
 
@@ -74,8 +74,9 @@ impl Amount {
     /// as they were given.
     pub(crate) fn shown(&self) -> String {
         match self.parts() {
-            (number, Some(text)) => units::shown(number, text, &mut Reads::default())
-                .unwrap_or_else(|| format!("{} {text}", number.repr())),
+            (number, Some(text)) => {
+                units::shown(number, text).unwrap_or_else(|| format!("{} {text}", number.repr()))
+            }
             (Num::Int(n), None) => n.to_string(),
             (Num::Float(x), None) => py_float(x),
         }
@@ -85,7 +86,7 @@ impl Amount {
     pub(crate) fn repr(&self) -> String {
         let (number, units) = self.parts();
         units
-            .and_then(|text| units::repr(number, text, &mut Reads::default()))
+            .and_then(|text| units::repr(number, text))
             .unwrap_or_else(|| self.shown())
     }
 }

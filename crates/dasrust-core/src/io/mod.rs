@@ -10,8 +10,6 @@ pub mod file;
 pub mod h5;
 pub mod held;
 pub mod kernels;
-#[cfg(test)]
-mod pin;
 pub mod plain;
 pub mod readers;
 pub mod value;

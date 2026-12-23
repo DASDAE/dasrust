@@ -82,15 +82,8 @@ fn distance(file: &File, columns: u64, ctx: &mut Ctx<'_>) -> Result<crate::coord
         return declined("positions of other units");
     }
     let (first, last) = (number(unpacked(&start)?)?, number(unpacked(&stop)?)?);
-    // numpy wraps an integer span past its type, and warns, or raises under
-    // errstate; the engine refuses it, or wraps it too where set to
-    let exact = |span: &Num| match (first.int_value(), last.int_value(), span.int_value()) {
-        (Some(a), Some(z), Some(d)) => d == z - a,
-        _ => true,
-    };
     let span = (last - first)
         .ok()
-        .filter(exact)
         .ok_or_else(|| Decline::new("positions whose span wraps"))?;
     let step = (span / Num::PyInt(columns as i128)).map_err(Error::from)?;
     let units = (ctx.units)(&units)?;

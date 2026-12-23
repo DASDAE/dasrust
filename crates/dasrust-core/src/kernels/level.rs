@@ -11,7 +11,7 @@ use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis};
 use num_traits::Zero;
 
 use super::lanes::{Sample, faulted, in_blocks, like};
-use super::ops::{Along, finite, subnormal};
+use super::ops::{Along, finite};
 use super::sum::{self, Order};
 
 /// Lanes run side by side, where there are as many: those a line of memory
@@ -33,9 +33,6 @@ pub(super) fn across<T: Sample>(
     let mut outs: Vec<_> = out.lanes_mut(Axis(axis)).into_iter().collect();
     let all = in_blocks(&mut outs, LANES, x.len(), |first, outs| {
         let mut at = 0;
-        if ins[first..][..outs.len()].iter().any(|&x| subnormal(op, x)) {
-            return false;
-        }
         while at < outs.len() {
             let (ins, outs) = (&ins[first + at..], &mut outs[at..]);
             let (width, taken) = match beside(ins, outs) {
@@ -267,9 +264,7 @@ mod tests {
         x[[7, 3]] = f64::NAN;
         assert!(across(&x.view(), 0, &Along::Detrend).is_none());
         assert!(across(&x.view(), 0, &Along::Demean).is_none());
-        // a lane of subnormal floats is not fitted; a mean may overflow
-        x.index_axis_mut(Axis(1), 3).fill(1e-310);
-        assert!(across(&x.view(), 0, &Along::Detrend).is_none());
+        // a mean may overflow, a fit not
         x.index_axis_mut(Axis(1), 3).fill(f64::MAX);
         assert!(across(&x.view(), 0, &Along::Detrend).is_none());
         let [found, alone] = both(&x.view(), 0, &Along::Demean);

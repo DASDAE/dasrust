@@ -4,7 +4,9 @@
 
 use std::ops::Range;
 
-use dasrust::{Kind, Label, LabelKind, Labels, Patch, Samples, read, scan};
+use dasrust::{
+    Decimate, Differentiate, Integrate, Kind, Label, LabelKind, Labels, Patch, Samples, read, scan,
+};
 
 /// `tests/data/mseed_small.py` writes it: two stations of 300 samples.
 const MSEED: &str = concat!(
@@ -60,6 +62,18 @@ fn new_attrs_share_the_patchs_load() {
     assert!(tagged.is_loaded());
     let at = patch.view::<i32>().unwrap().as_ptr();
     assert_eq!(tagged.view::<i32>().unwrap().as_ptr(), at);
+}
+
+#[test]
+fn a_method_that_changes_no_sample_reads_them() {
+    let made = [
+        |p: &Patch| p.differentiate([""; 0], &Differentiate::default()),
+        |p: &Patch| p.integrate([""; 0], &Integrate::default()),
+        |p: &Patch| p.decimate("time", 1, &Decimate::default().filter(None)),
+    ];
+    for method in made {
+        assert!(method(&read(MSEED).unwrap()[0]).unwrap().is_loaded());
+    }
 }
 
 #[test]

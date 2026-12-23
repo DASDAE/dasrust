@@ -132,12 +132,23 @@ def _patch(shape=(3, 400), dtype="float64", seed=0, dims=("distance", "time")):
     return dasrust.Patch(data=data.astype(dtype), coords=coords, dims=dims)
 
 
+# The refusals the Rust API words itself, by how dascore's begin
+OWN_WORDS = {
+    "Scipy decimation failed.": "decimate: ",
+    "Cannot compare PlainQuantity": "stalta: one window has units and the other",
+}
+
+
 def _refused_alike(rust, python):
     """A refusal has dascore's class and message, but for the names of its
-    own functions and how it shows coordinates and arrays.
+    own functions, how it shows coordinates and arrays, and `OWN_WORDS`.
     """
     if python.error is not None:
         assert type(rust.error) is type(python.error)
+        for theirs, ours in OWN_WORDS.items():
+            if str(python.error).startswith(theirs):
+                assert str(rust.error).startswith(ours)
+                return
         said = str(python.error).replace("_get_idft_dims_steps_axis", "idft")
         if "missing required coordinates" in said:
             # in a set's order

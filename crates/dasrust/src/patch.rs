@@ -10,7 +10,7 @@ use dasrust_core::error::Kind;
 #[cfg(feature = "index")]
 use dasrust_core::index::hive;
 use dasrust_core::manager::{CoordManager, reshape};
-use dasrust_core::units::{self, num::Num, registry::Reads};
+use dasrust_core::units::{self, num::Num};
 use dasrust_core::values::CoordDType;
 use dasrust_core::values::text::py_list;
 use ndarray::ArrayViewD;
@@ -176,8 +176,6 @@ impl Patch {
         dtype: CoordDType,
         run: impl Fn(&Data) -> Result<Data> + Send + Sync + 'static,
     ) -> Result<Patch> {
-        // what is read of a file is not kept by this patch
-        let run = move |data: &Data| run(&data.apart()?);
         let data = self.0.data.then(step, (coords.shape()?, dtype), run)?;
         Ok(self.made(coords, attrs, data))
     }
@@ -610,13 +608,11 @@ fn spelled_units(value: Value) -> Value {
 }
 
 /// Units text as dascore holds it (`get_quantity_str`), through the units
-/// core: empty text none, and as given the text the core leaves to pint, or
-/// that pint cannot hash, which dascore refuses.
+/// core: empty text none, and as given the text the core leaves to pint.
 pub(crate) fn spelled(text: &str) -> Option<Arc<str>> {
-    match units::spelling(text, &mut Reads::default()) {
-        Some(Some(spelling)) if spelling.hashes => Some(spelling.shown.into()),
-        Some(None) => None,
-        _ => Some(text.into()),
+    match units::spelled(text) {
+        Some(spelled) => spelled.map(Arc::from),
+        None => Some(text.into()),
     }
 }
 
@@ -628,7 +624,7 @@ fn one_quantity(held: Option<&Value>, given: &Value) -> bool {
     let (Some(Value::Str(held)), Value::Str(given)) = (held, given) else {
         return true;
     };
-    match units::factors(Some(held), Some(given), &mut Reads::default()) {
+    match units::factors(Some(held), Some(given)) {
         Some(Some([mult, add, scale])) => (mult.add(add))
             .and_then(|one| one.mul(scale))
             .is_some_and(|one| one.same(Num::Int(1))),

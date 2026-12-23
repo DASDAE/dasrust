@@ -19,86 +19,12 @@ use crate::pool::locked;
 use crate::relation::Relation;
 
 /// Where a directory's index stands against the files: whether its first
-/// update finished under the decode it is opened with, for the host that
-/// opened it, and whether it was rebuilt or cleared, so it must be walked
-/// whole; whether a native-only host's first update built it, which a full
-/// host's first update scans again whole; and whether another reader than
-/// the host's made its miniSEED rows, whose keys the host's does not find.
+/// update finished under the decode it is opened with, and whether it was
+/// rebuilt or cleared, so it must be walked whole.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Standing {
     pub initial_done: bool,
     pub reset: bool,
-    pub native_built: bool,
-    pub rekeyed: bool,
-}
-
-impl Standing {
-    /// Whether the index exists: its first update finished under the decode
-    /// it is opened with, by either host, a full host's or the native-only
-    /// host's, and its rows have the keys the host reads by. Opening and
-    /// reading one leave it as it stands, its provisional sources too, until
-    /// an update.
-    pub fn exists(&self) -> bool {
-        (self.initial_done || self.native_built) && !self.rekeyed
-    }
-}
-
-/// The rows of an index a base presents, by their sources.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Shown {
-    /// Every row.
-    #[default]
-    All,
-    /// The rows of sources of these formats and versions, which the
-    /// caller's readers read, that a native kernel read: a row dascore's
-    /// reader made may be of a file the kernel of its format declines. A
-    /// row of an index made before the reader was recorded is shown.
-    Formats(Vec<(String, String)>),
-}
-
-impl Shown {
-    /// Whether the index holds a source of patches not shown.
-    pub fn hides(&self, conn: &rusqlite::Connection) -> Result<bool> {
-        match self {
-            Shown::All => Ok(false),
-            Shown::Formats(read) => {
-                let sql = "SELECT EXISTS (SELECT 1 FROM sources \
-                           WHERE native = 0 AND COALESCE(source_format, '') != '')";
-                if conn.query_row(sql, [], |r| r.get(0))? {
-                    return Ok(true);
-                }
-                let sql = "SELECT DISTINCT source_format, COALESCE(format_version, '') \
-                           FROM sources WHERE COALESCE(source_format, '') != ''";
-                let mut stmt = conn.prepare(sql)?;
-                let held = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                for pair in held {
-                    let pair: (String, String) = pair?;
-                    if !read.contains(&pair) {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-        }
-    }
-
-    /// The sources shown, as SQL over `sources s`; None for every one.
-    pub fn clause(&self) -> Option<String> {
-        let text = |x: &str| format!("'{}'", x.replace('\'', "''"));
-        match self {
-            Shown::All => None,
-            Shown::Formats(read) if read.is_empty() => Some("FALSE".into()),
-            Shown::Formats(read) => {
-                let pairs: Vec<String> = (read.iter())
-                    .map(|(f, v)| format!("({}, {})", text(f), text(v)))
-                    .collect();
-                Some(format!(
-                    "s.native IS NOT 0 AND (s.source_format, s.format_version) IN (VALUES {})",
-                    pairs.join(", ")
-                ))
-            }
-        }
-    }
 }
 
 /// An open index and its cached metadata.
@@ -120,8 +46,6 @@ pub struct Directory {
     revision: AtomicU64,
     /// The file's `data_version` when last asked.
     seen: AtomicI64,
-    /// The rows its queries present.
-    pub shown: Shown,
 }
 
 /// No `data_version` seen yet.
@@ -152,7 +76,6 @@ impl Directory {
             syncing: Mutex::new(()),
             revision: AtomicU64::new(0),
             seen: AtomicI64::new(UNSEEN),
-            shown: Shown::All,
         })
     }
 
@@ -171,7 +94,6 @@ impl Directory {
         dir.set_standing(Standing {
             initial_done: true,
             reset: false,
-            ..Standing::default()
         });
         Ok(dir)
     }
@@ -234,35 +156,26 @@ impl Directory {
         self.with(|conn, _| conn.metadata())
     }
 
-    /// The attrs the rows shown may hold (`Meta::attrs`).
+    /// The attrs its rows may hold (`Meta::attrs`).
     pub fn attr_meta(&self) -> Result<Arc<Vec<AttrMeta>>> {
-        self.with(|conn, meta| meta.attrs(conn, &self.shown))
+        self.with(|conn, meta| meta.attrs(conn))
     }
 
-    /// The rows shown, as SQL over `sources s`, where some row is hidden:
-    /// None where every row is shown.
-    pub fn hiding(&self) -> Result<Option<String>> {
-        self.with(|conn, meta| meta.hiding(conn, &self.shown))
-    }
-
-    /// `f` run in one read snapshot, given the index's `max_time_span`, the
-    /// attrs the rows shown may hold and the SQL of those rows where some
-    /// are hidden, each read in it: another connection's commit between
-    /// them could hide a row the query then reads, or show one it skips.
+    /// `f` run in one read snapshot, given the index's `max_time_span` and the
+    /// attrs its rows may hold, each read in it.
     pub fn snapshot<T>(
         &self,
-        f: impl FnOnce(&rusqlite::Connection, i64, &[AttrMeta], &Option<String>) -> Result<T>,
+        f: impl FnOnce(&rusqlite::Connection, i64, &[AttrMeta]) -> Result<T>,
     ) -> Result<T> {
         self.with(|conn, meta| {
             conn.snapshot(|span| {
-                let attrs = meta.attrs(conn, &self.shown)?;
-                let hiding = meta.hiding(conn, &self.shown)?;
-                f(&conn.conn, span, &attrs, &hiding)
+                let attrs = meta.attrs(conn)?;
+                f(&conn.conn, span, &attrs)
             })
         })
     }
 
-    /// Every row shown, held in memory in the index's order, read in one
+    /// Every row, held in memory in the index's order, read in one
     /// snapshot with the metadata `whole` judges: None where it refuses
     /// them, as where another update is building the index again. What is
     /// asked of them afterwards does not depend on the index any more.
@@ -278,7 +191,7 @@ impl Directory {
         Ok(rows.map(|rows| Memory::of(rows).ordered(self.default_order())))
     }
 
-    /// The rows shown that SQL keeps by the predicates, among `ids` where
+    /// The rows that SQL keeps by the predicates, among `ids` where
     /// given; inside a snapshot, `span` the index's `max_time_span`.
     fn fetched(
         &self,
@@ -288,21 +201,20 @@ impl Directory {
         preds: &[Pred],
         ids: Option<&[i64]>,
     ) -> Result<Relation> {
-        let attrs = meta.attrs(conn, &self.shown)?;
-        let hiding = meta.hiding(conn, &self.shown)?;
-        let cond = self.lowered(preds, ids, &attrs, span, &hiding);
+        let attrs = meta.attrs(conn)?;
+        let cond = self.lowered(preds, ids, &attrs, span);
         fetch(conn, &cond, &attrs)
     }
 
     pub fn coord_meta(&self) -> Result<Arc<Vec<CoordMeta>>> {
-        self.with(|conn, meta| meta.coords(conn, &self.shown))
+        self.with(|conn, meta| meta.coords(conn))
     }
 
     /// Whether some patch holds a coordinate on a dimension not its own.
     pub fn has_riders(&self) -> Result<bool> {
         match self.detached {
             Some(riders) => Ok(riders),
-            None => self.with(|conn, meta| meta.riders(conn, &self.shown)),
+            None => self.with(|conn, meta| meta.riders(conn)),
         }
     }
 
@@ -310,13 +222,13 @@ impl Directory {
         locked(&self.db).0.path.clone()
     }
 
-    /// Whether the index can be written: opened for writing, its schema
-    /// this version's, and its file and folder writable, the folder
-    /// probed with a file made and removed, as dasrust's Python probes one.
+    /// Whether the index can be written: opened for writing, and its file
+    /// and folder writable, the folder probed with a file made and removed,
+    /// as dasrust's Python probes one.
     pub fn writable(&self) -> Result<bool> {
         let guard = locked(&self.db);
         let conn = &guard.0;
-        if conn.read_only || conn.refusal.is_some() || conn.conn.is_readonly(rusqlite::MAIN_DB)? {
+        if conn.read_only || conn.conn.is_readonly(rusqlite::MAIN_DB)? {
             return Ok(false);
         }
         let folder = conn.path.parent().unwrap_or(Path::new("."));
@@ -363,33 +275,16 @@ impl Directory {
         })
     }
 
-    /// The sources with rows the base does not show, sorted: each stored
-    /// path, format and version.
-    pub fn hidden_sources(&self) -> Result<Vec<(String, String, String)>> {
-        let Some(shown) = self.shown.clause() else {
-            return Ok(vec![]);
-        };
-        self.with(|conn, _| {
-            let mut stmt = conn.conn.prepare(&format!(
-                "SELECT source_path, source_format, COALESCE(format_version, '') FROM sources s \
-                 WHERE COALESCE(source_format, '') != '' AND NOT ({shown}) ORDER BY source_path"
-            ))?;
-            let out = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            Ok(out.collect::<rusqlite::Result<_>>()?)
-        })
-    }
-
     pub fn read_only(&self) -> bool {
         locked(&self.db).0.read_only
     }
 
     /// The distinct texts an attr holds, for a pattern matched at the edge.
     pub fn distinct_texts(&self, name: &str) -> Result<Vec<String>> {
-        self.snapshot(|conn, _, attrs, clause| {
-            let shown = clause.as_deref().unwrap_or("TRUE");
+        self.snapshot(|conn, _, attrs| {
             if name == "source_path" {
                 let mut stmt = conn.prepare(&format!(
-                    "SELECT DISTINCT {} FROM sources s WHERE {shown}",
+                    "SELECT DISTINCT {} FROM sources s",
                     crate::index::query::SOURCE_PATH
                 ))?;
                 let out = stmt.query_map([], |r| r.get::<_, String>(0))?;
@@ -398,14 +293,14 @@ impl Directory {
             let Some(m) = attrs.iter().find(|m| &*m.name == name && &*m.kind == "str") else {
                 return Ok(vec![]);
             };
-            let sql = match clause.is_none() && name != "data_id" {
-                true => {
+            let sql = match name {
+                "data_id" => {
+                    let col = crate::index::query::attr_expr(m);
+                    format!("SELECT DISTINCT {col} {FROM}WHERE {col} IS NOT NULL")
+                }
+                _ => {
                     let col = crate::index::schema::quote(&m.column);
                     format!("SELECT DISTINCT {col} FROM attrs WHERE {col} IS NOT NULL")
-                }
-                false => {
-                    let col = crate::index::query::attr_expr(m);
-                    format!("SELECT DISTINCT {col} {FROM}WHERE {col} IS NOT NULL AND {shown}")
                 }
             };
             let mut stmt = conn.prepare(&sql)?;
@@ -414,18 +309,9 @@ impl Directory {
         })
     }
 
-    /// The predicates and ids as SQL, `span` the index's `max_time_span`,
-    /// over the rows shown where `hiding` is the SQL of those.
-    fn lowered(
-        &self,
-        preds: &[Pred],
-        ids: Option<&[i64]>,
-        attrs: &[AttrMeta],
-        span: i64,
-        hiding: &Option<String>,
-    ) -> Where {
+    /// The predicates and ids as SQL, `span` the index's `max_time_span`.
+    fn lowered(&self, preds: &[Pred], ids: Option<&[i64]>, attrs: &[AttrMeta], span: i64) -> Where {
         let mut cond = lower(preds, attrs, Some(span));
-        cond.clauses.extend(hiding.clone());
         if let Some(ids) = ids {
             let json: Vec<String> = ids.iter().map(|x| x.to_string()).collect();
             cond.clauses
@@ -456,14 +342,13 @@ impl Base for Directory {
     }
 
     fn count(&self, preds: &[Pred], ids: Option<&[i64]>) -> Result<usize> {
-        self.snapshot(|conn, span, attrs, hiding| {
-            // the count kept counts every row
-            if preds.is_empty() && ids.is_none() && hiding.is_none() {
+        self.snapshot(|conn, span, attrs| {
+            if preds.is_empty() && ids.is_none() {
                 let sql = "SELECT patch_count FROM meta_data";
                 let n: Option<i64> = conn.query_row(sql, [], |r| r.get(0))?;
                 return Ok(n.unwrap_or(0).max(0) as usize);
             }
-            let cond = self.lowered(preds, ids, attrs, span, hiding);
+            let cond = self.lowered(preds, ids, attrs, span);
             let sql = format!("SELECT COUNT(p.patch_row) {FROM}WHERE {}", cond.sql());
             let params = rusqlite::params_from_iter(cond.params.iter());
             let n: i64 = conn.query_row(&sql, params, |r| r.get(0))?;
@@ -476,8 +361,8 @@ impl Base for Directory {
     }
 
     fn by_time(&self, preds: &[Pred]) -> Result<Option<Vec<i64>>> {
-        self.snapshot(|conn, span, attrs, hiding| {
-            let cond = self.lowered(preds, None, attrs, span, hiding);
+        self.snapshot(|conn, span, attrs| {
+            let cond = self.lowered(preds, None, attrs, span);
             let sql = format!("SELECT p.patch_row {FROM}WHERE {} {TIME_ORDER}", cond.sql());
             let mut stmt = conn.prepare(&sql)?;
             let ids =
@@ -487,12 +372,8 @@ impl Base for Directory {
     }
 
     fn by_time_at(&self, at: usize) -> Result<Option<Option<i64>>> {
-        self.with(|conn, meta| {
+        self.with(|conn, _| {
             conn.snapshot(|_| {
-                // it walks every row
-                if meta.hiding(conn, &self.shown)?.is_some() {
-                    return Ok(None);
-                }
                 let c = &conn.conn;
                 let one = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<i64> {
                     Ok(c.query_row(sql, params, |r| r.get(0))?)
@@ -541,11 +422,11 @@ impl Base for Directory {
     }
 
     fn widest_steps(&self, name: &str) -> Result<Vec<Widest>> {
-        self.with(|conn, meta| Ok(meta.widest(conn, name, &self.shown)?.to_vec()))
+        self.with(|conn, meta| Ok(meta.widest(conn, name)?.to_vec()))
     }
 
     fn associated(&self) -> Result<Vec<Arc<str>>> {
-        self.with(|conn, meta| Ok(meta.associated(conn, &self.shown)?.to_vec()))
+        self.with(|conn, meta| Ok(meta.associated(conn)?.to_vec()))
     }
 
     fn default_order(&self) -> Option<Order> {
@@ -557,8 +438,7 @@ impl Base for Directory {
     }
 
     fn holds_runs(&self, name: &str) -> Result<bool> {
-        // what it hides and what it reads, in one snapshot
-        self.with(|conn, meta| conn.snapshot(|_| meta.runs(conn, &self.shown, name)))
+        self.with(|conn, meta| meta.runs(conn, name))
     }
 
     fn revision(&self) -> Option<u64> {
@@ -613,70 +493,13 @@ mod tests {
         older
             .execute(
                 "UPDATE meta_data SET index_version = ?",
-                [crate::index::schema::MIGRATES_FROM - 1],
+                [crate::index::schema::INDEX_VERSION - 1],
             )
             .unwrap();
         drop(older);
         let rebuilt = Directory::open(dir.path(), &path, false, &fresh).unwrap();
         let next = rebuilt.read(crate::index::write::floor).unwrap();
         assert_eq!(next, 10);
-    }
-
-    #[test]
-    fn what_a_query_hides_is_decided_in_its_snapshot() {
-        use crate::catalog::view::Base;
-        let dir = crate::tempdir::Dir::new("base");
-        let path = dir.path().join("index.sqlite3");
-        let fresh = Fresh {
-            snap: "null",
-            max_shift: 0.5,
-        };
-        let mut base = Directory::open(dir.path(), &path, false, &fresh).unwrap();
-        base.shown = Shown::Formats(vec![("DASDAE".into(), "1".into())]);
-        let made = "INSERT INTO sources (source_row, base_uri, source_path, source_format, \
-                    format_version, native) VALUES (1, '', 'a.x', 'DASDAE', '1', 1), \
-                    (2, '', 'b.x', 'DASDAE', '1', 1); \
-                    INSERT INTO patches (patch_row, source_row, dims) VALUES (1, 1, 'time'), \
-                    (2, 2, 'time')";
-        base.write(|c| Ok(c.execute_batch(made)?)).unwrap();
-        // each commit of another connection moves between two states: b
-        // a kernel's alone (2 rows shown, none hidden), or b dascore's
-        // reader's beside a kernel's source of two patches (3 shown); no
-        // state shows 4
-        let hide = "BEGIN IMMEDIATE; UPDATE sources SET native = 0 WHERE source_row = 2; \
-                    INSERT INTO sources (source_row, base_uri, source_path, source_format, \
-                    format_version, native) VALUES (3, '', 't.x', 'DASDAE', '1', 1); \
-                    INSERT INTO patches (patch_row, source_row, dims) VALUES (3, 3, 'time'), \
-                    (4, 3, 'time'); COMMIT";
-        let show = "BEGIN IMMEDIATE; UPDATE sources SET native = 1 WHERE source_row = 2; \
-                    DELETE FROM patches WHERE source_row = 3; DELETE FROM sources WHERE \
-                    source_row = 3; COMMIT";
-        let done = std::sync::atomic::AtomicBool::new(false);
-        let seen = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let other = rusqlite::Connection::open(&path).unwrap();
-                other
-                    .busy_timeout(std::time::Duration::from_secs(30))
-                    .unwrap();
-                other.execute_batch("PRAGMA synchronous = OFF").unwrap();
-                let pause = std::time::Duration::from_micros(150);
-                for _ in 0..1000 {
-                    other.execute_batch(hide).unwrap();
-                    std::thread::sleep(pause);
-                    other.execute_batch(show).unwrap();
-                    std::thread::sleep(pause);
-                }
-                done.store(true, Ordering::Relaxed);
-            });
-            let mut seen = std::collections::BTreeSet::new();
-            while !done.load(Ordering::Relaxed) {
-                seen.insert(base.count(&[], None).unwrap());
-                seen.insert(base.candidates(&[], None).unwrap().len());
-                seen.insert(base.by_time(&[]).unwrap().map_or(0, |ids| ids.len()));
-            }
-            seen
-        });
-        assert!(seen.iter().all(|n| [2, 3].contains(n)), "{seen:?}");
     }
 
     /// An index in memory of `n` patches: starts drawn from few values, so
@@ -790,13 +613,11 @@ mod tests {
         let done = Standing {
             initial_done: true,
             reset: false,
-            ..Standing::default()
         };
         assert_eq!(detached.standing(), done);
         let reset = Standing {
             initial_done: false,
             reset: true,
-            ..Standing::default()
         };
         detached.set_standing(reset);
         assert_eq!(detached.standing(), reset);
@@ -818,7 +639,7 @@ mod tests {
         dir.write(|c| {
             Ok(c.execute_batch(
                 "ALTER TABLE attrs ADD COLUMN gauge__num REAL; \
-                 INSERT INTO attr_meta VALUES ('gauge', 'num', 'gauge__num', 'm', 0)",
+                 INSERT INTO attr_meta VALUES ('gauge', 'num', 'gauge__num', 'm')",
             )?)
         })
         .unwrap();

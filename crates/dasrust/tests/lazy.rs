@@ -487,7 +487,8 @@ fn bytes(patch: &Patch) -> String {
 }
 
 /// On the int32 samples of a miniSEED file, which most recordings hold:
-/// nothing is read at the call, and the file's patch keeps nothing after.
+/// on the lazy backend nothing is read at the call, and the file's patch
+/// keeps nothing after.
 #[cfg(feature = "readers")]
 #[test]
 fn every_method_waits_on_the_integers_of_a_file() {
@@ -495,11 +496,13 @@ fn every_method_waits_on_the_integers_of_a_file() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/data/mseed_small.mseed"
     );
-    let read = dasrust::read(file).unwrap().remove(0);
-    assert_eq!(read.dtype().name(), "int32");
     for (name, method) in methods() {
+        let read = dasrust::read(file).unwrap().remove(0);
+        assert_eq!(read.dtype().name(), "int32");
         let lazy = method(&read.set_backend(Backend::Lazy)).unwrap();
         assert!(lazy.is_pending(), "{name}");
+        lazy.load().unwrap();
+        assert!(!read.is_loaded(), "{name}");
         let made = method(&read).unwrap();
         assert!(made.is_loaded(), "{name}");
         assert_eq!(
@@ -509,14 +512,14 @@ fn every_method_waits_on_the_integers_of_a_file() {
         );
         assert_eq!(lazy.attrs(), made.attrs(), "{name}");
         assert_eq!(bytes(&lazy), bytes(&made), "{name}");
-        assert!(!read.is_loaded(), "{name}");
     }
 }
 
-/// A caller's step leaves the patch unread, as the methods do.
+/// A caller's step on the lazy backend leaves the patch unread, as the
+/// methods do; on the default one the patch keeps what it read.
 #[cfg(feature = "readers")]
 #[test]
-fn a_callers_step_keeps_no_samples_of_the_file() {
+fn a_callers_step_keeps_samples_as_the_backend_does() {
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/data/mseed_small.mseed"
@@ -526,7 +529,7 @@ fn a_callers_step_keeps_no_samples_of_the_file() {
         let runs = Arc::new(AtomicUsize::new(0));
         counted(&read, &runs).load().unwrap();
         assert_eq!(runs.load(Ordering::SeqCst), 1);
-        assert!(!read.is_loaded());
+        assert_eq!(read.is_loaded(), backend == Backend::Memory);
     }
 }
 

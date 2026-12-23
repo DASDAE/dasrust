@@ -30,22 +30,26 @@ pub struct Scan {
     pub size_bytes: i64,
 }
 
+/// What `Host::readers` calls those of dasrust's Python.
+pub const OWN_READERS: &str = "dasrust";
+
 /// The caller's side of an update.
 pub trait Host {
     /// External index artifacts in this directory are not data sources.
     fn index_map_dir(&mut self) -> Result<Option<PathBuf>> {
         Ok(None)
     }
-    /// Whether the host reads with the native kernels alone, so a source
-    /// whose attrs it leaves raw, or that it reads no patch of, is stored as
-    /// provisional, for a full host's update to read again.
-    fn native_only(&self) -> bool {
+    /// Whether the host reads under the decode the index recorded when it was
+    /// opened, so an index scanned under another since is refused, where
+    /// another host starts it again.
+    fn keeps_decode(&self) -> bool {
         false
     }
-    /// Whether it reads the format whose kernel gives keys of its own with
-    /// that kernel, not with dascore's reader.
-    fn own_keys(&mut self) -> Result<bool> {
-        Ok(true)
+    /// Whose readers scan the files, as messages name them: dasrust's own;
+    /// dascore's alone, which key a miniSEED file's patches otherwise; or the
+    /// Rust API's, which read fewer formats and leave attrs as read.
+    fn readers(&mut self) -> Result<&'static str> {
+        Ok(OWN_READERS)
     }
     /// The directory-format check, for each directory.
     fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>>;

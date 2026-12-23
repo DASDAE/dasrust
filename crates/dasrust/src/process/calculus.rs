@@ -115,7 +115,9 @@ impl Patch {
         }
         let coords = self.coords().clone();
         if axes.is_empty() {
-            return self.processed(&attrs, coords, &call, self.dtype().clone(), Data::apart);
+            return self.processed(&attrs, coords, &call, self.dtype().clone(), |data| {
+                Ok(data.clone())
+            });
         }
         let made = dtype_of(self.data().float()?);
         self.processed(&attrs, coords, &call, made, move |data| {
@@ -147,7 +149,9 @@ impl Patch {
             .given("dim", dims.arg())
             .option("definite", definite, false);
         if axes.is_empty() {
-            return self.processed(&attrs, coords, &call, self.dtype().clone(), Data::apart);
+            return self.processed(&attrs, coords, &call, self.dtype().clone(), |data| {
+                Ok(data.clone())
+            });
         }
         let made = dtype_of(self.data().float()?);
         self.processed(&attrs, coords, &call, made, move |data| {

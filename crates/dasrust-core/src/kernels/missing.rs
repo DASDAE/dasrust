@@ -1,6 +1,5 @@
 //! The operations along an axis on data `Step::run` leaves to numpy, for a
-//! caller with no numpy: arrays holding NaN or infinity, or none at all, and
-//! lanes whose float64 fit leaves the range of float64. Each lane is
+//! caller with no numpy: arrays holding NaN or infinity, or none at all. Each lane is
 //! computed as dascore's numpy kernels compute it there: a NaN is a missing
 //! sample, left out of a norm, a mean, a fit and an integral, and stays NaN;
 //! an infinity is a value like any other.
@@ -66,7 +65,6 @@ fn one<T: Sample>(
 ) {
     match op {
         Along::Detrend if missing => fitted(x, out, order, true),
-        Along::Detrend => scaled(x, out, order),
         Along::Integrate(spacing) => {
             calculus::cumulative(x, out, Gaps::Even(spacing.dx), missing);
         }
@@ -106,22 +104,6 @@ fn fitted<T: Sample>(
     for (i, (o, v)) in out.iter_mut().zip(x).enumerate() {
         *o = T::narrow(v.wide() - (mean + slope * (i as f64 - middle)));
     }
-}
-
-/// The linear detrend of a lane scaled, where its samples are too small or
-/// too large for the fit's float64, by a power of two that brings them in
-/// range, and back.
-fn scaled<T: Sample>(x: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, T>, order: Order) {
-    let largest = ops::largest_magnitude(x).wide();
-    let scale = match largest {
-        x if x > 0.0 && x < 1e-150 => 2f64.powi(500),
-        x if x > 1e150 => 2f64.powi(-500),
-        _ => return ops::along(&Along::Detrend, x, out, order),
-    };
-    let within = x.mapv(|v| v.wide() * scale);
-    let mut fitted = within.clone();
-    ops::along(&Along::Detrend, within.view(), fitted.view_mut(), order);
-    out.zip_mut_with(&fitted, |o, v| *o = T::narrow(v / scale));
 }
 
 #[cfg(test)]
@@ -173,20 +155,6 @@ mod tests {
         assert_eq!(out[[0, 0]], -0.083333336);
         assert_eq!(out[[0, 1]], 0.041666668);
         assert!(out.iter().filter(|v| v.is_nan()).count() == 2 && out[[1, 2]].is_finite());
-    }
-
-    #[test]
-    fn lanes_at_the_ends_of_float64_are_detrended() {
-        let high = [0.0, 1e308, 0.0, 1.5e308];
-        let low = [0.0, 1e-320, 0.0, 4e-320];
-        let out = run(&Along::Detrend, [high, low]);
-        assert!(out.iter().all(|v| v.is_finite()), "{out:?}");
-        // the residuals of 0, 1, 0, 1.5 about 0.1 + 0.35 i
-        let line = [-0.1, 0.55, -0.8, 0.35].map(|v| v * 1e308);
-        for (got, expected) in out.iter().zip(line) {
-            assert!((got - expected).abs() < 1e294, "{out:?}");
-        }
-        assert!(out[4..].iter().any(|v| *v != 0.0));
     }
 
     #[test]

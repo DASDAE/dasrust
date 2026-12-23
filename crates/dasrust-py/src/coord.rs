@@ -128,8 +128,7 @@ impl Coord {
         }
         let kwargs = PyDict::new(py);
         kwargs.set_item("data", labels)?;
-        let reading = crate::units::reading(py, slf.get().inner.units.as_ref());
-        kwargs.set_item("units", reading.given(py)?)?;
+        kwargs.set_item("units", slf.get().units(py)?)?;
         if !slf.get().inner.evenly_sampled() {
             kwargs.set_item("snap", false)?;
         }
@@ -581,8 +580,7 @@ impl Coord {
     #[getter]
     fn units(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let out = self.units.get_or_try_init(py, || {
-            let reading = crate::units::reading(py, self.inner.units.as_ref());
-            reading.quantity(py).map(Bound::unbind)
+            crate::units::quantity(py, self.inner.units.as_ref()).map(Bound::unbind)
         })?;
         Ok(out.clone_ref(py))
     }
@@ -1025,9 +1023,7 @@ impl Coord {
     fn set_units(slf: &Bound<'_, Self>, units: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
         let this = slf.get();
-        let quantity = || this.units(py).map(|q| q.into_bound(py));
-        let own = crate::units::reading(py, this.inner.units.as_ref());
-        if edge::own_units_match(own.text(), quantity, units)? {
+        if edge::units_match(this.units(py)?.bind(py), units)? {
             return Ok(slf.clone().into_any().unbind());
         }
         let units = edge::units(units)?;
@@ -1043,10 +1039,8 @@ impl Coord {
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
         let this = slf.get();
-        let reading = crate::units::reading(py, this.inner.units.as_ref());
-        let own = reading.text();
-        let quantity = || this.units(py).map(|q| q.into_bound(py));
-        if edge::own_units_match(own, quantity, units)? || time_like(&this.dtype(py)?)? {
+        let own = this.units(py)?.into_bound(py);
+        if edge::units_match(&own, units)? || time_like(&this.dtype(py)?)? {
             return Ok(slf.clone().into_any().unbind());
         }
         if this.inner.units.is_none() {
@@ -1059,7 +1053,7 @@ impl Coord {
             if let Some(factors) = found.get() {
                 return Ok(factors);
             }
-            let factors = edge::factors(own, quantity, units)?;
+            let factors = edge::factors(&own, units)?;
             Ok(found.get_or_init(|| factors))
         };
         let convert = |x: Bound<'py, PyAny>| edge::converted(x, factors()?);
@@ -1109,9 +1103,7 @@ impl Coord {
     #[doc = doc_url!("simplify_units")]
     fn simplify_units(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
         let (py, this) = (slf.py(), slf.get());
-        let quantity = || this.units(py).map(|q| q.into_bound(py));
-        let own = crate::units::reading(py, this.inner.units.as_ref());
-        Coord::convert_units(slf, &edge::simplest(py, own.text(), quantity)?)
+        Coord::convert_units(slf, &edge::simplest(this.units(py)?.bind(py))?)
     }
 
     /// The coordinate's range as one scalar.
@@ -1514,9 +1506,10 @@ impl Coord {
         let py = slf.py();
         let rebuild = py.import("dasrust._engine")?.getattr("coord_new")?;
         let this = slf.get();
-        let held = match crate::units::reading(py, this.inner.units.as_ref()) {
-            reading @ crate::units::Reading::Held(_) => reading.value(py)?,
-            crate::units::Reading::Spelled(_) => none(py),
+        let units = this.inner.units.as_ref();
+        let held = match units.and_then(|u| Some((u, crate::units::held(py, u)?))) {
+            Some((spelled, held)) if !edge::reads_back(spelled, &held)? => held,
+            _ => none(py),
         };
         let state = [
             Coord::runs(slf)?.into_any(),
@@ -1807,8 +1800,8 @@ pub fn concat_coords(
 }
 
 /// A coordinate of these runs exactly, with this metadata (as a pickle
-/// gives it back); `held`, what the unit string was spelled from, where it
-/// may read otherwise (`edge::hold_given`).
+/// gives it back); `held`, the quantity the unit string was spelled from,
+/// where it may read otherwise.
 #[pyfunction]
 #[pyo3(signature = (runs, sources, dtype=None, units=None, step=None, held=None))]
 pub fn coord_new(
@@ -1822,8 +1815,8 @@ pub fn coord_new(
 ) -> PyResult<Coord> {
     let dtype = dtype.filter(|d| !d.is_none());
     let units = units.map(Arc::<str>::from);
-    if let (Some(units), Some(held)) = (&units, held) {
-        edge::hold_given(units, held)?;
+    if let (Some(units), Some(held)) = (&units, held.filter(|q| !q.is_none())) {
+        crate::units::hold(py, units, held.clone().unbind());
     }
     built(py, runs, sources, dtype, units, step)
 }

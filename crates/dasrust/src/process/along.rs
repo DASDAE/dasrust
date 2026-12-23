@@ -7,7 +7,7 @@ use dasrust_core::coords::query;
 use dasrust_core::coords::select::{Bound, seconds};
 use dasrust_core::kernels::missing;
 use dasrust_core::kernels::ops::Along;
-use dasrust_core::units::{self, bounds, num::Num as Number, registry::Reads};
+use dasrust_core::units::{self, bounds, num::Num as Number};
 use dasrust_core::values::Num;
 
 use super::PLACED;
@@ -46,7 +46,7 @@ impl Patch {
 /// The number of an amount in percent.
 pub(super) fn percent(amount: &Amount) -> Option<f64> {
     let (number, units) = amount.parts();
-    let percent = units::matched(Some(units?), Some("percent"), &mut Reads::default());
+    let percent = units::matched(Some(units?), Some("percent"));
     (percent == Some(true)).then(|| number.float())
 }
 
@@ -57,7 +57,7 @@ pub(super) fn converted(coord: &NumericCoord, dim: &str, amount: &Amount) -> Res
         return Ok(number);
     };
     let held = coord.units.as_deref();
-    let read = bounds::converted((number, text), held, &mut Reads::default());
+    let read = bounds::converted((number, text), held);
     Ok(read.ok_or_else(|| pints_along("an amount", dim))??)
 }
 

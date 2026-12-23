@@ -1,7 +1,6 @@
 //! Directory spools with no Python: a directory of a miniSEED file of the
 //! test data and SAC files this test writes, opened, selected, changed and
-//! opened again, as a caller who only links the crate opens one. Its index
-//! is the file dascore's Python keeps in the directory.
+//! opened again, as a caller who only links the crate opens one.
 
 #![cfg(feature = "index")]
 
@@ -22,8 +21,8 @@ const MSEED: &str = concat!(
 );
 const MSEED_START: i64 = 1_704_164_645_500_000_000;
 const SECOND: i64 = 1_000_000_000;
-/// The index file dasrust's Python keeps in a directory it can write.
-const INDEX: &str = ".dasrust_index.sqlite3";
+/// The index file the Rust API keeps in a directory it can write.
+const INDEX: &str = ".dasrust_index_rust.sqlite3";
 
 /// A big-endian SAC version 6 file of five float32 samples at 50 Hz of a
 /// station, starting `second` seconds into 2023-07-19T13:14, its other
@@ -142,7 +141,11 @@ fn a_directory_opens_as_the_patches_its_files_hold() {
     let skipped = spool.skipped().unwrap();
     assert_eq!(skipped.len(), 1);
     assert_eq!(skipped[0].path, dir.join("notes.txt"));
-    assert!(skipped[0].why.contains("undecided"), "{}", skipped[0].why);
+    assert!(
+        skipped[0].why.contains("knows its format"),
+        "{}",
+        skipped[0].why
+    );
 }
 
 /// A record of a digitizer's log: text at 0 Hz.
@@ -404,7 +407,13 @@ fn a_member_its_file_no_longer_holds_is_missing() {
     channels(&file, b"HHZ", b"BHN");
     let spool = Spool::open(&dir).unwrap();
     assert_eq!(spool.len().unwrap(), 4);
+    // each file read is of another size than the one before, as a change of
+    // the same size within a tick of the file system's clock is not seen (#124)
     channels(&file, b"HHZ", b"EHE");
+    let mut longer = fs::read(&file).unwrap();
+    longer.extend_from_within(512..);
+    longer[1024 + 15..1024 + 18].copy_from_slice(b"EHN");
+    fs::write(&file, longer).unwrap();
     let missing: Vec<String> = (0..4)
         .filter_map(|k| match spool.get(k) {
             Ok(_) => None,
@@ -429,6 +438,8 @@ fn a_member_its_file_no_longer_holds_is_missing() {
     let raw = fs::read(&file).unwrap();
     fs::write(&file, &raw[512..]).unwrap();
     assert_eq!(ids(&spool)[2..], ["XX.STA2.00.BHN"]);
+    fs::write(&file, &raw).unwrap();
+    assert_eq!(ids(&spool).len(), 2);
     fs::write(&file, &raw[..512]).unwrap();
     assert_eq!(ids(&spool).len(), 2);
     // a patch read before that, its samples not, says what has come of it
@@ -710,7 +721,7 @@ fn a_directory_merges_as_a_spool_of_its_members_does() {
 
 #[test]
 fn the_index_version_is_the_one_dasrusts_python_writes() {
-    assert_eq!(dasrust::INDEX_VERSION, 7);
+    assert_eq!(dasrust::INDEX_VERSION, 8);
 }
 
 #[test]
@@ -821,7 +832,7 @@ fn an_unwritable_directory_is_indexed_in_the_map_given() {
     };
     assert_eq!(opened.unwrap().len().unwrap(), 3);
     assert!(!dir.join(INDEX).exists());
-    let held: Vec<_> = fs::read_dir(maps.join(".dasrust"))
+    let held: Vec<_> = fs::read_dir(maps.join(".dasrust_rust"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|n| n.starts_with(".dasrust_index_") && n.ends_with(".sqlite3"))

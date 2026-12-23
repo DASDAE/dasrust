@@ -5,47 +5,18 @@ use std::sync::Arc;
 
 use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyString, PyTuple};
+use pyo3::types::{PyDict, PyTuple};
 
 use crate::convert::numpy;
 use crate::errors::dascore;
 use crate::py::{none, obj, time_like};
-use crate::units::Held;
 
-/// The unit string a units argument names, spelled as dascore spells it.
-/// Where the spelling reads back as other units than the argument, or
-/// dascore read it, what it read as is held beside it (`units::hold`), for
-/// the coordinate's units to be read from as dascore reads them.
+/// The unit string a units argument names, spelled as dascore spells it,
+/// the quantity it read as held beside it (`units::hold`).
 pub fn units(value: &Bound<'_, PyAny>) -> PyResult<Option<Arc<str>>> {
-    match crate::units::given(value) {
-        Some(Some(text)) => units_text(value.py(), text),
-        Some(None) => Ok(None),
-        None => pint_units(value),
+    if value.is_none() {
+        return Ok(None);
     }
-}
-
-/// A unit string spelled as dascore spells it, held as `units` holds it.
-pub fn units_text(py: Python<'_>, text: &str) -> PyResult<Option<Arc<str>>> {
-    match crate::units::spelled(py, text) {
-        Some(Some((spelled, back, hashes))) => {
-            if !hashes {
-                let text = PyString::new(py, text);
-                let quantity = python!(py, "dascore.units", "get_quantity")?.call1((&text,))?;
-                hashed(&text, &quantity)?;
-            }
-            if !back {
-                crate::units::hold(py, &spelled, Held::Text(Arc::from(text)));
-            }
-            Ok(Some(spelled))
-        }
-        Some(None) => Ok(None),
-        None => pint_units(&PyString::new(py, text)),
-    }
-}
-
-/// `units` through dascore's own helpers, the quantity held: it keeps what
-/// it was read as whatever dascore's registry becomes.
-fn pint_units(value: &Bound<'_, PyAny>) -> PyResult<Option<Arc<str>>> {
     let py = value.py();
     let quantity = python!(py, "dascore.units", "get_quantity")?.call1((value,))?;
     hashed(value, &quantity)?;
@@ -55,7 +26,7 @@ fn pint_units(value: &Bound<'_, PyAny>) -> PyResult<Option<Arc<str>>> {
     let Some(spelled) = spelled.map(Arc::<str>::from) else {
         return Ok(None);
     };
-    crate::units::hold(py, &spelled, Held::Quantity(quantity.unbind()));
+    crate::units::hold(py, &spelled, quantity.unbind());
     Ok(Some(spelled))
 }
 
@@ -81,29 +52,13 @@ fn hashed(value: &Bound<'_, PyAny>, quantity: &Bound<'_, PyAny>) -> PyResult<()>
     }
 }
 
-/// Hold a unit string's units as `units` does, given what it was spelled
-/// from: a coordinate's units as a pickle or a dascore coordinate gives
-/// them back.
-pub fn hold_given(spelled: &Arc<str>, given: &Bound<'_, PyAny>) -> PyResult<()> {
-    let py = given.py();
-    let held = match crate::units::given(given) {
-        Some(None) => return Ok(()),
-        Some(Some(text)) if text == &**spelled => return Ok(()),
-        Some(Some(text)) => Held::Text(Arc::from(text)),
-        None if reads_back(spelled, given)? => return Ok(()),
-        None => Held::Quantity(given.clone().unbind()),
-    };
-    crate::units::hold(py, spelled, held);
-    Ok(())
-}
-
-/// Whether a spelling, held with nothing, reads as this quantity, as a
-/// coordinate's units are read (`units::quantity`): as the table reads it
-/// where dascore's registry has come to read it otherwise, so a quantity
-/// read since is held. Not where it cannot be read.
-fn reads_back(spelled: &str, quantity: &Bound<'_, PyAny>) -> PyResult<bool> {
+/// Whether a spelling reads as this quantity, held with nothing. Not where
+/// it cannot be read.
+pub fn reads_back(spelled: &str, quantity: &Bound<'_, PyAny>) -> PyResult<bool> {
     let py = quantity.py();
-    let back = crate::units::quantity(py, spelled).and_then(|back| same_quantity(quantity, &back));
+    let back = python!(py, "dascore.units", "get_quantity")?
+        .call1((spelled,))
+        .and_then(|back| same_quantity(quantity, &back));
     match back {
         Err(e) if e.is_instance_of::<PyException>(py) => Ok(false),
         back => back,
@@ -140,48 +95,18 @@ fn same_quantity<'py>(a: &Bound<'py, PyAny>, b: &Bound<'py, PyAny>) -> PyResult<
 
 /// dascore's `units_match`, as Python's truth of its answer.
 pub fn units_match(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<bool> {
-    let given = (crate::units::given(a), crate::units::given(b));
-    if let (Some(x), Some(y)) = given
-        && let Some(matched) = crate::units::matched(a.py(), x, y)
-    {
-        return Ok(matched);
-    }
     python!(a.py(), "dascore.units", "units_match")?
         .call1((a, b))?
         .is_truthy()
 }
 
-/// `units_match` of a coordinate's units and a units argument: `own` the
-/// text the core reads its units from (`Reading::text`), `quantity` its
-/// quantity, where dascore compares.
-pub fn own_units_match<'py>(
-    own: Option<Option<&str>>,
-    quantity: impl FnOnce() -> PyResult<Bound<'py, PyAny>>,
-    units: &Bound<'py, PyAny>,
-) -> PyResult<bool> {
-    if let (Some(own), Some(text)) = (own, crate::units::given(units))
-        && let Some(matched) = crate::units::matched(units.py(), own, text)
-    {
-        return Ok(matched);
-    }
-    units_match(&quantity()?, units)
-}
-
-/// dascore's `conversion_factors` from a coordinate's units (`own` and
-/// `quantity` as `own_units_match` takes them) to a units argument:
+/// dascore's `conversion_factors` from a quantity to a units argument:
 /// `(mult1, add, mult2)`, or None where there is nothing to convert.
 pub fn factors<'py>(
-    own: Option<Option<&str>>,
-    quantity: impl FnOnce() -> PyResult<Bound<'py, PyAny>>,
+    from: &Bound<'py, PyAny>,
     to: &Bound<'py, PyAny>,
 ) -> PyResult<Option<[Bound<'py, PyAny>; 3]>> {
-    let py = to.py();
-    if let (Some(own), Some(text)) = (own, crate::units::given(to))
-        && let Some(found) = crate::units::factors(py, own, text)?
-    {
-        return Ok(found);
-    }
-    let found = python!(py, "dascore.units", "conversion_factors")?.call1((quantity()?, to))?;
+    let found = python!(to.py(), "dascore.units", "conversion_factors")?.call1((from, to))?;
     if found.is_none() {
         return Ok(None);
     }
@@ -202,19 +127,13 @@ pub fn converted<'py>(
 }
 
 /// `get_factor_and_unit(units, simplify=True)`'s unit, of a coordinate's
-/// units (`own` and `quantity` as `own_units_match` takes them).
-pub fn simplest<'py>(
-    py: Python<'py>,
-    own: Option<Option<&str>>,
-    quantity: impl FnOnce() -> PyResult<Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    if let Some(found) = own.and_then(|own| crate::units::simplest(py, own)) {
-        return Ok(found.map_or_else(|| none(py), |s| PyString::new(py, &s).into_any()));
-    }
+/// units.
+pub fn simplest<'py>(quantity: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = quantity.py();
     let factored = python!(py, "dascore.units", "get_factor_and_unit")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("simplify", true)?;
-    factored.call((quantity()?,), Some(&kwargs))?.get_item(1)
+    factored.call((quantity,), Some(&kwargs))?.get_item(1)
 }
 
 /// A numpy dtype, or None where none is stated (None or "").

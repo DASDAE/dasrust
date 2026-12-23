@@ -198,7 +198,7 @@ RENAMED = ("renamed", None, "XX.STA.00.HHZ.D.2020.001")
 # Files a detector earlier in the order asks dascore about where their name
 # does not put their own reader first: netCDF wrote this one, so the netCDF
 # reader's detector cannot rule it out natively.
-UNDECIDED = {"silixa_h5_ingv_1.h5"}
+ASKED = {"silixa_h5_ingv_1.h5"}
 
 
 def _equal(a, b) -> bool:
@@ -437,11 +437,11 @@ class TestRegistry:
         assert {n for n, f in found.items() if isinstance(f, tuple)} == set(detected)
 
     @pytest.mark.parametrize("name", ["aragon_netcdf_1.h5", "xdas_netcdf.nc"])
-    def test_undecided(self, name):
-        """A file a detector cannot judge without dascore is undecided."""
-        with pytest.raises(ValueError) as raised:
+    def test_only_dascore_tells(self, name):
+        """A file a detector cannot judge without dascore is refused, with why."""
+        with pytest.raises(ValueError, match="was not read: a netCDF file") as raised:
             API.get_format(fetch(name))
-        assert raised.value.args[0] == "Undecided"
+        assert raised.value.args[0] == "Unsupported"
 
 
 class TestScan:
@@ -491,10 +491,10 @@ class TestBytes:
         _same_bytes(path, path.read_bytes())
 
     @pytest.mark.parametrize("name", ["aragon_netcdf_1.h5", "xdas_netcdf.nc"])
-    def test_undecided(self, name):
+    def test_only_dascore_tells(self, name):
         """A format only dascore tells is refused, and the error says so."""
         path = Path(fetch(name))
-        assert _same_bytes(path, path.read_bytes()) == "Undecided"
+        assert _same_bytes(path, path.read_bytes()) == "Unsupported"
 
     @pytest.mark.parametrize("case", sorted(MSEED))
     def test_mseed(self, tmp_path, case):
@@ -649,13 +649,10 @@ class TestEdited:
 class TestDeclined:
     """A file its kernel declines says why, in a sentence."""
 
-    @pytest.mark.parametrize("wraps", [False, True])
-    def test_positions_whose_span_wraps(self, tmp_path, wraps):
-        """AP Sensing positions in int16 whose span int16 cannot hold: the
-        same reason whether the engine refuses the span or wraps it.
-        """
+    def test_positions_whose_span_wraps(self, tmp_path):
+        """AP Sensing positions in int16 whose span int16 cannot hold."""
         path = edited(tmp_path, "ap_sensing_1.hdf5", *AP_WRAP)
-        with dasrust.integer_wrapping(wraps), pytest.raises(ValueError) as error:
+        with pytest.raises(ValueError) as error:
             API.read(path)
         why = "positions whose span wraps"
         assert error.value.args == ("Declined", f"{path} was not read: {why}.")
@@ -691,48 +688,25 @@ def _rust_format(path):
 # The registry files of formats the Rust API does not read.
 OTHERS = sorted(set(fetcher.registry) - set(NATIVE) - set(NOT_READ))
 
-# Files of formats with no detector in the engine, under the names dascore
-# finds them by, whose samples a SEG-Y detector would take for a binary
-# header (`_as_segy`): dascore's reader of each claims it first.
-COLLIDED = {
-    "kolsass_dts_netcdf3.nc": "dts.nc",
-    "sintela_binary_v3_test_1.raw": "sintela_binary_v3_test_1.raw",
-    "DASDMSShot00_20230328155653619.das": "DASDMSShot00_20230328155653619.das",
-    "ofl100_1.sor": "ofl100_1.sor",
-    "nokia_ofdr_1": "nokia_ofdr_1",
-}
-
-
-def _as_segy(path, out):
-    """A copy of a file whose bytes 3220 to 3504 pass for a SEG-Y binary
-    header's: a sample interval, a format code, a revision and a flag.
-    """
-    raw = bytearray(path.read_bytes())
-    raw[3220:3222] = (1).to_bytes(2, "big")
-    raw[3224:3226] = (5).to_bytes(2, "big")
-    raw[3500:3504] = b"\x01\x00\x00\x00"
-    out.write_bytes(bytes(raw))
-    return out
-
 
 class TestDetection:
     """Files renamed as archives name them are found as dascore finds them,
-    and a file of a format with no detector here is never found as another.
+    and no example file of a format with no detector here as another.
     """
 
     @pytest.mark.parametrize("name", RENAMED)
     @pytest.mark.parametrize("fixture", sorted(NATIVE))
     def test_registry(self, tmp_path, fixture, name):
-        """Each registry file read natively; undecided where a netCDF
+        """Each registry file read natively; refused where a netCDF
         detector asks first.
         """
         path = _renamed(Path(fetch(fixture)), tmp_path, name)
-        if fixture not in UNDECIDED:
+        if fixture not in ASKED:
             assert API.get_format(path) == tuple(dc.get_format(path))
             return
         with pytest.raises(ValueError) as raised:
             API.get_format(path)
-        assert raised.value.args[0] == "Undecided"
+        assert raised.value.args[0] == "Unsupported"
 
     @pytest.mark.parametrize("name", RENAMED)
     @pytest.mark.parametrize("case", sorted(MSEED))
@@ -753,37 +727,10 @@ class TestDetection:
     @pytest.mark.parametrize("fixture", OTHERS)
     def test_others(self, tmp_path, fixture, name):
         """A registry file the Rust API does not read, as named and
-        renamed: undecided, refused, or found as dascore finds it.
+        renamed: none, refused, or found as dascore finds it.
         """
         path = Path(fetch(fixture))
         path = _renamed(path, tmp_path, name) if name != "" else path
         found = _rust_format(path)
-        assert found in ("Undecided", "Unsupported") or found == _dascore_format(path)
-
-    @pytest.mark.parametrize("fixture", sorted(COLLIDED))
-    def test_collided(self, tmp_path, fixture):
-        """A file a reader with no detector here claims before the SEG-Y
-        detector would is undecided, and its read refused.
-        """
-        path = _as_segy(Path(fetch(fixture)), tmp_path / COLLIDED[fixture])
-        assert _dascore_format(path) not in (None, ("segy", "1.0"))
-        assert _rust_format(path) == "Undecided"
-        with pytest.raises(ValueError) as raised:
-            API.read(path)
-        assert raised.value.args[0] == "Undecided"
-
-    def test_sentek_before_sac(self, tmp_path):
-        """A SAC file named as Sentek's are, whose first floats pass for
-        Sentek's header, is Sentek's in dascore: undecided here.
-        """
-        path = tmp_path / "DASDMSShot00_20230328155652124.das"
-        path = SAC_FILES.write(path, samples=5)
-        raw = bytearray(path.read_bytes())
-        for index, value in enumerate([2, 2, 1, 0, 0, 0, 0, 1, 0, 1]):
-            if index not in (0, 5):
-                raw[4 * index : 4 * index + 4] = np.float32(value).tobytes()
-        raw[0:4] = np.float32(2).tobytes()
-        path.write_bytes(bytes(raw))
-        assert _dascore_format(path) == ("sentek", "5")
-        assert dasrust.get_format(path) == ("sentek", "5")
-        assert _rust_format(path) == "Undecided"
+        refused = found in (None, "Unsupported")
+        assert refused or found == _dascore_format(path)

@@ -18,6 +18,7 @@ mod coords;
 mod correlate;
 mod decimate;
 mod dims;
+mod dispersion;
 mod filter;
 mod grown;
 mod interpolate;
@@ -30,6 +31,7 @@ mod stalta;
 mod stft;
 mod taper;
 mod units;
+mod whiten;
 mod window;
 
 pub use amount::{Amount, Band};
@@ -38,6 +40,7 @@ pub use coords::CoordChange;
 pub use correlate::{Correlate, Sources};
 pub use decimate::{Antialias, Decimate};
 pub use dims::Dims;
+pub use dispersion::{Direction, PhaseShift};
 pub use filter::PassFilter;
 pub use level::{Detrend, Norm, Normalize, Trend};
 pub use resample::Resample;
@@ -47,6 +50,7 @@ pub(crate) use spectrum::merged_transforms;
 pub use stalta::Stalta;
 pub use stft::Stft;
 pub use taper::{Edges, Taper};
+pub use whiten::Whiten;
 
 pub use dasrust_core::kernels::tapers::Window;
 
@@ -173,6 +177,12 @@ fn fits(numbers: Option<usize>, what: &str) -> Result<()> {
             format!("{what} do not fit in memory."),
         )),
     }
+}
+
+/// The numbers that transforms of `traces` at `size` samples work in, about:
+/// each thread's own buffers.
+fn working(traces: usize, size: usize) -> usize {
+    dasrust_core::pool::planned().min(traces) * 6 * size
 }
 
 /// Refuse data of `shape`, each sample of so many numbers, where there is no

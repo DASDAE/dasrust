@@ -60,6 +60,9 @@ pub struct Merge {
     /// Whether the end of a stretch that fills no window is kept, as a
     /// shorter one.
     pub keep_partial: bool,
+    /// Whether windows start at whole multiples of the distance between
+    /// them.
+    pub align: bool,
 }
 
 /// A merge's `tolerance`.
@@ -85,6 +88,16 @@ pub enum Conflict {
     Drop,
     /// The first member's is kept (`"keep_first"`).
     KeepFirst,
+}
+
+impl Conflict {
+    pub(super) fn policy(self) -> Policy {
+        match self {
+            Conflict::Raise => Policy::Raise,
+            Conflict::Drop => Policy::Drop,
+            Conflict::KeepFirst => Policy::KeepFirst,
+        }
+    }
 }
 
 /// A merge's `on_missing_dim`.
@@ -167,6 +180,26 @@ impl Merge {
         self
     }
 
+    /// Whether windows start at whole multiples of the distance between
+    /// their starts, the length less the overlap, counted from zero, which
+    /// for times is midnight UTC of 1970-01-01: hours on the hour, whatever
+    /// gaps the members have, so that those of members apart lie together.
+    /// dascore's, the default, count from the first sample of each stretch.
+    /// A window's first sample is its first at or past its start; one whose
+    /// beginning a stretch lacks is left out as one whose end it lacks is
+    /// (`keep_partial`). Along labels without a step no window can be judged
+    /// incomplete: each that holds a sample is kept.
+    ///
+    /// ```
+    /// use dasrust::Merge;
+    ///
+    /// let hours = Merge::default().length(3600.0).align(true);
+    /// ```
+    pub fn align(mut self, align: bool) -> Merge {
+        self.align = align;
+        self
+    }
+
     /// The options as the planner takes them, refused where only dascore
     /// merges by them. What dascore refuses of them is refused as its
     /// planner reads them (`checked`).
@@ -177,11 +210,7 @@ impl Merge {
             Some(Tolerance::Quantity(_)) => return Err(needs("a tolerance that is a quantity")),
         };
         Ok(Resolved {
-            conflict: match self.conflict {
-                Conflict::Raise => Policy::Raise,
-                Conflict::Drop => Policy::Drop,
-                Conflict::KeepFirst => Policy::KeepFirst,
-            },
+            conflict: self.conflict.policy(),
             steps,
             max_shift: self.max_shift,
             max_drift: self.max_drift,

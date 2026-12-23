@@ -331,7 +331,7 @@ impl Patch {
             dims.retain(|dim| dim != real);
             dims.push(real.clone());
         }
-        let (coords, sizes) = restored(self, &dims, real.as_ref())?;
+        let (coords, sizes) = restored(held, &dims, real.as_ref())?;
         if let Some(real) = &real {
             whole(held, real, &dims)?;
         }
@@ -478,7 +478,7 @@ pub(super) fn unheld(coords: &CoordManager, made: &str) -> Result<()> {
 }
 
 /// Refuse names not among those `held` (`check_patch_coords`).
-fn known(names: &[String], held: &[String]) -> Result<()> {
+pub(super) fn known(names: &[String], held: &[String]) -> Result<()> {
     let mut gone: Vec<&String> = names.iter().filter(|name| !held.contains(name)).collect();
     if gone.is_empty() {
         return Ok(());
@@ -539,7 +539,7 @@ pub(super) fn scaled_by(coord: &Coord, step: f64, apart: f64, size: usize) -> Re
 /// each with the `labels` of its samples, padding included; where they are
 /// `padded` the dimensions' own stay too. What rides a dimension is kept as
 /// it is, without the blanks dascore puts after it.
-fn spectral(
+pub(super) fn spectral(
     coords: &CoordManager,
     dims: &[String],
     labels: &[Coord],
@@ -605,7 +605,7 @@ fn one_sided(frequencies: &Coord) -> Result<bool> {
 
 /// The frequencies of the transform of samples `step` apart, from zero
 /// where it is one-sided.
-fn frequencies(coord: &Coord, step: Num, real: bool) -> Result<Coord> {
+pub(super) fn frequencies(coord: &Coord, step: Num, real: bool) -> Result<Coord> {
     let n = coord.length()?;
     let apart = (Num::PyFloat(1.0) / (Num::PyInt(n as i128) * step)?)?;
     let units = match coord.units() {
@@ -648,12 +648,12 @@ fn cut(coord: &Coord, kept: usize) -> Result<Coord> {
 /// The coordinates a spectrum along `dims` came from, and the samples each
 /// of the dimensions was transformed at, padding included
 /// (`_get_idft_coords_and_sizes`).
-fn restored(
-    patch: &Patch,
+pub(super) fn restored(
+    coords: &CoordManager,
     dims: &[String],
     real: Option<&String>,
 ) -> Result<(CoordManager, Vec<usize>)> {
-    let held = disassociate(&Arc::new(patch.coords().clone()), dims, MAX_INDEX_RUNS)?;
+    let held = disassociate(&Arc::new(coords.clone()), dims, MAX_INDEX_RUNS)?;
     if dims.iter().any(|dim| held.entry(&inverse(dim)).is_none()) {
         let message = "Currently, IDFT can only be performed on patches which have been \
             transformed to Fourier domain with dft method.";
@@ -681,7 +681,7 @@ fn restored(
             true => length / 2 + 1,
             false => length,
         };
-        let found = patch.shape()[patch.coords().axis(dim)?];
+        let found = coords.coord(dim)?.length()?;
         if found != bins {
             let message = format!(
                 "The transform of {length} samples along {new} has {bins} frequencies, not \
@@ -710,7 +710,7 @@ fn restored(
         true => inverse(dim),
         false => dim.clone(),
     };
-    let made = patch.dims().iter().map(renamed).collect();
+    let made = coords.dims.iter().map(renamed).collect();
     let made = CoordManager::new(made, entries, false)?;
     let (made, _) = drop_coords(&Arc::new(made), dims)?;
     Ok((Arc::unwrap_or_clone(made), sizes))

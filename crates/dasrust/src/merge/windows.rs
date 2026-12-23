@@ -17,6 +17,7 @@ pub(crate) struct Windows {
     length: Amount,
     overlap: Option<Amount>,
     pub keep_partial: bool,
+    pub align: bool,
     /// Whether an amount of units is among them, which each partition reads
     /// in its own.
     pub in_units: bool,
@@ -64,6 +65,9 @@ impl Windows {
                         .into(),
                 );
             }
+            if merge.align {
+                return refused("align needs the length of the windows it places.".into());
+            }
             return Ok(None);
         };
         if length.parts().0.float() <= 0.0 {
@@ -74,6 +78,7 @@ impl Windows {
             length: length.clone(),
             overlap: overlap.cloned(),
             keep_partial: merge.keep_partial,
+            align: merge.align,
             in_units: in_units(length) || overlap.is_some_and(in_units),
             data_size: length.parts().1.is_some_and(is_data_size),
         }))

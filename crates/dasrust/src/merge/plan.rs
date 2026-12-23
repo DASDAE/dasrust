@@ -81,6 +81,7 @@ pub(crate) fn planned(
         name: dim,
         merge: windows.is_none(),
         keep_partial: windows.as_ref().is_some_and(|w| w.keep_partial),
+        align: windows.as_ref().is_some_and(|w| w.align),
         conflict: options.conflict,
         group: group.as_deref(),
         kind_names: &kinds,
@@ -102,7 +103,7 @@ pub(crate) fn planned(
         options,
         windows: windows.as_ref(),
         tolerance: None,
-        declined: None,
+        units: Table::default(),
     };
     // a collapse's members are planned by position, as a frame of members
     // carries no row ids of its own
@@ -116,7 +117,7 @@ pub(crate) fn planned(
         }
         false => chunk::plan(&over.rel, &over.cands, &args, &mut host, &mut false),
     };
-    if let Some(why) = host.declined {
+    if let Some(why) = host.units.declined {
         return Err(Error::unmerged(why));
     }
     let named = |e| windows.iter().fold(e, |e, w| w.named(e));
@@ -266,10 +267,17 @@ struct Plain<'a> {
     windows: Option<&'a Windows>,
     /// The tolerance, once the planner has read it.
     tolerance: Option<Tolerance>,
-    declined: Option<String>,
+    units: Table,
 }
 
-impl Plain<'_> {
+/// Units read by the core's table, and why the first it leaves to pint was
+/// declined.
+#[derive(Default)]
+pub(super) struct Table {
+    pub declined: Option<String>,
+}
+
+impl Table {
     fn decline(&mut self, why: String) -> CoreError {
         let error = CoreError::text(Kind::NotImplemented, why.clone());
         self.declined.get_or_insert(why);
@@ -278,6 +286,16 @@ impl Plain<'_> {
 }
 
 impl Units for Plain<'_> {
+    fn base(&mut self, unit: &str) -> CoreResult<String> {
+        self.units.base(unit)
+    }
+
+    fn convert(&mut self, values: &[f64], from: &str, to: &str) -> CoreResult<Vec<f64>> {
+        self.units.convert(values, from, to)
+    }
+}
+
+impl Units for Table {
     fn base(&mut self, unit: &str) -> CoreResult<String> {
         match units::simplest(Some(unit), &mut Reads::default()) {
             Some(base) => Ok(base.unwrap_or_default()),
@@ -318,7 +336,9 @@ impl Host for Plain<'_> {
     /// Asked of a policy other than "raise", under which dascore converts
     /// members of several data units to the first one's.
     fn converted_dtype(&mut self, _: &str, from: &str, to: &str) -> CoreResult<Option<Arc<str>>> {
-        Err(self.decline(format!("data in {from:?} would be converted to {to:?}")))
+        Err(self
+            .units
+            .decline(format!("data in {from:?} would be converted to {to:?}")))
     }
 
     /// Asked only of dtypes the engine cannot read, which no patch here
@@ -332,7 +352,7 @@ impl Host for Plain<'_> {
         let windows = self.windows.expect("whole stretches have no length");
         windows.lengths(self.dim, part).map_err(|e| match e {
             Unread::Refused(error) => error,
-            Unread::Pint(why) => self.decline(why),
+            Unread::Pint(why) => self.units.decline(why),
         })
     }
 }

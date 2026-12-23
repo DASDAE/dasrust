@@ -1056,18 +1056,32 @@ impl Data {
         Ok(self.remade(self.recipe()?.transpose(&axes)?, shape, dense.transpose()?))
     }
 
-    /// Samples of one dtype laid end to end along `axis`, reading none
-    /// (`lazy::join::concat`): each part's recipe, or the array it holds
-    /// where a read's samples are already in memory. Read by the parts'
-    /// readers, which every read shares. Where a step is still to make a
-    /// part, they are joined once every part is made.
+    /// Samples laid end to end along `axis`, in the dtype numpy promotes
+    /// theirs to, reading none (`lazy::join::concat`): each part's recipe, or
+    /// the array it holds where a read's samples are already in memory. Read
+    /// by the parts' readers, which every read shares. Where a step is still
+    /// to make a part, they are joined once every part is made.
     #[cfg(feature = "spool")]
     pub(crate) fn joined(parts: &[&Data], axis: usize) -> Result<Data> {
         let backend = parts[0].backend;
+        let first = parts[0].dtype();
+        let dtype = match parts.iter().all(|data| data.dtype() == first) {
+            true => first.clone(),
+            false => {
+                let held = parts.iter().map(|data| &data.dtype().dtype);
+                let dtype = DType::promote_all(held).ok_or_else(|| {
+                    CoreError::text(Kind::Type, "No dtype holds the samples of every part.")
+                })?;
+                CoordDType {
+                    dtype,
+                    big_endian: false,
+                }
+            }
+        };
         if parts.iter().any(|data| data.is_pending()) {
             let mut shape = parts[0].shape.clone();
             shape[axis] = parts.iter().map(|data| data.shape[axis]).sum();
-            let made = (shape, parts[0].dtype().clone());
+            let made = (shape, dtype);
             let parts = parts.iter().map(|&data| data.clone()).collect();
             let work =
                 Work::run(move |parts| Data::joined(&parts.iter().collect::<Vec<_>>(), axis));
@@ -1080,7 +1094,11 @@ impl Data {
                 _ => data.recipe(),
             })
             .collect::<Result<Vec<_>>>()?;
-        let recipe = join::concat(&recipes.iter().collect::<Vec<_>>(), axis as i64, None)?;
+        let recipe = join::concat(
+            &recipes.iter().collect::<Vec<_>>(),
+            axis as i64,
+            Some(dtype),
+        )?;
         let shape = recipe.shape().iter().map(|&n| n as usize).collect();
         Ok(Data {
             readers: parts.iter().find_map(|d| d.readers.clone()),

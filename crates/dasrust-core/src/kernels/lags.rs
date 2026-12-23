@@ -30,6 +30,9 @@ pub struct Lags {
     pub pad: (usize, usize),
     /// The padded trace's length, which is the number of lags.
     pub length: usize,
+    /// The most samples of a lag that is kept, on either side of zero; every
+    /// lag where None.
+    pub most: Option<usize>,
     /// The sources, by their index along `source_axis`.
     pub sources: Vec<usize>,
     /// Each trace scaled to unit energy first.
@@ -43,21 +46,27 @@ pub struct Lags {
 }
 
 impl Lags {
-    /// How many lags traces of `n` samples have: the padded trace's length.
-    fn size(&self, n: usize) -> usize {
+    fn padded(&self, n: usize) -> usize {
         self.pad.0 + n + self.pad.1
     }
 
+    /// How many lags of traces of `n` samples are kept.
+    fn size(&self, n: usize) -> usize {
+        let all = self.padded(n);
+        self.most.map_or(all, |most| all.min(2 * most + 1))
+    }
+
     /// The length traces of `n` samples are transformed at: one that is
-    /// quick and holds every lag they share samples at. The padded length
-    /// where it holds fewer, which then wrap around it, and where energies
+    /// quick and holds every lag kept that they share samples at, those past
+    /// it wrapping onto lags left out. The padded length where it holds
+    /// fewer than they share, which then wrap around it, and where energies
     /// are summed over the bins in turn, whose rounding is dascore's only
     /// over as many.
     fn transformed(&self, n: usize) -> usize {
-        let (lags, shared) = (self.size(n), 2 * n - 1);
-        match lags < shared || self.normalize && self.order() == Order::InOrder {
-            true => lags,
-            false => transform_length(shared),
+        let (padded, reach) = (self.padded(n), n - 1);
+        match padded < n + reach || self.normalize && self.order() == Order::InOrder {
+            true => padded,
+            false => transform_length(n + self.most.map_or(reach, |most| most.min(reach))),
         }
     }
 
@@ -75,13 +84,13 @@ impl Lags {
         let two = shape.len() == 2 && self.axis != self.source_axis && self.axis < 2;
         two && self.source_axis < 2
             && shape[self.axis] > 0
-            && self.size(shape[self.axis]) == self.length
+            && self.padded(shape[self.axis]) == self.length
             && !self.sources.is_empty()
             && self.sources.iter().all(|&s| s < shape[self.source_axis])
     }
 
-    /// The shape of the lags of data of `shape`: the axis padded, the
-    /// sources last.
+    /// The shape of the lags of data of `shape`: along the axis the lags
+    /// kept, the sources last.
     pub fn shape(&self, shape: &[usize]) -> Vec<usize> {
         let mut out = shape.to_vec();
         out[self.axis] = self.size(shape[self.axis]);
@@ -353,6 +362,7 @@ mod tests {
                 source_axis: 0,
                 pad,
                 length,
+                most: None,
                 sources: vec![1],
                 normalize: false,
                 step: 1.0,
@@ -377,6 +387,53 @@ mod tests {
     }
 
     #[test]
+    fn the_lags_kept_are_those_of_all() {
+        for (n, padded) in [(7, 13), (7, 16), (8, 15), (1, 1), (6, 8)] {
+            let x = Array2::from_shape_fn((3, n), |(t, k)| ((t * 5 + k) as f64 * 1.3).sin());
+            let x = x.into_dyn();
+            for (normalize, most) in (0..2 * n + 3).flat_map(|k| [(false, k), (true, k)]) {
+                let kept = Lags {
+                    axis: 1,
+                    source_axis: 0,
+                    pad: (0, padded - n),
+                    length: padded,
+                    most: Some(most),
+                    sources: vec![0, 2],
+                    normalize,
+                    step: 1.0,
+                    scale: 1.0,
+                };
+                let all = Lags {
+                    most: None,
+                    ..kept.clone()
+                };
+                let want = all.correlated_any(&x.view()).expect("lags");
+                let got = kept.correlated_any(&x.view()).expect("lags");
+                assert_eq!(got.shape(), kept.shape(x.shape()));
+                // zero lag stays in the middle
+                let first = padded / 2 - got.shape()[1] / 2;
+                for ((t, lag, s), v) in got.into_dimensionality::<Ix3>().unwrap().indexed_iter() {
+                    let far = (v - want[[t, first + lag, s]]).abs();
+                    assert!(far < 1e-14, "{n} {padded} {most} {lag}: {far}");
+                }
+            }
+        }
+        let op = |most| Lags {
+            axis: 1,
+            source_axis: 0,
+            pad: (0, 1000),
+            length: 2000,
+            most,
+            sources: vec![0],
+            normalize: true,
+            step: 1.0,
+            scale: 1.0,
+        };
+        assert_eq!(op(Some(10)).transformed(1000), transform_length(1010));
+        assert_eq!(op(None).transformed(1000), transform_length(1999));
+    }
+
+    #[test]
     fn products_past_the_normal_floats_are_numpys() {
         // energies, then products, subnormal but for dascore's step
         let op = |normalize, step| Lags {
@@ -384,6 +441,7 @@ mod tests {
             source_axis: 0,
             pad: (0, 1),
             length: 3,
+            most: None,
             sources: vec![0],
             normalize,
             step,
@@ -407,6 +465,7 @@ mod tests {
             source_axis: 2,
             pad: (0, 5),
             length: 10,
+            most: None,
             sources: vec![2, 0],
             normalize: false,
             step: 1.0,

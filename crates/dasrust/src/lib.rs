@@ -39,7 +39,7 @@ pub use error::{EngineError, Error, Result};
 #[cfg(feature = "index")]
 pub use index::{Decode, Open};
 #[cfg(feature = "spool")]
-pub use merge::{Conflict, Merge, Missing, Tolerance};
+pub use merge::{Concatenate, Conflict, Merge, Missing, Tolerance};
 /// The config defaults a merge plans with, dascore's `patch_kind_attrs`
 /// and `sampling_group_tolerance`: for the bindings' guard test, not part
 /// of the stable surface.
@@ -49,8 +49,8 @@ pub use merge::{KINDS, SAMPLING_TOLERANCE};
 pub use patch::Patch;
 pub use process::{
     Amount, Antialias, Band, CoordChange, Correlate, Decimate, Detrend, Dft, Differentiate, Dims,
-    Edges, Integrate, Norm, Normalize, PassFilter, Resample, Sources, Stalta, Stft, Taper, Trend,
-    Window,
+    Direction, Edges, Integrate, Norm, Normalize, PassFilter, PhaseShift, Resample, Sources,
+    Stalta, Stft, Taper, Trend, Whiten, Window,
 };
 #[cfg(feature = "readers")]
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};

@@ -94,7 +94,8 @@ impl Correlate {
     /// The largest lag, on either side of zero, that is computed and kept:
     /// in seconds along times, else in the units of the dimension. dascore
     /// keeps every lag. The transforms are shorter by the lags left out, so
-    /// those kept are within rounding of the same lags among all.
+    /// those kept differ from the same lags among all by rounding, which goes
+    /// with the energies of the two traces.
     pub fn max_lag(mut self, lag: impl Into<Amount>) -> Correlate {
         self.max_lag = Some(lag.into());
         self

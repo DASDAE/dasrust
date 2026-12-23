@@ -187,7 +187,8 @@ impl Merge {
     /// dascore's, the default, count from the first sample of each stretch.
     /// A window's first sample is its first at or past its start; one whose
     /// beginning a stretch lacks is left out as one whose end it lacks is
-    /// (`keep_partial`).
+    /// (`keep_partial`). Along labels without a step no window can be judged
+    /// incomplete: each that holds a sample is kept.
     ///
     /// ```
     /// use dasrust::Merge;

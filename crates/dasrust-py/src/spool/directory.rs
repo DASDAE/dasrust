@@ -105,8 +105,10 @@ pub fn directory_spool<'py>(
     let dir = py
         .detach(|| Directory::open(&root, &path, false, &fresh))
         .raised(py)?;
-    let mut host = PyHost::new(py, shift);
-    update::check_decode(&dir, &mut host).raised(py)?;
+    // under other settings it is started again where its rows are first read,
+    // so the spools open on it keep theirs until then
+    let meta = dir.metadata().raised(py)?;
+    dir.set_standing(update::standing_of(&meta, &dir.decode, readers(py)?).0);
     if index.is_some() {
         let map_dir = map_dir(py)?;
         let (root, path) = (path_bytes(py, &root)?, path_bytes(py, &path)?);

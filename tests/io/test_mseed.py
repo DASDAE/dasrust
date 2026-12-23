@@ -1411,8 +1411,11 @@ class TestKeys:
         made_by, opened_by = names if native else names[::-1]
         said = f"by {made_by}'s readers; rescanning .* by {opened_by}'s readers"
         with dasrust.native_readers(not native):
+            spool = dasrust.spool(tmp_path)
+            # opened, not read: the spool of the first readers keeps its rows
+            assert len(first) == (2 if native else 4)
             with pytest.warns(UserWarning, match=said):
-                spool = dasrust.spool(tmp_path)
+                assert len(spool) == (4 if native else 2)
             rows = [p for p in spool if "station" in p.coords.coord_map]
             alone = dasrust.read(tmp_path / "0.mseed")
             assert len(alone) == (3 if native else 1)

@@ -122,7 +122,7 @@ fn written<T: Send>(
 /// each update, since another spool of the directory may have changed it. For
 /// a host that keeps its decode, one changed since the index was opened, in
 /// an index an update finished, is refused, not cleared.
-pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
+fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
     let mut meta = detached(host, || dir.metadata())?;
     let (snap, shift) = &dir.decode;
     let (keeps, readers) = (host.keeps_decode(), host.readers()?);

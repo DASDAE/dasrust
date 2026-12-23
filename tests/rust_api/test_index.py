@@ -992,8 +992,7 @@ class TestTwoIndexes:
         index = tmp_path / "rust.sqlite3"
         _rust(traces, members=False, index=index)
         with pytest.warns(UserWarning, match="by the Rust API's readers; rescanning"):
-            spool = dasrust.spool(traces, index=index)
-        assert len(spool) == len(TRACES)
+            assert len(dasrust.spool(traces, index=index)) == len(TRACES)
 
 
 def _meta(root, *columns, index=INDEX):

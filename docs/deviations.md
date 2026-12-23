@@ -612,6 +612,12 @@ dascore's `correlate` gives every lag of the records, twice their length. The Ru
 
 Tests: `tests/rust_api/test_process.py::TestLargestLag::test_dascores_cut`; `tests/rust_api/test_process.py::TestLargestLag::test_the_sums`.
 
+### A trace that cannot be whitened is NaN alone
+
+`Patch::whiten` gives dascore's samples, within rounding, where every trace holds finite numbers and is not zero throughout. A trace with a sample that is not finite is NaN in both, but in dascore's the others are then held to no water level, as the level is a fraction of the largest amplitude of all, which is no number; the Rust API takes the largest of the traces that are finite. A trace of zeros is NaN too, where dascore's is a spike of its first sample without a `smooth_size`; with a water level it stays zero, as dascore's. Without a `smooth_size` a frequency whose amplitude is exactly zero, as the zero frequency of whole numbers that sum to none, is given an amplitude of one in both, with the sign the transform's own rounding leaves, which may be the other one. Traces along falling labels are whitened, where dascore fails on them. A spectrum, which dascore whitens in place, is refused (`Error::NeedsDascore`).
+
+Tests: `tests/rust_api/test_process.py::TestWhiten::test_a_trace_that_cannot_be_whitened`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
 ### Processing leaves some data and units to dascore
 
 `Data` of times and text is refused (`Kind::Type`), and so are complex samples but by `dft`, `idft` and `istft`: dascore filters complex data too. A limit in units the units core leaves to pint, those of an offset or a logarithm such as `°C` and `dB`, is refused as `Error::NeedsDascore`, and so are the methods that change the units of data in them, such as `integrate` and `dft`.

@@ -248,7 +248,7 @@ impl Patch {
             dims.retain(|dim| dim != real);
             dims.push(real.clone());
         }
-        let (coords, sizes) = restored(self, &dims, real.as_ref())?;
+        let (coords, sizes) = restored(held, &dims, real.as_ref())?;
         if let Some(real) = &real {
             whole(held, real, &dims)?;
         }
@@ -426,7 +426,7 @@ pub(super) fn scaled_by(coord: &Coord, step: f64, apart: f64, size: usize) -> Re
 /// each with the `labels` of its samples, padding included; where they are
 /// `padded` the dimensions' own stay too. What rides a dimension is kept as
 /// it is, without the blanks dascore puts after it.
-fn spectral(
+pub(super) fn spectral(
     coords: &CoordManager,
     dims: &[String],
     labels: &[Coord],
@@ -535,12 +535,12 @@ fn cut(coord: &Coord, kept: usize) -> Result<Coord> {
 /// The coordinates a spectrum along `dims` came from, and the samples each
 /// of the dimensions was transformed at, padding included
 /// (`_get_idft_coords_and_sizes`).
-fn restored(
-    patch: &Patch,
+pub(super) fn restored(
+    coords: &CoordManager,
     dims: &[String],
     real: Option<&String>,
 ) -> Result<(CoordManager, Vec<usize>)> {
-    let held = disassociate(&Arc::new(patch.coords().clone()), dims, MAX_INDEX_RUNS)?;
+    let held = disassociate(&Arc::new(coords.clone()), dims, MAX_INDEX_RUNS)?;
     if dims.iter().any(|dim| held.entry(&inverse(dim)).is_none()) {
         let message = "Currently, IDFT can only be performed on patches which have been \
             transformed to Fourier domain with dft method.";
@@ -568,7 +568,7 @@ fn restored(
             true => length / 2 + 1,
             false => length,
         };
-        let found = patch.shape()[patch.coords().axis(dim)?];
+        let found = coords.coord(dim)?.length()?;
         if found != bins {
             let message = format!(
                 "The transform of {length} samples along {new} has {bins} frequencies, not \
@@ -597,7 +597,7 @@ fn restored(
         true => inverse(dim),
         false => dim.clone(),
     };
-    let made = patch.dims().iter().map(renamed).collect();
+    let made = coords.dims.iter().map(renamed).collect();
     let made = CoordManager::new(made, entries, false)?;
     let (made, _) = drop_coords(&Arc::new(made), dims)?;
     Ok((Arc::unwrap_or_clone(made), sizes))

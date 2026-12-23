@@ -1085,14 +1085,17 @@ def _negated(same):
     return lambda got, expected: same(got, -expected)
 
 
-def _transform_met(held, coords):
+def _transform_met(held, coords, before=None):
     """What a transform holds is dascore's but for what docs/deviations.md
     gives: frequencies and lags about zero hold it, what rode a padded
     dimension has no blanks after it, the edges of its cells among them, and
-    the taper of the windows is the same on both halves.
+    the taper of the windows is the same on both halves. A transform there and
+    back, of a patch that had the coordinates `before`, keeps them as they were.
     """
+    before = {name: coord.data_id for name, coord in (before or {}).items()}
     for name in set(held) - set(coords):
-        assert re.fullmatch(r"_(.+)_associated_\1_(start|stop)", name)
+        kept = held[name]["data_id"] == before.get(name) and name.startswith("time_")
+        assert kept or re.fullmatch(r"_(.+)_associated_\1_(start|stop)", name)
         del held[name]
     for name, coord in coords.items():
         got, values = held[name], coord.values
@@ -1107,6 +1110,9 @@ def _transform_met(held, coords):
             numbers = got["values"].astype(values.dtype)
             np.testing.assert_array_equal(numbers, values[: len(numbers)])
             assert all(v != v or not v for v in values[len(numbers) :])
+        elif got["data_id"] == before.get(name):
+            # (which dascore pads and cuts again)
+            np.testing.assert_array_equal(got["values"].astype(values.dtype), values)
         elif name.startswith("_tile_analysis_"):
             np.testing.assert_allclose(got["values"], values, rtol=0, atol=1e-15)
         else:
@@ -1130,6 +1136,25 @@ def _same_ratio(got, expected):
     """Within the bounds of the means over the window reductions."""
     epsilon = np.finfo(expected.dtype).eps
     np.testing.assert_allclose(got, expected, rtol=64 * epsilon, atol=64 * epsilon)
+
+
+def _same_whitened(got, expected):
+    """Within rounding, which a bin much weaker than its trace raises, but
+    for the traces dascore or the Rust API leaves NaN, as
+    `TestWhiten.test_a_trace_that_cannot_be_whitened` compares.
+    """
+    held = np.isfinite(got) & np.isfinite(expected)
+    bound = {np.dtype("f8"): 1e-10, np.dtype("f4"): 2e-3}[expected.dtype]
+    bound *= np.abs(expected[held]).max(initial=0)
+    np.testing.assert_allclose(got[held], expected[held], rtol=0, atol=bound)
+
+
+def _same_floored(got, expected):
+    """As `_same_whitened`; dascore holds to no water level beside a trace
+    that is not finite (docs/deviations.md).
+    """
+    if np.isfinite(expected).all():
+        _same_whitened(got, expected)
 
 
 def _of_floats(call):
@@ -1364,6 +1389,20 @@ CALLS = dict(
             *({"time": _time(5).values[1::2]}, {"time": 0.01}),
             lag_dim=(None, "time", "distance"),
         ),
+        *_calls("whiten", _same_whitened, {"time": None}),
+        *_calls("whiten", _same_whitened, {"distance": None}, smooth_size=(0.1,)),
+        *_calls(
+            *("whiten", _same_whitened, {"time": (5.0, 10.0, 30.0, 40.0)}),
+            {"time": (10.0, 30.0)},
+            {"distance": (0.03, 0.09, 0.16, 0.22)},
+            smooth_size=(0.04, 5.0),
+        ),
+        *_calls(
+            *("whiten", _same_floored, {"time": (5.0, 10.0, 30.0, 40.0)}),
+            {"distance": None},
+            smooth_size=(0.04, 5.0),
+            water_level=(0.05,),
+        ),
         *_updates(
             numbered_times=_numbered("time"),
             numbered_distances=_numbered("distance"),
@@ -1530,6 +1569,13 @@ GIVEN = dict(
             *({"time": 30 * PERCENT}, {"distance": 30 * PERCENT}),
             lag_dim=(None, "time"),
         ),
+        *_calls(
+            *("whiten", _same_floored, {"time": None}, {"time": (5.0, 10.0, 20.0)}),
+            *({"time": (5.0, 5.01, 30.0, 40.0)}, {"time": (30.0, 10.0)}, {"tim": None}),
+            {"time": (-5.0, 10.0, 60.0, 90.0)},
+            smooth_size=(None, 0, -1.0, 49.0, 51.0),
+            water_level=(None, -0.1, 0.0, 1.0, 1.1),
+        ),
         *_updates(
             several=lambda patch: _riders(patch) | _numbered("time")(patch),
             swapped=lambda patch: {
@@ -1584,11 +1630,15 @@ LEAVES = (
         _of(*EVERY - {"dft", "idft", "istft", "update_coords"}),
         COMPLEX,
     ),
-    ("dascore is needed", ValueError, _of(*CHANGE_UNITS), ["celsius", "decibels"]),
+    (
+        *("dascore is needed", ValueError, _of(*CHANGE_UNITS, "whiten")),
+        ["celsius", "decibels"],
+    ),
     *(
         ("dascore is needed", ValueError, _of(name), patches)
         for name, patches in (
             ("correlate", [*COMPLEX, "magnitudes", "amplitudes"]),
+            ("whiten", [*COMPLEX, "magnitudes", "amplitudes", *WINDOWS]),
             ("istft", ["tiles"]),
         )
     ),
@@ -1619,20 +1669,23 @@ REWORDED = {
 GIVES = (
     ("correlate", ["taken"], "cannot be kept for the inverse"),
     ("correlate", ["falling"], "doesnt match the coordinate"),
+    ("whiten", ["falling"], "doesnt match the coordinate"),
     ("correlate", ["(1, 97)", "(2, 1, 97)"], "Sign of step must match sign of"),
     ("correlate", ["magnitudes of windows"], "Incorrect dim"),
+    ("whiten", ["magnitudes", "amplitudes", *WINDOWS], "only one real axis allowed"),
+    ("whiten", ["(0, 97)", "(3, 0)"], "zero-size array to reduction operation"),
     ("differentiate", PATCHES, "tuple index out of range"),
     ("detrend", ["(0, 97)", "(3, 0)"], "slice 0 emits lapack info"),
     ("detrend", ["(0, 97)", "(3, 0)"], "cannot reshape array of size 0"),
 )
 
 
-TRANSFORMS = ("dft", "idft", "stft", "istft", "correlate")
+TRANSFORMS = ("dft", "idft", "stft", "istft", "correlate", "whiten")
 # whose answers along times in dascore carry what it cuts off one, and along
 # float32 labels what it rounds: compared with the exact ones, each in a test of
 # its own (docs/deviations.md)
 CUT = {
-    *((name, "thirds") for name in CHANGE_UNITS if name != "stalta"),
+    *((name, "thirds") for name in (*CHANGE_UNITS, "whiten") if name != "stalta"),
     *itertools.product(["pass_filter", "notch_filter", "resample"], ["thirds"]),
     *itertools.product(["resample"], ["falling", "coarse"]),
     *itertools.product(["interpolate"], ["riders", "distance riders", "taken"]),
@@ -1711,6 +1764,11 @@ def _answers():
     lags = np.pad(lags, ((0, 0), (1, 0)))[..., None]
     check("correlate", both, lags, distance=0, samples=True)
 
+    # a spectrum of ones, transformed back as one over the step
+    bins = np.fft.rfft(data)
+    white = np.fft.irfft(bins / np.abs(bins), 4000) / 0.01
+    check("whiten", both, white, time=None)
+
     # each wave is one frequency of the 40 s, and of each second about its middle
     spectrum, windows = np.zeros((2, 2001), complex), np.zeros((2, 51, 81), complex)
     for trace, bin in enumerate(hertz[:, 0].astype(int)):
@@ -1767,7 +1825,8 @@ class TestAsDascore:
         if same in (_fitted, _resampled_to) and python.error is None:
             same = same(PATCHES[patch], python.value)
         if name in TRANSFORMS and not python.error and not rust.error:
-            _transform_met(rust.value["coords"], python.value.coords.coord_map)
+            before = PATCHES[patch].coords.coord_map if name == "whiten" else None
+            _transform_met(rust.value["coords"], python.value.coords.coord_map, before)
             if name != "correlate" and _turned(PATCHES[patch], python.value):
                 same = _negated(same)
         _assert_same(rust, python, same)
@@ -2223,3 +2282,40 @@ class TestLargestLag:
         """No length."""
         with pytest.raises(ParameterError, match="max_lag must be zero or more"):
             RUST.correlate(NOISE, distance=0, samples=True, max_lag=most)
+
+
+class TestWhiten:
+    """What differs from dascore's whitening on purpose."""
+
+    @pytest.mark.parametrize("dtype", FLOATS)
+    @pytest.mark.parametrize("smooth", [None, 4.0])
+    @pytest.mark.parametrize("water", [None, 0.05])
+    def test_a_trace_that_cannot_be_whitened(self, dtype, smooth, water):
+        """Is NaN, and changes no other, where dascore's holds the others to
+        no water level, and makes a dead trace without smoothing a spike.
+        """
+        whole = _patch((5, 400), dtype)
+        patch = _with(whole, (1, 0), ((3, 50), np.nan), ((4, 7), np.inf))
+        given = {"time": (5, 10, 30, 40), "smooth_size": smooth, "water_level": water}
+        got = RUST.whiten(patch, **given)["data"]
+        live = patch.select(distance=np.array([0, 2]), samples=True)
+        expected = np.asarray(live.whiten(**given).data)
+        assert np.isfinite(expected).all()
+        _same_whitened(got[[0, 2]], expected)
+        assert np.isfinite(got[[0, 2]]).all() and np.isnan(got[3:]).all()
+        # which a water level leaves zero, as dascore's
+        lifted = smooth is not None and water is not None
+        assert (got[1] == 0).all() if lifted else np.isnan(got[1]).all()
+
+    def test_traces_apart(self):
+        """Each trace is whitened alike alone and beside others, without a
+        water level.
+        """
+        patch = _with(_patch((4, 400)), (2, 1e-3))
+        given = {"time": (5, 10, 30, 40), "smooth_size": 2.0}
+        whole = RUST.whiten(patch, **given)["data"]
+        for k in range(4):
+            alone = patch.select(distance=np.array([k]), samples=True)
+            np.testing.assert_array_equal(
+                RUST.whiten(alone, **given)["data"][0], whole[k]
+            )

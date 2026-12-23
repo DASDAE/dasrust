@@ -53,6 +53,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `Open::index_path`: the file a directory's index is kept in, as `index=` of the Python package's `spool`, for a shared archive that cannot be written.
 - `iter` and `load_all` skip a missing member (`Kind::MissingPatch`), as dascore's iteration skips a `MissingPatchError`, but with no warning where dascore warns "Skipping patch at index k (see #583): …": one a selection left with no sample, and one whose file, rewritten since the index was updated, no longer holds its patch. `get` gives `Kind::MissingPatch` for it. A file that is gone (`Error::Io`, naming it), is of another format now, or holds several patches where the index recorded one (`Error::Declined`, saying so) is an error they do not skip.
 - `Query::Labels` selects the labels equal to one of an array, or those where a mask of bools is true, and `Samples::Positions` the samples at any of these positions, as dascore's `select` reads arrays. `Samples` is no longer `Copy`.
+- `Patch::whiten`: dascore's spectral whitening, over a band and with a smoothed amplitude and a water level. A dead trace, or one with a sample missing, is NaN and changes no other.
 - `Correlate::max_lag`: the lags to a largest one alone are computed and held, in less time and memory than all of them.
 - `Patch::pass_filter`: dascore's Butterworth filter along a dimension, its limits plain numbers or numbers of units, its sections designed in Rust.
 - `Patch::notch_filter`: dascore's notch at a frequency along one or more dimensions.

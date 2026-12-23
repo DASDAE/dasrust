@@ -50,7 +50,7 @@ pub use patch::Patch;
 pub use process::{
     Amount, Antialias, Band, CoordChange, Correlate, Decimate, Detrend, Dft, Differentiate, Dims,
     Edges, Integrate, Norm, Normalize, PassFilter, Resample, Sources, Stalta, Stft, Taper, Trend,
-    Window,
+    Whiten, Window,
 };
 #[cfg(feature = "readers")]
 pub use read::detect::{READERS, Reader, Snapped, order as detection_order};

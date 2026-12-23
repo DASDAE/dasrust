@@ -186,6 +186,7 @@ Cost (2026-12-19, release, best of 25, a shared 24-core machine): a spool of sei
 | `resample(dim, to, &Resample)` | `resample(samples=False, dim=to)` | `kernels::spectral`, then `kernels::interpolate` |
 | `hilbert(dim)`, `envelope(dim)` | the same | `kernels::spectral` |
 | `stalta(dim, (short, long), &Stalta)` | `stalta(samples=False, dim=(short, long))` | `kernels::detect`, on `kernels::windows` |
+| `whiten(dim, &Whiten)` | `whiten(smooth_size=None, water_level=None, dim=band)` | `kernels::whiten` |
 | `dft(dims, &Dft)` | `dft(dim, real=None, pad=True)` | `kernels::spectral`, an axis at a time |
 | `idft(dims)` | `idft(dim=None)` | `kernels::spectral`, an axis at a time |
 | `stft(dim, window, &Stft)` | `stft(taper_window="hann", overlap=50 * percent, samples=False, nfft=None, dim=window)` | `kernels::stft`, `kernels::tapers` for the taper |

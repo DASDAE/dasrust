@@ -30,6 +30,7 @@ mod stalta;
 mod stft;
 mod taper;
 mod units;
+mod whiten;
 mod window;
 
 pub use amount::{Amount, Band};
@@ -45,6 +46,7 @@ pub use spectrum::Dft;
 pub use stalta::Stalta;
 pub use stft::Stft;
 pub use taper::{Edges, Taper};
+pub use whiten::Whiten;
 
 pub use dasrust_core::kernels::tapers::Window;
 

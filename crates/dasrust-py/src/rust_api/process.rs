@@ -4,7 +4,7 @@
 use dasrust::{
     Amount, Antialias, Backend, Band, CoordChange, Correlate, Data, Decimate, Detrend, Dft,
     Differentiate, Dims, Edges, Error, Integrate, Labels, Norm, Normalize, PassFilter, Patch,
-    Resample, Sources, Stalta, Stft, Taper, Trend, Window, same_coords,
+    Resample, Sources, Stalta, Stft, Taper, Trend, Whiten, Window, same_coords,
 };
 use dasrust_core::kernels::design;
 use dasrust_core::kernels::filter::Sections;
@@ -40,6 +40,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stft, m)?)?;
     m.add_function(wrap_pyfunction!(istft, m)?)?;
     m.add_function(wrap_pyfunction!(correlate, m)?)?;
+    m.add_function(wrap_pyfunction!(whiten, m)?)?;
     m.add_function(wrap_pyfunction!(update_coords, m)?)?;
     m.add_function(wrap_pyfunction!(chebyshev, m)?)?;
     m.add_function(wrap_pyfunction!(windowed_sinc, m)?)?;
@@ -502,6 +503,35 @@ fn stft<'py>(
 #[pyfunction]
 fn istft<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
     run(patch, |patch| patch.istft())
+}
+
+/// `patch.whiten(smooth_size=.., water_level=.., **band)`.
+#[pyfunction]
+#[pyo3(signature = (patch, smooth_size=None, water_level=None, **band))]
+fn whiten<'py>(
+    patch: &Bound<'py, PyAny>,
+    smooth_size: Option<f64>,
+    water_level: Option<f64>,
+    band: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (dim, corners) = along(band)?;
+    let mut options = Whiten::default();
+    if let Some(size) = smooth_size {
+        options = options.smooth_size(size);
+    }
+    if let Some(level) = water_level {
+        options = options.water_level(level);
+    }
+    if !corners.is_none() {
+        let corners: Vec<f64> = corners.extract()?;
+        options = match corners[..] {
+            [a, b] => options.band([a, b]),
+            [a, b, c, d] => options.band([a, b, c, d]),
+            [a, b, c] => options.band([a, b, c]),
+            _ => return Err(PyValueError::new_err("no band of so many corners")),
+        };
+    }
+    run(patch, |patch| patch.whiten(&dim, &options))
 }
 
 /// `patch.correlate(samples=.., lag_dim=.., normalize=.., **sources)`, and

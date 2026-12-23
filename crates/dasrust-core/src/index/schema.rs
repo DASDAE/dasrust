@@ -19,12 +19,13 @@
 // version 7 drops the rows of MiniSEED and SAC files, whose traces were
 // numbered along `channel`, which now holds their codes;
 // version 8 drops the oldest version that reads the index, as an index of
-// any other version is built again or refused, and records whose readers
-// scanned its files.
+// any other version is built again or refused, and what the Rust API, which
+// has an index of its own, left to dasrust's Python in a shared one, and
+// records whose readers scanned its files.
 pub const INDEX_VERSION: i64 = 8;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "dasrust_spool_index";
-/// The index file's name inside a data directory.
+/// The name of the index file of dasrust's Python inside a data directory.
 pub const INDEX_NAME: &str = ".dasrust_index.sqlite3";
 
 /// A column's storage type.
@@ -67,9 +68,6 @@ pub const TABLES: &[Table] = &[
             ("snap", Text),
             ("max_shift", Real),
             ("max_time_span", Int),
-            // when a native-only host's first update finished: the mark
-            // that host reads, where a full host reads `last_indexed_ns`
-            ("native_indexed_ns", Int),
             // whose readers its files were scanned with (`Host::readers`)
             ("readers", Text),
         ],
@@ -91,20 +89,12 @@ pub const TABLES: &[Table] = &[
             ("size_bytes", Int),
             ("path_attrs", Text),
             ("ordinal", Int),
-            // 1 where a native-only scan read the source and left its attrs
-            // raw, or read no patch of it: a full scan reads it again
-            ("provisional", Bool),
-            // 1 where a native kernel read it, 0 where dascore's reader did
-            // or none did
-            ("native", Bool),
         ],
         constraints: &[
             "PRIMARY KEY (source_row)",
             "UNIQUE (base_uri, source_path)",
             "CHECK (base_uri IS NOT NULL)",
             "CHECK (source_path IS NOT NULL)",
-            "CHECK (provisional IS NULL OR provisional IN (0, 1))",
-            "CHECK (native IS NULL OR native IN (0, 1))",
         ],
         without_rowid: false,
     },
@@ -149,14 +139,11 @@ pub const TABLES: &[Table] = &[
             ("value_kind", Text),
             ("column_name", Text),
             ("units", Text),
-            // 1 where only provisional sources' rows have brought the attr
-            ("provisional", Bool),
         ],
         constraints: &[
             "PRIMARY KEY (attr_name, value_kind)",
             "UNIQUE (column_name)",
             "CHECK (value_kind IN ('num', 'str', 'bool', 'time', 'dur'))",
-            "CHECK (provisional IS NULL OR provisional IN (0, 1))",
         ],
         without_rowid: false,
     },
@@ -268,13 +255,6 @@ const INDEXES: &[(&str, &str, &str, Option<&str>)] = &[
         "coord_defs",
         "coord_row",
         Some("run_count > 1"),
-    ),
-    // settled queries ask whether a provisional source is held
-    (
-        "idx_sources_provisional",
-        "sources",
-        "source_row",
-        Some("provisional = 1"),
     ),
 ];
 
@@ -488,7 +468,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute_batch(
-            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 0, 'dasrust');\
+            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 'dasrust');\
              INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a')",
         )
         .unwrap();

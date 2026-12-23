@@ -223,8 +223,7 @@ impl Conn {
         self.conn.execute(
             "INSERT INTO \"meta_data\" (\"what_is_this\", \"index_version\", \
              \"last_indexed_ns\", \"patch_count\", \"snap\", \"max_shift\", \
-             \"max_time_span\", \"native_indexed_ns\", \"readers\") \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             \"max_time_span\", \"readers\") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             rusqlite::params![
                 WHAT_IS_THIS,
                 INDEX_VERSION,
@@ -232,7 +231,6 @@ impl Conn {
                 0,
                 "null",
                 fresh.max_shift,
-                0,
                 0,
                 OWN_READERS
             ],
@@ -460,15 +458,14 @@ impl Conn {
     /// another version rebuilt the index.
     pub fn metadata(&self) -> Result<Metadata> {
         let sql = "SELECT last_indexed_ns, patch_count, snap, max_shift, index_version, \
-                   native_indexed_ns, readers FROM meta_data";
+                   readers FROM meta_data";
         let (meta, version) = self.conn.query_row(sql, [], |r| {
             let meta = Metadata {
                 last_indexed_ns: r.get::<_, Option<i64>>(0)?.unwrap_or(0),
-                native_indexed_ns: r.get::<_, Option<i64>>(5)?.unwrap_or(0),
                 patch_count: r.get::<_, Option<i64>>(1)?.unwrap_or(0),
                 snap: r.get::<_, Option<String>>(2)?,
                 max_shift: r.get::<_, Option<f64>>(3)?,
-                readers: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                readers: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
             };
             Ok((meta, r.get(4)?))
         })?;
@@ -512,8 +509,6 @@ pub fn outdated(path: &Path, readers: &str) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Metadata {
     pub last_indexed_ns: i64,
-    /// When a native-only host's first update finished, or 0.
-    pub native_indexed_ns: i64,
     pub patch_count: i64,
     pub snap: Option<String>,
     pub max_shift: Option<f64>,
@@ -792,12 +787,12 @@ mod tests {
         edited(
             &path,
             "ALTER TABLE attrs ADD COLUMN a__num REAL; \
-             INSERT INTO attr_meta VALUES ('a', 'num', 'a__num', NULL, 0)",
+             INSERT INTO attr_meta VALUES ('a', 'num', 'a__num', NULL)",
         );
         drop(Conn::open(&path, false, &FRESH).unwrap());
         Connection::open(&path)
             .unwrap()
-            .execute_batch("INSERT INTO attr_meta VALUES ('b', 'num', 'b__num', NULL, 0)")
+            .execute_batch("INSERT INTO attr_meta VALUES ('b', 'num', 'b__num', NULL)")
             .unwrap();
         assert_eq!(
             refused(Conn::open(&path, false, &FRESH)),

@@ -17,14 +17,6 @@ pub struct Source {
     /// The hive pairs the path states, in the order it states them.
     pub path_attrs: Option<Vec<(String, String)>>,
     pub patches: Vec<Patch>,
-    /// Read by a native-only scan that left it for a full one: set by the
-    /// update where the attrs are raw or no patch was read, and kept where a
-    /// native-only host set it (`Host::native_only`); a full host's is
-    /// never provisional.
-    pub provisional: bool,
-    /// Read by a native kernel, not by dascore's reader: the rows of only
-    /// these a reader of native kernels alone reads back.
-    pub native: bool,
 }
 
 /// One patch row.
@@ -105,15 +97,7 @@ impl Source {
             size_bytes: Some(size_bytes),
             path_attrs: (!attrs.is_empty()).then_some(attrs),
             patches: vec![],
-            provisional: false,
-            native: false,
         }
-    }
-
-    /// Whether a native-only scan leaves it to a full one: a patch's attrs
-    /// raw, or no patch read.
-    pub fn left_to_a_full_scan(&self) -> bool {
-        self.patches.is_empty() || self.patches.iter().any(|p| !p.attrs_complete)
     }
 }
 

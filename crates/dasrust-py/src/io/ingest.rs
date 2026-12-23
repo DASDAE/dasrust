@@ -583,8 +583,6 @@ impl<'py> Ingest<'py> {
             size_bytes: stat.map(|s| s.1),
             path_attrs: None,
             patches: vec![],
-            provisional: false,
-            native: true,
         };
         Ok(Some(Unit {
             record,

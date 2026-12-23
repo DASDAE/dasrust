@@ -1,6 +1,6 @@
-//! Directory spools: the patches of a directory's files, on the index
-//! dasrust's Python keeps of it (`crate::index`), read as it stands and
-//! brought up to date by `update`. Its rows are the catalog's base, so a
+//! Directory spools: the patches of a directory's files, on the Rust API's
+//! index of it (`crate::index`), read as it stands and brought up to date
+//! by `update`. Its rows are the catalog's base, so a
 //! directory spool selects as a memory spool does; a member is its row's
 //! file read again.
 
@@ -170,13 +170,12 @@ fn picked(restated: &[(Arc<str>, Arc<NumericCoord>)], name: &str) -> Option<Rang
 impl Spool {
     /// A spool of the patches of every file under `dir` a native kernel
     /// reads, as `dascore.spool(dir)` gives them: the directory's index,
-    /// which dascore keeps in `dir` or under its index map, as it stands, no
-    /// file read and the directory not walked. One of an older version is
-    /// built again first, or where `dir` cannot be written is as none. Where no
-    /// update has finished building the index, as where there is none yet,
-    /// it is built first, every file scanned, in the map where `dir` cannot
-    /// be written, as dasrust's Python builds it when a spool's rows are
-    /// first read.
+    /// in `dir` or under dascore's index map, as it stands, no file read and
+    /// the directory not walked. Python and the Rust API each keep an index of
+    /// their own in the folder. One of an older version is built again first,
+    /// or where `dir` cannot be written is as none. Where no update has
+    /// finished building the index, as where there is none yet, it is built
+    /// first, every file scanned, in the map where `dir` cannot be written.
     /// `update` brings it up to date.
     ///
     /// The index's rows are read once, here, and held: the spool and all
@@ -214,8 +213,7 @@ impl Spool {
 
     /// `open`, as `how` says: the decode its files are read under, which an
     /// index made under another refuses (`Error::Decode`); the folder of
-    /// dascore's index map (its `directory_index_map_dir`), which dasrust's
-    /// Python shares where its config names the same folder; and the index's
+    /// dascore's index map (its `directory_index_map_dir`); and the index's
     /// own file, as for a shared archive that cannot be written:
     ///
     /// ```no_run

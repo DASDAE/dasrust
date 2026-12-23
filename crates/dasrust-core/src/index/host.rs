@@ -30,7 +30,7 @@ pub struct Scan {
     pub size_bytes: i64,
 }
 
-/// What `Host::readers` calls dasrust's.
+/// What `Host::readers` calls those of dasrust's Python.
 pub const OWN_READERS: &str = "dasrust";
 
 /// The caller's side of an update.
@@ -39,14 +39,15 @@ pub trait Host {
     fn index_map_dir(&mut self) -> Result<Option<PathBuf>> {
         Ok(None)
     }
-    /// Whether the host reads with the native kernels alone, so a source
-    /// whose attrs it leaves raw, or that it reads no patch of, is stored as
-    /// provisional, for a full host's update to read again.
-    fn native_only(&self) -> bool {
+    /// Whether the host reads under the decode the index recorded when it was
+    /// opened, so an index scanned under another since is refused, where
+    /// another host starts it again.
+    fn keeps_decode(&self) -> bool {
         false
     }
-    /// Whose readers scan the files: dasrust's own, or dascore's alone, which
-    /// key a miniSEED file's patches otherwise.
+    /// Whose readers scan the files, as messages name them: dasrust's own;
+    /// dascore's alone, which key a miniSEED file's patches otherwise; or the
+    /// Rust API's, which read fewer formats and leave attrs as read.
     fn readers(&mut self) -> Result<&'static str> {
         Ok(OWN_READERS)
     }

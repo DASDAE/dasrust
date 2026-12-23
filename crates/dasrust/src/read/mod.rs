@@ -71,6 +71,10 @@ impl Default for Shift {
 /// it, its format has no kernel here, or it is a DASDAE file, whose
 /// decoder this does not run yet); declined where its kernel refuses it;
 /// undecided where a detector cannot tell its format without dascore.
+///
+/// A miniSEED file's channels in an encoding that is not read (Steim-3, say)
+/// are left out without a word, as its records at 0 Hz are; the `skipped` of
+/// a directory spool names them.
 pub fn read(path: impl AsRef<Path>) -> Result<Vec<Patch>> {
     Ok(file(path.as_ref(), true, &Shift::default())?.patches())
 }
@@ -259,7 +263,9 @@ fn read_as(
     let default = reader_snap(reader.snap);
     let (found, warned) =
         found_in(kernel, file, reader.snap, shift, &unproven).map_err(|why| declined(path, why))?;
-    let mut left_out = warned.into_iter().filter(|(_, site)| site.is_none());
+    let left_out: Vec<_> = (warned.into_iter())
+        .filter_map(|(why, site)| site.is_none().then_some(why))
+        .collect();
     let reader = (name, version.as_str());
     let count = found.patches.len();
     // a file in memory is not among the process's, which it finds by path
@@ -310,7 +316,7 @@ fn read_as(
         format: name,
         version,
         found: out,
-        left_out: left_out.next().map(|(why, _)| why),
+        left_out: (!left_out.is_empty()).then(|| left_out.join("; ")),
         unproven: unproven.get(),
     })
 }

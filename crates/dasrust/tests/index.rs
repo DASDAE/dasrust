@@ -176,6 +176,32 @@ fn what_a_file_is_read_without_is_listed() {
 }
 
 #[test]
+fn a_channel_in_an_encoding_not_read_is_listed() {
+    let dir = directory("not_read");
+    let path = dir.join("small.mseed");
+    // the second of its two records stated in Steim-3
+    let mut raw = fs::read(MSEED).unwrap();
+    let blockette = 512 + usize::from(u16::from_be_bytes([raw[512 + 46], raw[512 + 47]]));
+    assert_eq!(raw[blockette..blockette + 2], 1000u16.to_be_bytes());
+    raw[blockette + 4] = 19;
+    let refused = |raw: &[u8]| {
+        fs::write(&path, raw).unwrap();
+        read(&path).unwrap_err().to_string()
+    };
+    let why = "samples in an encoding that is not read are left out: \
+               XX.STA2.00.HHZ (encoding 19, STEIM-3 integer compression)";
+    let alone = refused(&raw[512..]);
+    assert!(alone.contains(why), "{alone}");
+    fs::write(&path, raw).unwrap();
+    assert_eq!(read(&path).unwrap().len(), 1);
+    let spool = Spool::open(&dir).unwrap();
+    assert_eq!(ids(&spool)[2..], ["XX.STA1.00.HHZ"]);
+    let skipped = spool.skipped().unwrap();
+    let told = skipped.iter().find(|s| s.path == path).unwrap();
+    assert_eq!((told.why.as_str(), told.partly), (why, true));
+}
+
+#[test]
 fn an_unchanged_directory_is_not_read_again() {
     let dir = directory("unchanged");
     assert_eq!(Spool::open(&dir).unwrap().scanned(), 4);

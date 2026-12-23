@@ -247,8 +247,9 @@ impl Spool {
     /// updated it could not list, where one ran, then, by path, the files no
     /// native kernel read and those dascore indexed as a format none reads;
     /// and those that update read and left a part of out (`partly`), as a
-    /// miniSEED file's records at 0 Hz. They are those of the index as it is
-    /// when first asked, not as it was opened. A memory spool has none.
+    /// miniSEED file's records at 0 Hz or in an encoding that is not read.
+    /// They are those of the index as it is when first asked, not as it was
+    /// opened. A memory spool has none.
     pub fn skipped(&self) -> Result<Vec<Skipped>> {
         self.0.source.skipped()
     }

@@ -22,7 +22,7 @@ use crate::io::write::Codes;
 use crate::manager::CoordManager;
 use crate::values::{CoordDType, DType, Frac, Num};
 use libmseed::Samples;
-use records::{Header, Kind, Unrated, label};
+use records::{Header, Kind, LeftOut, label};
 pub use records::{codes, seed_id, source_id};
 use traces::{Group, Segment};
 
@@ -31,7 +31,7 @@ use traces::{Group, Segment};
 /// are left out.
 struct Parsed {
     segments: Vec<Segment>,
-    unrated: Unrated,
+    left_out: LeftOut,
     groups: Vec<Group>,
     keyed: HashMap<String, usize>,
 }
@@ -41,9 +41,9 @@ impl Parsed {
     /// every read of it.
     fn of(file: &File) -> Result<Arc<Parsed>> {
         file.parsed(|file| {
-            let (headers, unrated) = records::scan(file)?;
+            let (headers, left_out) = records::scan(file)?;
             Ok(Parsed {
-                unrated,
+                left_out,
                 ..Parsed::from(traces::segments(headers)?)?
             })
         })
@@ -61,7 +61,7 @@ impl Parsed {
         }
         Ok(Parsed {
             segments,
-            unrated: Unrated::new(),
+            left_out: LeftOut::default(),
             groups,
             keyed,
         })
@@ -145,19 +145,16 @@ fn patch(parsed: &Parsed, group: &Group, key: String, limit: usize) -> Result<Pa
 }
 
 /// `_metadata_from_summaries`: each group's patch, in order of their first
-/// rows. Records at 0 Hz, as a log's, are left out; dascore raises on them.
+/// rows. Records at 0 Hz, as a log's, and those in an encoding that is not
+/// read are left out; dascore raises on them, as this does on a file of
+/// nothing but the latter.
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let parsed = Parsed::of(file)?;
-    if !parsed.unrated.is_empty() {
-        let names: Vec<_> = (parsed.unrated.iter())
-            .map(|id| label(id, codes(id).each_ref().map(String::as_str)))
-            .collect();
-        let msg = format!(
-            "records at 0 Hz, whose samples have no times, are left out: {}",
-            names.join(", "),
-        );
-        ctx.warned.push((msg, None));
+    let told = parsed.left_out.told();
+    if parsed.segments.is_empty() && parsed.left_out.encoded() {
+        return declined(told.join("; "));
     }
+    ctx.warned.extend(told.into_iter().map(|msg| (msg, None)));
     let mut groups: Vec<&Group> = parsed.groups.iter().collect();
     groups.sort_by_key(|g| traces::place(&parsed.segments[g.rows[0]]));
     let made = |group: &&Group| patch(&parsed, group, group.key(&parsed.segments), ctx.limit);

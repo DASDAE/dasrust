@@ -1029,6 +1029,12 @@ A digitizer's log is text records at 0 Hz, usually of channel `LOG`, often in on
 
 Tests: `tests/io/test_mseed.py::TestWritten::test_records_at_0_hz`, `crates/dasrust/tests/index.rs::what_a_file_is_read_without_is_listed`.
 
+### A MiniSEED channel in an encoding that is not read is left out
+
+dascore reads the encodings 0, 1, 3, 4, 5, 10 and 11 (text, integers, floats, Steim-1 and Steim-2), and refuses a file that holds a record in any other ("data type '' not understood"), whatever else is in it. dasrust also reads the gain-ranged and 24-bit samples of older networks, as libmseed decodes them: 12, 13 and 14 (GEOSCOPE) as float32, 16 (CDSN), 30 (SRO) and 32 (DWWSSN) as int32. It leaves the records of another encoding out, as Steim-3's, and reads the rest of the file, with a `UserWarning` naming the file, the traces and their encodings; a file of nothing else is refused, by dascore's reader with its error, and in the Rust API with those names. The Rust API gives no warnings, as of records at 0 Hz: `Spool::skipped` lists the file. An index that left such a file out takes it at `update(retry_unreadable=True)`.
+
+Tests: `tests/io/test_mseed.py::TestWritten::test_gain_ranged`, `::TestWritten::test_encodings_not_read` and `::TestMutated::test_unread`, and `crates/dasrust/tests/index.rs::a_channel_in_an_encoding_not_read_is_listed`.
+
 ### A file mid-write is read as it is on disk
 
 h5py's file locking refuses a file another process holds open for writing; the engine sees a writer's mark only from superblock version 2 on, so a version 0 file being written is read as it stands. Not pinned by a test: it needs a second process holding the file open.

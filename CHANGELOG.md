@@ -28,6 +28,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: spools added together list a spool of one file by the path it was given, as dascore does, and `select(source_path=...)` finds it by that. The file's folder was put before it (`sub/sub/a.h5` for `sub/a.h5`).
 - Fixed: a MiniSEED channel code of one or two letters, or none, is read as the file holds it, `HZ`, `Z` or empty (#69). `source_id` is as before.
 - Fixed: detecting the format of a damaged HDF5 file whose group holds a name with a slash in it no longer panics. Such a file is left to dascore; the Rust API gives an error.
+- Fixed: a MiniSEED file with a channel in an encoding dascore does not read is read all the same (#63). The gain-ranged and 24-bit samples of older networks are read too (encodings 12, 13, 14, 16, 30 and 32), and a channel in an encoding that is not, as Steim-3, is left out with a warning that names it. Three such channels made an event file of 565 unreadable.
 - A MiniSEED file is scanned once, not once for each window: what a scan of its records found is held for the 64 files read last, by their size, time and inode, and shared by `read`, `scan` and the patches of a spool (#108). Of a day in a file of 32 MB, 1,000 samples took 118 ms and read the file twice, and take 0.6 ms and read 2.6 kB. No file is kept open. A file written in the last few seconds is scanned each time, as before, and so is every file on Windows, which does not tell one from another put in its place.
 
 ### Rust API
@@ -66,6 +67,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `same_coords`: whether two coordinate managers are equal, as dascore's `==` compares them (#35).
 - `set_threads`: the size of the engine's pool, set before it starts (#35).
 - `read_bytes(name, bytes)`: the patches of a file whose bytes are in memory, as in a web page, where there is no file to open. It reads every format `read` does, and its samples are loaded.
+- Fixed: `read`, `scan` and directory spools read a miniSEED file with a channel in an encoding dascore does not read, as the Python package does (#63). `Spool::skipped` names a channel left out, and `read` leaves it out without a word.
 - Fixed: `read`, `scan` and directory spools take MiniSEED's exact rates, as the Python package does, and `write_mseed` writes them (#30).
 - `Backend::Lazy`, by `Patch::set_backend` or `Spool::set_backend`: the methods of a patch check their arguments and state their result at the call, and compute when its samples are first used, whatever the dtype. `Backend::Memory`, as before, is the default. `Patch::is_pending` and `Data::is_pending` tell what waits, and `Error::Step` names the step that fails.
 - `Patch::computed`: a processing step of a caller's own, computed when the patch's methods are.

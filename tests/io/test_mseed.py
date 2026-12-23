@@ -111,6 +111,20 @@ def split(raw):
     return out
 
 
+def encoded(raw, encoding):
+    """Records with another encoding stated of their samples."""
+    out = []
+    for record in map(bytearray, split(raw)):
+        if record[:2] == b"MS":
+            record[15] = encoding
+            record = resealed(record)
+        else:
+            (at,) = struct.unpack(">H", record[46:48])
+            record[at + 4] = encoding
+        out.append(bytes(record))
+    return b"".join(out)
+
+
 def interleaved(*traces):
     """The records of several traces, in turn."""
     parts = [split(t) for t in traces]
@@ -436,8 +450,8 @@ DECLINED = {
     "cut_short": lambda: cut(station("A"), 100),
     "trailing_bytes": lambda: station("A") + b"\x00" * 20,
     "bad_crc": lambda: flipped(station("A", version=3), 200),
-    # a version 2 record whose blockette 1000 states another encoding
-    "unmapped_encoding": lambda: flipped(station("A", encoding="int32"), 52),
+    # nothing but records in an encoding that is not read
+    "unmapped_encoding": lambda: encoded(station("A", encoding="int32"), 19),
     "no_blockette_1000": lambda: unblocked(station("A", encoding="int32")),
     # a log stating no length, which is taken to reach to the next version 2
     # record, over one of 512 bytes of version 3
@@ -618,6 +632,50 @@ class TestWritten:
                 for ours, alone in zip(found, wanted, strict=True):
                     np.testing.assert_array_equal(ours.data, alone.data)
                     assert ours.get_coord("time") == alone.get_coord("time")
+
+    @pytest.mark.parametrize("version", [2, 3])
+    @pytest.mark.parametrize("encoding", [12, 13, 14, 16, 30, 32])
+    def test_gain_ranged(self, tmp_path, encoding, version):
+        """The encodings of old networks, which dascore reads none of, are
+        read beside another channel as pymseed decodes them.
+        """
+        # numbers from 0 on, whose bits each of these takes, of as many bytes
+        # as its samples or more
+        kind = "int32" if encoding == 12 else "int16"
+        data = np.abs(samples(kind, 600, seed=encoding))
+        plain = records(data, encoding=kind, version=version)
+        raw = encoded(plain, encoding)
+        other = station("B", version=version, count=500)
+        path = write(tmp_path / "x.mseed", other + raw)
+        with pytest.raises(TypeError, match="data type ''"):
+            dascore.read(path)
+        decoded = pymseed.MS3Record.from_buffer(raw, unpack_data=True)
+        wanted = [np.array(r.np_datasamples) for r in decoded]
+        dtype = "float32" if encoding < 16 else "int32"
+        (patch,) = (p for p in dasrust.read(path) if p.get_array("station") == ["STA"])
+        assert patch.data.dtype == dtype
+        np.testing.assert_array_equal(patch.data, [np.concatenate(wanted)])
+
+    @pytest.mark.parametrize("version", [2, 3])
+    def test_encodings_not_read(self, tmp_path, version):
+        """A channel in an encoding nothing decodes is left out with a warning
+        that names it, and the rest is read; alone, its file is dascore's to
+        refuse.
+        """
+        waves = station("A", version=version)
+        other = encoded(station("B", encoding="int16", version=version), 19)
+        rest = dasrust.read(write(tmp_path / "rest.mseed", waves))
+        root = tmp_path / "day"
+        root.mkdir()
+        path = write(root / "x.mseed", waves + other)
+        said = r"x.mseed: .* not read are left out: XX\.B\.00\.HSF \(encoding 19, "
+        for read in (dasrust.read, lambda p: dasrust.spool(p.parent).update()):
+            with pytest.warns(UserWarning, match=said):
+                (patch,) = read(path)
+            np.testing.assert_array_equal(patch.data, rest[0].data)
+            assert patch.coords == rest[0].coords
+        write(path, other)
+        both(lambda dc: dc.read(path))
 
     @pytest.mark.parametrize("version", [2, 3])
     @pytest.mark.parametrize("encoding", sorted(set(ENCODINGS) - {"text"}))
@@ -1579,6 +1637,8 @@ HUGE = pytest.mark.skipif(sys.platform == "win32", reason="11 GiB may be refused
 
 # Those of a start moved by less than half a sample.
 NEAR = {6, 22}
+# Those of a record whose encoding became one that is not read.
+UNREAD = {18, 23, 37}
 
 
 class TestMutated:
@@ -1586,7 +1646,7 @@ class TestMutated:
     scans and reads alike, wherever the kernel takes or leaves the file.
     """
 
-    @pytest.mark.parametrize("drawn", sorted(set(range(40)) - NEAR))
+    @pytest.mark.parametrize("drawn", sorted(set(range(40)) - NEAR - UNREAD))
     def test_scans(self, tmp_path, drawn):
         """A scan."""
         path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
@@ -1596,7 +1656,7 @@ class TestMutated:
         "drawn",
         [
             pytest.param(d, marks=HUGE) if d == 21 else d
-            for d in sorted(set(range(40)) - NEAR)
+            for d in sorted(set(range(40)) - NEAR - UNREAD)
         ],
     )
     def test_reads(self, tmp_path, drawn):
@@ -1617,6 +1677,22 @@ class TestMutated:
         ours, theirs = (dc.read(path) for dc in (dasrust, dascore))
         assert len(ours) < len(theirs)
         assert len({sum(p.data.size for p in spool) for spool in (ours, theirs)}) == 1
+
+    @pytest.mark.parametrize("drawn", sorted(UNREAD))
+    def test_unread(self, tmp_path, drawn):
+        """A record in an encoding that is not read, which dascore refuses the
+        file for, is left out alone, with a warning.
+        """
+        path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
+        with pytest.raises(TypeError, match="data type ''"):
+            dascore.read(path)
+        with pytest.warns(UserWarning, match=r"left out: XX\.B\.00\.HSF \(encoding"):
+            found = list(dasrust.spool(path))
+        counts = {name: 0 for name in "AB"}
+        for patch in found:
+            for name in patch.get_array("station"):
+                counts[name] += patch.shape[1]
+        assert counts["A"] == 700 and 0 < counts["B"] < 700
 
 
 def unpackable(record):

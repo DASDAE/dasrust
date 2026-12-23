@@ -80,14 +80,17 @@ impl PhaseShift {
     pub fn held(&self, shape: &[usize]) -> usize {
         let of = |lengths: &[usize]| lengths.iter().fold(1, |n: usize, l| n.saturating_mul(*l));
         let others: Vec<usize> = self.others(shape).map(|axis| shape[axis]).collect();
-        let (images, bins, threads) = (of(&others), self.bins.len(), pool::planned());
+        let (images, bins) = (of(&others), self.bins.len());
         let traces = of(&[images, self.places.len()]);
+        let spectra = of(&[2, bins, traces]);
         // a transform's plan, and each thread's buffers for it
+        let threads = pool::planned_for(of(shape));
         let transforms = of(&[8, self.length, threads + 1]);
         let making = staged(traces, shape[self.axis], 2 * bins).saturating_add(transforms);
         let velocities = self.velocities.len();
+        let threads = pool::planned_for(of(&[velocities, spectra]));
         let stacking = of(&[velocities + 4 * threads.min(velocities), images, bins]);
-        of(&[2, bins, traces]).saturating_add(making.max(stacking))
+        spectra.saturating_add(making.max(stacking))
     }
 
     fn others(&self, shape: &[usize]) -> impl Iterator<Item = usize> {

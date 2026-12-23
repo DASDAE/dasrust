@@ -145,6 +145,18 @@ pub fn planned() -> usize {
     started().unwrap_or_else(wanted)
 }
 
+/// How many threads a kernel would split `n` items across, starting none.
+#[cfg(threaded)]
+pub fn planned_for(n: usize) -> usize {
+    if n < PARALLEL { 1 } else { planned() }
+}
+
+/// One, where there are no threads.
+#[cfg(not(threaded))]
+pub fn planned_for(_n: usize) -> usize {
+    1
+}
+
 /// One, where there are no threads.
 #[cfg(not(threaded))]
 pub fn threads() -> usize {

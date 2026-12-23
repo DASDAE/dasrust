@@ -4,7 +4,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 use dasrust::{
-    Attrs, Correlate, Data, Detrend, Normalize, PassFilter, Patch, Sources, manager, range,
+    Attrs, Backend, Correlate, Data, Detrend, Labels, Normalize, PassFilter, Patch, PhaseShift,
+    Ratio, Sources, Whiten, exact_time, manager, range,
 };
 
 static HELD: AtomicUsize = AtomicUsize::new(0);
@@ -70,9 +71,69 @@ fn a_result_is_held_once() {
     let gain = || (long.normalize("time", &Normalize::default().window(1.0))).unwrap();
     assert!(most("normalize", gain) < 2.25);
 
+    what_is_held_is_counted();
+
     #[cfg(feature = "readers")]
     for stations in [1, 4] {
         a_files_bytes_are_let_go(stations);
+    }
+}
+
+/// What a transform holds at its largest is no more than it asked for before
+/// it began, all at once, and not much less.
+fn what_is_held_is_counted() {
+    // the samples of a trace apart in memory, as a recording has them
+    let across = |n: usize, traces: usize, whole: bool| {
+        let time = exact_time(0, Ratio::from_integer(10_000_000), n).unwrap();
+        let coords = vec![
+            ("time", None, time),
+            ("distance", None, range(0.0, 1.0, traces, None).unwrap()),
+        ];
+        let coords = manager(&["time", "distance"], coords).unwrap();
+        let samples = (0..n * traces).map(|i| ((i * 7919) % 1013) as i16 - 500);
+        let shape = vec![n, traces];
+        let data = match whole {
+            true => Data::from_vec::<i16>(samples.collect(), shape),
+            false => Data::from_vec::<f64>(samples.map(f64::from).collect(), shape),
+        };
+        let patch = Patch::new(data.unwrap(), coords, Attrs::new()).unwrap();
+        patch.set_backend(Backend::Lazy)
+    };
+    let (floats, few) = (across(1 << 15, 32, false), across(4096, 4, false));
+    let integers = across(1 << 18, 4, true);
+    let lags = Correlate::default().max_lag(0.05);
+    let coarse = PhaseShift::default()
+        .approx_resolution(1)
+        .approx_freq(10, 20);
+    let image = |patch: &Patch, options: &PhaseShift| {
+        let velocities = Labels::Float(vec![100.0, 200.0]);
+        patch.dispersion_phase_shift(&velocities, options).unwrap()
+    };
+    let calls: [(&str, &dyn Fn() -> Patch); 5] = [
+        ("whiten", &|| {
+            floats.whiten("time", &Whiten::default()).unwrap()
+        }),
+        ("lags", &|| {
+            floats.correlate("distance", 1.0, &lags).unwrap()
+        }),
+        ("image", &|| image(&floats, &coarse)),
+        ("image of integers", &|| image(&integers, &coarse)),
+        ("small image", &|| image(&few, &PhaseShift::default())),
+    ];
+    for (name, call) in calls {
+        call().load().unwrap(); // the threads are there, and plans
+        let most = |step: &dyn Fn()| {
+            let before = HELD.load(SeqCst);
+            MOST.store(before, SeqCst);
+            step();
+            (MOST.load(SeqCst) - before) as f64
+        };
+        let counted = most(&|| drop(call()));
+        let lazy = call();
+        let held = most(&|| drop(lazy.load().unwrap()));
+        println!("{name}: {counted} bytes counted, {held} held");
+        assert!(held <= counted * 1.02, "{name}: {held} of {counted}");
+        assert!(held > counted / 4.0, "{name}: {held} of {counted}");
     }
 }
 

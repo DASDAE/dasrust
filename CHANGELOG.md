@@ -35,7 +35,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 ### Rust API
 
 - The names of the traces of miniSEED and SAC files are those of the Python package: `seed_id`, with `channel` the code (`seed_channel` before). `write_mseed` and `write_sac` take `(seed_id, time)`.
-- `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given. In version 2 the labels of a patch whose clock drifted can come back up to a fifth of a sample off; version 3 gives them back exactly.
+- `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given. The labels of a few minutes of a clock that drifted can come back up to a fifth of a sample off.
 - `Patch::write_sac` and `write_sac_files`: SAC 6 or 7, a file a channel.
 - `Merge::length`, with `overlap` and `keep_partial`: `Spool::merge_with` cuts what it joins into windows, as `chunk(time=60, overlap=2)` does.
 - `Merge::group` takes the name of a text coordinate too, as a miniSEED patch's `station`: members merge where they hold the same labels in the same order, so stations that start together merge in one call, no sample lost (#41). The Python package's `chunk(group=...)` takes attrs, as dascore's does.
@@ -68,6 +68,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `same_coords`: whether two coordinate managers are equal, as dascore's `==` compares them (#35).
 - `set_threads`: the size of the engine's pool, set before it starts (#35).
 - `read_bytes(name, bytes)`: the patches of a file whose bytes are in memory, as in a web page, where there is no file to open. It reads every format `read` does, and its samples are loaded.
+- Changed: `write_mseed` states the rate a patch's recorder stated, its `sample_rate`, where the clock drifted from it by less than 200 parts in a million, rather than the rate fitted to the drift (#102). Recordings of one instrument stay at one rate. Each record starts at its time, and holds no sample more than a fifth of a step off by the rate stated; in version 2 the records are shorter than `record_length` where they would not fill it. A recording long enough for `read` to fit its step is read back as it was, to a microsecond or so; the labels of a piece of one can be up to a fifth of a sample off in version 3 too, as in version 2.
 - Fixed: `read`, `scan` and directory spools read a miniSEED file with a channel in an encoding dascore does not read, as the Python package does (#63). `Spool::skipped` names a channel left out, and `read` leaves it out without a word.
 - Fixed: `read`, `scan` and directory spools take MiniSEED's exact rates, as the Python package does, and `write_mseed` writes them (#30).
 - `Backend::Lazy`, by `Patch::set_backend` or `Spool::set_backend`: the methods of a patch check their arguments and state their result at the call, and compute when its samples are first used, whatever the dtype. `Backend::Memory`, as before, is the default. `Patch::is_pending` and `Data::is_pending` tell what waits, and `Error::Step` names the step that fails.

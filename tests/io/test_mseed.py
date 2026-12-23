@@ -1530,18 +1530,27 @@ class TestDrift:
 
     @pytest.mark.parametrize("drift", DRIFTS)
     def test_written_again(self, tmp_path, drift):
-        """Version 2 is read back within a fifth of a sample, as a recorder's
-        file is, and version 3 as it was.
+        """It is read back as it was, at the rate the recorder stated, but for
+        the drift of one sample and the rounding of version 2 to microseconds,
+        each time it is written. A clock that drifts by 250 parts in a million
+        is written at the rate of its labels, which version 2 rounds, and is
+        read back from it within a fifth of a sample.
         """
-        write_mseed, again = _engine._rust_api.write_mseed, tmp_path / "y.mseed"
         drifting(tmp_path / "x.mseed", drift, list(range(400, 20_001, 400)))
         (there,) = dasrust.read(tmp_path / "x.mseed")
-        for version, most in ((2, 0.21 * ms(10)), (3, 1)):
-            write_mseed(there, again, version=version)
-            (back,) = dasrust.read(again)
-            np.testing.assert_array_equal(there.data, back.data)
-            off = there.get_array("time") - back.get_array("time")
-            assert np.abs(off.astype("int64")).max() <= most
+        far = abs(drift) == 5
+        for version in (2, 3):
+            back = there
+            for k in range(3):
+                each = abs(drift) / 20_000 * ms(10) + 501
+                most = 0.21 * ms(10) if far and version == 2 else (k + 1) * each
+                again = tmp_path / f"{version}_{k}.mseed"
+                _engine._rust_api.write_mseed(back, again, version=version)
+                (back,) = dasrust.read(again)
+                assert (back.attrs.sample_rate == 100.0) == (not far)
+                np.testing.assert_array_equal(there.data, back.data)
+                off = there.get_array("time") - back.get_array("time")
+                assert np.abs(off.astype("int64")).max() <= most
 
 
 def random_file(seed):

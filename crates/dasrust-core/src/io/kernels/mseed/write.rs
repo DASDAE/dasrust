@@ -18,6 +18,7 @@ use libmseed::{Encoding, FormatVersion, NsTime, PackOptions, ParseFlags, Record,
 use super::Parsed;
 use super::records;
 use super::traces::{Runs, Segment};
+use crate::io::bytes::Stored;
 use crate::io::decline::Decline;
 use crate::io::write::{Codes, Result, Times, Unwritten, check_read, refused, room};
 use crate::values::Frac;
@@ -44,7 +45,8 @@ pub struct Layout {
     /// The format version, 2 or 3.
     pub version: u8,
     pub coding: Coding,
-    /// The longest record, in bytes; every record's length in version 2.
+    /// The longest record, in bytes; in version 2 every record's length,
+    /// but for a trace whose clock drifted (`write`).
     pub record_length: usize,
     /// Whether traces that touch to half a step, not a hundredth, are
     /// written, though read back as one.
@@ -62,6 +64,8 @@ pub enum Numbers<'a> {
 pub struct Trace<'a> {
     pub source_id: &'a str,
     pub publication: u8,
+    /// The rate in Hz its recorder stated, where that is known.
+    pub rate: Option<f64>,
     pub times: &'a Times<'a>,
     pub samples: &'a Numbers<'a>,
 }
@@ -84,6 +88,13 @@ const FRAME: usize = 105;
 const FIRST: i64 = -2_208_988_800_000_000_000;
 /// Nanoseconds in version 2's unit of time.
 const MICRO: i64 = 1000;
+/// How far a rate stated may be from the labels', as a part of it, and be
+/// that of a clock that drifted: further than a crystal is off, and near
+/// enough that records hold many times the samples their headers cost.
+const DRIFT: f64 = 2e-4;
+/// How far a sample may be from its time by the rate its recorder stated, in
+/// steps: as far as the reader leaves a drifting clock.
+const LAG: f64 = 0.2;
 
 impl From<libmseed::Error> for Unwritten {
     fn from(error: libmseed::Error) -> Unwritten {
@@ -291,9 +302,23 @@ pub struct Stretches {
     written: u64,
 }
 
-/// Where a stretch lies in its file, the time of its first sample as its
-/// trace has it, its samples and the step in seconds of its trace.
+/// The rate a trace's records state.
+struct Stated {
+    /// In Hz.
+    rate: f64,
+    /// Whether it is its recorder's, that its clock drifted from, not the one
+    /// of its labels.
+    drifted: bool,
+    /// Whether its reader fits a step to where its last record ends.
+    fitted: bool,
+}
+
+/// Where a stretch lies in its file, whose it is, the rate its records
+/// state, the time of its first sample as its trace has it, its samples and
+/// the step in seconds of its trace.
 struct Made {
+    source_id: String,
+    rate: f64,
     offset: u64,
     start: i64,
     count: u64,
@@ -301,6 +326,46 @@ struct Made {
 }
 
 impl Stretches {
+    /// The rate a trace's records state: its recorder's, where its labels
+    /// are those of a clock that drifted from it, else the double nearest its
+    /// step's. Two stretches that touch and state one rate are read back as
+    /// one, so beside one of another step a trace states its own.
+    fn rate(&self, trace: &Trace<'_>) -> Result<Stated> {
+        let times = trace.times;
+        let labels = Stated {
+            rate: times.step.recip().to_f64(),
+            drifted: false,
+            fitted: false,
+        };
+        let drift = |rate: f64| (rate / labels.rate - 1.0).abs();
+        let near = |rate: &f64| *rate != labels.rate && drift(*rate) < DRIFT;
+        let Some(rate) = trace.rate.map(meant).filter(near) else {
+            return Ok(labels);
+        };
+        let length = |step: Frac, count| step.to_f64() * NS_PER_S as f64 * count as f64;
+        let (start, step) = (times.at(0)?, length(times.step, 1));
+        let touch = |start: i64, before: i64, lasts: f64| {
+            ((i128::from(start) - i128::from(before)) as f64 - lasts).abs() <= step
+        };
+        let mut goes_on = false;
+        for x in &self.made {
+            if x.rate != rate || x.source_id != trace.source_id {
+                continue;
+            }
+            let after = touch(start, x.start, length(x.step, x.count));
+            let before = touch(x.start, start, length(times.step, times.count as u64));
+            if (after || before) && x.step != times.step {
+                return Ok(labels);
+            }
+            goes_on |= after;
+        }
+        Ok(Stated {
+            rate,
+            drifted: true,
+            fitted: goes_on || drift(rate) * times.count as f64 > LAG,
+        })
+    }
+
     /// Refuse a file that would not be read: the reader joins the stretches
     /// of a source that follow each other, whichever trace they came of,
     /// and needs a grid for the times of each joined. Refused too where a
@@ -380,6 +445,17 @@ fn on_grid((read, step): (&Segment, Frac), made: &[Made], rounded: bool) -> Resu
     Ok(())
 }
 
+/// The rate in Hz its reader takes for one stated: of one in the single
+/// precision of a blockette 100, the decimal.
+fn meant(rate: f64) -> f64 {
+    let single = rate as f32;
+    let exact = match f64::from(single) == rate {
+        true => Stored::Single(single).exact(),
+        false => Stored::Double(rate).exact(),
+    };
+    exact.map_or(rate, Frac::to_f64)
+}
+
 /// A trace's records written in order, its stretches added to the file's;
 /// refused where the version does not hold its codes, its publication
 /// version, its samples as encoded, or a start within half a step.
@@ -408,25 +484,44 @@ pub fn write(
     }
     let encoding = encoding(samples, layout.coding)?;
     let (source_id, channel) = packed_under(trace.source_id, layout.version);
+    let stated = file.rate(trace)?;
+    let room = room(times.step, false);
+    let lag = times.step.to_f64() * NS_PER_S as f64 * LAG;
     let mut packing = Packing {
         trace,
         layout,
         source_id,
         channel,
-        rate: times.step.recip().to_f64(),
+        rate: stated.rate,
+        room: if stated.drifted { lag.max(room) } else { room },
+        length: layout.record_length,
         read: None,
     };
     let most = packing.most(encoding)?;
+    // version 2 pads a record to its length: those the recorder's rate cuts
+    // short are of one they fill
+    let cut = layout.version == 2 && stated.drifted && most < times.count;
+    while cut && packing.length > SHORTEST {
+        if packing.pack(0, most, encoding)?.1 < most {
+            break;
+        }
+        packing.length /= 2;
+    }
     let mut at = 0;
     while at < times.count {
         let until = (at + most).min(times.count);
         let (mut raw, mut took) = packing.pack(at, until, encoding)?;
         let ends = at + took;
-        if layout.version == 2 && ends < times.count {
-            let short = packing.whole_micros(at, ends)?;
-            if short < ends {
-                (raw, took) = packing.pack(at, short, encoding)?;
-            }
+        let best = match ends < times.count {
+            true if layout.version == 2 && !stated.drifted => packing.whole_micros(at, ends)?,
+            // the reader counts the samples of the last record by the rate
+            // stated, and fits the step to where they end: with one sample
+            // there, that is where the labels do
+            false if stated.fitted => (ends - 1).max(at + 1),
+            _ => ends,
+        };
+        if best < ends {
+            (raw, took) = packing.pack(at, best, encoding)?;
         }
         packing.check(&raw, file.written, at, took)?;
         out.write_all(&raw)?;
@@ -435,6 +530,8 @@ pub fn write(
     }
     if let Some(stretch) = packing.read {
         file.made.push(Made {
+            source_id: trace.source_id.to_string(),
+            rate: stated.rate,
             offset: stretch.first.offset,
             start: first,
             count: stretch.count,
@@ -464,8 +561,13 @@ struct Packing<'a> {
     /// What its records are packed under, as `packed_under` has it.
     source_id: Cow<'a, str>,
     channel: Option<String>,
-    /// The rate in Hz, the nearest double to the step's.
+    /// The rate in Hz its records state (`Stretches::rate`).
     rate: f64,
+    /// How far in nanoseconds a sample may be from its time, counted from its
+    /// record's start by that rate.
+    room: f64,
+    /// The longest record, in bytes.
+    length: usize,
     /// The records so far, as the reader joins them.
     read: Option<Segment>,
 }
@@ -475,10 +577,12 @@ impl Packing<'_> {
     /// has room for, and how many it took.
     fn pack(&self, from: usize, to: usize, encoding: Encoding) -> Result<(Vec<u8>, usize)> {
         let start = NsTime::from_nanos(self.trace.times.at(from)?);
+        let step = self.trace.times.step;
         let mut record = Record::new(&*self.source_id, start);
         record.sample_rate = match self.layout.version {
             // below 1 Hz version 3 states the period
-            3 if self.rate < 1.0 => -self.trace.times.step.to_f64(),
+            3 if self.rate < 1.0 && self.rate == step.recip().to_f64() => -step.to_f64(),
+            3 if self.rate < 1.0 => -1.0 / self.rate,
             _ => self.rate,
         };
         record.pub_version = self.trace.publication;
@@ -488,7 +592,7 @@ impl Packing<'_> {
                 2 => FormatVersion::V2,
                 _ => FormatVersion::V3,
             }),
-            record_length: Some(self.layout.record_length),
+            record_length: Some(self.length),
             encoding: Some(encoding),
             flush: true,
             ..PackOptions::default()
@@ -536,10 +640,10 @@ impl Packing<'_> {
             2 => MICRO as u64 / 2,
             _ => 0,
         };
-        let room = self.trace.samples.most(self.layout.record_length);
-        Ok(match self.trace.times.in_place(step, moved, false) {
-            0 => room, // `check` has each start
-            placed => room.min(placed),
+        let held = self.trace.samples.most(self.length);
+        Ok(match self.trace.times.in_place(step, moved, self.room) {
+            0 => held, // `check` has each start
+            placed => held.min(placed),
         })
     }
 
@@ -564,7 +668,7 @@ impl Packing<'_> {
         let unread = |why: Decline| Unwritten::Refused(why.0);
         let (step, read) = self.header(raw, place)?;
         let (times, start) = (self.trace.times, self.trace.times.at(from)?);
-        let placed = times.in_place(step, read.start_ns.abs_diff(start), false);
+        let placed = times.in_place(step, read.start_ns.abs_diff(start), self.room);
         if placed == 0 {
             return refused(format!(
                 "its sample {from} is at {}, off the microsecond version 2 holds by more than half \
@@ -612,6 +716,7 @@ mod tests {
         let trace = Trace {
             source_id: "FDSN:XX_STA_00_H_H_Z",
             publication: 4,
+            rate: None,
             times: &Times::of(&time).unwrap(),
             samples: &samples,
         };
@@ -682,6 +787,8 @@ mod tests {
         let mut file = Stretches::default();
         for read in [long, after] {
             file.made.push(Made {
+                source_id: read.source_id.clone(),
+                rate: 100.0,
                 offset: read.offset,
                 start: read.start_ns,
                 count: read.count,

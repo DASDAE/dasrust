@@ -231,12 +231,6 @@ fn search(how: &Merge, dated: bool, bound: f64, sets: usize) -> (Faults, HashMap
                     }
                     made
                 };
-                // (the bound counts in steps of the merged patch)
-                let bound = if matches!(lie, Lie::Spaced | Lie::Near) {
-                    1.04 * bound
-                } else {
-                    bound
-                };
                 let ways = [
                     ("twice", merged(kind, &once, how)),
                     ("in turns", turns(&mut patches.iter())),
@@ -246,10 +240,15 @@ fn search(how: &Merge, dated: bool, bound: f64, sets: usize) -> (Faults, HashMap
                 for (way, made) in ways {
                     let mut found: HashMap<usize, usize> = HashMap::new();
                     let mut far = false;
-                    for (number, label) in made.iter().flat_map(|p| held(kind, p)) {
-                        *found.entry(number).or_default() += 1;
-                        let moved = own[&number].iter().map(|x| (x - label).abs());
-                        far |= moved.fold(f64::INFINITY, f64::min) > bound;
+                    for patch in &made {
+                        let held = held(kind, patch);
+                        // (the bound counts in steps of the merged patch)
+                        let most = bound * (held[1].1 - held[0].1).abs();
+                        for (number, label) in held {
+                            *found.entry(number).or_default() += 1;
+                            let moved = own[&number].iter().map(|x| (x - label).abs());
+                            far |= moved.fold(f64::INFINITY, f64::min) > most;
+                        }
                     }
                     let mut fault = |what, is: bool| {
                         if is {
@@ -274,6 +273,11 @@ fn search(how: &Merge, dated: bool, bound: f64, sets: usize) -> (Faults, HashMap
 fn known((kind, lie, way, what): (Kind, Lie, &str, &str)) -> bool {
     let near = lie == Lie::Near || (lie == Lie::Spaced && kind == Kind::Dates);
     near && way != "once" && what == "lost"
+}
+
+fn sets() -> usize {
+    let given = std::env::var("MERGE_SETS").ok();
+    given.map_or(20, |n| n.parse().unwrap())
 }
 
 #[test]

@@ -24,6 +24,7 @@ use dasrust_core::catalog::view::Memory;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::index::base::{Directory, Shown};
 use dasrust_core::index::conn::{Fresh, Metadata, outdated};
+use dasrust_core::index::host::OWN_READERS;
 use dasrust_core::index::map;
 use dasrust_core::index::schema::INDEX_NAME;
 use dasrust_core::index::sync;
@@ -180,8 +181,9 @@ impl Indexed {
 
     /// `rows`, bringing the index up to date `updates` times at most.
     fn rows_within(&mut self, updates: usize) -> Result<Memory> {
-        let of =
-            |meta: &Metadata, dir: &Directory| update::standing_of(meta, &dir.decode, (true, true));
+        let of = |meta: &Metadata, dir: &Directory| {
+            update::standing_of(meta, &dir.decode, (true, OWN_READERS))
+        };
         for left in (0..=updates).rev() {
             let dir = &self.dir;
             let whole = |meta: &Metadata| matches!(of(meta, dir), (at, true) if at.exists());
@@ -238,11 +240,10 @@ impl Indexed {
     }
 
     /// Whether the index records a decode other than the one it was opened
-    /// under.
+    /// under, or other readers.
     fn decode_moved(&self) -> Result<bool> {
         let meta = self.dir.metadata()?;
-        let (snap, shift) = &self.dir.decode;
-        Ok(meta.snap.as_deref() != Some(snap.as_str()) || meta.max_shift != Some(*shift))
+        Ok(meta.readers != OWN_READERS || !update::same_decode(&self.dir, &meta))
     }
 
     /// The index of `root` opened, its decode (snap as JSON, max_shift)
@@ -275,7 +276,7 @@ impl Indexed {
         let mut dir = Directory::open(&root, &path, false, &fresh)?;
         let meta = dir.metadata()?;
         dir.decode = adopted(&dir, &meta, decode)?;
-        dir.set_standing(update::standing_of(&meta, &dir.decode, (true, true)).0);
+        dir.set_standing(update::standing_of(&meta, &dir.decode, (true, OWN_READERS)).0);
         dir.shown = Shown::Formats(read::readable());
         let host = Native::new(how.map_dir.clone(), &dir.decode);
         let shift = host.shift.clone();
@@ -510,8 +511,9 @@ fn defaults() -> (String, f64) {
 /// The decode an index's files are read under, by its metadata `meta`:
 /// `given`, else the one it records where it holds what an update made,
 /// either host's, else dascore's defaults. A `given` it does not record,
-/// where it holds rows or an update of it finished, is refused: reading
-/// under it would clear the index and scan every file again.
+/// where it holds rows or an update of it finished, is refused, and so is an
+/// index scanned with other readers: reading under it would clear the index
+/// and scan every file again.
 fn adopted(
     dir: &Directory,
     meta: &Metadata,
@@ -523,6 +525,16 @@ fn adopted(
         meta.snap.clone().unwrap_or_else(|| "null".into()),
         meta.max_shift.unwrap_or(MAX_SHIFT.0),
     );
+    if held && meta.readers != OWN_READERS {
+        let path = dir.path();
+        let why = format!(
+            "The index {} was scanned by {}'s readers, whose rows the Rust API does not \
+             read; open the directory with an index of its own.",
+            path.display(),
+            meta.readers,
+        );
+        return Err(Error::Decode { index: path, why });
+    }
     let Some(asked) = given else {
         return Ok(match held {
             true => stored,
@@ -571,14 +583,14 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 const MAPS: &str = ".dasrust";
 
 /// The index file of a directory, where dasrust's Python finds it: one of
-/// an earlier version, or with the miniSEED rows of dascore's reader, is
-/// passed over where it cannot be built again.
+/// an earlier version, or scanned with dascore's readers, is passed over
+/// where it cannot be built again.
 fn index_path(root: &Path, map_dir: Option<&Path>) -> Result<PathBuf> {
     let expected = root.join(INDEX_NAME);
     let Some(map_dir) = map_dir.map(|m| m.join(MAPS)) else {
         return Ok(expected);
     };
-    if expected.exists() && !(outdated(&expected, true) && !writable(root)) {
+    if expected.exists() && !(outdated(&expected, OWN_READERS) && !writable(root)) {
         return Ok(expected);
     }
     let key = root.as_os_str().as_encoded_bytes();

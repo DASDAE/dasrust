@@ -21,25 +21,22 @@ use crate::relation::Relation;
 /// Where a directory's index stands against the files: whether its first
 /// update finished under the decode it is opened with, for the host that
 /// opened it, and whether it was rebuilt or cleared, so it must be walked
-/// whole; whether a native-only host's first update built it, which a full
-/// host's first update scans again whole; and whether another reader than
-/// the host's made its miniSEED rows, whose keys the host's does not find.
+/// whole; and whether a native-only host's first update built it, which a
+/// full host's first update scans again whole.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Standing {
     pub initial_done: bool,
     pub reset: bool,
     pub native_built: bool,
-    pub rekeyed: bool,
 }
 
 impl Standing {
     /// Whether the index exists: its first update finished under the decode
     /// it is opened with, by either host, a full host's or the native-only
-    /// host's, and its rows have the keys the host reads by. Opening and
-    /// reading one leave it as it stands, its provisional sources too, until
-    /// an update.
+    /// host's. Opening and reading one leave it as it stands, its
+    /// provisional sources too, until an update.
     pub fn exists(&self) -> bool {
-        (self.initial_done || self.native_built) && !self.rekeyed
+        self.initial_done || self.native_built
     }
 }
 

@@ -30,6 +30,9 @@ pub struct Scan {
     pub size_bytes: i64,
 }
 
+/// What `Host::readers` calls dasrust's.
+pub const OWN_READERS: &str = "dasrust";
+
 /// The caller's side of an update.
 pub trait Host {
     /// External index artifacts in this directory are not data sources.
@@ -42,10 +45,10 @@ pub trait Host {
     fn native_only(&self) -> bool {
         false
     }
-    /// Whether it reads the format whose kernel gives keys of its own with
-    /// that kernel, not with dascore's reader.
-    fn own_keys(&mut self) -> Result<bool> {
-        Ok(true)
+    /// Whose readers scan the files: dasrust's own, or dascore's alone, which
+    /// key a miniSEED file's patches otherwise.
+    fn readers(&mut self) -> Result<&'static str> {
+        Ok(OWN_READERS)
     }
     /// The directory-format check, for each directory.
     fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>>;

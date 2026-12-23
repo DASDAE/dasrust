@@ -52,14 +52,14 @@ fn recorded(meta: &Metadata, (snap, shift): &(String, f64)) -> bool {
 }
 
 /// Where an index stands for a host that reads its files under `decode`,
-/// by its metadata `meta` alone, and whether it records that decode. The
-/// host is native-only, or reads miniSEED by its kernel (`Host::own_keys`).
+/// by its metadata `meta` alone, and whether it records that decode and the
+/// host's readers (`Host::readers`).
 pub fn standing_of(
     meta: &Metadata,
     decode: &(String, f64),
-    (native_only, own_keys): (bool, bool),
+    (native_only, readers): (bool, &str),
 ) -> (Standing, bool) {
-    let same = recorded(meta, decode);
+    let same = recorded(meta, decode) && meta.readers == readers;
     let (marker, native) = (meta.last_indexed_ns, meta.native_indexed_ns);
     // a native-only host's first update is its own, which a full host's
     // first scans again whole
@@ -68,17 +68,18 @@ pub fn standing_of(
         initial_done: done && same,
         reset: marker < 0,
         native_built: native > 0 && marker <= 0,
-        rekeyed: meta.own_keys.is_some_and(|made| made != own_keys),
     };
     (standing, same)
 }
 
-/// A decode as messages state it.
-fn stated(snap: Option<&str>, shift: Option<f64>) -> String {
+/// A decode as messages state it, and whose readers read under it where that
+/// tells the two apart.
+pub fn stated(snap: Option<&str>, shift: Option<f64>, readers: Option<&str>) -> String {
     format!(
-        "snap={} and max_shift={}",
+        "snap={} and max_shift={}{}",
         snap.unwrap_or("None"),
         shift.map_or("None".to_string(), py_float),
+        readers.map_or(String::new(), |r| format!(" by {r}'s readers")),
     )
 }
 
@@ -89,7 +90,7 @@ fn moved(path: &Path, recorded: &str, (snap, shift): &(String, f64)) -> Error {
         "The index {} was scanned again with {recorded} since it was opened to be read \
          with {}; open it again.",
         path.display(),
-        stated(Some(snap), Some(*shift)),
+        stated(Some(snap), Some(*shift), None),
     );
     Error::text(Kind::InvalidIndex, msg)
 }
@@ -104,15 +105,20 @@ fn written<T: Send>(
     host: &mut dyn Host,
     f: impl FnOnce(&Connection) -> Result<T> + Send,
 ) -> Result<T> {
-    let native = host.native_only();
+    let (native, ours) = (host.native_only(), host.readers()?);
     detached(host, || {
         // asked before the write, which holds the connection that knows it
         let path = dir.path();
         dir.write(|c| {
-            let (snap, shift) = write::decode(c)?;
+            let (snap, shift, readers) = write::decode(c)?;
             let same = (snap.as_ref(), shift) == (Some(&dir.decode.0), Some(dir.decode.1));
-            match native && !same {
-                true => Err(moved(&path, &stated(snap.as_deref(), shift), &dir.decode)),
+            let by = (readers != ours).then_some(readers.as_str());
+            match native && !(same && by.is_none()) {
+                true => Err(moved(
+                    &path,
+                    &stated(snap.as_deref(), shift, by),
+                    &dir.decode,
+                )),
                 false => f(c),
             }
         })
@@ -120,18 +126,21 @@ fn written<T: Send>(
 }
 
 /// Start the index again where its files were scanned under another
-/// decode, and note where it stands. Checked before each update, since
-/// another spool of the directory may have changed it. A native-only host
-/// reads under the decode the index recorded when it was opened, so one
-/// changed since, in an index an update finished, is refused, not cleared.
+/// decode or with other readers, and note where it stands. Checked before
+/// each update, since another spool of the directory may have changed it. A
+/// native-only host reads under the decode the index recorded when it was
+/// opened, so one changed since, in an index an update finished, is
+/// refused, not cleared.
 pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
     let mut meta = detached(host, || dir.metadata())?;
     let (snap, shift) = &dir.decode;
     let native = host.native_only();
-    let reads = (native, host.own_keys()?);
+    let reads = (native, host.readers()?);
     let (_, same) = standing_of(&meta, &dir.decode, reads);
     if !same {
-        let recorded = stated(meta.snap.as_deref(), meta.max_shift);
+        let other = meta.readers != reads.1;
+        let by = other.then_some(meta.readers.as_str());
+        let recorded = stated(meta.snap.as_deref(), meta.max_shift, by);
         // rows an interrupted first update wrote are as stale; it leaves
         // them under the mark 0, or -1 after a rebuild
         let marked = meta.last_indexed_ns > 0 || meta.native_indexed_ns > 0;
@@ -144,7 +153,7 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
             let msg = format!(
                 "The index of {} was scanned with {recorded}; rescanning its files with {}.",
                 dir.root.display(),
-                stated(Some(snap), Some(*shift)),
+                stated(Some(snap), Some(*shift), other.then_some(reads.1)),
             );
             host.warn(Category::User, &msg)?;
         }
@@ -153,7 +162,7 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
                 // another started it again since, or its rows are there,
                 // under the decode it records, or it finished, which a
                 // native-only host leaves
-                if write::decode(c)? != (meta.snap.clone(), meta.max_shift)
+                if write::decode(c)? != (meta.snap.clone(), meta.max_shift, meta.readers.clone())
                     || (native && write::is_done(c)?)
                     || (!stale && sync::holds_sources(c)?)
                 {
@@ -162,7 +171,7 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
                 if stale {
                     write::clear(c)?;
                 }
-                write::set_decode(c, snap, *shift)?;
+                write::set_decode(c, snap, *shift, reads.1)?;
                 Ok(true)
             })
         })?;
@@ -171,9 +180,9 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
         }
         if stale {
             (meta.last_indexed_ns, meta.native_indexed_ns) = (-1, 0);
-            meta.own_keys = None;
         }
         (meta.snap, meta.max_shift) = (Some(snap.clone()), Some(*shift));
+        meta.readers = reads.1.into();
     }
     dir.set_standing(standing_of(&meta, &dir.decode, reads).0);
     Ok(())
@@ -304,10 +313,7 @@ pub fn update(dir: &Directory, opts: &Update, host: &mut dyn Host) -> Result<()>
 fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) -> Result<()> {
     check_decode(dir, host)?;
     let standing = dir.standing();
-    let own_keys = host.own_keys()?;
-    let (stored, recorded) = detached(host, || {
-        dir.read(|c| Ok((sync::stored(c)?, sync::own_keys(c)?)))
-    })?;
+    let stored = detached(host, || dir.read(sync::stored))?;
     // a full host's update of some paths, over an index a native-only host
     // built, scans those alone, and leaves the whole to its first update of
     // every path
@@ -373,7 +379,6 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
             unread: opts.retry,
             provisional: !host.native_only(),
             all: rebuilt,
-            own_keys: (recorded != Some(own_keys)).then_some(own_keys),
         },
         &mut rules,
         host,
@@ -387,7 +392,6 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     let only_again =
         plan.stale.is_empty() && plan.moves.is_empty() && plan.changed.iter().all(restated);
     let settles = rebuilt
-        || standing.rekeyed
         || !plan.changed.is_empty()
         || !standing.initial_done
         || (!host.native_only() && detached(host, || dir.read(write::holds_provisional_attrs))?);
@@ -505,20 +509,6 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     // a full host's reads leave no attr only provisional rows brought
     if !host.native_only() && detached(host, || dir.read(write::holds_provisional_attrs))? {
         written(dir, host, write::prune_provisional_attrs)?;
-    }
-    // every miniSEED row is now of the host's reader, but where paths were
-    // updated alone over the other's
-    if scoped.is_none() || !standing.rekeyed {
-        let holds = detached(host, || dir.read(sync::holds_own_keys))?;
-        let made = holds.then_some(own_keys);
-        if made != recorded {
-            written(dir, host, |c| write::set_own_keys(c, made))?;
-        }
-        let rekeyed = false;
-        dir.set_standing(Standing {
-            rekeyed,
-            ..standing
-        });
     }
     if !standing.initial_done && !scoped_over_native {
         // ordered with the mark, so a batch another update writes before it
@@ -987,8 +977,8 @@ mod tests {
         update_in(&base, &Update::default(), &mut host, 2).unwrap();
         // its decode, its stored sources, the one level walked, a read and a
         // write for each of three batches, the look for attrs only
-        // provisional rows brought, that for miniSEED rows, and the mark
-        assert_eq!(host.0, 1 + 1 + 1 + 3 * 2 + 1 + 1 + 1);
+        // provisional rows brought, and the mark
+        assert_eq!(host.0, 1 + 1 + 1 + 3 * 2 + 1 + 1);
     }
 
     #[test]
@@ -999,7 +989,6 @@ mod tests {
             stats: None,
             unread: false,
             provisional: false,
-            own_keys: None,
         }];
         let given = |p: &str| (p.to_string(), p.to_string());
         let paths = [given("a/b"), given("/data/spool/c/../d"), given(".")];
@@ -1026,7 +1015,6 @@ mod tests {
             stats: None,
             unread: false,
             provisional: false,
-            own_keys: None,
         }];
         assert_eq!(scopes(root, &[given(".")], &unit).unwrap(), ["."]);
         let Err(e) = scopes(root, &[given("x")], &unit) else {
@@ -1858,7 +1846,7 @@ mod tests {
             fn warn(&mut self, _: Category, _: &str) -> Result<()> {
                 self.1.write(|c| {
                     write::clear(c)?;
-                    write::set_decode(c, "null", 0.0)?;
+                    write::set_decode(c, "null", 0.0, "dasrust")?;
                     let batch = "INSERT INTO sources (source_row, base_uri, source_path) \
                                  VALUES (7, '', 'b')";
                     Ok(c.execute_batch(batch)?)

@@ -11,6 +11,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use crate::error::{Error, Kind, Result};
 use crate::index::hive;
+use crate::index::host::OWN_READERS;
 use crate::index::schema::{self, INDEX_VERSION, TABLES, WHAT_IS_THIS};
 use crate::values::ids::read::derive;
 use crate::values::text::py_list;
@@ -222,8 +223,8 @@ impl Conn {
         self.conn.execute(
             "INSERT INTO \"meta_data\" (\"what_is_this\", \"index_version\", \
              \"last_indexed_ns\", \"patch_count\", \"snap\", \"max_shift\", \
-             \"max_time_span\", \"native_indexed_ns\") \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+             \"max_time_span\", \"native_indexed_ns\", \"readers\") \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rusqlite::params![
                 WHAT_IS_THIS,
                 INDEX_VERSION,
@@ -232,7 +233,8 @@ impl Conn {
                 "null",
                 fresh.max_shift,
                 0,
-                0
+                0,
+                OWN_READERS
             ],
         )?;
         Ok(())
@@ -458,7 +460,7 @@ impl Conn {
     /// another version rebuilt the index.
     pub fn metadata(&self) -> Result<Metadata> {
         let sql = "SELECT last_indexed_ns, patch_count, snap, max_shift, index_version, \
-                   native_indexed_ns, own_keys FROM meta_data";
+                   native_indexed_ns, readers FROM meta_data";
         let (meta, version) = self.conn.query_row(sql, [], |r| {
             let meta = Metadata {
                 last_indexed_ns: r.get::<_, Option<i64>>(0)?.unwrap_or(0),
@@ -466,7 +468,7 @@ impl Conn {
                 patch_count: r.get::<_, Option<i64>>(1)?.unwrap_or(0),
                 snap: r.get::<_, Option<String>>(2)?,
                 max_shift: r.get::<_, Option<f64>>(3)?,
-                own_keys: r.get(6)?,
+                readers: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
             };
             Ok((meta, r.get(4)?))
         })?;
@@ -492,18 +494,18 @@ fn older(version: i64) -> Error {
     )
 }
 
-/// Whether `path` holds an index of a version this one builds again, or
-/// with rows of other keys than the reader's `own_keys` (`Host::own_keys`),
-/// which is as none where it cannot be written.
-pub fn outdated(path: &Path, own_keys: bool) -> bool {
+/// Whether `path` holds an index of a version this one builds again, or one
+/// scanned with other readers than the host's (`Host::readers`), which is as
+/// none where it cannot be written.
+pub fn outdated(path: &Path, readers: &str) -> bool {
     let sql = "SELECT * FROM meta_data WHERE what_is_this = ?";
-    let older = |r: &rusqlite::Row<'_>| {
+    let other = |r: &rusqlite::Row<'_>| {
         Ok(r.get::<_, i64>("index_version")? < INDEX_VERSION
-            || (r.get::<_, Option<bool>>("own_keys")?).is_some_and(|made| made != own_keys))
+            || r.get::<_, String>("readers")? != readers)
     };
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(|c| c.query_row(sql, [WHAT_IS_THIS], older))
-        .is_ok_and(|older| older)
+        .and_then(|c| c.query_row(sql, [WHAT_IS_THIS], other))
+        .is_ok_and(|other| other)
 }
 
 /// The `meta_data` fields the read path consults.
@@ -515,9 +517,8 @@ pub struct Metadata {
     pub patch_count: i64,
     pub snap: Option<String>,
     pub max_shift: Option<f64>,
-    /// Whether the kernel made the rows of the format with keys of its own
-    /// (`sync::OWN_KEYS`) or dascore's reader; None where it holds none.
-    pub own_keys: Option<bool>,
+    /// Whose readers its files were scanned with (`Host::readers`).
+    pub readers: String,
 }
 
 #[cfg(test)]

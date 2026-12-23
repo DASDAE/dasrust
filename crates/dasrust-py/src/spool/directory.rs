@@ -12,12 +12,11 @@ use dasrust_core::index::records::Source as Record;
 use dasrust_core::index::schema::INDEX_NAME;
 use dasrust_core::index::update::{self, Update};
 use dasrust_core::index::{ingest, map, order, write};
-use dasrust_core::values::text::py_float;
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 
-use super::host::{PyHost, own_keys, record};
+use super::host::{PyHost, readers, record};
 use super::{Source, State, spool_of, state};
 use crate::errors::{Raised, dascore};
 use crate::py::Maybe;
@@ -44,15 +43,14 @@ fn path_bytes(py: Python<'_>, path: &Path) -> PyResult<Vec<u8>> {
 }
 
 /// The index file of a directory, in place or in our external map: one in
-/// place of an earlier version, or with the other miniSEED reader's rows, is
-/// passed over where it cannot be built again.
+/// place of an earlier version, or scanned with other readers, is passed over where it cannot be built again.
 pub(super) fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
     let expected = root.join(INDEX_NAME);
     let unit = python!(py, "dasrust._borrowed", "core_is_directory_format")?
         .call1((root,))?
         .is_truthy()?;
     let writable = || crate::helpers::directory_writable(&crate::py::obj(py, root)?);
-    if !unit && expected.exists() && !(outdated(&expected, own_keys(py)?) && !writable()?) {
+    if !unit && expected.exists() && !(outdated(&expected, readers(py)?) && !writable()?) {
         return Ok(expected);
     }
     let map_dir = map_dir(py)?;
@@ -344,7 +342,7 @@ pub fn spool_unread_sources<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'p
 
 /// A read-only spool over an index another update built, its rows read
 /// from `root` (the index's folder by default) under `snap`, which with
-/// dascore's `max_shift` must be what the index records.
+/// dascore's `max_shift` and the readers must be what the index records.
 pub fn read_only<'py>(
     cls: &Bound<'py, PyAny>,
     index: &Bound<'py, PyAny>,
@@ -389,15 +387,19 @@ pub fn read_only<'py>(
         );
         return Err(dascore(py, "InvalidIndexError", msg));
     }
-    let same = meta.snap.as_deref() == Some(text.as_str()) && meta.max_shift == Some(shift);
-    if !same {
+    let ours = readers(py)?;
+    let other = meta.readers != ours;
+    if other || !update::same_decode(&dir, &meta) {
         let msg = format!(
-            "The read-only index {} was scanned with snap={} and max_shift={}, but was \
-             opened with snap={text} and max_shift={}; open it with the values it records.",
+            "The read-only index {} was scanned with {}, but was opened with {}; open it with \
+             the values it records.",
             index.str()?,
-            meta.snap.as_deref().unwrap_or("None"),
-            meta.max_shift.map_or("None".to_string(), py_float),
-            py_float(shift)
+            update::stated(
+                meta.snap.as_deref(),
+                meta.max_shift,
+                other.then_some(meta.readers.as_str())
+            ),
+            update::stated(Some(&text), Some(shift), other.then_some(ours)),
         );
         return Err(dascore(py, "ParameterError", msg));
     }

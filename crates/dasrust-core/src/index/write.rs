@@ -260,11 +260,11 @@ pub fn delete(conn: &Connection, paths: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// The decode the index records its files were read under: the snap, as
-/// JSON, and the `max_shift`.
-pub fn decode(conn: &Connection) -> Result<(Option<String>, Option<f64>)> {
-    let sql = "SELECT snap, max_shift FROM meta_data";
-    Ok(conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+/// The settings the index records its files were read under: the snap, as
+/// JSON, the `max_shift` and whose readers (`Host::readers`).
+pub fn decode(conn: &Connection) -> Result<(Option<String>, Option<f64>, String)> {
+    let sql = "SELECT snap, max_shift, readers FROM meta_data";
+    Ok(conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)
 }
 
 /// Whether some attr only provisional rows have brought.
@@ -724,25 +724,17 @@ pub fn clear(conn: &Connection) -> Result<()> {
     floor(conn)?;
     conn.execute_batch(
         "DELETE FROM sources; DELETE FROM coord_runs; DELETE FROM coord_defs; \
-         UPDATE meta_data SET last_indexed_ns = -1, native_indexed_ns = 0, max_time_span = 0, \
-         own_keys = NULL;",
+         UPDATE meta_data SET last_indexed_ns = -1, native_indexed_ns = 0, max_time_span = 0;",
     )?;
     Ok(())
 }
 
-/// Record the decode the sources are scanned under.
-pub fn set_decode(conn: &Connection, snap: &str, max_shift: f64) -> Result<()> {
+/// Record the settings the sources are scanned under (`decode`).
+pub fn set_decode(conn: &Connection, snap: &str, max_shift: f64, readers: &str) -> Result<()> {
     conn.execute(
-        "UPDATE meta_data SET snap = ?, max_shift = ?",
-        rusqlite::params![snap, max_shift],
+        "UPDATE meta_data SET snap = ?, max_shift = ?, readers = ?",
+        rusqlite::params![snap, max_shift, readers],
     )?;
-    Ok(())
-}
-
-/// Record which reader made the rows of keys of their own
-/// (`Metadata::own_keys`).
-pub fn set_own_keys(conn: &Connection, kernel: Option<bool>) -> Result<()> {
-    conn.execute("UPDATE meta_data SET own_keys = ?", [kernel])?;
     Ok(())
 }
 
@@ -786,7 +778,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute(
-            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 0, NULL)",
+            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 0, 'dasrust')",
             [],
         )
         .unwrap();
@@ -923,7 +915,7 @@ mod tests {
         assert_eq!(floor(&conn).unwrap(), 1);
         let conn = index();
         refuse(&conn, "meta_data", "UPDATE", "1");
-        refused(set_decode(&conn, "null", 0.5));
+        refused(set_decode(&conn, "null", 0.5, "dasrust"));
         let conn = index();
         refuse(&conn, "attr_meta", "INSERT", "1");
         refused(write(&conn, &[source("m")], &holds("m")));

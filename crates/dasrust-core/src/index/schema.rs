@@ -19,7 +19,8 @@
 // version 7 drops the rows of MiniSEED and SAC files, whose traces were
 // numbered along `channel`, which now holds their codes;
 // version 8 drops the oldest version that reads the index, as an index of
-// any other version is built again or refused.
+// any other version is built again or refused, and records whose readers
+// scanned its files.
 pub const INDEX_VERSION: i64 = 8;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "dasrust_spool_index";
@@ -69,9 +70,8 @@ pub const TABLES: &[Table] = &[
             // when a native-only host's first update finished: the mark
             // that host reads, where a full host reads `last_indexed_ns`
             ("native_indexed_ns", Int),
-            // whether the kernel made the miniSEED rows or dascore's
-            // reader, whose keys differ; NULL where it holds none
-            ("own_keys", Bool),
+            // whose readers its files were scanned with (`Host::readers`)
+            ("readers", Text),
         ],
         constraints: &[
             "PRIMARY KEY (what_is_this)",
@@ -488,7 +488,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute_batch(
-            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 0, NULL);\
+            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 0, 'dasrust');\
              INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a')",
         )
         .unwrap();

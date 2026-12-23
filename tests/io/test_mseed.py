@@ -17,9 +17,9 @@ import io
 import os
 import re
 import shutil
-import sqlite3
 import struct
 import sys
+import warnings
 from fractions import Fraction
 from time import sleep
 
@@ -1261,15 +1261,6 @@ def late(path, start=START, encoding="int32"):
     return write(path, raw)
 
 
-def indexed_rows(root):
-    """The row of each source in a directory's index and whether a kernel made
-    it. The id alone may be given again, to the source indexed last.
-    """
-    with contextlib.closing(sqlite3.connect(root / ".dasrust_index.sqlite3")) as conn:
-        rows = conn.execute("SELECT source_path, source_row, native FROM sources")
-        return {path: made for path, *made in rows}
-
-
 @pytest.mark.usefixtures("dascores_keys")
 class TestKeys:
     """The kernel's patches have keys of their own, by which dascore's reader
@@ -1408,29 +1399,29 @@ class TestKeys:
 
     @pytest.mark.parametrize("native", [True, False])
     def test_index_of_the_other_reader(self, tmp_path, native):
-        """An index one reader made is read by the other: its miniSEED files
-        are scanned again once, and the others are not.
+        """An index one reader made is built again, with a warning, when the
+        other opens it, and read as it stands after.
         """
         late(tmp_path / "0.mseed")
         shutil.copy(fetch("h5_simple_1.h5"), tmp_path / "x.h5")
-        shutil.copy(fetch("h5_simple_1.h5"), tmp_path / "y.h5")
         with dasrust.native_readers(native):
             first = dasrust.spool(tmp_path).update()
-            assert len(first) == (3 if native else 5)
-        made, scans = indexed_rows(tmp_path), []
-        for _ in range(2):
-            with dasrust.native_readers(not native):
+            assert len(first) == (2 if native else 4)
+        names = ("dasrust", "dascore")
+        made_by, opened_by = names if native else names[::-1]
+        said = f"by {made_by}'s readers; rescanning .* by {opened_by}'s readers"
+        with dasrust.native_readers(not native):
+            with pytest.warns(UserWarning, match=said):
                 spool = dasrust.spool(tmp_path)
-                rows = [p for p in spool if "station" in p.coords.coord_map]
-                alone = dasrust.read(tmp_path / "0.mseed")
-                assert len(alone) == (3 if native else 1)
-                assert sorted(p.data.tolist() for p in rows) == sorted(
-                    p.data.tolist() for p in alone
-                )
-            now = indexed_rows(tmp_path)
-            scans.append([path for path, row in now.items() if made[path] != row])
-            made = now
-        assert scans == [["0.mseed"], []]
+            rows = [p for p in spool if "station" in p.coords.coord_map]
+            alone = dasrust.read(tmp_path / "0.mseed")
+            assert len(alone) == (3 if native else 1)
+            assert sorted(p.data.tolist() for p in rows) == sorted(
+                p.data.tolist() for p in alone
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                assert len(dasrust.spool(tmp_path)) == len(spool)
 
     @pytest.mark.parametrize("native", [True, False])
     def test_kept_index_of_the_other_reader(self, tmp_path, native):

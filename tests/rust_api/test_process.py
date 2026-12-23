@@ -1316,15 +1316,14 @@ DFT_NOTES = {"_pre_dft_data_type", "_dft_output", "_dft_padded", "_dft_transform
 def _note_met(attrs, patch, made):
     """`dft` notes the transforms it ran, which dascore does not
     (docs/deviations.md, DASDAE/dasrust#49 and #50). A spectrum dascore made
-    has no such note, so all else is as in dascore.
+    has no such note, and gets none by another, so all else is as in dascore.
     """
     if "_dft_transforms" not in attrs:
-        assert made.dims == patch.dims
+        spectrum = any(dim.startswith("ft_") for dim in patch.dims)
+        assert spectrum or made.dims == patch.dims
         return
     kind, *dims = attrs.pop("_dft_transforms").split("\n")
-    # (dascore's spectra do not say what their samples were)
-    spectrum = any(dim.startswith("ft_") for dim in patch.dims)
-    assert kind == ("complex" if patch.dtype.kind == "c" and not spectrum else "real")
+    assert kind == ("complex" if patch.dtype.kind == "c" else "real")
     assert {*dims} == {*made.dims} - {*patch.dims}
 
 

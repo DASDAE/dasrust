@@ -368,15 +368,18 @@ impl Patch {
             attrs = attrs.noted(NOTES[0], kind);
         }
         if !still {
-            // (of a spectrum without a note, what its samples were is unknown)
-            let spectrum = self.dims().iter().any(|dim| dim.starts_with("ft_"));
-            noted.complex = self.data().number()?.is_complex() && !spectrum;
+            noted.complex = self.data().number()?.is_complex();
             noted.made.clear();
         }
         noted.made.extend(dims.iter().map(|dim| forward(dim)));
         let attrs = attrs.restated("data_type", SPECTRUM.into());
         let attrs = attrs.noted("_dft_output", "FFT".into());
-        Ok(attrs.noted(TRANSFORMS, noted.note()))
+        // what the samples of a spectrum without a note were is not known
+        let unknown = !still && self.dims().iter().any(|dim| dim.starts_with("ft_"));
+        Ok(match unknown {
+            true => attrs.without(&[TRANSFORMS]),
+            false => attrs.noted(TRANSFORMS, noted.note()),
+        })
     }
 }
 

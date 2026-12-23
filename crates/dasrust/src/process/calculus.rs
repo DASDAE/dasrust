@@ -15,7 +15,7 @@ use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::update::{Update, drop_associated, update};
 use dasrust_core::values::reduce;
-use dasrust_core::values::{Column, CoordDType, DType, Frac, Num};
+use dasrust_core::values::{Column, CoordDType, DType, Frac, Num, TimeTy};
 use ndarray::ArrayD;
 
 use super::call::Call;
@@ -126,7 +126,8 @@ impl Patch {
     /// The integral along a dimension, or along several in turn, by the
     /// trapezoidal rule (`Patch.integrate`): up to each sample, or a
     /// definite one, which leaves the dimension one sample at the mean of
-    /// its labels (a float where that of whole numbers is none), their
+    /// its labels (a float where that of whole numbers is none, nanoseconds
+    /// where that of times lies between two of their ticks), their
     /// extremes kept as `pre_integrate_{dim}_min` and `_max`. A NaN is a
     /// missing sample: what lies beside it adds nothing, and it stays NaN.
     /// The data units are multiplied by the dimensions', and `data_type`
@@ -264,6 +265,22 @@ fn integrated(data: &Data, axes: &[Along1], definite: bool) -> Result<Data> {
     Data::made(out, float)
 }
 
+/// The mean in nanoseconds of times in a coarser unit, cut to a whole one,
+/// where it lies between two ticks of theirs and nanoseconds hold it.
+fn between_ticks(ticks: &[i64], ty: TimeTy) -> Option<i64> {
+    let per = ty.tick_scale().filter(|per| *per > 1)?;
+    if ticks.is_empty() || ticks.contains(&i64::MIN) {
+        return None;
+    }
+    let (sum, n) = (
+        ticks.iter().map(|t| i128::from(*t)).sum::<i128>(),
+        ticks.len() as i128,
+    );
+    let whole = sum % n == 0;
+    let mean = sum.checked_mul(per.into())?.div_euclid(n);
+    i64::try_from(mean).ok().filter(|_| !whole)
+}
+
 /// The coordinates of a definite integral (`_get_definite_coords`).
 fn collapsed(coords: &CoordManager, axes: &[Along1]) -> Result<CoordManager> {
     let mut held = Arc::new(coords.clone());
@@ -278,14 +295,17 @@ fn collapsed(coords: &CoordManager, axes: &[Along1]) -> Result<CoordManager> {
         let mut dtype = numeric.dtype.clone();
         let middle = match labels {
             Column::Time(ticks, _) => {
-                let mean = reduce::mean_of_ints(&ticks.to_vec());
-                Num::Time(
-                    mean as i64,
-                    match labels.get_or_zero() {
-                        Num::Time(_, ty) => ty,
-                        _ => unreachable!("labels of times"),
-                    },
-                )
+                let Num::Time(_, ty) = labels.get_or_zero() else {
+                    unreachable!("labels of times")
+                };
+                let ticks = ticks.to_vec();
+                match between_ticks(&ticks, ty) {
+                    Some(ns) => {
+                        dtype = CoordDType::native(DType::Time(TimeTy::ns(ty.delta)));
+                        Num::ns(ns, ty.delta)
+                    }
+                    None => Num::Time(reduce::mean_of_ints(&ticks) as i64, ty),
+                }
             }
             // exact, and a float where it lies between two whole numbers
             labels if labels.dtype().is_int() && !labels.is_empty() => {

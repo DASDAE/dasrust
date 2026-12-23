@@ -31,8 +31,9 @@ impl Patch {
     /// label to the last. A coordinate of numbers riding the dimension is
     /// interpolated with the data; one of times or text is left out.
     /// float32 samples stay float32, and integers and bools become float64.
-    /// The dimension keeps its units, which the positions are in. Only
-    /// dascore's `kind="linear"` is offered.
+    /// The dimension keeps its units, which the positions are in; numbers
+    /// given for times are nanoseconds, and have none. Only dascore's
+    /// `kind="linear"` is offered.
     ///
     /// ```
     /// # use dasrust::{Attrs, Data, Ratio, exact_time, manager};
@@ -61,7 +62,11 @@ impl Patch {
                 even.labels()?.clone()
             }
         };
-        let new = of_labels(positions, Snap::Released, held.units.clone())?;
+        // times and numbers of nanoseconds are not in one unit
+        let of_times = |dtype: &DType| matches!(dtype, DType::Time(_));
+        let alike = of_times(held.num_dtype()) == of_times(&positions.dtype());
+        let units = held.units.clone().filter(|_| alike);
+        let new = of_labels(positions, Snap::Released, units)?;
         let (coords, placing) = placed(self.coords(), dim, axis, new)?;
         if self.backend() == Backend::Lazy {
             placing.checked()?;

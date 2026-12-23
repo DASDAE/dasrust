@@ -482,6 +482,29 @@ class TestCalculus:
             held = got[f"pre_integrate_time_{end}"]["values"]
             assert (held.dtype, held.tolist()) == (labels.dtype, [value])
 
+    @pytest.mark.parametrize("kind", ["datetime64", "timedelta64"])
+    @pytest.mark.parametrize(
+        "ticks, unit, mean",
+        [
+            ([0, 1, 2, 3], "s", 1_500_000_000),
+            ([-2, -1], "s", -1_500_000_000),
+            ([0, 1, 3], "us", 1333),
+            ([0, 1, 2], "s", None),
+            ([0, 1, 2], "ms", None),
+        ],
+    )
+    def test_the_mean_of_coarse_times(self, kind, ticks, unit, mean):
+        """Is in nanoseconds where it lies between two of their ticks, and one
+        of them else.
+        """
+        labels = np.array(ticks, f"{kind}[{unit}]")
+        patch = _patch((2, len(ticks))).update_coords(time=labels)
+        got = RUST.integrate(patch, "time", definite=True)["coords"]
+        expected = np.array([mean], f"{kind}[ns]") if mean else labels[1:2]
+        assert got["time"]["values"].dtype == expected.dtype
+        np.testing.assert_array_equal(got["time"]["values"], expected)
+        assert got["pre_integrate_time_max"]["values"].dtype == labels.dtype
+
     def test_whole_labels(self):
         """Their mean over more than numpy sums at a time."""
         patch = _patch((2, 10_000))
@@ -655,6 +678,18 @@ class TestUnitsOfNewLabels:
         got = getattr(RUST, name)(patch, **given)["coords"]
         assert got["distance"]["units"] == patch.get_coord("distance").units
         assert got["time"]["units"] == patch.get_coord("time").units
+
+    @pytest.mark.parametrize("given", [[0.0, 1e8, 2e8], [0, 10**8, 2 * 10**8]])
+    def test_numbers_given_for_times(self, given):
+        """Are nanoseconds, not seconds: their integral is not in `m s`."""
+        patch = _patch((4, 40)).update_attrs(data_units="m")
+        got = RUST.interpolate(patch, time=np.array(given))
+        assert got["coords"]["time"]["units"] is None
+        area = RUST.integrate(_taken_up(got), "time", definite=True)
+        assert q(area["attrs"]["data_units"]) == q("m")
+        times = patch.get_array("time")[[0, 5, 9]]
+        got = RUST.interpolate(patch, time=times)["coords"]
+        assert q(got["time"]["units"]) == q("s")
 
     def test_what_follows(self):
         """An integral along the new labels has their units, and a limit with

@@ -58,6 +58,8 @@ fn most(name: &str, made: impl Fn() -> Patch) -> f64 {
 // one test, as the bytes of another beside it would count
 #[test]
 fn a_result_is_held_once() {
+    // whose shares of 32 traces are not of one size, on any machine
+    dasrust_core::pool::set_threads(Some(3));
     let few = patch(40, 2000);
     let lags = || (few.correlate("distance", Sources::All, &Correlate::default())).unwrap();
     assert!(most("correlate", lags) < 1.25);

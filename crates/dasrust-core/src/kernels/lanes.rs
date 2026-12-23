@@ -284,7 +284,9 @@ fn shared(lanes: usize, n: usize, threads: usize) -> usize {
 /// that `slices_into` gathers and the `made` of each it writes back.
 pub fn staged(lanes: usize, n: usize, made: usize) -> usize {
     let threads = crate::pool::planned_for(lanes.saturating_mul(n));
-    let at_once = lanes.min(threads * shared(lanes, n, threads));
+    let width = shared(lanes, n, threads);
+    // a share of fewer lanes than the others has their buffers too
+    let at_once = threads.min(lanes.div_ceil(width)).saturating_mul(width);
     at_once.saturating_mul(n.saturating_add(made))
 }
 

@@ -11,10 +11,11 @@ use dasrust_core::plan::output::Conflict;
 use dasrust_core::values::ids::folded;
 use dasrust_core::values::text::py_list;
 
-use crate::attrs::{Attrs, COMPLEX, Value, base_attrs};
+use crate::attrs::{Attrs, TRANSFORMS, Value, base_attrs};
 use crate::error::Result;
 use crate::ids;
 use crate::patch::{Patch, null, values_equal};
+use crate::process::merged_transforms;
 
 /// The ids and the names they had before, which a merge stamps anew
 /// (`_DROPPED_IDS`).
@@ -80,10 +81,9 @@ pub(crate) fn combined(
             kept.push((name, v.clone()));
         }
     }
-    // private, but of the samples: what one member's were, the merge's are
-    let complex = Value::Bool(true);
-    if members.iter().any(|a| a.get(COMPLEX) == Some(&complex)) {
-        kept.push((COMPLEX, complex));
+    // private, but of the samples
+    if let Some(noted) = merged_transforms(members) {
+        kept.push((TRANSFORMS, noted));
     }
     kept.push(("origin_id", Value::from(origin(members))));
     kept.push((

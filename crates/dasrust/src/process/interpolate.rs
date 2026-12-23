@@ -118,10 +118,12 @@ impl Placing {
         let ns = |label: Num| label.ns_ticks().filter(|_| label.is_time());
         let first = i128::from(held.nums().next().and_then(ns).unwrap_or(0));
         let place = |label: Num| ns(label).map(|ns| i128::from(ns) - first);
+        // whole numbers given for times are their nanoseconds, no less exact
+        let given = |label: Num| place(label).or_else(|| Some(label.int_value()? - first));
         let at: Vec<f64> = match new.is_blank() {
             true => vec![f64::NAN; new.len()?],
             false => (new.labels()?.nums())
-                .map(|label| place(label).map_or(label.as_f64() - first as f64, |ns| ns as f64))
+                .map(|label| given(label).map_or(label.as_f64() - first as f64, |ns| ns as f64))
                 .collect(),
         };
         let knots: Vec<i64>;

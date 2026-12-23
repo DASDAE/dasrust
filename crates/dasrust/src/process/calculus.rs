@@ -265,9 +265,10 @@ fn integrated(data: &Data, axes: &[Along1], definite: bool) -> Result<Data> {
     Data::made(out, float)
 }
 
-/// The mean in nanoseconds of times in a coarser unit, cut to a whole one,
-/// where it lies between two ticks of theirs and nanoseconds hold it.
-fn between_ticks(ticks: &[i64], ty: TimeTy) -> Option<i64> {
+/// The mean of times in a unit coarser than nanoseconds: a tick of theirs,
+/// or in nanoseconds, cut to a whole one, where it lies between two and
+/// nanoseconds hold it.
+fn mean_of_ticks(ticks: &[i64], ty: TimeTy) -> Option<Num> {
     let per = ty.tick_scale().filter(|per| *per > 1)?;
     if ticks.is_empty() || ticks.contains(&i64::MIN) {
         return None;
@@ -276,9 +277,11 @@ fn between_ticks(ticks: &[i64], ty: TimeTy) -> Option<i64> {
         ticks.iter().map(|t| i128::from(*t)).sum::<i128>(),
         ticks.len() as i128,
     );
-    let whole = sum % n == 0;
+    if sum % n == 0 {
+        return Some(Num::Time((sum / n) as i64, ty));
+    }
     let mean = sum.checked_mul(per.into())?.div_euclid(n);
-    i64::try_from(mean).ok().filter(|_| !whole)
+    i64::try_from(mean).ok().map(|ns| Num::ns(ns, ty.delta))
 }
 
 /// The coordinates of a definite integral (`_get_definite_coords`).
@@ -299,13 +302,14 @@ fn collapsed(coords: &CoordManager, axes: &[Along1]) -> Result<CoordManager> {
                     unreachable!("labels of times")
                 };
                 let ticks = ticks.to_vec();
-                match between_ticks(&ticks, ty) {
-                    Some(ns) => {
-                        dtype = CoordDType::native(DType::Time(TimeTy::ns(ty.delta)));
-                        Num::ns(ns, ty.delta)
-                    }
-                    None => Num::Time(reduce::mean_of_ints(&ticks) as i64, ty),
+                let mean = mean_of_ticks(&ticks, ty)
+                    .unwrap_or_else(|| Num::Time(reduce::mean_of_ints(&ticks) as i64, ty));
+                if let Num::Time(_, made) = mean
+                    && made != ty
+                {
+                    dtype = CoordDType::native(DType::Time(made));
                 }
+                mean
             }
             // exact, and a float where it lies between two whole numbers
             labels if labels.dtype().is_int() && !labels.is_empty() => {

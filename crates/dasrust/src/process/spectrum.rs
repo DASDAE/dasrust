@@ -28,7 +28,7 @@ use super::grown::{about_zero, extended, extra};
 use super::rate::{Spaced, even, seconds, spaced};
 use super::units::pints;
 use super::{PLACED, by_float, refused};
-use crate::attrs::{Attrs, COMPLEX, Value};
+use crate::attrs::{Attrs, TRANSFORMS, Value};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::{Data, dtype_of};
 use crate::error::Result;
@@ -98,13 +98,6 @@ fn inverse(dim: &str) -> String {
     }
 }
 
-/// The labels a dimension of frequencies was made from, which `dft` leaves
-/// beside the patch and `stft` along its windows; None of a dimension that
-/// is only named as theirs are.
-fn old_labels<'a>(coords: &'a CoordManager, dim: &str) -> Option<&'a Entry> {
-    coords.entry(dim.strip_prefix("ft_")?)
-}
-
 /// Where a coordinate riding a dimension waits while it is transformed.
 fn parked(dim: &str, name: &str) -> String {
     format!("_{dim}_associated_{name}")
@@ -115,17 +108,88 @@ fn unpadded(dim: &str) -> String {
     format!("_{dim}_unpadded")
 }
 
-/// What `dft` notes of the samples until they are back; dascore notes the
-/// first three.
-const NOTES: [&str; 4] = ["_pre_dft_data_type", "_dft_output", "_dft_padded", COMPLEX];
+/// What `dft` notes of the samples until they are back, as dascore does.
+const NOTES: [&str; 3] = ["_pre_dft_data_type", "_dft_output", "_dft_padded"];
 
-/// The data types `dft` gives a spectrum, dascore's other outputs' too.
-const SPECTRA: [&str; 4] = [
-    "fourier_transform",
-    "amplitude_spectrum",
-    "power_spectrum",
-    "power_spectral_density",
-];
+/// The data type `dft` gives a spectrum.
+const SPECTRUM: &str = "fourier_transform";
+
+/// The transforms `dft` ran on the samples that `idft` has not undone, in
+/// the order they ran (`TRANSFORMS`): the dimension each made, and whether
+/// the samples it was given were complex. None where nothing is noted, as in
+/// a spectrum dascore made.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Transforms(Vec<(String, bool)>);
+
+impl Transforms {
+    /// Those of an attr, a line each, as a patch of Python keeps no attr
+    /// of several values. One that does not read is of complex samples.
+    fn noted(attrs: &Attrs) -> Option<Transforms> {
+        let lines = match attrs.get(TRANSFORMS)? {
+            Value::Str(lines) => lines.clone(),
+            _ => "".into(),
+        };
+        let one = |line: &str| match line.split_once(' ') {
+            Some(("real", dim)) => (dim.to_string(), false),
+            Some(("complex", dim)) => (dim.to_string(), true),
+            _ => (line.to_string(), true),
+        };
+        Some(Transforms(lines.split('\n').map(one).collect()))
+    }
+
+    fn note(&self) -> Value {
+        let kind = |complex: bool| if complex { "complex" } else { "real" };
+        let lines = (self.0.iter()).map(|(dim, complex)| format!("{} {dim}", kind(*complex)));
+        lines.collect::<Vec<_>>().join("\n").into()
+    }
+
+    /// The place of the last that made `dim`.
+    fn at(&self, dim: &str) -> Option<usize> {
+        self.0.iter().rposition(|(made, _)| made == dim)
+    }
+
+    /// Whether the inverse along `dims` may give real samples back, as that
+    /// of a one-sided spectrum does: the first of its transforms was given
+    /// real ones, and every one that ran after it is undone too. Of a
+    /// dimension not noted, as one renamed, it may unless the samples were
+    /// complex from the start.
+    fn gives_real(&self, dims: &[String]) -> bool {
+        let places: Option<Vec<usize>> = dims.iter().map(|dim| self.at(dim)).collect();
+        match places {
+            None => self.0.first().is_none_or(|(_, complex)| !complex),
+            Some(places) => places.iter().min().is_none_or(|&first| {
+                !self.0[first].1 && (first..self.0.len()).all(|k| places.contains(&k))
+            }),
+        }
+    }
+
+    /// Without those that made `dims`. What came after one is now as if it
+    /// had been given the samples that one was.
+    fn undone(mut self, dims: &[String]) -> Transforms {
+        for dim in dims {
+            if let Some(at) = self.at(dim) {
+                let (_, complex) = self.0.remove(at);
+                if let Some(next) = self.0.get_mut(at) {
+                    next.1 &= complex;
+                }
+            }
+        }
+        self
+    }
+}
+
+/// The transforms noted of patches merged into one: where they differ,
+/// those of the first that notes any, all taken as of complex samples,
+/// whose half no inverse takes.
+#[cfg(feature = "spool")]
+pub(crate) fn merged_transforms(members: &[&Attrs]) -> Option<Value> {
+    let mut held = members.iter().filter_map(|attrs| Transforms::noted(attrs));
+    let mut first = held.next()?;
+    if held.any(|other| other != first) {
+        first.0.iter_mut().for_each(|(_, complex)| *complex = true);
+    }
+    Some(first.note())
+}
 
 impl Patch {
     /// The patch with the discrete Fourier transform along a dimension, or
@@ -259,15 +323,7 @@ impl Patch {
         for dim in &dims {
             unheld(held, &inverse(dim))?;
             even(held, dim, "idft")?;
-            let one_sided = one_sided(held.coord(dim)?)?;
-            if one_sided && self.attrs().get(COMPLEX) == Some(&Value::Bool(true)) {
-                let message = format!(
-                    "{dim} holds no frequencies below zero, and the samples were complex, \
-                     which need them: idft takes a spectrum as dft gave it."
-                );
-                return Err(refused(Kind::CoordData, message));
-            }
-            if one_sided && real.replace(dim.clone()).is_some() {
+            if one_sided(held.coord(dim)?)? && real.replace(dim.clone()).is_some() {
                 return Err(refused(Kind::Assertion, "only one real axis allowed."));
             }
         }
@@ -278,6 +334,17 @@ impl Patch {
         let (coords, sizes) = restored(self, &dims, real.as_ref())?;
         if let Some(real) = &real {
             whole(held, real, &dims)?;
+        }
+        let noted = Transforms::noted(self.attrs());
+        if let (Some(real), Some(noted)) = (&real, &noted)
+            && !noted.gives_real(&dims)
+        {
+            let message = format!(
+                "{real} holds no frequencies below zero, and the samples along {} are complex, \
+                 which need them: idft takes a spectrum as dft gave it.",
+                inverse(real)
+            );
+            return Err(refused(Kind::CoordData, message));
         }
         let news: Vec<String> = dims.iter().map(|dim| inverse(dim)).collect();
         let mut step = 1.0;
@@ -301,12 +368,15 @@ impl Patch {
             ops.push((held.axis(dim)?, op));
         }
         let mut attrs = self.attrs_along(dims.iter(), false)?;
-        // a spectrum still, while a dimension is left transformed
-        if !self.transformed().any(|dim| !dims.contains(dim)) {
-            if let Some(kind) = attrs.get("_pre_dft_data_type").cloned() {
+        let left = noted.unwrap_or_default().undone(&dims);
+        if left.0.iter().any(|(made, _)| coords.dims.contains(made)) {
+            // a spectrum still
+            attrs = attrs.noted(TRANSFORMS, left.note());
+        } else {
+            if let Some(kind) = attrs.get(NOTES[0]).cloned() {
                 attrs = attrs.restated("data_type", kind);
             }
-            attrs = attrs.without(&NOTES);
+            attrs = attrs.without(&NOTES).without(&[TRANSFORMS]);
         }
         let made = match ops.is_empty() {
             true => float,
@@ -321,36 +391,27 @@ impl Patch {
         })
     }
 
-    /// The dimensions `dft` transformed that are not inverted yet: those
-    /// whose old labels wait beside the patch.
-    fn transformed(&self) -> impl Iterator<Item = &String> {
-        let coords = self.coords();
-        let waits = |dim: &String| old_labels(coords, dim).is_some_and(|old| old.dims.is_empty());
-        self.dims().iter().filter(move |dim| waits(dim))
-    }
-
     /// The attrs of a spectrum along these dimensions (`_get_dft_attrs`),
-    /// with what the samples were before the first of them was transformed:
-    /// noted anew where none is transformed yet, whatever notes an earlier
-    /// spectrum left.
+    /// transformed from the last to the first: the data type of the samples
+    /// is noted, but where it is only what an earlier `dft` made of the one
+    /// it noted, and so are the transforms.
     fn spectral_attrs(&self, dims: &[String]) -> Result<Attrs> {
         let mut attrs = self.attrs_along(dims.iter(), false)?;
-        let first = self.transformed().next().is_none();
-        if first {
-            attrs = attrs.without(&NOTES);
-            // half the spectrum of complex samples is not that of real ones
-            if self.data().number()?.is_complex() {
-                attrs = attrs.noted(COMPLEX, true.into());
-            }
-        }
-        // a spectrum given another data type since is of samples of that
-        let named = |kind: &Value| matches!(kind, Value::Str(kind) if SPECTRA.contains(&&**kind));
+        let mut noted = Transforms::noted(&attrs).unwrap_or_default();
+        let still = noted.0.iter().any(|(made, _)| self.dims().contains(made));
         let kind = attrs.get("data_type").cloned();
-        if let Some(kind) = kind.filter(|kind| first || !named(kind)) {
-            attrs = attrs.noted("_pre_dft_data_type", kind);
+        let own = still && attrs.get(NOTES[0]).is_some() && kind == Some(SPECTRUM.into());
+        if let Some(kind) = kind.filter(|_| !own) {
+            attrs = attrs.noted(NOTES[0], kind);
         }
-        let attrs = attrs.restated("data_type", SPECTRA[0].into());
-        Ok(attrs.noted("_dft_output", "FFT".into()))
+        let mut complex = self.data().number()?.is_complex();
+        for dim in dims.iter().rev() {
+            noted.0.push((forward(dim), complex));
+            complex = true;
+        }
+        let attrs = attrs.restated("data_type", SPECTRUM.into());
+        let attrs = attrs.noted("_dft_output", "FFT".into());
+        Ok(attrs.noted(TRANSFORMS, noted.note()))
     }
 }
 
@@ -562,7 +623,7 @@ fn frequencies(coord: &Coord, step: Num, real: bool) -> Result<Coord> {
 /// a dimension not in `dims` is transformed: the samples are complex then,
 /// and half of what gives them is not there.
 pub(super) fn whole(coords: &CoordManager, real: &str, dims: &[String]) -> Result<()> {
-    let left = |dim: &&String| old_labels(coords, dim).is_some() && !dims.contains(dim);
+    let left = |dim: &&String| dim.starts_with("ft_") && !dims.contains(dim);
     let Some(left) = coords.dims.iter().find(left) else {
         return Ok(());
     };

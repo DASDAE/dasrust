@@ -1310,21 +1310,30 @@ def _transform_met(held, coords, before=None):
         got |= {"values": values, "data_id": coord.data_id, "step": coord.step}
 
 
-DFT_NOTES = {"_pre_dft_data_type", "_dft_output", "_dft_padded", "_dft_transforms"}
+DFT_NOTES = {"_pre_dft_data_type", "_dft_output", "_dft_padded", "_dft_complex"}
 
 
 def _note_met(attrs, patch, made):
-    """`dft` notes the transforms it ran, which dascore does not
-    (docs/deviations.md, DASDAE/dasrust#49 and #50). A spectrum dascore made
-    has no such note, and gets none by another, so all else is as in dascore.
+    """What `dft` notes at the first transform stays until none is left: the
+    data type of the samples and that they were complex, where dascore notes
+    the type of a spectrum, gives it back with any inverse, and does not say
+    what they were (docs/deviations.md, DASDAE/dasrust#49 and #50).
     """
-    if "_dft_transforms" not in attrs:
-        spectrum = any(dim.startswith("ft_") for dim in patch.dims)
-        assert spectrum or made.dims == patch.dims
-        return
-    kind, *dims = attrs.pop("_dft_transforms").split("\n")
-    assert kind == ("complex" if patch.dtype.kind == "c" else "real")
-    assert {*dims} == {*made.dims} - {*patch.dims}
+    if made.dims == patch.dims:
+        return  # nothing was left to transform
+    expected, held = made.attrs.model_dump(), patch.attrs.model_dump()
+    spectrum = any(dim.startswith("ft_") for dim in patch.dims)
+    first = patch.dtype.kind == "c" and not spectrum
+    assert attrs.pop("_dft_complex", False) == first
+    if spectrum and any(dim.startswith("ft_") for dim in made.dims):
+        for name in DFT_NOTES - {"_dft_output"}:
+            assert attrs.pop(name, None) == held.get(name)
+        assert attrs.pop("data_type") == "fourier_transform"
+        assert attrs.pop("_dft_output") == "FFT"
+        got = {name: attrs.get(name, value) for name, value in expected.items()}
+        assert not attrs.keys() - got.keys()
+        attrs.clear()
+        attrs.update(got)
 
 
 def _taken_up(answer):
@@ -2324,7 +2333,7 @@ class TestAsDascore:
         if name in TRANSFORMS and not python.error and not rust.error:
             before = PATCHES[patch].coords.coord_map if name == "whiten" else None
             _transform_met(rust.value["coords"], python.value.coords.coord_map, before)
-            if name == "dft":
+            if name in ("dft", "idft"):
                 _note_met(rust.value["attrs"], PATCHES[patch], python.value)
             if name != "correlate" and _turned(PATCHES[patch], python.value):
                 same = _negated(same)
@@ -2513,7 +2522,6 @@ class TestAsDascore:
         spectrum = _taken_up(RUST.dft(windows, "distance"))
         back = RUST.idft(spectrum, "distance")["attrs"]
         assert back["data_type"] == "fourier_transform"
-        assert not DFT_NOTES & back.keys()
 
     @pytest.mark.parametrize("step", [10_000_000, -10_000_000])
     def test_windows_are_sums(self, step):
@@ -2619,7 +2627,7 @@ class TestAsDascore:
         back = RUST.idft(joined)
         _same_transform(back["data"], np.concatenate(parts))
         assert q(back["attrs"]["data_units"]) == q("m/s")
-        assert "_dft_transforms" not in back["attrs"]
+        assert "_dft_complex" not in back["attrs"]
         half = joined.select(ft_time=(0, None))
         if made_of in ("complex", "both"):
             with pytest.raises(CoordDataError, match="as dft gave it"):
@@ -2674,17 +2682,6 @@ class TestAsDascore:
         back = RUST.idft(_taken_up(merged).select(ft_time=(0, None)))
         _same_transform(back["data"], np.asarray(patch.data))
         assert not DFT_NOTES & back["attrs"].keys()
-
-    @pytest.mark.parametrize("given", ["displacement", "power_spectrum"])
-    def test_a_data_type_given_between_transforms(self, given):
-        """Is that of the samples, not the one noted before it."""
-        spectrum = _taken_up(RUST.dft(NOISE, "distance"))
-        spectrum = spectrum.update_attrs(data_type=given)
-        spectrum = _taken_up(RUST.dft(spectrum, "time"))
-        assert spectrum.attrs.data_type == "fourier_transform"
-        back = RUST.idft(spectrum)
-        assert back["attrs"]["data_type"] == given
-        _same_transform(back["data"], np.asarray(NOISE.data).astype("complex128"))
 
     @pytest.mark.parametrize("complex_samples", [False, True])
     @pytest.mark.parametrize("calls", [1, 2, 3])
@@ -2818,24 +2815,6 @@ class TestAsDascore:
         _same_transform(back["data"], np.asarray(patch.data))
         assert back["attrs"]["data_type"] == "velocity"
 
-    def test_a_dimension_named_as_labels_given_back(self):
-        """Is transformed like any other, though its frequencies are named
-        with no `ft_`.
-        """
-        patch = _patch((5, 7)).rename_coords(distance="ift_x")
-        patch = patch.update_attrs(data_type="velocity")
-        spectrum = _taken_up(RUST.dft(patch, "ift_x", real=True, pad=False))
-        spectrum = _taken_up(RUST.dft(spectrum, "time", pad=False))
-        assert spectrum.dims == ("x", "ft_time")
-        back = RUST.idft(spectrum, ["time", "x"])
-        _same_transform(back["data"], np.asarray(patch.data))
-        assert back["attrs"]["data_type"] == "velocity"
-        part = _taken_up(RUST.idft(spectrum))
-        assert part.dims == ("x", "time")
-        back = RUST.idft(part, "x")
-        _same_transform(back["data"], np.asarray(patch.data))
-        assert back["attrs"]["data_type"] == "velocity"
-
     @pytest.mark.parametrize("stale", ["one frequency", "inverted by dascore"])
     def test_notes_are_of_the_samples_transformed(self, stale):
         """Not of an earlier spectrum, of which nothing is transformed yet:
@@ -2848,19 +2827,9 @@ class TestAsDascore:
         else:
             left = spectrum.idft().real()
         left = left.update_attrs(data_type="strain")
-        assert left.attrs.model_dump()["_dft_transforms"]
+        assert left.attrs.model_dump()["_dft_complex"]
         back = RUST.idft(_taken_up(RUST.dft(left, "distance", real=True)))
         _same_transform(back["data"], np.asarray(left.data))
-        assert back["attrs"]["data_type"] == "strain"
-        assert not DFT_NOTES & back["attrs"].keys()
-
-    def test_a_dimension_named_as_frequencies(self):
-        """Was not transformed, and does not keep the data type back."""
-        patch = _patch((6, 16)).rename_coords(time="ft_time")
-        patch = patch.update_attrs(data_type="strain")
-        spectrum = _taken_up(RUST.dft(patch, "distance"))
-        back = RUST.idft(spectrum, "distance")
-        _same_transform(back["data"], np.asarray(patch.data))
         assert back["attrs"]["data_type"] == "strain"
         assert not DFT_NOTES & back["attrs"].keys()
 

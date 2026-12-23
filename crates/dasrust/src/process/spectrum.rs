@@ -28,7 +28,7 @@ use super::grown::{about_zero, extended, extra};
 use super::rate::{Spaced, even, seconds, spaced};
 use super::units::pints;
 use super::{PLACED, by_float, refused};
-use crate::attrs::{Attrs, TRANSFORMS, Value};
+use crate::attrs::{Attrs, COMPLEX, Value};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::{Data, dtype_of};
 use crate::error::Result;
@@ -108,52 +108,12 @@ fn unpadded(dim: &str) -> String {
     format!("_{dim}_unpadded")
 }
 
-/// What `dft` notes of the samples until they are back, as dascore does.
-const NOTES: [&str; 3] = ["_pre_dft_data_type", "_dft_output", "_dft_padded"];
+/// What `dft` notes of the samples until they are back.
+const NOTES: [&str; 4] = ["_pre_dft_data_type", COMPLEX, "_dft_output", "_dft_padded"];
 
-/// The data type `dft` gives a spectrum.
-const SPECTRUM: &str = "fourier_transform";
-
-/// What `dft` notes of its transforms that `idft` has not undone
-/// (`TRANSFORMS`): the dimensions they made, and whether the samples before
-/// the first were complex. Nothing is noted of a spectrum dascore made.
-#[derive(Default)]
-struct Transforms {
-    complex: bool,
-    made: Vec<String>,
-}
-
-impl Transforms {
-    /// Those of an attr, a line each after one of the samples, as a patch of
-    /// Python keeps no attr of several values.
-    fn noted(attrs: &Attrs) -> Transforms {
-        let Some(Value::Str(lines)) = attrs.get(TRANSFORMS) else {
-            return Transforms::default();
-        };
-        let mut lines = lines.split('\n').map(String::from);
-        Transforms {
-            complex: lines.next().is_some_and(|kind| kind == "complex"),
-            made: lines.collect(),
-        }
-    }
-
-    fn note(&self) -> Value {
-        let kind = if self.complex { "complex" } else { "real" };
-        format!("{kind}\n{}", self.made.join("\n")).into()
-    }
-
-    /// Whether one is left of the dimensions `dims`.
-    fn left(&self, dims: &[String]) -> bool {
-        self.made.iter().any(|made| dims.contains(made))
-    }
-}
-
-/// The note of patches joined into one: that of a member whose samples were
-/// complex, so that half the joined spectrum is refused as half of its own.
-#[cfg(feature = "spool")]
-pub(crate) fn joined_transforms(members: &[&Attrs]) -> Option<Value> {
-    let of = |attrs: &&&Attrs| Transforms::noted(attrs).complex;
-    members.iter().find(of)?.get(TRANSFORMS).cloned()
+/// Whether a dimension is transformed still.
+fn spectral_still(coords: &CoordManager) -> bool {
+    coords.dims.iter().any(|dim| dim.starts_with("ft_"))
 }
 
 impl Patch {
@@ -300,8 +260,7 @@ impl Patch {
         if let Some(real) = &real {
             whole(held, real, &dims)?;
         }
-        let mut noted = Transforms::noted(self.attrs());
-        if let Some(real) = real.as_ref().filter(|_| noted.complex) {
+        if let (Some(real), Some(_)) = (&real, self.attrs().get(COMPLEX)) {
             let message = format!(
                 "{real} holds no frequencies below zero, and the samples along {} are complex, \
                  which need them: idft takes a spectrum as dft gave it.",
@@ -331,15 +290,11 @@ impl Patch {
             ops.push((held.axis(dim)?, op));
         }
         let mut attrs = self.attrs_along(dims.iter(), false)?;
-        noted.made.retain(|made| !dims.contains(made));
-        if noted.left(&coords.dims) {
-            // a spectrum still
-            attrs = attrs.noted(TRANSFORMS, noted.note());
-        } else {
+        if !spectral_still(&coords) {
             if let Some(kind) = attrs.get(NOTES[0]).cloned() {
                 attrs = attrs.restated("data_type", kind);
             }
-            attrs = attrs.without(&NOTES).without(&[TRANSFORMS]);
+            attrs = attrs.without(&NOTES);
         }
         let made = match ops.is_empty() {
             true => float,
@@ -354,32 +309,21 @@ impl Patch {
         })
     }
 
-    /// The attrs of a spectrum along these dimensions (`_get_dft_attrs`),
-    /// transformed from the last to the first: the data type of the samples
-    /// is noted, but where it is only what an earlier `dft` made of the one
-    /// it noted, and so are the transforms.
+    /// The attrs of a spectrum along these dimensions (`_get_dft_attrs`);
+    /// the first transform notes what the samples were.
     fn spectral_attrs(&self, dims: &[String]) -> Result<Attrs> {
         let mut attrs = self.attrs_along(dims.iter(), false)?;
-        let mut noted = Transforms::noted(&attrs);
-        let still = noted.left(self.dims());
-        let kind = attrs.get("data_type").cloned();
-        let own = still && attrs.get(NOTES[0]).is_some() && kind == Some(SPECTRUM.into());
-        if let Some(kind) = kind.filter(|_| !own) {
-            attrs = attrs.noted(NOTES[0], kind);
+        if !spectral_still(self.coords()) {
+            attrs = attrs.without(&[COMPLEX]);
+            if let Some(kind) = attrs.get("data_type").cloned() {
+                attrs = attrs.noted(NOTES[0], kind);
+            }
+            if self.data().number()?.is_complex() {
+                attrs = attrs.noted(COMPLEX, true.into());
+            }
         }
-        if !still {
-            noted.complex = self.data().number()?.is_complex();
-            noted.made.clear();
-        }
-        noted.made.extend(dims.iter().map(|dim| forward(dim)));
-        let attrs = attrs.restated("data_type", SPECTRUM.into());
-        let attrs = attrs.noted("_dft_output", "FFT".into());
-        // what the samples of a spectrum without a note were is not known
-        let unknown = !still && self.dims().iter().any(|dim| dim.starts_with("ft_"));
-        Ok(match unknown {
-            true => attrs.without(&[TRANSFORMS]),
-            false => attrs.noted(TRANSFORMS, noted.note()),
-        })
+        let attrs = attrs.restated("data_type", "fourier_transform".into());
+        Ok(attrs.noted("_dft_output", "FFT".into()))
     }
 }
 

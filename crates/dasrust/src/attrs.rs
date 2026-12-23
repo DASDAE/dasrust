@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-/// `dft`'s note of the transforms its samples went through. Private, but of
-/// the samples, so a merge keeps it.
-pub(crate) const TRANSFORMS: &str = "_dft_transforms";
+/// `dft`'s note that the samples of a spectrum were complex. Private, but of
+/// the samples, so a merge keeps it where one member has it.
+pub(crate) const COMPLEX: &str = "_dft_complex";
 
 /// One attribute's value.
 #[derive(Clone, Debug, PartialEq)]

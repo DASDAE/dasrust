@@ -45,8 +45,6 @@ pub use filter::PassFilter;
 pub use level::{Detrend, Norm, Normalize, Trend};
 pub use resample::Resample;
 pub use spectrum::Dft;
-#[cfg(feature = "spool")]
-pub(crate) use spectrum::joined_transforms;
 pub use stalta::Stalta;
 pub use stft::Stft;
 pub use taper::{Edges, Taper};

@@ -110,8 +110,9 @@ fn sections(kind: Kind, lie: Lie, random: &mut Random) -> Vec<Section> {
         let rounded = kind == Kind::Integers;
         let off = match lie {
             Lie::Off | Lie::Spaced if k > 0 && !rounded => random.between(-0.19, 0.19),
-            // (one 0.2 steps past the end or less is taken for its last)
-            Lie::Near if k > 0 && !rounded => random.between(-0.79, 0.5),
+            // most often a little more than the 0.2 steps past the end within
+            // which it is taken for the last
+            Lie::Near if k > 0 && !rounded => random.unit().powi(2) * 1.29 - 0.79,
             _ => 0.0,
         };
         let twice = match lie {
@@ -213,7 +214,7 @@ fn search(how: &Merge, dated: bool, bound: f64, sets: usize) -> (Faults, HashMap
             continue;
         }
         for lie in LIES {
-            let mut random = Random(41);
+            let mut random = Random(7);
             for _ in 0..sets {
                 let sections = sections(kind, lie, &mut random);
                 let patches: Vec<Patch> = sections.iter().map(|s| patch(kind, s)).collect();

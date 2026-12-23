@@ -136,6 +136,8 @@ impl Patch {
     /// # assert_eq!(image.dims(), ["velocity", "frequency"]);
     /// # assert_eq!(image.shape(), [3, 20]);
     /// # assert!(image.view::<f64>()?[[1, 10]] > 0.99);
+    /// # // (stated of a patch without a unit too)
+    /// # assert_eq!(image.attrs().get("data_units"), Some(&"dimensionless".into()));
     /// # Ok::<(), dasrust::Error>(())
     /// ```
     pub fn dispersion_phase_shift(
@@ -233,7 +235,7 @@ impl Patch {
             .restated("data_type", "dispersion".into())
             .noted("category", "dispersion".into());
         if normalize {
-            attrs = attrs.restated("data_units", "dimensionless".into());
+            attrs = attrs.noted("data_units", "dimensionless".into());
         }
         let (length, spacing) = extent(places);
         attrs = attrs.noted("line_length", length.into());

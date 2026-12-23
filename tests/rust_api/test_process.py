@@ -1316,15 +1316,15 @@ DFT_NOTES = {"_pre_dft_data_type", "_dft_output", "_dft_padded", "_dft_transform
 def _note_met(attrs, patch, made):
     """`dft` notes the transforms it ran, which dascore does not
     (docs/deviations.md, DASDAE/dasrust#49 and #50). A spectrum dascore made
-    has no such note, so all else is as in dascore.
+    has no such note, and gets none by another, so all else is as in dascore.
     """
     if "_dft_transforms" not in attrs:
-        assert made.dims == patch.dims
+        spectrum = any(dim.startswith("ft_") for dim in patch.dims)
+        assert spectrum or made.dims == patch.dims
         return
-    lines = [line.split(" ", 1) for line in attrs.pop("_dft_transforms").split("\n")]
-    first = "complex" if patch.dtype.kind == "c" else "real"
-    assert [kind for kind, _ in lines] == [first] + ["complex"] * (len(lines) - 1)
-    assert {dim for _, dim in lines} == {*made.dims} - {*patch.dims}
+    kind, *dims = attrs.pop("_dft_transforms").split("\n")
+    assert kind == ("complex" if patch.dtype.kind == "c" else "real")
+    assert {*dims} == {*made.dims} - {*patch.dims}
 
 
 def _taken_up(answer):
@@ -2577,8 +2577,8 @@ class TestAsDascore:
     @pytest.mark.parametrize("complex_first", [True, False])
     @pytest.mark.parametrize("both", [True, False])
     def test_half_a_merged_spectrum(self, both, complex_first):
-        """Is of complex samples where one member's is: a merge keeps the note,
-        though it is private.
+        """Is of complex samples where one member's is: a merge keeps the note
+        that says so, though it is private.
         """
         patch = _patch((8, 75))
         analytic = patch.hilbert("time")
@@ -2597,8 +2597,8 @@ class TestAsDascore:
 
     @pytest.mark.parametrize("made_of", ["real", "complex", "both", "two calls"])
     def test_spectra_joined_end_to_end(self, made_of):
-        """`concatenate` keeps the note as a merge does: whole, the samples
-        come back; a half gives them or is refused.
+        """Whole, the samples come back; a half gives them, or is refused where
+        a member's were complex, as in a merge.
         """
         patch = _patch((8, 7)).set_units("m/s")
         analytic, parts, members = patch.hilbert("time"), [], []
@@ -2748,10 +2748,61 @@ class TestAsDascore:
         spectrum = _taken_up(RUST.dft(patch, BOTH, real="time", pad=False))
         with pytest.raises(ParameterError, match="half of what its samples have"):
             RUST.idft(spectrum.drop_coords("distance"), "time")
-        # nor is it enough that the dimension is gone
-        one = spectrum.select(ft_distance=3, samples=True).squeeze("ft_distance")
-        with pytest.raises(CoordDataError, match="as dft gave it"):
-            RUST.idft(one, "time")
+
+    @pytest.mark.parametrize("first", ["renamed", "dascore's inverse", "dascore's dft"])
+    def test_a_note_refuses_no_real_samples(self, first):
+        """Though one transform was renamed, or made or inverted by dascore,
+        which notes nothing.
+        """
+        patch = _patch((5, 7))
+        if first == "dascore's dft":
+            spectrum = patch.dft("time", real=True, pad=False)
+            spectrum = _taken_up(RUST.dft(spectrum, "distance", pad=False))
+            back = RUST.idft(spectrum)
+        else:
+            made = RUST.dft(patch, BOTH, real="time", pad=False)
+            if first == "renamed":
+                names = {"distance": "d", "ft_distance": "ft_d"}
+                part = _taken_up(RUST.idft(_taken_up(made).rename_coords(**names), "d"))
+            else:
+                part = _taken_up(made).idft("distance")
+            back = RUST.idft(part)
+        _same_transform(back["data"], np.asarray(patch.data))
+
+    @pytest.mark.parametrize("join", ["merge", "concatenate"])
+    def test_joined_spectra_of_other_orders(self, join):
+        """Transformed along the same dimensions in another order, or by
+        dascore: real samples come back, and half of complex ones is refused.
+        """
+        dims = ("shot", "a", "b", "c")
+        shape = (6, 5, 7, 5)
+        data = np.random.default_rng(0).uniform(-1000, 1000, shape)
+        coords = {dim: np.arange(n) * 1.0 for dim, n in zip(dims, shape, strict=True)}
+        whole = dasrust.Patch(data=data, coords=coords, dims=dims)
+        orders = (["a", "b", "c"], ["b", "a", "c"])
+
+        def joined(make):
+            parts = [
+                make(whole.select(shot=(3 * k, 3 * k + 3), samples=True), k)
+                for k in (0, 1)
+            ]
+            ((made,), _) = RUST.spool(parts, [], after=[(join, "shot")])[1:]
+            return _taken_up(made)
+
+        got = joined(
+            lambda p, k: _taken_up(RUST.dft(p, orders[k], real=True, pad=False))
+        )
+        _same_transform(RUST.idft(got)["data"], np.asarray(whole.data))
+        for noted in (0, 1):
+            half = joined(
+                lambda p, k, noted=noted: (
+                    _taken_up(RUST.dft(p.hilbert("c"), "c", pad=False))
+                    if k == noted
+                    else p.dft("c", pad=False)
+                )
+            ).select(ft_c=(0, None))
+            with pytest.raises(CoordDataError, match="as dft gave it"):
+                RUST.idft(half)
 
     def test_a_spectrum_transformed_again(self):
         """Along its frequencies, and back: it is the first spectrum still."""

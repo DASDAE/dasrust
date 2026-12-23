@@ -281,7 +281,8 @@ fn mean_of_ticks(ticks: &[i64], ty: TimeTy) -> Option<Num> {
         return Some(Num::Time((sum / n) as i64, ty));
     }
     let mean = sum.checked_mul(per.into())?.div_euclid(n);
-    i64::try_from(mean).ok().map(|ns| Num::ns(ns, ty.delta))
+    let ns = i64::try_from(mean).ok().filter(|ns| *ns != i64::MIN)?; // (no NaT)
+    Some(Num::ns(ns, ty.delta))
 }
 
 /// The coordinates of a definite integral (`_get_definite_coords`).

@@ -36,7 +36,6 @@ fn raised(error: Error) -> PyErr {
         Error::Io(_) => "Io",
         Error::Unsupported { .. } => "Unsupported",
         Error::Declined { .. } => "Declined",
-        Error::Undecided { .. } => "Undecided",
         Error::Core(_) => "Core",
         _ => "Other",
     };

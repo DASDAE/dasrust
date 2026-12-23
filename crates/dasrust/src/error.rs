@@ -23,9 +23,6 @@ pub enum Error {
         why: String,
         undecoded: bool,
     },
-    /// A file whose format a detector cannot tell without asking dascore.
-    #[non_exhaustive]
-    Undecided { path: PathBuf, why: String },
     /// A selection or transpose a patch refuses: what dascore raises (its
     /// exception's name less `Error`, or Python's `TypeError` for a value
     /// of a kind this crate does not read as dascore converts it), and why.
@@ -183,9 +180,6 @@ impl fmt::Display for Error {
                 let why = why.trim_end();
                 let stop = if why.ends_with('.') { "" } else { "." };
                 write!(f, "{} was not read: {why}{stop}", path.display())
-            }
-            Error::Undecided { path, why } => {
-                write!(f, "The format of {} is undecided: {why}.", path.display())
             }
             Error::Select { kind, message } => write!(f, "{kind:?}: {message}"),
             Error::Shape { expected, found } => {

@@ -21,8 +21,12 @@ use crate::error::Error;
 use crate::read::{self, Shift};
 use crate::spool::Skipped;
 
-/// What the Rust API's indexes name its readers (`Host::readers`).
-pub const READERS: &str = "the Rust API";
+/// What the Rust API's indexes name its readers (`Host::readers`): a build
+/// without the HDF5 formats cannot read what one with them lists.
+pub const READERS: &str = match cfg!(feature = "hdf5") {
+    true => "the Rust API",
+    false => "the hdf5-free Rust API",
+};
 
 /// The host of one update.
 #[derive(Default)]

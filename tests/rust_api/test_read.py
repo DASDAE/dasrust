@@ -198,7 +198,7 @@ RENAMED = ("renamed", None, "XX.STA.00.HHZ.D.2020.001")
 # Files a detector earlier in the order asks dascore about where their name
 # does not put their own reader first: netCDF wrote this one, so the netCDF
 # reader's detector cannot rule it out natively.
-UNDECIDED = {"silixa_h5_ingv_1.h5"}
+ASKED = {"silixa_h5_ingv_1.h5"}
 
 
 def _equal(a, b) -> bool:
@@ -437,11 +437,11 @@ class TestRegistry:
         assert {n for n, f in found.items() if isinstance(f, tuple)} == set(detected)
 
     @pytest.mark.parametrize("name", ["aragon_netcdf_1.h5", "xdas_netcdf.nc"])
-    def test_undecided(self, name):
-        """A file a detector cannot judge without dascore is undecided."""
-        with pytest.raises(ValueError) as raised:
+    def test_only_dascore_tells(self, name):
+        """A file a detector cannot judge without dascore is refused, with why."""
+        with pytest.raises(ValueError, match="was not read: a netCDF file") as raised:
             API.get_format(fetch(name))
-        assert raised.value.args[0] == "Undecided"
+        assert raised.value.args[0] == "Unsupported"
 
 
 class TestScan:
@@ -491,10 +491,10 @@ class TestBytes:
         _same_bytes(path, path.read_bytes())
 
     @pytest.mark.parametrize("name", ["aragon_netcdf_1.h5", "xdas_netcdf.nc"])
-    def test_undecided(self, name):
+    def test_only_dascore_tells(self, name):
         """A format only dascore tells is refused, and the error says so."""
         path = Path(fetch(name))
-        assert _same_bytes(path, path.read_bytes()) == "Undecided"
+        assert _same_bytes(path, path.read_bytes()) == "Unsupported"
 
     @pytest.mark.parametrize("case", sorted(MSEED))
     def test_mseed(self, tmp_path, case):
@@ -697,16 +697,16 @@ class TestDetection:
     @pytest.mark.parametrize("name", RENAMED)
     @pytest.mark.parametrize("fixture", sorted(NATIVE))
     def test_registry(self, tmp_path, fixture, name):
-        """Each registry file read natively; undecided where a netCDF
+        """Each registry file read natively; refused where a netCDF
         detector asks first.
         """
         path = _renamed(Path(fetch(fixture)), tmp_path, name)
-        if fixture not in UNDECIDED:
+        if fixture not in ASKED:
             assert API.get_format(path) == tuple(dc.get_format(path))
             return
         with pytest.raises(ValueError) as raised:
             API.get_format(path)
-        assert raised.value.args[0] == "Undecided"
+        assert raised.value.args[0] == "Unsupported"
 
     @pytest.mark.parametrize("name", RENAMED)
     @pytest.mark.parametrize("case", sorted(MSEED))
@@ -727,10 +727,10 @@ class TestDetection:
     @pytest.mark.parametrize("fixture", OTHERS)
     def test_others(self, tmp_path, fixture, name):
         """A registry file the Rust API does not read, as named and
-        renamed: none, undecided, refused, or found as dascore finds it.
+        renamed: none, refused, or found as dascore finds it.
         """
         path = Path(fetch(fixture))
         path = _renamed(path, tmp_path, name) if name != "" else path
         found = _rust_format(path)
-        refused = found in (None, "Undecided", "Unsupported")
+        refused = found in (None, "Unsupported")
         assert refused or found == _dascore_format(path)

@@ -465,8 +465,8 @@ fn adopted(
     if held && meta.readers != READERS {
         let path = dir.path();
         let why = format!(
-            "The index {} was scanned by {}'s readers, not the Rust API's; give the Rust API \
-             an index of its own.",
+            "The index {} was scanned by {}'s readers, not {READERS}'s; give {READERS} an index \
+             of its own.",
             path.display(),
             meta.readers,
         );
@@ -634,6 +634,26 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         Folder(dir)
+    }
+
+    /// An index of a build with the HDF5 formats is refused by one without
+    /// them, and the other way round.
+    #[test]
+    fn an_index_of_a_build_of_other_formats_is_refused() {
+        let dir = folder("formats");
+        let how = Open::default().map_dir(dir.join("maps"));
+        fs::copy(MSEED, dir.join("a.mseed")).unwrap();
+        let built = Indexed::open(&dir, &how).unwrap();
+        let other = match cfg!(feature = "hdf5") {
+            true => "the hdf5-free Rust API",
+            false => "the Rust API",
+        };
+        let sql = format!("UPDATE meta_data SET readers = '{other}'");
+        (built.dir.write(|c| Ok(c.execute_batch(&sql)?))).unwrap();
+        let Err(Error::Decode { why, .. }) = Indexed::open(&dir, &how) else {
+            panic!("an index of a build of other formats opened");
+        };
+        assert!(why.contains(&format!("by {other}'s readers")), "{why}");
     }
 
     /// An index that exists is opened as it stands, whatever the decode

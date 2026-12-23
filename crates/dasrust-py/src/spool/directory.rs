@@ -105,8 +105,10 @@ pub fn directory_spool<'py>(
     let dir = py
         .detach(|| Directory::open(&root, &path, false, &fresh))
         .raised(py)?;
-    let mut host = PyHost::new(py, shift);
-    update::check_decode(&dir, &mut host).raised(py)?;
+    // under other settings it is started again where its rows are first read,
+    // so the spools open on it keep theirs until then
+    let meta = dir.metadata().raised(py)?;
+    dir.set_standing(update::standing_of(&meta, &dir.decode, readers(py)?).0);
     if index.is_some() {
         let map_dir = map_dir(py)?;
         let (root, path) = (path_bytes(py, &root)?, path_bytes(py, &path)?);
@@ -382,19 +384,15 @@ pub fn read_only<'py>(
         );
         return Err(dascore(py, "InvalidIndexError", msg));
     }
-    let ours = readers(py)?;
-    let other = meta.readers != ours;
-    if other || !update::same_decode(&dir, &meta) {
+    let recorded = (meta.snap.as_deref(), meta.max_shift, meta.readers.as_str());
+    let opened = (Some(text.as_str()), Some(shift), readers(py)?);
+    if recorded != opened {
         let msg = format!(
-            "The read-only index {} was scanned with {}, but was opened with {}; open it with \
-             the values it records.",
+            "The read-only index {} was scanned {}, but was opened {}; open it with the values \
+             it records.",
             index.str()?,
-            update::stated(
-                meta.snap.as_deref(),
-                meta.max_shift,
-                other.then_some(meta.readers.as_str())
-            ),
-            update::stated(Some(&text), Some(shift), other.then_some(ours)),
+            update::stated(recorded, opened),
+            update::stated(opened, recorded),
         );
         return Err(dascore(py, "ParameterError", msg));
     }

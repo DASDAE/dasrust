@@ -79,10 +79,20 @@ fn named(first: &Patch) -> Option<String> {
     }
 }
 
+/// Declines members whose data would be converted to one unit: under "raise"
+/// the planner has refused them.
+pub(super) fn alike_units(plan: &Planned, members: &[Patch]) -> Result<()> {
+    if plan.conflict != Conflict::Raise && !attrs::agree(members, "data_units") {
+        let why = "its members state unlike data units, or some none, which would be converted";
+        return Err(Error::unmerged(why));
+    }
+    Ok(())
+}
+
 /// A member as the assembler loads it (`_load_trimmed_patch`): cut to its
 /// window where planning cut its row; declined where its labels would be
 /// converted to the units its output is planned in (`_convert_coord`).
-fn trimmed(plan: &Planned, m: &Member, patch: &Patch) -> Result<Patch> {
+pub(super) fn trimmed(plan: &Planned, m: &Member, patch: &Patch) -> Result<Patch> {
     let dim = plan.dim.as_str();
     let coord = patch.coords().entry(dim).map(|e| &e.coord);
     let planned = m.units.as_deref().filter(|u| !u.is_empty());
@@ -155,10 +165,7 @@ fn merged(
         );
         return Err(Error::unmerged(why));
     }
-    if plan.conflict != Conflict::Raise && !attrs::agree(&members, "data_units") {
-        let why = "its members state unlike data units, or some none, which would be converted";
-        return Err(Error::unmerged(why));
-    }
+    alike_units(plan, &members)?;
     let axis = members[0].coords().axis(dim)?;
     let order = data_order(&members, dim, plan.descends(output))?;
     let mut offsets = vec![0; members.len()];
@@ -293,7 +300,12 @@ fn joined(dim: &str, members: &[Patch], order: &[usize]) -> Result<Coord> {
 /// members' labels in the data's `order`, which must all state one
 /// quantity, as dascore compares their units, or all state none; in the
 /// first's units.
-fn ridden(entry: &Entry, axis: usize, members: &[Patch], order: &[usize]) -> Result<Coord> {
+pub(super) fn ridden(
+    entry: &Entry,
+    axis: usize,
+    members: &[Patch],
+    order: &[usize],
+) -> Result<Coord> {
     let mut parts = vec![];
     for &k in order {
         parts.push(members[k].coords().coord(&entry.name)?);
@@ -325,7 +337,7 @@ fn ridden(entry: &Entry, axis: usize, members: &[Patch], order: &[usize]) -> Res
 
 /// Whether two coordinates are equal, as dascore's `==` compares them; a
 /// pair it cannot compare is not.
-fn same(a: &Coord, b: &Coord) -> bool {
+pub(super) fn same(a: &Coord, b: &Coord) -> bool {
     match (a, b) {
         (Coord::Numeric(x), Coord::Numeric(y)) => {
             Arc::ptr_eq(x, y) || query::equal(x, y).unwrap_or(false)

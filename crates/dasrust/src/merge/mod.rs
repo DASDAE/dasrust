@@ -9,6 +9,7 @@
 //! refused with `Error::Unmerged` (`docs/design/rust-api.md`, §2.7).
 
 mod attrs;
+mod concat;
 mod grid;
 mod labels;
 mod options;
@@ -16,13 +17,14 @@ mod output;
 mod plan;
 mod windows;
 
+pub use concat::Concatenate;
 pub use options::{Conflict, Merge, Missing, Tolerance};
 pub use plan::{KINDS, SAMPLING_TOLERANCE};
 
 use dasrust_core::assemble::Planned;
 use dasrust_core::catalog::residual::Residuals;
 use dasrust_core::error::Kind;
-use dasrust_core::plan::output::Member;
+use dasrust_core::plan::output::{Member, Mode};
 use dasrust_core::relation::Relation;
 
 use crate::error::{Error, Result};
@@ -43,7 +45,8 @@ pub(crate) struct Merged {
     /// Each output's regrid operation, worked out once when an assembly's
     /// attrs are first read.
     regrids: Vec<grid::Regrid>,
-    /// How far each output's grid moves labels at most, in steps.
+    /// How far each output's grid moves labels at most, in steps; none of a
+    /// concatenation, which has no grid.
     shifts: Vec<f64>,
 }
 
@@ -68,9 +71,13 @@ impl Merged {
             .ok_or_else(|| Error::select(Kind::Index, format!("No patch is row {row}.")))
     }
 
-    /// `Spool::label_shifts` of a row.
-    pub(crate) fn label_shift(&self, rows: &Relation, i: usize) -> Result<f64> {
-        Ok(self.shifts[self.output(rows, i)?])
+    /// `Spool::label_shifts` of these rows.
+    pub(crate) fn label_shifts(&self, rows: &Relation) -> Result<Option<Vec<f64>>> {
+        let shift = |i| Ok(self.shifts[self.output(rows, i)?]);
+        let chunked = self.plan.mode == Mode::Chunk;
+        chunked
+            .then(|| (0..rows.len()).map(shift).collect())
+            .transpose()
     }
 }
 
@@ -83,7 +90,10 @@ impl Source for Merged {
             true => (self.parent).member_cut(&self.plan.rows, m.row, &self.plan.trims(m)),
             false => (self.parent).member(&self.plan.rows, m.row),
         };
-        output::assembled(&self.plan, (output, &self.regrids[output]), member)
+        match self.plan.mode {
+            Mode::Concat => concat::assembled(&self.plan, output, member),
+            Mode::Chunk => output::assembled(&self.plan, (output, &self.regrids[output]), member),
+        }
     }
 
     fn merged(&self) -> Option<&Merged> {
@@ -98,15 +108,31 @@ impl Source for Merged {
 pub(crate) fn merged(spool: &Spool, dim: &str, options: &Merge) -> Result<(Merged, Relation)> {
     let resolved = options.resolved()?;
     let planning = spool.planning(dim)?;
-    let (parent, outer) = (planning.parent.clone(), planning.over.outer.clone());
+    let made_by = (planning.parent.clone(), planning.over.outer.clone());
     let (plan, rows, shifts) = plan::planned(planning, dim, (&resolved, options))?;
+    Ok((made(plan, made_by, shifts), rows))
+}
+
+/// The spool's members joined end to end along `dim` by these options, and
+/// the outputs' rows.
+pub(crate) fn concatenated(
+    spool: &Spool,
+    dim: &str,
+    options: &Concatenate,
+) -> Result<(Merged, Relation)> {
+    let planning = spool.planning(dim)?;
+    let made_by = (planning.parent.clone(), planning.over.outer.clone());
+    let (plan, rows) = concat::planned(planning, dim, options)?;
+    Ok((made(plan, made_by, vec![]), rows))
+}
+
+fn made(plan: Planned, (parent, outer): (Spool, Residuals), shifts: Vec<f64>) -> Merged {
     let regrids = plan.members.iter().map(|_| Default::default()).collect();
-    let merged = Merged {
+    Merged {
         plan,
         parent,
         outer,
         regrids,
         shifts,
-    };
-    Ok((merged, rows))
+    }
 }

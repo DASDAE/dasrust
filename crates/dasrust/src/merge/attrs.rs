@@ -33,6 +33,17 @@ pub(crate) fn combined(
     offsets: &[usize],
     conflict: Conflict,
 ) -> Result<Attrs> {
+    settled(members, conflict, |parents| {
+        ids::merged(parents, dim, offsets, conflict)
+    })
+}
+
+/// `combined`, the data id what `id` derives from the members'.
+pub(crate) fn settled(
+    members: &[&Attrs],
+    conflict: Conflict,
+    id: impl FnOnce(&[&str]) -> String,
+) -> Result<Attrs> {
     let base = base_attrs();
     let default = |name: &str, value: &Value| base.iter().any(|(n, d)| *n == name && d == value);
     let skipped =
@@ -81,10 +92,7 @@ pub(crate) fn combined(
         }
     }
     kept.push(("origin_id", Value::from(origin(members))));
-    kept.push((
-        "data_id",
-        Value::from(data(members, dim, offsets, conflict)),
-    ));
+    kept.push(("data_id", Value::from(data(members, id))));
     let complete = members.iter().all(|a| a.is_complete());
     Ok(Attrs::stated(validated(&base, kept), complete))
 }
@@ -124,14 +132,15 @@ fn origin(members: &[&Attrs]) -> String {
     folded(members.iter().map(|a| text(a, "origin_id")))
 }
 
-/// The merge's data id, derived from each member's (`result_ids`); empty
-/// where a member names no data, which dascore gives a random one.
-fn data(members: &[&Attrs], dim: &str, offsets: &[usize], conflict: Conflict) -> String {
+/// The merge's data id, which `id` derives from each member's
+/// (`result_ids`); empty where a member names no data, which dascore gives
+/// a random one.
+fn data(members: &[&Attrs], id: impl FnOnce(&[&str]) -> String) -> String {
     let parents: Vec<&str> = members.iter().map(|a| text(a, "data_id")).collect();
     if parents.iter().any(|p| p.is_empty()) {
         return String::new();
     }
-    ids::merged(&parents, dim, offsets, conflict)
+    id(&parents)
 }
 
 /// An attr's text, empty where it holds none.

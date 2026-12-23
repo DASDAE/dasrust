@@ -24,6 +24,7 @@ HISTORIES = pytest.mark.filterwarnings("ignore:Merging patches whose histories d
 COLLIDING = pytest.mark.filterwarnings("ignore:Attr.s. .* collide")
 START = np.datetime64("2024-01-02T00:00:00", "ns")
 DECLINED = "The patches were not merged"
+SECOND_NS = np.timedelta64(1, "s")
 
 
 def _trace(start, count, *, dtype="f4", unit="ns", late=0, **attrs):
@@ -907,6 +908,129 @@ class TestWindows:
         overlap = float(length * rng.choice([0.0, 0.1, 0.5, -0.2]))
         partial = bool(rng.random() < 0.5)
         _assert_options(patches, dim, length, overlap=overlap, keep_partial=partial)
+
+
+def _held(patches, hop, length, keep):
+    """The samples of each window that starts at a multiple of `hop` ns, by
+    the rule itself: of `(times, values, before, after)` of each stretch, the
+    last two the times its next samples would have on either side.
+    """
+    out = []
+    for times, values, before, after in patches:
+        for start in range(times[0] // hop * hop, times[-1] + 1, hop):
+            inside = (times >= start) & (times < start + length)
+            whole = before < start and start + length <= after
+            later = start > times[-1] - (length - hop) and start > times[0]
+            if inside.any() and (whole or (keep and not later)):
+                out.append(values[inside].tolist())
+    return out
+
+
+class TestAligned:
+    """Windows from whole multiples of their distance, which dascore has not,
+    against the samples the rule says each holds.
+    """
+
+    @pytest.mark.parametrize("case", range(80))
+    def test_seeded(self, case):
+        """Stretches a gap apart, at steps of whole nanoseconds and not."""
+        rng = np.random.default_rng(case)
+        rate = int(rng.choice([1, 3, 7, 100, 300, 1024]))
+        begin = START - np.timedelta64(int(rng.integers(0, 10**11)), "ns")
+        times = dasrust.get_coord(start=begin, step=(1, rate), shape=(600,))
+        labels = times.values.astype("int64")
+        whole = dasrust.Patch(
+            data=np.arange(600.0)[None],
+            coords={"channel": np.arange(1), "time": times},
+            dims=("channel", "time"),
+        )
+        cuts = np.sort(rng.choice(np.arange(5, 590), 5, replace=False))
+        spans = [(1, cuts[0]), (cuts[1], cuts[2]), (cuts[3], cuts[4])]
+        spans = [(int(a), int(b)) for a, b in spans]
+        apart = [k for k in range(3) if k == 0 or spans[k][0] - spans[k - 1][1] > 2]
+        spans = [spans[k] for k in apart]
+        patches = [whole.select(time=span, samples=True) for span in spans]
+        hop = max(1, int(10**9 * rng.integers(1, 400) / rate / rng.choice([2, 3, 7])))
+        overlap = int(hop * rng.choice([0, 0, 0.5, 2.3, -0.5]))
+        length, keep = hop + overlap, bool(case % 2)
+        stretches = [
+            (labels[a:b], np.arange(a, b), labels[a - 1], labels[b]) for a, b in spans
+        ]
+        want = _held(stretches, hop, length, keep)
+        options = {
+            "length": length / 1e9,
+            "overlap": overlap / 1e9,
+            "keep_partial": keep,
+            "align": True,
+        }
+        given = [patches[k] for k in rng.permutation(len(patches))]
+        run = lambda: RUST.spool(given, [], after=[("merge", "time", options)])  # noqa: E731
+        if not want:
+            with pytest.raises(dasrust.exceptions.ChunkError):
+                run()
+            return
+        _, outputs, _ = run()
+        assert [got["data"][0].tolist() for got in outputs] == want
+
+    def test_stations_share_their_windows(self):
+        """Gaps, and a clock 13 ms late, move no window."""
+        patches = [
+            _seed("IU.S1.00.BHZ", 0, 1000),
+            _seed("IU.S2.00.BHZ", 0, 470),
+            _seed("IU.S2.00.BHZ", 530, 470),
+            _seed("IU.S3.00.BHZ", 0, 1000, late=13_000),
+        ]
+        options = {"length": 1.0, "align": True, "group": "seed_id"}
+        _, outputs, _ = RUST.spool(patches, [], after=[("merge", "time", options)])
+        starts = {}
+        for got in outputs:
+            (code,) = got["coords"]["seed_id"]["values"]
+            times = got["coords"]["time"]["values"]
+            assert len(times) == 100
+            starts.setdefault(code, []).append((times[0] - START) / SECOND_NS)
+        assert starts["IU.S1.00.BHZ"] == list(range(10))
+        assert starts["IU.S2.00.BHZ"] == [0, 1, 2, 3, 6, 7, 8, 9]
+        # (its first window lacks a whole sample at the start)
+        assert starts["IU.S3.00.BHZ"] == [k + 0.003 for k in range(1, 10)]
+
+    @pytest.mark.parametrize("sign", [1.0, -1.0])
+    def test_along_distance(self, sign):
+        """Multiples count from zero, whichever way the labels run."""
+        labels = sign * (np.arange(50) * 0.7 - 10)
+        patch = dasrust.Patch(
+            data=np.arange(50.0), coords={"distance": labels}, dims=("distance",)
+        )
+        after = [("merge", "distance", {"length": 5.0, "align": True})]
+        _, outputs, _ = RUST.spool([patch], [], after=after)
+        want = [
+            np.flatnonzero((sign * labels >= 5 * k) & (sign * labels < 5 * k + 5))
+            for k in range(-2, 5)
+        ]
+        assert [got["data"].tolist() for got in outputs] == [w.tolist() for w in want]
+
+    def test_labels_of_no_step(self):
+        """Are cut by the multiples between them, parts of windows kept."""
+        labels = np.array([3, 4, 7, 11, 12, 19])
+        patch = dasrust.Patch(
+            data=labels * 1.0, coords={"shot": labels}, dims=("shot",)
+        )
+        after = [("merge", "shot", {"length": 5, "align": True})]
+        _, outputs, _ = RUST.spool([patch], [], after=after)
+        held = [got["data"].tolist() for got in outputs]
+        assert held == [[3, 4], [7], [11, 12], [19]]
+
+    def test_refusals(self):
+        """Without a length, and where no stretch holds a whole window."""
+        merge = lambda **options: RUST.spool(  # noqa: E731
+            [_trace(50, 120)], [], after=[("merge", "time", {"align": True} | options)]
+        )
+        with pytest.raises(dasrust.exceptions.ParameterError, match="align needs"):
+            merge()
+        assert merge(length=0.7)[0] == 1
+        with pytest.raises(dasrust.exceptions.ChunkError, match="align") as said:
+            merge(length=1.0)
+        assert "1.0 s" in str(said.value)
+        assert merge(length=1.0, keep_partial=True)[0] == 2
 
 
 def _beside(patch, **coords):

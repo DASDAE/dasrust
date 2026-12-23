@@ -362,6 +362,18 @@ Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `:
 
 Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch` and `::a_max_drift_holds_for_any_members`.
 
+### Windows may start at whole multiples of their distance
+
+`chunk` lays windows from the first sample of each stretch, so those of a record that starts late, or goes on after a gap, begin at other times than another record's. The Rust API plans the same by default. Under `Merge::align` each window starts at a whole multiple of the distance between two windows, counted from zero: along times from 1970-01-01T00:00:00 UTC, so windows of an hour, or of any length that divides a day, start alike on every day of every record. A window that begins before a stretch's first sample is left out, as one that ends after its last is, unless `keep_partial`. Along labels without a step no window can be judged incomplete, so each that holds a sample is kept, as dascore keeps them. It is refused without a length (`Kind::Parameter`), as dascore's own options of windows are.
+
+Tests: `tests/rust_api/test_merge.py::TestAligned::test_seeded`; `tests/rust_api/test_merge.py::TestAligned::test_stations_share_their_windows`; `tests/rust_api/test_merge.py::TestAligned::test_refusals`.
+
+### A concatenation declines what it would convert or stack
+
+`Spool::concatenate` joins members as dascore's does, along a dimension they have, and promotes data of several dtypes as numpy does, but refuses complex data beside those of another dtype (`Kind::Type`). It refuses a dimension no member has (`Error::NeedsDascore`), along which dascore stacks them; and, as a merge does, data in several units (`Error::Unmerged`), which dascore converts under a policy other than "raise", and labels of the dimension in several units (`Error::Unmerged`), or of a coordinate along it (`Kind::CoordMerge`), which dascore converts too. It does not warn that histories differ or that labels join in no order.
+
+Tests: `tests/rust_api/test_concatenate.py::TestDeviations`.
+
 ### A window of single samples runs down a descending dimension
 
 A patch of one sample states no step, so where such patches join others down a descending dimension, the direction is the whole stretch's alone. dascore joins the samples of a window that holds only single ones from the lowest label up and puts the descending labels over them (DASDAE/dascore#1843): `distance` of `[4, 3]`, `[2]` and `[1]` in windows of 2 gives the second window the labels `[2, 1]` and the samples of `[1, 2]`, those of a coordinate along the dimension too. The Python package and the Rust API join them down as the grid runs, the first member's attrs and history that of the top label; such a window's data id is not dascore's. Where a member of the window states its step, or no length is given, all three give the same attrs.
@@ -605,6 +617,34 @@ Test: `tests/rust_api/test_process.py::TestAsDascore::test_ratios_of_signed_samp
 `istft` inverts real spectra, such as the magnitudes of `stft`'s, as complex ones with no imaginary part; dascore drops the imaginary part of their phases, which gives other samples unless a window's length is even and not padded (#55). It refuses (`Kind::Parameter`) windows whose taper has no weight to blend them by, as the two zeros of a Hann window of two samples, where dascore divides by zero and gives NaN. `correlate` leaves the step out of its products, where dascore multiplies it in and divides it out again, so lags of float32 samples past about 1e17 are infinite where dascore's may not be.
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestAsDascore::test_windows_not_as_cut`; `tests/rust_api/test_process.py::TestAsDascore::test_magnitudes_of_odd_windows`; `tests/rust_api/test_process.py::TestAsDascore::test_windows_of_no_weight`.
+
+### `correlate` may keep the lags to a largest one
+
+dascore's `correlate` gives every lag of the records, twice their length. The Rust API does too unless `Correlate::max_lag` is set: then the lags within it on both sides of zero alone are computed and held. They are dascore's cut to them within rounding, not bit for bit, as the transforms are shorter by the lags left out: each lag is within the bound of the full correlation's ("Spectral analyses are within the FFT bound carried through them", below). A largest lag past the record gives every lag.
+
+Tests: `tests/rust_api/test_process.py::TestLargestLag::test_dascores_cut`; `tests/rust_api/test_process.py::TestLargestLag::test_the_sums`.
+
+### A trace that cannot be whitened is NaN alone
+
+`Patch::whiten` gives dascore's samples, within rounding, where every trace holds finite numbers and is not zero throughout. A trace with a sample that is not finite is NaN in both, but in dascore's the others are then held to no water level, as the level is a fraction of the largest amplitude of all, which is no number; the Rust API takes the largest of the traces that are finite. A trace whose transform overflows, as one of float32 samples of 1e36, is NaN and counts for no level either, where dascore's may stay finite. A trace of zeros is NaN too, where dascore's is a spike of its first sample without a `smooth_size`; with a water level it stays zero, as dascore's. Without a `smooth_size` a frequency whose amplitude is exactly zero, as the zero frequency of whole numbers that sum to none, is given an amplitude of one in both, with the sign the transform's own rounding leaves, which may be the other one. With one, a frequency stays zero where the trace has no amplitude in the whole window about it: dascore divides zero by zero there, and the trace is NaN, or raises to one what its transform's rounding leaves. A `smooth_size` too small to span a frequency is refused (`Kind::Parameter`), where dascore's filter fails. Traces along falling labels are whitened as along rising ones, where dascore fails on them. A spectrum, which dascore whitens in place, is refused (`Error::NeedsDascore`).
+
+Tests: `tests/rust_api/test_process.py::TestWhiten`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
+### An image of dispersion states its line, and may be of waves the other way
+
+`Patch::dispersion_phase_shift` gives dascore's image, coordinates, history and id. Each value is within 1e-13 of the image's largest (at most 5.5e-14 measured), and within 5e-7 for float32 data (1e-7 measured), which dascore transforms in float32 and the engine in float64. It has more than dascore's:
+
+- The attrs `line_length`, from the first trace to the last, and `line_spacing`, the median step from one place to the next, both in metres and of the distances from the source where one is given. The image has no distances left to tell them by, and they bound the wavelengths it can hold: twice the spacing, and about the length. An image of one trace has no `line_spacing`, not even one that the patch's own attrs state.
+- `PhaseShift::direction`: `Direction::Decreasing` images waves that travel towards smaller distances, as dascore does of the distances negated, and `Direction::Both` is the mean of the two images. Both cost what one does. The history and the id name a direction only where it is not dascore's.
+
+Its values are others where dascore's are made of rounding:
+
+- A frequency that a trace does not hold counts as zero under `normalize`: one of a size below 16 float64 roundings of the sum of the trace's absolute samples. dascore counts one as zero where its transform gives exactly that, as it does of a constant trace of 400 samples; in one of 722 or 1500 it divides the rounding by its own size and stacks it as if it were a wave.
+- The places are taken from the first trace, so a line that starts at 500 km has the image of the same line from zero. dascore turns the spectra by the distances as they are, which are many cycles, and its values there are off by up to 1e-10 (measured from 100 m/s and up to 50 Hz).
+
+A place that is missing (NaN) or infinite, and a line without a coordinate, are refused (`Kind::Coord`); dascore's image of them is NaN throughout. Times that are not evenly sampled are refused (`Kind::Coord`). dascore transforms them as if every step were the first, or, where the first runs backwards, says that the frequencies are no array. Times given as plain numbers, of which dascore's division fails, are refused in the engine's words, as are fewer than two (`Kind::Parameter`; dascore raises `IndexError`).
+
+Tests: `tests/rust_api/test_process.py::TestDispersion`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `crates/dasrust-core/src/kernels/phase_shift.rs`.
 
 ### Processing leaves some data and units to dascore
 

@@ -3,8 +3,8 @@
 
 use dasrust::{
     Amount, Antialias, Backend, Band, CoordChange, Correlate, Data, Decimate, Detrend, Dft,
-    Differentiate, Dims, Edges, Error, Integrate, Labels, Norm, Normalize, PassFilter, Patch,
-    Resample, Sources, Stalta, Stft, Taper, Trend, Window, same_coords,
+    Differentiate, Dims, Direction, Edges, Error, Integrate, Labels, Norm, Normalize, PassFilter,
+    Patch, PhaseShift, Resample, Sources, Stalta, Stft, Taper, Trend, Whiten, Window, same_coords,
 };
 use dasrust_core::kernels::design;
 use dasrust_core::kernels::filter::Sections;
@@ -40,6 +40,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stft, m)?)?;
     m.add_function(wrap_pyfunction!(istft, m)?)?;
     m.add_function(wrap_pyfunction!(correlate, m)?)?;
+    m.add_function(wrap_pyfunction!(whiten, m)?)?;
+    m.add_function(wrap_pyfunction!(dispersion_phase_shift, m)?)?;
     m.add_function(wrap_pyfunction!(update_coords, m)?)?;
     m.add_function(wrap_pyfunction!(chebyshev, m)?)?;
     m.add_function(wrap_pyfunction!(windowed_sinc, m)?)?;
@@ -504,14 +506,45 @@ fn istft<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
     run(patch, |patch| patch.istft())
 }
 
-/// `patch.correlate(samples=.., lag_dim=.., normalize=.., **sources)`.
+/// `patch.whiten(smooth_size=.., water_level=.., **band)`.
 #[pyfunction]
-#[pyo3(signature = (patch, samples=None, lag_dim=None, normalize=None, **sources))]
+#[pyo3(signature = (patch, smooth_size=None, water_level=None, **band))]
+fn whiten<'py>(
+    patch: &Bound<'py, PyAny>,
+    smooth_size: Option<f64>,
+    water_level: Option<f64>,
+    band: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (dim, corners) = along(band)?;
+    let mut options = Whiten::default();
+    if let Some(size) = smooth_size {
+        options = options.smooth_size(size);
+    }
+    if let Some(level) = water_level {
+        options = options.water_level(level);
+    }
+    if !corners.is_none() {
+        let corners: Vec<f64> = corners.extract()?;
+        options = match corners[..] {
+            [a, b] => options.band([a, b]),
+            [a, b, c, d] => options.band([a, b, c, d]),
+            [a, b, c] => options.band([a, b, c]),
+            _ => return Err(PyValueError::new_err("no band of so many corners")),
+        };
+    }
+    run(patch, |patch| patch.whiten(&dim, &options))
+}
+
+/// `patch.correlate(samples=.., lag_dim=.., normalize=.., **sources)`, and
+/// with the largest lag that only the Rust API takes.
+#[pyfunction]
+#[pyo3(signature = (patch, samples=None, lag_dim=None, normalize=None, max_lag=None, **sources))]
 fn correlate<'py>(
     patch: &Bound<'py, PyAny>,
     samples: Option<bool>,
     lag_dim: Option<&str>,
     normalize: Option<bool>,
+    max_lag: Option<&Bound<'py, PyAny>>,
     sources: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (dim, given) = along(sources)?;
@@ -529,7 +562,59 @@ fn correlate<'py>(
     if let Some(normalize) = normalize {
         options = options.normalize(normalize);
     }
+    if let Some(lag) = max_lag.map(amount_in).transpose()?.flatten() {
+        options = options.max_lag(lag);
+    }
     run(patch, |patch| patch.correlate(&dim, sources, &options))
+}
+
+/// `patch.dispersion_phase_shift(phase_velocities, ..)`, `normalize`
+/// "phase" or None, with the Rust API's `direction`.
+#[pyfunction]
+#[pyo3(signature = (
+    patch, phase_velocities, approx_resolution=None, approx_freq=None, time_dim=None,
+    distance_dim=None, source_distance=None, normalize=Some("phase"), direction=None,
+))]
+#[allow(clippy::too_many_arguments)]
+fn dispersion_phase_shift<'py>(
+    patch: &Bound<'py, PyAny>,
+    phase_velocities: &Bound<'py, PyAny>,
+    approx_resolution: Option<&Bound<'py, PyAny>>,
+    approx_freq: Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
+    time_dim: Option<&str>,
+    distance_dim: Option<&str>,
+    source_distance: Option<&Bound<'py, PyAny>>,
+    normalize: Option<&str>,
+    direction: Option<&str>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let velocities = labels_in(phase_velocities)?;
+    let amount = |given: Option<&Bound<'py, PyAny>>| given.map(amount_in).transpose();
+    let mut options = PhaseShift::default().normalize(normalize.is_some());
+    if let Some(apart) = amount(approx_resolution)?.flatten() {
+        options = options.approx_resolution(apart);
+    }
+    if let Some((low, high)) = approx_freq {
+        let limit = |given| amount_in(given)?.ok_or_else(|| unstated("an open range"));
+        options = options.approx_freq(limit(&low)?, limit(&high)?);
+    }
+    if let Some(dim) = time_dim {
+        options = options.time_dim(dim);
+    }
+    if let Some(dim) = distance_dim {
+        options = options.distance_dim(dim);
+    }
+    if let Some(source) = amount(source_distance)?.flatten() {
+        options = options.source_distance(source);
+    }
+    options = options.direction(match direction {
+        None | Some("increasing") => Direction::Increasing,
+        Some("decreasing") => Direction::Decreasing,
+        Some("both") => Direction::Both,
+        Some(_) => return Err(unstated("another direction")),
+    });
+    run(patch, |patch| {
+        patch.dispersion_phase_shift(&velocities, &options)
+    })
 }
 
 /// An array of one axis: whole numbers, floats, nanoseconds, bools or text.

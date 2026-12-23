@@ -10,6 +10,7 @@ in the last bits, and a filtered sample by `_close`'s bounds.
 
 import functools
 import itertools
+import os
 import re
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 from dascore import patch_function
-from dascore.exceptions import CoordDataError, CoordError, ParameterError
+from dascore.exceptions import CoordDataError, CoordError, ParameterError, UnitError
 from dascore.units import get_quantity as q
 from scipy.interpolate import interp1d
 from scipy.signal import (
@@ -258,6 +259,12 @@ class TestNotchFilter:
         """The shortest lane, one too short, and no lanes."""
         _check(_called("notch_filter", q=2.0, time=20.0), _patch(shape))
         _check(_called("notch_filter", q=2.0, time=0), _patch(shape))
+
+
+def _like(data):
+    """These traces of samples 10 ms apart."""
+    coords = {"distance": np.arange(float(len(data))), "time": _time(data.shape[1])}
+    return dasrust.Patch(data=data, coords=coords, dims=("distance", "time"))
 
 
 def _with(patch, *samples):
@@ -673,7 +680,7 @@ for first, step in ((start, np.timedelta64(10**12, "ns")), (0.0, 1.0)):
 
 
 # Likewise: the lags of one source, as large as the spectra they are made of,
-# and transforms longer than fit.
+# transforms longer than fit, and what transforms of one long trace work in.
 NO_ROOM_FOR_TWO = """
 import resource
 
@@ -696,18 +703,54 @@ def held():
         return int(file.read().split()[0]) * resource.getpagesize()
 
 
-many, long = noise(60_000, 1000), noise(1, 10**6)
+many, long, longer = noise(60_000, 1000), noise(1, 10**6), noise(1, 2**23)
 rust.correlate(noise(80, 1000), distance=None)
-limit = held() + 1_300_000_000
-resource.setrlimit(resource.RLIMIT_AS, (limit, resource.RLIM_INFINITY))
-for call in (
-    lambda: rust.correlate(many, distance=0, samples=True),
-    lambda: rust.stft(long, time=8, samples=True, nfft=150_000_000),
+for room, call in (
+    (1_300_000_000, lambda: rust.correlate(many, distance=0, samples=True)),
+    (1_300_000_000, lambda: rust.stft(long, time=8, samples=True, nfft=150_000_000)),
+    (200_000_000, lambda: rust.whiten(longer, time=None)),
+    (200_000_000, lambda: rust.correlate(longer, distance=0, samples=True, max_lag=0)),
 ):
+    resource.setrlimit(resource.RLIMIT_AS, (held() + room, resource.RLIM_INFINITY))
     try:
         call()
     except MemoryError as error:
         print(error)
+"""
+
+
+# Likewise: an image of few velocities, of spectra larger than it and as large
+# as what they are gathered in.
+NO_ROOM_FOR_SPECTRA = """
+import resource
+
+import numpy as np
+
+import dasrust
+from dasrust import _engine
+
+rust = _engine._rust_api
+coords = {
+    "distance": np.arange(40.0),
+    "time": np.arange(100) * np.timedelta64(10**7, "ns"),
+}
+data = np.random.default_rng(0).normal(size=(40, 100))
+patch = dasrust.Patch(data=data, coords=coords, dims=("distance", "time"))
+rust.dispersion_phase_shift(patch, np.array([100.0, 200.0]))
+with open("/proc/self/statm") as file:
+    held = int(file.read().split()[0]) * resource.getpagesize()
+for room in range(16, 160, 8):
+    limit = held + (room << 20)
+    resource.setrlimit(resource.RLIMIT_AS, (limit, resource.RLIM_INFINITY))
+    try:
+        rust.dispersion_phase_shift(
+            patch, np.array([100.0, 200.0]), approx_resolution=100 / 131072
+        )
+    except MemoryError as error:
+        assert "fit in memory" in str(error)
+        print("refused")
+    else:
+        print("made")
 """
 
 
@@ -1085,14 +1128,17 @@ def _negated(same):
     return lambda got, expected: same(got, -expected)
 
 
-def _transform_met(held, coords):
+def _transform_met(held, coords, before=None):
     """What a transform holds is dascore's but for what docs/deviations.md
     gives: frequencies and lags about zero hold it, what rode a padded
     dimension has no blanks after it, the edges of its cells among them, and
-    the taper of the windows is the same on both halves.
+    the taper of the windows is the same on both halves. A transform there and
+    back, of a patch that had the coordinates `before`, keeps them as they were.
     """
+    before = {name: coord.data_id for name, coord in (before or {}).items()}
     for name in set(held) - set(coords):
-        assert re.fullmatch(r"_(.+)_associated_\1_(start|stop)", name)
+        kept = held[name]["data_id"] == before.get(name) and name.startswith("time_")
+        assert kept or re.fullmatch(r"_(.+)_associated_\1_(start|stop)", name)
         del held[name]
     for name, coord in coords.items():
         got, values = held[name], coord.values
@@ -1107,6 +1153,9 @@ def _transform_met(held, coords):
             numbers = got["values"].astype(values.dtype)
             np.testing.assert_array_equal(numbers, values[: len(numbers)])
             assert all(v != v or not v for v in values[len(numbers) :])
+        elif got["data_id"] == before.get(name):
+            # (which dascore pads and cuts again)
+            np.testing.assert_array_equal(got["values"].astype(values.dtype), values)
         elif name.startswith("_tile_analysis_"):
             np.testing.assert_allclose(got["values"], values, rtol=0, atol=1e-15)
         else:
@@ -1130,6 +1179,63 @@ def _same_ratio(got, expected):
     """Within the bounds of the means over the window reductions."""
     epsilon = np.finfo(expected.dtype).eps
     np.testing.assert_allclose(got, expected, rtol=64 * epsilon, atol=64 * epsilon)
+
+
+def _same_whitened(got, expected):
+    """Within rounding, which a bin much weaker than its trace raises, and
+    NaN where dascore's is.
+    """
+    held = np.isfinite(expected)
+    np.testing.assert_array_equal(np.isfinite(got), held)
+    bound = {np.dtype("f8"): 1e-10, np.dtype("f4"): 2e-3}[expected.dtype]
+    bound *= np.abs(expected[held]).max(initial=0)
+    np.testing.assert_allclose(got[held], expected[held], rtol=0, atol=bound)
+
+
+def _same_floored(got, expected):
+    """As `_same_whitened`; dascore holds to no water level beside a trace
+    that is not finite (docs/deviations.md), and NaN alone is compared there.
+    """
+    np.testing.assert_array_equal(np.isfinite(got), np.isfinite(expected))
+    if np.isfinite(expected).all():
+        _same_whitened(got, expected)
+
+
+def _where_both(same):
+    """The comparison of the samples both give."""
+
+    def made(got, expected):
+        both = np.isfinite(got) & np.isfinite(expected)
+        same(*(np.where(both, held, np.nan) for held in (got, expected)))
+
+    return made
+
+
+def _same_image(got, expected):
+    """Within the bound docs/deviations.md gives of an image, whose traces are
+    transformed in float64: as a part of its largest value, NaN where
+    dascore's is not finite.
+    """
+    finite = np.isfinite(expected)
+    np.testing.assert_array_equal(np.isnan(got), ~finite)
+    bound = 1e-13 if expected.dtype == np.float64 else 5e-7
+    bound = bound * np.abs(expected[finite]).max(initial=0)
+    np.testing.assert_allclose(got[finite], expected[finite], rtol=0, atol=bound)
+
+
+def _of_lines(call):
+    """A call for an image, its own attrs of the line, which dascore's has not
+    (docs/deviations.md), left out.
+    """
+
+    def made(rust, patch):
+        out = call(rust, patch)
+        if rust is not None:
+            for name in LINE:
+                out["attrs"].pop(name, None)
+        return out
+
+    return made
 
 
 def _of_floats(call):
@@ -1287,6 +1393,7 @@ DIMS = (*BOTH, ("time",), BOTH, BOTH[::-1], None, (), "tim")
 NORMS = ("l1", "l2", "max", "bit")
 NAN, INF = float("nan"), float("inf")
 EXACT = np.testing.assert_array_equal
+LINE = ("line_length", "line_spacing")
 FILTERED = {"of": _of_floats}
 HZ, S, MS, M, FT, PERCENT = map(q, ("Hz", "s", "ms", "m", "ft", "percent"))
 # one call or a few of each way a method goes, made on every patch
@@ -1363,6 +1470,26 @@ CALLS = dict(
             *("correlate", _same_transform, {"distance": 2.0}, {"distance": None}),
             *({"time": _time(5).values[1::2]}, {"time": 0.01}),
             lag_dim=(None, "time", "distance"),
+        ),
+        *_calls("whiten", _same_whitened, {"time": None}),
+        *_calls("whiten", _same_whitened, {"distance": None}, smooth_size=(0.1,)),
+        *_calls(
+            *("whiten", _same_whitened, {"time": (5.0, 10.0, 30.0, 40.0)}),
+            {"time": (10.0, 30.0)},
+            {"distance": (0.03, 0.09, 0.16, 0.22)},
+            smooth_size=(0.04, 5.0),
+        ),
+        *_calls(
+            *("whiten", _same_floored, {"time": (5.0, 10.0, 30.0, 40.0)}),
+            {"distance": None},
+            smooth_size=(0.04, 5.0),
+            water_level=(0.05,),
+        ),
+        *_calls(
+            *("dispersion_phase_shift", _same_image, [np.array([90.0, 200, 3e3])]),
+            approx_freq=(None, (5, 40.5)),
+            normalize=("phase", None),
+            of=_of_lines,
         ),
         *_updates(
             numbered_times=_numbered("time"),
@@ -1530,6 +1657,28 @@ GIVEN = dict(
             *({"time": 30 * PERCENT}, {"distance": 30 * PERCENT}),
             lag_dim=(None, "time"),
         ),
+        *_calls(
+            *("whiten", _same_floored, {"time": None}, {"time": (5.0, 10.0, 20.0)}),
+            *({"time": (5.0, 5.01, 30.0, 40.0)}, {"time": (30.0, 10.0)}, {"tim": None}),
+            {"time": (-5.0, 10.0, 60.0, 90.0)},
+            smooth_size=(None, 0, -1.0, 49.0, 51.0),
+            water_level=(None, -0.1, 0.0, 1.0, 1.1),
+        ),
+        *_calls(
+            *("dispersion_phase_shift", _same_image, [np.arange(200, 2000, 300)]),
+            approx_resolution=(None, 0.5, 3, 0, -1.0),
+            approx_freq=((10, 30.5), (0, 10), (10, 5), (10, 50), (20.0, 20.1)),
+            of=_of_lines,
+        ),
+        *_calls(
+            *("dispersion_phase_shift", _same_image, [np.array([100.0])]),
+            *([np.array(v)] for v in ([3.0, 2.0], [2, 2], [0.0, 1.0], [-1, 5])),
+            *({"phase_velocities": np.array([1, 2]), "time_dim": "tim"},),
+            *({"phase_velocities": np.array([1, 2]), "distance_dim": "tim"},),
+            source_distance=(None, 5, 3.3, 10 * FT, 5 * S),
+            normalize=("phase", None),
+            of=_of_lines,
+        ),
         *_updates(
             several=lambda patch: _riders(patch) | _numbered("time")(patch),
             swapped=lambda patch: {
@@ -1563,6 +1712,8 @@ WINDOWS = [
 EVERY = {call.split("(")[0] for call in CALLS}
 CHANGE_UNITS = ("differentiate", "integrate", "stalta", "dft", "stft", "correlate")
 
+UNEVEN = ("uneven", "uneven missing")
+
 
 def _of(*names):
     """How the calls of these methods begin."""
@@ -1584,11 +1735,15 @@ LEAVES = (
         _of(*EVERY - {"dft", "idft", "istft", "update_coords"}),
         COMPLEX,
     ),
-    ("dascore is needed", ValueError, _of(*CHANGE_UNITS), ["celsius", "decibels"]),
+    (
+        *("dascore is needed", ValueError, _of(*CHANGE_UNITS, "whiten")),
+        ["celsius", "decibels"],
+    ),
     *(
         ("dascore is needed", ValueError, _of(name), patches)
         for name, patches in (
             ("correlate", [*COMPLEX, "magnitudes", "amplitudes"]),
+            ("whiten", [*COMPLEX, "magnitudes", "amplitudes", *WINDOWS]),
             ("istft", ["tiles"]),
         )
     ),
@@ -1604,6 +1759,17 @@ LEAVES = (
     # a period of the other sign than the step
     ("invalid number of data points", ValueError, "resample(time=-", PATCHES),
     ("invalid number of data points", ValueError, "resample(time=", ["falling"]),
+    *(
+        (words, kind, _of("dispersion_phase_shift"), patches)
+        for words, kind, patches in (
+            ("two or more samples", ParameterError, _short("time")),
+            (
+                "not evenly sampled",
+                CoordError,
+                [*UNEVEN, "shuffled", "gap", "riders of a gap", "some windows"],
+            ),
+        )
+    ),
     ("not sorted", CoordError, "taper(time", ["shuffled"]),
     ("not sorted", CoordError, "taper(distance", ["shuffled distances"]),
 )
@@ -1612,6 +1778,9 @@ LEAVES = (
 REWORDED = {
     *itertools.product(["idft"], ["cut"]),
     *itertools.product(["istft"], ["cut", "detrended windows"]),
+    *itertools.product(
+        ["dispersion_phase_shift"], ["whole", "tenths", "float32 tenths"]
+    ),
 }
 # given by the Rust API, which transforms no coordinates on the way, fits no
 # samples a line and takes no step along no dimension, where dascore fails in
@@ -1621,19 +1790,30 @@ GIVES = (
     ("correlate", ["falling"], "doesnt match the coordinate"),
     ("correlate", ["(1, 97)", "(2, 1, 97)"], "Sign of step must match sign of"),
     ("correlate", ["magnitudes of windows"], "Incorrect dim"),
+    ("whiten", ["magnitudes", "amplitudes", *WINDOWS], "only one real axis allowed"),
+    ("whiten", ["(0, 97)", "(3, 0)"], "zero-size array to reduction operation"),
     ("differentiate", PATCHES, "tuple index out of range"),
     ("detrend", ["(0, 97)", "(3, 0)"], "slice 0 emits lapack info"),
     ("detrend", ["(0, 97)", "(3, 0)"], "cannot reshape array of size 0"),
 )
 
 
-TRANSFORMS = ("dft", "idft", "stft", "istft", "correlate")
+# whitened by one of the two alone: a trace of zeros by dascore, which makes it
+# a spike, and one of a single number by the Rust API (docs/deviations.md)
+BY_ONE = (
+    ("whiten(time=None)", "flat"),
+    ("whiten(distance=None, smooth_size=0.1)", "int8"),
+)
+
+
+TRANSFORMS = ("dft", "idft", "stft", "istft", "correlate", "whiten")
 # whose answers along times in dascore carry what it cuts off one, and along
 # float32 labels what it rounds: compared with the exact ones, each in a test of
 # its own (docs/deviations.md)
 CUT = {
-    *((name, "thirds") for name in CHANGE_UNITS if name != "stalta"),
+    *((name, "thirds") for name in (*CHANGE_UNITS, "whiten") if name != "stalta"),
     *itertools.product(["pass_filter", "notch_filter", "resample"], ["thirds"]),
+    ("dispersion_phase_shift", "thirds"),
     *itertools.product(["resample"], ["falling", "coarse"]),
     *itertools.product(["interpolate"], ["riders", "distance riders", "taken"]),
     *itertools.product(["interpolate"], ["riders of a gap"]),
@@ -1711,6 +1891,11 @@ def _answers():
     lags = np.pad(lags, ((0, 0), (1, 0)))[..., None]
     check("correlate", both, lags, distance=0, samples=True)
 
+    # a spectrum of ones, transformed back as one over the step
+    bins = np.fft.rfft(data)
+    white = np.fft.irfft(bins / np.abs(bins), 4000) / 0.01
+    check("whiten", both, white, time=None)
+
     # each wave is one frequency of the 40 s, and of each second about its middle
     spectrum, windows = np.zeros((2, 2001), complex), np.zeros((2, 51, 81), complex)
     for trace, bin in enumerate(hertz[:, 0].astype(int)):
@@ -1721,12 +1906,210 @@ def _answers():
     second = {"time": 100, "samples": True, "taper_window": "boxcar"}
     check("stft", wave, windows, part=slice(1, -1), **second)
     check("istft", wave.stft(**second), waves)
+    # four traces, folded to a period of 4 s, the source between them
+    places, velocities = np.abs(np.arange(4) * 2.0 - 3.5), np.array([80.0, 300.0])
+    line = _patch((4, 1000), seed=8)
+    bins = np.arange(8, 40) / 4
+    spectra = line.data @ np.exp(-2j * np.pi * np.outer(np.arange(1000) / 100, bins))
+    cycles = bins * places[:, None, None] / velocities[:, None]
+    image = np.exp(2j * np.pi * cycles) * (spectra / np.abs(spectra))[:, None]
+    asked = {"approx_resolution": 0.25, "approx_freq": (2, 10), "source_distance": 3.5}
+    image = np.abs(image.mean(axis=0))
+    check("dispersion_phase_shift", line, image, velocities, **asked)
     held = {"distance": _labels([0.0, 5.0])}
     check("update_coords", wave, waves, **held)
     return answers
 
 
 ANSWERS = _answers()
+
+
+class TestDispersion:
+    """What `dispersion_phase_shift` has that dascore's has not, and what it
+    refuses in its own words (docs/deviations.md).
+    """
+
+    SPEEDS = np.arange(100.0, 500.0, 5.0)
+
+    def _image(self, patch, **kwargs):
+        return RUST.dispersion_phase_shift(patch, self.SPEEDS, **kwargs)
+
+    @pytest.fixture(scope="class")
+    def passing(self):
+        """A pulse that goes up the line at 200 m/s, and one of a third its
+        size down it at 350 m/s.
+        """
+        times, places = np.arange(400) / 100, np.arange(24)[:, None] * 2.0
+        ahead, back = times - 1 - places / 200, times - 1 - (46 - places) / 350
+        pulses = [np.exp(-((late / 0.02) ** 2)) for late in (ahead, back)]
+        return _patch((24, 400)).new(data=pulses[0] + pulses[1] / 3)
+
+    def test_direction(self, passing):
+        """A wave shows in the image of its own direction; that of both is
+        their mean, and the call says which it was.
+        """
+        kwargs = {"approx_freq": (10, 30)}
+        up, down, both = (
+            self._image(passing, direction=direction, **kwargs)
+            for direction in ("increasing", "decreasing", "both")
+        )
+        for image, speed in ((up, 200.0), (down, 350.0)):
+            found = self.SPEEDS[np.argmax(image["data"].mean(axis=1))]
+            assert abs(found - speed) <= 10
+        np.testing.assert_allclose(
+            both["data"], (up["data"] + down["data"]) / 2, rtol=0, atol=1e-14
+        )
+        turned = passing.update_coords(
+            distance=-np.array(passing.get_array("distance"))
+        )
+        expected = turned.dispersion_phase_shift(self.SPEEDS, **kwargs)
+        _same_image(down["data"], np.asarray(expected.data))
+        dascores = passing.dispersion_phase_shift(self.SPEEDS, **kwargs)
+        assert up["attrs"]["history"] == dascores.attrs.history
+        assert up["attrs"]["data_id"] == dascores.attrs.data_id
+        ids = {image["attrs"]["data_id"] for image in (up, down, both)}
+        assert len(ids) == 3
+        assert "direction='both'" in both["attrs"]["history"][-1]
+
+    @pytest.mark.parametrize(
+        "patch, kwargs, length, spacing",
+        [
+            (NOISE, {}, 12.0, 2.0),
+            (PATCHES["feet"], {}, 12 * 0.3048, 2 * 0.3048),
+            (PATCHES["falling distances"], {}, 36.0, 6.0),
+            (PATCHES["shuffled distances"], {}, 6.0, 1.0),
+            # the source amid the line: each place but one on either side
+            (NOISE, {"source_distance": 6}, 6.0, 2.0),
+            (NOISE.update_coords(distance=np.arange(7) * 0.1), {}, 0.6, 0.1),
+            (PATCHES["(1, 97)"], {}, 0.0, None),
+        ],
+    )
+    def test_the_line(self, patch, kwargs, length, spacing):
+        """Its length and median spacing, in metres."""
+        attrs = self._image(patch, **kwargs)["attrs"]
+        assert attrs["line_length"] == pytest.approx(length)
+        assert attrs.get("line_spacing") == pytest.approx(spacing)
+
+    def test_sides_of_a_source(self):
+        """Places as far from it but for rounding are no steps."""
+        patch = _patch((21, 97)).update_coords(distance=np.arange(21) * 0.1)
+        attrs = self._image(patch, source_distance=1.0)["attrs"]
+        assert attrs["line_spacing"] == pytest.approx(0.1)
+
+    def test_far_sides_of_a_source(self):
+        """The rounding is that of the places, not of how far they are."""
+        for kind, step in (("float64", 0.1), ("float32", 2.0)):
+            labels = (5e5 + 0.1 + np.arange(21) * step).astype(kind)
+            patch = _patch((21, 97)).update_coords(distance=labels)
+            source = 5e5 + 0.1 + 10 * step
+            attrs = self._image(patch, source_distance=source)["attrs"]
+            assert attrs["line_spacing"] == pytest.approx(step, rel=0.03)
+
+    def test_a_trace_far_off(self):
+        """One far trace makes no roundings of the steps of the others."""
+        patch = _patch((4, 97)).update_coords(distance=[0.0, 0.1, 0.2, 1000.0])
+        assert self._image(patch)["attrs"]["line_spacing"] == pytest.approx(0.1)
+
+    def test_no_spacing_of_the_patch(self):
+        """A line of no spacing has none, also where the patch stated one."""
+        patch = PATCHES["(1, 97)"].update_attrs(line_spacing=17.0, line_length=3.0)
+        attrs = self._image(patch)["attrs"]
+        assert "line_spacing" not in attrs
+        assert attrs["line_length"] == 0
+
+    @pytest.mark.parametrize("kind", ["int16", "float32", "float64"])
+    @pytest.mark.parametrize("n", [400, 722, 1009])
+    def test_constant_traces(self, kind, n):
+        """They hold no wave, and the rounding of their spectra is none."""
+        patch = _patch((4, n)).new(data=np.ones((4, n), kind))
+        image = self._image(patch, approx_freq=(1, 40))["data"]
+        assert not image.any()
+
+    def test_where_the_line_starts(self, passing):
+        """The image is that of a line from zero, for any frequencies."""
+        far = passing.update_coords(distance=5e5 + passing.get_array("distance"))
+        near, moved = self._image(passing), self._image(far)
+        np.testing.assert_array_equal(moved["data"], near["data"])
+        some = self._image(far, approx_freq=(25, 30))
+        at = np.isin(
+            near["coords"]["frequency"]["values"], some["coords"]["frequency"]["values"]
+        )
+        _same_image(some["data"], near["data"][:, at])
+
+    @pytest.mark.parametrize("units", ["dimensionless", "m/m", "percent", "s"])
+    def test_units_of_no_length(self, units):
+        """Refused as dascore does; only distances of no unit are metres."""
+        patch = NOISE.set_units(distance=units)
+        rust, python = _both(_called("dispersion_phase_shift", self.SPEEDS), patch)
+        _refused_alike(rust, python)
+        assert isinstance(rust.error, UnitError)
+
+    @pytest.mark.parametrize("place", [np.nan, np.inf, None])
+    def test_missing_places(self, place):
+        """A trace whose place is not known, or a line of no places."""
+        if place is None:
+            coords = {"time": NOISE.get_coord("time")}
+            patch = type(NOISE)(data=NOISE.data, coords=coords, dims=NOISE.dims)
+        else:
+            patch = NOISE.update_coords(distance=[*np.arange(6.0), place])
+        with pytest.raises(CoordError, match="every trace along distance"):
+            self._image(patch)
+
+    def test_refused_where_it_does_not_fit(self):
+        """What it holds on the way is counted: it is refused or made, and
+        the process goes on.
+        """
+        env = os.environ | {"DASRUST_NUM_THREADS": "1"}
+        script = [sys.executable, "-c", NO_ROOM_FOR_SPECTRA]
+        ran = subprocess.run(script, env=env, capture_output=True, text=True)
+        assert ran.returncode == 0, ran.stderr
+        said = ran.stdout.split()
+        assert said == sorted(said, reverse=True)
+        assert set(said) == {"refused", "made"}
+
+    def test_a_step_of_no_whole_nanosecond(self):
+        """The frequencies are those of the step itself."""
+        image = self._image(_labelled(time=_third(40)))
+        got = image["coords"]["frequency"]["values"]
+        np.testing.assert_allclose(got, np.arange(20) * 300 / 40, rtol=1e-15)
+
+    @pytest.mark.parametrize(
+        "patch, kwargs, kind, words",
+        [
+            ("uneven", {}, CoordError, "not evenly sampled"),
+            ("gap", {}, CoordError, "it has no step"),
+            ("(3, 1)", {}, ParameterError, "two or more samples along time"),
+            ("whole", {}, TypeError, "holds no times"),
+            ("attrs", {"approx_resolution": 1e9}, ParameterError, "is not an array"),
+            ("attrs", {"approx_resolution": 1e-12}, MemoryError, "fit in memory"),
+            ("attrs", {"approx_freq": (1 * HZ, 10)}, TypeError, "plain numbers"),
+            ("attrs", {"distance_dim": "time"}, ParameterError, "one dimension"),
+        ],
+    )
+    def test_refusals(self, patch, kwargs, kind, words):
+        """A grid it cannot transform, and numbers it cannot read."""
+        with pytest.raises(kind, match=words):
+            self._image(PATCHES[patch], **kwargs)
+
+    def test_taken_names(self):
+        """A dimension of a name it makes."""
+        patch = PATCHES["(3, 4, 18)"].rename_coords(shot="velocity")
+        call = _called("dispersion_phase_shift", self.SPEEDS)
+        rust, python = _both(call, patch)
+        _refused_alike(rust, python)
+        assert isinstance(rust.error, ParameterError)
+
+    def test_what_rides_the_shots_stays(self):
+        """Coordinates of the lines, and none of the traces or the times."""
+        patch = PATCHES["(3, 4, 18)"].update_coords(
+            source=("shot", np.arange(3) * 5.0),
+            depth=("distance", np.arange(4.0)),
+            size=(("shot", "distance"), np.ones((3, 4))),
+        )
+        call = _of_lines(_called("dispersion_phase_shift", self.SPEEDS))
+        rust, python = _both(call, patch)
+        _assert_same(rust, python, _same_image)
+        assert set(rust.value["coords"]) == {"shot", "source", "velocity", "frequency"}
 
 
 class TestAsDascore:
@@ -1739,6 +2122,13 @@ class TestAsDascore:
         """One call on one patch."""
         shown, name, (call, same) = call, call.split("(")[0], (CALLS | GIVEN)[call]
         rust, python = _both(call, PATCHES[patch])
+        if (name, patch) == ("whiten", "falling"):
+            # as along rising labels, where dascore fails (docs/deviations.md)
+            python = run(call, None, PATCHES[patch].update_coords(time=_time(17)))
+            _refused_alike(rust, python)
+            if python.error is None:
+                same(rust.value["data"], np.asarray(python.value.data))
+            return
         for words, kind, calls, patches in LEAVES:
             if (
                 shown.startswith(calls)
@@ -1758,7 +2148,8 @@ class TestAsDascore:
                     same(rust.value["data"], expected)
                 return
         apart = "time" not in shown and f"{name}(None" not in shown
-        if (name, patch) in CUT and not (apart and name != "correlate"):
+        apart = apart and name not in ("correlate", "dispersion_phase_shift")
+        if (name, patch) in CUT and not apart:
             if python.error is None:
                 assert rust.error is None
                 assert rust.value["dims"] == python.value.dims
@@ -1767,9 +2158,12 @@ class TestAsDascore:
         if same in (_fitted, _resampled_to) and python.error is None:
             same = same(PATCHES[patch], python.value)
         if name in TRANSFORMS and not python.error and not rust.error:
-            _transform_met(rust.value["coords"], python.value.coords.coord_map)
+            before = PATCHES[patch].coords.coord_map if name == "whiten" else None
+            _transform_met(rust.value["coords"], python.value.coords.coord_map, before)
             if name != "correlate" and _turned(PATCHES[patch], python.value):
                 same = _negated(same)
+        if (shown, patch) in BY_ONE:
+            same = _where_both(same)
         _assert_same(rust, python, same)
         if (name, patch) not in REWORDED:
             _refused_alike(rust, python)
@@ -2011,7 +2405,7 @@ class TestAsDascore:
             [sys.executable, "-c", NO_ROOM_FOR_TWO], capture_output=True, text=True
         )
         assert done.returncode == 0, done.stderr
-        assert done.stdout.count("do not fit in memory") == 2
+        assert done.stdout.count("do not fit in memory") == 4
 
     def test_a_dimension_named_twice(self):
         """Refused before its samples are transformed twice."""
@@ -2156,3 +2550,147 @@ class TestAsDascore:
             RUST.stft(long, time=100_000, overlap=99_999, samples=True)
         with pytest.raises(MemoryError, match="do not fit"):
             RUST.correlate(many, distance=None)
+
+
+class TestLargestLag:
+    """`correlate` of the lags to a largest one, which dascore has not:
+    dascore's lags cut to them.
+    """
+
+    @pytest.mark.parametrize(
+        "patch",
+        (
+            *("attrs", "float32", "int16", "transposed", "missing", "flat", "riders"),
+            *("(3, 1)", "(3, 2)", "(3, 4, 18)", "middle", "feet"),
+        ),
+    )
+    @pytest.mark.parametrize("steps", [0, 1, 7, 40, 96, 150, 10_000])
+    @pytest.mark.parametrize("normalize", [False, True])
+    def test_dascores_cut(self, patch, steps, normalize):
+        """Of any length to past the record, whose lags are then all."""
+        patch = PATCHES[patch]
+        given = {"distance": 1, "samples": True, "normalize": normalize}
+        given["lag_dim"] = "time"
+        got = RUST.correlate(patch, max_lag=steps / 100, **given)
+        whole = patch.correlate(**given)
+        lags = whole.get_coord("lag_time")
+        lags = np.round(lags.values / np.timedelta64(10, "ms")).astype(int)
+        cut = whole.select(lag_time=np.abs(lags) <= steps)
+        held = got["coords"]["lag_time"]
+        labels = held["values"] / np.timedelta64(10, "ms")
+        np.testing.assert_array_equal(np.round(labels), lags[np.abs(lags) <= steps])
+        assert (labels == 0).sum() == 1
+        assert got["dims"] == cut.dims
+        _same_transform(got["data"], np.asarray(cut.data))
+
+    def test_the_sums(self):
+        """Within rounding of the products summed, on each side of zero."""
+        _, patch, expected, _ = ANSWERS["correlate"]
+        got = RUST.correlate(patch, distance=0, samples=True, max_lag=0.3)
+        at = expected.shape[1] // 2
+        expected = expected[:, at - 30 : at + 31]
+        bound = 1e-12 * np.abs(expected).max()
+        np.testing.assert_allclose(got["data"], expected, rtol=0, atol=bound)
+
+    @pytest.mark.parametrize("most", [0.05, 50 * MS, 0.0549, 0.05 * (1 - 1e-12)])
+    def test_lengths(self, most):
+        """In seconds or as a length of time, to the whole step within it."""
+        got = RUST.correlate(NOISE, distance=0, samples=True, max_lag=most)
+        assert got["data"].shape == (7, 11, 1)
+        # the attrs tell it apart from the correlation of every lag
+        whole = RUST.correlate(NOISE, distance=0, samples=True)
+        assert "max_lag=" in got["attrs"]["history"][-1]
+        assert "max_lag" not in whole["attrs"]["history"][-1]
+        assert got["attrs"]["data_id"] != whole["attrs"]["data_id"]
+
+    def test_along_distance(self):
+        """In the units of the dimension: 2 m apart."""
+        given = {"time": 3, "samples": True}
+        got = RUST.correlate(NOISE, max_lag=5.0, **given)
+        labels = got["coords"]["lag_distance"]["values"]
+        np.testing.assert_allclose(labels, [-4, -2, 0, 2, 4], rtol=0, atol=1e-12)
+        feet = RUST.correlate(NOISE, max_lag=5 * M, **given)
+        np.testing.assert_array_equal(feet["data"], got["data"])
+
+    @pytest.mark.parametrize("most", [-0.01, float("nan"), -5 * MS])
+    def test_refusals(self, most):
+        """No length."""
+        with pytest.raises(ParameterError, match="max_lag must be zero or more"):
+            RUST.correlate(NOISE, distance=0, samples=True, max_lag=most)
+
+
+class TestWhiten:
+    """What differs from dascore's whitening on purpose."""
+
+    @pytest.mark.parametrize("dtype", FLOATS)
+    @pytest.mark.parametrize("smooth", [None, 4.0])
+    @pytest.mark.parametrize("water", [None, 0.05])
+    def test_a_trace_that_cannot_be_whitened(self, dtype, smooth, water):
+        """Is NaN, and changes no other, where dascore's holds the others to
+        no water level, and makes a dead trace without smoothing a spike.
+        """
+        whole = _patch((5, 400), dtype)
+        patch = _with(whole, (1, 0), ((3, 50), np.nan), ((4, 7), np.inf))
+        given = {"time": (5, 10, 30, 40), "smooth_size": smooth, "water_level": water}
+        got = RUST.whiten(patch, **given)["data"]
+        live = patch.select(distance=np.array([0, 2]), samples=True)
+        expected = np.asarray(live.whiten(**given).data)
+        assert np.isfinite(expected).all()
+        _same_whitened(got[[0, 2]], expected)
+        assert np.isfinite(got[[0, 2]]).all() and np.isnan(got[3:]).all()
+        # which a water level leaves zero, as dascore's
+        lifted = smooth is not None and water is not None
+        assert (got[1] == 0).all() if lifted else np.isnan(got[1]).all()
+
+    def test_a_frequency_the_trace_has_nothing_at(self):
+        """Stays without any where the amplitudes about it are zero too, and
+        the trace is whitened at the others: dascore's fast transform leaves a
+        rounding there, which it raises to one.
+        """
+        data = np.array([[2, 2, 1, 1, -1, 0, -2, -1, 2, 0]], "int16")
+        got = RUST.whiten(_like(data), time=None, smooth_size=5.0)["data"]
+        spectrum, made = np.fft.rfft(data), np.fft.rfft(got * 0.01)
+        np.testing.assert_allclose(made[:, -1], 0, atol=1e-12)
+        phases = spectrum[:, :-1] / np.abs(spectrum[:, :-1])
+        np.testing.assert_allclose(made[:, :-1], phases, atol=1e-12)
+
+    @pytest.mark.parametrize("water", [None, 0.05])
+    def test_a_transform_that_overflows(self, water):
+        """Makes its trace NaN, and counts for no other's water level."""
+        data = np.random.default_rng(42).normal(size=(2, 10_000)).astype("f4")
+        data[0] *= 1e36
+        given = {"time": None, "smooth_size": 5.0, "water_level": water}
+        got = RUST.whiten(_like(data), **given)["data"]
+        assert np.isnan(got[0]).all()
+        alone = RUST.whiten(_like(data[1:]), **given)["data"]
+        assert np.isfinite(alone).all()
+        np.testing.assert_array_equal(got[1:], alone)
+
+    def test_falling_labels(self):
+        """Stay, and the samples are whitened as along rising ones."""
+        falling = PATCHES["falling"]
+        rising = falling.update_coords(time=_time(17))
+        given = {"time": (2.0, 14.0, 30.0, 45.0), "smooth_size": 5.0}
+        got, expected = (RUST.whiten(p, **given) for p in (falling, rising))
+        np.testing.assert_array_equal(got["data"], expected["data"])
+        times = got["coords"]["time"]["values"]
+        np.testing.assert_array_equal(times, falling.get_array("time"))
+
+    def test_a_smoothing_of_no_frequency(self):
+        """Is refused; dascore's filter fails on it."""
+        patch = _like(np.array([[0.0, 1.0]]))
+        with pytest.raises(ParameterError, match="spans no frequency"):
+            RUST.whiten(patch, time=None, smooth_size=1e-322)
+
+    def test_traces_apart(self):
+        """Each trace is whitened alike alone and beside others, without a
+        water level.
+        """
+        patch = _with(_patch((4, 400)), (2, 1e-3))
+        given = {"time": (5, 10, 30, 40), "smooth_size": 2.0}
+        whole = RUST.whiten(patch, **given)["data"]
+        for k in range(4):
+            alone = patch.select(distance=np.array([k]), samples=True)
+            np.testing.assert_array_equal(
+                RUST.whiten(alone, **given)["data"][0], whole[k]
+            )

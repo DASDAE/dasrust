@@ -55,7 +55,6 @@ dasrust = "dasrust.backend"
 python-source = "python"
 module-name = "dasrust._engine"
 manifest-path = "crates/dasrust-py/Cargo.toml"
-# The engine reads the dependency pin from this file at build time.
 include = [
     { path = "docs/follows.toml", format = "sdist" },
     { path = "python/dasrust/borrowed.toml", format = ["sdist", "wheel"] },

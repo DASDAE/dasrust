@@ -1,6 +1,7 @@
 """Pin moves report changed source files without importing or hashing them."""
 
 import importlib.util
+import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -96,7 +97,9 @@ class TestPinChanges:
         assert not sorted(path for path in paths if not (root / path).is_file())
 
     def test_dependency_pins_agree(self):
-        """Optional reader extras require the runtime dependency's release."""
+        """Optional reader extras require the runtime dependency's release,
+        which is the one the engine states it is written against.
+        """
         project = tomllib.loads(
             (SCRIPT.parents[1] / "pyproject.toml").read_text(encoding="utf-8")
         )
@@ -107,6 +110,8 @@ class TestPinChanges:
         assert all(x.url is None and len(x.specifier) == 1 for x in named)
         assert all(next(iter(x.specifier)).operator == "==" for x in named)
         pins = {Version(next(iter(x.specifier)).version) for x in named}
-        assert len(pins) == 1
+        gate = SCRIPT.parents[1] / "crates/dasrust-py/src/io/eligible.rs"
+        stated = re.search(r'const PIN: &str = "(.+)";', gate.read_text("utf-8"))
+        assert pins == {Version(stated[1])}
         pin = pins.pop()
         assert pin.local is None and not pin.is_devrelease

@@ -335,8 +335,9 @@ class TestFill:
 
 
 class TestWarnings:
-    """The warnings of undated files: from dascore's own line; and where they
-    repeat and in what order they come in an update (docs/deviations.md).
+    """The warnings of undated files: dascore's class and text, from the
+    caller's line; and where they repeat and in what order they come in an
+    update (docs/deviations.md).
     """
 
     @staticmethod
@@ -350,7 +351,7 @@ class TestWarnings:
         return [(w.category, str(w.message), w.filename, w.lineno) for w in caught]
 
     def test_where(self, tmp_path):
-        """A scan and a read give dascore's warning from dascore's line."""
+        """A scan and a read give dascore's warnings, from the caller's line."""
         path = _undated(0, 0)(tmp_path / "undated.sgy")
 
         def calls(dc):
@@ -358,8 +359,10 @@ class TestWarnings:
 
         expected = self.given(calls(dascore), "always")
         decoded, _ = counted(lambda: self.given(calls(dasrust), "always"))
+        actual = self.given(calls(dasrust), "always")
         assert expected and decoded
-        assert self.given(calls(dasrust), "always") == expected
+        assert [w[:2] for w in actual] == [w[:2] for w in expected]
+        assert {w[2] for w in actual} == {__file__}
 
     def test_snap_where(self):
         """A native read's snap warning comes from the first frame outside
@@ -376,8 +379,8 @@ class TestWarnings:
         assert self.given(calls(dasrust), "always") == expected
 
     def test_repeats(self, tmp_path):
-        """Repeated scans and reads under the default filter give it from
-        dascore's line, at least as often as dascore's.
+        """Repeated scans and reads under the default filter give dascore's
+        warnings, at least as often as dascore does.
         """
         path = _undated(0, 0)(tmp_path / "undated.sgy")
 
@@ -392,7 +395,7 @@ class TestWarnings:
         expected = self.given(calls(dascore), "default")
         decoded, _ = counted(lambda: self.given(calls(dasrust), "default"))
         actual = self.given(calls(dasrust), "default")
-        assert decoded and {w[2:] for w in actual} == {w[2:] for w in expected}
+        assert decoded and {w[:2] for w in actual} == {w[:2] for w in expected}
         assert len(actual) >= len(expected) > 0
 
     def test_update_order(self, tmp_path):

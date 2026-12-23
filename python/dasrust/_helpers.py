@@ -1,10 +1,14 @@
 """Small Python value checks and local warning/history handling."""
 
+import inspect
 import warnings
 from contextlib import contextmanager
+from pathlib import Path
 
 import dascore
 import numpy as np
+
+_LIBRARIES = tuple(str(Path(x).parent) for x in (inspect.getfile(dascore), __file__))
 
 
 def is_range(value):
@@ -27,6 +31,11 @@ def maybe_add_history_str(attrs, history):
     if history and dascore.get_config().patch_history != "disabled":
         return attrs.update(history=[*attrs.history, history])
     return attrs
+
+
+def warn(message, category):
+    """Warn at the first line outside dascore and dasrust."""
+    warnings.warn(message, category, skip_file_prefixes=_LIBRARIES)
 
 
 @contextmanager

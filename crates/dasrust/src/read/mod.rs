@@ -271,7 +271,7 @@ fn read_as(
             undecoded: undecoded.get(),
         })?;
     let left_out: Vec<_> = (warned.into_iter())
-        .filter_map(|(why, site)| site.is_none().then_some(why))
+        .filter_map(|(why, left_out)| left_out.then_some(why))
         .collect();
     let reader = (name, version.as_str());
     let count = found.patches.len();

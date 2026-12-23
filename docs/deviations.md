@@ -667,11 +667,13 @@ numpy wraps integer arithmetic past its type, silently on arrays and with a Runt
 
 Test: `tests/core/test_deviations.py::TestIntegerOverflow`.
 
-### A native read's warnings repeat under the default filter
+### A native read's warnings come from the caller's line, and repeat
 
-A file a kernel reads gives the warnings dascore's reader would, held while it is read and given afterwards: one Python issued from where Python recorded it, into that module's registry; the SEG-Y kernel's date warning from the line of dascore's `_get_time_from_header` that issues it; a snap warning from the first frame outside dascore and dasrust, where dascore gives its own from the first frame outside dascore (which, for a spool made through its `singledispatch`, is a frame of `functools`). A warning dascore issues through a helper with a `stacklevel` is recorded at the frame that called into the engine, so a filter on dascore's module misses it there. The warnings are held under `catch_warnings`, and each change to the filters makes Python forget what every registry holds, so under the default filter a repeat that dascore's registry would hold back is shown again: nine reads, scans and spool loads of one undated SEG-Y file give its warning 12 times, dascore 5 times. Catching them without changing the filters (at `warnings._showwarnmsg`) would keep the registries, but is not safe across threads or under a `catch_warnings` nested in the held call (the lead, 2026-11-28: keep this logged). Under "always", "error" and "ignore" they agree. One Python issued is given under the module loaded from its file, so a filter on the module that issued it judges it there; a warning issued under another module's name (`warnings.warn_explicit(module=...)`, or code run from a string) is given under its file's module, or none, and a filter on the name it was issued under misses it.
+A file a kernel reads gives the warnings dascore's reader would, with their class and text, at the first line outside dascore and dasrust. dascore gives some of them from a line of its own, as the one of a SEG-Y file with no valid date, so a filter on dascore's module catches them there and not here; one on the text catches both.
 
-Tests: `tests/io/test_segy.py::TestWarnings` (`test_where`, `test_snap_where`, `test_repeats`), `tests/core/test_thread_and_warning_fixes.py::test_a_module_filter_on_a_held_warning`.
+They are held under `catch_warnings` while the file is read and given afterwards, and each change to the filters makes Python forget what it has shown, so under the default filter a repeat that dascore would hold back is shown again: three rounds of a scan, a read and a spool load of one undated SEG-Y file give its warning 12 times, dascore 4 times. Catching them without changing the filters (at `warnings._showwarnmsg`) is not safe across threads or under a `catch_warnings` nested in the held call. Under "always", "error" and "ignore" they agree.
+
+Tests: `tests/io/test_segy.py::TestWarnings` (`test_where`, `test_snap_where`, `test_repeats`).
 
 ### A read of a file failing in two patches names the first patch's error
 

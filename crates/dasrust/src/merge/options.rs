@@ -25,10 +25,10 @@ use crate::process::Amount;
 #[non_exhaustive]
 pub struct Merge {
     /// The widest seam joined, past those `max_shift` joins; None, the
-    /// default, joins none. Along a dimension other than `time` it bridges a
-    /// gap of a sample or more only with a `max_drift` as well: the merged
-    /// patch is spread over the gap, which moves labels by more than the
-    /// fifth of a step that is the default there. Without one the gap stays.
+    /// default, joins none. The merged patch is spread over the gap; where
+    /// that moves a label by more than `max_drift`, the gap stays. So along a
+    /// dimension other than `time` a gap of a sample or more needs a wider
+    /// `max_drift` as well.
     pub tolerance: Option<Tolerance>,
     /// What an attr or coordinate the members disagree on does.
     pub conflict: Conflict,

@@ -368,8 +368,6 @@ As in dascore, with a bound and without:
 - A second merge can drop a sample where steps differ by per cents, as it goes by the labels that the first one moved. Merge all pieces in one call.
 - float32 labels are known to four units in their last place. At 65 km and 0.25 m a channel these are an eighth of a step, so a member's first sample is dropped up to 0.33 steps past the end before it. In the millions they may be whole steps: samples that two patches hold may come out twice, and labels be moved by a step or more.
 
-`Spool::label_shifts` gives how far labels were moved, as the `shift` of dascore's chunk plan does of each member.
-
 Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch`, `::a_max_drift_holds_for_any_members`, `::sections_of_other_spacings_stay_apart`, `::merging_again_keeps_every_channel_once`, `::channels_held_twice_are_kept_once_where_spacings_differ`, `::a_bound_loses_no_sample` and `::a_tolerance_needs_a_max_drift_along_a_cable`; `crates/dasrust/tests/merge_random.rs`.
 
 ### Windows may start at whole multiples of their distance

@@ -504,14 +504,16 @@ fn istft<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
     run(patch, |patch| patch.istft())
 }
 
-/// `patch.correlate(samples=.., lag_dim=.., normalize=.., **sources)`.
+/// `patch.correlate(samples=.., lag_dim=.., normalize=.., **sources)`, and
+/// with the largest lag that only the Rust API takes.
 #[pyfunction]
-#[pyo3(signature = (patch, samples=None, lag_dim=None, normalize=None, **sources))]
+#[pyo3(signature = (patch, samples=None, lag_dim=None, normalize=None, max_lag=None, **sources))]
 fn correlate<'py>(
     patch: &Bound<'py, PyAny>,
     samples: Option<bool>,
     lag_dim: Option<&str>,
     normalize: Option<bool>,
+    max_lag: Option<&Bound<'py, PyAny>>,
     sources: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (dim, given) = along(sources)?;
@@ -528,6 +530,9 @@ fn correlate<'py>(
     }
     if let Some(normalize) = normalize {
         options = options.normalize(normalize);
+    }
+    if let Some(lag) = max_lag.map(amount_in).transpose()?.flatten() {
+        options = options.max_lag(lag);
     }
     run(patch, |patch| patch.correlate(&dim, sources, &options))
 }

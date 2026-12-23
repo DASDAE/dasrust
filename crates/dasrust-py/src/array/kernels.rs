@@ -1018,6 +1018,7 @@ fn correlate_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
         source_axis: item("source_axis")?.extract()?,
         pad: (before + pad.0, after + pad.1),
         length,
+        most: None,
         sources,
         normalize: plan.get_item("energy")?.is_some(),
         step: dft.get_item("step")?.expect("a step").extract()?,

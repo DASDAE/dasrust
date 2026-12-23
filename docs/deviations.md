@@ -606,6 +606,12 @@ Test: `tests/rust_api/test_process.py::TestAsDascore::test_ratios_of_signed_samp
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestAsDascore::test_windows_not_as_cut`; `tests/rust_api/test_process.py::TestAsDascore::test_magnitudes_of_odd_windows`; `tests/rust_api/test_process.py::TestAsDascore::test_windows_of_no_weight`.
 
+### `correlate` may keep the lags to a largest one
+
+dascore's `correlate` gives every lag of the records, twice their length. The Rust API does too unless `Correlate::max_lag` is set: then the lags within it on both sides of zero alone are computed and held. They are dascore's cut to them within rounding, not bit for bit, as the transforms are shorter by the lags left out: each lag is within the bound of the full correlation's ("Spectral analyses are within the FFT bound carried through them", below). A largest lag past the record gives every lag.
+
+Tests: `tests/rust_api/test_process.py::TestLargestLag::test_dascores_cut`; `tests/rust_api/test_process.py::TestLargestLag::test_the_sums`.
+
 ### Processing leaves some data and units to dascore
 
 `Data` of times and text is refused (`Kind::Type`), and so are complex samples but by `dft`, `idft` and `istft`: dascore filters complex data too. A limit in units the units core leaves to pint, those of an offset or a logarithm such as `°C` and `dB`, is refused as `Error::NeedsDascore`, and so are the methods that change the units of data in them, such as `integrate` and `dft`.

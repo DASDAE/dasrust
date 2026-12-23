@@ -2156,3 +2156,70 @@ class TestAsDascore:
             RUST.stft(long, time=100_000, overlap=99_999, samples=True)
         with pytest.raises(MemoryError, match="do not fit"):
             RUST.correlate(many, distance=None)
+
+
+class TestLargestLag:
+    """`correlate` of the lags to a largest one, which dascore has not:
+    dascore's lags cut to them.
+    """
+
+    @pytest.mark.parametrize(
+        "patch",
+        (
+            *("attrs", "float32", "int16", "transposed", "missing", "flat", "riders"),
+            *("(3, 1)", "(3, 2)", "(3, 4, 18)", "middle", "feet"),
+        ),
+    )
+    @pytest.mark.parametrize("steps", [0, 1, 7, 40, 96, 150, 10_000])
+    @pytest.mark.parametrize("normalize", [False, True])
+    def test_dascores_cut(self, patch, steps, normalize):
+        """Of any length to past the record, whose lags are then all."""
+        patch = PATCHES[patch]
+        given = {"distance": 1, "samples": True, "normalize": normalize}
+        given["lag_dim"] = "time"
+        got = RUST.correlate(patch, max_lag=steps / 100, **given)
+        whole = patch.correlate(**given)
+        lags = whole.get_coord("lag_time")
+        lags = np.round(lags.values / np.timedelta64(10, "ms")).astype(int)
+        cut = whole.select(lag_time=np.abs(lags) <= steps)
+        held = got["coords"]["lag_time"]
+        labels = held["values"] / np.timedelta64(10, "ms")
+        np.testing.assert_array_equal(np.round(labels), lags[np.abs(lags) <= steps])
+        assert (labels == 0).sum() == 1
+        assert got["dims"] == cut.dims
+        _same_transform(got["data"], np.asarray(cut.data))
+
+    def test_the_sums(self):
+        """Within rounding of the products summed, on each side of zero."""
+        _, patch, expected, _ = ANSWERS["correlate"]
+        got = RUST.correlate(patch, distance=0, samples=True, max_lag=0.3)
+        at = expected.shape[1] // 2
+        expected = expected[:, at - 30 : at + 31]
+        bound = 1e-12 * np.abs(expected).max()
+        np.testing.assert_allclose(got["data"], expected, rtol=0, atol=bound)
+
+    @pytest.mark.parametrize("most", [0.05, 50 * MS, 0.0549, 0.05 * (1 - 1e-12)])
+    def test_lengths(self, most):
+        """In seconds or as a length of time, to the whole step within it."""
+        got = RUST.correlate(NOISE, distance=0, samples=True, max_lag=most)
+        assert got["data"].shape == (7, 11, 1)
+        # the attrs tell it apart from the correlation of every lag
+        whole = RUST.correlate(NOISE, distance=0, samples=True)
+        assert "max_lag=" in got["attrs"]["history"][-1]
+        assert "max_lag" not in whole["attrs"]["history"][-1]
+        assert got["attrs"]["data_id"] != whole["attrs"]["data_id"]
+
+    def test_along_distance(self):
+        """In the units of the dimension: 2 m apart."""
+        given = {"time": 3, "samples": True}
+        got = RUST.correlate(NOISE, max_lag=5.0, **given)
+        labels = got["coords"]["lag_distance"]["values"]
+        np.testing.assert_allclose(labels, [-4, -2, 0, 2, 4], rtol=0, atol=1e-12)
+        feet = RUST.correlate(NOISE, max_lag=5 * M, **given)
+        np.testing.assert_array_equal(feet["data"], got["data"])
+
+    @pytest.mark.parametrize("most", [-0.01, float("nan"), -5 * MS])
+    def test_refusals(self, most):
+        """No length."""
+        with pytest.raises(ParameterError, match="max_lag must be zero or more"):
+            RUST.correlate(NOISE, distance=0, samples=True, max_lag=most)

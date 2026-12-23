@@ -60,12 +60,13 @@ impl From<Labels> for Sources {
 
 /// The options of `Patch::correlate`, dascore's defaults by `Default`. Its
 /// `other`, a second patch to correlate with, is not offered.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct Correlate {
     samples: bool,
     lag_dim: Option<String>,
     normalize: bool,
+    max_lag: Option<Amount>,
 }
 
 impl Correlate {
@@ -87,6 +88,15 @@ impl Correlate {
     /// traces' energies, so that none is past one.
     pub fn normalize(mut self, normalize: bool) -> Correlate {
         self.normalize = normalize;
+        self
+    }
+
+    /// The largest lag, on either side of zero, that is computed and kept:
+    /// in seconds along times, else in the units of the dimension. dascore
+    /// keeps every lag. The transforms are shorter by the lags left out, so
+    /// those kept are within rounding of the same lags among all.
+    pub fn max_lag(mut self, lag: impl Into<Amount>) -> Correlate {
+        self.max_lag = Some(lag.into());
         self
     }
 }
@@ -150,30 +160,47 @@ impl Patch {
         let axis = held.axis(lag)?;
         let samples = held.coord(lag)?.length()?;
         let length = fast_length((2 * samples).saturating_sub(1));
+        let step = steps(held, std::slice::from_ref(lag))?[0].as_f64();
+        let most = match &options.max_lag {
+            Some(most) => {
+                let given = converted(numbers(held.coord(lag)?, lag)?, lag, most)?.float();
+                Some(whole_steps(given, step).ok_or_else(|| {
+                    let message = format!("max_lag must be zero or more, not {}.", most.shown());
+                    refused(Kind::Parameter, message)
+                })?)
+            }
+            None => None,
+        };
         let (index, labels) = chosen(held, dim, &sources, stated, options.samples)?;
-        let coords = lagged(held, dim, lag, length, labels)?;
+        let kept = most.map_or(length, |most| length.min(2 * most + 1));
+        let coords = lagged(held, dim, lag, kept, labels)?;
         let attrs = self.lagged_attrs(lag, options.normalize)?;
         let op = Lags {
             axis,
             source_axis,
             pad: (0, length - samples),
             length,
+            most,
             sources: index,
             normalize: options.normalize,
-            step: steps(held, std::slice::from_ref(lag))?[0].as_f64(),
+            step,
             scale: 1.0,
         };
         let made = dtype_of(self.data().float()?);
         let traces = self.shape().iter().product::<usize>() / samples.max(1);
         // the spectra, at the length the kernel transforms at
-        let bins = transform_length((2 * samples).saturating_sub(1)) / 2 + 1;
+        let reach = samples.saturating_sub(1);
+        let reach = most.map_or(reach, |most| most.min(reach));
+        let bins = transform_length(samples + reach) / 2 + 1;
         roomy(&op.shape(self.shape()), 1, traces * 2 * bins)?;
         let lag_dim = options.lag_dim.as_deref().map_or(Arg::Null, Arg::from);
+        let max_lag = Arg::from(options.max_lag.as_ref());
         let call = Call::new("correlate", "1.3")
             .given(dim, given)
             .option("samples", options.samples, false)
             .option("lag_dim", lag_dim, Arg::Null)
-            .option("normalize", options.normalize, false);
+            .option("normalize", options.normalize, false)
+            .option("max_lag", max_lag, Arg::Null);
         self.processed(&attrs, coords, &call, made, move |data| {
             let (dense, float) = data.floats()?;
             let out = by_float!(float, T => {
@@ -315,8 +342,19 @@ fn timed(coord: &NumericCoord, value: Num) -> Result<Num> {
     })
 }
 
-/// The coordinates of the lags along `lag`, as many as the padded traces
-/// have samples, and of the sources along `dim`.
+/// The whole steps within a length, one a rounding short of a whole number
+/// of them as that number; None of a negative length or of NaN.
+fn whole_steps(length: f64, step: f64) -> Option<usize> {
+    let steps = length / step.abs();
+    let near = steps.round();
+    let whole = (steps - near).abs() <= 1e-9 * near.max(1.0);
+    let steps = if whole { near } else { steps.floor() };
+    // (no more than twice of them can be counted)
+    (length >= 0.0).then_some(steps.min(1e15) as usize)
+}
+
+/// The coordinates of `length` lags along `lag` and of the sources along
+/// `dim`.
 fn lagged(
     coords: &CoordManager,
     dim: &str,

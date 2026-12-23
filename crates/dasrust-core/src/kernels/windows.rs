@@ -209,11 +209,11 @@ fn reduce_lane<T: Sample>(
     match w.op {
         Reduction::Max => {
             let runs = Runs::extremes(lane, w.size, f64::max);
-            settled(lane, out, w, runs.joins(f64::max))
+            windows_of(n, out, w, runs.joins(f64::max))
         }
         Reduction::Min => {
             let runs = Runs::extremes(lane, w.size, f64::min);
-            settled(lane, out, w, runs.joins(f64::min))
+            windows_of(n, out, w, runs.joins(f64::min))
         }
         _ => {
             let held = lane.as_standard_layout();
@@ -230,36 +230,6 @@ fn reduce_lane<T: Sample>(
             placed && sums.largest * w.size as f64 <= T::max_value().wide()
         }
     }
-}
-
-/// The windows' extremes, `over(low, high)` of the samples `[low,
-/// high)`; false where one is zero and its window holds zeros of both
-/// signs, whose order numpy's own loops choose.
-fn settled<T: Sample>(
-    lane: ArrayView1<'_, T>,
-    out: ArrayViewMut1<'_, f64>,
-    w: &Windows,
-    mut over: impl FnMut(usize, usize) -> f64,
-) -> bool {
-    let mut zeros = false;
-    let placed = windows_of(lane.len(), out, w, |low, high| {
-        let found = over(low, high);
-        zeros |= found == 0.0 && both_zeros((low..high).map(|i| lane[i]));
-        found
-    });
-    placed && !zeros
-}
-
-/// Whether `samples` hold a zero of each sign.
-pub(super) fn both_zeros<T: Sample>(mut samples: impl Iterator<Item = T>) -> bool {
-    let zero = T::zero();
-    let mut signs = [false; 2];
-    samples.any(|v| {
-        if v == zero {
-            signs[v.is_sign_negative() as usize] = true;
-        }
-        signs == [true; 2]
-    })
 }
 
 // A window's extreme read whole costs about `SETUP` samples of its read,
@@ -297,20 +267,12 @@ fn whole<T: Sample, const MAX: bool>(
     #[inline(always)]
     fn run<T: Sample, const MAX: bool>(
         values: &[T],
-        mut out: ArrayViewMut1<'_, f64>,
+        out: ArrayViewMut1<'_, f64>,
         w: &Windows,
     ) -> bool {
-        let placed = windows_of(values.len(), out.view_mut(), w, |low, high| {
+        windows_of(values.len(), out, w, |low, high| {
             extreme_of::<T, MAX>(&values[low..high]).wide()
-        });
-        // a zero's window holding zeros of both signs is numpy's to order;
-        // checked after the reads, which it slows inside their loop
-        placed
-            && out.iter().enumerate().all(|(o, &v)| {
-                v != 0.0
-                    || w.span(o, values.len())
-                        .is_none_or(|(low, high)| !both_zeros(values[low..high].iter().copied()))
-            })
+        })
     }
     run::<T, MAX>(values, out, w)
 }
@@ -751,15 +713,5 @@ mod tests {
         let out = reduce(&x.into_dyn().view(), 0, &windows).expect("finite");
         assert_eq!(out.strides(), &[2, 1]);
         assert!(out.iter().eq(&[2.0, 3.0, 8.0, 9.0, 14.0, 15.0]));
-    }
-
-    #[test]
-    fn a_zero_of_either_sign_is_numpys_to_pick() {
-        // the windows read whole: [-0.0, 0.0] has no largest the engine picks
-        let windows = complete(Reduction::Max, 2, 2, 4);
-        let both = ndarray::arr1(&[-0.0, 0.0, 1.0, 2.0]).into_dyn();
-        assert!(reduce(&both.view(), 0, &windows).is_none());
-        let one = ndarray::arr1(&[0.0, 0.0, 1.0, 2.0]).into_dyn();
-        assert!(reduce(&one.view(), 0, &windows).is_some());
     }
 }

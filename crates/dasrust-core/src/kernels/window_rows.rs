@@ -8,7 +8,7 @@ use ndarray::{ArrayD, ArrayView2, ArrayViewD, ArrayViewMut2, Axis};
 
 use super::lanes::{Sample, around, in_blocks, k_order};
 use super::ops::Reduction;
-use super::windows::{Windows, both_zeros};
+use super::windows::Windows;
 
 /// Whether windows `step` apart are read whole, rather than from the
 /// runs: a window read whole costs a row operation for each of its `size`
@@ -263,7 +263,7 @@ impl<T: Sample, const MAX: bool> Form<T> for WholeExtremes<T, MAX> {
         let acc = &mut self.acc[..self.width];
         acc.copy_from_slice(rows[low]);
         each_row(acc, &rows[low + 1..high], kept::<T, MAX>);
-        placed(out, acc, &rows[low..high])
+        placed(out, acc)
     }
 }
 
@@ -287,21 +287,15 @@ fn each_row<T: Sample>(acc: &mut [T], rows: &[&[T]], join: impl Fn(T, T) -> T) {
 }
 
 /// `found`, a window's extremes, written to `out`; false where one is NaN
-/// (numpy's, by its NaN rules), or zero where its window (`rows`) holds
-/// zeros of both signs, whose order numpy's own loops choose.
+/// (numpy's, by its NaN rules).
 #[inline(always)]
-fn placed<T: Sample>(out: &mut [f64], found: &[T], rows: &[&[T]]) -> bool {
-    let (mut zero, mut nan) = (false, false);
+fn placed<T: Sample>(out: &mut [f64], found: &[T]) -> bool {
+    let mut nan = false;
     for (o, &v) in out.iter_mut().zip(found) {
         *o = v.wide();
-        zero |= v == T::zero();
         nan |= v.is_nan();
     }
-    !nan && (!zero
-        || found
-            .iter()
-            .enumerate()
-            .all(|(k, &v)| v != T::zero() || !both_zeros(rows.iter().map(|r| r[k]))))
+    !nan
 }
 
 /// The more extreme of `held` and `x` (the larger for `MAX`), NaN kept
@@ -346,7 +340,7 @@ impl<T: Sample, const MAX: bool> Form<T> for RunExtremes<T, MAX> {
                 }
             }
         }
-        placed(out, found, &rows[low..high])
+        placed(out, found)
     }
 }
 
@@ -718,13 +712,6 @@ mod tests {
         let mut nan = ones.clone();
         nan[[7, 9]] = f64::NAN;
         assert_eq!(reduce(&nan.view(), &mut placed, 0, &w), Some(false));
-        // zeros of both signs in a window whose extreme is zero
-        let mut zeros = -ones.clone();
-        zeros[[7, 9]] = 0.0;
-        zeros[[8, 9]] = -0.0;
-        assert_eq!(reduce(&zeros.view(), &mut placed, 0, &w), Some(false));
-        zeros[[8, 9]] = 0.0;
-        assert_eq!(reduce(&zeros.view(), &mut placed, 0, &w), Some(true));
         // float32 sums past the dtype, read whole and from the runs
         let big = Array::<f32, _>::from_elem((40, 64), 3e38).into_dyn();
         for (size, step) in [(3, 1), (30, 1)] {

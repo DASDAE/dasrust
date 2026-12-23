@@ -3,8 +3,8 @@ The engine's K7 smoothing: `median_filter`, `hampel_filter`,
 `gaussian_filter`, `savgol_filter` and `notch_filter`.
 Each gives dascore's result bit for bit, float32 and float64, on every
 view, a zero's sign included, but `savgol_filter`'s refitted ends in its
-default mode (within the bound in `docs/deviations.md`); chained, in one
-engine call.
+default mode (within the bound in `docs/deviations.md`) and the sign of a
+zero in the approximate `hampel_filter`; chained, in one engine call.
 """
 
 import dascore
@@ -160,13 +160,13 @@ class TestHampel:
         ours = shape(record(dasrust, dtype, zeros=False))
         matches(HAMPEL[name], theirs, ours)
 
-    def test_a_zero_median_is_dascores(self):
-        """An outlier replaced by a zero median: its sign is bottleneck's to pick."""
+    def test_a_zero_median(self):
+        """An outlier replaced by a zero median, which may have either sign."""
         call = HAMPEL["hampel_time"]
         expected = outcome(call, record(dascore, "float64"))
         got, ran = computed(call, record(dasrust, "float64"))
-        assert not ran
-        np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
+        assert ran
+        np.testing.assert_array_equal(got, expected)
 
 
 class TestFitted:

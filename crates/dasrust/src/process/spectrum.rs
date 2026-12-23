@@ -28,7 +28,7 @@ use super::grown::{about_zero, extended, extra};
 use super::rate::{Spaced, even, seconds, spaced};
 use super::units::pints;
 use super::{PLACED, by_float, refused};
-use crate::attrs::{Attrs, Value};
+use crate::attrs::{Attrs, COMPLEX, Value};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::{Data, dtype_of};
 use crate::error::Result;
@@ -106,6 +106,14 @@ fn parked(dim: &str, name: &str) -> String {
 /// Where the labels of a dimension wait while it is padded.
 fn unpadded(dim: &str) -> String {
     format!("_{dim}_unpadded")
+}
+
+/// What `dft` notes of the samples until they are back.
+const NOTES: [&str; 4] = ["_pre_dft_data_type", COMPLEX, "_dft_output", "_dft_padded"];
+
+/// Whether a dimension is transformed still.
+fn spectral_still(coords: &CoordManager) -> bool {
+    coords.dims.iter().any(|dim| dim.starts_with("ft_"))
 }
 
 impl Patch {
@@ -203,13 +211,13 @@ impl Patch {
 
     /// The inverse of `dft` (`Patch.idft`), along the dimensions named, as
     /// `time` or as `ft_time`, or with `Dims::All` along every one
-    /// transformed: its labels, what rode them, its data type and units
-    /// given back, and its padding taken off. The samples are real where a
-    /// transform was one-sided, and complex otherwise, as of a dimension of
-    /// one sample. The frequencies must be those `dft` gave. Samples once
-    /// real are no more so while another dimension is transformed, so a
-    /// one-sided transform is the last to be inverted, or inverted with the
-    /// others.
+    /// transformed: its labels, what rode them and its units given back, its
+    /// data type with the last of them, and its padding taken off. The
+    /// samples are real where a transform was one-sided, and complex
+    /// otherwise, as of a dimension of one sample. The frequencies must be
+    /// those `dft` gave. Samples once real are no more so while another
+    /// dimension is transformed, so a one-sided transform is the last to be
+    /// inverted, or inverted with the others.
     pub fn idft(&self, dims: impl Into<Dims>) -> Result<Patch> {
         let (given, held) = (dims.into(), self.coords());
         let call = Call::new("idft", "1.1").option("dim", given.arg(), Arg::Null);
@@ -252,6 +260,14 @@ impl Patch {
         if let Some(real) = &real {
             whole(held, real, &dims)?;
         }
+        if let (Some(real), Some(_)) = (&real, self.attrs().get(COMPLEX)) {
+            let message = format!(
+                "{real} holds no frequencies below zero, and the samples along {} are complex, \
+                 which need them: idft takes a spectrum as dft gave it.",
+                inverse(real)
+            );
+            return Err(refused(Kind::CoordData, message));
+        }
         let news: Vec<String> = dims.iter().map(|dim| inverse(dim)).collect();
         let mut step = 1.0;
         for ((dim, new), size) in dims.iter().zip(&news).zip(&sizes) {
@@ -274,10 +290,12 @@ impl Patch {
             ops.push((held.axis(dim)?, op));
         }
         let mut attrs = self.attrs_along(dims.iter(), false)?;
-        if let Some(kind) = attrs.get("_pre_dft_data_type").cloned() {
-            attrs = attrs.restated("data_type", kind);
+        if !spectral_still(&coords) {
+            if let Some(kind) = attrs.get(NOTES[0]).cloned() {
+                attrs = attrs.restated("data_type", kind);
+            }
+            attrs = attrs.without(&NOTES);
         }
-        let attrs = attrs.without(&["_pre_dft_data_type", "_dft_output", "_dft_padded"]);
         let made = match ops.is_empty() {
             true => float,
             false => float_after(float.complex(), &ops),
@@ -291,11 +309,18 @@ impl Patch {
         })
     }
 
-    /// The attrs of a spectrum along these dimensions (`_get_dft_attrs`).
+    /// The attrs of a spectrum along these dimensions (`_get_dft_attrs`);
+    /// the first transform notes what the samples were.
     fn spectral_attrs(&self, dims: &[String]) -> Result<Attrs> {
         let mut attrs = self.attrs_along(dims.iter(), false)?;
-        if let Some(kind) = attrs.get("data_type").cloned() {
-            attrs = attrs.noted("_pre_dft_data_type", kind);
+        if !spectral_still(self.coords()) {
+            attrs = attrs.without(&[COMPLEX]);
+            if let Some(kind) = attrs.get("data_type").cloned() {
+                attrs = attrs.noted(NOTES[0], kind);
+            }
+            if self.data().number()?.is_complex() {
+                attrs = attrs.noted(COMPLEX, true.into());
+            }
         }
         let attrs = attrs.restated("data_type", "fourier_transform".into());
         Ok(attrs.noted("_dft_output", "FFT".into()))

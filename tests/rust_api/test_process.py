@@ -19,7 +19,13 @@ from fractions import Fraction
 import numpy as np
 import pytest
 from dascore import patch_function
-from dascore.exceptions import CoordDataError, CoordError, ParameterError, UnitError
+from dascore.exceptions import (
+    CoordDataError,
+    CoordError,
+    ParameterError,
+    PatchCoordinateError,
+    UnitError,
+)
 from dascore.units import get_quantity as q
 from scipy.interpolate import interp1d
 from scipy.signal import (
@@ -57,13 +63,46 @@ def _close(bound, single=2e-7):
     return same
 
 
+def _in_units(patch, made):
+    """What dascore made of a patch, its dimensions in the units they were in
+    (docs/deviations.md, DASDAE/dasrust#28).
+    """
+    units = {dim: patch.get_coord(dim).units for dim in made.dims}
+    units = {k: v for k, v in units.items() if made.get_coord(k).units != v}
+    held = made.attrs
+    out = made.set_units(**units) if units else made
+    return out.update_attrs(history=held.history, data_id=held.data_id)
+
+
+def _at_the_mean(patch, made):
+    """What dascore made of a definite integral, a dimension of whole numbers
+    at their mean where that is none, which dascore cuts to one
+    (docs/deviations.md, DASDAE/dasrust#34).
+    """
+    means = {}
+    for dim, (length, *_) in patch.coord_shapes.items():
+        labels = np.asarray(patch.get_array(dim)) if dim in patch.dims else None
+        if labels is None or labels.dtype.kind not in "iu" or length < 2:
+            continue
+        mean = Fraction(sum(map(int, labels)), length)
+        if made.coord_shapes[dim] == (1,) and mean.denominator > 1:
+            units = made.get_coord(dim).units
+            means[dim] = dasrust.get_coord(data=np.array([float(mean)]), units=units)
+    held = made.attrs
+    out = made.update_coords(**means) if means else made
+    return out.update_attrs(history=held.history, data_id=held.data_id)
+
+
 def _called(name, *args, **kwargs):
     """A call of one method for `_both`."""
 
     def call(rust, patch):
-        if rust is None:
-            return getattr(patch, name)(*args, **kwargs)
-        return getattr(rust, name)(patch, *args, **kwargs)
+        if rust is not None:
+            return getattr(rust, name)(patch, *args, **kwargs)
+        out = getattr(patch, name)(*args, **kwargs)
+        if name in ("interpolate", "resample"):
+            return _in_units(patch, out)
+        return _at_the_mean(patch, out) if kwargs.get("definite") else out
 
     return call
 
@@ -430,8 +469,65 @@ class TestCalculus:
     )
     KINDS = ("velocity", "strain_rate", "displacement", "acceleration", "", "phase")
 
+    @pytest.mark.parametrize(
+        "labels, mean",
+        [
+            (np.arange(4), 1.5),
+            (np.arange(4, dtype="int8"), 1.5),
+            (np.array([-3, -2]), -2.5),
+            (np.array([1, 2, 4], "uint16"), 7 / 3),
+            (np.arange(5), 2),
+            (np.arange(5, dtype="int16"), 2),
+            (2**62 + np.arange(3), 2**62 + 1),
+        ],
+    )
+    def test_the_mean_of_whole_labels(self, labels, mean):
+        """Is the label a definite integral leaves, a whole number of their
+        dtype or between two of them (docs/deviations.md, DASDAE/dasrust#34).
+        """
+        labels = np.asarray(labels)
+        patch = _patch((2, len(labels))).update_coords(time=labels)
+        got = RUST.integrate(patch, "time", definite=True)["coords"]
+        whole = isinstance(mean, int)
+        assert got["time"]["values"].dtype == (labels.dtype if whole else "float64")
+        assert got["time"]["values"].tolist() == [mean]
+        for end, value in (("min", labels.min()), ("max", labels.max())):
+            held = got[f"pre_integrate_time_{end}"]["values"]
+            assert (held.dtype, held.tolist()) == (labels.dtype, [value])
+
+    @pytest.mark.parametrize("kind", ["datetime64", "timedelta64"])
+    @pytest.mark.parametrize(
+        "ticks, unit, mean",
+        [
+            ([0, 1, 2, 3], "s", 1_500_000_000),
+            ([-2, -1], "s", -1_500_000_000),
+            ([0, 1, 3], "us", 1333),
+            ([0, 1, 2], "s", None),
+            ([0, 1, 2], "ms", None),
+            (range(1_704_067_200_000_000, 1_704_067_200_000_003), "us", None),
+        ],
+    )
+    def test_the_mean_of_coarse_times(self, kind, ticks, unit, mean):
+        """Is in nanoseconds where it lies between two of their ticks, and one
+        of them else.
+        """
+        labels = np.array(ticks, f"{kind}[{unit}]")
+        patch = _patch((2, len(ticks))).update_coords(time=labels)
+        got = RUST.integrate(patch, "time", definite=True)["coords"]
+        expected = np.array([mean], f"{kind}[ns]") if mean else labels[1:2]
+        assert got["time"]["values"].dtype == expected.dtype
+        np.testing.assert_array_equal(got["time"]["values"], expected)
+        assert got["pre_integrate_time_max"]["values"].dtype == labels.dtype
+
+    def test_the_mean_of_many_coarse_times(self):
+        """Is their tick, which a sum in float64 misses."""
+        times = np.datetime64("2024-01-01", "us") + np.arange(101)
+        patch = _patch((2, 101)).update_coords(time=times)
+        got = RUST.integrate(patch, "time", definite=True)["coords"]["time"]
+        np.testing.assert_array_equal(got["values"], times[50:51])
+
     def test_whole_labels(self):
-        """Their mean, summed a buffer at a time as numpy sums it."""
+        """Their mean over more than numpy sums at a time."""
         patch = _patch((2, 10_000))
         for dtype in ("int64", "uint64", "int16"):
             first = 10**16 if dtype.endswith("64") else -5000
@@ -578,6 +674,57 @@ def _counted(positions):
         return samples.update_attrs(data_id=out.attrs.data_id)
 
     return made
+
+
+class TestUnitsOfNewLabels:
+    """`interpolate` and `resample` give labels in the units of those they
+    replace (docs/deviations.md, DASDAE/dasrust#28).
+    """
+
+    @pytest.mark.parametrize("units", ["m", "10 ft", None])
+    @pytest.mark.parametrize(
+        "name, given",
+        [
+            ("interpolate", {"distance": None}),
+            ("interpolate", {"distance": np.array([1.0, 2.5, 9.0])}),
+            ("interpolate", {"distance": np.array([4])}),
+            ("resample", {"distance": 1.0}),
+            ("resample", {"distance": 1.3}),
+            ("resample", {"distance": 5, "samples": True}),
+        ],
+    )
+    def test_kept(self, name, given, units):
+        """By each way to the labels, and the other dimension's too."""
+        patch = _patch((60, 40)).set_units(distance=units)
+        got = getattr(RUST, name)(patch, **given)["coords"]
+        assert got["distance"]["units"] == patch.get_coord("distance").units
+        assert got["time"]["units"] == patch.get_coord("time").units
+
+    @pytest.mark.parametrize("given", [[0.0, 1e8, 2e8], [0, 10**8, 2 * 10**8]])
+    def test_numbers_given_for_times(self, given):
+        """Are nanoseconds, not seconds: their integral is not in `m s`."""
+        patch = _patch((4, 40)).update_attrs(data_units="m")
+        got = RUST.interpolate(patch, time=np.array(given))
+        assert got["coords"]["time"]["units"] is None
+        area = RUST.integrate(_taken_up(got), "time", definite=True)
+        assert q(area["attrs"]["data_units"]) == q("m")
+        times = patch.get_array("time")[[0, 5, 9]]
+        numbers = RUST.interpolate(patch, time=times.astype("int64"))["data"]
+        np.testing.assert_array_equal(numbers, np.asarray(patch.data)[:, [0, 5, 9]])
+        got = RUST.interpolate(patch, time=times)["coords"]
+        assert q(got["time"]["units"]) == q("s")
+
+    def test_what_follows(self):
+        """An integral along the new labels has their units, and a limit with
+        units is taken: 0.05 per metre whichever way it is written.
+        """
+        patch = _patch((60, 40)).update_attrs(data_units="1/s")
+        made = _taken_up(RUST.resample(patch, distance=4.0))
+        area = RUST.integrate(made, "distance")["attrs"]["data_units"]
+        assert q(area) == q("m/s")
+        by_length = RUST.pass_filter(made, distance=(20 * q("m"), None))["data"]
+        by_number = RUST.pass_filter(made, distance=(None, 0.05))["data"]
+        np.testing.assert_array_equal(by_length, by_number)
 
 
 class TestInterpolate:
@@ -1161,6 +1308,32 @@ def _transform_met(held, coords, before=None):
         else:
             continue
         got |= {"values": values, "data_id": coord.data_id, "step": coord.step}
+
+
+DFT_NOTES = {"_pre_dft_data_type", "_dft_output", "_dft_padded", "_dft_complex"}
+
+
+def _note_met(attrs, patch, made):
+    """What `dft` notes at the first transform stays until none is left: the
+    data type of the samples and that they were complex, where dascore notes
+    the type of a spectrum, gives it back with any inverse, and does not say
+    what they were (docs/deviations.md, DASDAE/dasrust#49 and #50).
+    """
+    if made.dims == patch.dims:
+        return  # nothing was left to transform
+    expected, held = made.attrs.model_dump(), patch.attrs.model_dump()
+    spectrum = any(dim.startswith("ft_") for dim in patch.dims)
+    first = patch.dtype.kind == "c" and not spectrum
+    assert attrs.pop("_dft_complex", False) == first
+    if spectrum and any(dim.startswith("ft_") for dim in made.dims):
+        for name in DFT_NOTES - {"_dft_output"}:
+            assert attrs.pop(name, None) == held.get(name)
+        assert attrs.pop("data_type") == "fourier_transform"
+        assert attrs.pop("_dft_output") == "FFT"
+        got = {name: attrs.get(name, value) for name, value in expected.items()}
+        assert not attrs.keys() - got.keys()
+        attrs.clear()
+        attrs.update(got)
 
 
 def _taken_up(answer):
@@ -2206,6 +2379,8 @@ class TestAsDascore:
         if name in TRANSFORMS and not python.error and not rust.error:
             before = PATCHES[patch].coords.coord_map if name == "whiten" else None
             _transform_met(rust.value["coords"], python.value.coords.coord_map, before)
+            if name in ("dft", "idft"):
+                _note_met(rust.value["attrs"], PATCHES[patch], python.value)
             if name != "correlate" and _turned(PATCHES[patch], python.value):
                 same = _negated(same)
         if (shown, patch) in BY_ONE:
@@ -2365,6 +2540,35 @@ class TestAsDascore:
             assert back["data"].dtype == "float64"
             _same_transform(back["data"], data)
 
+    @pytest.mark.parametrize("last", BOTH)
+    @pytest.mark.parametrize("at_once", [True, False])
+    def test_the_data_type_comes_back(self, at_once, last):
+        """With the last dimension inverted, however they were transformed: a
+        patch with one yet transformed is a spectrum still
+        (docs/deviations.md, DASDAE/dasrust#49).
+        """
+        if at_once:
+            spectrum = _taken_up(RUST.dft(NOISE, BOTH))
+        else:
+            spectrum = _taken_up(RUST.dft(NOISE, last))
+            first = BOTH[last == "time"]
+            spectrum = _taken_up(RUST.dft(spectrum, first))
+        assert spectrum.attrs.data_type == "fourier_transform"
+        half = RUST.idft(spectrum, BOTH[last == "time"])
+        assert half["attrs"]["data_type"] == "fourier_transform"
+        again = _taken_up(RUST.dft(_taken_up(half), BOTH[last == "time"]))
+        for back in (RUST.idft(_taken_up(half)), RUST.idft(spectrum), RUST.idft(again)):
+            assert back["dims"] == NOISE.dims
+            assert back["attrs"]["data_type"] == "velocity"
+            assert not DFT_NOTES & back["attrs"].keys()
+
+    def test_the_data_type_of_windows_comes_back(self):
+        """Where their spectra are transformed along the other dimension."""
+        windows = NOISE.stft(time=16, samples=True)
+        spectrum = _taken_up(RUST.dft(windows, "distance"))
+        back = RUST.idft(spectrum, "distance")["attrs"]
+        assert back["data_type"] == "fourier_transform"
+
     @pytest.mark.parametrize("step", [10_000_000, -10_000_000])
     def test_windows_are_sums(self, step):
         """Each spectrum that of its window's samples, tapered, about its
@@ -2407,6 +2611,282 @@ class TestAsDascore:
         back = RUST.idft(_taken_up(RUST.dft(patch, dim)), dim)["data"]
         assert back.dtype == "complex128"
         _same_transform(back, data.astype("complex128"))
+
+    @pytest.mark.parametrize("n", [5, 75, 96])
+    @pytest.mark.parametrize("dims", ["time", BOTH])
+    def test_half_the_spectrum_of_complex_samples(self, dims, n):
+        """Is none of real ones, though it has as many frequencies where their
+        number was odd: it is refused, not taken for one (docs/deviations.md,
+        DASDAE/dasrust#50).
+        """
+        patch = _patch((4, n)).hilbert("time")
+        spectrum = _taken_up(RUST.dft(patch, dims, pad=False))
+        half = spectrum.select(ft_time=(0, None))
+        with pytest.raises(CoordDataError, match="as dft gave it"):
+            RUST.idft(half)
+        whole = RUST.idft(spectrum)
+        _same_transform(whole["data"], np.asarray(patch.data))
+        assert not DFT_NOTES & whole["attrs"].keys()
+
+    @pytest.mark.parametrize("complex_first", [True, False])
+    @pytest.mark.parametrize("both", [True, False])
+    def test_half_a_merged_spectrum(self, both, complex_first):
+        """Is of complex samples where one member's is: a merge keeps the note
+        that says so, though it is private.
+        """
+        patch = _patch((8, 75))
+        analytic = patch.hilbert("time")
+        other = analytic if both else patch.new(data=np.asarray(patch.data) + 0)
+        members = []
+        for k, of in enumerate(
+            (analytic, other) if complex_first else (other, analytic)
+        ):
+            part = of.select(distance=(4 * k, 4 * k + 4), samples=True)
+            members.append(_taken_up(RUST.dft(part, "time", pad=False)))
+        merged = RUST.spool(members, [], after=[("merge", "distance")])[1]
+        (merged,) = map(_taken_up, merged)
+        assert merged.shape == (8, 75)
+        with pytest.raises(CoordDataError, match="as dft gave it"):
+            RUST.idft(merged.select(ft_time=(0, None)))
+
+    @pytest.mark.parametrize("made_of", ["real", "complex", "both", "two calls"])
+    def test_spectra_joined_end_to_end(self, made_of):
+        """Whole, the samples come back; a half gives them, or is refused where
+        a member's were complex, as in a merge.
+        """
+        patch = _patch((8, 7)).set_units("m/s")
+        analytic, parts, members = patch.hilbert("time"), [], []
+        for start in (0, 4):
+            of = analytic if made_of == "complex" else patch
+            if made_of == "both" and start:
+                of = analytic
+            part = of.select(distance=(start, start + 4), samples=True)
+            parts.append(np.asarray(part.data).astype("complex128"))
+            spectrum = _taken_up(RUST.dft(part, "time", pad=False))
+            if made_of == "two calls":
+                other = _taken_up(RUST.dft(spectrum, "distance", pad=False))
+                spectrum = _taken_up(RUST.idft(other, "distance"))
+            members.append(spectrum)
+        after = [("concatenate", "distance")]
+        (joined,) = map(_taken_up, RUST.spool(members, [], after=after)[1])
+        assert joined.attrs.data_type == "fourier_transform"
+        back = RUST.idft(joined)
+        _same_transform(back["data"], np.concatenate(parts))
+        assert q(back["attrs"]["data_units"]) == q("m/s")
+        assert "_dft_complex" not in back["attrs"]
+        half = joined.select(ft_time=(0, None))
+        if made_of in ("complex", "both"):
+            with pytest.raises(CoordDataError, match="as dft gave it"):
+                RUST.idft(half)
+        else:
+            _same_transform(RUST.idft(half)["data"], np.concatenate(parts).real)
+
+    def test_whitened_samples_transformed_and_back(self):
+        """Whitening leaves no note, and takes no spectrum; whitened samples
+        come back from their spectrum, as those before it do.
+        """
+        patch = _patch((4, 75)).set_units("m/s").update_attrs(data_type="velocity")
+        with pytest.raises(ValueError, match="dascore"):
+            RUST.whiten(patch.hilbert("time"), time=None)
+        spectrum = _taken_up(RUST.dft(patch, "distance", pad=False))
+        with pytest.raises(ValueError, match="dascore"):
+            RUST.whiten(spectrum, time=None)
+        for of in (patch, _taken_up(RUST.idft(spectrum)).real()):
+            white = RUST.whiten(of, time=None)
+            assert not DFT_NOTES & white["attrs"].keys()
+            white = _taken_up(white)
+            back = RUST.idft(_taken_up(RUST.dft(white, BOTH, real=True)))
+            _same_transform(back["data"], np.asarray(white.data))
+            assert back["attrs"]["data_type"] == "velocity"
+            assert q(back["attrs"]["data_units"]) == white.attrs.data_units
+            assert not DFT_NOTES & back["attrs"].keys()
+
+    def test_the_image_of_samples_transformed_and_back(self):
+        """Is that of the samples (`dispersion_phase_shift`), whose spectrum
+        along the line has no places to image.
+        """
+        patch = _patch((24, 100))
+        spectrum = _taken_up(RUST.dft(patch, "distance", real=True))
+        velocities = np.array([100.0, 200.0, 400.0])
+        with pytest.raises(PatchCoordinateError, match="distance"):
+            RUST.dispersion_phase_shift(spectrum, velocities)
+        back = _taken_up(RUST.idft(spectrum))
+        got = RUST.dispersion_phase_shift(back, velocities)
+        expected = RUST.dispersion_phase_shift(patch, velocities)
+        np.testing.assert_allclose(got["data"], expected["data"], rtol=0, atol=1e-9)
+        for key in ("data_type", "data_units"):
+            assert got["attrs"][key] == expected["attrs"][key]
+        assert not DFT_NOTES & got["attrs"].keys()
+
+    def test_half_a_merged_spectrum_of_real_samples(self):
+        """Is inverted as before the merge."""
+        patch, members = _patch((8, 75)), []
+        for start in (0, 4):
+            part = patch.select(distance=(start, start + 4), samples=True)
+            members.append(_taken_up(RUST.dft(part, "time", pad=False)))
+        (merged,) = RUST.spool(members, [], after=[("merge", "distance")])[1]
+        back = RUST.idft(_taken_up(merged).select(ft_time=(0, None)))
+        _same_transform(back["data"], np.asarray(patch.data))
+        assert not DFT_NOTES & back["attrs"].keys()
+
+    @pytest.mark.parametrize("complex_samples", [False, True])
+    @pytest.mark.parametrize("calls", [1, 2, 3])
+    def test_no_inverse_is_wrong(self, calls, complex_samples):
+        """Of three dimensions transformed in every order, in one call or more,
+        and inverted in every order, of whole spectra and of the frequencies
+        from zero up of one: each step gives the samples transformed along
+        what is left, or refuses a half. A half that holds all there is of
+        real samples is taken.
+        """
+        dims = ("distance", "time", "shot")
+        patch = _patch((5, 7, 5), dims=dims).update_attrs(data_type="velocity")
+        if complex_samples:
+            patch = patch.new(data=patch.data + 1j * np.roll(patch.data, 1))
+
+        def freed(left):
+            kept = [dim for dim in dims if dim in left]
+            return RUST.dft(patch, kept, pad=False)["data"] if kept else patch.data
+
+        orders = list(itertools.permutations(dims))
+        truth = {
+            frozenset(left): np.asarray(freed(left))
+            for n in range(4)
+            for left in itertools.combinations(dims, n)
+        }
+        for order in orders:
+            spectrum = patch
+            for named in {1: [order], 2: [order[:1], order[1:]]}.get(
+                calls, [[dim] for dim in order]
+            ):
+                spectrum = _taken_up(RUST.dft(spectrum, named, pad=False))
+            _same_transform(np.asarray(spectrum.data), truth[frozenset(dims)])
+            for back, half in itertools.product(orders, (None, *dims)):
+                held, left = spectrum, set(dims)
+                for dim in back:
+                    if dim == half:
+                        held = held.select(**{f"ft_{dim}": (0, None)})
+                        if left != {dim} or complex_samples:
+                            with pytest.raises((CoordDataError, ParameterError)):
+                                RUST.idft(held, dim)
+                            break
+                    made = RUST.idft(held, dim)
+                    left -= {dim}
+                    _same_transform(made["data"], truth[frozenset(left)])
+                    kind = "fourier_transform" if left else "velocity"
+                    assert made["attrs"]["data_type"] == kind
+                    held = _taken_up(made)
+            for half in dims:
+                held = spectrum.select(**{f"ft_{half}": (0, None)})
+                if complex_samples:
+                    with pytest.raises(CoordDataError, match="as dft gave it"):
+                        RUST.idft(held)
+                else:
+                    _same_transform(RUST.idft(held)["data"], np.asarray(patch.data))
+
+    def test_half_a_spectrum_without_the_other_labels(self):
+        """Is refused where the labels another dimension had are dropped: the
+        samples along it are transformed still.
+        """
+        patch = _patch((5, 7))
+        spectrum = _taken_up(RUST.dft(patch, BOTH, real="time", pad=False))
+        with pytest.raises(ParameterError, match="half of what its samples have"):
+            RUST.idft(spectrum.drop_coords("distance"), "time")
+
+    @pytest.mark.parametrize("first", ["renamed", "dascore's inverse", "dascore's dft"])
+    def test_a_note_refuses_no_real_samples(self, first):
+        """Though one transform was renamed, or made or inverted by dascore,
+        which notes nothing.
+        """
+        patch = _patch((5, 7))
+        if first == "dascore's dft":
+            spectrum = patch.dft("time", real=True, pad=False)
+            spectrum = _taken_up(RUST.dft(spectrum, "distance", pad=False))
+            back = RUST.idft(spectrum)
+        else:
+            made = RUST.dft(patch, BOTH, real="time", pad=False)
+            if first == "renamed":
+                names = {"distance": "d", "ft_distance": "ft_d"}
+                part = _taken_up(RUST.idft(_taken_up(made).rename_coords(**names), "d"))
+            else:
+                part = _taken_up(made).idft("distance")
+            back = RUST.idft(part)
+        _same_transform(back["data"], np.asarray(patch.data))
+
+    @pytest.mark.parametrize("join", ["merge", "concatenate"])
+    def test_joined_spectra_of_other_orders(self, join):
+        """Transformed along the same dimensions in another order, or by
+        dascore: real samples come back, and half of complex ones is refused.
+        """
+        dims = ("shot", "a", "b", "c")
+        shape = (6, 5, 7, 5)
+        data = np.random.default_rng(0).uniform(-1000, 1000, shape)
+        coords = {dim: np.arange(n) * 1.0 for dim, n in zip(dims, shape, strict=True)}
+        whole = dasrust.Patch(data=data, coords=coords, dims=dims)
+        orders = (["a", "b", "c"], ["b", "a", "c"])
+
+        def joined(make):
+            parts = [
+                make(whole.select(shot=(3 * k, 3 * k + 3), samples=True), k)
+                for k in (0, 1)
+            ]
+            ((made,), _) = RUST.spool(parts, [], after=[(join, "shot")])[1:]
+            return _taken_up(made)
+
+        got = joined(
+            lambda p, k: _taken_up(RUST.dft(p, orders[k], real=True, pad=False))
+        )
+        _same_transform(RUST.idft(got)["data"], np.asarray(whole.data))
+        for noted in (0, 1):
+            half = joined(
+                lambda p, k, noted=noted: (
+                    _taken_up(RUST.dft(p.hilbert("c"), "c", pad=False))
+                    if k == noted
+                    else p.dft("c", pad=False)
+                )
+            ).select(ft_c=(0, None))
+            with pytest.raises(CoordDataError, match="as dft gave it"):
+                RUST.idft(half)
+
+    def test_a_spectrum_transformed_again(self):
+        """Along its frequencies, and back: it is the first spectrum still."""
+        patch = _patch((4, 7)).hilbert("time").update_attrs(data_type="velocity")
+        first = _taken_up(RUST.dft(patch, "time", pad=False))
+        second = _taken_up(RUST.dft(first, "ft_time", pad=False))
+        third = _taken_up(RUST.idft(second, "ft_ft_time"))
+        _same_transform(np.asarray(third.data), np.asarray(first.data))
+        assert third.attrs.data_type == "fourier_transform"
+        with pytest.raises(CoordDataError, match="as dft gave it"):
+            RUST.idft(third.select(ft_time=(0, None)))
+        back = RUST.idft(third)
+        _same_transform(back["data"], np.asarray(patch.data))
+        assert back["attrs"]["data_type"] == "velocity"
+
+    @pytest.mark.parametrize("stale", ["one frequency", "inverted by dascore"])
+    def test_notes_are_of_the_samples_transformed(self, stale):
+        """Not of an earlier spectrum, of which nothing is transformed yet:
+        neither that the samples were complex nor their data type.
+        """
+        patch = _patch((8, 16)).update_attrs(data_type="velocity").hilbert("time")
+        spectrum = _taken_up(RUST.dft(patch, "time"))
+        if stale == "one frequency":
+            left = spectrum.abs().select(ft_time=(0, 0)).squeeze("ft_time")
+        else:
+            left = spectrum.idft().real()
+        left = left.update_attrs(data_type="strain")
+        assert left.attrs.model_dump()["_dft_complex"]
+        back = RUST.idft(_taken_up(RUST.dft(left, "distance", real=True)))
+        _same_transform(back["data"], np.asarray(left.data))
+        assert back["attrs"]["data_type"] == "strain"
+        assert not DFT_NOTES & back["attrs"].keys()
+
+    def test_half_the_spectrum_of_real_samples(self):
+        """Holds them all, whether `dft` or a selection left the rest out."""
+        patch = _patch((4, 75))
+        for dims in ("time", BOTH):
+            spectrum = _taken_up(RUST.dft(patch, dims, pad=False))
+            back = RUST.idft(spectrum.select(ft_time=(0, None)))["data"]
+            assert back.dtype == "float64"
+            _same_transform(back, np.asarray(patch.data))
 
     @pytest.mark.parametrize("rate", [300, 1024, 99.98])
     @pytest.mark.parametrize("n", [2, 97, 999, 3000])
@@ -2466,6 +2946,7 @@ class TestAsDascore:
         for held in (_called("dft", "distance"), _called("dft", None)):
             rust, python = _both(held, patch)
             _transform_met(rust.value["coords"], python.value.coords.coord_map)
+            _note_met(rust.value["attrs"], patch, python.value)
             _assert_same(rust, python, _same_transform)
             rust, python = _both(_called("idft"), python.value)
             _assert_same(rust, python, _same_transform)

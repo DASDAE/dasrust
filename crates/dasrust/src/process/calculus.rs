@@ -15,7 +15,7 @@ use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::update::{Update, drop_associated, update};
 use dasrust_core::values::reduce;
-use dasrust_core::values::{Column, DType, Num};
+use dasrust_core::values::{Column, CoordDType, DType, Frac, Num, TimeTy};
 use ndarray::ArrayD;
 
 use super::call::Call;
@@ -126,11 +126,13 @@ impl Patch {
     /// The integral along a dimension, or along several in turn, by the
     /// trapezoidal rule (`Patch.integrate`): up to each sample, or a
     /// definite one, which leaves the dimension one sample at the mean of
-    /// its labels, their extremes kept as `pre_integrate_{dim}_min` and
-    /// `_max`. A NaN is a missing sample: what lies beside it adds nothing,
-    /// and it stays NaN. The data units are multiplied by the dimensions',
-    /// and `data_type` names the integral where dascore has a name for it.
-    /// Data units of an offset or a logarithm (`°C`, `dB`) are refused as
+    /// its labels (a float where that of whole numbers is none, nanoseconds
+    /// where that of times lies between two of their ticks), their
+    /// extremes kept as `pre_integrate_{dim}_min` and `_max`. A NaN is a
+    /// missing sample: what lies beside it adds nothing, and it stays NaN.
+    /// The data units are multiplied by the dimensions', and `data_type`
+    /// names the integral where dascore has a name for it. Data units of an
+    /// offset or a logarithm (`°C`, `dB`) are refused as
     /// `Error::NeedsDascore`.
     pub fn integrate(&self, dims: impl Into<Dims>, options: &Integrate) -> Result<Patch> {
         let dims = dims.into();
@@ -263,6 +265,26 @@ fn integrated(data: &Data, axes: &[Along1], definite: bool) -> Result<Data> {
     Data::made(out, float)
 }
 
+/// The mean of times in a unit coarser than nanoseconds: a tick of theirs,
+/// or in nanoseconds, cut to a whole one, where it lies between two and
+/// nanoseconds hold it.
+fn mean_of_ticks(ticks: &[i64], ty: TimeTy) -> Option<Num> {
+    let per = ty.tick_scale().filter(|per| *per > 1)?;
+    if ticks.is_empty() || ticks.contains(&i64::MIN) {
+        return None;
+    }
+    let (sum, n) = (
+        ticks.iter().map(|t| i128::from(*t)).sum::<i128>(),
+        ticks.len() as i128,
+    );
+    if sum % n == 0 {
+        return Some(Num::Time((sum / n) as i64, ty));
+    }
+    let mean = sum.checked_mul(per.into())?.div_euclid(n);
+    let ns = i64::try_from(mean).ok().filter(|ns| *ns != i64::MIN)?; // (no NaT)
+    Some(Num::ns(ns, ty.delta))
+}
+
 /// The coordinates of a definite integral (`_get_definite_coords`).
 fn collapsed(coords: &CoordManager, axes: &[Along1]) -> Result<CoordManager> {
     let mut held = Arc::new(coords.clone());
@@ -274,16 +296,33 @@ fn collapsed(coords: &CoordManager, axes: &[Along1]) -> Result<CoordManager> {
             held = drop_associated(&held, dim, None)?;
         }
         let labels = numeric.labels()?;
+        let mut dtype = numeric.dtype.clone();
         let middle = match labels {
             Column::Time(ticks, _) => {
-                let mean = reduce::mean_of_ints(&ticks.to_vec());
-                Num::Time(
-                    mean as i64,
-                    match labels.get_or_zero() {
-                        Num::Time(_, ty) => ty,
-                        _ => unreachable!("labels of times"),
-                    },
-                )
+                let Num::Time(_, ty) = labels.get_or_zero() else {
+                    unreachable!("labels of times")
+                };
+                let ticks = ticks.to_vec();
+                let mean = mean_of_ticks(&ticks, ty)
+                    .unwrap_or_else(|| Num::Time(reduce::mean_of_ints(&ticks) as i64, ty));
+                if let Num::Time(_, made) = mean
+                    && made != ty
+                {
+                    dtype = CoordDType::native(DType::Time(made));
+                }
+                mean
+            }
+            // exact, and a float where it lies between two whole numbers
+            labels if labels.dtype().is_int() && !labels.is_empty() => {
+                let sum = labels.nums().filter_map(Num::int_value).sum();
+                let mean = Frac::new(sum, labels.len() as i128);
+                match mean.den {
+                    1 => Num::PyInt(mean.num),
+                    _ => {
+                        dtype = CoordDType::native(DType::F64);
+                        Num::f64(mean.to_f64())
+                    }
+                }
             }
             // numpy's mean of float32 labels is a float32 sum's
             Column::F32(values) => {
@@ -298,17 +337,21 @@ fn collapsed(coords: &CoordManager, axes: &[Along1]) -> Result<CoordManager> {
                 })
             }
         };
-        let one = |value: Num| -> Result<Coord> {
-            let column = Column::from_nums(&labels.dtype(), [value]).expect("a label's number");
-            let store = Arc::new(stored(&column, &numeric.dtype));
+        let one = |value: Num, dtype: &CoordDType| -> Result<Coord> {
+            let column = Column::from_nums(&dtype.dtype, [value]).expect("a label's number");
+            let store = Arc::new(stored(&column, dtype));
             let units = numeric.units.clone();
             let made = build::from_data(store, None, Snap::Exact, units, None, MAX_INDEX_RUNS)?;
             Ok(Coord::Numeric(made))
         };
-        adds.push(nested(dim, vec![dim.clone()], one(middle)?));
+        adds.push(nested(dim, vec![dim.clone()], one(middle, &dtype)?));
         for (end, value) in [("min", numeric.min()?), ("max", numeric.max()?)] {
             let name = format!("pre_integrate_{dim}_{end}");
-            adds.push(nested(&name, vec![dim.clone()], one(value)?));
+            adds.push(nested(
+                &name,
+                vec![dim.clone()],
+                one(value, &numeric.dtype)?,
+            ));
         }
     }
     let made = update(&held, Update::adding(adds), MAX_INDEX_RUNS)?;

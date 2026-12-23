@@ -31,7 +31,8 @@ impl Patch {
     /// label to the last. A coordinate of numbers riding the dimension is
     /// interpolated with the data; one of times or text is left out.
     /// float32 samples stay float32, and integers and bools become float64.
-    /// As with dascore, the dimension loses its units. Only dascore's
+    /// The dimension keeps its units, which the positions are in; numbers
+    /// given for times are nanoseconds, and have none. Only dascore's
     /// `kind="linear"` is offered.
     ///
     /// ```
@@ -53,20 +54,19 @@ impl Patch {
         let positions = positions.map(column).transpose()?;
         let given = positions.clone().map_or(Arg::Null, Arg::Labels);
         let axis = self.one_axis(dim, &given)?;
+        let held = numbers(self.coords().coord(dim)?, dim)?;
         let positions = match positions {
             Some(positions) => positions,
             None => {
-                let even = change::snap(
-                    &apart(numbers(self.coords().coord(dim)?, dim)?)?,
-                    None,
-                    None,
-                    false,
-                    MAX_INDEX_RUNS,
-                )?;
+                let even = change::snap(&apart(held)?, None, None, false, MAX_INDEX_RUNS)?;
                 even.labels()?.clone()
             }
         };
-        let new = of_labels(positions, Snap::Released)?;
+        // times and numbers of nanoseconds are not in one unit
+        let of_times = |dtype: &DType| matches!(dtype, DType::Time(_));
+        let alike = of_times(held.num_dtype()) == of_times(&positions.dtype());
+        let units = held.units.clone().filter(|_| alike);
+        let new = of_labels(positions, Snap::Released, units)?;
         let (coords, placing) = placed(self.coords(), dim, axis, new)?;
         if self.backend() == Backend::Lazy {
             placing.checked()?;
@@ -118,10 +118,12 @@ impl Placing {
         let ns = |label: Num| label.ns_ticks().filter(|_| label.is_time());
         let first = i128::from(held.nums().next().and_then(ns).unwrap_or(0));
         let place = |label: Num| ns(label).map(|ns| i128::from(ns) - first);
+        // whole numbers given for times are their nanoseconds, no less exact
+        let given = |label: Num| place(label).or_else(|| Some(label.int_value()? - first));
         let at: Vec<f64> = match new.is_blank() {
             true => vec![f64::NAN; new.len()?],
             false => (new.labels()?.nums())
-                .map(|label| place(label).map_or(label.as_f64() - first as f64, |ns| ns as f64))
+                .map(|label| given(label).map_or(label.as_f64() - first as f64, |ns| ns as f64))
                 .collect(),
         };
         let knots: Vec<i64>;
@@ -224,10 +226,14 @@ fn rider(entry: &Entry, linear: impl Fn() -> Result<Linear>) -> Result<Option<Co
     Ok(Some(Coord::Numeric(out)))
 }
 
-/// The coordinate of these labels.
-pub(super) fn of_labels(labels: Column, snap: Snap) -> Result<Arc<NumericCoord>> {
+/// The coordinate of these labels, in these units.
+pub(super) fn of_labels(
+    labels: Column,
+    snap: Snap,
+    units: Option<Arc<str>>,
+) -> Result<Arc<NumericCoord>> {
     let store = Arc::new(Store::from_column(&labels, vec![labels.len()]));
-    Ok(from_data(store, None, snap, None, None, MAX_INDEX_RUNS)?)
+    Ok(from_data(store, None, snap, units, None, MAX_INDEX_RUNS)?)
 }
 
 /// The numbers of a dimension's coordinate.

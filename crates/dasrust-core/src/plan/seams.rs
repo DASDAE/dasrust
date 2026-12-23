@@ -141,8 +141,10 @@ impl<T: Label> Even<T> {
 /// within the cell's `tolerance`; otherwise its labels past the end
 /// start a new stretch, and a row with none is dropped. Under `max_drift` a
 /// row joins only where some step keeps each label of the whole stretch
-/// within that many steps of where it counts to from the first. Stretch
-/// numbers run on across cells, which are taken in code order.
+/// within that many steps of where it counts to from the first; one parted
+/// by that alone starts past the labels recorded twice, those `max_shift` of
+/// a step past the end or less. Stretch numbers run on across cells, which
+/// are taken in code order.
 pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
     let n = input.cells.len();
     let lat = input.lattice;
@@ -246,6 +248,14 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
         .map(|i| behind[i] + if ticks { 1.0 } else { prec[i] })
         .collect();
     let beyond = lat.own_label_at(&past, &order, &forward, &first, &own_o, true, true)?;
+    // where a row that `max_drift` alone parts starts
+    let twice: Vec<f64> = (0..n)
+        .map(|i| behind[i] + nan_to_num(max_shift * seam_step[i] + prec[i]))
+        .collect();
+    let apart = match input.max_drift {
+        Some(_) => lat.own_label_at(&twice, &order, &forward, &first, &own_o, true, true)?,
+        None => vec![],
+    };
     let mut out_stretch = vec![0i64; n];
     let mut lo = Vec::with_capacity(n);
     let mut keep = vec![false; n];
@@ -276,7 +286,8 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
             prec: precision_of(ticks, own_o[i], narrow_o[i], low, last[i]),
         };
         let longer = (input.max_drift).map(|most| even.with(&row(eff[i]), most));
-        if joins && longer.is_some_and(|even| !even.fits()) {
+        let drifted = joins && longer.is_some_and(|even| !even.fits());
+        if drifted {
             (joins, by_tolerance) = (false, false);
         }
         let unstepped = if first[i] > reach[i] {
@@ -286,6 +297,8 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
         };
         let fresh = if stepless[i] {
             unstepped
+        } else if drifted {
+            if twice[i] <= 0.0 { first[i] } else { apart[i] }
         } else if first[i] > reach[i] {
             first[i]
         } else {

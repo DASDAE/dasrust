@@ -356,11 +356,21 @@ dascore's `chunk(group=...)` takes attrs, and refuses another name no patch hold
 
 Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `::patches_of_several_stations_merge_by_all_their_labels`, `::stations_merge_again_after_a_selection_by_samples` and `::labels_and_attrs_group_together`, `crates/dasrust/tests/index.rs::files_of_several_stations_merge_by_their_labels`.
 
-### A merge may bound how far it moves labels
+### A merge bounds how far it moves labels, but along time
 
-`chunk` joins members whose steps are within 5 % of each other where each starts within a fifth of a step of where the one before it ends, and lays their labels on one even grid, whatever that moves them by: 1,000 samples at 99 Hz after 1,000 at 100 Hz make one patch, labels up to 5 samples off (#75). The Rust API plans the same by default. Under `Merge::max_drift` it joins a member only where one step keeps every label of the whole stretch within that many steps of its own, and starts another patch otherwise. `Spool::label_shifts` gives how far labels were moved, as the `shift` of dascore's chunk plan does of each member.
+`chunk` joins members whose steps are within 5 % of each other where each starts within a fifth of a step of where the one before it ends, and lays their labels on one even grid, whatever that moves them by: 1,000 samples at 99 Hz after 1,000 at 100 Hz make one patch, labels up to 5 samples off (#75). The Rust API plans the same along `time` by default. Under `Merge::max_drift` it joins a member only where one step keeps every label of the whole stretch within that many steps of its own. A member that this alone keeps apart leaves out what it recorded twice, the labels a fifth of a step or less past the end before it.
 
-Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch` and `::a_max_drift_holds_for_any_members`.
+Along every other dimension the bound is `max_shift` by default, a fifth of a step: a clock may drift, a cable does not. Of 1,000 channels 1 m apart and 1,000 that follow 1.04 m apart, dascore labels the one at 1,000 m 1,019.99 m; the Rust API gives two patches. So integers 25 and then 26 apart stay two patches, and a `tolerance` bridges a gap of a sample or more only with a `max_drift` that allows what this moves. `max_drift(f64::INFINITY)` is dascore's rule. The rule goes by the name `time`: dates along a dimension of another name have the bound.
+
+As in dascore, with a bound and without:
+
+- A joined member drops its first sample if that lies 0.2 to 0.28 steps past the end before it and its steps are some per cents smaller; under a wider `tolerance`, also if it lies further.
+- A second merge can drop a sample where steps differ by per cents, as it goes by the labels that the first one moved. Merge all pieces in one call.
+- float32 labels are known to four units in their last place. At 65 km and 0.25 m a channel these are an eighth of a step, so a member's first sample is dropped up to 0.33 steps past the end before it. In the millions they may be whole steps: samples that two patches hold may come out twice, and labels be moved by a step or more.
+
+`Spool::label_shifts` gives how far labels were moved, as the `shift` of dascore's chunk plan does of each member.
+
+Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch`, `::a_max_drift_holds_for_any_members`, `::sections_of_other_spacings_stay_apart`, `::merging_again_keeps_every_channel_once`, `::channels_held_twice_are_kept_once_where_spacings_differ`, `::a_bound_loses_no_sample` and `::a_tolerance_needs_a_max_drift_along_a_cable`; `crates/dasrust/tests/merge_random.rs`.
 
 ### Windows may start at whole multiples of their distance
 
@@ -478,6 +488,14 @@ Tests: `tests/rust_api/test_process.py::TestTaper::test_windows_are_scipys`; `te
 
 Tests: `tests/rust_api/test_process.py::TestCalculus::test_text_labels`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
+### A definite integral's label is the mean of whole numbers and coarse times too
+
+A definite integral of `Patch::integrate` leaves its dimension one label, the mean of those it had. Along a dimension of integers dascore casts the mean to their dtype, which cuts it to an integer towards zero: 0 to 3 give 1, not 1.5 (#34). The Rust API takes the mean exactly. A whole number stays of the dimension's dtype, as in dascore, and any other is a float64. A whole mean past 2**53 is exact too, where numpy's sum in float64 is rounded; any other is the float64 nearest to it. The labels before, in `pre_integrate_{dim}_min` and `_max`, are of the dimension's dtype in both.
+
+Along times in a unit coarser than nanoseconds dascore cuts the mean to that unit: 0 to 3 s give 1 s. The Rust API gives it in nanoseconds (1.5 s) where it lies between two ticks and nanoseconds hold it, and in the times' own unit where it is a tick. The mean of times in nanoseconds is taken in float64 in both, so for dates of today it can be some 100 ns off.
+
+Tests: `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_whole_labels`; `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_coarse_times`; `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_many_coarse_times`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
 ### A taper refuses labels in no order
 
 dascore raises an `AttributeError` there. `Patch::taper` refuses the dimension as `Kind::Coord`.
@@ -509,9 +527,15 @@ Tests: `tests/rust_api/test_process.py::TestInterpolate::test_refusals`; `tests/
 
 ### Times are interpolated counted from the first
 
-`interpolate`, and the interpolation `resample` ends with, count times in nanoseconds from the dimension's first label. dascore hands scipy nanoseconds since 1970, which float64 holds to 256 ns today, so its positions are rounded by up to 128 ns and the samples' own times do not give the samples back. On 100,000 samples of white noise of deviation 1, dascore's largest error is 1e-4 at 100 Hz, 9e-4 at 1 kHz, 8e-3 at 10 kHz and 0.9 at 1 MHz; the Rust API's is float64's rounding.
+`interpolate`, and the interpolation `resample` ends with, count times in nanoseconds from the dimension's first label. dascore hands scipy nanoseconds since 1970, which float64 holds to 256 ns today, so its positions are rounded by up to 128 ns and the samples' own times do not give the samples back. On 100,000 samples of white noise of deviation 1, dascore's largest error is 1e-4 at 100 Hz, 9e-4 at 1 kHz, 8e-3 at 10 kHz and 0.9 at 1 MHz; the Rust API's is float64's rounding. Integers given to `interpolate` for dates are their nanoseconds, and taken as exactly.
 
-Tests: `tests/rust_api/test_process.py::TestInterpolate::test_the_samples_at_their_own_times`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+Tests: `tests/rust_api/test_process.py::TestInterpolate::test_the_samples_at_their_own_times`; `tests/rust_api/test_process.py::TestUnitsOfNewLabels::test_numbers_given_for_times`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
+### New labels keep the units of the dimension
+
+`Patch::interpolate` and `Patch::resample` give the new labels the units of those they replace, which both take their positions and periods in. dascore puts a plain array in their place, and the units are lost (#28): a later limit with units is then refused, and the data units of an integral or a derivative along the dimension leave the dimension's out, so that strain rate integrated along metres stays `1 / s`. Dates and durations are in seconds in both. Numbers given to `interpolate` for the labels of dates or durations are nanoseconds, and are left without units, as in dascore.
+
+Tests: `tests/rust_api/test_process.py::TestUnitsOfNewLabels`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
 ### `resample` keeps the fractions of a nanosecond
 
@@ -580,13 +604,21 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_zero_frequency`; `te
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_riders_keep_their_types`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
+### A spectrum gets the data type of its samples back with the last inverse
+
+`Patch::dft` notes the data type of the samples at the first transform, where no dimension is named `ft_...` yet, and `Patch::idft` gives it back once none is left (#49). dascore notes it at each transform and gives it back at each inverse: samples of `velocity` transformed along time, then along distance, and inverted come back as `fourier_transform`, and a spectrum along distance whose time is inverted is `velocity`. A data type given to a spectrum is lost with the inverse. A merge drops the note, as in dascore, so the inverse of merged spectra is a `fourier_transform`. Dimensions named `ft_...` by hand, or renamed from it, mislead the rule.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_the_data_type_comes_back`; `tests/rust_api/test_process.py::TestAsDascore::test_the_data_type_of_windows_comes_back`; `tests/rust_api/test_process.py::TestAsDascore::test_notes_are_of_the_samples_transformed`; `tests/rust_api/test_process.py::TestAsDascore::test_a_spectrum_transformed_again`; `tests/rust_api/test_process.py::TestAsDascore::test_no_inverse_is_wrong`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
 ### A one-sided spectrum is inverted last, and told by its first frequency
 
-`Patch::idft` refuses a one-sided dimension while another is transformed and not named in the call (`Kind::Parameter`), and so does `Patch::istft`: the samples along the first are complex then, and the negative frequencies that would give them are gone. dascore inverts what is there. Of the spectrum over both dimensions of the example patch, one-sided along time, `idft("time")` and then `idft("distance")` is off by up to 0.87 of samples up to 1.0 in dascore; distance first, or both at once, is right in both. The windows of a patch of noise of deviation 1, transformed along distance and then inverted along time first, are off by up to 2.0. The one-sided transform of the magnitudes of a spectrum is refused with it, though its samples were real: nothing in a patch tells the two apart.
+`Patch::idft` refuses a one-sided dimension while another is transformed and not named in the call (`Kind::Parameter`), and so does `Patch::istft`: the samples along the first are complex then, and the negative frequencies that would give them are gone. dascore inverts what is there. Of the spectrum over both dimensions of the example patch, one-sided along time, `idft("time")` and then `idft("distance")` is off by up to 0.87 of samples up to 1.0 in dascore; distance first, or both at once, is right in both. The windows of a patch of noise of deviation 1, transformed along distance and then inverted along time first, are off by up to 2.0. The one-sided transform of the magnitudes of a spectrum is refused with it, though its samples were real: nothing in a patch tells the two apart. The other dimension is told by its name, `ft_` and the rest: one renamed, or cut to a single frequency and removed, is not seen, and the inverse is then wrong, as in dascore.
 
 A spectrum is taken as one-sided where its first frequency is zero and it has more than one. dascore asks whether the least is zero, which is so of the two-sided spectrum of two samples along falling labels, whose `[1, 5]` comes back as `[1, -5]`, and of any of one sample, whose imaginary part is dropped (up to 0.88 of samples up to 1.29, for one channel of an analytic signal). It is not so of a one-sided spectrum along longer falling labels, whose inverse dascore refuses. A spectrum of one sample comes back complex.
 
-Tests: `tests/rust_api/test_process.py::TestAsDascore::test_one_sided_spectra_are_inverted_last`; `tests/rust_api/test_process.py::TestAsDascore::test_one_sided_windows_are_inverted_last`; `tests/rust_api/test_process.py::TestAsDascore::test_two_sided_from_zero`; `tests/rust_api/test_process.py::TestAsDascore::test_a_spectrum_is_the_sum`.
+The frequencies from zero up of the two-sided spectrum of an odd number of samples are those of a one-sided one. Of samples of a real dtype they hold all there is, and give them back in both. Of complex ones dascore gives the real transform's inverse, without the imaginary part and wrong in the real one too (#50): `Patch::idft` refuses half of the spectrum of complex samples (`Kind::CoordData`), as it does the half of an even number. `Patch::dft` notes at the first transform that they were complex, in an attr, `_dft_complex`, which goes with the last inverse; merged or concatenated spectra have it where one of them does. It goes by the dtype, so real samples held as complex numbers are refused too, and so are halves of what is made of such a spectrum, as its magnitudes transformed again. The whole spectrum is inverted in each case. dascore, and so the Python package, does not note it: half of its spectra is taken as before.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_one_sided_spectra_are_inverted_last`; `tests/rust_api/test_process.py::TestAsDascore::test_one_sided_windows_are_inverted_last`; `tests/rust_api/test_process.py::TestAsDascore::test_two_sided_from_zero`; `tests/rust_api/test_process.py::TestAsDascore::test_half_the_spectrum_of_complex_samples`; `tests/rust_api/test_process.py::TestAsDascore::test_half_the_spectrum_of_real_samples`; `tests/rust_api/test_process.py::TestAsDascore::test_half_a_spectrum_without_the_other_labels`; `tests/rust_api/test_process.py::TestAsDascore::test_no_inverse_is_wrong`; `tests/rust_api/test_process.py::TestAsDascore::test_half_a_merged_spectrum`; `tests/rust_api/test_process.py::TestAsDascore::test_a_note_refuses_no_real_samples`; `tests/rust_api/test_process.py::TestAsDascore::test_joined_spectra_of_other_orders`; `tests/rust_api/test_process.py::TestAsDascore::test_half_a_merged_spectrum_of_real_samples`; `tests/rust_api/test_process.py::TestAsDascore::test_a_spectrum_is_the_sum`.
 
 ### Steps and rates keep the fractions of a nanosecond
 

@@ -1132,6 +1132,12 @@ Under `set_backend("dasrust")`, `detrend` (linear) fits each lane's least-square
 
 Tests: `tests/test_kernels.py::TestDetrend`, and the bounded forms of `tests/proc/test_backend_gate.py`.
 
+### Tiny samples lose accuracy in float32
+
+Samples smaller than 1e-30 lose accuracy in float32, and in `correlate`, which multiplies them, those smaller than 1e-19. The engine computes them as any others; its last digits then differ from dascore's.
+
+Test: `tests/test_kernel_edge_fixes.py::test_a_lane_of_tiny_samples_is_the_engines`.
+
 ### A broadcast of a writable array may sum differently in the last place
 
 A dasrust array copies bytes another array can still write (a writable base) before the engine reads them, so a broadcast view of a writable array (`np.broadcast_to` of one) becomes a dense copy. numpy's reductions over the broadcast decide their order from the copies they make of the view; the engine sums the dense copy in its own order, so such a sum may differ from dascore's in the last place. Accepted by the lead (brief K2). Views whose samples share bytes and are not copied go to the bridge and match.
@@ -1158,7 +1164,7 @@ Under the dasrust backend (K10), `stft` of real data along the last axis (not de
 - `stft`: each bin within 4 epsilons of the data's float times log2 of the FFT's length times its window's largest magnitude of dascore's result (measured at most 0.35 of it; dascore's own float32 and float64 results lie within 0.12 of it of a long-double reference, `.scratch/timing-k10/bounds.txt` in the kernels worktree).
 - `istft`: each sample within 4 epsilons of the data's float times log2 of the FFT's length times the largest sum of the dual window's magnitudes over the windows covering a sample, times the lane's largest magnitude of its windows' inverses (measured at most 0.13 of it; dascore's own within 0.05). Each bin is multiplied by the reciprocal of its factor where numpy divides by it.
 
-A transposed patch (the windowed axis not the last), a detrended stft, complex data, several windowed axes, data holding NaN, an `istft` of a stack missing windows or interpolated (which dascore places one window at a time), and windows whose spectra or inverses lie among the subnormal floats (below the smallest normal float over the epsilon, where rounding is absolute, not relative; the counterpart review) run dascore's kernels. A factor's reciprocal is scaled by its magnitude, so steps whose squares leave the floats (1e155, 1e-156) invert as numpy's do.
+A transposed patch (the windowed axis not the last), a detrended stft, complex data, several windowed axes, data holding NaN, and an `istft` of a stack missing windows or interpolated (which dascore places one window at a time) run dascore's kernels. A factor's reciprocal is scaled by its magnitude, so steps whose squares leave the floats (1e155, 1e-156) invert as numpy's do.
 
 Tests: `tests/test_stft.py`, `tests/test_chains.py::TestK10Families`.
 
@@ -1173,14 +1179,14 @@ Under the dasrust backend (K8), `whiten`, `correlate` (sources among the traces)
 
 `fbe`'s rolling mean is the window reductions' (above): its energy is within the mean's bound through the root and the logarithm (measured at most 0.08 of it); its filter is `pass_filter`'s, bit for bit. So are `stalta`'s two: its ratio within their bounds carried through the quotient, `(b_short + |ratio| b_long) / |long-term mean|` (measured at most 0.37 of it); `kurtosis` is dascore's numba loops' bit for bit. The spectral entropy, kurtosis and flatness take logarithms, exponentials and powers, which numpy's vector loops round their own way: within 64 epsilons of the power's float times the result's magnitude, at least one (measured at most 0.02 of it); the centroid, the median and peak frequencies and the peak amplitude are numpy's bit for bit.
 
-Where the engine's own rounding, or its leaving dascore's step out, would not follow dascore's past the floats, dascore's kernel runs (the counterpart review, K8): an unsmoothed whitening of a zero bin, a whitened lane whose spectrum times the step would be subnormal or near the largest float, lags past the float, a float32 slope filter whose transform could overflow, descriptors of powers past the float, and a `stalta` long-term mean within its bound of zero.
+Where the engine's own rounding, or its leaving dascore's step out, would not follow dascore's past the floats, dascore's kernel runs (the counterpart review, K8): an unsmoothed whitening of a zero bin, a whitened lane whose spectrum times the step would be near the largest float, lags past the float, a float32 slope filter whose transform could overflow, descriptors of powers past the float, and a `stalta` long-term mean within its bound of zero.
 
 Tests: `tests/test_spectral_analyses.py` (`TestReview` for those).
 
 
 ### `savgol_filter`'s refitted ends are within a bound
 
-In its default mode (`"interp"`), dascore's `savgol_filter` fits a polynomial to the first and last windows of each lane (scipy's scaled least squares, `polyfit`) and evaluates it at the samples within half a window of each end. The engine (K7, float64 data, a polynomial of order three at most) applies the linear map that fit makes of a window instead, the fit of each unit sample worked out once by numpy's `polyfit` when the step is made, so each refitted sample agrees within 512 epsilons of float64 times the largest magnitude in its window (measured at most 111 over random, alternating and offset lanes of five to 101 samples; the error grows about fourfold an order with the fit's conditioning, and order four on seven samples was 651 epsilons off, so higher orders run scipy's). A window holding a sample past 1e150 runs scipy's, whose fit then overflows where the map would not. The samples away from the ends, and every other mode, are scipy's bit for bit. Float32 data in this mode run dascore's kernel, which widens them to float64 for scipy and casts the result back. Tests: `tests/test_smoothing.py::TestFitted`.
+In its default mode (`"interp"`), dascore's `savgol_filter` fits a polynomial to the first and last windows of each lane (scipy's scaled least squares, `polyfit`) and evaluates it at the samples within half a window of each end. The engine (K7, float64 data, a polynomial of order three at most) applies the linear map that fit makes of a window instead, the fit of each unit sample worked out once by numpy's `polyfit` when the step is made, so each refitted sample agrees within 512 epsilons of float64 times the largest magnitude in its window (measured at most 111 over random, alternating and offset lanes of five to 101 samples; the error grows about fourfold an order with the fit's conditioning, and order four on seven samples was 651 epsilons off, so higher orders run scipy's). A window of samples past 1e150, where scipy's fit overflows, is fitted all the same. The samples away from the ends, and every other mode, are scipy's bit for bit. Float32 data in this mode run dascore's kernel, which widens them to float64 for scipy and casts the result back. Tests: `tests/test_smoothing.py::TestFitted`.
 
 ### Separate directory index and map
 

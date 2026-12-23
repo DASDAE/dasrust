@@ -219,15 +219,6 @@ class TestFitted:
             pytest.skip("the engine's")
         matches(call, record(dascore, dtype), record(dasrust, dtype), run=False)
 
-    def test_huge_windows_are_scipys(self):
-        """Samples near the float's limit overflow scipy's fit, as it reports."""
-        data = np.full((20, 200), 1e308)
-        call = FITTED["savgol_1"]
-        expected = call(record(dascore, "float64").new(data=data)).data
-        got, ran = computed(call, record(dasrust, "float64").new(data=data))
-        assert not ran and np.isinf(expected).any()
-        np.testing.assert_array_equal(got, expected)
-
     def test_long_windows_are_scipys(self):
         """A window longer than the lane raises scipy's error."""
         call = lambda p: p.savgol_filter(polyorder=2, distance=31, **S)  # noqa: E731

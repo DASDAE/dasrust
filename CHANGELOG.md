@@ -36,6 +36,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: a MiniSEED file with a channel in an encoding dascore does not read is read all the same (#63). The gain-ranged and 24-bit samples of older networks are read too (encodings 12, 13, 14, 16, 30 and 32), and a channel in an encoding that is not, as Steim-3, is left out with a warning that names it. Three such channels made an event file of 565 unreadable.
 - A MiniSEED file is scanned once, not once for each window: what a scan of its records found is held for the 64 files read last, by their size, time and inode, and shared by `read`, `scan` and the patches of a spool (#108). Of a day in a file of 32 MB, 1,000 samples took 118 ms and read the file twice, and take 0.6 ms and read 2.6 kB. No file is kept open. A file written in the last few seconds is scanned each time, as before, and so is every file on Windows, which does not tell one from another put in its place.
 - A result of zero may have either sign under the dasrust backend, in the largest and smallest of windows and in the approximate `hampel_filter`. Tapered or muted data took dascore's path for its sake: the largest of windows of 50 samples over 20 traces of 200,000, the first 100 muted, took 171 ms and takes 8.
+- A trace of samples below 1e-30 in float32 no longer sends the whole array to dascore's kernels: a detrend of 20 traces with one of 1e-33 took 13.6 ms and takes 1.9. Such samples lose accuracy, as do those below 1e-19 in `correlate`.
 
 ### Rust API
 

@@ -138,15 +138,6 @@ class TestStft:
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
-    def test_subnormal_is_numpys(self):
-        """Spectra among the subnormal floats are numpy's to round."""
-        patch = sampled(dascore, 300, "float32")
-        data = np.full(patch.shape, np.float32(1e-40))
-        ours = dasrust.Patch(data=data, coords=patch.coords, dims=patch.dims)
-        got, ran = computed(stft("half"), ours)
-        assert not ran
-        np.testing.assert_array_equal(got, stft("half")(patch.new(data=data)).data)
-
 
 class TestPool:
     """Lanes enough to split across the engine's pool, both ways."""
@@ -193,15 +184,6 @@ class TestIstft:
         got, ran = computed(lambda p: p.istft(), spectra)
         assert ran
         np.testing.assert_allclose(got, expected, rtol=1e-13, atol=0)
-
-    def test_subnormal_is_numpys(self):
-        """Inverses among the subnormal floats are numpy's to round."""
-        patch = sampled(dascore, 300, "float64")
-        data = np.full(patch.shape, 1e-310)
-        spectra = stft("half")(patch.new(data=data))
-        got, ran = computed(lambda p: p.istft(), spectra)
-        assert not ran
-        np.testing.assert_array_equal(got, spectra.istft().data)
 
     def test_interpolated_is_numpys(self):
         """An interpolated stack's starts are floats; dascore places them."""

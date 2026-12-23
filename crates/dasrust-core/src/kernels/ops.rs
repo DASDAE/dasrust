@@ -831,12 +831,6 @@ fn by_rows<T: Sample>(axis: usize, ops: &[&Along], x: &ArrayViewD<'_, T>) -> Opt
         if !op.moves_only() && !checked && !all_finite(&x) {
             return None;
         }
-        if x.lanes(Axis(axis))
-            .into_iter()
-            .any(|lane| subnormal(op, lane))
-        {
-            return None;
-        }
         let out = match op.strided() {
             true => {
                 let order = Order::along(&x, axis);
@@ -878,7 +872,7 @@ fn along_all<T: Sample>(
     mut out: ArrayViewMut1<'_, T>,
     order: Order,
 ) -> bool {
-    if !ops[0].moves_only() && !finite(lane) || subnormal(ops[0], lane) {
+    if !ops[0].moves_only() && !finite(lane) {
         return false;
     }
     if let [op] = ops {
@@ -887,7 +881,7 @@ fn along_all<T: Sample>(
         let mut held = lane.to_owned();
         let mut next = held.clone();
         for (k, op) in ops.iter().enumerate() {
-            if k > 0 && (!op.moves_only() && !finite(held.view()) || subnormal(op, held.view())) {
+            if k > 0 && !op.moves_only() && !finite(held.view()) {
                 return false;
             }
             along(op, held.view(), next.view_mut(), order);
@@ -898,18 +892,6 @@ fn along_all<T: Sample>(
     // a roll after an op that may overflow checks nothing before it moves
     // the samples, so the lane is checked once all have run
     !ops.iter().any(|op| op.may_overflow()) || finite(out.view())
-}
-
-/// Whether a linear detrend meets a lane among the subnormal floats (its
-/// samples below the smallest normal over the epsilon, not all zero), where
-/// rounding is absolute and the float64 fit leaves its bound: scipy's. A
-/// lane reaching past that, as most do at their first sample, stops there.
-pub(super) fn subnormal<T: Sample>(op: &Along, lane: ArrayView1<'_, T>) -> bool {
-    if !matches!(op, Along::Detrend) {
-        return false;
-    }
-    let tiny = T::min_positive_value() / T::epsilon();
-    !lane.iter().any(|x| x.abs() >= tiny) && lane.iter().any(|x| *x != T::zero())
 }
 
 /// An extreme as numpy's `nanmax`/`nanmin` reduce: `fmax`/`fmin`, which

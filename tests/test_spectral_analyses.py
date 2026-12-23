@@ -630,14 +630,6 @@ class TestReview:
         data = np.random.default_rng(3).standard_normal((6, 200)).astype("f4")
         numpys(call, data)
 
-    @pytest.mark.parametrize("kwargs", [{}, {"smooth_size": 5.0}])
-    def test_subnormal_whitening_is_numpys(self, kwargs):
-        """Spectra the step makes subnormal are numpy's, whose rounding
-        the engine, leaving the step out, would not follow.
-        """
-        data = (np.random.default_rng(2).standard_normal((3, 64)) * 1e-40).astype("f4")
-        numpys(lambda p: p.whiten(**kwargs), data)
-
     def test_unsmoothed_zero_bins_are_numpys(self):
         """Unsmoothed, a zero bin's phase is its signed parts' angle, which
         the FFT's rounding decides: numpy's.

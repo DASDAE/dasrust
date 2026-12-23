@@ -16,10 +16,6 @@ from dascore.utils.downloader import fetch
 
 import dasrust
 from boundary import both
-from test_spectral_analyses import numpys
-
-TINY = np.nextafter(np.float32(0), np.float32(1))
-
 
 TOPS = {
     "uint64": [2**64 - 3, 2**64 - 2, 2**64 - 1],
@@ -67,41 +63,6 @@ def test_a_validation_waiting_on_another_scan(monkeypatch):
     monkeypatch.setattr(OptoDASPatchAttrs, "from_dict", classmethod(validate))
     dasrust.scan(path)
     assert finished == [1, True]
-
-
-@pytest.mark.parametrize(("amplitude", "step"), [(1e-20, 1e30), (1e20, 1e-30)])
-def test_normalized_correlate_past_its_steps_float(amplitude, step):
-    """A normalized spectrum times the step past float32 is numpy's (item 4)."""
-    data = np.zeros((2, 8), dtype="f4")
-    data[:, 3] = amplitude
-    call = lambda p: p.correlate(distance=0, samples=True, normalize=True)  # noqa: E731
-    with np.errstate(all="ignore"):
-        numpys(call, data, step=step)
-
-
-def test_a_windowed_subnormal_detrend():
-    """A window's detrend of subnormal floats is scipy's (item 5)."""
-    data = np.zeros((1, 8), dtype="f4")
-    data[0, 0] = TINY
-    numpys(lambda p: p.window(time=4, samples=True).detrend("time"), data)
-
-
-def test_a_strided_subnormal_detrend():
-    """So is one along an axis strided in memory (item 5)."""
-    data = np.zeros((8, 3), dtype="f4")
-    data[0, 0] = TINY
-    numpys(lambda p: p.detrend("distance"), data)
-
-
-def test_a_slope_filter_of_subnormal_floats():
-    """Subnormal data under a large step are numpy's to filter (item 6)."""
-    data = np.zeros((4, 8), dtype="f4")
-    data[:, 1] = TINY
-    call = lambda p: p.slope_filter(filt=[1, 2, 3, 4], invert=True)  # noqa: E731
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        with np.errstate(all="ignore"):
-            numpys(call, data, step=1e30)
 
 
 @pytest.mark.parametrize("first", [2**64, -(2**64)])

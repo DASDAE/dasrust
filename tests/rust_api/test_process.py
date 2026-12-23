@@ -260,6 +260,12 @@ class TestNotchFilter:
         _check(_called("notch_filter", q=2.0, time=0), _patch(shape))
 
 
+def _like(data):
+    """These traces of samples 10 ms apart."""
+    coords = {"distance": np.arange(float(len(data))), "time": _time(data.shape[1])}
+    return dasrust.Patch(data=data, coords=coords, dims=("distance", "time"))
+
+
 def _with(patch, *samples):
     """The patch with other values at some indices."""
     data = np.array(patch.data)
@@ -1139,11 +1145,11 @@ def _same_ratio(got, expected):
 
 
 def _same_whitened(got, expected):
-    """Within rounding, which a bin much weaker than its trace raises, but
-    for the traces dascore or the Rust API leaves NaN, as
-    `TestWhiten.test_a_trace_that_cannot_be_whitened` compares.
+    """Within rounding, which a bin much weaker than its trace raises, and
+    NaN where dascore's is.
     """
-    held = np.isfinite(got) & np.isfinite(expected)
+    held = np.isfinite(expected)
+    np.testing.assert_array_equal(np.isfinite(got), held)
     bound = {np.dtype("f8"): 1e-10, np.dtype("f4"): 2e-3}[expected.dtype]
     bound *= np.abs(expected[held]).max(initial=0)
     np.testing.assert_allclose(got[held], expected[held], rtol=0, atol=bound)
@@ -1151,10 +1157,21 @@ def _same_whitened(got, expected):
 
 def _same_floored(got, expected):
     """As `_same_whitened`; dascore holds to no water level beside a trace
-    that is not finite (docs/deviations.md).
+    that is not finite (docs/deviations.md), and NaN alone is compared there.
     """
+    np.testing.assert_array_equal(np.isfinite(got), np.isfinite(expected))
     if np.isfinite(expected).all():
         _same_whitened(got, expected)
+
+
+def _where_both(same):
+    """The comparison of the samples both give."""
+
+    def made(got, expected):
+        both = np.isfinite(got) & np.isfinite(expected)
+        same(*(np.where(both, held, np.nan) for held in (got, expected)))
+
+    return made
 
 
 def _of_floats(call):
@@ -1669,7 +1686,6 @@ REWORDED = {
 GIVES = (
     ("correlate", ["taken"], "cannot be kept for the inverse"),
     ("correlate", ["falling"], "doesnt match the coordinate"),
-    ("whiten", ["falling"], "doesnt match the coordinate"),
     ("correlate", ["(1, 97)", "(2, 1, 97)"], "Sign of step must match sign of"),
     ("correlate", ["magnitudes of windows"], "Incorrect dim"),
     ("whiten", ["magnitudes", "amplitudes", *WINDOWS], "only one real axis allowed"),
@@ -1677,6 +1693,14 @@ GIVES = (
     ("differentiate", PATCHES, "tuple index out of range"),
     ("detrend", ["(0, 97)", "(3, 0)"], "slice 0 emits lapack info"),
     ("detrend", ["(0, 97)", "(3, 0)"], "cannot reshape array of size 0"),
+)
+
+
+# whitened by one of the two alone: a trace of zeros by dascore, which makes it
+# a spike, and one of a single number by the Rust API (docs/deviations.md)
+BY_ONE = (
+    ("whiten(time=None)", "flat"),
+    ("whiten(distance=None, smooth_size=0.1)", "int8"),
 )
 
 
@@ -1797,6 +1821,13 @@ class TestAsDascore:
         """One call on one patch."""
         shown, name, (call, same) = call, call.split("(")[0], (CALLS | GIVEN)[call]
         rust, python = _both(call, PATCHES[patch])
+        if (name, patch) == ("whiten", "falling"):
+            # as along rising labels, where dascore fails (docs/deviations.md)
+            python = run(call, None, PATCHES[patch].update_coords(time=_time(17)))
+            _refused_alike(rust, python)
+            if python.error is None:
+                same(rust.value["data"], np.asarray(python.value.data))
+            return
         for words, kind, calls, patches in LEAVES:
             if (
                 shown.startswith(calls)
@@ -1829,6 +1860,8 @@ class TestAsDascore:
             _transform_met(rust.value["coords"], python.value.coords.coord_map, before)
             if name != "correlate" and _turned(PATCHES[patch], python.value):
                 same = _negated(same)
+        if (shown, patch) in BY_ONE:
+            same = _where_both(same)
         _assert_same(rust, python, same)
         if (name, patch) not in REWORDED:
             _refused_alike(rust, python)
@@ -2306,6 +2339,46 @@ class TestWhiten:
         # which a water level leaves zero, as dascore's
         lifted = smooth is not None and water is not None
         assert (got[1] == 0).all() if lifted else np.isnan(got[1]).all()
+
+    def test_a_frequency_the_trace_has_nothing_at(self):
+        """Stays without any where the amplitudes about it are zero too, and
+        the trace is whitened at the others: dascore's fast transform leaves a
+        rounding there, which it raises to one.
+        """
+        data = np.array([[2, 2, 1, 1, -1, 0, -2, -1, 2, 0]], "int16")
+        got = RUST.whiten(_like(data), time=None, smooth_size=5.0)["data"]
+        spectrum, made = np.fft.rfft(data), np.fft.rfft(got * 0.01)
+        np.testing.assert_allclose(made[:, -1], 0, atol=1e-12)
+        phases = spectrum[:, :-1] / np.abs(spectrum[:, :-1])
+        np.testing.assert_allclose(made[:, :-1], phases, atol=1e-12)
+
+    @pytest.mark.parametrize("water", [None, 0.05])
+    def test_a_transform_that_overflows(self, water):
+        """Makes its trace NaN, and counts for no other's water level."""
+        data = np.random.default_rng(42).normal(size=(2, 10_000)).astype("f4")
+        data[0] *= 1e36
+        given = {"time": None, "smooth_size": 5.0, "water_level": water}
+        got = RUST.whiten(_like(data), **given)["data"]
+        assert np.isnan(got[0]).all()
+        alone = RUST.whiten(_like(data[1:]), **given)["data"]
+        assert np.isfinite(alone).all()
+        np.testing.assert_array_equal(got[1:], alone)
+
+    def test_falling_labels(self):
+        """Stay, and the samples are whitened as along rising ones."""
+        falling = PATCHES["falling"]
+        rising = falling.update_coords(time=_time(17))
+        given = {"time": (2.0, 14.0, 30.0, 45.0), "smooth_size": 5.0}
+        got, expected = (RUST.whiten(p, **given) for p in (falling, rising))
+        np.testing.assert_array_equal(got["data"], expected["data"])
+        times = got["coords"]["time"]["values"]
+        np.testing.assert_array_equal(times, falling.get_array("time"))
+
+    def test_a_smoothing_of_no_frequency(self):
+        """Is refused; dascore's filter fails on it."""
+        patch = _like(np.array([[0.0, 1.0]]))
+        with pytest.raises(ParameterError, match="spans no frequency"):
+            RUST.whiten(patch, time=None, smooth_size=1e-322)
 
     def test_traces_apart(self):
         """Each trace is whitened alike alone and beside others, without a

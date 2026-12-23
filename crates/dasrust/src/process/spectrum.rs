@@ -492,7 +492,7 @@ fn one_sided(frequencies: &Coord) -> Result<bool> {
 
 /// The frequencies of the transform of samples `step` apart, from zero
 /// where it is one-sided.
-fn frequencies(coord: &Coord, step: Num, real: bool) -> Result<Coord> {
+pub(super) fn frequencies(coord: &Coord, step: Num, real: bool) -> Result<Coord> {
     let n = coord.length()?;
     let apart = (Num::PyFloat(1.0) / (Num::PyInt(n as i128) * step)?)?;
     let units = match coord.units() {

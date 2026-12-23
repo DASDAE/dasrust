@@ -73,10 +73,11 @@ impl Whitening {
         whole.then(|| self.make(x, axis, false))?
     }
 
-    /// Each lane whitened whatever the samples hold: one with a sample that
-    /// is not finite, without any amplitude, or with a smoothed amplitude of
-    /// zero is NaN, and counts for no other's floor. Unsmoothed, a bin of
-    /// zero is given a phase of nought or a half turn, as its sign tells.
+    /// Each lane whitened whatever the samples hold: one whose samples or
+    /// amplitudes are not all finite, or are all zero, is NaN, and counts for
+    /// no other's floor. A bin whose smoothed amplitude is zero is zero;
+    /// unsmoothed, one of zero is given a phase of nought or a half turn, as
+    /// its sign tells.
     pub fn whitened_any<T: Sample + FftNum>(
         &self,
         x: &ArrayViewD<'_, T>,
@@ -106,7 +107,7 @@ impl Whitening {
         let mut out = laid::<T>(&shape, &c_order(&shape));
         let declined = AtomicBool::new(false);
         let finite = |v: &T| v.is_finite();
-        if let Some(water) = self.water {
+        if let (Some(water), Some(window)) = (self.water, self.window) {
             // the spectra first, for the whole array's largest smoothing
             let mut spectra_shape = x.shape().to_vec();
             spectra_shape[axis] = bins;
@@ -114,18 +115,16 @@ impl Whitening {
             let mut spectra = laid::<Complex<T>>(&spectra_shape, &order);
             let largest = AtomicU64::new(0);
             slices_into(x, &mut spectra, axis, init, |b, lane, out| {
-                if any && !lane.iter().all(finite) {
-                    return out.fill(Complex::new(T::nan(), T::nan()));
-                }
                 if !b.transform(&*forward, self.pad.0, lane, self.step) {
                     declined.store(true, Relaxed);
                 }
-                out.copy_from_slice(&b.half);
-                if let Some(w) = self.window {
-                    let top = b.smoothed(w);
-                    // non-negative floats order as their bits do
-                    largest.fetch_max(top.wide().to_bits(), Relaxed);
+                let top = b.smoothed(window);
+                if any && !b.amplitude.iter().all(finite) {
+                    return out.fill(Complex::new(T::nan(), T::nan()));
                 }
+                out.copy_from_slice(&b.half);
+                // non-negative floats order as their bits do
+                largest.fetch_max(top.wide().to_bits(), Relaxed);
             });
             let largest = T::narrow(f64::from_bits(largest.into_inner()));
             let floor = Some(T::narrow(water) * largest);
@@ -222,7 +221,8 @@ impl<T: Sample + FftNum> Lane<T> {
     /// amplitude over its smoothing (floored) where there is a window, times
     /// the bin's gain, transformed back, the span kept; false where a bin is
     /// not finite, a smoothed amplitude is zero, or, unsmoothed, a bin is:
-    /// every one, where `any` is what is wanted.
+    /// every one, where `any` is what is wanted, and a bin of a smoothed
+    /// amplitude of zero is zero.
     fn finish(
         &mut self,
         back: &dyn realfft::ComplexToReal<T>,
@@ -239,7 +239,8 @@ impl<T: Sample + FftNum> Lane<T> {
             if let Some(floor) = floor {
                 self.smooth.iter_mut().for_each(|s| *s = s.max(floor));
             }
-            if self.smooth.contains(&T::zero()) {
+            let zero = |s: &T| *s == T::zero();
+            if self.smooth.iter().all(zero) || !any && self.smooth.iter().any(zero) {
                 return false;
             }
         }
@@ -257,6 +258,7 @@ impl<T: Sample + FftNum> Lane<T> {
                 false => Complex::new(T::zero(), T::zero()),
             };
             let gain = match plan.window {
+                Some(_) if self.smooth[k] == T::zero() => T::zero(),
                 Some(_) => a / self.smooth[k],
                 None => T::one(),
             };

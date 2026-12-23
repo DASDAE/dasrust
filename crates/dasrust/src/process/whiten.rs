@@ -15,7 +15,7 @@ use super::call::{Arg, Call};
 use super::grown::extended;
 use super::interpolate::numbers;
 use super::rate::even;
-use super::spectrum::{forward, restored, spectral, steps};
+use super::spectrum::{forward, frequencies, restored, spectral, steps};
 use super::units::with_units;
 use super::{PLACED, by_float, refused, roomy};
 use crate::data::{Data, dtype_of};
@@ -65,9 +65,9 @@ impl Patch {
     /// The patch with the amplitudes of its spectrum along a dimension made
     /// even, their phases kept, and transformed back (`Patch.whiten`). The
     /// samples are divided by the dimension's step, as dascore leaves them.
-    /// A trace with a sample that is not finite, or of zeros alone where no
-    /// water level lifts it, is NaN and changes no other. A spectrum is not
-    /// taken.
+    /// A trace with a sample that is not finite, whose transform overflows, or
+    /// of zeros alone where no water level lifts it, is NaN and changes no
+    /// other. A spectrum is not taken.
     ///
     /// ```
     /// # use dasrust::{Attrs, Data, Ratio, exact_time, manager};
@@ -105,9 +105,11 @@ impl Patch {
         // the coordinates and units dascore's transform and its inverse leave
         let (size, dims) = (fast_length(n), [dim.to_string()]);
         let (labels, step) = (extended(held, dim, size - n)?, steps(held, &dims)?);
+        // from zero up, also along falling labels
+        let hertz = frequencies(&labels, step[0].abs(), true)?;
+        let hertz = numbers(&hertz, &made)?;
         let spectrum = spectral(held, &dims, &[labels], &step, Some(&dims[0]), true)?;
         let coords = restored(&spectrum, std::slice::from_ref(&made), Some(&made))?.0;
-        let hertz = numbers(spectrum.coord(&made)?, &made)?;
         let mut attrs = self.attrs_along(dims.iter(), false)?;
         if let Some(units) = &hertz.units {
             attrs = with_units(&attrs, false, &[units])?;
@@ -167,6 +169,10 @@ fn smoothing(hertz: &NumericCoord, options: &Whiten) -> Result<usize> {
         return Err(refused(Kind::Parameter, message));
     }
     let count = sample_count(hertz, Bound::Value(Num::PyFloat(size)), true)?;
+    if count < 1 {
+        let message = "Frequency smoothing size spans no frequency";
+        return Err(refused(Kind::Parameter, message));
+    }
     Ok(count as usize)
 }
 

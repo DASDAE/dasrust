@@ -466,6 +466,12 @@ Tests: `tests/rust_api/test_process.py::TestTaper::test_windows_are_scipys`; `te
 
 Tests: `tests/rust_api/test_process.py::TestCalculus::test_text_labels`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
+### A definite integral's label is the mean of whole numbers too
+
+A definite integral of `Patch::integrate` leaves its dimension one label, the mean of those it had. Along a dimension of integers dascore casts the mean to their dtype, which cuts it to an integer towards zero: 0 to 3 give 1, not 1.5 (#34). The Rust API takes the mean exactly. A whole number stays of the dimension's dtype, as in dascore, and any other is a float64. Means past 2**53 are exact too, where numpy's sum in float64 is rounded. The labels before, in `pre_integrate_{dim}_min` and `_max`, are of the dimension's dtype in both.
+
+Tests: `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_whole_labels`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
 ### A taper refuses labels in no order
 
 dascore raises an `AttributeError` there. `Patch::taper` refuses the dimension as `Kind::Coord`.

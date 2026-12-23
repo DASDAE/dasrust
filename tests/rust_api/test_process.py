@@ -67,6 +67,25 @@ def _in_units(patch, made):
     return out.update_attrs(history=held.history, data_id=held.data_id)
 
 
+def _at_the_mean(patch, made):
+    """What dascore made of a definite integral, a dimension of whole numbers
+    at their mean where that is none, which dascore cuts to one
+    (docs/deviations.md, DASDAE/dasrust#34).
+    """
+    means = {}
+    for dim, (length, *_) in patch.coord_shapes.items():
+        labels = np.asarray(patch.get_array(dim)) if dim in patch.dims else None
+        if labels is None or labels.dtype.kind not in "iu" or length < 2:
+            continue
+        mean = Fraction(sum(map(int, labels)), length)
+        if made.coord_shapes[dim] == (1,) and mean.denominator > 1:
+            units = made.get_coord(dim).units
+            means[dim] = dasrust.get_coord(data=np.array([float(mean)]), units=units)
+    held = made.attrs
+    out = made.update_coords(**means) if means else made
+    return out.update_attrs(history=held.history, data_id=held.data_id)
+
+
 def _called(name, *args, **kwargs):
     """A call of one method for `_both`."""
 
@@ -74,7 +93,9 @@ def _called(name, *args, **kwargs):
         if rust is not None:
             return getattr(rust, name)(patch, *args, **kwargs)
         out = getattr(patch, name)(*args, **kwargs)
-        return _in_units(patch, out) if name in ("interpolate", "resample") else out
+        if name in ("interpolate", "resample"):
+            return _in_units(patch, out)
+        return _at_the_mean(patch, out) if kwargs.get("definite") else out
 
     return call
 
@@ -435,8 +456,34 @@ class TestCalculus:
     )
     KINDS = ("velocity", "strain_rate", "displacement", "acceleration", "", "phase")
 
+    @pytest.mark.parametrize(
+        "labels, mean",
+        [
+            (np.arange(4), 1.5),
+            (np.arange(4, dtype="int8"), 1.5),
+            (np.array([-3, -2]), -2.5),
+            (np.array([1, 2, 4], "uint16"), 7 / 3),
+            (np.arange(5), 2),
+            (np.arange(5, dtype="int16"), 2),
+            (2**62 + np.arange(3), 2**62 + 1),
+        ],
+    )
+    def test_the_mean_of_whole_labels(self, labels, mean):
+        """Is the label a definite integral leaves, a whole number of their
+        dtype or between two of them (docs/deviations.md, DASDAE/dasrust#34).
+        """
+        labels = np.asarray(labels)
+        patch = _patch((2, len(labels))).update_coords(time=labels)
+        got = RUST.integrate(patch, "time", definite=True)["coords"]
+        whole = isinstance(mean, int)
+        assert got["time"]["values"].dtype == (labels.dtype if whole else "float64")
+        assert got["time"]["values"].tolist() == [mean]
+        for end, value in (("min", labels.min()), ("max", labels.max())):
+            held = got[f"pre_integrate_time_{end}"]["values"]
+            assert (held.dtype, held.tolist()) == (labels.dtype, [value])
+
     def test_whole_labels(self):
-        """Their mean, summed a buffer at a time as numpy sums it."""
+        """Their mean over more than numpy sums at a time."""
         patch = _patch((2, 10_000))
         for dtype in ("int64", "uint64", "int16"):
             first = 10**16 if dtype.endswith("64") else -5000

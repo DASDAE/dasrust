@@ -101,7 +101,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: `idft` refuses the frequencies from zero up of the spectrum of complex samples, as those of `hilbert`, where their number was odd (#50). It took them for the spectrum of real samples and gave the inverse of that, wrong samples without a word. The spectrum of real samples is inverted from them as before. `dft` notes its transforms, and whether the samples were complex, in a new attr, `_dft_transforms`. Real samples held as complex numbers are refused too, and a spectrum dascore made is not told apart.
 - Changed: along every dimension but `time`, one merge moves no label by more than a fifth of a step (`max_shift`, #75). It joined steps up to 5 % apart on one grid. Sections of a cable with channels 1 m and 1.04 m apart stay two patches with their own distances; the channel at 1,000 m was labelled 1,019.99 m. Integers follow the same rule. `Merge::max_drift(f64::INFINITY)` gives the old one.
 - Changed: along every dimension but `time`, a `tolerance` bridges a gap of a sample or more only with a `Merge::max_drift` as well, as this moves labels by more than that. Alone it leaves the gap.
-- Fixed: under `Merge::max_drift`, a member that starts a patch of its own only because of that bound no longer repeats a sample that the one before it holds too.
+- Fixed: under `Merge::max_drift`, a member that starts a patch of its own only because of that bound no longer repeats a sample that the one before it holds too, and no member loses a sample that it alone holds by joining.
 
 ## [0.0.1] - 2026-12-19
 

@@ -79,7 +79,7 @@ struct Section {
 
 fn sections(kind: Kind, lie: Lie, random: &mut Random) -> Vec<Section> {
     let uneven = matches!(kind, Kind::Uneven | Kind::UnevenDates);
-    let (mut out, mut first, mut at) = (vec![], 0, 0.0);
+    let (mut out, mut first, mut at, mut before) = (vec![], 0, 0.0, 1.0);
     let gap = |random: &mut Random| random.between(0.5, 3.0);
     let mut places: Vec<f64> = vec![];
     for k in 0..2 + random.below(5) {
@@ -112,7 +112,7 @@ fn sections(kind: Kind, lie: Lie, random: &mut Random) -> Vec<Section> {
             Lie::Off | Lie::Spaced if k > 0 && !rounded => random.between(-0.19, 0.19),
             // most often a little more than the 0.2 steps past the end within
             // which it is taken for the last
-            Lie::Near if k > 0 && !rounded => random.unit().powi(2) * 1.29 - 0.79,
+            Lie::Near if k > 0 && !rounded => before * (random.unit().powi(2) * 1.29 - 0.79),
             _ => 0.0,
         };
         let twice = match lie {
@@ -125,6 +125,7 @@ fn sections(kind: Kind, lie: Lie, random: &mut Random) -> Vec<Section> {
             at: (0..n + twice).map(|j| start + step * j as f64).collect(),
         });
         at = start + step * (n + twice) as f64;
+        before = step;
         first += n;
     }
     out
@@ -270,7 +271,7 @@ fn search(how: &Merge, dated: bool, bound: f64, sets: usize) -> (Faults, HashMap
 /// spacings differ by per cents. A label moved by a fifth of a step comes
 /// within a fifth of a section that starts less than two fifths past it;
 /// dates, moved by more, also of one that starts where it should. One merge
-/// never loses any.
+/// under a bound never loses any.
 fn known((kind, lie, way, what): (Kind, Lie, &str, &str)) -> bool {
     let near = lie == Lie::Near || (lie == Lie::Spaced && kind == Kind::Dates);
     near && way != "once" && what == "lost"
@@ -295,10 +296,10 @@ fn every_sample_comes_out_once() {
             // dates are moved by any number of steps, as in dascore
             .filter(|((kind, _, _, what), _)| !(dated(*kind) && *what == "moved"))
             .filter(|(fault, _)| !known(**fault))
-            // and dascore's tolerance takes a label nearer the end than most of
-            // a step for its last, where the label after it is near enough
-            .filter(|((_, lie, _, what), _)| {
-                !(tolerance == Some(1.5) && *lie == Lie::Near && *what == "lost")
+            // and by dascore's rule, which dates go by, a joined member drops
+            // any label nearer the end before it than most of a step
+            .filter(|((kind, lie, _, what), _)| {
+                !(*kind == Kind::Dates && *lie == Lie::Near && *what == "lost")
             })
             .collect();
         assert!(faults.is_empty(), "{tolerance:?}: {faults:#?}");

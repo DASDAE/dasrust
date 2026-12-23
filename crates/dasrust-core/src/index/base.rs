@@ -310,13 +310,12 @@ impl Directory {
         locked(&self.db).0.path.clone()
     }
 
-    /// Whether the index can be written: opened for writing, its schema
-    /// this version's, and its file and folder writable, the folder
+    /// Whether the index can be written: opened for writing, and its file and folder writable, the folder
     /// probed with a file made and removed, as dasrust's Python probes one.
     pub fn writable(&self) -> Result<bool> {
         let guard = locked(&self.db);
         let conn = &guard.0;
-        if conn.read_only || conn.refusal.is_some() || conn.conn.is_readonly(rusqlite::MAIN_DB)? {
+        if conn.read_only || conn.conn.is_readonly(rusqlite::MAIN_DB)? {
             return Ok(false);
         }
         let folder = conn.path.parent().unwrap_or(Path::new("."));
@@ -613,7 +612,7 @@ mod tests {
         older
             .execute(
                 "UPDATE meta_data SET index_version = ?",
-                [crate::index::schema::MIGRATES_FROM - 1],
+                [crate::index::schema::INDEX_VERSION - 1],
             )
             .unwrap();
         drop(older);

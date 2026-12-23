@@ -958,11 +958,11 @@ Both rebuild an index of an older version in the same file, in one write transac
 
 Tests: `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
 
-### A newer index is read where it says so
+### An older index that cannot be written is as none
 
-dascore builds an index of an older version again and refuses a newer one. dasrust's index records, beside its version, the oldest version that reads and writes it (`meta_data.min_reader_version`). An index of any earlier version is built again at its first use, as dascore's is: since version 5 a MiniSEED recording is one patch, and since version 6 its key names the sample type, which the rows of earlier versions do not hold. In a folder that cannot be written it is as none: the index is kept where that of a folder without one is, in dascore's index map, until the folder holds one this version reads. (A version that only adds columns adds them to an earlier index in place, `MIGRATES_FROM`; there is none now.) A newer index whose `min_reader_version` is 6 or older is read and written as it is, its later columns left be, so dasrust and a newer release can share a directory; one asking a newer reader is refused (`InvalidIndexError`: "Spool index version 7 was written by a newer dasrust, which this version (index version 6) cannot read. Upgrade dasrust, or give this version its own index.").
+An older index is built again; a newer one is refused, as in dascore (`InvalidIndexError`: "Spool index version 9 was written by a newer dasrust, which this version (index version 8) cannot read. Upgrade dasrust, or give this version its own index."). In a folder that cannot be written, where dascore raises `sqlite3.OperationalError`, an older one is as none: the index is kept where that of a folder without one is, in dascore's index map, until the folder holds one this version reads.
 
-Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals` and `crates/dasrust-core/src/index/conn.rs`'s `a_newer_index_this_version_reads_is_read_and_written_as_it_is`.
+Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals`.
 
 ### Two Windows paths are taken otherwise
 

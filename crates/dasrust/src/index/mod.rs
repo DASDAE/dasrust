@@ -386,10 +386,7 @@ impl Indexed {
     /// The patch of a row, read from its file as it is now: the patch it
     /// holds under the row's key. Its file is held, so its data and the
     /// file's other members, while it is unchanged, load from the parse this
-    /// read made. A row of an index that records no reader of its
-    /// source, as one of version 3 before an update, whose file no kernel
-    /// reads, is dascore's reader's, and missing here (`Kind::MissingPatch`),
-    /// as an update that records the reader leaves it out. A file of another
+    /// read made. A file of another
     /// format now is declined, as dascore's reader of the recorded format,
     /// which it hands the file to, refuses it, and so is one that holds
     /// several patches where the row records one, which dascore's resolver
@@ -399,19 +396,7 @@ impl Indexed {
         let path = self.dir.file_path(held.path);
         let shift = self.shift.clone().unwrap_or_default();
         let recorded = (held.format, held.version);
-        let read = match read::member(&path, &shift, recorded) {
-            Err(e @ (Error::Declined { .. } | Error::Unsupported { .. }))
-                if self.dir.read(|c| sync::reader_unknown(c, held.path))? =>
-            {
-                let msg = format!(
-                    "{e} Its index, made before an index recorded which reader read a \
-                     file, holds the rows dascore's reader made of it; update the spool to \
-                     leave them out."
-                );
-                return Err(CoreError::text(Kind::MissingPatch, msg).into());
-            }
-            read => read?,
-        };
+        let read = read::member(&path, &shift, recorded)?;
         if read.format != held.format {
             let why = format!(
                 "it is {} {} now, where its index recorded {} {}; update the spool to index \

@@ -17,17 +17,10 @@
 // with channels of several steps and sample types in one, under keys the
 // kernel no longer gives;
 // version 7 drops the rows of MiniSEED and SAC files, whose traces were
-// numbered along `channel`, which now holds their codes.
-pub const INDEX_VERSION: i64 = 7;
-/// The oldest index version whose engine reads and writes an index this
-/// one makes, as `meta_data.min_reader_version` records it: an engine
-/// reads an index of a newer version that records one no newer than its
-/// own, whose changes since are columns and indexes it leaves be.
-pub const MIN_READER_VERSION: i64 = 7;
-/// The oldest index version this one adds to in place: an index of it or
-/// later gains the columns and indexes made since, its rows kept; an
-/// older one is built again.
-pub const MIGRATES_FROM: i64 = 7;
+// numbered along `channel`, which now holds their codes;
+// version 8 drops the oldest version that reads the index, as an index of
+// any other version is built again or refused.
+pub const INDEX_VERSION: i64 = 8;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "dasrust_spool_index";
 /// The index file's name inside a data directory.
@@ -73,7 +66,6 @@ pub const TABLES: &[Table] = &[
             ("snap", Text),
             ("max_shift", Real),
             ("max_time_span", Int),
-            ("min_reader_version", Int),
             // when a native-only host's first update finished: the mark
             // that host reads, where a full host reads `last_indexed_ns`
             ("native_indexed_ns", Int),
@@ -103,7 +95,7 @@ pub const TABLES: &[Table] = &[
             // raw, or read no patch of it: a full scan reads it again
             ("provisional", Bool),
             // 1 where a native kernel read it, 0 where dascore's reader did
-            // or none did; NULL in an index made before it was recorded
+            // or none did
             ("native", Bool),
         ],
         constraints: &[
@@ -425,21 +417,6 @@ pub fn create_statements() -> Vec<String> {
     out
 }
 
-/// The DDL that adds one of a table's columns to an index made before it:
-/// nullable, a flag checked as the table checks it.
-pub fn added_column(table: &str, column: &str, store: Store) -> String {
-    let check = match store {
-        Bool => format!(" CHECK ({0} IS NULL OR {0} IN (0, 1))", quote(column)),
-        _ => String::new(),
-    };
-    format!(
-        "ALTER TABLE {} ADD COLUMN {} {}{check}",
-        quote(table),
-        quote(column),
-        store.sql()
-    )
-}
-
 /// The DDL that adds one nullable attr column.
 pub fn add_column(table: &str, column: &str, store: Store) -> String {
     format!(
@@ -511,7 +488,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute_batch(
-            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 1, 0, NULL);\
+            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 0, NULL);\
              INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a')",
         )
         .unwrap();

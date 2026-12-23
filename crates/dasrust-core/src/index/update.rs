@@ -373,7 +373,6 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
             unread: opts.retry,
             provisional: !host.native_only(),
             all: rebuilt,
-            unknown: true,
             own_keys: (recorded != Some(own_keys)).then_some(own_keys),
         },
         &mut rules,
@@ -1000,7 +999,6 @@ mod tests {
             stats: None,
             unread: false,
             provisional: false,
-            unknown: false,
             own_keys: None,
         }];
         let given = |p: &str| (p.to_string(), p.to_string());
@@ -1028,7 +1026,6 @@ mod tests {
             stats: None,
             unread: false,
             provisional: false,
-            unknown: false,
             own_keys: None,
         }];
         assert_eq!(scopes(root, &[given(".")], &unit).unwrap(), ["."]);

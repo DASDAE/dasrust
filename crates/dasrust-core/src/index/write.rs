@@ -328,19 +328,11 @@ fn attrs_without(conn: &Connection, dead: &[String]) -> Result<()> {
 }
 
 /// The records a write keeps: all but the provisional ones of sources the
-/// index holds settled under the same stats. Where such a source records
-/// no reader, as in an index of version 3, the record's reader is recorded
-/// for it, its rows kept: a kernel that reads the file now read it then. On
-/// Windows it is left for a full scan to read again, as dasrust 0.0.1
-/// hashed its ids from the path's verbatim form (`crate::path`).
+/// index holds settled under the same stats.
 fn unsettling<'a>(conn: &Connection, records: &'a [Source]) -> Result<Vec<&'a Source>> {
     let mut settled = conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM sources WHERE base_uri = '' AND source_path = ? \
          AND provisional IS NOT 1 AND mtime_ns = ? AND size_bytes = ?)",
-    )?;
-    let mut reader = conn.prepare_cached(
-        "UPDATE sources SET native = ?, provisional = ? WHERE base_uri = '' \
-         AND source_path = ? AND native IS NULL",
     )?;
     let mut out = Vec::with_capacity(records.len());
     for s in records {
@@ -353,8 +345,6 @@ fn unsettling<'a>(conn: &Connection, records: &'a [Source]) -> Result<Vec<&'a So
         };
         if kept {
             out.push(s);
-        } else {
-            reader.execute(rusqlite::params![s.native, cfg!(windows), s.path])?;
         }
     }
     Ok(out)
@@ -788,7 +778,7 @@ pub fn unsettle_attrs(conn: &Connection) -> Result<()> {
 mod tests {
     use super::*;
     use crate::index::records::{Attr, Patch};
-    use crate::relation::defs::{Def, RunRow};
+    use crate::relation::defs::Def;
 
     fn index() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -796,7 +786,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute(
-            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 1, 0, NULL)",
+            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0, 0, NULL)",
             [],
         )
         .unwrap();
@@ -866,29 +856,6 @@ mod tests {
         let fresh = plan(Some("m"), Some(Some("m")));
         assert_eq!(write(&conn, &[source("m")], &fresh).unwrap(), Wrote::Done);
         assert_eq!(count(&conn, "patches"), 1);
-    }
-
-    #[test]
-    fn a_settled_source_kept_of_no_recorded_reader_records_it() {
-        let conn = index();
-        write(&conn, &[source("m")], &holds("m")).unwrap();
-        conn.execute_batch("UPDATE sources SET native = NULL, provisional = NULL")
-            .unwrap();
-        let held = UnitPlan {
-            stored: stored_units(&conn).unwrap(),
-            ..holds("m")
-        };
-        let mut raw = source("m");
-        (raw.provisional, raw.native) = (true, true);
-        raw.patches.clear();
-        write(&conn, &[raw], &held).unwrap();
-        assert_eq!(count(&conn, "patches"), 1);
-        // and on Windows waits for a full scan to give it its ids
-        let sql = "SELECT native, provisional FROM sources";
-        let kept: (bool, bool) = conn
-            .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap();
-        assert_eq!(kept, (true, cfg!(windows)));
     }
 
     /// `conn` refusing each `event` on `table` where `when` holds.
@@ -990,63 +957,6 @@ mod tests {
         refused(write(&conn, &[source("m")], &holds("m")));
         let trigger = rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER;
         assert!(conn.db_config(trigger).unwrap());
-    }
-
-    /// A later version's column in any table, which an index it made may
-    /// hold where it says this version writes it, is left NULL by every
-    /// write that adds rows: a raw source's, its settling, a move that
-    /// brings an attr, and another writer's, which the triggers count.
-    #[test]
-    fn a_column_of_a_later_version_is_left_null() {
-        let tables = (schema::TABLES.iter().map(|t| t.name)).chain(["patch_row_floor"]);
-        for table in tables {
-            let conn = index();
-            if table == "patch_row_floor" {
-                floor(&conn).unwrap();
-                conn.execute_batch("DELETE FROM patch_row_floor").unwrap();
-            }
-            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN later TEXT"))
-                .unwrap();
-            let wrote = |what: &str, out: Result<()>| {
-                out.unwrap_or_else(|e| panic!("{what}, with a later {table}: {}", e.message()))
-            };
-            let mut raw = with_coord(source("m"));
-            raw.provisional = true;
-            raw.patches[0].coords[0].def.runs = vec![RunRow {
-                count: 4,
-                min: Some(Bound::Num(0.0)),
-                max: Some(Bound::Num(3.0)),
-                step: Some(Bound::Num(1.0)),
-            }];
-            wrote("a raw source", write(&conn, &[raw], &holds("m")).map(drop));
-            assert_eq!(provisional_attrs(&conn), ["resolution"]);
-            let held = UnitPlan {
-                stored: stored_units(&conn).unwrap(),
-                ..holds("m")
-            };
-            let settled = with_coord(source("m"));
-            wrote("its settling", write(&conn, &[settled], &held).map(drop));
-            assert!(provisional_attrs(&conn).is_empty());
-            let moved = Move {
-                old: "a.h5".into(),
-                new: "kind=raw/a.h5".into(),
-                attrs: vec![("kind".into(), "raw".into())],
-            };
-            wrote("a move", move_rows(&conn, &[moved]));
-            let linked = "INSERT INTO patches (patch_row, source_row, source_patch_key, dims) \
-                          VALUES (90, 1, 'other', 'distance'); \
-                          INSERT INTO patch_coords (patch_row, coord_name, coord_dims, coord_row, \
-                          dtype) VALUES (90, 'distance', 'distance', 1, 'float32')";
-            let linked = conn
-                .execute_batch(linked)
-                .map_err(crate::error::Error::from);
-            wrote("another's patch", linked);
-            assert_eq!(count(&conn, "attr_meta"), 2);
-            assert_eq!(count(&conn, "coord_variants"), 2);
-            let given = format!("{table} WHERE later IS NOT NULL");
-            assert!(count(&conn, table) > 0, "no row of {table}");
-            assert_eq!(count(&conn, &given), 0);
-        }
     }
 
     fn provisional_attrs(conn: &Connection) -> Vec<String> {

@@ -714,7 +714,7 @@ fn a_directory_merges_as_a_spool_of_its_members_does() {
 
 #[test]
 fn the_index_version_is_the_one_dasrusts_python_writes() {
-    assert_eq!(dasrust::INDEX_VERSION, 7);
+    assert_eq!(dasrust::INDEX_VERSION, 8);
 }
 
 #[test]

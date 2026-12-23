@@ -1,5 +1,5 @@
-//! What a window of a recording reads of its file, as Linux counts the
-//! bytes a process reads: the one test of its process.
+//! What is read of a recording's file, as Linux counts the bytes a process
+//! reads: the one test of its process.
 #![cfg(all(target_os = "linux", feature = "readers"))]
 
 use dasrust::{Backend, Samples, read};
@@ -12,7 +12,7 @@ fn so_far() -> u64 {
 }
 
 #[test]
-fn a_window_reads_the_records_that_hold_it() {
+fn a_window_reads_the_records_that_hold_it_and_a_patch_its_file_once() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("dasrust-bytes-read");
     std::fs::create_dir_all(&dir).unwrap();
     let count = 500_000;
@@ -54,6 +54,14 @@ fn a_window_reads_the_records_that_hold_it() {
                 raw.len()
             );
         }
+        // the methods after the first read nothing, only what says how many
+        // threads there are
+        let whole = read(&path).unwrap().remove(0);
+        whole.demean("time").unwrap();
+        let before = so_far();
+        whole.standardize("time").unwrap();
+        let again = so_far() - before;
+        assert!(again < 3 * 512, "{again} of {}", raw.len());
         // the parts of a part in memory read none of their records, only what
         // says how many threads there are
         let lazy = patch.set_backend(Backend::Lazy);

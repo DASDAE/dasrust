@@ -176,8 +176,6 @@ impl Patch {
         dtype: CoordDType,
         run: impl Fn(&Data) -> Result<Data> + Send + Sync + 'static,
     ) -> Result<Patch> {
-        // what is read of a file is not kept by this patch
-        let run = move |data: &Data| run(&data.apart()?);
         let data = self.0.data.then(step, (coords.shape()?, dtype), run)?;
         Ok(self.made(coords, attrs, data))
     }

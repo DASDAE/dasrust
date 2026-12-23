@@ -971,7 +971,7 @@ fn a_lazy_patch_is_written_over_its_own_file() {
     let lazy = lone(&path);
     lazy.write_mseed(&path, &Mseed::default().version(3))
         .unwrap();
-    assert!(!lazy.is_loaded());
+    assert!(lazy.is_loaded());
     assert_eq!(values::<i32>(&lone(&path)), walk(5_000));
 }
 

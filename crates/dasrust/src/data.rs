@@ -546,16 +546,14 @@ impl Data {
 
     /// The samples as the kernels take them: float32 and float64 where they
     /// lie, unless they share bytes (a broadcast), and integers and bools
-    /// as float64, as numpy promotes them. Refused for any other. Lazy
-    /// samples are read for the caller alone, and these data stay lazy.
+    /// as float64, as numpy promotes them. Refused for any other.
     pub(crate) fn floats(&self) -> Result<(Dense, Float)> {
         let float = self.float()?;
-        let read = self.apart()?;
         let dense = match &self.dtype().dtype {
-            DType::Float(FloatTy::F32) => read.distinct::<f32>()?,
-            DType::Float(FloatTy::F64) => read.distinct::<f64>()?,
+            DType::Float(FloatTy::F32) => self.distinct::<f32>()?,
+            DType::Float(FloatTy::F64) => self.distinct::<f64>()?,
             DType::Bool => {
-                let held = lanes::view::<u8>(read.loaded()?);
+                let held = lanes::view::<u8>(self.loaded()?);
                 // any byte but zero is true
                 let out = held.map(|x| lanes::dense_of(x.mapv(|b| (b != 0) as u8 as f64)));
                 out.ok_or_else(|| outside("Samples"))?
@@ -563,7 +561,7 @@ impl Data {
             held => by_number!(held, T => {
                 // the arm for f64, taken above, casts it to itself
                 #[allow(clippy::unnecessary_cast)]
-                let out = read.view::<T>()?.mapv(|v| v as f64);
+                let out = self.view::<T>()?.mapv(|v| v as f64);
                 lanes::dense_of(out)
             }, _ => unreachable!("samples `float` takes")),
         };
@@ -571,10 +569,10 @@ impl Data {
     }
 
     /// These data in memory, read into a cache of their own where they are
-    /// lazy, so a patch, and the spool it is of, does not keep what one
-    /// operation read. What a step makes is kept, for as long as a patch
-    /// holds it: it is the step's work, not a read, that would be repeated.
-    pub(crate) fn apart(&self) -> Result<Data> {
+    /// lazy, so a step on the lazy backend lets go of what it read. What a
+    /// step makes is kept, for as long as a patch holds it: it is the step's
+    /// work, not a read, that would be repeated.
+    fn apart(&self) -> Result<Data> {
         if self.is_loaded() || matches!(self.origin, Origin::Step(_)) {
             self.load()?;
             return Ok(self.clone());
@@ -665,7 +663,7 @@ impl Data {
                 Ok(made)
             }
             Backend::Lazy => {
-                let work = Work::run(move |data| run(&data[0]));
+                let work = Work::run(move |data| run(&data[0].apart()?));
                 Ok(Data::pending(
                     name,
                     vec![self.clone()],
@@ -765,12 +763,8 @@ impl Data {
             })
         }
         match self.dtype() {
-            dtype if *dtype == native::<Complex<f32>>() => {
-                Ok((held::<f32>(&self.apart()?)?, Float::C64))
-            }
-            dtype if *dtype == native::<Complex<f64>>() => {
-                Ok((held::<f64>(&self.apart()?)?, Float::C128))
-            }
+            dtype if *dtype == native::<Complex<f32>>() => Ok((held::<f32>(self)?, Float::C64)),
+            dtype if *dtype == native::<Complex<f64>>() => Ok((held::<f64>(self)?, Float::C128)),
             _ => self.floats(),
         }
     }

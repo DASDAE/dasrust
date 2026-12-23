@@ -1,10 +1,9 @@
 //! dascore's processing methods on a patch. Each works out, as dascore's
 //! processor of its name does, what its kernel takes of the coordinates and
 //! what the result's coordinates and attrs are, and runs the engine's
-//! kernel: the arithmetic is all in `dasrust_core::kernels`. A patch not
-//! yet read is read for the method alone: the result is in memory, and the
-//! patch stays lazy. One several methods are called on is best loaded first.
-//! On the lazy backend the kernel waits (`Data::then`), so a method refuses
+//! kernel: the arithmetic is all in `dasrust_core::kernels`. A patch
+//! reads its samples once, at first use, and keeps them as long as it lives.
+//! On the lazy backend the kernel waits, and lets go of what it read (`Data::then`), so a method refuses
 //! at the call what the coordinates, the shape and the dtype tell, and
 //! leaves to its kernel what only the samples do.
 

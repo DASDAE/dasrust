@@ -37,6 +37,7 @@ The traces of miniSEED and SAC files are labelled by their SEED ids, `NET.STA.LO
 
 Good to know:
 
+- A patch from files is read again by each method. Call `load()` first if you use it more than once.
 - `chunk` joins patches whose sampling steps differ by less than 5 % on their mean step, and labels can move by many samples. The Rust API's `max_drift` limits that.
 - Where patches overlap, `chunk` keeps the samples of the one that starts first and leaves the later one's out, also where they lie between the first one's labels.
 

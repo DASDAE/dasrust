@@ -234,12 +234,12 @@ mod tests {
     }
 
     #[test]
-    fn a_lazy_patch_is_read_and_stays_lazy() {
+    fn a_lazy_patch_is_read_once_and_keeps_its_samples() {
         let lazy = patch(constant(DType::named("float32").unwrap()), Attrs::new());
         let out = lazy
             .pass_filter("time", Band::below(10), &PassFilter::default())
             .unwrap();
-        assert!(out.is_loaded() && !lazy.is_loaded());
+        assert!(out.is_loaded() && lazy.is_loaded());
         // a low pass keeps a constant
         let samples = out.view::<f32>().unwrap();
         assert!(samples.iter().all(|v| (v - 2.0).abs() < 1e-6));

@@ -365,7 +365,7 @@ pub(super) fn unheld(coords: &CoordManager, made: &str) -> Result<()> {
 }
 
 /// Refuse names not among those `held` (`check_patch_coords`).
-fn known(names: &[String], held: &[String]) -> Result<()> {
+pub(super) fn known(names: &[String], held: &[String]) -> Result<()> {
     let mut gone: Vec<&String> = names.iter().filter(|name| !held.contains(name)).collect();
     if gone.is_empty() {
         return Ok(());

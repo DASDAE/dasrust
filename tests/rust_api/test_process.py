@@ -1132,6 +1132,33 @@ def _same_ratio(got, expected):
     np.testing.assert_allclose(got, expected, rtol=64 * epsilon, atol=64 * epsilon)
 
 
+def _same_image(got, expected):
+    """Within the bound docs/deviations.md gives of an image, whose traces are
+    transformed in float64: as a part of its largest value, NaN where
+    dascore's is not finite.
+    """
+    finite = np.isfinite(expected)
+    np.testing.assert_array_equal(np.isnan(got), ~finite)
+    bound = 1e-13 if expected.dtype == np.float64 else 5e-7
+    bound = bound * np.abs(expected[finite]).max(initial=0)
+    np.testing.assert_allclose(got[finite], expected[finite], rtol=0, atol=bound)
+
+
+def _of_lines(call):
+    """A call for an image, its own attrs of the line, which dascore's has not
+    (docs/deviations.md), left out.
+    """
+
+    def made(rust, patch):
+        out = call(rust, patch)
+        if rust is not None:
+            for name in LINE:
+                out["attrs"].pop(name, None)
+        return out
+
+    return made
+
+
 def _of_floats(call):
     """A call of a filter on integers as float64, which the Rust API filters
     them in (docs/deviations.md, DASDAE/dasrust#24).
@@ -1287,6 +1314,7 @@ DIMS = (*BOTH, ("time",), BOTH, BOTH[::-1], None, (), "tim")
 NORMS = ("l1", "l2", "max", "bit")
 NAN, INF = float("nan"), float("inf")
 EXACT = np.testing.assert_array_equal
+LINE = ("line_length", "line_spacing")
 FILTERED = {"of": _of_floats}
 HZ, S, MS, M, FT, PERCENT = map(q, ("Hz", "s", "ms", "m", "ft", "percent"))
 # one call or a few of each way a method goes, made on every patch
@@ -1363,6 +1391,12 @@ CALLS = dict(
             *("correlate", _same_transform, {"distance": 2.0}, {"distance": None}),
             *({"time": _time(5).values[1::2]}, {"time": 0.01}),
             lag_dim=(None, "time", "distance"),
+        ),
+        *_calls(
+            *("dispersion_phase_shift", _same_image, [np.array([90.0, 200, 3e3])]),
+            approx_freq=(None, (5, 40.5)),
+            normalize=("phase", None),
+            of=_of_lines,
         ),
         *_updates(
             numbered_times=_numbered("time"),
@@ -1530,6 +1564,21 @@ GIVEN = dict(
             *({"time": 30 * PERCENT}, {"distance": 30 * PERCENT}),
             lag_dim=(None, "time"),
         ),
+        *_calls(
+            *("dispersion_phase_shift", _same_image, [np.arange(200, 2000, 300)]),
+            approx_resolution=(None, 0.5, 3, 0, -1.0),
+            approx_freq=((10, 30.5), (0, 10), (10, 5), (10, 50), (20.0, 20.1)),
+            of=_of_lines,
+        ),
+        *_calls(
+            *("dispersion_phase_shift", _same_image, [np.array([100.0])]),
+            *([np.array(v)] for v in ([3.0, 2.0], [2, 2], [0.0, 1.0], [-1, 5])),
+            *({"phase_velocities": np.array([1, 2]), "time_dim": "tim"},),
+            *({"phase_velocities": np.array([1, 2]), "distance_dim": "tim"},),
+            source_distance=(None, 5, 3.3, 10 * FT, 5 * S),
+            normalize=("phase", None),
+            of=_of_lines,
+        ),
         *_updates(
             several=lambda patch: _riders(patch) | _numbered("time")(patch),
             swapped=lambda patch: {
@@ -1562,6 +1611,8 @@ WINDOWS = [
 ]
 EVERY = {call.split("(")[0] for call in CALLS}
 CHANGE_UNITS = ("differentiate", "integrate", "stalta", "dft", "stft", "correlate")
+
+UNEVEN = ("uneven", "uneven missing")
 
 
 def _of(*names):
@@ -1604,6 +1655,17 @@ LEAVES = (
     # a period of the other sign than the step
     ("invalid number of data points", ValueError, "resample(time=-", PATCHES),
     ("invalid number of data points", ValueError, "resample(time=", ["falling"]),
+    *(
+        (words, kind, _of("dispersion_phase_shift"), patches)
+        for words, kind, patches in (
+            ("two or more samples", ParameterError, _short("time")),
+            (
+                "not evenly sampled",
+                CoordError,
+                [*UNEVEN, "shuffled", "gap", "riders of a gap", "some windows"],
+            ),
+        )
+    ),
     ("not sorted", CoordError, "taper(time", ["shuffled"]),
     ("not sorted", CoordError, "taper(distance", ["shuffled distances"]),
 )
@@ -1612,6 +1674,9 @@ LEAVES = (
 REWORDED = {
     *itertools.product(["idft"], ["cut"]),
     *itertools.product(["istft"], ["cut", "detrended windows"]),
+    *itertools.product(
+        ["dispersion_phase_shift"], ["whole", "tenths", "float32 tenths"]
+    ),
 }
 # given by the Rust API, which transforms no coordinates on the way, fits no
 # samples a line and takes no step along no dimension, where dascore fails in
@@ -1634,6 +1699,7 @@ TRANSFORMS = ("dft", "idft", "stft", "istft", "correlate")
 CUT = {
     *((name, "thirds") for name in CHANGE_UNITS if name != "stalta"),
     *itertools.product(["pass_filter", "notch_filter", "resample"], ["thirds"]),
+    ("dispersion_phase_shift", "thirds"),
     *itertools.product(["resample"], ["falling", "coarse"]),
     *itertools.product(["interpolate"], ["riders", "distance riders", "taken"]),
     *itertools.product(["interpolate"], ["riders of a gap"]),
@@ -1721,12 +1787,139 @@ def _answers():
     second = {"time": 100, "samples": True, "taper_window": "boxcar"}
     check("stft", wave, windows, part=slice(1, -1), **second)
     check("istft", wave.stft(**second), waves)
+    # four traces, folded to a period of 4 s, the source between them
+    places, velocities = np.abs(np.arange(4) * 2.0 - 3.5), np.array([80.0, 300.0])
+    line = _patch((4, 1000), seed=8)
+    bins = np.arange(8, 40) / 4
+    spectra = line.data @ np.exp(-2j * np.pi * np.outer(np.arange(1000) / 100, bins))
+    cycles = bins * places[:, None, None] / velocities[:, None]
+    image = np.exp(2j * np.pi * cycles) * (spectra / np.abs(spectra))[:, None]
+    asked = {"approx_resolution": 0.25, "approx_freq": (2, 10), "source_distance": 3.5}
+    image = np.abs(image.mean(axis=0))
+    check("dispersion_phase_shift", line, image, velocities, **asked)
     held = {"distance": _labels([0.0, 5.0])}
     check("update_coords", wave, waves, **held)
     return answers
 
 
 ANSWERS = _answers()
+
+
+class TestDispersion:
+    """What `dispersion_phase_shift` has that dascore's has not, and what it
+    refuses in its own words (docs/deviations.md).
+    """
+
+    SPEEDS = np.arange(100.0, 500.0, 5.0)
+
+    def _image(self, patch, **kwargs):
+        return RUST.dispersion_phase_shift(patch, self.SPEEDS, **kwargs)
+
+    @pytest.fixture(scope="class")
+    def passing(self):
+        """A pulse that goes up the line at 200 m/s, and one of a third its
+        size down it at 350 m/s.
+        """
+        times, places = np.arange(400) / 100, np.arange(24)[:, None] * 2.0
+        ahead, back = times - 1 - places / 200, times - 1 - (46 - places) / 350
+        pulses = [np.exp(-((late / 0.02) ** 2)) for late in (ahead, back)]
+        return _patch((24, 400)).new(data=pulses[0] + pulses[1] / 3)
+
+    def test_direction(self, passing):
+        """A wave shows in the image of its own direction; that of both is
+        their mean, and the call says which it was.
+        """
+        kwargs = {"approx_freq": (10, 30)}
+        up, down, both = (
+            self._image(passing, direction=direction, **kwargs)
+            for direction in ("increasing", "decreasing", "both")
+        )
+        for image, speed in ((up, 200.0), (down, 350.0)):
+            found = self.SPEEDS[np.argmax(image["data"].mean(axis=1))]
+            assert abs(found - speed) <= 10
+        np.testing.assert_allclose(
+            both["data"], (up["data"] + down["data"]) / 2, rtol=0, atol=1e-14
+        )
+        turned = passing.update_coords(
+            distance=-np.array(passing.get_array("distance"))
+        )
+        expected = turned.dispersion_phase_shift(self.SPEEDS, **kwargs)
+        _same_image(down["data"], np.asarray(expected.data))
+        dascores = passing.dispersion_phase_shift(self.SPEEDS, **kwargs)
+        assert up["attrs"]["history"] == dascores.attrs.history
+        assert up["attrs"]["data_id"] == dascores.attrs.data_id
+        ids = {image["attrs"]["data_id"] for image in (up, down, both)}
+        assert len(ids) == 3
+        assert "direction='both'" in both["attrs"]["history"][-1]
+
+    @pytest.mark.parametrize(
+        "patch, kwargs, length, spacing",
+        [
+            (NOISE, {}, 12.0, 2.0),
+            (PATCHES["feet"], {}, 12 * 0.3048, 2 * 0.3048),
+            (PATCHES["falling distances"], {}, 36.0, 6.0),
+            (PATCHES["shuffled distances"], {}, 6.0, 1.0),
+            # the source amid the line: each place but one on either side
+            (NOISE, {"source_distance": 6}, 6.0, 2.0),
+            (NOISE.update_coords(distance=np.arange(7) * 0.1), {}, 0.6, 0.1),
+            (PATCHES["(1, 97)"], {}, 0.0, None),
+        ],
+    )
+    def test_the_line(self, patch, kwargs, length, spacing):
+        """Its length and median spacing, in metres."""
+        attrs = self._image(patch, **kwargs)["attrs"]
+        assert attrs["line_length"] == pytest.approx(length)
+        assert attrs.get("line_spacing") == pytest.approx(spacing)
+
+    def test_sides_of_a_source(self):
+        """Places as far from it but for rounding are no steps."""
+        patch = _patch((21, 97)).update_coords(distance=np.arange(21) * 0.1)
+        attrs = self._image(patch, source_distance=1.0)["attrs"]
+        assert attrs["line_spacing"] == pytest.approx(0.1)
+
+    def test_a_step_of_no_whole_nanosecond(self):
+        """The frequencies are those of the step itself."""
+        image = self._image(_labelled(time=_third(40)))
+        got = image["coords"]["frequency"]["values"]
+        np.testing.assert_allclose(got, np.arange(20) * 300 / 40, rtol=1e-15)
+
+    @pytest.mark.parametrize(
+        "patch, kwargs, kind, words",
+        [
+            ("uneven", {}, CoordError, "not evenly sampled"),
+            ("gap", {}, CoordError, "it has no step"),
+            ("(3, 1)", {}, ParameterError, "two or more samples along time"),
+            ("whole", {}, TypeError, "holds no times"),
+            ("attrs", {"approx_resolution": 1e9}, ParameterError, "is not an array"),
+            ("attrs", {"approx_resolution": 1e-12}, MemoryError, "fit in memory"),
+            ("attrs", {"approx_freq": (1 * HZ, 10)}, TypeError, "plain numbers"),
+            ("attrs", {"distance_dim": "time"}, ParameterError, "one dimension"),
+        ],
+    )
+    def test_refusals(self, patch, kwargs, kind, words):
+        """A grid it cannot transform, and numbers it cannot read."""
+        with pytest.raises(kind, match=words):
+            self._image(PATCHES[patch], **kwargs)
+
+    def test_taken_names(self):
+        """A dimension of a name it makes."""
+        patch = PATCHES["(3, 4, 18)"].rename_coords(shot="velocity")
+        call = _called("dispersion_phase_shift", self.SPEEDS)
+        rust, python = _both(call, patch)
+        _refused_alike(rust, python)
+        assert isinstance(rust.error, ParameterError)
+
+    def test_what_rides_the_shots_stays(self):
+        """Coordinates of the lines, and none of the traces or the times."""
+        patch = PATCHES["(3, 4, 18)"].update_coords(
+            source=("shot", np.arange(3) * 5.0),
+            depth=("distance", np.arange(4.0)),
+            size=(("shot", "distance"), np.ones((3, 4))),
+        )
+        call = _of_lines(_called("dispersion_phase_shift", self.SPEEDS))
+        rust, python = _both(call, patch)
+        _assert_same(rust, python, _same_image)
+        assert set(rust.value["coords"]) == {"shot", "source", "velocity", "frequency"}
 
 
 class TestAsDascore:
@@ -1758,7 +1951,8 @@ class TestAsDascore:
                     same(rust.value["data"], expected)
                 return
         apart = "time" not in shown and f"{name}(None" not in shown
-        if (name, patch) in CUT and not (apart and name != "correlate"):
+        apart = apart and name not in ("correlate", "dispersion_phase_shift")
+        if (name, patch) in CUT and not apart:
             if python.error is None:
                 assert rust.error is None
                 assert rust.value["dims"] == python.value.dims

@@ -6,9 +6,9 @@
 #![cfg(feature = "spool")]
 
 use dasrust::{
-    Attrs, Conflict, Data, End, Error, Kind, Label, Labels, MAX_SHIFT, Merge, Missing, Patch,
-    Query, Range, Ratio, Result, Samples, Spool, Tolerance, Value, array, coordinate, exact_time,
-    labels, manager, range,
+    Attrs, Concatenate, Conflict, Data, End, Error, Kind, Label, Labels, MAX_SHIFT, Merge, Missing,
+    Patch, Query, Range, Ratio, Result, Samples, Spool, Tolerance, Value, array, coordinate,
+    exact_time, labels, manager, range,
 };
 
 const T0: i64 = 1_700_000_000_000_000_000;
@@ -1029,6 +1029,62 @@ fn windows_are_cut_of_what_joins() {
         panic!("a length past nanoseconds");
     };
     assert_eq!(error.kind(), Some(Kind::Parameter));
+}
+
+/// The windows of three stations, one with a gap and one that starts late,
+/// each of the stations that have it, unread.
+#[test]
+fn windows_at_shared_times_hold_the_stations_that_have_them() {
+    let parts = [
+        network(&["C"], 3, 247, 0),
+        network(&["A"], 0, 120, 0),
+        network(&["A"], 170, 80, 0),
+        network(&["B"], 0, 250, 0),
+    ];
+    let windows = Merge::default().length(0.5).align(true).group(["station"]);
+    let spool = Spool::new(parts.to_vec()).unwrap();
+    let windows = spool.merge_with("time", &windows).unwrap();
+    let joined = windows
+        .concatenate("channel", &Concatenate::default())
+        .unwrap();
+    assert!(joined.label_shifts().unwrap().is_none());
+    let joined: Vec<Patch> = joined.iter().collect::<Result<_>>().unwrap();
+    assert!(joined.iter().all(|patch| !patch.is_loaded()));
+    let mut found: Vec<(f32, String)> = held(&joined)
+        .into_iter()
+        .map(|(stations, n, first, _)| {
+            assert_eq!(n, 50);
+            // (in the order of the windows' rows)
+            let mut stations: Vec<char> = stations.chars().collect();
+            stations.sort_unstable();
+            (first % 1000.0, stations.into_iter().collect())
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let expected = [(0.0, "AB"), (50.0, "ABC"), (100.0, "BC"), (150.0, "BC")];
+    let expected = expected.into_iter().chain([(200.0, "ABC")]);
+    let expected: Vec<_> = expected.map(|(at, names)| (at, names.into())).collect();
+    assert_eq!(found, expected);
+}
+
+/// Members of several dtypes are promoted, and a dimension none has is left
+/// to dascore.
+#[test]
+fn members_of_two_dtypes_concatenate() {
+    let ints = network(&["A"], 0, 4, 0);
+    let ints = Patch::new(
+        Data::from_vec(vec![1i32, 2, 3, 1 << 24 | 1], vec![1, 4]).unwrap(),
+        ints.coords().clone(),
+        Attrs::new(),
+    );
+    let spool = Spool::new([ints.unwrap(), network(&["B"], 0, 4, 0)]).unwrap();
+    let joined = spool.concatenate("channel", &Concatenate::default());
+    let joined = joined.unwrap().get(0).unwrap();
+    let held = joined.view::<f64>().unwrap();
+    assert_eq!(held[[0, 3]], 16_777_217.0);
+    assert_eq!(held[[1, 3]], 66_003.0);
+    let stacked = spool.concatenate("shot", &Concatenate::default());
+    assert!(matches!(stacked, Err(Error::NeedsDascore { .. })));
 }
 
 /// Samples alone, stating no step, joined down a dimension keep their

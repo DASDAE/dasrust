@@ -546,7 +546,7 @@ fn a_file_gone_is_told() {
 #[cfg(feature = "spool")]
 mod spools {
     use super::*;
-    use dasrust::Spool;
+    use dasrust::{Concatenate, Spool};
 
     /// Two patches of one array of channels, the second right after the
     /// first.
@@ -790,6 +790,21 @@ mod spools {
         let (made, waiting) = (detrended(&spool()), detrended(&lazy));
         assert!(waiting.is_pending());
         assert_eq!(made.shape(), [3, 20]);
+        assert_eq!(listed(&made), listed(&waiting));
+    }
+
+    /// One of them waiting for a step that gives it another dtype.
+    #[test]
+    fn waiting_patches_concatenate() {
+        let joined = |spool: Spool| {
+            let one = spool.get(0).unwrap();
+            let both = Spool::new([one.demean("time").unwrap(), one]).unwrap();
+            let both = both.concatenate("channel", &Concatenate::default());
+            both.unwrap().get(0).unwrap()
+        };
+        let (made, waiting) = (joined(spool()), joined(spool().set_backend(Backend::Lazy)));
+        assert!(waiting.is_pending());
+        assert_eq!(made.shape()[0], 6);
         assert_eq!(listed(&made), listed(&waiting));
     }
 }

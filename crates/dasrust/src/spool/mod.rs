@@ -28,7 +28,7 @@ use dasrust_core::relation::{CoordCol, Def, Family, Relation};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Backend;
 use crate::error::{Error, Result};
-use crate::merge::Merge;
+use crate::merge::{Concatenate, Merge};
 use crate::patch::Patch;
 use crate::select::{Patterns, Query, Samples};
 
@@ -449,9 +449,22 @@ impl Spool {
         let Some(merged) = self.0.source.merged() else {
             return Ok(None);
         };
-        let rows = self.realized()?;
-        let shifts = (0..rows.len()).map(|i| merged.label_shift(&rows, i));
-        shifts.collect::<Result<_>>().map(Some)
+        merged.label_shifts(&*self.realized()?)
+    }
+
+    /// The spool of the members joined end to end along `dim`
+    /// (`Spool.concatenate`), an output each kind of them with equal other
+    /// dimensions, or as many as `Concatenate::count` allows: stations over
+    /// the same times, along `seed_id`, in one patch. They join in the order
+    /// of the dimension's labels, or, of text, in the spool's, whatever lies
+    /// between them. Members of several dtypes are promoted as numpy
+    /// promotes them. A dimension that no member has, and data or labels in
+    /// several units, are declined (`Error::NeedsDascore`,
+    /// `Error::Unmerged`). As a merge's, each output is assembled when a read
+    /// reaches it, and its samples are read when viewed or loaded.
+    pub fn concatenate(&self, dim: &str, options: &Concatenate) -> Result<Spool> {
+        let (joined, rows) = crate::merge::concatenated(self, dim, options)?;
+        Ok(Spool::based(Arc::new(joined), rows).on(self.1))
     }
 
     /// The spool of the members these queries select (`Spool.select`): a

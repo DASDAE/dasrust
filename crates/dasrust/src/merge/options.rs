@@ -90,6 +90,16 @@ pub enum Conflict {
     KeepFirst,
 }
 
+impl Conflict {
+    pub(super) fn policy(self) -> Policy {
+        match self {
+            Conflict::Raise => Policy::Raise,
+            Conflict::Drop => Policy::Drop,
+            Conflict::KeepFirst => Policy::KeepFirst,
+        }
+    }
+}
+
 /// A merge's `on_missing_dim`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -199,11 +209,7 @@ impl Merge {
             Some(Tolerance::Quantity(_)) => return Err(needs("a tolerance that is a quantity")),
         };
         Ok(Resolved {
-            conflict: match self.conflict {
-                Conflict::Raise => Policy::Raise,
-                Conflict::Drop => Policy::Drop,
-                Conflict::KeepFirst => Policy::KeepFirst,
-            },
+            conflict: self.conflict.policy(),
             steps,
             max_shift: self.max_shift,
             max_drift: self.max_drift,

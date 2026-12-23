@@ -368,6 +368,12 @@ Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_
 
 Tests: `tests/rust_api/test_merge.py::TestAligned::test_seeded`; `tests/rust_api/test_merge.py::TestAligned::test_stations_share_their_windows`; `tests/rust_api/test_merge.py::TestAligned::test_refusals`.
 
+### A concatenation declines what it would convert or stack
+
+`Spool::concatenate` joins members as dascore's does, along a dimension they have, and promotes data of several dtypes as numpy does. It refuses a dimension no member has (`Error::NeedsDascore`), along which dascore stacks them; and, as a merge does, data in several units (`Error::Unmerged`), which dascore converts under a policy other than "raise", and labels of the dimension in several units (`Error::Unmerged`), or of a coordinate along it (`Kind::CoordMerge`), which dascore converts too. It does not warn that histories differ or that labels join in no order.
+
+Tests: `tests/rust_api/test_concatenate.py::TestDeviations`.
+
 ### A window of single samples runs down a descending dimension
 
 A patch of one sample states no step, so where such patches join others down a descending dimension, the direction is the whole stretch's alone. dascore joins the samples of a window that holds only single ones from the lowest label up and puts the descending labels over them (DASDAE/dascore#1843): `distance` of `[4, 3]`, `[2]` and `[1]` in windows of 2 gives the second window the labels `[2, 1]` and the samples of `[1, 2]`, those of a coordinate along the dimension too. The Python package and the Rust API join them down as the grid runs, the first member's attrs and history that of the top label; such a window's data id is not dascore's. Where a member of the window states its step, or no length is given, all three give the same attrs.

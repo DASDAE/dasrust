@@ -9,7 +9,9 @@ use std::collections::hash_map::Entry;
 use std::path::PathBuf;
 
 use arrow_array::{BooleanArray, Int64Array, StringArray};
-use dasrust::{Conflict, Merge, Missing, Patch, Query, Range, Spool, Tolerance, Value};
+use dasrust::{
+    Concatenate, Conflict, Merge, Missing, Patch, Query, Range, Spool, Tolerance, Value,
+};
 use dasrust_core::catalog::frame::framed;
 use dasrust_core::relation::{AttrValues, Bounds, Relation};
 use pyo3::exceptions::PyTypeError;
@@ -103,6 +105,11 @@ pub(super) fn stepped<'py>(
                 let options = options.map(|o| merge_in(o.cast()?)).transpose()?;
                 Ok(spool.merge_with(arg.extract::<&str>()?, &options.unwrap_or_default()))
             }
+            "concatenate" => {
+                let options = op.get_item(2).ok();
+                let options = options.map(|o| concatenate_in(o.cast()?)).transpose()?;
+                Ok(spool.concatenate(arg.extract::<&str>()?, &options.unwrap_or_default()))
+            }
             "select" => selected(&spool, arg.cast::<PyDict>()?, false),
             "iselect" => selected(&spool, arg.cast::<PyDict>()?, true),
             other => return Err(PyTypeError::new_err(format!("no step {other:?}"))),
@@ -176,11 +183,7 @@ fn merge_in(options: &Bound<'_, PyDict>) -> PyResult<Merge> {
                 Ok(text) => Tolerance::Quantity(text),
                 Err(_) => Tolerance::Steps(value.extract()?),
             }),
-            "conflict" => merge.conflict(match value.extract::<&str>()? {
-                "raise" => Conflict::Raise,
-                "drop" => Conflict::Drop,
-                _ => Conflict::KeepFirst,
-            }),
+            "conflict" => merge.conflict(conflict_in(&value)?),
             "group" => match value.extract::<String>() {
                 Ok(one) => merge.group([one]),
                 Err(_) => merge.group(value.extract::<Vec<String>>()?),
@@ -195,12 +198,37 @@ fn merge_in(options: &Bound<'_, PyDict>) -> PyResult<Merge> {
                 ("length", Some(length)) => merge.length(length),
                 (_, Some(overlap)) => merge.overlap(overlap),
             },
-            "align" => merge.align(value.extract()?),
             "keep_partial" => merge.keep_partial(value.extract()?),
+            "align" => merge.align(value.extract()?),
             other => return Err(PyTypeError::new_err(format!("no merge option {other:?}"))),
         };
     }
     Ok(merge)
+}
+
+fn conflict_in(value: &Bound<'_, PyAny>) -> PyResult<Conflict> {
+    Ok(match value.extract::<&str>()? {
+        "raise" => Conflict::Raise,
+        "drop" => Conflict::Drop,
+        _ => Conflict::KeepFirst,
+    })
+}
+
+/// `concatenate`'s options as Rust ones, the dimension's own as `count`.
+fn concatenate_in(options: &Bound<'_, PyDict>) -> PyResult<Concatenate> {
+    let mut made = Concatenate::default();
+    for (name, value) in options.iter().filter(|(_, v)| !v.is_none()) {
+        made = match name.extract::<&str>()? {
+            "count" => made.count(value.extract()?),
+            "conflict" => made.conflict(conflict_in(&value)?),
+            "group" => match value.extract::<String>() {
+                Ok(one) => made.group([one]),
+                Err(_) => made.group(value.extract::<Vec<String>>()?),
+            },
+            other => return Err(PyTypeError::new_err(format!("no option {other:?}"))),
+        };
+    }
+    Ok(made)
 }
 
 /// Dasrust patches as Rust ones, each instance once: those dascore's

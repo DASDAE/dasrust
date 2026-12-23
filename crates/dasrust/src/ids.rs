@@ -131,6 +131,23 @@ pub(crate) fn merged(parents: &[&str], dim: &str, offsets: &[usize], conflict: C
     derive(parents, &operation("Merge", params))
 }
 
+/// The data id of a concatenation of the arrays `parents` names along `dim`,
+/// at most `count` of them to an output.
+#[cfg(feature = "spool")]
+pub(crate) fn concatenated(
+    parents: &[&str],
+    (dim, count): (&str, Option<usize>),
+    conflict: Conflict,
+) -> String {
+    let count = count.map_or(Json::Null, |n| Json::Int(n as i128));
+    let asked = Json::List(vec![Json::str(dim), count]);
+    let params = vec![
+        ("arguments".to_string(), Json::List(vec![asked])),
+        ("conflict".to_string(), Json::str(conflict.name())),
+    ];
+    derive(parents, &operation("Concatenate", params))
+}
+
 /// The id of putting `dim`'s labels on a grid (`_regridded`): its dtype,
 /// its units' quantity (`grid_quantity`), which the caller has read, and
 /// the labels themselves, as `label_block`s.

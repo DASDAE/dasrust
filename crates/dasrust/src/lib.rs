@@ -39,7 +39,7 @@ pub use error::{EngineError, Error, Result};
 #[cfg(feature = "index")]
 pub use index::{Decode, Open};
 #[cfg(feature = "spool")]
-pub use merge::{Conflict, Merge, Missing, Tolerance};
+pub use merge::{Concatenate, Conflict, Merge, Missing, Tolerance};
 /// The config defaults a merge plans with, dascore's `patch_kind_attrs`
 /// and `sampling_group_tolerance`: for the bindings' guard test, not part
 /// of the stable surface.

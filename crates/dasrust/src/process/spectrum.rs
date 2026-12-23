@@ -108,6 +108,15 @@ fn unpadded(dim: &str) -> String {
     format!("_{dim}_unpadded")
 }
 
+/// What `dft` notes of the samples until they are back; dascore notes the
+/// first three.
+const NOTES: [&str; 4] = [
+    "_pre_dft_data_type",
+    "_dft_output",
+    "_dft_padded",
+    "_dft_complex",
+];
+
 impl Patch {
     /// The patch with the discrete Fourier transform along a dimension, or
     /// along several (`Patch.dft`): complex samples of the data's
@@ -240,7 +249,15 @@ impl Patch {
         for dim in &dims {
             unheld(held, &inverse(dim))?;
             even(held, dim, "idft")?;
-            if one_sided(held.coord(dim)?)? && real.replace(dim.clone()).is_some() {
+            let one_sided = one_sided(held.coord(dim)?)?;
+            if one_sided && self.attrs().get("_dft_complex") == Some(&Value::Bool(true)) {
+                let message = format!(
+                    "{dim} holds no frequencies below zero, and the samples were complex, \
+                     which need them: idft takes a spectrum as dft gave it."
+                );
+                return Err(refused(Kind::CoordData, message));
+            }
+            if one_sided && real.replace(dim.clone()).is_some() {
                 return Err(refused(Kind::Assertion, "only one real axis allowed."));
             }
         }
@@ -279,7 +296,7 @@ impl Patch {
             if let Some(kind) = attrs.get("_pre_dft_data_type").cloned() {
                 attrs = attrs.restated("data_type", kind);
             }
-            attrs = attrs.without(&["_pre_dft_data_type", "_dft_output", "_dft_padded"]);
+            attrs = attrs.without(&NOTES);
         }
         let made = match ops.is_empty() {
             true => float,
@@ -309,6 +326,10 @@ impl Patch {
         let noted = attrs.get("_pre_dft_data_type").is_some();
         if let Some(kind) = attrs.get("data_type").filter(|_| !noted).cloned() {
             attrs = attrs.noted("_pre_dft_data_type", kind);
+        }
+        // half the spectrum of complex samples is not that of real ones
+        if attrs.get("_dft_output").is_none() && self.data().number()?.is_complex() {
+            attrs = attrs.noted("_dft_complex", true.into());
         }
         let attrs = attrs.restated("data_type", "fourier_transform".into());
         Ok(attrs.noted("_dft_output", "FFT".into()))

@@ -592,7 +592,9 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_the_data_type_comes_
 
 A spectrum is taken as one-sided where its first frequency is zero and it has more than one. dascore asks whether the least is zero, which is so of the two-sided spectrum of two samples along falling labels, whose `[1, 5]` comes back as `[1, -5]`, and of any of one sample, whose imaginary part is dropped (up to 0.88 of samples up to 1.29, for one channel of an analytic signal). It is not so of a one-sided spectrum along longer falling labels, whose inverse dascore refuses. A spectrum of one sample comes back complex.
 
-Tests: `tests/rust_api/test_process.py::TestAsDascore::test_one_sided_spectra_are_inverted_last`; `tests/rust_api/test_process.py::TestAsDascore::test_one_sided_windows_are_inverted_last`; `tests/rust_api/test_process.py::TestAsDascore::test_two_sided_from_zero`; `tests/rust_api/test_process.py::TestAsDascore::test_a_spectrum_is_the_sum`.
+The frequencies from zero up of the two-sided spectrum of an odd number of samples are those of a one-sided one. Of real samples they hold all there is, and give them back in both. Of complex ones dascore gives the real transform's inverse, without the imaginary part and wrong in the real one too (#50): `Patch::dft` notes in `_dft_complex` that the samples were complex, and `Patch::idft` refuses such a half (`Kind::CoordData`), as it does that of an even number. A spectrum dascore made has no such note, and is taken as dascore takes it.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_one_sided_spectra_are_inverted_last`; `tests/rust_api/test_process.py::TestAsDascore::test_one_sided_windows_are_inverted_last`; `tests/rust_api/test_process.py::TestAsDascore::test_two_sided_from_zero`; `tests/rust_api/test_process.py::TestAsDascore::test_half_the_spectrum_of_complex_samples`; `tests/rust_api/test_process.py::TestAsDascore::test_half_the_spectrum_of_real_samples`; `tests/rust_api/test_process.py::TestAsDascore::test_a_spectrum_is_the_sum`.
 
 ### Steps and rates keep the fractions of a nanosecond
 

@@ -1210,16 +1210,19 @@ def _transform_met(held, coords):
         got |= {"values": values, "data_id": coord.data_id, "step": coord.step}
 
 
-DFT_NOTES = {"_pre_dft_data_type", "_dft_output", "_dft_padded"}
+DFT_NOTES = {"_pre_dft_data_type", "_dft_output", "_dft_padded", "_dft_complex"}
 
 
 def _notes_met(attrs, patch, made):
     """What `dft` notes of the samples stands from the first dimension
     transformed to the last inverted, where dascore's second `dft` writes it
     anew and its first `idft` takes it back (docs/deviations.md,
-    DASDAE/dasrust#49). Else the attrs are dascore's, which these are made.
+    DASDAE/dasrust#49), and that they were complex (#50). Else the attrs are
+    dascore's, which these are made.
     """
     before, after = patch.attrs.model_dump(), made.attrs.model_dump()
+    if patch.dtype.kind == "c" and "_dft_output" in after.keys() - before.keys():
+        assert attrs.pop("_dft_complex") is True
     left = {f for f in made.dims if f.startswith("ft_") and f[3:] not in made.dims}
     kind, inverted = "_pre_dft_data_type", {*made.dims} - {*patch.dims} - left
     if not inverted and kind in before:
@@ -2118,6 +2121,31 @@ class TestAsDascore:
         back = RUST.idft(_taken_up(RUST.dft(patch, dim)), dim)["data"]
         assert back.dtype == "complex128"
         _same_transform(back, data.astype("complex128"))
+
+    @pytest.mark.parametrize("n", [5, 75, 96])
+    @pytest.mark.parametrize("dims", ["time", BOTH])
+    def test_half_the_spectrum_of_complex_samples(self, dims, n):
+        """Is none of real ones, though it has as many frequencies where their
+        number was odd: it is refused, not taken for one (docs/deviations.md,
+        DASDAE/dasrust#50).
+        """
+        patch = _patch((4, n)).hilbert("time")
+        spectrum = _taken_up(RUST.dft(patch, dims, pad=False))
+        half = spectrum.select(ft_time=(0, None))
+        with pytest.raises(CoordDataError, match="as dft gave it"):
+            RUST.idft(half)
+        whole = RUST.idft(spectrum)
+        _same_transform(whole["data"], np.asarray(patch.data))
+        assert not DFT_NOTES & whole["attrs"].keys()
+
+    def test_half_the_spectrum_of_real_samples(self):
+        """Holds them all, whether `dft` or a selection left the rest out."""
+        patch = _patch((4, 75))
+        for dims in ("time", BOTH):
+            spectrum = _taken_up(RUST.dft(patch, dims, pad=False))
+            back = RUST.idft(spectrum.select(ft_time=(0, None)))["data"]
+            assert back.dtype == "float64"
+            _same_transform(back, np.asarray(patch.data))
 
     @pytest.mark.parametrize("rate", [300, 1024, 99.98])
     @pytest.mark.parametrize("n", [2, 97, 999, 3000])

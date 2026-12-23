@@ -91,6 +91,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: `interpolate` and `resample` keep the units of a dimension of numbers, such as `distance` in metres (#28). They were lost, so a later limit with units was refused, and the data units of an integral or a derivative along it came out without the metres.
 - Fixed: a definite integral along a dimension of whole numbers, such as channel numbers, is labelled with their mean, 1.5 for the channels 0 to 3, where it was cut to 1 (#34). The label is a float64 there, and stays an integer where the mean is one.
 - Fixed: a patch transformed by `dft` along one dimension after another has its `data_type` back once `idft` has inverted them all (#49); it stayed `fourier_transform`. Where `idft` inverts one of several, the patch stays a `fourier_transform` until the last.
+- Fixed: `idft` refuses the frequencies from zero up of the spectrum of complex samples, as those of `hilbert`, where their number was odd (#50). It took them for the spectrum of real samples and gave the inverse of that, wrong samples without a word. The spectrum of real samples is inverted from them as before.
 
 ## [0.0.1] - 2026-12-19
 

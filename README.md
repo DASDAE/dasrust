@@ -35,6 +35,10 @@ import dasrust as dc   # in place of: import dascore as dc
 
 The traces of miniSEED and SAC files are labelled by their SEED ids, `NET.STA.LOC.CHA` along `seed_id`, as in the dascore after 1.0.0b1 (DASDAE/dascore#1867). dascore 1.0.0b1 itself, which DASRust depends on until then, numbers them along `channel`.
 
+Two things to know:
+
+- Where patches overlap, `chunk` keeps the samples of the one that starts first and leaves the later one's out, also where they lie between the first one's labels.
+
 The Rust API is the [`dasrust`](https://crates.io/crates/dasrust) crate: patches and memory spools read, selected and merged with no Python.
 
 Status: early development. See [`docs/plan.md`](https://github.com/DASDAE/dasrust/blob/main/docs/plan.md) and the [changelog](https://github.com/DASDAE/dasrust/blob/main/CHANGELOG.md).

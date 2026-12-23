@@ -426,8 +426,13 @@ impl Spool {
     /// alone, the next stretch's windows from its first sample. It plans over the rows the view
     /// presents under its selections, as dascore's spool plans over its
     /// frame, those a selection emptied left out, and refuses here what
-    /// dascore refuses when planning. Each output is assembled when a read
-    /// of the merged spool reaches it, and refused there where its members
+    /// dascore refuses when planning.
+    ///
+    /// Where patches overlap, the samples of the one that starts first are
+    /// kept and the later one's are left out, also where they lie between
+    /// the first one's labels.
+    ///
+    /// Each output is assembled when a read of the merged spool reaches it, and refused there where its members
     /// cannot merge, as dascore assembles one; its samples are read only
     /// when viewed or loaded. What needs units converted or dtypes promoted
     /// is declined as `Error::Unmerged`, and an option set to what only

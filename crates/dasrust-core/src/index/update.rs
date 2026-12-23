@@ -63,26 +63,39 @@ pub fn standing_of(meta: &Metadata, decode: &(String, f64), readers: &str) -> (S
     (standing, same)
 }
 
-/// A decode as messages state it, and whose readers read under it where that
-/// tells the two apart.
-pub fn stated(snap: Option<&str>, shift: Option<f64>, readers: Option<&str>) -> String {
-    format!(
-        "snap={} and max_shift={}{}",
-        snap.unwrap_or("None"),
-        shift.map_or("None".to_string(), py_float),
-        readers.map_or(String::new(), |r| format!(" by {r}'s readers")),
-    )
+/// The settings files are read under: the snap, as JSON, the `max_shift` and
+/// whose readers (`Host::readers`).
+type Settings<'a> = (Option<&'a str>, Option<f64>, &'a str);
+
+/// Settings as messages state them: what of them is not as in `other`.
+pub fn stated((snap, shift, readers): Settings<'_>, other: Settings<'_>) -> String {
+    let mut out = vec![];
+    if (snap, shift) != (other.0, other.1) {
+        let shift = shift.map_or("None".to_string(), py_float);
+        out.push(format!(
+            "with snap={} and max_shift={shift}",
+            snap.unwrap_or("None")
+        ));
+    }
+    if readers != other.2 {
+        let under = match readers {
+            "dascore" => ", as under native_readers(False)",
+            _ => "",
+        };
+        out.push(format!("by {readers}'s readers{under}"));
+    }
+    out.join(" ")
 }
 
-/// The refusal of an update of the index at `path`, which records
-/// `recorded` where it was opened to be read under `decode`
+/// The refusal of an update of the index at `path`, which records the
+/// settings `recorded` where it was opened to be read under `opened`
 /// (`Host::keeps_decode`).
-fn moved(path: &Path, recorded: &str, (snap, shift): &(String, f64)) -> Error {
+fn moved(path: &Path, recorded: Settings<'_>, opened: Settings<'_>) -> Error {
     let msg = format!(
-        "The index {} was scanned again with {recorded} since it was opened to be read \
-         with {}; open it again.",
+        "The index {} was scanned again {} since it was opened to be read {}; open it again.",
         path.display(),
-        stated(Some(snap), Some(*shift), None),
+        stated(recorded, opened),
+        stated(opened, recorded),
     );
     Error::text(Kind::InvalidIndex, msg)
 }
@@ -103,14 +116,10 @@ fn written<T: Send>(
         let path = dir.path();
         dir.write(|c| {
             let (snap, shift, readers) = write::decode(c)?;
-            let same = (snap.as_ref(), shift) == (Some(&dir.decode.0), Some(dir.decode.1));
-            let by = (readers != ours).then_some(readers.as_str());
-            match keeps && !(same && by.is_none()) {
-                true => Err(moved(
-                    &path,
-                    &stated(snap.as_deref(), shift, by),
-                    &dir.decode,
-                )),
+            let recorded = (snap.as_deref(), shift, readers.as_str());
+            let opened = (Some(dir.decode.0.as_str()), Some(dir.decode.1), ours);
+            match keeps && recorded != opened {
+                true => Err(moved(&path, recorded, opened)),
                 false => f(c),
             }
         })
@@ -128,22 +137,22 @@ fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
     let (keeps, readers) = (host.keeps_decode(), host.readers()?);
     let (_, same) = standing_of(&meta, &dir.decode, readers);
     if !same {
-        let other = meta.readers != readers;
-        let by = other.then_some(meta.readers.as_str());
-        let recorded = stated(meta.snap.as_deref(), meta.max_shift, by);
+        let recorded = (meta.snap.as_deref(), meta.max_shift, meta.readers.as_str());
+        let opened = (Some(snap.as_str()), Some(*shift), readers);
         // rows an interrupted first update wrote are as stale; it leaves
         // them under the mark 0, or -1 after a rebuild
         let marked = meta.last_indexed_ns > 0;
         if marked && keeps {
             let path = detached(host, || Ok(dir.path()))?;
-            return Err(moved(&path, &recorded, &dir.decode));
+            return Err(moved(&path, recorded, opened));
         }
         let stale = marked || detached(host, || dir.read(sync::holds_sources))?;
         if stale {
             let msg = format!(
-                "The index of {} was scanned with {recorded}; rescanning its files with {}.",
+                "The index of {} was scanned {}; rescanning its files {}.",
                 dir.root.display(),
-                stated(Some(snap), Some(*shift), other.then_some(readers)),
+                stated(recorded, opened),
+                stated(opened, recorded),
             );
             host.warn(Category::User, &msg)?;
         }

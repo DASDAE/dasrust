@@ -1407,9 +1407,14 @@ class TestKeys:
         with dasrust.native_readers(native):
             first = dasrust.spool(tmp_path).update()
             assert len(first) == (2 if native else 4)
-        names = ("dasrust", "dascore")
+        names = (
+            "dasrust's readers",
+            "dascore's readers, as under native_readers(False)",
+        )
         made_by, opened_by = names if native else names[::-1]
-        said = f"by {made_by}'s readers; rescanning .* by {opened_by}'s readers"
+        said = re.escape(
+            f"was scanned by {made_by}; rescanning its files by {opened_by}."
+        )
         with dasrust.native_readers(not native):
             spool = dasrust.spool(tmp_path)
             # opened, not read: the spool of the first readers keeps its rows

@@ -271,6 +271,10 @@ impl Kernel for Mseed {
         true
     }
 
+    fn rows_apart(&self) -> bool {
+        true
+    }
+
     fn key_of(
         &self,
         (version, dtype): (&str, &str),

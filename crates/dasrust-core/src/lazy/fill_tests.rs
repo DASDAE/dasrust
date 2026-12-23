@@ -4,8 +4,8 @@
 //! or read again, and large fills run on the pool.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::block::{Block, Member, NEW_AXIS};
 use super::cases::{Case, Dense, MapHost, Rng, case, dt, evaluate, memory, step, stored};
@@ -38,13 +38,15 @@ impl Host for MapHost {
 
 /// A native reader of stored arrays held by path, in their stored byte
 /// order, declining some paths (after as many reads of them as given),
-/// counting its reads and the largest.
+/// counting its reads and the largest, and noting where each was put.
 #[derive(Default)]
 struct MapReaders {
     arrays: HashMap<String, Dense>,
     declines: Vec<(String, usize)>,
     reads: AtomicUsize,
     largest: AtomicUsize,
+    apart: bool,
+    places: Mutex<Vec<usize>>,
 }
 
 impl Readers for MapReaders {
@@ -70,7 +72,12 @@ impl Readers for MapReaders {
         out.copy_from_slice(&bytes);
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.largest.fetch_max(out.len(), Ordering::Relaxed);
+        self.places.lock().unwrap().push(out.as_ptr() as usize);
         true
+    }
+
+    fn rows_apart(&self, _: &Stored) -> bool {
+        self.apart
     }
 }
 
@@ -135,6 +142,7 @@ fn native_reads_agree_with_numpy() {
         let readers = MapReaders {
             arrays: host.arrays.clone(),
             declines: declines.collect(),
+            apart: seed % 2 == 0,
             ..MapReaders::default()
         };
         let (mut recipe, mut dense) = (recipe, dense);
@@ -216,6 +224,46 @@ fn plain_arrays_are_read_in_runs() {
             }
             (true, Some(_)) => assert_eq!((reads, host.reads), (runs + 1, 1)),
         }
+    }
+}
+
+#[test]
+fn a_run_is_read_into_its_place() {
+    // A stored array of three rows, each a run, twice side by side: a row
+    // lies in the output as it is read, and the array does not.
+    let (rows, cols) = (3, RUN_BYTES as i64 / 8);
+    let array = Dense::build(vec![rows, cols], |i| i[0] * cols + i[1]);
+    let sources = Arc::from(vec![Source::Stored(stored("a"))]);
+    let mut block = Block::empty(vec![rows, 2 * cols], dt("<i8"), sources, Arc::from(vec![]));
+    for k in 0..2 {
+        block.push(Member {
+            source: 0,
+            cast: None,
+            out_start: vec![0, k * cols],
+            out_stop: vec![rows, (k + 1) * cols],
+            src_axis: vec![0, 1],
+            src_start: vec![0, 0],
+            src_extent: vec![rows, cols],
+        });
+    }
+    let recipe = Recipe::new(block);
+    let expected = Dense::build(vec![rows, 2 * cols], |i| i[0] * cols + i[1] % cols);
+    for apart in [true, false] {
+        let readers = MapReaders {
+            arrays: HashMap::from([("a".into(), array.clone())]),
+            apart,
+            ..MapReaders::default()
+        };
+        let mut values = vec![0i64; expected.values.len()];
+        let bytes = values.len() * 8;
+        let output = values.as_mut_ptr() as usize..values.as_mut_ptr() as usize + bytes;
+        let dest = unsafe { Dest::new(values.as_mut_ptr().cast(), bytes) };
+        let checked = prepare(&recipe).unwrap();
+        (checked.run_with(&dest, &mut MapHost::default(), &readers)).unwrap();
+        assert_eq!(values, expected.values);
+        let places = readers.places.into_inner().unwrap();
+        assert!(places.len() >= if apart { 6 } else { 2 });
+        assert!(places.iter().all(|at| output.contains(at) == apart));
     }
 }
 

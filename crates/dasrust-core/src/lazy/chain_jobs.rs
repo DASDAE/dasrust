@@ -254,15 +254,13 @@ pub fn run(
             return Ok(chain::in_place(leading, values, &lengths, float));
         }
         let mut held =
-            MutableBuffer::try_with_capacity(bytes).map_err(|_| output::unallocated(bytes))?;
-        // SAFETY: the buffer holds `bytes` bytes, aligned, written only by
-        // the fill until it returns.
+            MutableBuffer::try_from_len_zeroed(bytes).map_err(|_| output::unallocated(bytes))?;
+        // SAFETY: the buffer holds `bytes` initialized bytes, aligned,
+        // written only by the fill until it returns.
         let dest = unsafe { Dest::new(held.as_mut_ptr(), bytes) };
         if !slab.run_alone(&dest, readers)? {
             return Ok(false);
         }
-        // SAFETY: the fill wrote every byte.
-        unsafe { held.set_len(bytes) };
         if !chain::in_place(leading, held.as_slice_mut(), &lengths, float) {
             return Ok(false);
         }

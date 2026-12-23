@@ -80,4 +80,8 @@ impl Readers for Reads<'_> {
         })
         .is_ok()
     }
+
+    fn rows_apart(&self, stored: &Stored) -> bool {
+        self.natives.rows_apart(stored)
+    }
 }

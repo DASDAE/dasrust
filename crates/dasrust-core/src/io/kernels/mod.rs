@@ -40,6 +40,11 @@ pub trait Kernel: Sync {
     fn own_keys(&self) -> bool {
         false
     }
+    /// Whether rows of its arrays cost no more read apart than together, as
+    /// where a file's parse is kept and its samples are read from there.
+    fn rows_apart(&self) -> bool {
+        false
+    }
     /// The key of the one patch a file holds, which an index records none of,
     /// from the version the file is read as, the patch's dtype, its
     /// coordinates and its attrs' numbers; None where its read alone tells
@@ -469,6 +474,10 @@ impl Readers for Natives {
         out: &mut [u8],
     ) -> bool {
         self.attempt(stored, windows, extent, out).is_ok()
+    }
+
+    fn rows_apart(&self, stored: &Stored) -> bool {
+        self.kernel_of(stored).is_some_and(|k| k.rows_apart())
     }
 }
 

@@ -517,6 +517,8 @@ By the weights, the two are within 5 epsilons of float32 times the root of their
 
 scipy pads the weights with zeros, so one sample of its result may read a sample by a weight of zero, and is NaN where that one is NaN or infinite. The Rust API sums only the weights there are, so such a sample is the sum of the others.
 
+Where the filter cannot run, as on a trace too short for it, the error (`Kind::FilterValue`) says so in the Rust API's words, not scipy's. So does the one of `stalta` for one window with units and one without.
+
 Tests: `tests/rust_api/test_process.py::TestDecimate::test_scipys_designs`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestDecimate::test_single_samples_are_filtered_in_float64`; `tests/rust_api/test_process.py::TestDecimate::test_a_missing_sample_reaches_its_weights`.
 
 ### Interpolation is linear, between distinct labels

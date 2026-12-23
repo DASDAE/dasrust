@@ -105,6 +105,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Changed: along every dimension but `time`, one merge moves no label by more than a fifth of a step (`max_shift`, #75). It joined steps up to 5 % apart on one grid. Sections of a cable with channels 1 m and 1.04 m apart stay two patches with their own distances; the channel at 1,000 m was labelled 1,019.99 m. Integers follow the same rule. `Merge::max_drift(f64::INFINITY)` gives the old one.
 - Changed: along every dimension but `time`, a `tolerance` bridges a gap of a sample or more only with a `Merge::max_drift` as well, as this moves labels by more than that. Alone it leaves the gap.
 - Fixed: under `Merge::max_drift`, a member that starts a patch of its own only because of that bound no longer repeats a sample that the one before it holds too.
+- Changed: where the filter of `decimate` cannot run, and where one window of `stalta` has units and the other none, the error says what to do, "decimate: the trace has 20 samples and the filter needs more than 27; use a longer one, or no filter." They named scipy, an option of dascore's and pint's classes.
 
 ## [0.0.1] - 2026-12-19
 

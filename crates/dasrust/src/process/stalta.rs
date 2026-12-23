@@ -136,11 +136,8 @@ fn beside(number: Num, units: &str, plain: Num) -> Result<Num> {
         if plain.float() == 0.0 || plain.float().is_nan() {
             return Ok(number);
         }
-        let class = match plain {
-            Num::Int(_) => "int",
-            Num::Float(_) => "float",
-        };
-        let message = format!("Cannot compare PlainQuantity and <class '{class}'>");
+        let message =
+            "stalta: one window has units and the other has none; give both the same way.";
         Err(refused(Kind::Value, message))
     })
 }

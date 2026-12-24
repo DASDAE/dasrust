@@ -210,11 +210,15 @@ class TestWindows:
 
     def test_interrupt(self):
         """Ctrl-C ends a loop that waits."""
-        windows = dc.stream(keep=60).windows(5)
+        # a process started in the background ignores it, unless told
+        before = signal.signal(signal.SIGINT, signal.default_int_handler)
         main = threading.main_thread().ident
         threading.Timer(0.3, signal.pthread_kill, (main, signal.SIGINT)).start()
-        with pytest.raises(KeyboardInterrupt):
-            next(windows)
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                next(dc.stream(keep=60).windows(5))
+        finally:
+            signal.signal(signal.SIGINT, before)
 
 
 class TestEnd:

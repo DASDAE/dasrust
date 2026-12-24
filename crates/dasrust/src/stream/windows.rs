@@ -21,7 +21,7 @@ pub struct Windows {
     /// From the start of one window to that of the next.
     hop: i64,
     wait: i64,
-    /// The start of the first window that was neither given nor passed over.
+    /// The next window is the first that starts then or later.
     next: Option<i64>,
     lost: u64,
     over: bool,
@@ -55,12 +55,15 @@ impl Stream {
             length.saturating_add(wait),
             "windows and the time they wait",
         )?;
+        let state = self.state();
+        let first = state.packets().map(|p| p.before).min();
+        let kept = state.newest.map(|t| t.saturating_sub(self.0.keep));
         Ok(Windows {
             stream: self.clone(),
             length,
             hop: length.saturating_sub(overlap),
             wait,
-            next: None,
+            next: first.max(kept),
             lost: 0,
             over: false,
         })
@@ -139,7 +142,8 @@ impl Windows {
         let reaching = state.packets().filter(|p| Some(p.last) >= self.next);
         let first = reaching.map(|p| p.before).min()?;
         let reached = after(first.saturating_sub(self.length));
-        let start = self.next.map_or(reached, |next| next.max(reached));
+        let next = self.next.map(|next| after(next.saturating_sub(1)));
+        let start = next.map_or(reached, |next| next.max(reached));
         if start >= undue {
             self.next = Some(undue);
             return None;

@@ -41,7 +41,7 @@ For messages in another format, write a function that makes a patch of one: `dc.
 
 ## What it gives
 
-- `stream.windows(time, overlap, wait=10)`: a spool for each window, once.
+- `stream.windows(time, overlap, wait=10)`: a spool for each window, once, from the oldest that is kept.
 - `stream.spool()`: all that is kept now, a patch for each channel and each stretch without a gap.
 - `stream.save(folder, time=60)`: a file for each minute of data. `dc.spool(folder).update()` reads those written so far, also from another program.
 - `stream.push(packet)`: adds a packet from a loop of your own, in place of the first argument. Any thread may call it.

@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use dasrust_core::error::{Error as CoreError, Kind};
 
-use super::{Packet, State, Stream, nanoseconds, refused};
+use super::{Packet, State, Stream, nanoseconds, refused, since};
 use crate::Result;
 use crate::patch::Patch;
 use crate::process::Amount;
@@ -24,7 +24,10 @@ impl Stream {
         if state.saved.is_some() {
             return Err(refused("This stream is saved already."));
         }
-        let open = state.packets().map(|p| p.patch.clone()).collect();
+        let oldest = state.newest.unwrap_or(0).saturating_sub(self.0.keep);
+        let kept = state.packets().filter(|p| p.last >= oldest);
+        let open = kept.map(|p| p.patch.select(&[("time", since(oldest))]));
+        let open = open.collect::<Result<_>>()?;
         let closed = VecDeque::new();
         state.saved = Some(Saved { time, open, closed });
         Ok(Batches {

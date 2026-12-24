@@ -344,12 +344,14 @@ fn windows_that_left_before_they_were_asked_for_are_counted() {
     let mut windows = stream.windows(5, 0, 0).unwrap();
     fill(&stream, 0..5);
     assert!(due(&mut windows).is_empty());
+    let mut asked_late = stream.windows(5, 0, 0).unwrap();
     fill(&stream, 5..60);
     assert_eq!(
         spans(&due(&mut windows).concat()),
         [(400, 449), (450, 499), (500, 549)]
     );
     assert_eq!(windows.lost(), 8);
+    assert_eq!((due(&mut asked_late).len(), asked_late.lost()), (3, 8));
     let mut later = stream.windows(5, 0, 0).unwrap();
     assert_eq!(due(&mut later).len(), 3);
     assert_eq!(later.lost(), 0);
@@ -548,6 +550,23 @@ fn windows_lose_and_repeat_no_sample_of_an_uneven_clock() {
                 "round {round}: drift {drift}, jitter {jitter}"
             );
         }
+    }
+}
+
+#[test]
+fn a_new_reader_is_given_no_more_than_is_kept() {
+    let stream = Stream::new(10).unwrap();
+    assert!(stream.spool().unwrap().is_empty().unwrap());
+    // a packet from before a silence, and one longer than all that is kept
+    fill(&stream, [0]);
+    assert!(stream.push(packet(500, 1000)).unwrap());
+    let mut windows = stream.windows(5, 0, 0).unwrap();
+    let batches = stream.batches(5).unwrap();
+    stream.close().unwrap();
+    let made = due(&mut windows).concat();
+    assert_eq!(spans(&made), [(5900, 5949), (5950, 5999)]);
+    for spool in batches.chain([stream.spool()]) {
+        assert_eq!(spans(&patches(&spool.unwrap())), [(5899, 5999)]);
     }
 }
 

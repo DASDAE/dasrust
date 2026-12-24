@@ -3,10 +3,15 @@
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use super::{Packet, State, Stream, cut, nanoseconds, refused, samples, time_of};
+use dasrust_core::coords::numeric::NumericCoord;
+use dasrust_core::coords::select::get_index;
+use dasrust_core::values::Num;
+
+use super::{Packet, State, Stream, joined, nanoseconds, refused, time_of};
 use crate::Result;
 use crate::patch::Patch;
 use crate::process::Amount;
+use crate::select::Samples;
 use crate::spool::Spool;
 
 /// The windows of a stream, each once, in order of time (`Stream::windows`).
@@ -28,7 +33,9 @@ impl Stream {
     /// in seconds, or amounts of time. The windows are those of `merge_with`
     /// with `length`, `overlap` and `align`: they start at whole multiples of
     /// `length - overlap`, and hold the channels that fill them. One that no
-    /// channel fills is passed over. The first is the oldest that is kept.
+    /// channel fills is passed over. The first is the oldest that is kept. A
+    /// sample is in the window in which the time that it came with lies, also
+    /// where the merge moves it to an even grid.
     ///
     /// The stream has to keep twice `length + wait` or more. After its end the
     /// windows left are given without a wait, then the error that ended it.
@@ -138,26 +145,35 @@ impl Windows {
             return None;
         }
         self.next = Some(start.saturating_add(self.hop));
-        let within = |p: &&Packet| p.last >= start && p.before < start + self.length;
+        let within = |p: &&Packet| p.past > start && p.before < start + self.length;
         let packets = state.packets().filter(within).map(|p| p.patch.clone());
         Some((start, packets.collect()))
     }
 
-    /// The channels that fill the window from `start`: no sample of their
-    /// grid that lies in it is missing.
+    /// The channels that fill the window from `start`: no sample of theirs
+    /// that lies in it is missing. A sample lies where the time that it came
+    /// with does, so that no two windows disagree on it.
     fn window(&self, start: i64, packets: Vec<Patch>) -> Result<Vec<Patch>> {
         let end = start + self.length;
-        let fills = |patch: &Patch| {
-            let past = time_of(patch, samples(patch)?)?;
-            Some(time_of(patch, -1)? < start && past >= end)
-        };
-        let filled = |patch: &Result<Patch>| match patch {
-            Ok(patch) => fills(patch) == Some(true),
-            Err(_) => true,
-        };
-        let cut = cut(packets, start, end - 1)?;
-        cut.iter().filter(filled).collect()
+        let mut filled = vec![];
+        for (patch, times) in joined(packets)? {
+            let n = times.len()? as i64;
+            let (first, past) = (before(&times, start)?, before(&times, end)?);
+            let begins = first > 0 || time_of(&patch, -1).is_some_and(|t| t < start);
+            let ends = past < n || time_of(&patch, n).is_some_and(|t| t >= end);
+            if begins && ends && first < past {
+                let part = Samples::Range(Some(first), Some(past));
+                filled.push(patch.iselect(&[("time", part)])?);
+            }
+        }
+        Ok(filled)
     }
+}
+
+/// How many of these times are before `time`.
+fn before(times: &NumericCoord, time: i64) -> Result<i64> {
+    let first = get_index(times, Some(Num::ns(time, false)), true)?;
+    Ok(first.map_or(0, |k| k.min(times.size() as i128)) as i64)
 }
 
 impl Iterator for Windows {

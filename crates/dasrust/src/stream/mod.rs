@@ -11,14 +11,17 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use dasrust_core::coords::Coord;
+use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::error::{Error as CoreError, Kind};
+use dasrust_core::manager::reshape;
 use dasrust_core::values::DType;
 
-use crate::merge::{KINDS, scaled};
+use crate::merge::{KINDS, Merge, merged, scaled};
 use crate::patch::Patch;
 use crate::process::Amount;
-use crate::select::Range;
-use crate::spool::Spool;
+use crate::select::{End, Query, Range};
+use crate::spool::{Source, Spool};
 use crate::{Error, Result};
 
 pub use save::Batches;
@@ -76,12 +79,13 @@ struct State {
     saved: Option<Saved>,
 }
 
-/// A patch with the time of its last sample and of the one before its first:
-/// a window that ends between that one and the first is joined with it too,
-/// as it shows that no sample is missing where the channel's clock drifts.
+/// A patch with the time of its last sample, and those of the one before its
+/// first and of the one past its last: a window that begins or ends within a
+/// step of it is joined with it too, as it shows that no sample is missing.
 struct Packet {
     before: i64,
     last: i64,
+    past: i64,
     /// Whether it waits to be joined with others.
     small: bool,
     patch: Patch,
@@ -90,15 +94,16 @@ struct Packet {
 impl Packet {
     fn of(patch: Patch) -> Result<Packet> {
         let at = |k| time_of(&patch, k);
-        let ends = samples(&patch).and_then(|n| Some((at(-1)?, at(n - 1)?)));
-        let rising = ends.filter(|(before, _)| Some(*before) < at(0));
-        let (before, last) = rising.ok_or_else(|| {
+        let ends = samples(&patch).and_then(|n| Some((at(-1)?, at(n - 1)?, at(n)?)));
+        let rising = ends.filter(|(before, ..)| Some(*before) < at(0));
+        let (before, last, past) = rising.ok_or_else(|| {
             refused("A stream takes patches whose times are evenly spaced dates.")
         })?;
         let size = patch.shape().iter().product::<usize>() * patch.dtype().dtype.itemsize();
         Ok(Packet {
             before,
             last,
+            past,
             small: size < LARGE,
             patch,
         })
@@ -135,17 +140,19 @@ fn time_of(patch: &Patch, k: i64) -> Option<i64> {
     label.get(0).ns_ticks()
 }
 
-/// The packets joined as `Spool::merge` joins them.
-fn joined(packets: Vec<Patch>) -> Result<Spool> {
-    Spool::new(packets)?.merge("time")
+/// The patches that `Spool::merge` joins the packets to, each with the times
+/// that its samples came with: the merge moves them to a grid, which is
+/// another one wherever it is given other packets.
+fn joined(packets: Vec<Patch>) -> Result<Vec<(Patch, Arc<NumericCoord>)>> {
+    let (whole, rows) = merged(&Spool::new(packets)?, "time", &Merge::default())?;
+    let timed = |i| Ok((whole.patch(&rows, i)?, whole.labels(&rows, i)?));
+    (0..rows.len()).map(timed).collect()
 }
 
-/// The packets joined, their samples from `start` to `last`.
-fn cut(packets: Vec<Patch>, start: i64, last: i64) -> Result<Spool> {
-    match packets.is_empty() {
-        true => Spool::new(packets),
-        false => joined(packets)?.select(&[("time", Range::times(start, last).into())]),
-    }
+/// All samples from `oldest` on. It has no end, as the merge may move the
+/// newest sample.
+fn since(oldest: i64) -> Query {
+    Range::new(End::Time(oldest), End::Open).into()
 }
 
 fn refused(why: impl Into<String>) -> Error {
@@ -225,23 +232,29 @@ impl Stream {
         Ok(true)
     }
 
-    /// Puts what these packets of a channel are joined to in their place.
-    /// Where the merge refuses them they stay, and who reads them is told why.
+    /// Puts what these packets of a channel are joined to in their place, each
+    /// sample at the time that it came with. Where the merge refuses them they
+    /// stay, and who reads them is told why.
     fn join(&self, channel: &str, packets: Vec<Patch>) {
         let ids: Vec<u64> = packets.iter().map(Patch::instance).collect();
-        // in memory of its own, or it would hold the packets too
-        let apart = |patch: Result<Patch>| {
-            let patch = patch?;
+        let apart = |(patch, times): (Patch, Arc<NumericCoord>)| {
+            let times = vec![("time".into(), Coord::Numeric(times))];
+            let coords = reshape::replaced(&Arc::new(patch.coords().clone()), times)?;
+            // in memory of its own, or it would hold the packets too
             let data = patch.data().clone().detached(None)?;
-            let (coords, attrs) = (patch.coords().clone(), patch.attrs().clone());
-            Packet::of(Patch::new(data, coords, attrs)?)
+            let own = Patch::new(data, Arc::unwrap_or_clone(coords), patch.attrs().clone())?;
+            Ok(Packet {
+                patch: own,
+                small: false,
+                ..Packet::of(patch)?
+            })
         };
-        let whole =
-            joined(packets).and_then(|spool| spool.iter().map(apart).collect::<Result<Vec<_>>>());
+        let whole = joined(packets)
+            .and_then(|whole| whole.into_iter().map(apart).collect::<Result<Vec<_>>>());
         let mut state = self.state();
         if let (Ok(whole), Some(held)) = (whole, state.channels.get_mut(channel)) {
             held.retain(|p| !ids.contains(&p.patch.instance()));
-            held.extend(whole.into_iter().map(|p| Packet { small: false, ..p }));
+            held.extend(whole);
         }
     }
 
@@ -256,10 +269,13 @@ impl Stream {
     /// without a gap.
     pub fn spool(&self) -> Result<Spool> {
         let state = self.state();
-        let newest = state.newest.unwrap_or(0);
-        let packets = state.packets().map(|p| p.patch.clone()).collect();
+        let oldest = state.newest.unwrap_or(0).saturating_sub(self.0.keep);
+        let packets: Vec<Patch> = state.packets().map(|p| p.patch.clone()).collect();
         drop(state);
-        cut(packets, newest.saturating_sub(self.0.keep), newest)
+        match packets.is_empty() {
+            true => Spool::new(packets),
+            false => (Spool::new(packets)?.merge("time")?).select(&[("time", since(oldest))]),
+        }
     }
 
     /// Ends the stream: `push` is refused from now on, and the iterators end

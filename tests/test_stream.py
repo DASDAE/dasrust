@@ -208,6 +208,28 @@ class TestWindows:
             assert spans(next(windows)) == [(45, 49.9)]
         assert len(caught) == 1
 
+    def test_an_uneven_clock(self):
+        """A packet a microsecond early loses and repeats no sample."""
+        early = START + np.timedelta64(999_999, "us")
+        parts = [packet(0), packet(1).update_coords(time_min=early), packet(2)]
+        stream = dc.stream(keep=60)
+        for part in parts:
+            stream.push(part)
+            assert stream.spool()[0].data[-1] == part.data[-1]
+        stream.close()
+        samples = [patch.data for window in stream.windows(1) for patch in window]
+        assert np.array_equal(np.concatenate(samples), np.arange(30))
+
+    @pytest.mark.parametrize("unit", ["ns", "s"])
+    def test_a_slow_clock(self, unit):
+        """A sample at a window's end is in the next one alone."""
+        start, step = START.astype(f"M8[{unit}]"), np.timedelta64(30, "s")
+        coord = dc.get_coord(start=start, step=step, shape=20)
+        stream = dc.stream(keep=1000)
+        stream.push(dc.Patch(np.arange(20), {"time": coord}, ("time",)))
+        stream.close()
+        assert [len(w[0].data) for w in stream.windows(300, wait=0)] == [10, 10]
+
     def test_interrupt(self):
         """Ctrl-C ends a loop that waits."""
         # a process started in the background ignores it, unless told

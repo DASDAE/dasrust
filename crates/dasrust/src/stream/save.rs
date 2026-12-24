@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use dasrust_core::error::{Error as CoreError, Kind};
 
-use super::{Packet, State, Stream, joined, nanoseconds, refused};
+use super::{Packet, State, Stream, nanoseconds, refused};
 use crate::Result;
 use crate::patch::Patch;
 use crate::process::Amount;
@@ -83,8 +83,8 @@ impl Iterator for Batches {
             if let Some(batch) = saved.closed.front().cloned() {
                 self.given = true;
                 drop(state);
-                let whole = joined(batch.clone()).and_then(|spool| spool.iter().collect());
-                let whole: Result<Vec<Patch>> = whole;
+                let whole = Spool::new(batch.clone()).and_then(|spool| spool.merge("time"));
+                let whole = whole.and_then(|spool| spool.iter().collect::<Result<Vec<_>>>());
                 return Some(Spool::new(whole.unwrap_or(batch)));
             }
             if ended {

@@ -848,7 +848,7 @@ Test: `tests/io/test_rows.py::TestRewrittenInPlace`.
 
 ### A stream of live data
 
-dascore has no counterpart of `dasrust.stream` (`docs/streaming.md`). What it hands out is what `chunk(time=None)` and `chunk(time=..., overlap=...)` make of the packets, but for this: windows start at whole multiples of `time - overlap`, where `chunk` starts them at the first sample of each stretch; and attrs come out as the reader of the Arrow format gives them, a numpy number as a plain one and a quantity as its text, those of a subclass as `PatchAttrs`.
+dascore has no counterpart of `dasrust.stream` (`docs/streaming.md`). What it hands out is what `chunk(time=None)` and `chunk(time=..., overlap=...)` make of the packets, but for this: windows start at whole multiples of `time - overlap`, where `chunk` starts them at the first sample of each stretch; where a clock jitters, a window holds the samples whose own times lie in it, and `chunk` goes by the even grid that it puts them on; and attrs come out as the reader of the Arrow format gives them, a numpy number as a plain one and a quantity as its text, those of a subclass as `PatchAttrs`.
 
 Test: `tests/test_stream.py`.
 

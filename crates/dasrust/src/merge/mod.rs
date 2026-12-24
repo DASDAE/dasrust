@@ -22,8 +22,11 @@ pub use options::{Conflict, Merge, Missing, Tolerance};
 pub use plan::{KINDS, SAMPLING_TOLERANCE};
 pub(crate) use windows::scaled;
 
+use std::sync::Arc;
+
 use dasrust_core::assemble::Planned;
 use dasrust_core::catalog::residual::Residuals;
+use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::error::Kind;
 use dasrust_core::plan::output::{Member, Mode};
 use dasrust_core::relation::Relation;
@@ -59,6 +62,18 @@ impl Merged {
 
     pub(crate) fn outer(&self) -> &Residuals {
         &self.outer
+    }
+
+    /// The labels of output row `i` of `rows` as its members hold them, which
+    /// the grid that the output is put on may move.
+    pub(crate) fn labels(&self, rows: &Relation, i: usize) -> Result<Arc<NumericCoord>> {
+        let output = self.output(rows, i)?;
+        let members = self.plan.order_on_grid(output).into_iter().map(|k| {
+            let m = &self.plan.members[output][k];
+            output::trimmed(&self.plan, m, &self.parent.member(&self.plan.rows, m.row)?)
+        });
+        let labels = grid::ranged(&self.plan.dim, &members.collect::<Result<Vec<_>>>()?)?;
+        labels.ok_or_else(|| Error::unmerged("its members' labels are not one after another"))
     }
 
     /// The output row `i` of `rows` is.

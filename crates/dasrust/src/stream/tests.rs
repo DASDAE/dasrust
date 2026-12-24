@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::{
-    Data, Label, Merge, Ratio, Samples, Value, base_attrs, exact_time, manager, range, same_coords,
+    Attrs, Data, Label, Merge, Ratio, Samples, Value, base_attrs, exact_time, manager, range,
+    same_coords,
 };
 
 const SECOND: i64 = 1_000_000_000;
@@ -161,6 +162,14 @@ fn assert_alike(made: Vec<Patch>, expected: Vec<Patch>, what: &str) {
         assert_same(a, b, &format!("{what}, patch {i}"));
     }
     assert_eq!(made.len(), expected.len(), "{what}");
+}
+
+/// The samples of one patch after another, where they are numbers.
+fn numbers(patches: &[Patch]) -> Vec<usize> {
+    let samples = patches.iter().map(|p| p.view::<f64>().unwrap());
+    samples
+        .flat_map(|view| view.iter().map(|&k| k as usize).collect::<Vec<_>>())
+        .collect()
 }
 
 /// The windows that are due now.
@@ -477,26 +486,69 @@ fn packets_a_merge_refuses_are_an_error_where_they_are_read() {
     stream.close().unwrap();
     let saved: Vec<_> = batch.map(|batch| batch.unwrap().len().unwrap()).collect();
     assert_eq!(saved, [80]);
+
+    // one that changes once, where a window ends, costs no other window
+    let stream = Stream::new(200).unwrap();
+    for k in 0..20 {
+        let packet = packet(k, 10).update_attrs([("gain", (k >= 10) as i64)]);
+        assert!(stream.push(packet.unwrap()).unwrap());
+    }
+    let windows = stream.windows(5, 0, 0).unwrap();
+    stream.close().unwrap();
+    let made: Vec<_> = windows
+        .map(|window| window.ok().map(|window| spans(&patches(&window))))
+        .collect();
+    let whole = |a, b| Some(vec![(a, b)]);
+    let expected = [whole(0, 49), None, whole(100, 149), whole(150, 199)];
+    assert_eq!(made, expected);
 }
 
 #[test]
-fn a_drifting_clock_fills_its_windows() {
+fn windows_lose_and_repeat_no_sample_of_an_uneven_clock() {
     let mut random = Random(3);
-    let stream = Stream::new(400).unwrap();
-    let mut windows = stream.windows(10, 0, 5).unwrap();
-    let mut seen = vec![];
-    for k in 0..300 {
-        // 100 Hz, 3 parts in a million slow, each packet's start up to 0.5 ms off
-        let start = k as f64 * 1.000_003e9 + random.between(-5e5, 5e5);
-        let step = Ratio::from(SECOND as i128 / 100);
-        assert!(stream.push(trace(0, T0 + start as i64, step, 100)).unwrap());
-        seen.extend(due(&mut windows).concat());
+    for round in 0..12 {
+        // up to 1 part in 1,000 fast or slow, and each packet up to a
+        // twentieth of a sample off
+        let drift = random.between(-1e-3, 1e-3) * random.one(&[0.0, 1.0, 1.0]);
+        let jitter = random.one(&[0.0, 1e-5, 0.05]);
+        let mut stream = Stream::new(100).unwrap();
+        Arc::get_mut(&mut stream.0).unwrap().joined = random.one(&[1, 2, 7, 64]);
+        let mut windows = stream.windows(10, 0, 3).unwrap();
+        let mut halves = stream.windows(10, 5, 3).unwrap();
+        let (mut whole, mut half, mut n) = (vec![], vec![], 0);
+        while n < 3_000 {
+            // 10 Hz, each sample its number; some come twice
+            let again = random.one(&[0, 0, 0, 1, 5]).min(n);
+            let samples = 1 + random.below(20);
+            let at = (n - again) as f64 * (1.0 + drift) + random.between(-jitter, jitter);
+            let step = Ratio::from(SECOND as i128 / 10);
+            let time = exact_time(T0 + (at * 1e8) as i64, step, again + samples).unwrap();
+            let coords = manager(&["time"], vec![("time", None, time)]).unwrap();
+            n += samples;
+            let data = (n - samples - again..n).map(|k| k as f64).collect();
+            let data = Data::from_vec(data, vec![again + samples]).unwrap();
+            let packet = Patch::new(data, coords, Attrs::new()).unwrap();
+            assert!(stream.push(packet).unwrap());
+            whole.extend(due(&mut windows));
+            half.extend(due(&mut halves));
+        }
+        let kept = numbers(&patches(&stream.spool().unwrap()));
+        assert_eq!(kept.last(), Some(&(n - 1)), "the newest sample");
+        stream.close().unwrap();
+        whole.extend(due(&mut windows));
+        half.extend(due(&mut halves));
+        // every other of those that reach half into the one before
+        let every_other = |k| half.iter().skip(k).step_by(2).cloned().collect::<Vec<_>>();
+        for windows in [whole, every_other(0), every_other(1)] {
+            let seen = numbers(&windows.concat());
+            assert!(seen.len() > 2_700, "{}", seen.len());
+            let broken = seen.windows(2).find(|pair| pair[1] != pair[0] + 1);
+            assert_eq!(
+                broken, None,
+                "round {round}: drift {drift}, jitter {jitter}"
+            );
+        }
     }
-    let counts: Vec<_> = seen.iter().map(|p| samples(p).unwrap()).collect();
-    assert!(
-        counts.len() >= 28 && counts.iter().all(|n| (999..=1001).contains(n)),
-        "{counts:?}"
-    );
 }
 
 #[test]

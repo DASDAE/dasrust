@@ -286,6 +286,8 @@ Peak memory of `detrend`, `taper` and `pass_filter` in turn on a day of int32 sa
 
 What packets are joined by is `Spool::merge`, with its defaults: an attr that members disagree on is an error, named, where `Conflict::Drop` would put two channels that differ in nothing else into one and lose the samples of one without a word. Packets under 1 MiB are joined 64 at a time as they come, as a small patch takes more memory than its samples; larger ones stay as they came.
 
+`bench/stream.py` measures it from Python. A network of 300 channels at 100 Hz in messages of 1 s, an hour kept, a window of 30 s read every 20 s: 1.6 % of a core, and 816 MB for 432 MB of samples. A cable of 2,000 channels at 1 kHz in messages of 1 s, 8 MB each, four minutes kept: 2.2 % of a core, 3 ms a message, and 1,975 MB for 1,920 MB of samples.
+
 `crates/dasrust/src/stream/tests.rs` compares the windows and the spools of random networks with `merge_with` on all that was pushed.
 
 ## 3. What seis can pin

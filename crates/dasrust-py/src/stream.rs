@@ -134,7 +134,7 @@ impl Stream {
 
     /// Write all that comes in to a folder, a file for each `time` of data.
     ///
-    /// `dc.spool(folder)` reads the files, while more are written too.
+    /// `dc.spool(folder).update()` reads those written so far.
     #[pyo3(
         signature = (folder, time=Seconds(60.0)),
         text_signature = "($self, folder, time=60)"

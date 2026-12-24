@@ -43,7 +43,7 @@ For messages in another format, write a function that makes a patch of one: `dc.
 
 - `stream.windows(time, overlap, wait=10)`: a spool for each window, once.
 - `stream.spool()`: all that is kept now, a patch for each channel and each stretch without a gap.
-- `stream.save(folder, time=60)`: a file for each minute of data, which `dc.spool(folder)` reads while more are written.
+- `stream.save(folder, time=60)`: a file for each minute of data. `dc.spool(folder).update()` reads those written so far, also from another program.
 - `stream.push(packet)`: adds a packet from a loop of your own, in place of the first argument. Any thread may call it.
 
 Lengths are seconds, timedeltas or quantities of time.
@@ -55,5 +55,5 @@ Lengths are seconds, timedeltas or quantities of time.
 - **Windows** start at whole multiples of `time - overlap`, so they are the same after a restart. Each holds the channels that have all of its samples; one that no channel fills does not come.
 - **The stream does not wait for your loop.** Windows that have left it before the loop asks for them are passed over, with a warning that counts them. `keep` must be at least twice `time + wait`; to play a recording at full speed, make it as long as the recording.
 - **Packets are joined as `chunk(time=None)` joins them.** An attr that differs from packet to packet, such as a counter, is an error: leave it out when you make the patches. Packets that overlap should hold the same samples; where they don't, either may win.
-- **The end.** When the source ends, or after `stream.close()`, the loop gets the windows left and `save` writes the rest. An error in the source is raised in the loop, after the windows left.
+- **The end.** When the source ends, or after `stream.close()`, the loop gets the windows left and `save` writes the rest. An error in the source is raised in the loop, after the windows left. A stream that is not closed, by `with` or by `stream.close()`, goes on in the background.
 - **Files** hold the packets in the order they came, late ones too. A crash loses at most what came since the last file. If the folder can't be written as fast as the data come, that is an error, and it ends the stream.

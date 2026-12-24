@@ -23,6 +23,7 @@ from dascore.utils.downloader import fetcher
 MAX_BYTES = 1 << 18
 HDF5 = b"\x89HDF\r\n\x1a\n"
 TARGETS = {
+    "dasarrow": "arrow",
     "dasdae": "dasdae",
     "prodml": "prodml",
     "prodml_flat": "prodml",

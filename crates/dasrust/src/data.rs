@@ -866,10 +866,18 @@ impl Data {
         })
     }
 
-    /// These samples read into memory, and what they were read from let go.
+    /// These samples in memory, and what they were read from let go: viewed
+    /// in the bytes given, where they are the samples in order, else read.
     #[cfg(feature = "readers")]
-    pub(crate) fn detached(self) -> Result<Data> {
-        let held = Data::of_dense(self.loaded()?.clone(), self.dtype().clone())?;
+    pub(crate) fn detached(self, viewed: Option<Buffer>) -> Result<Data> {
+        let dense = match viewed {
+            Some(bytes) => {
+                let item = self.dtype().dtype.itemsize();
+                Dense::contiguous(bytes, self.shape.clone(), item)
+            }
+            None => self.loaded()?.clone(),
+        };
+        let held = Data::of_dense(dense, self.dtype().clone())?;
         Ok(Data {
             stored: self.stored,
             ..held

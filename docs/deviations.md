@@ -1008,9 +1008,21 @@ Tests: `tests/core/test_deviations.py::TestReaders`, `tests/io/test_kernels.py::
 
 ### A native reader needs no optional package
 
-dascore reads MiniSEED through pymseed and SEG-Y through segyio, optional packages, and without them its read and scan of such a file raise `MissingOptionalDependencyError`, as does an update of a directory holding nothing else; where it holds a patch, dascore's update warns, counting the files skipped. dasrust's kernels read both formats without them, so its read, scan and update of the file find the patches dascore would with the package installed. A file a kernel declines falls back to dascore's reader, which still needs the package. Reading through dascore's readers (`dasrust.native_readers(False)`) needs it too.
+dascore reads MiniSEED through pymseed, SEG-Y through segyio and its Arrow patches through pyarrow, optional packages, and without them its read and scan of such a file raise `MissingOptionalDependencyError`, as does an update of a directory holding nothing else; where it holds a patch, dascore's update warns, counting the files skipped. dasrust's kernels read these formats without them, so its read, scan and update of the file find the patches dascore would with the package installed. A file a kernel declines falls back to dascore's reader, which still needs the package. Reading through dascore's readers (`dasrust.native_readers(False)`) needs it too.
 
-Test: `tests/core/test_deviations.py::TestReaders::test_no_optional_package`.
+Tests: `tests/core/test_deviations.py::TestReaders::test_no_optional_package`, `tests/io/test_arrow.py::TestWritten::test_needs_no_pyarrow`.
+
+### A window of a compressed Arrow patch decodes the batches it reaches
+
+dascore decodes every record batch of a compressed Arrow patch for any window of it, so one damaged batch fails each read of the file. dasrust decodes the batches that hold the window, and fails where one of those is damaged.
+
+Test: `tests/io/test_arrow.py::TestBatches::test_windows_decode_what_they_reach`.
+
+### A warning of an Arrow patch's labels names its file
+
+Where a snap is asked for and a dimension's labels lie on no grid, dascore keeps them and gives a `SnapWarning` that starts with the file's path, but for an Arrow patch with "a file". dasrust names the file for every format.
+
+Test: `tests/io/test_arrow.py::TestWritten::test_snapped`.
 
 ### A DASHDF5 manager's dim map iterates as its coordinates do
 

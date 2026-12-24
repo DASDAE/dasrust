@@ -89,7 +89,9 @@ pub fn scan(path: impl AsRef<Path>) -> Result<Vec<Patch>> {
 /// The patches of a file whose bytes are in memory, as `read` gives those of
 /// a file on disk that holds them, but with their samples loaded, so one that
 /// does not decode is an error here. The bytes are not copied, and are let go
-/// once read; no file is opened or written.
+/// once read, but where they hold the samples as they are in memory (a patch
+/// in DASCore's Arrow format does): those are viewed in place. No file is
+/// opened or written.
 ///
 /// `name` is the file's name, or empty: as `read` does, this tries the readers
 /// that prefer its extension first, and it names the file in errors. Nothing
@@ -283,7 +285,10 @@ fn read_as(
         let (shape, extent) = (patch.coords.shape()?, patch.source.extent());
         let data = match &own {
             None => data(stored, &shape, extent)?,
-            Some(own) => Data::read_by(recipe(stored, &shape, extent), own.clone())?.detached()?,
+            Some(own) => {
+                let viewed = kernel.viewed(file, patch.source.key());
+                Data::read_by(recipe(stored, &shape, extent), own.clone())?.detached(viewed)?
+            }
         };
         let key = Arc::from(patch.source.key());
         out.push(Found {

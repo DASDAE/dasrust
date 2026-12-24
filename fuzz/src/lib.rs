@@ -261,7 +261,7 @@ fn dtypes(name: &str) -> Vec<CoordDType> {
         out.push(CoordDType::native(DType::Opaque(text)));
     }
     for kind in [
-        "b1", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "f4", "f8",
+        "b1", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "f4", "f8", "M8[ns]",
     ] {
         for order in ['<', '>'] {
             let Some((dtype, big_endian)) = DType::parse(&format!("{order}{kind}")) else {
@@ -332,6 +332,7 @@ fn sets(set: NameSet) -> Result<Vec<String>> {
 
 /// The input's bytes, as the byte detectors read them.
 pub const BYTE_DETECTORS: &[Detector] = &[
+    Detector::Dasarrow,
     Detector::Mseed,
     Detector::Sac,
     Detector::Segy,

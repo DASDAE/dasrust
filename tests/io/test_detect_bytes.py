@@ -2,8 +2,8 @@
 Detection of files that are not HDF5, as dascore's `get_format`.
 
 The engine judges a file h5py cannot open: the HDF5 readers say no, the
-byte-reading detectors (SAC, TDMS, SEG-Y, MiniSEED) answer as their
-readers' detectors do, and any other reader of such files makes the call
+byte-reading detectors (SAC, TDMS, SEG-Y, MiniSEED, Arrow patches) answer
+as their readers' detectors do, and any other reader of such files makes the call
 dascore's. A file holding the signature past a userblock is dascore's.
 """
 
@@ -19,7 +19,7 @@ from boundary import both
 from dasrust import _engine
 
 SIGNATURE = b"\x89HDF\r\n\x1a\n"
-BYTE_FORMATS = {"SAC", "TDMS", "segy", "MSEED"}
+BYTE_FORMATS = {"DASARROW", "SAC", "TDMS", "segy", "MSEED"}
 
 
 def _registry():

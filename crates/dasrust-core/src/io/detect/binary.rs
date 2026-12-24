@@ -1,12 +1,13 @@
 //! The detectors of formats that are not HDF5, each reading the bytes its
 //! dascore reader reads: TDMS's lead-in (`_get_version_str`), SEG-Y's
-//! binary header (`_parse_binary_header`) and MiniSEED's fixed header
-//! (`_detect_format`).
+//! binary header (`_parse_binary_header`), MiniSEED's fixed header
+//! (`_detect_format`) and the document of DASCore's Arrow patches
+//! (`read_document`).
 
 use super::{Answer, D};
 use crate::io::bytes;
 use crate::io::file::File;
-use crate::io::kernels::{segy, tdms};
+use crate::io::kernels::{arrow, segy, tdms};
 
 /// The first `len` bytes of a file, or fewer where it is shorter.
 fn head(file: &File, len: usize) -> D<Vec<u8>> {
@@ -29,6 +30,16 @@ pub fn segy(file: &File) -> D<Answer> {
     match segy::binary_header(file) {
         Ok(Some(found)) => Ok(Answer::Claim(found.version)),
         Ok(None) => Ok(Answer::No),
+        Err(why) => Err(Answer::Ask(why.0)),
+    }
+}
+
+/// DASCore's Arrow patches: an Arrow stream or file whose schema holds a
+/// patch's document.
+pub fn arrow(file: &File) -> D<Answer> {
+    match arrow::Parsed::of(file) {
+        Ok(parsed) if parsed.is_some() => Ok(Answer::Claim("1".into())),
+        Ok(_) => Ok(Answer::No),
         Err(why) => Err(Answer::Ask(why.0)),
     }
 }

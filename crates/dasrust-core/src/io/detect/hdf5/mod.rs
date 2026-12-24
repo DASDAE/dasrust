@@ -64,7 +64,11 @@ impl Detector {
             Detector::SilixaIdas2 => silixa::idas2(file, version),
             Detector::Terra15 => terra15::detect(file),
             Detector::Uptech => uptech::detect(file, version),
-            Detector::Mseed | Detector::Sac | Detector::Segy | Detector::Tdms => {
+            Detector::Dasarrow
+            | Detector::Mseed
+            | Detector::Sac
+            | Detector::Segy
+            | Detector::Tdms => {
                 unreachable!("{self:?} reads bytes, which Detector::answer reads")
             }
         }

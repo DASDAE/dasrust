@@ -1008,9 +1008,21 @@ Tests: `tests/core/test_deviations.py::TestReaders`, `tests/io/test_kernels.py::
 
 ### A native reader needs no optional package
 
-dascore reads MiniSEED through pymseed and SEG-Y through segyio, optional packages, and without them its read and scan of such a file raise `MissingOptionalDependencyError`, as does an update of a directory holding nothing else; where it holds a patch, dascore's update warns, counting the files skipped. dasrust's kernels read both formats without them, so its read, scan and update of the file find the patches dascore would with the package installed. A file a kernel declines falls back to dascore's reader, which still needs the package. Reading through dascore's readers (`dasrust.native_readers(False)`) needs it too.
+dascore reads MiniSEED through pymseed, SEG-Y through segyio and its Arrow patches through pyarrow, optional packages, and without them its read and scan of such a file raise `MissingOptionalDependencyError`, as does an update of a directory holding nothing else; where it holds a patch, dascore's update warns, counting the files skipped. dasrust's kernels read these formats without them, so its read, scan and update of the file find the patches dascore would with the package installed. Without pyarrow dascore also takes any Arrow file (Feather) for one of its patches; dasrust tells that it is none. A file a kernel declines falls back to dascore's reader, which still needs the package. Reading through dascore's readers (`dasrust.native_readers(False)`) needs it too.
 
-Test: `tests/core/test_deviations.py::TestReaders::test_no_optional_package`.
+Tests: `tests/core/test_deviations.py::TestReaders::test_no_optional_package`, `tests/io/test_arrow.py::TestWritten::test_needs_no_pyarrow` and `TestDetection::test_tables_need_no_pyarrow`.
+
+### A window of a compressed Arrow patch decodes the batches it reaches
+
+dascore decodes every record batch of a compressed Arrow patch for any window of it, so one damaged batch fails each read of the file. dasrust decodes the batches that hold the window, and fails where one of those is damaged.
+
+Test: `tests/io/test_arrow.py::TestBatches::test_windows_decode_what_they_reach`.
+
+### A warning of an Arrow patch's labels names its file
+
+Where a snap is asked for and a dimension's labels lie on no grid, dascore keeps them and gives a `SnapWarning` that starts with the file's path, but for an Arrow patch with "a file". dasrust names the file for every format.
+
+Test: `tests/io/test_arrow.py::TestWritten::test_snapped`.
 
 ### A DASHDF5 manager's dim map iterates as its coordinates do
 
@@ -1067,11 +1079,11 @@ A load the kernel fails, as of a record that does not unpack, is not asked of da
 
 Tests: `tests/io/test_mseed.py::TestRecordings` (against ObsPy's traces, and against dascore's patches joined by `chunk`), `::TestDrift`, `::TestKeys` and `::TestRandom`. The other tests compare keys and ids with those of a dascore that writes the sample type and the step after its keys (`tests/conftest.py`).
 
-### A MiniSEED 2 file may lack a station or a network
+### A MiniSEED 2 file may lack a station or a network, and have codes in lower case
 
-dascore takes a file for MiniSEED 2 where its first record has a station and a network, and a channel or none. SEED pads a code that is absent with spaces, and files of synthetic data, of a temporary network or converted from another format often have no network, so dascore's `read` of one raises `UnknownFiberFormatError`, though its reader reads the file when told its format and version, and an index of a directory leaves the file out. dasrust's detector takes a blank station or network as dascore's takes a blank channel, the rest of the header judged as before, and the codes are read empty. MiniSEED is told by its first 48 bytes, whatever the file is called: a reader of dascore's with no detector here is not asked of a file that has a MiniSEED header, which none of them claims. An index under a stated snap or with a client, and the functions of `dasrust.io`, are dascore's, and refuse the file as before. An index that left one out takes it at `update(retry_unreadable=True)`.
+dascore takes a file for MiniSEED 2 where its first record has a station and a network, and a channel or none, all in upper case. SEED pads a code that is absent with spaces, and files of synthetic data, of a temporary network or converted from another format often have no network, so dascore's `read` of one raises `UnknownFiberFormatError`, though its reader reads the file when told its format and version, and an index of a directory leaves the file out. dasrust's detector takes a blank station or network as dascore's takes a blank channel, the rest of the header judged as before, and the codes are read empty. It takes codes in lower case too, as temporary stations and synthetic data have them: `write_mseed` writes them, and they are read as the file holds them. MiniSEED is told by its first 48 bytes, whatever the file is called: a reader of dascore's with no detector here is not asked of a file that has a MiniSEED header, which none of them claims. An index under a stated snap or with a client, and the functions of `dasrust.io`, are dascore's, and refuse the file as before. An index that left one out takes it at `update(retry_unreadable=True)`.
 
-Tests: `tests/io/test_mseed.py::TestWritten::test_blank_codes` and `test_no_other_reader_claims_one`, `tests/io/test_detect_bytes.py` (`test_registry_files_taken`: no other example file is taken for MiniSEED), `tests/rust_api/test_write.py::TestMseed::test_blank_codes`.
+Tests: `tests/io/test_mseed.py::TestWritten::test_codes_of_no_detector` and `test_no_other_reader_claims_one`, `tests/io/test_detect_bytes.py` (`test_registry_files_taken`: no other example file is taken for MiniSEED), `tests/rust_api/test_write.py::TestMseed::test_blank_codes` and `test_lower_case`.
 
 ### MiniSEED records at 0 Hz are left out
 

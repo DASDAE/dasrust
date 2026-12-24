@@ -280,7 +280,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>, variant: Variant) -> Result<Found> {
             coords,
             dtype: dtype_of(&data)?.name(),
             attrs: Payload {
-                class: "SilixaPatchAttrs",
+                class: "SilixaPatchAttrs".into(),
                 make: Make::Validate,
                 fields: Fields::default(),
                 known: true,

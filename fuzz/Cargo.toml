@@ -27,6 +27,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "arrow"
+path = "fuzz_targets/arrow.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "binary"
 path = "fuzz_targets/binary.rs"
 test = false

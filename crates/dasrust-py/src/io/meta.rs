@@ -15,13 +15,13 @@ use std::sync::Arc;
 
 use dasrust_core::io::h5::{Decline, File, Value};
 use dasrust_core::io::kernels::found::{
-    self, Ctx, Field, Fields, Make, NameSet, Named, SetOrder, Snap, Then, Units,
+    self, Ctx, Field, Fields, Make, NameSet, Named, STORED_ORIGIN_ID, SetOrder, Snap, Then, Units,
 };
 use dasrust_core::io::kernels::hdf5::dasdae::{self, DASDAE};
 use dasrust_core::io::kernels::{self, Kernel};
 use dasrust_core::manager::CoordManager;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
 use super::attrs::{Warnings, give, holding, passed};
 use super::h5::value_out;
@@ -551,7 +551,7 @@ fn kernel_made<'py>(
             }
             let class = match patch.attrs.make {
                 Make::Dict => python!(py, "dascore", "PatchAttrs")?.clone(),
-                _ => cache.tagged(py, Some(patch.attrs.class), false)?,
+                _ => cache.tagged(py, Some(&patch.attrs.class), false)?,
             };
             let payload = if patch.attrs.known {
                 let names = cache.names(&class)?;
@@ -616,7 +616,9 @@ fn fill<'py>(
             Field::Bool(x) => pyo3::types::PyBool::new(py, *x).to_owned().into_any(),
             Field::None => none(py),
             Field::Texts(t) => PyTuple::new(py, t)?.into_any(),
+            Field::List(t) => PyList::new(py, t)?.into_any(),
             Field::Quantity(t) => cache.quantity(py, t)?,
+            Field::Unit(t) => python!(py, "dascore.units", "get_unit")?.call1((t,))?,
             // the text where it reads as units, else the other where that
             // does, else nothing (`parse_units`)
             Field::Units(text, other) => {
@@ -667,9 +669,8 @@ fn attr_value<'py>(
 
 const ATTR_PREFIX: &str = "_attrs_";
 const TYPE_PREFIX: &str = "_attr_type_";
-/// The attrs a DASDAE payload states its stored origin id and snapped dims
-/// in, which a read's stamp drops.
-pub const STORED_ORIGIN_ID: &str = "_stored_origin_id";
+/// The attr a DASDAE payload states its snapped dims in, which a read's
+/// stamp drops, as it does `STORED_ORIGIN_ID`.
 pub const SNAPPED_DIMS: &str = "_snapped_dims";
 
 /// How a read or scan's `snap` reads for the DASDAE kernel, None where

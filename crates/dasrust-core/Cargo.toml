@@ -18,6 +18,8 @@ workspace = true
 [dependencies]
 arrow-array = { version = "60.1", optional = true }
 arrow-buffer = { version = "60.1", optional = true }
+# The messages of DASCore's Arrow patch format; the engine decodes a batch.
+arrow-ipc = { version = "60.1", default-features = false, optional = true }
 arrow-select = { version = "60.1", optional = true }
 blake2 = "0.10.6"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
@@ -27,6 +29,9 @@ hdf5-reader = { version = "0.13.0", default-features = false, optional = true }
 # MiniSEED 2 and 3 records: EarthScope's pure-Rust port of libmseed, the
 # library dascore's reader binds.
 libmseed = { version = "0.1.4", optional = true }
+# LZ4 and Zstandard frames of compressed Arrow batches, decoded in Rust, so
+# that no build needs a C compiler for them.
+lz4_flex = { version = "0.14", optional = true }
 ndarray = { version = "0.17", optional = true }
 num-integer = "0.1.47"
 num-rational = { version = "0.4.2", default-features = false, features = ["std"] }
@@ -39,8 +44,11 @@ rusqlite = { version = "0.43.0", features = ["bundled", "functions"], optional =
 # A faster hasher for the replay's per-row maps.
 rustc-hash = { version = "2.1", optional = true }
 rustfft = { version = "6.4.1", optional = true }
-# Reads the pairs an index holds of hive folders.
-serde_json = { version = "1", optional = true }
+ruzstd = { version = "0.9", optional = true }
+serde = { version = "1", default-features = false, optional = true }
+# Reads the pairs an index holds of hive folders, and an Arrow patch's
+# metadata, each number from its own text.
+serde_json = { version = "1", features = ["raw_value"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
@@ -72,7 +80,15 @@ index = ["spool", "dep:libc", "dep:rusqlite", "dep:serde_json"]
 kernels = ["dep:arrow-buffer", "dep:libc", "dep:ndarray", "dep:realfft", "dep:rustfft"]
 # The native readers: the formats' detectors and kernels, which fill
 # through the lazy fill. Without `hdf5`, these are the formats read as bytes.
-readers = ["kernels", "dep:libmseed"]
+readers = [
+    "kernels",
+    "dep:arrow-ipc",
+    "dep:libmseed",
+    "dep:lz4_flex",
+    "dep:ruzstd",
+    "dep:serde",
+    "dep:serde_json",
+]
 # HDF5 read without the C library, and the HDF5 formats' detectors and
 # kernels on it.
 hdf5 = ["readers", "dep:hdf5-reader"]

@@ -186,7 +186,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: dtype_of(&data)?.name(),
             attrs: Payload {
-                class: "GDRPatchAttrs",
+                class: "GDRPatchAttrs".into(),
                 make: Make::FromDict,
                 fields: Fields::default(),
                 known: false,

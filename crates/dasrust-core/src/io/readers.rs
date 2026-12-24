@@ -30,7 +30,7 @@ const BUILTINS: &[((&str, &str), Role)] = {
         (("APSensing", "10"), Detect(ApSensing)),
         (("ARAGON_NETCDF", "1"), Detect(Aragon)),
         (("ASDF", "1.0"), Detect(Asdf)),
-        (("DASARROW", "1"), RuledOut),
+        (("DASARROW", "1"), Detect(Dasarrow)),
         (("DASDAE", "1"), Detect(Dasdae)),
         (("DASDAE", "2"), Detect(Dasdae)),
         (("DASHDF5", "1.0"), Detect(Dashdf5)),

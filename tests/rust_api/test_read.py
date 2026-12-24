@@ -3,8 +3,8 @@ The Rust API's reads (`crates/dasrust`) equal dasrust's.
 
 Through the test hooks in `_engine._rust_api`, which give the Rust API's
 patches as plain Python: every registry file dasrust reads natively, the
-MiniSEED and SAC files `tests/io` writes, and copies of each under other
-names, whose formats must be dascore's. Data compare bitwise in native byte
+MiniSEED, SAC and Arrow files `tests/io` writes, and copies of each under
+other names, whose formats must be dascore's. Data compare bitwise in native byte
 order, and coordinates by values, step and units. Attrs equal the validated
 ones where the Rust API says they are complete (MiniSEED, SAC and other
 formats of plain `PatchAttrs`); raw attrs equal them on every field the file
@@ -13,6 +13,7 @@ states but those stated below, which the format's attrs class converts.
 
 import importlib.util
 import os
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +21,7 @@ from pathlib import Path
 import dascore as dc
 import numpy as np
 import pytest
+from dascore.core.coords import get_coord
 from dascore.exceptions import UnknownFiberFormatError
 from dascore.io.core import FiberIO
 from dascore.units import get_quantity, get_quantity_str
@@ -48,6 +50,10 @@ def _module(name):
 MSEED = _module("test_mseed").WRITTEN
 SAC_FILES = _module("test_sac")
 SAC = SAC_FILES.WRITTEN
+ARROW_FILES = _module("test_arrow")
+ARROW = ARROW_FILES.WRITTEN
+# Of those, the one with attrs that `PatchAttrs` converts.
+RAW_ARROW = {"more_attrs"}
 # Positions in int16 whose span int16 cannot hold.
 AP_WRAP = _module("test_ap_sensing").EDITS["positions_wrap"][0]
 # H5Simple files of edited attrs and arrays that dasrust reads natively,
@@ -163,11 +169,13 @@ CONVERTED = {
     "GDR_DAS": {"gauge_length"},
     "H5Simple": {"data_units"},
     "Silixa_H5": {"gauge_length", "pulse_width"},
+    "DASARROW": {"data_units", "speed", "unit"},
 }
 
 # And those it drops: units it converts into, an array attr, and those
 # Silixa's class does not take.
 DROPPED = {
+    "DASARROW": {"finer"},
     "PRODML": {"pulse_width_units", "laser_wavelength_units"},
     "GDR_DAS": {"gauge_length_units"},
     "H5Simple": {"wiggles"},
@@ -263,7 +271,7 @@ def _same_coords(rust, patch, complete):
         values = np.asarray(coord.values)
         assert made["dims"] == coords.dim_map[name]
         assert made["values"].dtype == values.dtype
-        nan = values.dtype.kind == "f"
+        nan = values.dtype.kind in "fmM"
         assert np.array_equal(made["values"], values, equal_nan=nan)
         assert _equal(made["step"], coord.step)
         _same_units(made["units"], coord, complete)
@@ -289,7 +297,8 @@ def _same_read(path, complete=True):
         stated = _native(patch.data)
         assert np.dtype(rust["dtype"]) == stated.dtype
         if rust["data"] is None:
-            assert stated.dtype.kind == "S"
+            # text, flags and times, which the hooks do not return
+            assert stated.dtype.kind in "SbmM"
         else:
             assert rust["data"].tobytes() == stated.tobytes()
         _same_coords(rust, patch, complete)
@@ -508,6 +517,41 @@ class TestBytes:
         path = SAC[case](tmp_path / f"{case}.sac")
         _same_bytes(path, path.read_bytes())
 
+    @pytest.mark.parametrize("case", sorted(ARROW))
+    def test_arrow(self, tmp_path, case):
+        """Each Arrow patch dascore writes."""
+        path = ARROW[case](tmp_path / "x.arrow")
+        _same_bytes(path, path.read_bytes())
+
+    @pytest.mark.parametrize("compression", [None, "zstd", "lz4"])
+    def test_arrow_of_other_sizes(self, tmp_path, compression):
+        """A message of 200 samples is refused where its document states a
+        terabyte of them, its batch too, or its batch fewer than there are.
+        """
+        blank = {"time": get_coord(shape=(40,)), "distance": get_coord(shape=(5,))}
+        doc, values = ARROW_FILES.parts(ARROW_FILES.patch_of(**blank), tmp_path)
+
+        def message(edits):
+            path = tmp_path / "x.arrows"
+            raw = ARROW_FILES.made(path, doc, values, compression=compression)
+            raw = raw.read_bytes()
+            for old, new in edits.items():
+                assert struct.pack("<q", old) in raw
+                raw = raw.replace(struct.pack("<q", old), struct.pack("<q", new))
+            return raw
+
+        assert API.read_bytes("x", message({}))[0]["shape"] == (40, 5)
+        refused = [message({800: stated}) for stated in (0, 799, -2)]
+        doc["shape"] = [2**20, 2**18]
+        for name, n in zip(doc["dims"], doc["shape"], strict=True):
+            coord = doc["coords"][name]
+            coord["shape"] = coord["runs"][0]["shape"] = [n]
+        refused += [message({}), message({200: 2**38, 800: 2**40})]
+        why = "cut short|below zero|(values|bytes) where|Unable to allocate"
+        for raw in refused:
+            with pytest.raises(ValueError, match=why):
+                API.read_bytes("x", raw)
+
     @pytest.mark.parametrize("name", sorted(NATIVE))
     def test_damaged(self, tmp_path, name):
         """Each registry file cut off, and with bytes changed, most of them
@@ -568,8 +612,8 @@ class TestLoads:
 
 
 class TestWritten:
-    """The MiniSEED and SAC files `tests/io` writes, read as dasrust reads
-    them, with complete attrs.
+    """The MiniSEED, SAC and Arrow files `tests/io` writes, read as dasrust
+    reads them, with complete attrs.
     """
 
     @pytest.mark.parametrize("case", sorted(MSEED))
@@ -583,6 +627,12 @@ class TestWritten:
         """Each written SAC file."""
         path = SAC[case](tmp_path / f"{case}.sac")
         _same_read(path)
+
+    @pytest.mark.parametrize("case", sorted(ARROW))
+    def test_arrow(self, tmp_path, case):
+        """Each Arrow patch dascore writes."""
+        path = ARROW[case](tmp_path / "x.arrow")
+        _same_read(path, case not in RAW_ARROW)
 
 
 class TestEdited:
@@ -721,6 +771,13 @@ class TestDetection:
     def test_sac(self, tmp_path, case, name):
         """Each written SAC file."""
         path = _renamed(SAC[case](tmp_path / f"{case}.sac"), tmp_path, name)
+        assert API.get_format(path) == tuple(dc.get_format(path))
+
+    @pytest.mark.parametrize("name", RENAMED)
+    @pytest.mark.parametrize("case", ["along_exact", "attrs"])
+    def test_arrow(self, tmp_path, case, name):
+        """An Arrow file and a stream."""
+        path = _renamed(ARROW[case](tmp_path / f"{case}.arrow"), tmp_path, name)
         assert API.get_format(path) == tuple(dc.get_format(path))
 
     @pytest.mark.parametrize("name", ["", *RENAMED])

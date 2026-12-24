@@ -3,6 +3,7 @@
 //! validates, the array source it names), and the snap warnings the reader
 //! would give, held until the kernel succeeds.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::io::decline::Result;
@@ -81,15 +82,22 @@ pub enum Field {
     Int(i128),
     Bool(bool),
     None,
-    /// A tuple of text.
+    /// A tuple of text, and a list of it.
     Texts(Vec<String>),
+    List(Vec<String>),
     /// Units text, kept where `parse_units` reads it, else the second
     /// spelling where that reads, else dropped.
     Units(String, Option<String>),
     /// `dascore.get_quantity(text)`, which raises where the text is not
     /// units.
     Quantity(String),
+    /// `dascore.units.get_unit(text)`, which raises as that does.
+    Unit(String),
 }
+
+/// The attr a reader states the origin id its file stores in, from which a
+/// read stamps the patch's, and which it then drops.
+pub const STORED_ORIGIN_ID: &str = "_stored_origin_id";
 
 /// The attrs a reader builds: names in the dict's order, the last setting
 /// of a name winning in its first place, as a Python dict keeps them.
@@ -146,8 +154,9 @@ pub enum Make {
 /// A patch's attrs payload: the fields it adds to the file's shared ones.
 #[derive(Clone, Debug)]
 pub struct Payload {
-    /// The attrs class registered under this model tag.
-    pub class: &'static str,
+    /// The attrs class registered under this model tag, the reader's own or
+    /// one the file names.
+    pub class: Cow<'static, str>,
     pub make: Make,
     pub fields: Fields,
     /// Only the fields the class takes are validated (`get_attr_names`).

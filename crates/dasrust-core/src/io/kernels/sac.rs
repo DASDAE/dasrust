@@ -199,7 +199,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: "float32".into(),
             attrs: Payload {
-                class: "PatchAttrs",
+                class: "PatchAttrs".into(),
                 make: Make::Dict,
                 fields: Fields(vec![]),
                 known: false,

@@ -217,6 +217,17 @@ impl File {
         tests::note_read_size(buf.len());
         self.raw.read_at(buf, offset)
     }
+
+    /// `len` bytes at `offset` of a file in memory, not copied; None of one
+    /// on disk, or past the file's end.
+    pub fn viewed(&self, offset: u64, len: u64) -> Option<Buffer> {
+        let Raw::Memory(bytes) = &self.raw else {
+            return None;
+        };
+        let (from, len) = (usize::try_from(offset).ok()?, usize::try_from(len).ok()?);
+        let inside = from.checked_add(len)? <= bytes.len();
+        inside.then(|| bytes.slice_with_length(from, len))
+    }
 }
 
 /// No file is read as HDF5 in a build without the `hdf5` feature.

@@ -1,12 +1,13 @@
 //! The detectors of formats that are not HDF5, each reading the bytes its
 //! dascore reader reads: TDMS's lead-in (`_get_version_str`), SEG-Y's
-//! binary header (`_parse_binary_header`) and MiniSEED's fixed header
-//! (`_detect_format`).
+//! binary header (`_parse_binary_header`), MiniSEED's fixed header
+//! (`_detect_format`) and the document of DASCore's Arrow patches
+//! (`read_document`).
 
 use super::{Answer, D};
 use crate::io::bytes;
 use crate::io::file::File;
-use crate::io::kernels::{segy, tdms};
+use crate::io::kernels::{arrow, segy, tdms};
 
 /// The first `len` bytes of a file, or fewer where it is shorter.
 fn head(file: &File, len: usize) -> D<Vec<u8>> {
@@ -33,12 +34,20 @@ pub fn segy(file: &File) -> D<Answer> {
     }
 }
 
-const SEED: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+/// DASCore's Arrow patches: an Arrow stream or file whose schema holds a
+/// patch's document.
+pub fn arrow(file: &File) -> D<Answer> {
+    match arrow::Parsed::of(file) {
+        Ok(parsed) if parsed.is_some() => Ok(Answer::Claim("1".into())),
+        Ok(_) => Ok(Answer::No),
+        Err(why) => Err(Answer::Ask(why.0)),
+    }
+}
 
-/// `_is_seed_code`, but a blank one is a code too: only SEED characters
-/// (and spaces).
+/// `_is_seed_code`, but a blank one is a code too, and one in lower case, as
+/// `write_mseed` writes it: only letters and digits (and spaces).
 fn seed_code(value: &[u8], space: bool) -> bool {
-    let allowed = |c: &u8| SEED.contains(c) || (space && *c == b' ');
+    let allowed = |c: &u8| c.is_ascii_alphanumeric() || (space && *c == b' ');
     value.iter().all(allowed)
 }
 
@@ -108,7 +117,8 @@ mod tests {
         assert!(seed_code(b"AB 1 ", true));
         assert!(seed_code(b"   ", true));
         assert!(!seed_code(b"   ", false));
-        assert!(!seed_code(b"ab", true));
+        assert!(seed_code(b"ab1", false));
+        assert!(!seed_code(b"A-B", true));
         assert!(!seed_code(b"A B", false));
     }
 }

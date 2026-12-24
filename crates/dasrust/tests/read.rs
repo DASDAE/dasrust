@@ -1,11 +1,11 @@
-//! Files read with no Python: a miniSEED file of the test data, and SAC
-//! and miniSEED files this test writes, as a caller who only links the
-//! crate reads them.
+//! Files read with no Python: a miniSEED file and an Arrow patch of the test
+//! data, and SAC and miniSEED files this test writes, as a caller who only
+//! links the crate reads them.
 #![cfg(feature = "readers")]
 
 use std::path::{Path, PathBuf};
 
-use dasrust::{Coord, Data, Error, Patch, Value, get_format, read, scan};
+use dasrust::{Coord, Data, Error, Patch, Value, get_format, read, read_bytes, scan};
 use dasrust_core::values::num::Num;
 use libmseed::{FormatVersion, NsTime, PackOptions, Record, Samples};
 
@@ -16,6 +16,13 @@ const MSEED: &str = concat!(
     "/../../tests/data/mseed_small.mseed"
 );
 const MSEED_START: i64 = 1_704_164_645_500_000_000;
+
+/// `tests/data/arrow_small.py` writes it: a message of 4 times by 3
+/// distances, from the same time, 1/1024 s apart.
+const ARROW: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/data/arrow_small.arrows"
+);
 
 fn text(patch: &Patch, name: &str) -> Vec<String> {
     match patch.coords().coord(name).unwrap() {
@@ -362,6 +369,44 @@ fn a_big_endian_sac_file_reads_native() {
         [1.5, -2.0, 3.25, 0.0, 8.0]
     );
     assert_eq!(text(patch, "seed_id"), ["NT.ABC.10.HSF"]);
+}
+
+#[test]
+fn an_arrow_patch_reads_from_its_file_and_in_place_from_a_message() {
+    let format = Some(("DASARROW".into(), "1".into()));
+    assert_eq!(get_format(ARROW).unwrap(), format);
+    let message = std::fs::read(ARROW).unwrap();
+    let held = message.as_ptr_range();
+    let stored = read(ARROW).unwrap().remove(0);
+    let sent = read_bytes("", message).unwrap().remove(0);
+    for patch in [&stored, &sent] {
+        assert_eq!(patch.dims(), ["time", "distance"]);
+        assert_eq!(patch.dtype().name(), "float32");
+        assert_eq!(times(patch), (MSEED_START, 976_562));
+        assert_eq!(patch.attrs().get("station"), Some(&Value::from("STA1")));
+        assert!(patch.attrs().is_complete());
+        let view = patch.view::<f32>().unwrap();
+        let expected: Vec<f32> = (0..12u8).map(|x| f32::from(x) / 2.0).collect();
+        assert_eq!(view.iter().copied().collect::<Vec<_>>(), expected);
+    }
+    let samples = sent.view::<f32>().unwrap().as_ptr().cast();
+    assert!(held.contains(&samples));
+    // the ids the patch was sent with
+    let id = |patch: &Patch| patch.attrs().get("origin_id").cloned();
+    assert_eq!(id(&stored), id(&sent));
+}
+
+#[test]
+fn a_damaged_message_says_why_it_is_not_read() {
+    let message = std::fs::read(ARROW).unwrap();
+    let why = |bytes: Vec<u8>| read_bytes("message", bytes).unwrap_err().to_string();
+    let short = why(message[..message.len() - 60].to_vec());
+    assert_eq!(short, "message was not read: an Arrow message cut short.");
+    let stated = br#""version": "1.0""#;
+    let at = message.windows(stated.len()).position(|w| w == stated);
+    let mut later = message.clone();
+    later[at.unwrap() + 12] = b'2';
+    assert!(why(later).contains("version 2.0 of DASCore's Arrow patch format"));
 }
 
 #[test]

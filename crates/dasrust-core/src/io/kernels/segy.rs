@@ -537,7 +537,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: traces.format.dtype().to_string(),
             attrs: Payload {
-                class: "PatchAttrs",
+                class: "PatchAttrs".into(),
                 make: Make::Call,
                 fields: text_attrs(&text),
                 known: false,

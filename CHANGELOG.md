@@ -6,10 +6,12 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ### Python package
 
+- DASCore's Arrow patches (`DASARROW`, files `.arrow` and `.arrows`) are read natively, without pyarrow. A scan reads their metadata alone, and a window of a compressed file decodes only the batches it reaches.
 - A spool's first read leaves a directory index that exists as it stands: under the settings the index records, it scans and writes nothing, and only `update()` does. A directory with no index still gets one on the first read.
 - A directory index made by an earlier version is built again at its first use, in the user's cache where the directory cannot be written. One made by a later version is refused.
 - An update of a read-only archive with nothing changed succeeds, writing nothing, but for `update(retry_unreadable=True)` where files gave no patch: it reads them again and raises, as in DASCore.
 - An update of an index that cannot be written names it: `InvalidIndexError`, "Cannot write the index …/.dasrust_index.sqlite3: attempt to write a readonly database".
+- Fixed: a patch of no samples is read lazily as the empty array it is; the read of its file raised `ParameterError`.
 - Fixed: `Spool.io.to_xarray` refuses a directory's file of labels off the grid from the index, without reading it and giving its `SnapWarning` first, as dascore does (#20).
 - Fixed: a process whose `scan` or `scan_to_df` raised while its progress bar was showing no longer hangs at exit (#19).
 - Fixed: MiniSEED files of rates such as 1/60, 1/3 and 200/3 Hz are read and indexed, whatever their length (#30). The step is the fraction the file states, by factor and multiplier, as the rate or period in floating point stands for it, or as the decimal of a blockette 100's single precision, where it was the decimal of the double, which a grid has no room to count; one such channel made a whole file unreadable, as it does in dascore. A measured rate of many digits is stepped by to within a nanosecond over the trace.
@@ -24,6 +26,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: the channels of a MiniSEED patch share all that it states once. A channel a file holds twice over the same time, as one of overlapping windows of events does, is read as two patches, which `chunk` joins; it was two rows of one, as in dascore, which joined with no other patch of the channel. Stations of integers and of floats are in patches of their own, not in one of doubles, and one that keeps the rate it states is not given the step fitted to another's clock. The attr `mseed_publication_version` is there only where all the patch's records agree. `source_patch_key` names the sample type, and an index made before is built again.
 - Fixed: a directory spool reads MiniSEED files whose names do not end in `.mseed`, `.msd` or `.miniseed`, as those of SDS archives (`XX.ANMO.00.HHZ.D.2023.318`), as `read` does. They went through DASCore's reader: a continuous file of 30 Hz was 18 patches without samples, and is one patch. The `origin_id` and `data_id` of such patches change, and equal those of `read`.
 - Fixed: a MiniSEED 2 file whose station or network code is blank is read without being told its format, whatever the file is called (#29). Its codes are empty.
+- Fixed: a MiniSEED 2 file whose codes are in lower case is read without being told its format, whatever the file is called. `write_mseed` of the Rust API writes such codes, and nothing read the file again: `read` raised `UnknownFiberFormatError`, and an index left the file out. An index made before takes it at `update(retry_unreadable=True)`.
 - Fixed: on Windows, a directory spool's patches and `get_contents` rows carry the `origin_id` and `data_id` that `read`, `scan` and dascore give the same file. The engine hashed each file's verbatim path (`\\?\C:\data\a.h5`) where dascore hashes the path Python resolves (`C:\data\a.h5`, and `\\server\share\a.h5` on a share or a network drive).
 - Fixed: on Windows, paths are spelled as dascore spells them: the `get_contents` of spools added together states each file's path with `/` (`C:/data/a.h5`), and a warning about a file names it with `\`. A `file:///C:/...` source is checked against its file; its read was refused as changed. `update(paths=...)` takes a path under the spool's folder whatever its case.
 - Fixed: spools added together list a spool of one file by the path it was given, as dascore does, and `select(source_path=...)` finds it by that. The file's folder was put before it (`sub/sub/a.h5` for `sub/a.h5`).
@@ -45,6 +48,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ### Rust API
 
+- `read`, `read_bytes`, `scan` and `get_format` read DASCore's Arrow patches, one patch in an Arrow IPC stream or file, compressed ones too. `read_bytes` copies no samples of a message that holds numbers in one uncompressed batch.
 - The names of the traces of miniSEED and SAC files are those of the Python package: `seed_id`, with `channel` the code (`seed_channel` before). `write_mseed` and `write_sac` take `(seed_id, time)`.
 - `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given. The labels of a few minutes of a clock that drifted can come back up to a fifth of a sample off.
 - `Patch::write_sac` and `write_sac_files`: SAC 6 or 7, a file a channel.

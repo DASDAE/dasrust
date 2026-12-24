@@ -569,7 +569,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype,
             attrs: Payload {
-                class,
+                class: class.into(),
                 make,
                 fields,
                 known: false,
@@ -701,7 +701,7 @@ fn flat(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype,
             attrs: Payload {
-                class: "ProdMLFlatPatchAttrs",
+                class: "ProdMLFlatPatchAttrs".into(),
                 make: Make::Validate,
                 fields,
                 known: false,

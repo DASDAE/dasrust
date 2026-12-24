@@ -32,6 +32,7 @@ pub enum Detector {
     ApSensing,
     Aragon,
     Asdf,
+    Dasarrow,
     Dasdae,
     Dashdf5,
     Dasvader,
@@ -65,11 +66,12 @@ pub enum Detector {
 
 impl Detector {
     /// Every detector.
-    pub const ALL: [Detector; 33] = [
+    pub const ALL: [Detector; 34] = [
         Detector::Ai4eps,
         Detector::ApSensing,
         Detector::Aragon,
         Detector::Asdf,
+        Detector::Dasarrow,
         Detector::Dasdae,
         Detector::Dashdf5,
         Detector::Dasvader,
@@ -108,6 +110,7 @@ impl Detector {
             return Answer::No;
         }
         let out = match self {
+            Detector::Dasarrow => binary::arrow(file),
             Detector::Mseed => binary::mseed(file),
             Detector::Sac => sac::detect(file),
             Detector::Segy => binary::segy(file),
@@ -124,7 +127,7 @@ impl Detector {
     pub fn reads_bytes(self) -> bool {
         matches!(
             self,
-            Detector::Mseed | Detector::Sac | Detector::Segy | Detector::Tdms
+            Detector::Dasarrow | Detector::Mseed | Detector::Sac | Detector::Segy | Detector::Tdms
         )
     }
 }

@@ -135,7 +135,7 @@ fn patch(parsed: &Parsed, group: &Group, key: String, limit: usize) -> Result<Pa
         coords,
         dtype: first.kind.dtype().into(),
         attrs: Payload {
-            class: "PatchAttrs",
+            class: "PatchAttrs".into(),
             make: Make::Dict,
             fields: Fields(fields.collect()),
             known: false,

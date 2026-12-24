@@ -1,6 +1,7 @@
 //! The native kernels: formats whose metadata and data the engine reads
 //! itself, and the reader the lazy fill asks for stored members of them.
 
+pub mod arrow;
 pub mod found;
 #[cfg(feature = "hdf5")]
 pub mod hdf5;
@@ -12,6 +13,8 @@ pub mod tdms;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+
+use arrow_buffer::Buffer;
 
 use crate::coords::Coord;
 use crate::coords::string::StringCoord;
@@ -67,6 +70,11 @@ pub trait Kernel: Sync {
     /// DASDAE's own groups are decoded by `dasdae::metadata`.
     fn found(&self, _file: &File, _ctx: &mut Ctx<'_>) -> Result<Found> {
         Err(Decline::new("a kernel read by its own decoder"))
+    }
+    /// The whole array a key names, where a file in memory holds it in one
+    /// stretch, as numbers are held in memory: its samples need no copy.
+    fn viewed(&self, _file: &File, _key: &str) -> Option<Buffer> {
+        None
     }
     /// Read a window (half-open per stored axis) of the array a key names,
     /// stored as `dtype`, into `out` as stored, its byte order kept.
@@ -146,6 +154,7 @@ pub const KERNELS: &[&dyn Kernel] = &[
     &hdf5::silixa::SILIXA_CARINA,
     #[cfg(feature = "hdf5")]
     &hdf5::silixa::SILIXA_IDAS2,
+    &arrow::DASARROW,
     &sac::SAC,
     &mseed::MSEED,
     &tdms::TDMS,
@@ -540,7 +549,7 @@ mod tests {
 
     #[test]
     fn kernels_keep_their_order() {
-        const BYTES: [&str; 4] = ["sac", "mseed", "tdms", "segy"];
+        const BYTES: [&str; 5] = ["arrow", "sac", "mseed", "tdms", "segy"];
         let present = |name: &&str| cfg!(feature = "hdf5") || BYTES.contains(name);
         let kernels = [
             "dasdae",
@@ -555,6 +564,7 @@ mod tests {
             "silixa_h5",
             "silixa_carina",
             "silixa_idas2",
+            "arrow",
             "sac",
             "mseed",
             "tdms",

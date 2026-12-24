@@ -3,7 +3,6 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use dasrust_core::lazy::block::Block;
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{Memory, Region, Source};
 use pyo3::prelude::*;
@@ -71,17 +70,6 @@ fn memory_source(array: &Bound<'_, PyAny>) -> PyResult<Memory> {
 pub(super) fn memory_recipe(array: &Bound<'_, PyAny>) -> PyResult<Recipe> {
     let memory = memory_source(array)?;
     let shape: Vec<i64> = memory.shape().iter().map(|&n| n as i64).collect();
-    if shape.contains(&0) {
-        // no box fits an empty array
-        let dtype = memory.dtype().clone();
-        let sources = Arc::from(vec![Source::Memory(memory)]);
-        return Ok(Recipe::new(Block::empty(
-            shape,
-            dtype,
-            sources,
-            Arc::from(vec![]),
-        )));
-    }
     let starts = vec![0; shape.len()];
     Ok(Recipe::of_source(
         Source::Memory(memory),

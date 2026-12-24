@@ -214,7 +214,7 @@ fn patch(data: &Obj, coords: CoordManager, class: &'static str) -> Result<Patch>
         coords,
         dtype: dtype_of(data)?.name(),
         attrs: Payload {
-            class,
+            class: class.into(),
             make: Make::FromDict,
             fields: Fields::default(),
             known: false,

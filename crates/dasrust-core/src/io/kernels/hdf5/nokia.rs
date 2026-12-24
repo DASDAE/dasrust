@@ -170,7 +170,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: dtype.clone(),
             attrs: Payload {
-                class: "NokiaOFDRPatchAttrs",
+                class: "NokiaOFDRPatchAttrs".into(),
                 make: Make::FromDict,
                 fields: Fields::default(),
                 known: false,

@@ -441,7 +441,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: info.dtype.to_string(),
             attrs: Payload {
-                class: "PatchAttrs",
+                class: "PatchAttrs".into(),
                 make: Make::FromDict,
                 fields: fields(&info, ctx)?,
                 known: false,

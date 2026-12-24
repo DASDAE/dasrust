@@ -5,7 +5,7 @@
 //! share it.
 
 use dasrust_core::io::h5::File;
-use dasrust_core::io::kernels::found::Named;
+use dasrust_core::io::kernels::found::{Named, STORED_ORIGIN_ID};
 use dasrust_core::lazy::source::Stat;
 use dasrust_core::values::ids::read::{Ids, Origin, SnapNames, read_operation, stamp};
 use pyo3::prelude::*;
@@ -52,7 +52,7 @@ impl Stated {
                 _ => Ok(String::new()),
             }
         };
-        let stored = text(meta::STORED_ORIGIN_ID)?;
+        let stored = text(STORED_ORIGIN_ID)?;
         let given = match stored.is_empty() {
             true => String::new(),
             false => text("data_id")?,
@@ -131,7 +131,7 @@ pub fn attrs<'py>(
         };
     }
     let mut present = vec![];
-    for name in [meta::STORED_ORIGIN_ID, meta::SNAPPED_DIMS] {
+    for name in [STORED_ORIGIN_ID, meta::SNAPPED_DIMS] {
         if attrs.hasattr(name)? {
             present.push(name);
         }

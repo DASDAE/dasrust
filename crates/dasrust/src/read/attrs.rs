@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use dasrust_core::io::kernels::found::{Field, Fields, Payload, Then};
+use dasrust_core::io::kernels::found::{Field, Fields, Payload, STORED_ORIGIN_ID, Then};
 use dasrust_core::io::value::Value as H5Value;
 use dasrust_core::values::ids::read::Ids;
 use dasrust_core::values::{DType, Num};
@@ -23,9 +23,8 @@ const TAG_CHARS: usize = 100;
 /// names, whose values the stamped ids replace.
 const TAKEN_OFF: [&str; 3] = ["dims", "patch_id", "processing_id"];
 
-/// The names a read stamps its ids from, then drops: the origin id a file
-/// stores, and the dims its labels were snapped on.
-const STORED_ORIGIN_ID: &str = "_stored_origin_id";
+/// The dims a file's labels were snapped on, which a read stamps its ids
+/// from, then drops, as it does `STORED_ORIGIN_ID`.
 const SNAPPED_DIMS: &str = "_snapped_dims";
 
 /// What a patch's attrs state of its read, as `_stamp_source_ids` reads
@@ -169,11 +168,12 @@ fn value(field: &Field, own: bool) -> Option<(Value, bool)> {
         Field::Int(i) => (Value::Int(i64::try_from(*i).ok()?), true),
         Field::Bool(b) => (Value::Bool(*b), true),
         Field::None => (Value::Null, true),
-        Field::Texts(t) => (
+        // a list held as stated is the history
+        Field::Texts(t) | Field::List(t) => (
             Value::List(t.iter().map(|x| x.as_str().into()).collect()),
-            false,
+            own && matches!(field, Field::List(_)),
         ),
-        Field::Quantity(t) => (Value::from(t.as_str()), false),
+        Field::Quantity(t) | Field::Unit(t) => (Value::from(t.as_str()), false),
         // the text, else the other spelling (`parse_units`, unparsed here)
         Field::Units(text, other) => {
             let text = Some(text).filter(|t| !t.is_empty());
@@ -240,7 +240,7 @@ fn kept(name: &str, value: Value) -> (Value, bool) {
     let as_given = match (name, &value) {
         ("data_units", Value::Str(s)) if s.is_empty() => return (Value::Null, true),
         ("data_type" | "data_category" | "origin_id" | "data_id", Value::Str(_)) => true,
-        ("data_units", Value::Null) => true,
+        ("data_units", Value::Null) | ("history", Value::List(_)) => true,
         ("acquisition_key", Value::Str(s)) => s.is_empty(),
         ("tag", Value::Str(s)) => s.chars().count() <= TAG_CHARS,
         _ => false,
@@ -316,7 +316,7 @@ mod tests {
 
     fn payload(class: &'static str, fields: Vec<(&str, Field)>) -> Payload {
         Payload {
-            class,
+            class: class.into(),
             make: Make::Dict,
             fields: Fields(fields.into_iter().map(|(n, f)| (n.into(), f)).collect()),
             known: false,

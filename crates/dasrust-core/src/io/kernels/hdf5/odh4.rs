@@ -180,7 +180,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: dtype_of(&data)?.name(),
             attrs: Payload {
-                class: "ODH4PatchAttrs",
+                class: "ODH4PatchAttrs".into(),
                 make: Make::Validate,
                 fields: Fields::default(),
                 known: false,

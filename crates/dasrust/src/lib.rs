@@ -26,6 +26,8 @@ mod read;
 mod select;
 #[cfg(feature = "spool")]
 mod spool;
+#[cfg(feature = "spool")]
+mod stream;
 #[cfg(feature = "readers")]
 mod write;
 
@@ -66,6 +68,8 @@ pub use spool::Spool;
 #[cfg(feature = "spool")]
 #[doc(hidden)]
 pub use spool::memory::relation;
+#[cfg(feature = "spool")]
+pub use stream::{Batches, Stream, Windows};
 #[cfg(feature = "readers")]
 pub use write::{Mseed, Sac};
 

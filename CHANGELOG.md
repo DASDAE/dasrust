@@ -48,6 +48,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ### Rust API
 
+- `Stream`: a buffer of live data, which threads push packets into and which hands out what it holds as a spool, its complete windows (`windows`) and all that comes in, a batch for each file (`batches`).
 - `read`, `read_bytes`, `scan` and `get_format` read DASCore's Arrow patches, one patch in an Arrow IPC stream or file, compressed ones too. `read_bytes` copies no samples of a message that holds them in one uncompressed batch.
 - The names of the traces of miniSEED and SAC files are those of the Python package: `seed_id`, with `channel` the code (`seed_channel` before). `write_mseed` and `write_sac` take `(seed_id, time)`.
 - `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given. The labels of a few minutes of a clock that drifted can come back up to a fifth of a sample off.

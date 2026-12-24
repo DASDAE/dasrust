@@ -111,6 +111,24 @@ pub fn read_bytes(name: &str, bytes: Vec<u8>) -> Result<Vec<Patch>> {
     Ok(read_as(path, &file, &Shift::default(), None)?.patches())
 }
 
+/// The patch a message holds in DASCore's Arrow format, its samples viewed in
+/// place where they lie in it as they do in memory; anything else is refused.
+#[cfg(feature = "spool")]
+pub(crate) fn message(bytes: Vec<u8>) -> Result<Patch> {
+    let path = Path::new("message.arrows");
+    let file = File::of_bytes("message.arrows", bytes).map_err(|why| declined(path, why))?;
+    let read = file.map(|file| read_as(path, &Arc::new(file), &Shift::default(), None));
+    match read {
+        Some(Ok(read)) if read.format == "DASARROW" => Ok(read.patches().swap_remove(0)),
+        Some(Err(why @ Error::Declined { .. })) => Err(why),
+        _ => Err(Error::select(
+            dasrust_core::error::Kind::Parameter,
+            "The message is not a patch in DASCore's Arrow format. Make a patch of it first, as \
+             in `dc.stream(map(decode, messages), keep=...)`.",
+        )),
+    }
+}
+
 /// A file's format and version, as dascore's `get_format` names them; None
 /// where no native detector claims the file (`get_format`).
 pub fn get_format(path: impl AsRef<Path>) -> Result<Option<(String, String)>> {

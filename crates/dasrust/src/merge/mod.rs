@@ -20,6 +20,7 @@ mod windows;
 pub use concat::Concatenate;
 pub use options::{Conflict, Merge, Missing, Tolerance};
 pub use plan::{KINDS, SAMPLING_TOLERANCE};
+pub(crate) use windows::scaled;
 
 use dasrust_core::assemble::Planned;
 use dasrust_core::catalog::residual::Residuals;

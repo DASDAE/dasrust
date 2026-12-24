@@ -1008,9 +1008,9 @@ Tests: `tests/core/test_deviations.py::TestReaders`, `tests/io/test_kernels.py::
 
 ### A native reader needs no optional package
 
-dascore reads MiniSEED through pymseed, SEG-Y through segyio and its Arrow patches through pyarrow, optional packages, and without them its read and scan of such a file raise `MissingOptionalDependencyError`, as does an update of a directory holding nothing else; where it holds a patch, dascore's update warns, counting the files skipped. dasrust's kernels read these formats without them, so its read, scan and update of the file find the patches dascore would with the package installed. A file a kernel declines falls back to dascore's reader, which still needs the package. Reading through dascore's readers (`dasrust.native_readers(False)`) needs it too.
+dascore reads MiniSEED through pymseed, SEG-Y through segyio and its Arrow patches through pyarrow, optional packages, and without them its read and scan of such a file raise `MissingOptionalDependencyError`, as does an update of a directory holding nothing else; where it holds a patch, dascore's update warns, counting the files skipped. dasrust's kernels read these formats without them, so its read, scan and update of the file find the patches dascore would with the package installed. Without pyarrow dascore also takes any Arrow file (Feather) for one of its patches; dasrust tells that it is none. A file a kernel declines falls back to dascore's reader, which still needs the package. Reading through dascore's readers (`dasrust.native_readers(False)`) needs it too.
 
-Tests: `tests/core/test_deviations.py::TestReaders::test_no_optional_package`, `tests/io/test_arrow.py::TestWritten::test_needs_no_pyarrow`.
+Tests: `tests/core/test_deviations.py::TestReaders::test_no_optional_package`, `tests/io/test_arrow.py::TestWritten::test_needs_no_pyarrow` and `TestDetection::test_tables_need_no_pyarrow`.
 
 ### A window of a compressed Arrow patch decodes the batches it reaches
 

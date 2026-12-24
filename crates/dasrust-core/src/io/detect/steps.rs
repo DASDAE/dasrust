@@ -3,6 +3,7 @@
 //! dascore's.
 
 use super::{Answer, Detector};
+use crate::io::bytes;
 use crate::io::file::File;
 
 /// One reader of detection's order.
@@ -49,7 +50,7 @@ pub fn walk(file: &File, steps: &[Step]) -> Found {
                 Answer::No => {}
                 Answer::Ask(why) => return Found::Dascore(why),
             },
-            Step::RuledOut if file.is_hdf5() || is_mseed(file) => {}
+            Step::RuledOut if file.is_hdf5() || is_mseed(file) || is_arrow(file) => {}
             Step::RuledOut => return Found::Dascore("a reader of other files".into()),
             Step::Python => return Found::Dascore("a reader the engine does not judge".into()),
         }
@@ -60,4 +61,10 @@ pub fn walk(file: &File, steps: &[Step]) -> Found {
 /// Whether a file is miniSEED, as its first 48 bytes tell.
 fn is_mseed(file: &File) -> bool {
     matches!(Detector::Mseed.answer(file, ""), Answer::Claim(_))
+}
+
+/// Whether a file is Arrow's, a table (Feather) or a patch, as its first
+/// bytes tell.
+fn is_arrow(file: &File) -> bool {
+    bytes::read(file, 0, 6).is_ok_and(|head| head == b"ARROW1")
 }

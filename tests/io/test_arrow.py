@@ -20,14 +20,17 @@ import numpy as np
 import pyarrow as pa
 import pytest
 from dascore.core.coords import concat_coords, get_coord
-from dascore.exceptions import MissingOptionalDependencyError
+from dascore.exceptions import (
+    MissingOptionalDependencyError,
+    UnknownFiberFormatError,
+)
 from dascore.units import get_quantity
 from dascore.utils.downloader import fetch
 
 import dasrust
 from boundary import assert_same, both, run
 from dasrust import _engine
-from parity import NATIVE_FILES, alike, counted, directory, reads
+from parity import NATIVE_FILES, alike, claimed, counted, directory, reads
 
 KEY = b"dascore:patch"
 T0 = np.datetime64("2024-02-03T04:05:06.789", "ns")
@@ -142,6 +145,7 @@ MORE_ATTRS = {
     "speed": get_quantity("5 m/s"),
     "unit": get_quantity("m/s").units,
     "seconds": np.timedelta64(5, "s"),
+    "finer": np.timedelta64(1500, "ps"),
     "single": np.float32(0.1),
     "small": np.int16(-3),
     "flag": np.bool_(True),
@@ -461,6 +465,20 @@ class TestDetection:
         assert _engine.native_format(path, "DASARROW") == "unknown"
         both(lambda dc: dc.get_format(path))
         both(lambda dc: dc.read(path))
+
+    @pytest.mark.parametrize("name", ["x.arrow", "x.feather", "x"])
+    def test_tables_need_no_pyarrow(self, tmp_path, monkeypatch, name):
+        """A Feather file is of no format, which dasrust tells without
+        pyarrow, where dascore takes it for a patch.
+        """
+        path, table = tmp_path / name, pa.table({"data": np.arange(4.0)})
+        with pa.ipc.new_file(path, table.schema) as writer:
+            writer.write_table(table)
+        assert claimed(path, "DASARROW") == []
+        monkeypatch.setitem(sys.modules, "pyarrow", None)
+        assert dc.get_format(path) == ("DASARROW", "1")
+        with pytest.raises(UnknownFiberFormatError):
+            dasrust.get_format(path)
 
     def test_native_readers_off(self, tmp_path):
         """With native readers off dascore's reader reads the file."""

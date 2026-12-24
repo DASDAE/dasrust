@@ -4,7 +4,10 @@ spool rows through `boundary.both`, and the engine's counts of the files its
 kernels decoded and the windows they read meanwhile.
 """
 
+import contextlib
 import shutil
+
+from dascore.io.core import FiberIO
 
 from boundary import both
 from dasrust import _engine
@@ -37,6 +40,19 @@ def counted(call):
     call()
     after = _engine.native_counts()
     return after[0] - before[0], after[1] - before[1]
+
+
+def claimed(path, form):
+    """The readers of dascore's formats other than `form` that claim a file."""
+    FiberIO.manager.load_plugins()
+    claims = []
+    for name, versions in FiberIO.manager._format_version.items():
+        for reader in versions.values():
+            if name != form and reader.input_type == "file":
+                # detection takes a detector that raises for a no
+                with contextlib.suppress(Exception):
+                    claims += [reader.name] if reader.get_format(path) else []
+    return claims
 
 
 def reads(path):

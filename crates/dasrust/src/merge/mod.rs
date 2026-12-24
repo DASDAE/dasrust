@@ -20,6 +20,7 @@ mod windows;
 pub use concat::Concatenate;
 pub use options::{Conflict, Merge, Missing, Tolerance};
 pub use plan::{KINDS, SAMPLING_TOLERANCE};
+pub(crate) use windows::scaled;
 
 use dasrust_core::assemble::Planned;
 use dasrust_core::catalog::residual::Residuals;
@@ -58,6 +59,23 @@ impl Merged {
 
     pub(crate) fn outer(&self) -> &Residuals {
         &self.outer
+    }
+
+    /// The same outputs, each with the labels that its members hold: not on
+    /// its grid, where `placed` puts it.
+    pub(crate) fn unplaced(&self) -> Merged {
+        let stretches = vec![None; self.plan.stretches.len()];
+        let plan = Planned {
+            stretches,
+            ..self.plan.clone()
+        };
+        made(plan, (self.parent.clone(), self.outer.clone()))
+    }
+
+    /// Output row `i` of `rows`, as `unplaced` gives it, on its grid.
+    pub(crate) fn placed(&self, rows: &Relation, i: usize, patch: Patch) -> Result<Patch> {
+        let output = self.output(rows, i)?;
+        grid::placed(&self.plan, output, patch, &self.regrids[output])
     }
 
     /// The output row `i` of `rows` is.

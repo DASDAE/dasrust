@@ -6,6 +6,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ### Python package
 
+- `dc.stream(source, keep=3600)`: live data as ordinary spools, from patches or messages in DASCore's Arrow format. `windows(time, overlap)` iterates over complete windows as they pass, `spool()` gives all that is kept, and `save(folder)` writes files that `dc.spool` reads. See `docs/streaming.md`.
 - DASCore's Arrow patches (`DASARROW`, files `.arrow` and `.arrows`) are read natively, without pyarrow. A scan reads their metadata alone, and a window of a compressed file decodes only the batches it reaches.
 - A spool's first read leaves a directory index that exists as it stands: under the settings the index records, it scans and writes nothing, and only `update()` does. A directory with no index still gets one on the first read.
 - A directory index made by an earlier version is built again at its first use, in the user's cache where the directory cannot be written. One made by a later version is refused.
@@ -42,12 +43,14 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - A result of zero may have either sign under the dasrust backend, in the largest and smallest of windows and in the approximate `hampel_filter`. Tapered or muted data took dascore's path for its sake: the largest of windows of 50 samples over 20 traces of 200,000, the first 100 muted, took 171 ms and takes 8.
 - A trace of samples below 1e-30 in float32 no longer sends the whole array to dascore's kernels: a detrend of 20 traces with one of 1e-33 took 13.6 ms and takes 1.9. Such samples lose accuracy, as do those below 1e-19 in `correlate`.
 - pint reads the units in the Python package, as in dascore, whatever its release and whatever is defined in dascore's registry. A table of dasrust's own answered before, behind a check of the registry. A `set_units` takes 9 µs instead of 3, a `convert_units` 34 instead of 11, and 1,000 unit strings never seen before 0.39 s instead of 0.013, each no more than in dascore. Indexing and listing 300 files take as long as before, merging them 8.2 ms instead of 6.2.
+- Fixed: a process forked while the engine's threads started, at the first parallel work of its parent, could hang at its own. The engine now waits until they have started, once in a process: 0.1 ms for 24 threads.
 - Removed: `integer_wrapping()` and `set_integer_wrapping()`, which turned numpy's wrong values on again where whole numbers get too large for their type. The error says what to do instead: "add overflows int8; convert the coordinate, with its units, to int64 first".
 - A warning about a file that a native reader reads comes from your own line that reads it, no longer as if from a line of DASCore's source. Its class and text are the same. A warnings filter on a DASCore module (`module="dascore.io.segy.utils"`) no longer catches it: filter by `message` or `category`.
 - An index is built again, with a warning, when it is opened under other reading settings: `native_readers(False)` is now one, as `snap` and `max_shift` are, and so is another dascore than the release dasrust is written against. The scan and its warning come when the spool is first read, not when it is opened; spools already open keep their patches until then. A folder used both ways is scanned whole at each change; `dasrust.spool(folder, index=...)` keeps an index for one of them elsewhere.
 
 ### Rust API
 
+- `Stream`: a buffer of live data, which threads push packets into and which hands out what it holds as a spool, its complete windows (`windows`) and all that comes in, a batch for each file (`batches`).
 - `read`, `read_bytes`, `scan` and `get_format` read DASCore's Arrow patches, one patch in an Arrow IPC stream or file, compressed ones too. `read_bytes` copies no samples of a message that holds numbers in one uncompressed batch.
 - The names of the traces of miniSEED and SAC files are those of the Python package: `seed_id`, with `channel` the code (`seed_channel` before). `write_mseed` and `write_sac` take `(seed_id, time)`.
 - `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given. The labels of a few minutes of a clock that drifted can come back up to a fifth of a sample off.

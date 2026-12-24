@@ -868,7 +868,7 @@ impl Data {
     /// These samples in memory, and what they were read from let go: viewed
     /// in the bytes given, where those are the samples in order and lie as a
     /// view needs them, else read.
-    #[cfg(feature = "readers")]
+    #[cfg(any(feature = "readers", feature = "spool"))]
     pub(crate) fn detached(self, viewed: Option<Buffer>) -> Result<Data> {
         let dtype = &self.dtype().dtype;
         let viewed =
@@ -1115,7 +1115,7 @@ impl Data {
 
     /// The recipe of these samples: that of the array made where they are a
     /// step's.
-    fn recipe(&self) -> Result<Recipe> {
+    pub fn recipe(&self) -> Result<Recipe> {
         match &self.origin {
             Origin::Recipe(recipe) => Ok(recipe.slice(&[])),
             Origin::Step(dtype) => dense_recipe(self.loaded()?, dtype.clone()),

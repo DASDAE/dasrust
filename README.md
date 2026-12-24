@@ -35,6 +35,8 @@ import dasrust as dc   # in place of: import dascore as dc
 
 The traces of miniSEED and SAC files are labelled by their SEED ids, `NET.STA.LOC.CHA` along `seed_id`, as in the dascore after 1.0.0b1 (DASDAE/dascore#1867). dascore 1.0.0b1 itself, which DASRust depends on until then, numbers them along `channel`.
 
+Live data, from a network or a cable, come as spools too: `dc.stream` ([`docs/streaming.md`](https://github.com/DASDAE/dasrust/blob/main/docs/streaming.md)).
+
 Good to know:
 
 - A patch from files is read again by each method. Call `load()` first if you use it more than once.

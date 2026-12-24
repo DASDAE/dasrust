@@ -129,7 +129,7 @@ fn is_data_size(text: &str) -> bool {
 /// A length of units, whose text may hold a number too (`2 s`), as a number
 /// of others, one's offset of no account (20 degC are 36 degF); None where
 /// they are not of one dimension.
-fn scaled(number: Number, from: &str, to: &str) -> Option<f64> {
+pub(crate) fn scaled(number: Number, from: &str, to: &str) -> Option<f64> {
     let (number, from) = units::times(number, from)?;
     Some(match units::factors(Some(&from), Some(to))? {
         None => number.float(),

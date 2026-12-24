@@ -271,7 +271,7 @@ pub(super) fn samples_in(value: &Bound<'_, PyAny>) -> PyResult<Samples> {
 }
 
 /// An attr value the Rust API holds, None for one it does not.
-pub(super) fn value_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
+pub fn value_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
     if value.is_none() {
         return Ok(Some(Value::Null));
     }
@@ -307,7 +307,7 @@ pub(super) fn value_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
 }
 
 /// A Rust refusal as the bindings raise the engine's errors.
-pub(super) fn raised(py: Python<'_>, error: Error) -> PyErr {
+pub fn raised(py: Python<'_>, error: Error) -> PyErr {
     match error {
         Error::Core(e) => to_py(py, e.engine().clone(), None),
         Error::Select { kind, message, .. } => to_py(py, CoreError::text(kind, message), None),
@@ -363,7 +363,7 @@ fn data_out<'py>(py: Python<'py>, patch: &Patch) -> PyResult<Bound<'py, PyAny>> 
 }
 
 /// An attr value as Python holds it: times as numpy's, in nanoseconds.
-fn value_out<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
+pub fn value_out<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
     let time = |kind: &str, ns: i64| -> PyResult<Bound<'py, PyAny>> {
         py.import("numpy")?.getattr(kind)?.call1((ns, "ns"))
     };

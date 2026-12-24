@@ -15,6 +15,7 @@ from dasrust._engine import read as read
 from dasrust._engine import scan as scan
 from dasrust._engine import scan_to_df as scan_to_df
 from dasrust._engine import set_num_threads as set_num_threads
+from dasrust._engine import stream as stream
 from dasrust._engine import write as write
 from dasrust.core import CoordManager as CoordManager
 from dasrust.core import CoordString as CoordString

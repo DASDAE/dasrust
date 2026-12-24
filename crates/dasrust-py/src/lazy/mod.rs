@@ -9,6 +9,7 @@ mod memory;
 
 pub use array::{LazyArray, LazyPieces, lazy_concat, lazy_filled, lazy_held, lazy_reads};
 pub use host::{fill_running, filled_with};
+pub use memory::memory_recipe;
 
 use dasrust_core::values::CoordDType;
 use pyo3::exceptions::PyTypeError;

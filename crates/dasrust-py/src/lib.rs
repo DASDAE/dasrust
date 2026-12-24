@@ -22,6 +22,7 @@ mod public;
 mod request;
 mod rust_api;
 mod spool;
+mod stream;
 mod string;
 mod twin;
 mod typed;
@@ -109,6 +110,9 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(spool::chunk::assembly_join, m)?)?;
     m.add_function(wrap_pyfunction!(spool::chunk::assembly_patch, m)?)?;
     m.add_function(wrap_pyfunction!(spool::spool, m)?)?;
+    m.add_function(wrap_pyfunction!(stream::stream, m)?)?;
+    m.add_class::<stream::Stream>()?;
+    m.add_class::<stream::Windows>()?;
     m.add_function(wrap_pyfunction!(spool::spool_restore, m)?)?;
     m.add_function(wrap_pyfunction!(spool::selector_flags, m)?)?;
     m.add_function(wrap_pyfunction!(spool::xarray::refuse_pending, m)?)?;

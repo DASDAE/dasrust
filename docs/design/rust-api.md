@@ -276,6 +276,20 @@ Peak memory of `detrend`, `taper` and `pass_filter` in turn on a day of int32 sa
 
 `crates/dasrust/tests/lazy.rs` tests each of these, every method on the int32 samples of a miniSEED file among them, and `lazy_memory.rs` counts what a chain holds. The hooks of `tests/rust_api/test_process.py` make each call of its table on both backends and compare the two: the same refusals at the call, but for the two above, and the same coordinates, attrs, dtype and bytes.
 
+### 2.12 Streams
+
+`Stream::new(keep)` holds the last `keep` seconds of live data. Packets are pushed into it from any thread, as patches or as messages in DASCore's Arrow format, and it hands out ordinary spools. It is a handle, whose clones are of the same stream. `docs/streaming.md` states the rules, the same in both languages. In Rust:
+
+- **`windows(length, overlap, wait)`** iterates over the windows that `merge_with` cuts with `length`, `overlap` and `align`, each once. The first call starts with the oldest that is kept, and `lost` counts those that have left the stream since, before they were asked for. `next_within` waits no longer than it is told. A channel whose samples lie further apart than the windows' starts is in every window that misses no sample of it; `merge_with` leaves out some of those at the end of a stretch. A sample is in the window in which the time that it came with lies. The merge puts each stretch on one even grid; where a clock jitters or drifts, each window gets a grid of its own, and windows cut by those would lose or repeat a sample between them.
+- **`batches(time)`** gives all that comes in, a spool for each file, to a caller that writes them. The crate writes no format that holds a whole network: Python's `save` writes DASDAE.
+- **`push`** takes no source, as a thread that pushes is three lines. `close` ends the stream, and `fail` ends it by an error, which `close` hands out once: a stream that kept a Python exception would keep the frames of its traceback too, and so itself.
+
+What packets are joined by is `Spool::merge`, with its defaults: an attr that members disagree on is an error, named, where `Conflict::Drop` would put two channels that differ in nothing else into one and lose the samples of one without a word. Packets under 1 MiB are joined 64 at a time as they come, each sample keeping its time, as a small patch takes more memory than its samples; larger ones stay as they came.
+
+`bench/stream.py` measures it from Python. A network of 300 channels at 100 Hz in messages of 1 s, an hour kept, a window of 30 s read every 20 s: 2 % of a core, and 815 MB for 432 MB of samples. Where each message starts up to 50 µs off, the merge plans each by itself: 2.6 % of a core, 942 MB, and 5 s for `spool()`, which takes 0.2 s else. A cable of 2,000 channels at 1 kHz in messages of 1 s, 8 MB each, four minutes kept: 1.6 % of a core, 3 ms a message, and 1,975 MB for 1,920 MB of samples.
+
+`crates/dasrust/src/stream/tests.rs` compares the windows and the spools of random networks with `merge_with` on all that was pushed, and those of uneven clocks with the times that the samples came with.
+
 ## 3. What seis can pin
 
 seis takes a release from crates.io from 0.0.1 on (`docs/releasing.md`), or pins a commit of this repository. Releases before 0.1 may change any of this; `CHANGELOG.md` lists each change.
@@ -303,8 +317,9 @@ seis takes a release from crates.io from 0.0.1 on (`docs/releasing.md`), or pins
 - **Added by processing, not yet stable:** `Patch::pass_filter`, `Patch::notch_filter`, `PassFilter`, `Band` and `Amount`; `detrend`, `demean`, `standardize`, `normalize`, `taper`, `differentiate` and `integrate`, with `Dims`, `Detrend`, `Trend`, `Normalize`, `Norm`, `Taper`, `Window`, `Edges`, `Differentiate` and `Integrate`; `decimate`, `interpolate` and `resample`, with `Decimate`, `Antialias` and `Resample`; `hilbert`, `envelope`, `stalta`, `dft` and `idft`, with `Stalta`, `Dft` and `Complex`; `stft`, `istft` and `correlate`, with `Stft`, `Correlate` and `Sources`; `dispersion_phase_shift`, with `PhaseShift` and `Direction`.
 - **Added by writes, not yet stable:** `Patch::write_mseed`, `write_mseed_to`, `write_sac`, `write_sac_to` and `write_sac_files`; `Spool::write_mseed` and `write_mseed_to`; `Mseed` and `Sac`, `#[non_exhaustive]`, built from `Default` by their builder methods, and `MseedEncoding`, non-exhaustive; `Error::Unwritable { format, why }`, non-exhaustive.
 - **Added for web pages, not yet stable:** `read_bytes`.
+- **Added for live data, not yet stable:** `Stream`, `Windows` and `Batches`.
 - **Added for seis's patches, not yet stable:** `array`, `times` and `durations`, the coordinate `get_coord(data=)` makes of an array's labels; `same_coords`, dascore's `==` of two managers; `set_threads`, so a program with a thread setting of its own can size the engine's pool by it before the pool starts.
-- **Not stable:** `Data::lazy` and `Recipe`, which readers use; `relation`, hidden, the relation a memory spool of Rust patches reads, for the parity tests; `KINDS` and `SAMPLING_TOLERANCE`, hidden, the config a merge plans with, for its guard test; `READERS`, `Reader`, `Snapped`, `detection_order`, `base_attrs` and `MAX_SHIFT`, the tables reads follow, published for the parity tests.
+- **Not stable:** `Data::lazy`, `Data::recipe` and `Recipe`, which readers and the bindings use; `relation`, hidden, the relation a memory spool of Rust patches reads, for the parity tests; `KINDS` and `SAMPLING_TOLERANCE`, hidden, the config a merge plans with, for its guard test; `READERS`, `Reader`, `Snapped`, `detection_order`, `base_attrs` and `MAX_SHIFT`, the tables reads follow, published for the parity tests.
 
 ## 4. Two implementations until the bindings move
 

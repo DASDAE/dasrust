@@ -67,7 +67,7 @@ fn memory_source(array: &Bound<'_, PyAny>) -> PyResult<Memory> {
 }
 
 /// The recipe of an array in memory: one member reading all of it.
-pub(super) fn memory_recipe(array: &Bound<'_, PyAny>) -> PyResult<Recipe> {
+pub fn memory_recipe(array: &Bound<'_, PyAny>) -> PyResult<Recipe> {
     let memory = memory_source(array)?;
     let shape: Vec<i64> = memory.shape().iter().map(|&n| n as i64).collect();
     let starts = vec![0; shape.len()];

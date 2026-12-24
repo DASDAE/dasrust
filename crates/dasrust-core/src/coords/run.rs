@@ -103,6 +103,8 @@ pub fn fuse(runs: Vec<Run>) -> Result<Vec<Run>> {
             None => out.push(run),
         }
     }
+    // the room for runs that fused would stay with the coordinate
+    out.shrink_to_fit();
     Ok(out)
 }
 

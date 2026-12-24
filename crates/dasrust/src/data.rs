@@ -23,7 +23,6 @@ use dasrust_core::kernels::dense::Dense;
 use dasrust_core::kernels::lanes::{self, Sample};
 use dasrust_core::kernels::ops::Float;
 use dasrust_core::layout::{addressable, c_layout};
-use dasrust_core::lazy::block::Block;
 use dasrust_core::lazy::fill::{self, Host, NoReaders, Place};
 use dasrust_core::lazy::jobs::Task;
 #[cfg(feature = "spool")]
@@ -867,14 +866,16 @@ impl Data {
     }
 
     /// These samples in memory, and what they were read from let go: viewed
-    /// in the bytes given, where they are the samples in order, else read.
+    /// in the bytes given, where those are the samples in order and lie as a
+    /// view needs them, else read.
     #[cfg(feature = "readers")]
     pub(crate) fn detached(self, viewed: Option<Buffer>) -> Result<Data> {
-        let dense = match viewed {
-            Some(bytes) => {
-                let item = self.dtype().dtype.itemsize();
-                Dense::contiguous(bytes, self.shape.clone(), item)
-            }
+        let dtype = &self.dtype().dtype;
+        let viewed =
+            viewed.map(|bytes| Dense::contiguous(bytes, self.shape.clone(), dtype.itemsize()));
+        let fits = |dense: &Dense| by_number!(dtype, T => viewable::<T>(dense), _ => false);
+        let dense = match viewed.filter(fits) {
+            Some(dense) => dense,
             None => self.loaded()?.clone(),
         };
         let held = Data::of_dense(dense, self.dtype().clone())?;
@@ -1380,12 +1381,6 @@ fn dense_recipe(dense: &Dense, dtype: CoordDType) -> Result<Recipe> {
 /// The recipe of an array in memory: one member reading all of it.
 fn memory_recipe(memory: Memory) -> Recipe {
     let shape: Vec<i64> = memory.shape().iter().map(|&n| n as i64).collect();
-    if shape.contains(&0) {
-        // no box fits an empty array
-        let dtype = memory.dtype().clone();
-        let sources = Arc::from(vec![Source::Memory(memory)]);
-        return Recipe::new(Block::empty(shape, dtype, sources, Arc::from(vec![])));
-    }
     let starts = vec![0; shape.len()];
     Recipe::of_source(Source::Memory(memory), shape.clone(), starts, shape)
 }
@@ -1414,6 +1409,8 @@ impl Host for Unread {
 
 #[cfg(test)]
 mod tests {
+    use dasrust_core::lazy::block::Block;
+
     use super::*;
     use std::sync::Barrier;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1536,6 +1533,30 @@ mod tests {
         let data = unsafe { Data::in_place::<u32>(region, 1, vec![3], vec![4]) }.unwrap();
         assert!(!data.is_loaded());
         assert_eq!(listed(data.view::<u32>().unwrap()), [1, 2, 3]);
+    }
+
+    #[cfg(feature = "readers")]
+    #[test]
+    fn samples_are_viewed_in_their_bytes_where_they_lie_aligned() {
+        macro_rules! check {
+            ($($t:ty),*) => {$(
+                let values = [1 as $t, 2 as $t, 3 as $t];
+                for at in 0..=size_of::<$t>() {
+                    // a message `at` bytes into a longer one
+                    let mut bytes = vec![0; at];
+                    bytes.extend(values.iter().flat_map(|x| x.to_ne_bytes()));
+                    let bytes = Buffer::from_vec(bytes).slice(at);
+                    let sent = bytes.as_ptr().cast::<$t>();
+                    let data = Data::from_vec(values.to_vec(), vec![3]).unwrap();
+                    let data = data.detached(Some(bytes)).unwrap();
+                    let view = data.view::<$t>().unwrap();
+                    assert_eq!(view.as_ptr() == sent, sent.is_aligned());
+                    assert!(view.as_ptr().is_aligned());
+                    assert_eq!(listed(view), values);
+                }
+            )*};
+        }
+        check!(i8, i16, i32, i64, u8, u16, u32, u64, f32, f64);
     }
 
     #[test]

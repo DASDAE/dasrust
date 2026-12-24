@@ -576,7 +576,11 @@ fn each_packet_is_in_one_batch() {
     fill(&stream, 0..3);
     let batches = stream.batches(10).unwrap();
     assert!(refusal(stream.batches(10)).contains("saved already"));
-    fill(&stream, (3..7).chain(8..15).chain([7]).chain(15..25));
+    // the last comes after a silence longer than all that is kept
+    fill(
+        &stream,
+        (3..7).chain(8..15).chain([7]).chain(15..25).chain([500]),
+    );
     stream.close().unwrap();
     let made: Vec<_> = batches
         .map(|batch| spans(&patches(&batch.unwrap())))
@@ -585,6 +589,7 @@ fn each_packet_is_in_one_batch() {
         vec![(0, 69), (80, 99)],
         vec![(70, 79), (100, 199)],
         vec![(200, 249)],
+        vec![(5000, 5009)],
     ];
     assert_eq!(made, expected);
 }

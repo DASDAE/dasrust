@@ -12,7 +12,7 @@ use crate::spool::Spool;
 
 impl Stream {
     /// All that is kept and all that comes in from now on, a spool for each
-    /// `time` of data, to be written to a file: every packet is in one of
+    /// `time` of data, to be written to a file: every sample is in one of
     /// them, a late one in that of when it came. They are joined, or as they
     /// came where the merge refuses them. Ask for the next when one is
     /// written: where they come faster than they are asked for, the stream

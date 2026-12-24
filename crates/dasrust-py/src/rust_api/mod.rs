@@ -4,7 +4,7 @@
 //! suite keeps equal to dascore's.
 
 mod index;
-mod patch;
+pub mod patch;
 mod process;
 mod read;
 mod spool;

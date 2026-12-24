@@ -13,6 +13,7 @@ states but those stated below, which the format's attrs class converts.
 
 import importlib.util
 import os
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +21,7 @@ from pathlib import Path
 import dascore as dc
 import numpy as np
 import pytest
+from dascore.core.coords import get_coord
 from dascore.exceptions import UnknownFiberFormatError
 from dascore.io.core import FiberIO
 from dascore.units import get_quantity, get_quantity_str
@@ -48,7 +50,8 @@ def _module(name):
 MSEED = _module("test_mseed").WRITTEN
 SAC_FILES = _module("test_sac")
 SAC = SAC_FILES.WRITTEN
-ARROW = _module("test_arrow").WRITTEN
+ARROW_FILES = _module("test_arrow")
+ARROW = ARROW_FILES.WRITTEN
 # Of those, the one with attrs that `PatchAttrs` converts.
 RAW_ARROW = {"more_attrs"}
 # Positions in int16 whose span int16 cannot hold.
@@ -172,6 +175,7 @@ CONVERTED = {
 # And those it drops: units it converts into, an array attr, and those
 # Silixa's class does not take.
 DROPPED = {
+    "DASARROW": {"finer"},
     "PRODML": {"pulse_width_units", "laser_wavelength_units"},
     "GDR_DAS": {"gauge_length_units"},
     "H5Simple": {"wiggles"},
@@ -518,6 +522,35 @@ class TestBytes:
         """Each Arrow patch dascore writes."""
         path = ARROW[case](tmp_path / "x.arrow")
         _same_bytes(path, path.read_bytes())
+
+    @pytest.mark.parametrize("compression", [None, "zstd", "lz4"])
+    def test_arrow_of_other_sizes(self, tmp_path, compression):
+        """A message of 200 samples is refused where its document states a
+        terabyte of them, its batch too, or its batch fewer than there are.
+        """
+        blank = {"time": get_coord(shape=(40,)), "distance": get_coord(shape=(5,))}
+        doc, values = ARROW_FILES.parts(ARROW_FILES.patch_of(**blank), tmp_path)
+
+        def message(edits):
+            path = tmp_path / "x.arrows"
+            raw = ARROW_FILES.made(path, doc, values, compression=compression)
+            raw = raw.read_bytes()
+            for old, new in edits.items():
+                assert struct.pack("<q", old) in raw
+                raw = raw.replace(struct.pack("<q", old), struct.pack("<q", new))
+            return raw
+
+        assert API.read_bytes("x", message({}))[0]["shape"] == (40, 5)
+        refused = [message({800: stated}) for stated in (0, 799, -2)]
+        doc["shape"] = [2**20, 2**18]
+        for name, n in zip(doc["dims"], doc["shape"], strict=True):
+            coord = doc["coords"][name]
+            coord["shape"] = coord["runs"][0]["shape"] = [n]
+        refused += [message({}), message({200: 2**38, 800: 2**40})]
+        why = "cut short|below zero|(values|bytes) where|Unable to allocate"
+        for raw in refused:
+            with pytest.raises(ValueError, match=why):
+                API.read_bytes("x", raw)
 
     @pytest.mark.parametrize("name", sorted(NATIVE))
     def test_damaged(self, tmp_path, name):

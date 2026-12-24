@@ -12,7 +12,6 @@ bad CRC, seeded changes to header bytes). Each goes through
 native where the kernel reads the file, dascore's results where it declines.
 """
 
-import contextlib
 import io
 import os
 import re
@@ -34,7 +33,6 @@ from dascore.exceptions import (
     UnknownFiberFormatError,
 )
 from dascore.extensions import ArraySource, Recipe
-from dascore.io.core import FiberIO
 from dascore.utils.downloader import fetch
 from pymseed import DataEncoding
 
@@ -42,7 +40,7 @@ import dasrust
 from boundary import both, run
 from dasrust import _engine
 from dasrust.lazy.array import LazyArray
-from parity import alike, channel_reads, counted, directory
+from parity import alike, channel_reads, claimed, counted, directory
 
 START = 1_700_000_000_123_456_000
 SID = "FDSN:XX_STA_00_H_S_F"
@@ -621,23 +619,11 @@ class TestWritten:
         """No reader of another format in dascore claims any of the files here,
         so passing over them changes no answer.
         """
-        FiberIO.manager.load_plugins()
-        readers = [
-            reader
-            for form, versions in FiberIO.manager._format_version.items()
-            for reader in versions.values()
-            if form != "MSEED" and reader.input_type == "file"
-        ]
         path = tmp_path / name
         others = [trace(sid=f"FDSN:{codes}_H_S_F") for codes in ("__", "xx_sta_a1")]
         for made in (*WRITTEN.values(), *(lambda raw=raw: raw for raw in others)):
             path.write_bytes(made())
-            claims = []
-            for reader in readers:
-                # detection takes a detector that raises for a no
-                with contextlib.suppress(Exception):
-                    claims += [reader.name] if reader.get_format(path) else []
-            assert claims == []
+            assert claimed(path, "MSEED") == []
 
     @pytest.mark.parametrize("version", [2, 3])
     @pytest.mark.parametrize("encoding", ["text", "int32", "float32"])

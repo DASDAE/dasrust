@@ -267,18 +267,22 @@ impl Column {
         let inside = into.checked_add(len).is_some_and(|z| z <= end - start);
         let mut at = start.saturating_add(into);
         let mut codec = batch.compression().map(|c| c.codec());
+        let mut held = len;
         let count = natural(node.length())?;
         if count > total - first {
             return declined("more values than the shape holds");
         }
-        // a compressed buffer states its length first, or that it is stored as it is
+        // a compressed buffer states first how many bytes it decodes to, or -1
+        // where it is stored as it is
         if codec.is_some() && inside && count > 0 {
-            let head = bytes::read(file, at, 8)?;
-            codec = codec.filter(|_| head != [0xff; 8]);
+            let stated = bytes::read(file, at, 8)?;
             (at, len) = (at + 8, len.saturating_sub(8));
+            match i64::from_le_bytes(stated.try_into().expect("eight bytes")) {
+                -1 => (codec, held) = (None, len),
+                stated => held = natural(stated)?,
+            }
         }
-        let whole = codec.is_some() || self.stored(count).is_some_and(|n| n <= len);
-        if !inside || !whole {
+        if !inside || self.stored(count).is_none_or(|n| n > held) {
             return declined("a record batch cut short");
         }
         let batch = Batch {

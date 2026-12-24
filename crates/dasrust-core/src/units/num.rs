@@ -111,7 +111,7 @@ impl Num {
     /// Python's `/`: a float, and a refusal for a zero divisor.
     pub fn div(self, other: Num) -> Option<Num> {
         let (a, b) = (self.mixed()?, other.mixed()?);
-        (b != 0.0).then(|| Float(a / b))
+        (b != 0.0).then_some(Float(a / b))
     }
 
     /// Python's `**`: an int for an int to a power not below zero, else

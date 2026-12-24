@@ -12,7 +12,7 @@ use std::sync::Arc;
 use dasrust_core::io::kernels::found::{Field, Fields, Payload, STORED_ORIGIN_ID, Then};
 use dasrust_core::io::value::Value as H5Value;
 use dasrust_core::values::ids::read::Ids;
-use dasrust_core::values::{DType, Num};
+use dasrust_core::values::{DType, Num, TimeUnit};
 
 use crate::attrs::{Attrs, Value, base_attrs as base};
 
@@ -223,9 +223,11 @@ fn attribute(stated: &H5Value, unpacked: bool) -> Option<(Value, bool)> {
     }
 }
 
-/// A numpy scalar as a value: times in nanoseconds.
+/// A numpy scalar as a value: times in nanoseconds, None for one in a finer
+/// unit.
 fn number(n: Num) -> Option<Value> {
     Some(match n {
+        Num::Time(_, ty) if ty.unit > TimeUnit::Ns => return None,
         Num::Bool(b) => Value::Bool(b),
         Num::Int(i, _) | Num::PyInt(i) => Value::Int(i64::try_from(i).ok()?),
         Num::Float(x, _) | Num::PyFloat(x) => Value::Float(x),

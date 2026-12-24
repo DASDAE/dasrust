@@ -1,6 +1,7 @@
 //! `dasrust.stream`: the crate's live stream, with Python's patches in and
 //! out. One thread reads the source, and one writes what is saved.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::task::Poll;
@@ -8,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use dasrust::{Attrs, Data, Patch, Spool, Value};
-use pyo3::exceptions::{PyTypeError, PyUserWarning};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyUserWarning};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyDict, PyTuple};
 
@@ -61,18 +62,17 @@ pub fn stream(source: Option<&Bound<'_, PyAny>>, keep: Bound<'_, PyAny>) -> PyRe
                 ),
                 false => e,
             })?;
-        let (stream, packets) = (inner.clone(), packets.unbind());
-        std::thread::spawn(move || {
+        let packets = packets.unbind();
+        spawn(&inner, move |stream| {
             Python::attach(|py| {
                 let mut packets = packets.into_bound(py);
-                let read = packets.try_for_each(|packet| push(&stream, &packet?));
-                match read {
+                let read = packets.try_for_each(|packet| push(stream, &packet?));
+                match stream.is_closed() {
                     // what comes after the stream was closed changes nothing
-                    _ if stream.is_closed() => {}
-                    Ok(()) => stream.close().unwrap_or(()),
-                    Err(e) => stream.fail(host(e).into()),
+                    true => Ok(()),
+                    false => read.map(|()| stream.close().unwrap_or(())),
                 }
-            });
+            })
         });
     }
     Ok(Stream {
@@ -143,12 +143,8 @@ impl Stream {
         let (py, this) = (slf.py(), slf.get());
         std::fs::create_dir_all(&folder)?;
         let mut batches = this.inner.batches(time.0).map_err(|e| raised(py, e))?;
-        let stream = this.inner.clone();
-        let writer = std::thread::spawn(move || {
-            let write = |batch| Python::attach(|py| write(py, batch, &folder));
-            if let Err(e) = batches.try_for_each(write) {
-                stream.fail(host(e).into());
-            }
+        let writer = spawn(&this.inner, move |_| {
+            batches.try_for_each(|batch| Python::attach(|py| write(py, batch, &folder)))
         });
         *this.writer.lock().expect("no thread panics here") = Some(writer);
         // a thread that is writing as the interpreter ends would crash it
@@ -165,7 +161,7 @@ impl Stream {
         let writer = this.writer.lock().expect("no thread panics here").take();
         if let Some(writer) = writer {
             python!(py, "atexit", "unregister")?.call1((slf.getattr("close")?,))?;
-            // (a panic of its own it has shown already)
+            // (a panic is caught and ends the stream, in `spawn`)
             let _ = py.detach(|| writer.join());
             ended = this.inner.close();
         }
@@ -221,6 +217,21 @@ impl Windows {
         }
         window.map(|spool| spool_out(py, spool)).transpose()
     }
+}
+
+/// Runs work in a thread of its own, which ends the stream where it fails.
+fn spawn(
+    stream: &dasrust::Stream,
+    work: impl FnOnce(&dasrust::Stream) -> PyResult<()> + Send + 'static,
+) -> JoinHandle<()> {
+    let stream = stream.clone();
+    std::thread::spawn(move || {
+        let done = catch_unwind(AssertUnwindSafe(|| work(&stream)));
+        let panicked = |_| Err(PyRuntimeError::new_err("A thread of the stream panicked."));
+        if let Err(e) = done.unwrap_or_else(panicked) {
+            stream.fail(host(e).into());
+        }
+    })
 }
 
 fn warn(py: Python<'_>, message: &str) -> PyResult<()> {
@@ -323,9 +334,10 @@ fn patch_out<'py>(py: Python<'py>, patch: &Patch) -> PyResult<Bound<'py, PyAny>>
 fn write(py: Python<'_>, batch: dasrust::Result<Spool>, folder: &Path) -> PyResult<()> {
     let spool = spool_out(py, batch)?;
     let start = spool.get_item(0)?.call_method1("get_coord", ("time",))?;
-    let start = start.call_method0("min")?.str()?.to_string();
+    let start = start.call_method0("min")?;
+    let start = start.call_method1("astype", ("M8[s]",))?.to_string();
     let id = python!(py, "uuid", "uuid4")?.call0()?.getattr("hex")?;
-    let name = format!("{}_{id}.h5", start[..19].replace(':', "-"));
+    let name = format!("{}_{id}.h5", start.replace(':', "-"));
     let part = folder.join(format!(".{name}"));
     python!(py, "dasrust", "write")?.call1((spool, &part, "DASDAE"))?;
     Ok(std::fs::rename(part, folder.join(name))?)

@@ -300,6 +300,16 @@ class TestSave:
         assert spans([whole["A"], whole["B"]]) == [(0, 24.9), (3, 24.9)]
         assert np.array_equal(whole["A"].data, np.arange(250.0))
 
+    def test_dates_in_minutes(self, tmp_path):
+        """A file's name has its start to the second, whatever its dates' unit."""
+        start, step = START.astype("M8[m]"), np.timedelta64(1, "m")
+        coord = dc.get_coord(start=start, step=step, shape=20)
+        with dc.stream(keep=3600) as stream:
+            stream.save(tmp_path)
+            stream.push(dc.Patch(np.arange(20), {"time": coord}, ("time",)))
+        (name,) = os.listdir(tmp_path)
+        assert name.startswith("2024-01-01T00-00-00_")
+
     def test_a_folder_that_fails_ends_the_stream(self, tmp_path):
         """An error of the writer's is raised by the loop and by `close`."""
         stream = pushed(range(3))

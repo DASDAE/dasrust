@@ -70,7 +70,8 @@ pub fn stream(source: Option<&Bound<'_, PyAny>>, keep: Bound<'_, PyAny>) -> PyRe
                 match stream.is_closed() {
                     // what comes after the stream was closed changes nothing
                     true => Ok(()),
-                    false => read.map(|()| stream.close().unwrap_or(())),
+                    // (an error that ended it just now is not for this thread)
+                    false => read.map(|()| stream.close().unwrap_or_else(|e| stream.fail(e))),
                 }
             })
         });
@@ -154,7 +155,8 @@ impl Stream {
 
     /// End the stream, once what is saved is written.
     ///
-    /// An error that ended it before, in the source or in `save`, is raised.
+    /// An error that ended it before, in the source or in `save`, is raised,
+    /// once.
     fn close(slf: &Bound<'_, Stream>) -> PyResult<()> {
         let (py, this) = (slf.py(), slf.get());
         let mut ended = this.inner.close();
@@ -163,7 +165,7 @@ impl Stream {
             python!(py, "atexit", "unregister")?.call1((slf.getattr("close")?,))?;
             // (a panic is caught and ends the stream, in `spawn`)
             let _ = py.detach(|| writer.join());
-            ended = this.inner.close();
+            ended = ended.and(this.inner.close());
         }
         ended.map_err(|e| raised(py, e))
     }

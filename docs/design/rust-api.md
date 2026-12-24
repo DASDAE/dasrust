@@ -282,7 +282,7 @@ Peak memory of `detrend`, `taper` and `pass_filter` in turn on a day of int32 sa
 
 - **`windows(length, overlap, wait)`** iterates over the windows that `merge_with` cuts with `length`, `overlap` and `align`, each once. `next_within` waits no longer than it is told, and `lost` counts the windows that had left the stream before they were asked for. A channel whose samples lie further apart than the windows' starts is in every window that misses no sample of it; `merge_with` leaves out some of those at the end of a stretch. A sample is in the window in which the time that it came with lies. The merge puts each stretch on one even grid; where a clock jitters or drifts, each window gets a grid of its own, and windows cut by those would lose or repeat a sample between them.
 - **`batches(time)`** gives all that comes in, a spool for each file, to a caller that writes them. The crate writes no format that holds a whole network: Python's `save` writes DASDAE.
-- **`push`** takes no source, as a thread that pushes is three lines. `close` ends the stream, and `fail` ends it by an error.
+- **`push`** takes no source, as a thread that pushes is three lines. `close` ends the stream, and `fail` ends it by an error, which `close` hands out once: a stream that kept a Python exception would keep the frames of its traceback too, and so itself.
 
 What packets are joined by is `Spool::merge`, with its defaults: an attr that members disagree on is an error, named, where `Conflict::Drop` would put two channels that differ in nothing else into one and lose the samples of one without a word. Packets under 1 MiB are joined 64 at a time as they come, each sample keeping its time, as a small patch takes more memory than its samples; larger ones stay as they came.
 

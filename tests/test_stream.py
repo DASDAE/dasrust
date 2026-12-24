@@ -3,6 +3,7 @@ A stream gives back what is pushed into it: the patches `chunk` makes of the
 packets, as spools, windows and files, whatever thread they come from.
 """
 
+import gc
 import io
 import os
 import re
@@ -10,6 +11,7 @@ import signal
 import subprocess
 import sys
 import threading
+import weakref
 from pathlib import Path
 
 import dascore
@@ -247,22 +249,40 @@ class TestEnd:
     """A stream ends once, for all who use it."""
 
     def test_a_source_that_fails(self):
-        """Its error is raised after the windows left, and by all calls after."""
+        """Its error is raised after the windows left, by `push` and by `close`."""
 
         def source():
             yield from packets(range(12))
             raise ConnectionError("the cable is cut")
 
-        seen = []
+        stream, seen = dc.stream(source(), keep=60), []
         with pytest.raises(ConnectionError, match="cable is cut"):
-            with dc.stream(source(), keep=60) as stream:
-                for window in stream.windows(5):
-                    seen += spans(window)
+            for window in stream.windows(5):
+                seen += spans(window)
         assert seen == [(0, 4.9), (5, 9.9)]
-        for call in (stream.close, lambda: stream.push(packet(12))):
+        for call in (lambda: stream.push(packet(12)), stream.close):
             with pytest.raises(ConnectionError, match="cable is cut"):
                 call()
         assert spans(stream.spool()) == [(0, 11.9)]
+
+    def test_a_caught_error_holds_no_data(self):
+        """Once a source's error has closed a stream, its data are let go."""
+        arrays = []
+
+        def source():
+            for item in packets(range(10)):
+                arrays.append(weakref.ref(item.data))
+                yield item
+            raise ConnectionError("the cable is cut")
+
+        def run():
+            with dc.stream(source(), keep=60) as stream:
+                list(stream.windows(5))
+
+        with pytest.raises(ConnectionError):
+            run()
+        gc.collect()
+        assert [array() is None for array in arrays] == [True] * 10
 
     def test_close_does_not_wait_for_a_source(self):
         """A source that never gives a thing keeps no one waiting."""

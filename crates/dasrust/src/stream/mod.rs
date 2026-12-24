@@ -279,9 +279,10 @@ impl Stream {
     }
 
     /// Ends the stream: `push` is refused from now on, and the iterators end
-    /// after what is left. Gives the error that ended it before, if one did.
+    /// after what is left. Gives the error that ended it before, if one did,
+    /// and keeps it no longer.
     pub fn close(&self) -> Result<()> {
-        let end = self.state().end.get_or_insert(None).clone();
+        let end = self.state().end.replace(None).flatten();
         self.0.changed.notify_all();
         end.map_or(Ok(()), |error| Err(error.into()))
     }

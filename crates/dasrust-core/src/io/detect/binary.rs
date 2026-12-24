@@ -33,12 +33,10 @@ pub fn segy(file: &File) -> D<Answer> {
     }
 }
 
-const SEED: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-
-/// `_is_seed_code`, but a blank one is a code too: only SEED characters
-/// (and spaces).
+/// `_is_seed_code`, but a blank one is a code too, and one in lower case, as
+/// `write_mseed` writes it: only letters and digits (and spaces).
 fn seed_code(value: &[u8], space: bool) -> bool {
-    let allowed = |c: &u8| SEED.contains(c) || (space && *c == b' ');
+    let allowed = |c: &u8| c.is_ascii_alphanumeric() || (space && *c == b' ');
     value.iter().all(allowed)
 }
 
@@ -108,7 +106,8 @@ mod tests {
         assert!(seed_code(b"AB 1 ", true));
         assert!(seed_code(b"   ", true));
         assert!(!seed_code(b"   ", false));
-        assert!(!seed_code(b"ab", true));
+        assert!(seed_code(b"ab1", false));
+        assert!(!seed_code(b"A-B", true));
         assert!(!seed_code(b"A B", false));
     }
 }

@@ -175,7 +175,7 @@ class TestMiniSeed:
             {"sequence": b"00000a"},
             {"quality": b"X"},
             {"reserved": b"!"},
-            {"station": b"st01 "},
+            {"station": b"ST_1 "},
             {"channel": b"H  "},
             {"channel": b"   "},
             {"channel": b"H S"},

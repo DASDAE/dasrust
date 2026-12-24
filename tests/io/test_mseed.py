@@ -597,12 +597,12 @@ class TestWritten:
             for row in rows.values():
                 np.testing.assert_array_equal(row, [wanted])
 
-    @pytest.mark.parametrize("codes", ["XX__00", "_STA_00", "__"])
+    @pytest.mark.parametrize("codes", ["XX__00", "_STA_00", "__", "xx_sta_a1"])
     @pytest.mark.parametrize("name", NAMES)
-    def test_blank_codes(self, tmp_path, name, codes):
-        """A version 2 file of no station or network is found to be
-        MiniSEED, whatever it is called, and read as dascore reads it when
-        told so.
+    def test_codes_of_no_detector(self, tmp_path, name, codes):
+        """A version 2 file of no station or network, or with codes in lower
+        case, is found to be MiniSEED, whatever it is called, and read as
+        dascore reads it when told so.
         """
         path = write(tmp_path / name, trace(sid=f"FDSN:{codes}_H_S_F"))
         with pytest.raises(UnknownFiberFormatError):
@@ -629,7 +629,8 @@ class TestWritten:
             if form != "MSEED" and reader.input_type == "file"
         ]
         path = tmp_path / name
-        for made in (*WRITTEN.values(), lambda: trace(sid="FDSN:___H_S_F")):
+        others = [trace(sid=f"FDSN:{codes}_H_S_F") for codes in ("__", "xx_sta_a1")]
+        for made in (*WRITTEN.values(), *(lambda raw=raw: raw for raw in others)):
             path.write_bytes(made())
             claims = []
             for reader in readers:

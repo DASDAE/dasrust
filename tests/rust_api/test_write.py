@@ -230,6 +230,25 @@ class TestMseed:
             same(read, patch)
 
     @pytest.mark.parametrize("version", [2, 3])
+    def test_lower_case(self, tmp_path, version):
+        """Codes in lower case are written, and read under any name; dascore's
+        detection of version 2 asks for upper case, so it reads them when told
+        the format.
+        """
+        path = tmp_path / "out"
+        codes = {"network": "xx", "station": "sta1", "channel": "hhz"}
+        coords = {name: ("seed_id", [code]) for name, code in codes.items()}
+        patch = traces(samples("int32")).update_coords(**coords)
+        API.write_mseed(patch, path, version=version)
+        if version == 2:
+            assert obspy.read(str(path))[0].id == "xx.sta1.00.hhz"
+        assert API.get_format(path) == ("MSEED", str(version))
+        assert [read["shape"] for read in API.read(path)] == [patch.shape]
+        same(dasrust.read(path)[0], patch)
+        told = dc.read(path, file_format="MSEED", file_version=str(version))
+        same(told[0], patch)
+
+    @pytest.mark.parametrize("version", [2, 3])
     @pytest.mark.parametrize("case", MSEED)
     def test_rewritten(self, tmp_path, case, version):
         """The first patch of every file `test_mseed` writes, written again,

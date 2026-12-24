@@ -10,6 +10,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - A directory index made by an earlier version is built again at its first use, in the user's cache where the directory cannot be written. One made by a later version is refused.
 - An update of a read-only archive with nothing changed succeeds, writing nothing, but for `update(retry_unreadable=True)` where files gave no patch: it reads them again and raises, as in DASCore.
 - An update of an index that cannot be written names it: `InvalidIndexError`, "Cannot write the index …/.dasrust_index.sqlite3: attempt to write a readonly database".
+- Fixed: a patch of no samples is read lazily as the empty array it is; the read of its file raised `ParameterError`.
 - Fixed: `Spool.io.to_xarray` refuses a directory's file of labels off the grid from the index, without reading it and giving its `SnapWarning` first, as dascore does (#20).
 - Fixed: a process whose `scan` or `scan_to_df` raised while its progress bar was showing no longer hangs at exit (#19).
 - Fixed: MiniSEED files of rates such as 1/60, 1/3 and 200/3 Hz are read and indexed, whatever their length (#30). The step is the fraction the file states, by factor and multiplier, as the rate or period in floating point stands for it, or as the decimal of a blockette 100's single precision, where it was the decimal of the double, which a grid has no room to count; one such channel made a whole file unreadable, as it does in dascore. A measured rate of many digits is stepped by to within a nanosecond over the trace.

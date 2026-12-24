@@ -71,7 +71,8 @@ impl Recipe {
     }
 
     /// One source read in order into an output of `shape`: its window from
-    /// `starts`, in a source `extent` long along each axis.
+    /// `starts`, in a source `extent` long along each axis. An output of no
+    /// samples reads none.
     pub fn of_source(
         source: Source,
         shape: Vec<i64>,
@@ -85,15 +86,17 @@ impl Recipe {
             Arc::from(vec![source]),
             Arc::from(vec![]),
         );
-        block.push(Member {
-            source: 0,
-            cast: None,
-            out_start: vec![0; ndim],
-            out_stop: shape,
-            src_axis: (0..ndim as i64).collect(),
-            src_start: starts,
-            src_extent: extent,
-        });
+        if !shape.contains(&0) {
+            block.push(Member {
+                source: 0,
+                cast: None,
+                out_start: vec![0; ndim],
+                out_stop: shape,
+                src_axis: (0..ndim as i64).collect(),
+                src_start: starts,
+                src_extent: extent,
+            });
+        }
         Recipe::new(block)
     }
 

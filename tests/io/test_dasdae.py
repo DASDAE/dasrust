@@ -123,7 +123,7 @@ def _read_natively(call, snapped=False):
     decoded, read = _native(lambda: found.append(both(call)))
     assert decoded or snapped
     if found[0].error is None:
-        assert read or snapped or not len(found[0].value)
+        assert read or snapped or not any(p.data.size for p in found[0].value)
 
 
 def _reads(path):
@@ -189,6 +189,14 @@ class TestWritten:
             dc.write(CASES["float32"], path, "DASDAE", encoding=encoding)
             for call in _reads(path):
                 _read_natively(call)
+
+    def test_no_samples(self, tmp_path):
+        """A patch of no samples reads as an empty array."""
+        path = tmp_path / "none.h5"
+        patch = CASES["example"].select(time=(0, 0), samples=True)
+        dc.write(patch, path, "DASDAE")
+        _read_natively(lambda dc: dc.read(path))
+        both(lambda dc: list(dc.spool(path)))
 
     def test_many_patches(self, tmp_path):
         """A file of several patches: whole, by key, by time, and scanned."""

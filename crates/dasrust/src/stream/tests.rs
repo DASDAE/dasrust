@@ -213,12 +213,14 @@ fn windows_are_those_of_the_merge() {
         let joined = random.one(&[1, 2, 7, 64]);
         let mut stream = Stream::new(200.0).unwrap();
         Arc::get_mut(&mut stream.0).unwrap().joined = joined;
-        let mut iterators: Vec<_> = lengths
-            .iter()
-            .map(|&(length, overlap)| (stream.windows(length, overlap, wait).unwrap(), vec![]))
-            .collect();
+        let mut iterators: Vec<(Windows, Vec<_>)> = vec![];
+        let begin = random.one(&[0, 1, 3]);
         let mut newest = i64::MIN;
         for (i, packet) in packets.iter().enumerate() {
+            if i == begin {
+                let windows = |&(length, overlap)| stream.windows(length, overlap, wait).unwrap();
+                iterators = lengths.iter().map(|of| (windows(of), vec![])).collect();
+            }
             assert!(stream.push(packet.clone()).unwrap());
             newest = newest.max(span(packet).1);
             for (windows, out) in &mut iterators {
@@ -344,17 +346,14 @@ fn windows_that_left_before_they_were_asked_for_are_counted() {
     let mut windows = stream.windows(5, 0, 0).unwrap();
     fill(&stream, 0..5);
     assert!(due(&mut windows).is_empty());
-    let mut asked_late = stream.windows(5, 0, 0).unwrap();
+    let mut not_asked = stream.windows(5, 0, 0).unwrap();
     fill(&stream, 5..60);
     assert_eq!(
         spans(&due(&mut windows).concat()),
         [(400, 449), (450, 499), (500, 549)]
     );
     assert_eq!(windows.lost(), 8);
-    assert_eq!((due(&mut asked_late).len(), asked_late.lost()), (3, 8));
-    let mut later = stream.windows(5, 0, 0).unwrap();
-    assert_eq!(due(&mut later).len(), 3);
-    assert_eq!(later.lost(), 0);
+    assert_eq!((due(&mut not_asked).len(), not_asked.lost()), (3, 0));
 }
 
 #[test]

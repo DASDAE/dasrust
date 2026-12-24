@@ -21,7 +21,8 @@ pub struct Windows {
     /// From the start of one window to that of the next.
     hop: i64,
     wait: i64,
-    /// The next window is the first that starts then or later.
+    /// The start of the first window that was neither given nor passed over;
+    /// None until it is asked for one.
     next: Option<i64>,
     lost: u64,
     over: bool,
@@ -33,9 +34,9 @@ impl Stream {
     /// in seconds, or amounts of time. The windows are those of `merge_with`
     /// with `length`, `overlap` and `align`: they start at whole multiples of
     /// `length - overlap`, and hold the channels that fill them. One that no
-    /// channel fills is passed over. The first is the oldest that is kept. A
-    /// sample is in the window in which the time that it came with lies, also
-    /// where the merge moves it to an even grid.
+    /// channel fills is passed over. The first is the oldest that is kept when
+    /// it is asked for. A sample is in the window in which the time that it
+    /// came with lies, also where the merge moves it to an even grid.
     ///
     /// The stream has to keep twice `length + wait` or more. After its end the
     /// windows left are given without a wait, then the error that ended it.
@@ -55,15 +56,12 @@ impl Stream {
             length.saturating_add(wait),
             "windows and the time they wait",
         )?;
-        let state = self.state();
-        let first = state.packets().map(|p| p.before).min();
-        let kept = state.newest.map(|t| t.saturating_sub(self.0.keep));
         Ok(Windows {
             stream: self.clone(),
             length,
             hop: length.saturating_sub(overlap),
             wait,
-            next: first.max(kept),
+            next: None,
             lost: 0,
             over: false,
         })
@@ -85,7 +83,7 @@ impl Stream {
 
 impl Windows {
     /// The windows that were not given as their samples had left the stream
-    /// before they were asked for.
+    /// before they were asked for, since the first was.
     pub fn lost(&self) -> u64 {
         self.lost
     }
@@ -125,33 +123,27 @@ impl Windows {
     fn due(&mut self, state: &State) -> Option<(i64, Vec<Patch>)> {
         // the first window that starts after `t`
         let after = |t: i64| (t.div_euclid(self.hop) + 1).saturating_mul(self.hop);
-        if state.gone >= self.next
-            && let Some(gone) = state.gone
-        {
-            let kept = after(gone);
-            self.lost += (self.next).map_or(0, |next| ((kept - next) / self.hop) as u64);
-            self.next = Some(kept);
+        let newest = state.newest?;
+        let kept = newest.saturating_sub(self.stream.0.keep);
+        let next = self.next.get_or_insert(after(kept.saturating_sub(1)));
+        if let Some(gone) = state.gone.filter(|gone| gone >= next) {
+            self.lost += ((after(gone) - *next) / self.hop) as u64;
+            *next = after(gone);
         }
         let undue = match state.end {
             Some(_) => i64::MAX,
-            None => after(state.newest?.saturating_sub(self.length + self.wait)),
+            None => after(newest.saturating_sub(self.length + self.wait)),
         };
-        if self.next >= Some(undue) {
+        if *next >= undue {
             return None;
         }
-        let reaching = state.packets().filter(|p| Some(p.last) >= self.next);
+        let reaching = state.packets().filter(|p| p.last >= *next);
         let first = reaching.map(|p| p.before).min()?;
-        let reached = after(first.saturating_sub(self.length));
-        let next = self.next.map(|next| after(next.saturating_sub(1)));
-        let start = next.map_or(reached, |next| next.max(reached));
-        if start >= undue {
-            self.next = Some(undue);
-            return None;
-        }
-        self.next = Some(start.saturating_add(self.hop));
+        let start = after(first.saturating_sub(self.length)).max(*next);
+        *next = start.saturating_add(self.hop).min(undue);
         let within = |p: &&Packet| p.past > start && p.before < start + self.length;
         let packets = state.packets().filter(within).map(|p| p.patch.clone());
-        Some((start, packets.collect()))
+        (start < undue).then(|| (start, packets.collect()))
     }
 
     /// The channels that fill the window from `start`: no sample of theirs

@@ -3,16 +3,12 @@
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use dasrust_core::coords::numeric::NumericCoord;
-use dasrust_core::coords::select::get_index;
-use dasrust_core::values::Num;
-
-use super::{Packet, State, Stream, joined, nanoseconds, refused, time_of};
+use super::{Packet, State, Stream, joined, nanoseconds, refused};
 use crate::Result;
 use crate::patch::Patch;
 use crate::process::Amount;
 use crate::select::Samples;
-use crate::spool::Spool;
+use crate::spool::{Source, Spool};
 
 /// The windows of a stream, each once, in order of time (`Stream::windows`).
 pub struct Windows {
@@ -147,29 +143,22 @@ impl Windows {
     }
 
     /// The channels that fill the window from `start`: no sample of theirs
-    /// that lies in it is missing. A sample lies where the time that it came
-    /// with does, so that no two windows disagree on it.
+    /// that lies in it is missing.
     fn window(&self, start: i64, packets: Vec<Patch>) -> Result<Vec<Patch>> {
         let end = start + self.length;
-        let mut filled = vec![];
-        for (patch, times) in joined(packets)? {
-            let n = times.len()? as i64;
-            let (first, past) = (before(&times, start)?, before(&times, end)?);
-            let begins = first > 0 || time_of(&patch, -1).is_some_and(|t| t < start);
-            let ends = past < n || time_of(&patch, n).is_some_and(|t| t >= end);
-            if begins && ends && first < past {
+        let (whole, rows) = joined(packets)?;
+        let (unplaced, mut filled) = (whole.unplaced(), vec![]);
+        for i in 0..rows.len() {
+            let own = Packet::of(unplaced.patch(&rows, i)?, false)?;
+            let (first, past) = (own.place(start)?, own.place(end)?);
+            if own.before < start && own.past >= end && first < past {
                 let part = Samples::Range(Some(first), Some(past));
+                let patch = whole.placed(&rows, i, own.patch)?;
                 filled.push(patch.iselect(&[("time", part)])?);
             }
         }
         Ok(filled)
     }
-}
-
-/// How many of these times are before `time`.
-fn before(times: &NumericCoord, time: i64) -> Result<i64> {
-    let first = get_index(times, Some(Num::ns(time, false)), true)?;
-    Ok(first.map_or(0, |k| k.min(times.size() as i128)) as i64)
 }
 
 impl Iterator for Windows {

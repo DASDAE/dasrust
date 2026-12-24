@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::{
-    Attrs, Data, Label, Merge, Ratio, Samples, Value, base_attrs, exact_time, manager, range,
-    same_coords,
+    Attrs, Data, Label, Merge, Range, Ratio, Samples, Value, base_attrs, exact_time, manager,
+    range, same_coords,
 };
 
 const SECOND: i64 = 1_000_000_000;
@@ -68,6 +68,13 @@ fn trace(c: usize, start: i64, step: Ratio<i128>, n: usize) -> Patch {
 fn part(of: &Patch, a: i64, b: i64) -> Patch {
     of.iselect(&[("time", Samples::Range(Some(a), Some(b)))])
         .unwrap()
+}
+
+/// The time of an even patch's sample `k`.
+fn time_of(patch: &Patch, k: i64) -> Option<i64> {
+    let times = patch.coords().coord("time").ok()?.numeric()?;
+    let label = times.grid()?.grid_labels(&[k], times.num_dtype()).ok()?;
+    label.get(0).ns_ticks()
 }
 
 fn span(patch: &Patch) -> (i64, i64) {
@@ -504,50 +511,85 @@ fn packets_a_merge_refuses_are_an_error_where_they_are_read() {
     assert_eq!(made, expected);
 }
 
+/// The first of these samples and the one past the last, where they follow
+/// one another.
+fn run(patches: &[Patch], what: &str) -> (usize, usize) {
+    let samples = numbers(patches);
+    let broken = samples.windows(2).find(|pair| pair[1] != pair[0] + 1);
+    assert_eq!(broken, None, "{what}");
+    (samples[0], samples[samples.len() - 1] + 1)
+}
+
 #[test]
-fn windows_lose_and_repeat_no_sample_of_an_uneven_clock() {
+fn no_sample_of_an_uneven_clock_is_lost_or_repeated() {
     let mut random = Random(3);
     for round in 0..12 {
-        // up to 1 part in 1,000 fast or slow, and each packet up to a
-        // twentieth of a sample off
-        let drift = random.between(-1e-3, 1e-3) * random.one(&[0.0, 1.0, 1.0]);
-        let jitter = random.one(&[0.0, 1e-5, 0.05]);
+        // up to 1 part in 1,000 fast or slow, each packet up to a twentieth
+        // of a sample off, and some samples twice
+        let drift = random.between(-1e-3, 1e-3) * random.one(&[0.0, 0.0, 1.0]);
+        let jitter = random.one(&[0.0, 1e-5, 1e-5, 0.05]);
+        let again = random.one(&[0, 0, 1, 5]);
+        let longest = random.one(&[2, 10, 20]);
+        let joined = random.one(&[1, 2, 7, 64]);
+        let what =
+            format!("round {round}: drift {drift}, jitter {jitter}, {again} again, {joined}");
         let mut stream = Stream::new(100).unwrap();
-        Arc::get_mut(&mut stream.0).unwrap().joined = random.one(&[1, 2, 7, 64]);
-        let mut windows = stream.windows(10, 0, 3).unwrap();
-        let mut halves = stream.windows(10, 5, 3).unwrap();
-        let (mut whole, mut half, mut n) = (vec![], vec![], 0);
-        while n < 3_000 {
-            // 10 Hz, each sample its number; some come twice
-            let again = random.one(&[0, 0, 0, 1, 5]).min(n);
-            let samples = 1 + random.below(20);
-            let at = (n - again) as f64 * (1.0 + drift) + random.between(-jitter, jitter);
-            let step = Ratio::from(SECOND as i128 / 10);
-            let time = exact_time(T0 + (at * 1e8) as i64, step, again + samples).unwrap();
+        Arc::get_mut(&mut stream.0).unwrap().joined = joined;
+        let mut windows =
+            [10, 5].map(|hop| (hop, stream.windows(10, 10 - hop, 3).unwrap(), vec![]));
+
+        // 10 Hz, each sample its number, and the time that it came with
+        let mut came: Vec<i64> = vec![];
+        let kept = |came: &[i64]| {
+            let oldest = came[came.len() - 1] - 100 * SECOND;
+            (came.partition_point(|t| *t < oldest), came.len())
+        };
+        // (either time counts of a sample that came twice)
+        let alike = |a: (usize, usize), b| again > 0 || a == b;
+        while came.len() < 2_000 {
+            let again = again.min(came.len());
+            let first = came.len() - again;
+            let n = again + (1 + random.below(longest)).min(2_000 - came.len());
+            let at = first as f64 * (1.0 + drift) + random.between(-jitter, jitter);
+            let start = T0 + (at * 1e8) as i64;
+            let time = exact_time(start, Ratio::from(SECOND as i128 / 10), n).unwrap();
             let coords = manager(&["time"], vec![("time", None, time)]).unwrap();
-            n += samples;
-            let data = (n - samples - again..n).map(|k| k as f64).collect();
-            let data = Data::from_vec(data, vec![again + samples]).unwrap();
-            let packet = Patch::new(data, coords, Attrs::new()).unwrap();
+            let data = Data::from_vec((first..first + n).map(|k| k as f64).collect(), vec![n]);
+            let packet = Patch::new(data.unwrap(), coords, Attrs::new()).unwrap();
             assert!(stream.push(packet).unwrap());
-            whole.extend(due(&mut windows));
-            half.extend(due(&mut halves));
+            came.extend((again..n).map(|k| start + k as i64 * SECOND / 10));
+            for (_, windows, made) in &mut windows {
+                made.extend(due(windows));
+            }
+            if random.below(50) == 0 {
+                let spool = run(&patches(&stream.spool().unwrap()), &what);
+                assert!(alike(spool, kept(&came)) && spool.1 == came.len(), "{what}");
+            }
         }
-        let kept = numbers(&patches(&stream.spool().unwrap()));
-        assert_eq!(kept.last(), Some(&(n - 1)), "the newest sample");
+        let files = stream.batches(10).unwrap();
         stream.close().unwrap();
-        whole.extend(due(&mut windows));
-        half.extend(due(&mut halves));
-        // every other of those that reach half into the one before
-        let every_other = |k| half.iter().skip(k).step_by(2).cloned().collect::<Vec<_>>();
-        for windows in [whole, every_other(0), every_other(1)] {
-            let seen = numbers(&windows.concat());
-            assert!(seen.len() > 2_700, "{}", seen.len());
-            let broken = seen.windows(2).find(|pair| pair[1] != pair[0] + 1);
-            assert_eq!(
-                broken, None,
-                "round {round}: drift {drift}, jitter {jitter}"
-            );
+        let files: Vec<_> = files.flat_map(|file| patches(&file.unwrap())).collect();
+        let files = run(&files, &what);
+        assert!(alike(files, kept(&came)) && files.1 == 2_000, "{what}");
+
+        // each window that its clock fills has the samples of its time; the
+        // sample after the last may be half a step late
+        let (before, past) = (came[0] - SECOND / 10, came[1_999] + 3 * SECOND / 20);
+        for (hop, mut windows, mut made) in windows {
+            made.extend(due(&mut windows));
+            let starts = (before.div_euclid(hop * SECOND) + 1..).map(|k| k * hop * SECOND);
+            let ends = starts.map(|start| (start, start + 10 * SECOND));
+            let place = |time| came.partition_point(|t| *t < time);
+            let filled = ends.take_while(|(_, end)| *end <= past);
+            let filled: Vec<_> = filled.map(|(a, b)| (place(a), place(b))).collect();
+            let made: Vec<_> = made.iter().map(|window| run(window, &what)).collect();
+            assert_eq!(made.len(), filled.len(), "{what}");
+            for (made, filled) in made.iter().zip(filled) {
+                assert!(alike(*made, filled), "{what}: {made:?} for {filled:?}");
+            }
+            for (one, next) in made.iter().zip(&made[10 / hop as usize..]) {
+                assert_eq!(one.1, next.0, "{what}");
+            }
         }
     }
 }
@@ -566,6 +608,19 @@ fn a_new_reader_is_given_no_more_than_is_kept() {
     assert_eq!(spans(&made), [(5900, 5949), (5950, 5999)]);
     for spool in batches.chain([stream.spool()]) {
         assert_eq!(spans(&patches(&spool.unwrap())), [(5899, 5999)]);
+    }
+
+    // of 64 packets, which are joined, the first is a microsecond early, and
+    // what is kept begins with their last sample
+    let stream = Stream::new(70).unwrap();
+    let early = trace(0, T0 - 1_000, Ratio::from(SECOND as i128 / 10), 10);
+    assert!(stream.push(early).unwrap());
+    fill(&stream, 1..134);
+    let batches = stream.batches(5).unwrap();
+    stream.close().unwrap();
+    for spool in batches.chain([stream.spool()]) {
+        let kept = patches(&spool.unwrap());
+        assert_eq!((kept.len(), kept[0].shape()), (1, &[1, 701][..]));
     }
 }
 

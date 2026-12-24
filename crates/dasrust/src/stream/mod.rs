@@ -11,16 +11,16 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dasrust_core::coords::Coord;
-use dasrust_core::coords::numeric::NumericCoord;
+use dasrust_core::coords::run::Run;
+use dasrust_core::coords::select::get_index;
 use dasrust_core::error::{Error as CoreError, Kind};
-use dasrust_core::manager::reshape;
-use dasrust_core::values::DType;
+use dasrust_core::relation::Relation;
+use dasrust_core::values::{DType, Num};
 
-use crate::merge::{KINDS, Merge, merged, scaled};
+use crate::merge::{KINDS, Merge, Merged, merged, scaled};
 use crate::patch::Patch;
 use crate::process::Amount;
-use crate::select::{End, Query, Range};
+use crate::select::Samples;
 use crate::spool::{Source, Spool};
 use crate::{Error, Result};
 
@@ -79,9 +79,10 @@ struct State {
     saved: Option<Saved>,
 }
 
-/// A patch with the time of its last sample, and those of the one before its
-/// first and of the one past its last: a window that begins or ends within a
-/// step of it is joined with it too, as it shows that no sample is missing.
+/// A patch whose samples have the times that they came with. The times of its
+/// last sample, of the one before its first and of the one past its last: a
+/// window that begins or ends within a step of it is joined with it too, as
+/// it shows that no sample is missing.
 struct Packet {
     before: i64,
     last: i64,
@@ -92,11 +93,28 @@ struct Packet {
 }
 
 impl Packet {
-    fn of(patch: Patch) -> Result<Packet> {
-        let at = |k| time_of(&patch, k);
-        let ends = samples(&patch).and_then(|n| Some((at(-1)?, at(n - 1)?, at(n)?)));
-        let rising = ends.filter(|(before, ..)| Some(*before) < at(0));
-        let (before, last, past) = rising.ok_or_else(|| {
+    /// Of a patch as it came, whose times are one even run, or of one joined
+    /// here, which can have a run for each of its packets.
+    fn of(patch: Patch, came: bool) -> Result<Packet> {
+        let ends = || {
+            let times = patch.coords().coord("time").ok()?.numeric()?;
+            let (runs, dtype) = (times.runs(), times.num_dtype());
+            let dates = matches!(dtype, DType::Time(unit) if !unit.delta);
+            let even = runs.iter().all(Run::is_grid) && !(came && runs.len() > 1);
+            if !dates || !even || times.is_empty() {
+                return None;
+            }
+            let at = |run: &Run, k| run.grid_labels(&[k], dtype).ok()?.get(0).ns_ticks();
+            let (first, last) = (runs.first()?, runs.last()?);
+            let n = last.len() as i64;
+            let before = at(first, -1).filter(|t| Some(*t) < at(first, 0))?;
+            let (last, past) = (at(last, n - 1)?, at(last, n)?);
+            // where the clock jitters, the next sample may come half a step
+            // late, as the merge allows
+            let late = if runs.len() > 1 { (past - last) / 2 } else { 0 };
+            Some((before, last, past + late))
+        };
+        let (before, last, past) = ends().ok_or_else(|| {
             refused("A stream takes patches whose times are evenly spaced dates.")
         })?;
         let size = patch.shape().iter().product::<usize>() * patch.dtype().dtype.itemsize();
@@ -104,9 +122,21 @@ impl Packet {
             before,
             last,
             past,
-            small: size < LARGE,
+            small: came && size < LARGE,
             patch,
         })
+    }
+
+    /// The place of the first sample from `time` on, looked for in one run
+    /// after another: labels spelled out to search them all stay in memory.
+    fn place(&self, time: i64) -> Result<i64> {
+        let times = self.patch.coords().coord("time")?.numeric();
+        let mut place = 0;
+        for run in times.expect("a packet's times are dates").segments()? {
+            let first = get_index(&run, Some(Num::ns(time, false)), true)?;
+            place += first.unwrap_or(0).min(run.size() as i128) as i64;
+        }
+        Ok(place)
     }
 
     /// What the packets of a channel share, so that they are joined with their
@@ -124,35 +154,9 @@ impl Packet {
     }
 }
 
-/// How many samples a patch has in time.
-fn samples(patch: &Patch) -> Option<i64> {
-    let axis = patch.dims().iter().position(|d| d == "time")?;
-    Some(patch.shape()[axis] as i64)
-}
-
-/// The time of a patch's sample `k`, which may lie outside of it; None
-/// where its times are not evenly spaced dates.
-fn time_of(patch: &Patch, k: i64) -> Option<i64> {
-    let coord = patch.coords().coord("time").ok()?.numeric()?;
-    let dates = matches!(coord.num_dtype(), DType::Time(unit) if !unit.delta);
-    let grid = coord.grid().filter(|grid| dates && !grid.is_empty())?;
-    let label = grid.grid_labels(&[k], coord.num_dtype()).ok()?;
-    label.get(0).ns_ticks()
-}
-
-/// The patches that `Spool::merge` joins the packets to, each with the times
-/// that its samples came with: the merge moves them to a grid, which is
-/// another one wherever it is given other packets.
-fn joined(packets: Vec<Patch>) -> Result<Vec<(Patch, Arc<NumericCoord>)>> {
-    let (whole, rows) = merged(&Spool::new(packets)?, "time", &Merge::default())?;
-    let timed = |i| Ok((whole.patch(&rows, i)?, whole.labels(&rows, i)?));
-    (0..rows.len()).map(timed).collect()
-}
-
-/// All samples from `oldest` on. It has no end, as the merge may move the
-/// newest sample.
-fn since(oldest: i64) -> Query {
-    Range::new(End::Time(oldest), End::Open).into()
+/// The packets joined as `Spool::merge` joins them.
+fn joined(packets: Vec<Patch>) -> Result<(Merged, Relation)> {
+    merged(&Spool::new(packets)?, "time", &Merge::default())
 }
 
 fn refused(why: impl Into<String>) -> Error {
@@ -194,7 +198,7 @@ impl Stream {
     /// minutes after this computer's clock. Never waits; refused once the
     /// stream has ended.
     pub fn push(&self, patch: Patch) -> Result<bool> {
-        let packet = Packet::of(patch)?;
+        let packet = Packet::of(patch, true)?;
         let channel = packet.channel();
         let clock = SystemTime::now().duration_since(UNIX_EPOCH);
         let clock = clock.map_or(0, |since| since.as_nanos() as i64);
@@ -237,20 +241,17 @@ impl Stream {
     /// stay, and who reads them is told why.
     fn join(&self, channel: &str, packets: Vec<Patch>) {
         let ids: Vec<u64> = packets.iter().map(Patch::instance).collect();
-        let apart = |(patch, times): (Patch, Arc<NumericCoord>)| {
-            let times = vec![("time".into(), Coord::Numeric(times))];
-            let coords = reshape::replaced(&Arc::new(patch.coords().clone()), times)?;
-            // in memory of its own, or it would hold the packets too
-            let data = patch.data().clone().detached(None)?;
-            let own = Patch::new(data, Arc::unwrap_or_clone(coords), patch.attrs().clone())?;
-            Ok(Packet {
-                patch: own,
-                small: false,
-                ..Packet::of(patch)?
-            })
-        };
-        let whole = joined(packets)
-            .and_then(|whole| whole.into_iter().map(apart).collect::<Result<Vec<_>>>());
+        let whole = joined(packets).and_then(|(whole, rows)| {
+            let whole = whole.unplaced();
+            let apart = |i| {
+                let own = whole.patch(&rows, i)?;
+                // in memory of its own, or it would hold the packets too
+                let data = own.data().clone().detached(None)?;
+                let own = Patch::new(data, own.coords().clone(), own.attrs().clone())?;
+                Packet::of(own, false)
+            };
+            (0..rows.len()).map(apart).collect::<Result<Vec<_>>>()
+        });
         let mut state = self.state();
         if let (Ok(whole), Some(held)) = (whole, state.channels.get_mut(channel)) {
             held.retain(|p| !ids.contains(&p.patch.instance()));
@@ -268,14 +269,8 @@ impl Stream {
     /// All that is kept now, joined: a patch for each channel and stretch
     /// without a gap.
     pub fn spool(&self) -> Result<Spool> {
-        let state = self.state();
-        let oldest = state.newest.unwrap_or(0).saturating_sub(self.0.keep);
-        let packets: Vec<Patch> = state.packets().map(|p| p.patch.clone()).collect();
-        drop(state);
-        match packets.is_empty() {
-            true => Spool::new(packets),
-            false => (Spool::new(packets)?.merge("time")?).select(&[("time", since(oldest))]),
-        }
+        let packets = self.state().kept(self.0.keep)?;
+        Spool::new(packets)?.merge("time")
     }
 
     /// Ends the stream: `push` is refused from now on, and the iterators end
@@ -313,6 +308,17 @@ impl Stream {
 impl State {
     fn packets(&self) -> impl Iterator<Item = &Packet> {
         self.channels.values().flatten()
+    }
+
+    /// The samples of the last `keep`, in the packets that they came in.
+    fn kept(&self, keep: i64) -> Result<Vec<Patch>> {
+        let oldest = self.newest.unwrap_or(0).saturating_sub(keep);
+        let kept = |p: &Packet| match p.before < oldest {
+            true => (p.patch).iselect(&[("time", Samples::Range(Some(p.place(oldest)?), None))]),
+            false => Ok(p.patch.clone()),
+        };
+        let packets = self.packets().filter(|p| p.last >= oldest);
+        packets.map(kept).collect()
     }
 
     /// Lets go of the packets that end before `oldest`.

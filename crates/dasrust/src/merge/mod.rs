@@ -22,11 +22,8 @@ pub use options::{Conflict, Merge, Missing, Tolerance};
 pub use plan::{KINDS, SAMPLING_TOLERANCE};
 pub(crate) use windows::scaled;
 
-use std::sync::Arc;
-
 use dasrust_core::assemble::Planned;
 use dasrust_core::catalog::residual::Residuals;
-use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::error::Kind;
 use dasrust_core::plan::output::{Member, Mode};
 use dasrust_core::relation::Relation;
@@ -64,16 +61,21 @@ impl Merged {
         &self.outer
     }
 
-    /// The labels of output row `i` of `rows` as its members hold them, which
-    /// the grid that the output is put on may move.
-    pub(crate) fn labels(&self, rows: &Relation, i: usize) -> Result<Arc<NumericCoord>> {
+    /// The same outputs, each with the labels that its members hold: not on
+    /// its grid, where `placed` puts it.
+    pub(crate) fn unplaced(&self) -> Merged {
+        let stretches = vec![None; self.plan.stretches.len()];
+        let plan = Planned {
+            stretches,
+            ..self.plan.clone()
+        };
+        made(plan, (self.parent.clone(), self.outer.clone()))
+    }
+
+    /// Output row `i` of `rows`, as `unplaced` gives it, on its grid.
+    pub(crate) fn placed(&self, rows: &Relation, i: usize, patch: Patch) -> Result<Patch> {
         let output = self.output(rows, i)?;
-        let members = self.plan.order_on_grid(output).into_iter().map(|k| {
-            let m = &self.plan.members[output][k];
-            output::trimmed(&self.plan, m, &self.parent.member(&self.plan.rows, m.row)?)
-        });
-        let labels = grid::ranged(&self.plan.dim, &members.collect::<Result<Vec<_>>>()?)?;
-        labels.ok_or_else(|| Error::unmerged("its members' labels are not one after another"))
+        grid::placed(&self.plan, output, patch, &self.regrids[output])
     }
 
     /// The output row `i` of `rows` is.

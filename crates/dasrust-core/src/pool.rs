@@ -234,6 +234,11 @@ mod threaded {
             .build()
             .ok()?;
         let pool = Arc::new(pool);
+        // wait until each thread has done a job: as they start they take
+        // locks of the standard library's and of rayon's, which a child
+        // forked meanwhile would wait on for ever; one that finds this lock
+        // taken works without a pool
+        pool.broadcast(|_| ());
         *held = Some((pid, pool.clone()));
         OWNER.store(pid, Ordering::Release);
         Some(pool)

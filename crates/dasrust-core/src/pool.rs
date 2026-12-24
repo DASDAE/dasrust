@@ -374,6 +374,11 @@ pub fn alongside<R>(
 mod tests {
     use super::*;
 
+    /// Held by the test that takes the pool away, and by the one that asks
+    /// a thread whether it is of the pool there is.
+    #[cfg(threaded)]
+    static TAKEN: Mutex<()> = Mutex::new(());
+
     #[test]
     fn kernels_match_their_sequential_forms() {
         let n = 3 * PARALLEL + 7;
@@ -401,6 +406,7 @@ mod tests {
     #[test]
     #[cfg(threaded)]
     fn a_guest_is_of_another_pool() {
+        let _pool = locked(&TAKEN);
         assert!(!worker() && !guest());
         let other = rayon::ThreadPoolBuilder::new().num_threads(1).build();
         assert!(other.unwrap().install(guest));
@@ -412,6 +418,7 @@ mod tests {
     #[test]
     #[cfg(threaded)]
     fn work_runs_here_when_no_thread_starts() {
+        let _pool = locked(&TAKEN);
         threaded::REFUSE.set(true);
         locked(&threaded::POOL).take();
         let n = 2 * PARALLEL;

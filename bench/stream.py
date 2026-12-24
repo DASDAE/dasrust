@@ -4,6 +4,7 @@ a part of that hour, the time of each call, and the memory beside the bare
 samples.
 
     python bench/stream.py network   # 300 channels of 100 Hz, packets of 1 s
+    python bench/stream.py uneven    # the same, each packet up to 50 us off
     python bench/stream.py cable     # 2,000 channels of 1 kHz, packets of 1 s
 
 The data come as messages in DASCore's Arrow format, made before they are
@@ -38,10 +39,10 @@ def messages(channels, rows, rate):
         yield message.getvalue()
 
 
-def redated(message, second):
-    """The message `second` seconds later: its start is digits in its text."""
+def redated(message, later):
+    """The message `later` nanoseconds later: its start is digits in its text."""
     start = START.astype("i8")
-    return message.replace(b"%d" % start, b"%d" % (start + second * SECOND), 1)
+    return message.replace(b"%d" % start, b"%d" % (start + later), 1)
 
 
 def resident():
@@ -57,18 +58,19 @@ def timed(function):
     return out, time.perf_counter() - start
 
 
-def run(channels, rows, rate, keep, seconds):
+def run(channels, rows, rate, keep, seconds, off=0):
     """Give a stream `seconds` of data while a loop takes its windows."""
     packets = list(messages(channels, rows, rate))
+    shifts = np.random.default_rng(1).integers(-off, off + 1, (seconds, channels))
     before = resident()
     stream = dc.stream(keep=keep)
     windows = stream.windows(30, 10, wait=1)
     push, making, taking, count = [], 0.0, [], 0
     busy = time.process_time()
     for second in range(seconds):
-        for packet in packets:
+        for packet, shift in zip(packets, shifts[second], strict=True):
             start = time.process_time()
-            packet = redated(packet, second)
+            packet = redated(packet, second * SECOND + shift)
             making += time.process_time() - start
             push.append(timed(lambda packet=packet: stream.push(packet))[1])
         if second >= 31 and (second - 31) % 20 == 0:
@@ -89,8 +91,10 @@ def run(channels, rows, rate, keep, seconds):
     print(f"memory: {held:.0f} MB for {samples:.0f} MB of samples")
 
 
+NETWORK = {"channels": 300, "rows": 1, "rate": 100, "keep": 3600, "seconds": 4500}
 CASES = {
-    "network": {"channels": 300, "rows": 1, "rate": 100, "keep": 3600, "seconds": 4500},
+    "network": NETWORK,
+    "uneven": {**NETWORK, "off": 50_000},
     "cable": {"channels": 1, "rows": 2000, "rate": 1000, "keep": 240, "seconds": 400},
 }
 

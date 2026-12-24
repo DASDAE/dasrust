@@ -79,7 +79,7 @@ impl Stream {
 
 impl Windows {
     /// The windows that were not given as their samples had left the stream
-    /// before they were asked for, since the first was.
+    /// before they were asked for, since the first was; those of a gap count too.
     pub fn lost(&self) -> u64 {
         self.lost
     }

@@ -212,7 +212,7 @@ impl Windows {
         let lost = self.inner.lost() - std::mem::replace(&mut self.lost, self.inner.lost());
         if lost > 0 {
             let message = format!(
-                "{lost} windows were passed over: their samples had left the stream before the \
+                "Up to {lost} windows were passed over: their samples had left the stream before the \
                  loop asked for them. Give `dc.stream` a longer `keep`, or do less in the loop."
             );
             warn(py, &message)?;

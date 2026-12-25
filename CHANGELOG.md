@@ -6,6 +6,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ### Python package
 
+- DASRust needs numpy 2.5 and pandas 3.1, the lowest versions that it is tested with, and pydantic 2.12. With pandas 3.0 it warned of a `ChainedAssignmentError` where there was none, and DASCore 1.0.0b1 can't be imported with an older pydantic.
 - An error of a division by zero says "division by zero", as Python 3.14 does; for floats it said "float division by zero".
 - `dc.stream(source, keep=3600)`: live data as ordinary spools, from patches or messages in DASCore's Arrow format. `windows(time, overlap)` iterates over complete windows as they pass, `spool()` gives all that is kept, and `save(folder)` writes files that `dc.spool` reads. See `docs/streaming.md`.
 - DASCore's Arrow patches (`DASARROW`, files `.arrow` and `.arrows`) are read natively, without pyarrow. A scan reads their metadata alone, and a window of a compressed file decodes only the batches it reaches.

@@ -26,6 +26,12 @@ classifiers = [
 ]
 dependencies = [
     "dascore==1.0.0b1",
+    # the lowest versions with which every test passes; with pandas 3.0 there
+    # are false ChainedAssignmentErrors
+    "numpy>=2.5",
+    "pandas>=3.1",
+    # dascore 1.0.0b1 can't be imported with an older one
+    "pydantic>=2.12",
     # compares the installed dascore with the pin as PEP 440 versions
     "packaging",
 ]

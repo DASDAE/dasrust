@@ -266,7 +266,7 @@ pub fn notch(at: f64, quality: f64) -> Result<[f64; 5]> {
         return Err(err!(Value, "w0 should be such that 0 < w0 < 1"));
     }
     if quality == 0.0 {
-        return Err(err!(ZeroDivision, "float division by zero"));
+        return Err(err!(ZeroDivision, "division by zero"));
     }
     let width = at / quality * PI;
     let gain = 1.0 / (1.0 + (width / 2.0).tan());

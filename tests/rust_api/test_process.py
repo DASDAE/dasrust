@@ -150,6 +150,8 @@ def _refused_alike(rust, python):
                 assert str(rust.error).startswith(ours)
                 return
         said = str(python.error).replace("_get_idft_dims_steps_axis", "idft")
+        # (Python before 3.14 says of what)
+        said = said.replace("float division by zero", "division by zero")
         if "missing required coordinates" in said:
             # in a set's order
             assert sorted(str(rust.error)) == sorted(said)

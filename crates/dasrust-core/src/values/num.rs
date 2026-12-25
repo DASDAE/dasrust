@@ -363,7 +363,7 @@ impl Num {
             (Num::Float(x, t), Num::Float(y, _)) => Num::Float(float_op(x, y, op), t),
             (Num::PyFloat(x), Num::PyFloat(y)) => {
                 if op == Op::Div && y == 0.0 {
-                    return Err(NumError::ZeroDivision("float division by zero"));
+                    return Err(NumError::ZeroDivision("division by zero"));
                 }
                 Num::PyFloat(float_op(x, y, op))
             }

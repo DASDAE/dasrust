@@ -920,7 +920,7 @@ Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_patch_catalog_bui
 
 ### The walk reports what dascore's walk raises or stops on
 
-An update walks the directory as dascore's indexer does, and skips what it cannot read with dascore's report: a warning, a `ScanError` (its cause the OS error) or nothing, as `on_error` says. Four things dascore raises or stops on are reported the same way instead, before the index changes, so one bad entry no longer stops the update of an archive:
+An update walks the directory as dascore's indexer does, and skips what it cannot read with dascore's report: a warning, a `ScanError` (its cause the OS error) or nothing, as `on_error` says. Four things that dascore raises or stops on, or passes over without a word, are reported the same way instead, before the index changes, so one bad entry no longer stops the update of an archive:
 
 - a symlink loop (a directory link to one of its own ancestors, or a link resolving to itself): "Symlink loop; skipping <path>", where dascore follows the loop 40 levels deep and raises `OSError` (`ELOOP`);
 - a name that is not UTF-8, which an index cannot store: "Name is not valid UTF-8; skipping <path>", where dascore walks it and raises `UnicodeEncodeError` when writing the path;

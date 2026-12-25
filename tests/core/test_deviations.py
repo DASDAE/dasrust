@@ -236,6 +236,8 @@ class TestWalk:
         (locked / "f.h5").write_bytes(b"x")
         locked.chmod(0o444)
         try:
+            if os.access(locked, os.X_OK):
+                pytest.skip("a locked folder can be searched here")
             out = _report(walked)
         finally:
             locked.chmod(0o755)

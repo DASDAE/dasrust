@@ -228,7 +228,9 @@ class TestWalk:
 
     @pytest.mark.skipif(sys.platform == "win32", reason="chmod locks no folder")
     def test_folder_without_search_permission(self, walked):
-        """Its files are reported, where dascore raises PermissionError."""
+        """Its files are reported, where dascore raises PermissionError, and with
+        Python 3.14 leaves them out without a word.
+        """
         locked = walked / "locked"
         locked.mkdir()
         (locked / "f.h5").write_bytes(b"x")
@@ -237,7 +239,10 @@ class TestWalk:
             out = _report(walked)
         finally:
             locked.chmod(0o755)
-        assert out["dascore"].error[0] is PermissionError
+        if sys.version_info < (3, 14):
+            assert out["dascore"].error[0] is PermissionError
+        else:
+            assert out["dascore"].value == 1 and not out["dascore"].warnings
         assert out["dasrust"].value == 1
         assert out["dasrust"].warnings[0][1].startswith("Permission denied; skipping ")
 

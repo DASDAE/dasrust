@@ -79,7 +79,7 @@ export $(sed -n 's/^  \([A-Z_]*DASCORE\): /\1=/p' .github/workflows/ci.yml)
 uv pip install --python .venv/bin/python --no-deps "dascore @ git+https://github.com/DASDAE/dascore@$DASCORE"
 ```
 
-CI (`.github/workflows/ci.yml`) runs on every pull request: the `rust`, `lint` and `tests` stages as jobs, the engine built once as a wheel, and the tests split across shards (`--shard K/N`). On Windows and macOS it runs the Rust tests and the Python tests of what differs by platform: paths, files and directories.
+CI (`.github/workflows/ci.yml`) runs on every pull request: the `rust`, `lint` and `tests` stages as jobs, the engine built once as a wheel, and the tests split across shards (`--shard K/N`), with Python 3.14 and the lowest numpy and pandas that `pyproject.toml` allows. On Windows and macOS it runs the Rust tests and the Python tests of what differs by platform: paths, files and directories.
 
 Benchmarks run one at a time: `OMP_NUM_THREADS=1 .venv/bin/python bench/run.py LABEL` writes `bench/results/LABEL.json`, and `.venv/bin/python bench/summarize.py` prints the ledger. The results stay out of git; `bench/ledger.md` holds the last full ledger's table. `OMP_NUM_THREADS` does not reach the engine's pool, so every ledger row records the engine's thread count.
 

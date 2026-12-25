@@ -93,7 +93,7 @@ fn one((value, units): Read, to: &Terms<Unit>) -> Option<Result<(Num, bool)>> {
     let target = Terms::default().div(to)?;
     let flipped = root::dims(&units)?.same(&root::dims(to)?);
     let (value, units) = match flipped {
-        true if value.is_zero() => return Some(Err(err!(ZeroDivision, "float division by zero"))),
+        true if value.is_zero() => return Some(Err(err!(ZeroDivision, "division by zero"))),
         true => (Int(1).div(value)?, Terms::default().div(&units)?),
         false => (value, units),
     };
@@ -232,9 +232,6 @@ mod tests {
             refused(hz, None, "10 s"),
             "to_unit must be a unit of magnitude 1, got 10 s"
         );
-        assert_eq!(
-            refused(Some((Int(0), "s")), None, "s"),
-            "float division by zero"
-        );
+        assert_eq!(refused(Some((Int(0), "s")), None, "s"), "division by zero");
     }
 }

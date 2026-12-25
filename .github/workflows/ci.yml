@@ -82,6 +82,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # With Python 3.14 and the lowest numpy and pandas that pyproject.toml
+  # allows. On Windows and macOS it is Python 3.13 and the newest.
   tests:
     name: tests (${{ matrix.shard }})
     needs: engine
@@ -91,6 +93,8 @@ jobs:
       fail-fast: true
       matrix:
         shard: [1, 2, 3, 4]
+    env:
+      UV_PYTHON: "3.14"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,8 +110,9 @@ jobs:
       - name: Install the engine wheel with the test dependencies
         run: |
           uv venv .venv
+          uv pip compile --resolution lowest-direct --no-deps pyproject.toml | grep -E "^(numpy|pandas)==" > lowest.txt
           wheel=$(echo dist/*.whl)
-          uv pip install --python .venv "${wheel}[test]"
+          uv pip install --python .venv "${wheel}[test]" -c lowest.txt
           uv pip install --python .venv --no-deps "dascore @ git+https://github.com/DASDAE/dascore@$DASCORE"
       - name: Restore dascore's test data
         id: data

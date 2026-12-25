@@ -227,6 +227,12 @@ fn zeros<T: Plain>(n: usize) -> Vec<T> {
     }
 }
 
+/// Whether `lanes` of `len` samples in all are split across the pool: many
+/// samples, and more than one lane, which would only wait for a thread to wake.
+fn splits(lanes: usize, len: usize) -> bool {
+    lanes > 1 && crate::pool::splits(len)
+}
+
 /// `f(lane, out)` for each lane along `axis`, into a new array laid out as
 /// the input is (`like`); on the engine's pool once the array is large. A lane
 /// keeps the input's strides, so numpy's order, which follows memory, is
@@ -250,7 +256,7 @@ pub fn lanes_into<T: Sync, U: Send>(
     f: impl Fn(ArrayView1<'_, T>, ArrayViewMut1<'_, U>) + Sync + Send,
 ) {
     let zip = Zip::from(out.lanes_mut(Axis(axis))).and(x.lanes(Axis(axis)));
-    let large = crate::pool::splits(x.len());
+    let large = splits(zip.size(), x.len());
     #[cfg(threaded)]
     if large {
         crate::pool::install(|| zip.par_for_each(|o, i| f(i, o)));
@@ -268,7 +274,7 @@ const GATHERED: usize = 64;
 /// lane it holds; few enough that every thread has some, and that they hold
 /// 4 Mi samples at most, or a line's worth of lanes.
 fn share(lanes: usize, n: usize) -> usize {
-    let threads = match crate::pool::splits(lanes * n) {
+    let threads = match splits(lanes, lanes * n) {
         true => crate::pool::threads(),
         false => 1,
     };
@@ -366,7 +372,7 @@ pub(super) fn slices_into<T: Copy + Zero + Sync, U: Copy + Zero + Send, B>(
         }
     };
     #[cfg(threaded)]
-    if crate::pool::splits(x.len()) {
+    if splits(ins.len(), x.len()) {
         use rayon::prelude::*;
         crate::pool::install(|| {
             (outs.par_chunks_mut(width).zip(ins.par_chunks(width))).for_each_init(staged, block)
@@ -386,8 +392,9 @@ pub fn each_lane<T: Sample>(
     axis: usize,
     f: impl Fn(ArrayViewMut1<'_, T>) + Sync + Send,
 ) {
-    let large = crate::pool::splits(x.len());
+    let len = x.len();
     let zip = Zip::from(x.lanes_mut(Axis(axis)));
+    let large = splits(zip.size(), len);
     #[cfg(threaded)]
     if large {
         crate::pool::install(|| zip.par_for_each(f));
@@ -407,7 +414,7 @@ pub fn reduce_lanes<T: Sample>(
 ) -> ArrayD<T> {
     let mut out = like(&x.index_axis(Axis(axis), 0));
     let zip = Zip::from(&mut out).and(x.lanes(Axis(axis)));
-    let large = crate::pool::splits(x.len());
+    let large = splits(zip.size(), x.len());
     #[cfg(threaded)]
     if large {
         crate::pool::install(|| zip.par_for_each(|o, i| *o = f(i)));
@@ -436,7 +443,7 @@ pub fn in_blocks<L: Send>(
         }
     };
     #[cfg(threaded)]
-    if crate::pool::splits(len) {
+    if splits(lanes.len(), len) {
         use rayon::prelude::*;
         let width = width.min(self::width(lanes.len().div_ceil(crate::pool::threads())));
         let each = |(k, block): (usize, &mut [L])| each(k * width, block);
@@ -548,6 +555,37 @@ mod tests {
         ];
         assert!(all && seen == blocks);
         assert!(!in_blocks(&mut lanes, 4, 10, |first, _| first != 4));
+    }
+
+    #[test]
+    fn one_lane_stays_on_the_calling_thread() {
+        let caller = std::thread::current().id();
+        let here = || assert_eq!(std::thread::current().id(), caller);
+        // one lane, contiguous and strided in memory
+        for (n, step) in [(1 << 17, 1), (1 << 17, 2)] {
+            let all = ArrayD::<f64>::ones(IxDyn(&[1, n * step]));
+            let mut x = all.view();
+            x.slice_axis_inplace(Axis(1), ndarray::Slice::from(..).step_by(step as isize));
+            let mut out = map_lanes(&x, 1, |i, mut o| {
+                here();
+                o.assign(&i);
+            });
+            slices_into(&x, &mut out, 1, || (), |_, _, _| here());
+            each_lane(&mut out.view_mut(), 1, |_| here());
+            let sums = reduce_lanes(&x, 1, |i| {
+                here();
+                i.sum()
+            });
+            assert_eq!(sums[[0]], n as f64);
+        }
+        // an array of no dimensions is one lane of one sample
+        each_lane(&mut ArrayD::<f64>::ones(IxDyn(&[])).view_mut(), 0, |_| {
+            here()
+        });
+        in_blocks(&mut [()], 8, 1 << 17, |_, _| {
+            here();
+            true
+        });
     }
 
     #[test]

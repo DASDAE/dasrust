@@ -30,7 +30,7 @@ from contextlib import closing
 from pathlib import Path
 
 # what a batch of an update writes, which a reader or a kill may stop between
-BATCH = 2_000
+BATCH = 500
 
 # A worker: imports the library, says it is ready, waits for the go file,
 # then runs its action and writes what happened as JSON.
@@ -284,14 +284,16 @@ def readers(soak: Soak, rounds: int):
     """Three readers while one process adds files past several batches."""
     root = soak.copy("readers", soak.files)
     soak.contents(root)
-    soak.add(root, 2 * BATCH + 500, soak.files)
-    before, total = soak.files, soak.files + 2 * BATCH + 500
+    # the last batch a part of one
+    added = 8 * BATCH + BATCH // 2
+    soak.add(root, added, soak.files)
+    before, total = soak.files, soak.files + added
     runs, stop = soak.start(root, ["update", "read", "read", "read"])
     res = soak.results(runs[:1])
     stop.touch()
     res += soak.results(runs[1:])
     # whole batches only, in dasrust; before or after, in dascore
-    allowed = {before, total, *(before + k * BATCH for k in range(1, 4))}
+    allowed = {before, total, *(before + k * BATCH for k in range(1, 9))}
     bad = [r["error"] for r in res if not r["ok"]]
     seen = sorted({tuple(s) for r in res[1:] for s in r.get("seen", [])})
     bad += [f"reader saw {s}" for s in seen if s[1] or s[2] or s[0] not in allowed]
@@ -391,8 +393,8 @@ def batches_whole(root: Path, before: int, total: int, index_name: str) -> list[
 
 def kills(soak: Soak, rounds: int):
     """SIGKILL a first update and an update of an established index."""
-    for name, before, add in (("first", 0, 0), ("established", 1000, 2 * BATCH)):
-        total = before + add if add else 2 * BATCH + 1000
+    for name, before, add in (("first", 0, 0), ("established", 1000, 8 * BATCH)):
+        total = before + add if add else 8 * BATCH + 1000
         template = soak.copy(f"kill-{name}-template", before or total)
         if add:
             soak.contents(template)

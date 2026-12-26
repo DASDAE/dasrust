@@ -18,6 +18,7 @@ import dasrust
 from core.spool_cases import build_patch, spool_case
 from dasrust import _engine
 from rust_api.merge_cases import merge_case
+from rust_api.test_patch import _assert_words
 
 RUST = _engine._rust_api
 HISTORIES = pytest.mark.filterwarnings("ignore:Merging patches whose histories differ")
@@ -183,7 +184,8 @@ def _assert_after(patches, steps, dim="time"):
     for k, got in enumerate(rust):
         patch, error = _outcome(lambda k=k: spool[k])
         if error is not None:
-            assert type(got) is type(error) and str(got) == str(error)
+            assert type(got) is type(error)
+            _assert_words(got, error)
             continue
         _assert_same(got, patch)
     return rust
@@ -206,14 +208,15 @@ def _assert_options(patches, dim="time", length=None, **options):
     )
     if refused is not None or declined is not None:
         assert type(declined) is type(refused), (refused, declined)
-        assert str(declined) == str(refused)
+        _assert_words(declined, refused)
         return []
     (spool, length), (count, outputs, _) = made, rust
     assert count == length
     for k, got in enumerate(outputs):
         patch, error = _outcome(lambda k=k: spool[k])
         if error is not None:
-            assert type(got) is type(error) and str(got) == str(error)
+            assert type(got) is type(error)
+            _assert_words(got, error)
             continue
         _assert_same(got, patch)
     return outputs
@@ -225,7 +228,7 @@ def _assert_refused(patches, error, dim="time"):
         _python(patches, dim)
     with pytest.raises(error) as rust:
         _rust(patches, dim)
-    assert str(rust.value) == str(python.value)
+    _assert_words(rust.value, python.value)
 
 
 def _assert_declined(patches, why, dim="time"):
@@ -689,7 +692,7 @@ def _assert_alike(patches, dim="time", **selected):
         return
     if refused is not None or declined is not None:
         assert type(declined) is type(refused), (refused, declined)
-        assert str(declined) == str(refused)
+        _assert_words(declined, refused)
         return
     held, firsts = {key: [] for key in python}, {}
     for got in rust:
@@ -1281,6 +1284,57 @@ BESIDE = {
 }
 
 
+# What a merge refuses that dascore words by the arguments of `chunk`: the
+# options, what the Rust API says, and options that it names as a way out.
+SHORTER = (
+    "Use a shorter length, a larger tolerance to join stretches across their gaps, or "
+    "keep_partial to keep parts of windows."
+)
+REFUSED = {
+    "conflict": (
+        [_trace(0, 10, gain=1.0), _trace(10, 10, gain=2.0)],
+        {},
+        "Cannot merge patches that hold conflicting values of 'gain'. Merge under "
+        'the conflict policy "drop" or "keep_first" to allow them.',
+        {"conflict": "drop"},
+    ),
+    "units": (
+        [_trace(k, 10, data_units=u) for k, u in ((0, "m/s"), (10, "Pa"), (20, None))],
+        {},
+        "Cannot merge patches whose data are in different units: 'm / s', 'Pa', none. "
+        "Give them one unit, or group by data_units to merge those of each apart.",
+        {"group": "data_units"},
+    ),
+    "dimension": (
+        [_trace(0, 10), _along(0, 5, "m")],
+        {},
+        "Cannot merge along 'time' patches that lack this dimension (1 of them). Set "
+        'on_missing_dim to "drop" to leave them out.',
+        {"on_missing_dim": "drop"},
+    ),
+    "length": (
+        [_trace(0, 10), _trace(50, 20)],
+        {"length": 1.0},
+        "No stretch of patches along 'time' is as long as a window of 1.0 s. "
+        + SHORTER,
+        {"keep_partial": True},
+    ),
+    "align": (
+        [_trace(50, 120)],
+        {"length": 1.0, "align": True},
+        "No stretch of patches along 'time' holds a whole window of 1.0 s that starts "
+        "at a multiple of the windows' distance (align). " + SHORTER,
+        {"length": 0.5},
+    ),
+    "overlap": (
+        [_trace(0, 100)],
+        {"length": 0.1, "overlap": 0.1},
+        "The overlap of windows must be less than their length.",
+        {"overlap": 0.05},
+    ),
+}
+
+
 class TestDeviations:
     """Merges dascore makes that the Rust API declines or makes otherwise,
     each logged in `docs/deviations.md`.
@@ -1318,6 +1372,26 @@ class TestDeviations:
         assert out["coords"]["time"]["data_id"] == joined.get_coord("time").data_id
         first = apart[0].get_coord("channel")
         assert out["coords"]["channel"]["data_id"] == first.data_id
+
+    @pytest.mark.parametrize("case", list(REFUSED))
+    def test_a_refusal_names_the_options(self, case):
+        """What dascore advises by the arguments of `chunk` the Rust API says by
+        the options of a merge, and the way out that it names is one.
+        """
+        patches, options, said, way = REFUSED[case]
+        merge = lambda **given: RUST.spool(  # noqa: E731
+            patches, [], after=[("merge", "time", options | given)]
+        )
+        _, refused = _outcome(merge)
+        assert str(refused) == said
+        if "align" not in options:
+            asked = {name: x for name, x in options.items() if name != "length"}
+            length = options.get("length")
+            _, python = _outcome(
+                lambda: dasrust.spool(patches).chunk(time=length, **asked)
+            )
+            assert type(python) is type(refused)
+        assert merge(**way)[0] > 0
 
     def test_a_conflict_is_refused_beside_another_group(self):
         """Members that disagree are refused, which another group's patch

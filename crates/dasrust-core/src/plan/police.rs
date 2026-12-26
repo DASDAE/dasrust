@@ -6,8 +6,13 @@ use arrow_array::Array;
 
 use super::cells::{self, Key};
 use super::output::Conflict;
-use crate::error::{Error, Kind, Result};
+use crate::err;
+use crate::error::Result;
 use crate::relation::Relation;
+
+/// The refusal of a conflict, by the dimension and the column in conflict.
+pub const CONFLICT: &str = "Cannot merge on dim {} because {} holds conflicting values. \
+    Consider using the `conflict` argument to loosen this restriction.";
 
 /// The frame columns `conflict` polices: the public ones but the lineage
 /// ids and the chunked dimension's own envelope.
@@ -127,14 +132,7 @@ pub fn carried(
         conflict == Conflict::KeepFirst,
     );
     if let Some((_, c)) = raising {
-        return Err(Error::text(
-            Kind::CoordMerge,
-            format!(
-                "Cannot merge on dim {name} because {} holds conflicting values. Consider \
-                 using the `conflict` argument to loosen this restriction.",
-                policed[c]
-            ),
-        ));
+        return Err(err!(CoordMerge, CONFLICT, name, policed[c].as_str()));
     }
     Ok(keeps)
 }

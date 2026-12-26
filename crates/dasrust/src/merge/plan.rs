@@ -23,6 +23,7 @@ use super::Merge;
 use super::groups::{groups, lone_labels, together};
 use super::options::Resolved;
 use super::windows::{Unread, Windows};
+use super::words::own;
 use crate::error::{Error, Result};
 use crate::spool::{Planning, token};
 
@@ -93,8 +94,7 @@ pub(crate) fn planned(
     if let Some(why) = host.units.declined {
         return Err(Error::unmerged(why));
     }
-    let named = |e| windows.iter().fold(e, |e, w| w.named(e));
-    let plan = together(&over, dim, planned.map_err(named)?).coalesced();
+    let plan = together(&over, dim, planned?).coalesced();
     Ok(over.planned(&plan, (dim, &stale), (None, options.conflict), &token())?)
 }
 
@@ -121,7 +121,9 @@ fn each(
             labels: &rows.iter().enumerate().filter_map(read).collect(),
             ..*args
         };
-        match chunk::plan(&rel, &over.cands, &args, host, &mut false) {
+        let plan = chunk::plan(&rel, &over.cands, &args, host, &mut false);
+        let named = |e| host.windows.iter().fold(e, |e, w| w.named(e));
+        match plan.map_err(|e| own(named(e), &rel)) {
             Err(none) if none.kind == Kind::NoOutput => fed = fed.and(Err(none)),
             plan => plans.push((rows, plan?)),
         }

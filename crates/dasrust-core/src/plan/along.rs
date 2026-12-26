@@ -10,6 +10,7 @@ use arrow_array::Array;
 
 use crate::coords::float_grid::FloatGrid;
 use crate::coords::lattice::{Label, Lattice};
+use crate::err;
 use crate::error::{Error, Kind, Result};
 use crate::relation::defs::{Bound, RunRow, Terms};
 use crate::relation::{Bounds, CoordCol, Def, Family, Relation, Texts};
@@ -207,9 +208,6 @@ fn source(def: &Def) -> Option<Env> {
     }
 }
 
-/// The rows a plan or report keeps, by `on_missing_dim`: a row lacking
-/// the envelope, or holding the name only as a non-dimensional
-/// coordinate, is missing (`_prepare_relation`).
 /// Whether Python's `float` reads the text: a decimal or `inf`/`nan`
 /// spelling, signed, among whitespace, its digits maybe grouped by `_`.
 fn reads_as_float(text: &str) -> bool {
@@ -222,6 +220,15 @@ fn reads_as_float(text: &str) -> bool {
     grouped && t.replace('_', "").parse::<f64>().is_ok()
 }
 
+/// The refusal of rows without the dimension, by how many they are, what the
+/// dimension is to the caller, its name, how many hold it off their
+/// dimensions, and the first of them.
+pub const LACKING: &str = "{} patch(es) lack the {} {}{} (patch rows [{}]...). Pass \
+    on_missing_dim='drop' to exclude them.";
+
+/// The rows a plan or report keeps, by `on_missing_dim`: a row lacking
+/// the envelope, or holding the name only as a non-dimensional
+/// coordinate, is missing (`_prepare_relation`).
 pub fn usable(
     rel: &Relation,
     read: &Read,
@@ -301,13 +308,16 @@ pub fn usable(
         .take(5)
         .map(|&i| rel.rows.patch_row.value(i).to_string())
         .collect();
-    Err(Error::chunk(format!(
-        "{} patch(es) lack the {dim_label} {}{detail} (patch rows [{}]...). Pass \
-         on_missing_dim='drop' to exclude them.",
+    let (name, rows) = (py_repr(&read.name), rows.join(", "));
+    Err(err!(
+        Chunk,
+        LACKING,
         bad.len(),
-        py_repr(&read.name),
-        rows.join(", ")
-    )))
+        dim_label,
+        name,
+        detail,
+        rows
+    ))
 }
 
 /// The rows' envelopes along `name`, where each counts its samples from,

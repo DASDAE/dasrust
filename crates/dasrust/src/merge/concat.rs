@@ -22,6 +22,7 @@ use super::groups::lone_labels;
 use super::options::Conflict;
 use super::output::{alike_units, ridden, same, trimmed};
 use super::plan::{KINDS, Table};
+use super::words::own;
 use super::{attrs, grid};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
@@ -92,7 +93,7 @@ pub(super) fn planned(
     if let Some(why) = units.declined {
         return Err(Error::unmerged(why));
     }
-    let plan = plan?;
+    let plan = plan.map_err(|e| own(e, &over.working))?;
     if plan.outputs.iter().any(|output| output.new_dim) {
         return Err(Error::NeedsDascore {
             why: "a concatenation along a new dimension is made only by dascore".into(),

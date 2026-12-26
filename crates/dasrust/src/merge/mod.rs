@@ -17,6 +17,7 @@ mod options;
 mod output;
 mod plan;
 mod windows;
+mod words;
 
 pub use concat::Concatenate;
 pub use options::{Conflict, Merge, Missing, Tolerance};

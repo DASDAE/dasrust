@@ -20,6 +20,7 @@ use super::report::{LabelKind, Tolerances, adopt, cell_labels};
 use super::seams::{self, SeamInput};
 use crate::coords::float_grid::{FloatGrid, FloatTerms};
 use crate::coords::lattice::Label;
+use crate::err;
 use crate::error::{Arg, Category, Error, Kind, Result, Warning, escape};
 use crate::relation::defs::Bound;
 use crate::relation::defs::Terms;
@@ -808,6 +809,18 @@ pub fn combined(names: &[Arc<str>]) -> Arc<str> {
     }
 }
 
+/// The refusal of windows that no stretch fills, by the dimension, the
+/// longest stretch, the length asked for and its unit.
+pub const TOO_SHORT: &str = "Could not chunk. The longest contiguous segment along {} is {}, \
+    shorter than the requested chunk value of {}{}. Use a smaller chunk value, a larger \
+    tolerance to join segments separated by gaps, or keep_partial=True to keep the short segments.";
+
+/// That of aligned windows, by the dimension, the length and its unit.
+pub const UNALIGNED: &str = "Could not chunk. No contiguous segment along {} holds a whole \
+    window of {}{} that starts at a multiple of the windows' distance (align). Use a smaller \
+    chunk value, a larger tolerance to join segments separated by gaps, or keep_partial=True to \
+    keep parts of windows.";
+
 /// The refusal when no window holds enough samples.
 fn no_segments<T: Label>(
     planner: &Planner<T>,
@@ -864,25 +877,12 @@ fn no_segments<T: Label>(
         format!("{text} {unit}").trim().to_string()
     };
     // the request as the caller gave it, or in seconds along time
-    let (requested, given) = if time { ("{} s", 1) } else { ("{}", 0) };
-    if args.align {
-        let template = format!(
-            "Could not chunk. No contiguous segment along {} holds a whole window of {requested} \
-             that starts at a multiple of the windows' distance (align). Use a smaller chunk \
-             value, a larger tolerance to join segments separated by gaps, or keep_partial=True \
-             to keep parts of windows.",
-            escape(&py_repr(name)),
-        );
-        return Error::new(Kind::NoOutput, template, vec![Arg::Input(given)]);
+    let (given, unit) = if time { (1, " s") } else { (0, "") };
+    let (name, requested) = (py_repr(name), Arg::Input(given));
+    match args.align {
+        true => err!(NoOutput, UNALIGNED, name, requested, unit),
+        false => err!(NoOutput, TOO_SHORT, name, longest, requested, unit),
     }
-    let template = format!(
-        "Could not chunk. The longest contiguous segment along {} is {}, shorter than the \
-         requested chunk value of {requested}. Use a smaller chunk value, a larger tolerance to \
-         join segments separated by gaps, or keep_partial=True to keep the short segments.",
-        escape(&py_repr(name)),
-        escape(&longest)
-    );
-    Error::new(Kind::NoOutput, template, vec![Arg::Input(given)])
 }
 
 /// One partition's length and overlap, sizes made lengths, and the size

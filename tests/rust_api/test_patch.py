@@ -8,6 +8,7 @@ Each query is one the Rust API states: a range of numbers, times or
 durations, text labels, a glob, or samples.
 """
 
+import re
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -70,6 +71,31 @@ def _assert_same(rust, python, same=np.testing.assert_array_equal):
     for key, value in got["attrs"].items():
         held = dumped[key]
         assert value == held or (value != value and held != held), key
+
+
+# The refusals the Rust API words itself: a part of dascore's words, and how to
+# find its own (docs/deviations.md)
+OWN_WORDS = {
+    # of merges
+    "using the `conflict` argument": 'conflict policy "drop" or|in different units',
+    "on_missing_dim='drop'": 'Set on_missing_dim to "drop"',
+    "keep_partial=True": "or keep_partial to keep parts",
+    "Cant chunk when overlap": "must be less than their length",
+}
+
+
+def _own_words(rust, python):
+    """Whether a refusal is one the Rust API words itself, as it must then."""
+    for theirs, ours in OWN_WORDS.items():
+        if theirs in str(python):
+            assert re.search(ours, str(rust)), (rust, python)
+            return True
+    return False
+
+
+def _assert_words(rust, python):
+    """A refusal has dascore's message, or one of the Rust API's own."""
+    assert _own_words(rust, python) or str(rust) == str(python)
 
 
 def _selected(queries, samples=False):

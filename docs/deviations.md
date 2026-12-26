@@ -842,9 +842,9 @@ Test: `tests/io/test_rows.py::TestDroppedValueSaidOnce`.
 
 ### A member made from its index row describes its file as indexed
 
-A member made from its index row (as above) states what the index read from its file, where dascore's read opens the file each time. Only the stat tells a changed file, as for every lazy read (DAS files are written once; decided 2026-11-24): a file rewritten in place keeping its size, its mtime set back, hands out what its row states until an update reads it again. A file rewritten in place at the same size within one tick of the file system's clock (some milliseconds, two seconds on FAT) states the same times, so it is not seen to have changed since it was indexed, or since a patch was read whose samples are asked for after. The new samples are then read under the old labels, unless the file holds no patch of that key; `Patch::load` right after the read avoids it. A later `read`, or an `update()` once the file's times have moved, finds the new file (#124, #38).
+A member made from its index row (as above) states what the index read from its file, where dascore's read opens the file each time. Only the stat tells a changed file, as for every lazy read (DAS files are written once; decided 2026-11-24): a file rewritten in place keeping its size, its mtime set back, hands out what its row states until an update reads it again. A same-size rewrite can leave the modification time unchanged. An index or a lazy patch may then describe the old file while reading the new samples. Load the patch before rewriting its file. A fresh `read` sees the rewrite; `update()` needs a change in size or modification time (#124, #38).
 
-A directory moved with its index, or mounted elsewhere, lists the `data_id` and `origin_id` made from the old path of its files, also after `update()`, as the index does not record where it was made. The patches handed out have the ids of the new path. The Python package reads their files instead of making them from their rows; removing the index file and indexing again makes both right (#94).
+After a directory moves with its index, `get_contents()` still lists ids made from the old paths, also after `update()`; the patches have the new ones. Building the index again brings them together (#94).
 
 Test: `tests/io/test_rows.py::TestRewrittenInPlace`.
 

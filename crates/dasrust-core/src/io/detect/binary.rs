@@ -44,17 +44,17 @@ pub fn arrow(file: &File) -> D<Answer> {
     }
 }
 
-/// `_detect_mseed_v2_header`, but its codes are any printable text, blank
+/// `_detect_mseed_v2_header`, but its codes are any printable ASCII, blank
 /// or not, as they are read, and its first record may hold no samples.
 fn mseed_v2(h: &[u8]) -> bool {
     if h.len() < 48 || !h[..6].iter().all(u8::is_ascii_digit) {
         return false;
     }
     // the station, and the channel and the network
-    let codes = [&h[8..13], &h[15..20]].concat();
+    let mut codes = h[8..13].iter().chain(&h[15..20]);
     if !b"DRQM".contains(&h[6])
         || !matches!(h[7], 0 | 32)
-        || !codes.iter().all(|c| matches!(c, b' '..=b'~'))
+        || !codes.all(|c| matches!(c, b' '..=b'~'))
     {
         return false;
     }

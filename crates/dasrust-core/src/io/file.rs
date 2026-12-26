@@ -105,6 +105,7 @@ impl File {
         let Ok(raw) = std::fs::File::open(path) else {
             return Ok(None);
         };
+        let now = now();
         let stat = before.unwrap_or_default();
         let identity = identity_of_open(&raw);
         let file = File::of(path, Raw::Disk(raw), stat, identity)?;
@@ -112,7 +113,7 @@ impl File {
             return Err(Decline::new("changed while opened"));
         }
         Ok(file.map(|file| File {
-            settled: settled(stat, identity, now()),
+            settled: settled(stat, identity, now),
             ..file
         }))
     }

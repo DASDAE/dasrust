@@ -261,7 +261,8 @@ pub struct Files(Mutex<Held<Arc<File>>>);
 impl Files {
     /// Hold an open file, in place of any held at its path.
     pub fn hold(&self, file: Arc<File>) {
-        put(&mut locked(&self.0), file);
+        // one let go is closed, and its parse freed, past the lock
+        let _gone = put(&mut locked(&self.0), file);
     }
 
     /// The file held at a path, while it is still the file there, unchanged;
@@ -294,7 +295,9 @@ impl Files {
         if let Some(theirs) = held.get(path).filter(same) {
             return Ok(theirs.clone());
         }
-        put(&mut held, file.clone());
+        let gone = put(&mut held, file.clone());
+        drop(held);
+        drop(gone);
         Ok(file)
     }
 
@@ -303,15 +306,18 @@ impl Files {
     pub fn let_go(&self, file: &Arc<File>) {
         let mut held = locked(&self.0);
         if (held.peek(&file.path)).is_some_and(|held| Arc::ptr_eq(held, file)) {
+            // (the caller's own keeps it past the lock)
             held.remove(&file.path);
         }
     }
 }
 
-fn put(held: &mut Held<Arc<File>>, file: Arc<File>) {
+/// Hold a file where it is settled, in place of any at its path; what is let
+/// go for it.
+fn put(held: &mut Held<Arc<File>>, file: Arc<File>) -> Option<Arc<File>> {
     let path = file.path.clone();
     match file.settled {
-        true => drop(held.put(&path, file)),
+        true => held.put(&path, file),
         false => held.remove(&path),
     }
 }
@@ -479,6 +485,9 @@ impl Natives {
             read.map_err(|why| {
                 if let Some(parses) = self.parses {
                     parses.forget(path);
+                }
+                if let Some(files) = &self.files {
+                    files.let_go(&file);
                 }
                 Failure::Declined(why.0)
             })

@@ -81,8 +81,9 @@ impl<T> Held<T> {
         before.or(gone).map(|(held, _)| held)
     }
 
-    pub fn remove(&mut self, path: &Path) {
-        self.files.remove(path);
+    /// Let go of what is held of a file, for the caller to drop past a lock.
+    pub fn remove(&mut self, path: &Path) -> Option<T> {
+        self.files.remove(path).map(|(held, _)| held)
     }
 }
 

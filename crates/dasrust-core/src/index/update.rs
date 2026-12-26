@@ -267,7 +267,7 @@ fn scopes(root: &Path, paths: &[(String, String)], stored: &[Stored]) -> Result<
 }
 
 /// Whether another update has written a source since this one began, which
-/// found it stored as of `before`, and saw its file at a later time.
+/// found it stored as of `before`, and saw its file at a later time, or longer.
 fn overtaken(conn: &Connection, source: &Source, before: Option<(i64, i64)>) -> Result<bool> {
     let mut stmt = conn.prepare_cached(
         "SELECT mtime_ns, size_bytes FROM sources WHERE base_uri = '' AND source_path = ?",
@@ -275,7 +275,7 @@ fn overtaken(conn: &Connection, source: &Source, before: Option<(i64, i64)>) -> 
     let now = stmt.query_row([&source.path], |row| Ok((row.get(0)?, row.get(1)?)));
     let now: Option<(Option<i64>, Option<i64>)> = now.optional()?;
     let now = now.and_then(|(mtime, size)| mtime.zip(size));
-    Ok(now != before && now.map(|(mtime, _)| mtime) > source.mtime_ns)
+    Ok(now != before && now > source.mtime_ns.zip(source.size_bytes))
 }
 
 /// Write records with their attr units planned, again where another

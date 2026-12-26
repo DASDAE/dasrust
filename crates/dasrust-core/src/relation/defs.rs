@@ -366,8 +366,13 @@ mod of_coords {
             })
         }
 
-        /// The definition a text coordinate states.
+        /// The definition a text coordinate states, "None" for the ends of
+        /// no labels, as dascore's index does.
         pub fn of_text(coord: &StringCoord) -> Def {
+            let end = |at: Option<usize>| {
+                let text = at.map_or("None".into(), |i| coord.text(i));
+                Some(Bound::Str(Arc::from(text)))
+            };
             Def {
                 key: Arc::from(format!("fp:{}", coord.data_id())),
                 family: Family::Str,
@@ -375,8 +380,8 @@ mod of_coords {
                 len: Some(coord.shape().first().copied().unwrap_or(1) as i64),
                 units: None,
                 exact: false,
-                min: coord.min().map(|i| Bound::Str(Arc::from(coord.text(i)))),
-                max: coord.max().map(|i| Bound::Str(Arc::from(coord.text(i)))),
+                min: end(coord.min()),
+                max: end(coord.max()),
                 step: None,
                 terms: None,
                 float: None,

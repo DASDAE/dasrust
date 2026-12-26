@@ -23,6 +23,7 @@ WHERE = ("memory", "directory", "union")
 # Two patches along t: one station throughout, and three along x.
 ALONE = {"x": [0.0, 1.0], "s": "BB", "c": "ZZ"}
 SEVERAL = {"x": [0.0, 1.0, 2.0], "s": ["AA", "BC", "D"], "c": "ZZ"}
+EMPTY = {"x": [], "s": "BB", "c": "ZZ"}
 
 
 def _patches(*specs, n=4):
@@ -114,6 +115,17 @@ class TestSelected:
 
         def run(dc):
             spool = label_spool(dc, _patches(ALONE, SEVERAL), where, tmp_path)
+            return _loaded(spool.select(s=labels))
+
+        both(run)
+
+    @pytest.mark.parametrize("where", WHERE)
+    @pytest.mark.parametrize("labels", ["BB", ["BB"], [], "", re.compile("B"), "*"])
+    def test_no_labels(self, tmp_path, labels, where):
+        """A patch without samples holds none of the labels asked for."""
+
+        def run(dc):
+            spool = label_spool(dc, _patches(ALONE, EMPTY), where, tmp_path)
             return _loaded(spool.select(s=labels))
 
         both(run)

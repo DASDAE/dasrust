@@ -108,6 +108,7 @@ fn each(
     host: &mut Plain<'_>,
 ) -> CoreResult<Vec<(Vec<usize>, Plan)>> {
     let alone = groups.len() == 1;
+    let named = (host.options.group.as_deref(), over.columns.as_slice());
     let (mut plans, mut fed) = (vec![], Ok(()));
     for rows in groups {
         let rel = match alone {
@@ -122,8 +123,8 @@ fn each(
             ..*args
         };
         let plan = chunk::plan(&rel, &over.columns, &args, host, &mut false);
-        let named = |e| host.windows.iter().fold(e, |e, w| w.named(e));
-        match plan.map_err(|e| own(named(e), &rel)) {
+        let said = |e| host.windows.iter().fold(e, |e, w| w.named(e));
+        match plan.map_err(|e| own(said(e), &rel, named)) {
             Err(none) if none.kind == Kind::NoOutput => fed = fed.and(Err(none)),
             plan => plans.push((rows, plan?)),
         }

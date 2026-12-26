@@ -10,23 +10,39 @@ use dasrust_core::plan::chunk::{TOO_SHORT, UNALIGNED};
 use dasrust_core::plan::framing::present;
 use dasrust_core::plan::police::CONFLICT;
 use dasrust_core::relation::Relation;
-use dasrust_core::values::text::py_repr;
+use dasrust_core::values::text::{py_list, py_repr};
+
+use super::plan::KINDS;
 
 /// The refusal of a plan of these rows, reworded where it names what only
-/// Python has.
-pub(super) fn own(error: Error, rel: &Relation) -> Error {
+/// Python has. The rows are grouped by the names `given`, or by the usual
+/// ones, those that are `columns` of their frame.
+pub(super) fn own(
+    error: Error,
+    rel: &Relation,
+    (given, columns): (Option<&[String]>, &[String]),
+) -> Error {
     let said: Vec<String> = error.args.iter().map(|arg| arg.text(false)).collect();
     let said: Vec<&str> = said.iter().map(String::as_str).collect();
+    // names given replace the usual ones, so the advice names all
+    let with = |more: &str| {
+        let usual = |name: &&str| given.is_some() || KINDS.contains(name);
+        let names = given.unwrap_or(columns).iter().map(String::as_str);
+        py_list(&names.filter(usual).chain([more]).collect::<Vec<_>>())
+    };
     let words = match (error.template.as_str(), &said[..]) {
         (CONFLICT, [_, "data_units"]) => format!(
             "Cannot merge patches whose data are in different units: {}. Give them one unit, or \
-             group by data_units to merge those of each apart.",
-            units(rel).join(", ")
+             group by {} to merge those of each unit apart.",
+            units(rel).join(", "),
+            with("data_units")
         ),
         (CONFLICT, [_, name]) => format!(
-            "Cannot merge patches that hold conflicting values of {}. Merge under the conflict \
-             policy \"drop\" or \"keep_first\" to allow them.",
-            py_repr(name)
+            "Cannot merge patches that hold conflicting values of {}. Group by {} to merge those \
+             of each value apart, or merge under the conflict policy \"drop\" or \"keep_first\" to \
+             join them.",
+            py_repr(name),
+            with(name)
         ),
         (LACKING, [count, _, dim, ..]) => format!(
             "Cannot merge along {dim} patches that lack this dimension ({count} of them). Set \

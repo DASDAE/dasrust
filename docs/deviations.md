@@ -413,7 +413,7 @@ Test: `tests/rust_api/test_merge.py::TestRiders::test_units_differing_are_refuse
 
 ### A merge's refusals are said of its options
 
-Where dascore's `chunk` refuses, its message may name an argument to set: `keep_partial=True`, `on_missing_dim='drop'`, the `conflict` argument. The Rust API says the same of the options of `Merge`, and of `Concatenate`. Where the patches hold data in several units, the `conflict` argument would have dascore convert the data of some. The Rust API converts no data, so it names the units there, and says to give the patches one unit or to group by `data_units`. The kinds are those of dascore's exceptions. The Python package keeps dascore's words.
+Where dascore's `chunk` refuses, its message may name an argument to set: `keep_partial=True`, `on_missing_dim='drop'`, the `conflict` argument. The Rust API says the same of the options of `Merge`, and of `Concatenate`. Where the patches hold data in several units, the `conflict` argument would have dascore convert the data of some. The Rust API converts no data, so it names the units there, and says to give the patches one unit or to group by them. Where patches disagree on anything else, it says to group by that or to set another policy. Names to group by replace the usual ones, so the message lists all of them. The kinds are those of dascore's exceptions. The Python package keeps dascore's words.
 
 Tests: `tests/rust_api/test_merge.py::TestDeviations::test_a_refusal_names_the_options`; the comparisons of `tests/rust_api/test_merge.py` and `test_concatenate.py` find such messages by `OWN_WORDS` in `tests/rust_api/test_patch.py`.
 

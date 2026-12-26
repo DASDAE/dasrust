@@ -94,7 +94,8 @@ pub(super) fn planned(
     if let Some(why) = units.declined {
         return Err(Error::unmerged(why));
     }
-    let plan = plan.map_err(|e| own(e, &over.working))?;
+    let named = (options.group.as_deref(), over.columns.as_slice());
+    let plan = plan.map_err(|e| own(e, &over.working, named))?;
     if plan.outputs.iter().any(|output| output.new_dim) {
         return Err(Error::NeedsDascore {
             why: "a concatenation along a new dimension is made only by dascore".into(),

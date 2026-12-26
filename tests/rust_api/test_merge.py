@@ -1322,47 +1322,60 @@ SHORTER = (
     "Use a shorter length, a larger tolerance to join stretches across their gaps, or "
     "keep_partial to keep parts of windows."
 )
+# two stations at the same times
+APART = [_trace(0, 10, tag=tag, data_units="m/s") for tag in "AB"]
+# the patches and options, what is said, and what each way out gives
 REFUSED = {
     "conflict": (
-        [_trace(0, 10, gain=1.0), _trace(10, 10, gain=2.0)],
+        [*APART, _trace(10, 10, tag="A", data_units="m/s", gain=2.0)],
         {},
-        "Cannot merge patches that hold conflicting values of 'gain'. Merge under "
-        'the conflict policy "drop" or "keep_first" to allow them.',
-        {"conflict": "drop"},
+        "Cannot merge patches that hold conflicting values of 'gain'. Group by "
+        "['tag', 'gain'] to merge those of each value apart, or merge under the "
+        'conflict policy "drop" or "keep_first" to join them.',
+        [({"group": ["tag", "gain"]}, 3), ({"conflict": "drop"}, 2)],
+    ),
+    "conflict of names given": (
+        APART,
+        {"group": ["data_units"]},
+        "Cannot merge patches that hold conflicting values of 'tag'. Group by "
+        "['data_units', 'tag'] to merge those of each value apart, or merge under the "
+        'conflict policy "drop" or "keep_first" to join them.',
+        [({"group": ["data_units", "tag"]}, 2)],
     ),
     "units": (
-        [_trace(k, 10, data_units=u) for k, u in ((0, "m/s"), (10, "Pa"), (20, None))],
+        [*APART, _trace(10, 10, tag="A"), _trace(20, 10, tag="A", data_units="Pa")],
         {},
-        "Cannot merge patches whose data are in different units: 'm / s', 'Pa', none. "
-        "Give them one unit, or group by data_units to merge those of each apart.",
-        {"group": "data_units"},
+        "Cannot merge patches whose data are in different units: 'm / s', none, 'Pa'. "
+        "Give them one unit, or group by ['tag', 'data_units'] to merge those of each "
+        "unit apart.",
+        [({"group": ["tag", "data_units"]}, 4)],
     ),
     "dimension": (
         [_trace(0, 10), _along(0, 5, "m")],
         {},
         "Cannot merge along 'time' patches that lack this dimension (1 of them). Set "
         'on_missing_dim to "drop" to leave them out.',
-        {"on_missing_dim": "drop"},
+        [({"on_missing_dim": "drop"}, 1)],
     ),
     "length": (
         [_trace(0, 10), _trace(50, 20)],
         {"length": 1.0},
         "No stretch of patches along 'time' is as long as a window of 1.0 s. "
         + SHORTER,
-        {"keep_partial": True},
+        [({"keep_partial": True}, 2)],
     ),
     "align": (
         [_trace(50, 120)],
         {"length": 1.0, "align": True},
         "No stretch of patches along 'time' holds a whole window of 1.0 s that starts "
         "at a multiple of the windows' distance (align). " + SHORTER,
-        {"length": 0.5},
+        [({"length": 0.5}, 2)],
     ),
     "overlap": (
         [_trace(0, 100)],
         {"length": 0.1, "overlap": 0.1},
         "The overlap of windows must be less than their length.",
-        {"overlap": 0.05},
+        [({"overlap": 0.05}, 19)],
     ),
 }
 
@@ -1429,9 +1442,9 @@ class TestDeviations:
     @pytest.mark.parametrize("case", list(REFUSED))
     def test_a_refusal_names_the_options(self, case):
         """What dascore advises by the arguments of `chunk` the Rust API says by
-        the options of a merge, and the way out that it names is one.
+        the options of a merge, and each way out that it names is one.
         """
-        patches, options, said, way = REFUSED[case]
+        patches, options, said, ways = REFUSED[case]
         merge = lambda **given: RUST.spool(  # noqa: E731
             patches, [], after=[("merge", "time", options | given)]
         )
@@ -1444,7 +1457,7 @@ class TestDeviations:
                 lambda: dasrust.spool(patches).chunk(time=length, **asked)
             )
             assert type(python) is type(refused)
-        assert merge(**way)[0] > 0
+        assert [merge(**way)[0] for way, _ in ways] == [count for _, count in ways]
 
     def test_a_conflict_is_refused_beside_another_group(self):
         """Members that disagree are refused, which another group's patch

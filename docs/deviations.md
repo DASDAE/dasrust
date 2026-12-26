@@ -1064,11 +1064,11 @@ dasrust names them as dascore does since DASDAE/dascore#1867: the dimensions are
 
 ### A MiniSEED step is the one its file states
 
-dascore steps a MiniSEED trace by the decimal Python writes its rate as, `1 / Fraction(str(rate))`, so 1/60 Hz is 8333333333333333/500000000000000000 Hz. Its grids have no room for so many digits: past some thousands of samples, 1,106 at 1/60 Hz and 2,767 at 1/3 Hz, a read of the file raises ("A grid of 1440 samples with step … exceeds the datetime64[ns] range."), whatever else the file holds, and a spool of fewer raises as it is indexed ("Python int too large to convert to SQLite INTEGER"). dasrust steps by the rate as the record states it:
+After 1.0.0b1 dascore steps a MiniSEED trace by the simple fraction its rate, a double, is the nearest to (terms up to 100,000), as 1/60 Hz is, or by the decimal Python writes the rate as (DASDAE/dascore#1915). Such a decimal may have more digits than its grids have room for: with enough samples a read of the file raises ("A grid of 3600 samples with step … exceeds the datetime64[ns] range."), whatever else the file holds, and a spool of fewer raises as it is indexed ("Python int too large to convert to SQLite INTEGER"). dasrust steps by the rate as the record states it:
 
-- the fraction a version 2 record's factor and multiplier make (-60 and -1), where a blockette 100 does not state another to single precision;
-- else the simple fraction the float stated is the nearest to (terms up to 100,000), or its decimal, in single precision for a blockette 100 (99.967 Hz, not 99.96700286865234), as dascore's SAC reader takes a step;
-- for a version 3 record below 1 Hz, which states its period, that of the period (100.003 s).
+- the fraction a version 2 record's factor and multiplier make (-600 and -1000), where a blockette 100 does not state another to single precision;
+- else that simple fraction, or the decimal, in single precision for a blockette 100 (99.967 Hz, not 99.96700286865234), as dascore's SAC reader takes a step;
+- for a version 3 record below 1 Hz, which states its period, that of the period (100.003 s), where dascore takes the rate it makes.
 
 Where that has too many digits for a grid, as 99.99923456789012 Hz has, it steps by a fraction near it, of a denominator up to 10^8 in nanoseconds where that will do, so that files of the rate can be joined. It is less than a nanosecond off by the last sample; a label, which is the whole nanosecond before its time, may then be the one beside. So these files are read and indexed.
 
@@ -1091,7 +1091,7 @@ Of 87,000 recordings in files of seismic networks, 21 had the second kind. A rec
 
 The rows of a patch share all it states once. Recordings of two steps or sample types are in patches of their own: a station that keeps the rate it states is not given a step fitted to another's clock, and one of integers stays so beside one of floats, where dascore makes doubles of both. The attr `mseed_publication_version` is there where every record agrees, where dascore has the first one's.
 
-Nor does a patch have a channel twice. Where a file holds a channel twice over the same time, as one made of overlapping windows of events does, the second recording is in a patch of its own, whose key ends in `#1` (the third's in `#2`), in the order the file ends them, and `chunk` joins the two as it joins any overlap, where their patches hold the same channels; in a file of several stations, select the station first. dascore gives the channel two rows of one patch, which then joins only with patches that hold it twice as well (DASDAE/dascore#1864).
+Nor does a patch have a channel twice. Where a file holds a channel twice over the same time, as one made of overlapping windows of events does, the second recording is in a patch of its own, whose key ends in `#1` (the third's in `#2`), in the order the file ends them, and `chunk` joins the two as it joins any overlap, where their patches hold the same channels; in a file of several stations, select the station first. So does dascore after 1.0.0b1 (DASDAE/dascore#1885), whose keys end in `:1` and `:2` there.
 
 Files are never joined by a read: that is `chunk`'s, within its tolerance. It joins the files of a drifting recording as it joins dascore's patches of them, with no sample lost, and labels within 0.4 of a sample where the files drift alike. Two files that drift in opposite directions by 0.6 of a sample each were the worst measured, 0.59 of a sample off at their seam.
 

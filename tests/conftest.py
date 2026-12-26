@@ -18,7 +18,7 @@ the ids made of them compare, but in a test that uses `dascores_keys`
 import hashlib
 import json
 from collections import Counter
-from fractions import Fraction
+from dataclasses import replace
 
 import pytest
 from dascore.io.mseed import core as mseed
@@ -30,14 +30,14 @@ import boundary
 SEEDS = {"seed": (2_000, 100_000), "spool_seed": (1_000, 2_000)}
 
 DASCORES_KEY = mseed._source_patch_key
-GROUPS = mseed._group_segments
+GROUPS = mseed._get_mseed_groups
 
 
-def _with_rows(*args):
+def _with_rows(segments):
     """The groups of dascore, each with its first row's sample type and a
     digest of its rows' source ids.
     """
-    for group, rows in GROUPS(*args):
+    for group, rows in GROUPS(segments):
         ids = "\0".join(row.source_id for row in rows).encode()
         digest = hashlib.blake2b(ids, digest_size=16).hexdigest()[:16]
         object.__setattr__(group, "kind", rows[0].sample_type)
@@ -47,19 +47,20 @@ def _with_rows(*args):
 
 def _as_the_kernel(group):
     """The key dascore gives a group, its sample type, its step in
-    nanoseconds and the digest of its rows.
+    nanoseconds, the digest of its rows and, as `#1`, which recording of its
+    sources it holds past the first.
     """
     if not group.sample_rate:
         return DASCORES_KEY(group)
-    step = 10**9 / Fraction(str(group.sample_rate))
-    step = step.limit_denominator(10**8)
-    key = f"{DASCORES_KEY(group)}:{group.kind}"
-    return f"{key}@{step.numerator}/{step.denominator}:{group.rows}"
+    step = mseed_utils._step_ns(group.sample_rate).limit_denominator(10**8)
+    key = f"{DASCORES_KEY(replace(group, repeat=0))}:{group.kind}"
+    key = f"{key}@{step.numerator}/{step.denominator}:{group.rows}"
+    return f"{key}#{group.repeat}" if group.repeat else key
 
 
 for module in (mseed, mseed_utils):
     module._source_patch_key = _as_the_kernel
-    module._group_segments = _with_rows
+    module._get_mseed_groups = _with_rows
 
 
 @pytest.fixture

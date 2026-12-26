@@ -783,15 +783,15 @@ def grid(rate, count, start=START):
 
 
 class TestRates:
-    """Steps as files state their rates, where dascore counts them by the
-    decimal of the rate's double.
+    """Steps as files state their rates, where dascore counts those that are
+    no simple fraction by the decimal of the rate's double.
     """
 
     @pytest.mark.parametrize("version", [2, 3])
     @pytest.mark.parametrize("rate", THIRDS + DECIMALS, ids=str)
     def test_read(self, tmp_path, rate, version):
-        """The step is the rate's, and every sample at its time in the one
-        patch of the recording; the file is spooled.
+        """The step is the rate's, as dascore's is, and every sample at its
+        time in the one patch of the recording; the file is spooled.
         """
         count = 5_000
         raw = station("A", rate=float(rate), count=count, version=version)
@@ -801,7 +801,8 @@ class TestRates:
         (patch,) = patches
         # a ratio near the rate drifts from it by the samples' count
         stated = RATIOS.get(rate, rate) if version == 2 else rate
-        assert patch.get_coord("time").step_exact == 1 / stated
+        steps = [x.get_coord("time").step_exact for x in (patch, dascore.read(path)[0])]
+        assert steps == [1 / stated] * 2
         np.testing.assert_array_equal(patch.data[0], samples("steim2", count))
         off = np.abs(patch.get_array("time") - grid(stated, count))
         assert off.max().astype("int64") <= 1
@@ -850,15 +851,13 @@ class TestRates:
 
     @pytest.mark.parametrize("version", [2, 3])
     def test_beside_others(self, tmp_path, version):
-        """A channel of one sample a minute leaves a file's others read."""
+        """A channel of one sample a minute is read beside a file's others."""
         raw = station("A", count=3_000, version=version)
         raw += station("B", count=3_000, version=version, rate=-60.0)
         path = write(tmp_path / "x.mseed", raw)
         spool = dasrust.spool(path)
         steps = {p.get_coord("time").step_exact for p in spool}
         assert (len(spool), steps) == (2, {Fraction(1, 100), Fraction(60)})
-        with pytest.raises(Exception, match="exceeds the datetime64"):
-            dascore.read(path)
 
     @pytest.mark.parametrize("rate", ["99.967", "142.857", "33.333", "39.99995"])
     def test_single_precision(self, tmp_path, rate):
@@ -1056,7 +1055,7 @@ class TestRecordings:
 
     def test_a_channel_held_twice(self, tmp_path):
         """Each patch has a channel once, so a merge joins what a file holds
-        twice, where dascore's patch has the channel in two rows.
+        twice.
         """
 
         def stations(patches):
@@ -1064,7 +1063,7 @@ class TestRecordings:
 
         one, two = (station(name, count=100, seed=k) for k, name in enumerate("AB"))
         path = write(tmp_path / "x.mseed", one + one)
-        assert stations(dascore.read(path)) == [["A", "A"]]
+        both(lambda dc: list(dc.read(path)))
         spool = dasrust.spool(path)
         first, second = spool
         assert stations(spool) == [["A"], ["A"]]
@@ -1073,7 +1072,7 @@ class TestRecordings:
         np.testing.assert_array_equal(merged.data, first.data)
 
         path = write(tmp_path / "y.mseed", one + two + two + two)
-        assert stations(dascore.read(path)) == [["A", "B", "B", "B"]]
+        both(lambda dc: list(dc.read(path)))
         assert stations(dasrust.read(path)) == [["A", "B"], ["B"], ["B"]]
         keys = [x.source_patch_key for x in dasrust.scan(path)]
         pair, *alone = (key.partition("#") for key in keys)

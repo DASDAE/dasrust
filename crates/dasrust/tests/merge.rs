@@ -1147,6 +1147,30 @@ fn a_bound_loses_no_sample() {
     assert_eq!((sizes, off), (vec![100, 100], vec![0, 0]));
 }
 
+/// Northings a metre apart, which float32 holds to half a metre in the
+/// millions, merge as they are: no label passes for the next.
+#[test]
+fn float32_labels_in_the_millions_merge_as_they_are() {
+    let line = |dim: &str, start: usize| {
+        let labels: Vec<f32> = (start..start + 10).map(|k| k as f32).collect();
+        let coords = vec![(dim, None, array(&labels, &[10], None).unwrap())];
+        let data = (start..start + 10).map(|k| k as f64).collect();
+        let data = Data::from_vec(data, vec![10]).unwrap();
+        Patch::new(data, manager(&[dim], coords).unwrap(), Attrs::new()).unwrap()
+    };
+    for (dim, start) in [("y", 10_000), ("y", 5_000_000), ("time", 5_000_000)] {
+        for (second, sizes) in [(8, vec![[18]]), (10, vec![[20]]), (12, vec![[10], [10]])] {
+            let out = merge(&[line(dim, start), line(dim, start + second)], dim).unwrap();
+            assert_eq!(shapes(&out), sizes, "{dim} from {start}, then {second} on");
+            for patch in &out {
+                let labels = coordinate(patch.coords(), dim).unwrap().labels().unwrap();
+                let held: Vec<f64> = patch.view::<f64>().unwrap().iter().copied().collect();
+                assert_eq!(labels, Some(Labels::Float(held)));
+            }
+        }
+    }
+}
+
 /// Along a cable a tolerance joins no other spacing, and bridges a gap only
 /// where `max_drift` allows what that moves.
 #[test]

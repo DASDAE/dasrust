@@ -3,7 +3,7 @@
 //! trim, and the stretches the rows form.
 
 use super::grids::steps_within;
-use crate::coords::lattice::{Label, Lattice, precision, precision_of};
+use crate::coords::lattice::{Label, Lattice, precision_of};
 use crate::coords::numbers::{fmax, fmin, nan_to_num, np_max};
 use crate::error::Result;
 use crate::values::exact::rint;
@@ -81,7 +81,8 @@ pub struct SeamInput<'a, T> {
     pub tolerance: &'a [Option<Tolerance>],
     pub max_shift: f64,
     /// The most steps one grid over a whole stretch may move a label; None
-    /// for any number.
+    /// for any number, and for labels known as dascore knows them
+    /// (`precision_of`).
     pub max_drift: Option<f64>,
 }
 
@@ -218,15 +219,14 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
     }
     let ticks = T::TICKS;
     let max_shift = input.max_shift;
+    let bounded = input.max_drift.is_some();
+    // any number of steps parts no row
+    let max_drift = input.max_drift.filter(|most| most.is_finite());
     let seam_step: Vec<f64> = owner.iter().map(|&o| own_o[o]).collect();
     let prec: Vec<f64> = (0..n)
         .map(|i| {
-            precision(
-                seam_step[i],
-                narrow_o[i] || narrow_o[owner[i]],
-                reach[i],
-                first[i],
-            )
+            let narrow = narrow_o[i] || narrow_o[owner[i]];
+            precision_of(ticks, seam_step[i], narrow, (reach[i], first[i]), bounded)
         })
         .collect();
     let stepless: Vec<bool> = own_o.iter().map(|x| x.is_nan()).collect();
@@ -252,7 +252,7 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
     let twice: Vec<f64> = (0..n)
         .map(|i| behind[i] + nan_to_num(max_shift * seam_step[i] + prec[i]))
         .collect();
-    let apart = match input.max_drift {
+    let apart = match max_drift {
         Some(_) => lat.own_label_at(&twice, &order, &forward, &first, &own_o, true, true)?,
         None => vec![],
     };
@@ -283,9 +283,9 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
             low,
             last: last[i],
             own: own_o[i],
-            prec: precision_of(ticks, own_o[i], narrow_o[i], low, last[i]),
+            prec: precision_of(ticks, own_o[i], narrow_o[i], (low, last[i]), bounded),
         };
-        let longer = (input.max_drift).map(|most| even.with(&row(eff[i]), most));
+        let longer = max_drift.map(|most| even.with(&row(eff[i]), most));
         let drifted = joins && longer.is_some_and(|even| !even.fits());
         if drifted {
             (joins, by_tolerance) = (false, false);
@@ -317,7 +317,7 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
         if opens {
             stretch += 1;
         }
-        if let (true, Some(most), Some(longer)) = (keep[i], input.max_drift, longer) {
+        if let (true, Some(most), Some(longer)) = (keep[i], max_drift, longer) {
             even = match opens {
                 true => Even::of(low).with(&row(low), most),
                 false => longer,

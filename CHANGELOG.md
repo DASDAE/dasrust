@@ -143,6 +143,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: patches of one channel merge, and concatenate, whether their channel states a step or not (#76). Where some files held other stations too, and a selection kept one, its patches stayed in pieces without a word, as a channel cut from several keeps their spacing. The Python package does as dascore's.
 - Fixed: a selection from an empty spool is an empty spool, whatever names it asks for (#66), and so is a merge or a concatenation by names to group by. It was refused with the message for a misspelt name, so a loop over days or stations stopped at the first one with no data. A spool with patches refuses a misspelt name as before. The Python package does as dascore's.
 - The refusals of `Spool::merge` and `concatenate` name the options of `Merge` and `Concatenate`, where they named arguments that only Python has, as `keep_partial=True`. Where the patches hold data in several units, the refusal names the units: the option it advised was no help there.
+- Fixed: labels in the millions held as float32, as northings in metres, merge as they do in float64 (#120). A sample that two patches held came out twice, and a gap of a sample or two was closed, its labels moved by as much. The Python package does as dascore's.
 
 ## [0.0.1] - 2026-12-19
 

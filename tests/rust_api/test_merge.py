@@ -89,6 +89,12 @@ def _floats(start, count, step=0.25):
     return dasrust.Patch(data=data, coords=coords, dims=("channel", "time"))
 
 
+def _floats_at(labels, dtype):
+    """A patch along `x` whose samples are its labels, held as `dtype`."""
+    coords = {"x": np.asarray(labels, dtype)}
+    return dasrust.Patch(data=labels, coords=coords, dims=("x",))
+
+
 def _irregular(start, count):
     """A `(channel, time)` patch of times 10 and 11 ms apart in turn."""
     steps = np.full(count - 1, 10) + np.arange(1, count) % 2
@@ -1372,6 +1378,27 @@ class TestDeviations:
         assert out["coords"]["time"]["data_id"] == joined.get_coord("time").data_id
         first = apart[0].get_coord("channel")
         assert out["coords"]["channel"]["data_id"] == first.data_id
+
+    @pytest.mark.parametrize("second", [8, 12])
+    def test_float32_labels_in_the_millions(self, second):
+        """Labels 1 m apart, which float32 holds to 0.5 m there. dascore allows
+        them four units in the last place, two steps: samples that both patches
+        hold come out twice, and a gap of two samples is closed.
+        """
+
+        def merged(merge, dtype):
+            starts = (5_000_000, 5_000_000 + second)
+            held = [np.arange(start, start + 10.0) for start in starts]
+            return merge([_floats_at(labels, dtype) for labels in held], "x")
+
+        wanted = [patch.data for patch in merged(_python, "f8")]
+        assert [len(data) for data in wanted] == ([18] if second == 8 else [10, 10])
+        (python,) = merged(_python, "f4")
+        assert np.abs(python.get_array("x") - python.data).max() == 2
+        rust = merged(_rust, "f4")
+        for got, data in zip(rust, wanted, strict=True):
+            np.testing.assert_array_equal(got["data"], data)
+            np.testing.assert_array_equal(got["coords"]["x"]["values"], data)
 
     @pytest.mark.parametrize("case", list(REFUSED))
     def test_a_refusal_names_the_options(self, case):

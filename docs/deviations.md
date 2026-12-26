@@ -360,9 +360,14 @@ As in dascore, with a bound and without:
 
 - A joined member drops its first sample if that lies 0.2 to 0.28 steps past the end before it and its steps are some per cents smaller; under a wider `tolerance`, also if it lies further.
 - A second merge can drop a sample where steps differ by per cents, as it goes by the labels that the first one moved. Merge all pieces in one call.
-- float32 labels are known to four units in their last place. At 65 km and 0.25 m a channel these are an eighth of a step, so a member's first sample is dropped up to 0.33 steps past the end before it. In the millions they may be whole steps: samples that two patches hold may come out twice, and labels be moved by a step or more.
 
 Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch`, `::a_max_drift_holds_for_any_members`, `::sections_of_other_spacings_stay_apart`, `::merging_again_keeps_every_channel_once`, `::channels_held_twice_are_kept_once_where_spacings_differ`, `::a_bound_loses_no_sample` and `::a_tolerance_needs_a_max_drift_along_a_cable`; `crates/dasrust/tests/merge_random.rs`.
+
+### A merge tells float32 labels in the millions apart
+
+A float label is known to four units in its last place, for what rounding did to it. In the millions these are whole steps in float32: of northings 1 m apart at 5,000,000, `chunk` keeps the samples that two patches hold twice, and closes a gap of two samples, the labels past it moved by two steps (#120). In a merge of the Rust API a label is known to a tenth of a step at the least, so labels that float32 holds as they are merge as in float64. At 70 km and 0.25 m a channel four units are an eighth of a step, and the seams of such a cable join up to 0.3 steps off, where dascore allows 0.33. Labels that float32 rounds by more than that, as 0.3 m apart at 3,000,000, may stay in pieces. Where it holds several labels as one, as 0.25 m apart at 5,000,000, a sample that two patches hold may come out twice, though `chunk` keeps it once. The Python package does as dascore does.
+
+Tests: `tests/rust_api/test_merge.py::TestDeviations::test_float32_labels_in_the_millions` and `crates/dasrust/tests/merge.rs::float32_labels_in_the_millions_merge_as_they_are`.
 
 ### Windows may start at whole multiples of their distance
 

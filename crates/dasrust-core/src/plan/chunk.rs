@@ -43,8 +43,9 @@ pub struct Args<'a> {
     pub group: Option<&'a [String]>,
     pub kind_names: &'a [String],
     /// The most steps a stretch's grid may move a label of its rows, over
-    /// the whole of it; None, as dascore plans, for any number. A fill
-    /// moves by its first row's grid, whatever it says.
+    /// the whole of it; None, as dascore plans, for any number, and for
+    /// labels known as dascore knows them (`precision_of`). A fill moves by
+    /// its first row's grid, whatever it says.
     pub max_drift: Option<f64>,
     pub sampling_tolerance: f64,
     pub raise_missing: bool,

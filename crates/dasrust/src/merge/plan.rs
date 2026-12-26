@@ -73,7 +73,7 @@ pub(crate) fn planned(
         conflict: options.conflict,
         group: Some(&[]),
         kind_names: &[],
-        max_drift: options.drift(dim),
+        max_drift: Some(options.drift(dim)),
         sampling_tolerance: SAMPLING_TOLERANCE,
         raise_missing: options.raise_missing,
         origins: &[],

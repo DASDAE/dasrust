@@ -243,10 +243,14 @@ pub(crate) struct Resolved {
 }
 
 impl Resolved {
-    /// The most steps a label may be moved along `dim`, None for any number.
-    pub fn drift(&self, dim: &str) -> Option<f64> {
-        let still = self.max_shift.unwrap_or(MAX_SHIFT.0);
-        self.max_drift.or((dim != "time").then_some(still))
+    /// The most steps a label may be moved along `dim`: along `time` any
+    /// number.
+    pub fn drift(&self, dim: &str) -> f64 {
+        let default = match dim {
+            "time" => f64::INFINITY,
+            _ => self.max_shift.unwrap_or(MAX_SHIFT.0),
+        };
+        self.max_drift.unwrap_or(default)
     }
 
     /// The tolerance and `max_shift`, refused where dascore refuses them

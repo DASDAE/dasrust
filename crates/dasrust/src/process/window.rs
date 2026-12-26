@@ -27,7 +27,10 @@ fn spanned(
     let coord = coords.coord(dim)?;
     let count = match counted {
         true if !centred && matches!(number, Num::Float(_)) => {
-            let message = "When samples==True values must be integers.";
+            let message = format!(
+                "A window in samples is a whole number of them, not {}.",
+                amount.shown()
+            );
             return Err(refused(Kind::Parameter, message));
         }
         true => match number {
@@ -45,8 +48,7 @@ fn spanned(
     let length = coord.length()? as i128;
     if count > length && !(counted && centred) {
         let message = format!(
-            "value of {} with samples={count} results in a window larger than coordinate \
-             length of {length}.",
+            "A window of {} along {dim} holds {count} samples, more than the {length} there are.",
             amount.shown()
         );
         return Err(refused(Kind::Parameter, message));
@@ -61,7 +63,7 @@ pub(super) fn too_small(dim: &str, count: i128, least: i128, step: Option<String
         None => "Try increasing its value.".to_string(),
         Some(step) => format!(
             "The value is in the units of {dim}, which is sampled every {step}; increase it, or \
-             use samples=True to give the window in samples."
+             give the window in samples."
         ),
     };
     let message = format!(

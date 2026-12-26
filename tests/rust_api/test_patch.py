@@ -8,6 +8,7 @@ Each query is one the Rust API states: a range of numbers, times or
 durations, text labels, a glob, or samples.
 """
 
+import re
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -70,6 +71,63 @@ def _assert_same(rust, python, same=np.testing.assert_array_equal):
     for key, value in got["attrs"].items():
         held = dumped[key]
         assert value == held or (value != value and held != held), key
+
+
+# The refusals the Rust API words itself: a part of dascore's words, and how to
+# find its own (docs/deviations.md, "Refusals name what the Rust API has")
+OWN_WORDS = {
+    # of processing
+    "must be passed as a tuple of the form": "so say along which one its labels lie",
+    "Scipy decimation failed": "^decimate: ",
+    "dimension name in args or kwargs": "The patch has the dimensions",
+    "input dimensions are not found in the patch": "The patch has the dimensions",
+    "is not in patch dimensions": "The patch has the dimensions",
+    "is not evenly sampled as required by": "is not evenly sampled as required by",
+    "is not sorted as required by _get_dx": "is not sorted. Put the samples in",
+    "to use get_next_index": "finds its sources along rising labels",
+    "did not contain a loop with": "holds numbers, and a time finds no source",
+    "must be at least a 2D patch": "takes a patch of two dimensions",
+    "dft cannot transform": "cannot transform",
+    "x must be real": "takes real samples, and these are complex",
+    "x must be a real": "takes real samples, and these are complex",
+    "only one real axis allowed": "both hold the frequencies from zero up",
+    "Only dft(output='FFT') can be": "inverts the complex spectrum that dft gives",
+    # (a notch at 0 is refused whatever the length)
+    "greater than padlen": "samples, and the filter needs at least|is not stable",
+    "Filter not stable due to": "The filter is not stable",
+    "requires at least one filter limit": "pass_filter needs a limit",
+    "Low filter param must be": "The low limit of a filter, .*, must be below",
+    "filter critical frequencies must be": "must lie above 0 and below half",
+    "w0 should be such that": "must lie between 0 and half",
+    "division by zero": "must not be 0|would leave no sample|^division by zero$",
+    "Cannot use units on dimension  because": "Cannot use units on dimension .+ bec",
+    "to_units are not specified": "and these have none. Give a plain number",
+    "to_unit must be a unit": "The units of .* hold a number",
+    "Both inputs must be quantities": "is neither in the units of the dimension",
+    "slice step cannot be zero": "the factor must be 1 or more",
+    "Shape of array too small": "differentiate needs at least",
+    "must not contain infs or NaNs": "fits no line to an infinite sample",
+    "zero-size array to reduction": "has no samples, so none is the largest",
+    "normalize(norm='bit')": "The norm 'bit' scales",
+    "Window size (": "The window holds .* samples, more than",
+    "When samples==True": "is a whole number of them",
+    "larger than coordinate length": "holds .* samples, more than the",
+    "or use samples=True to give": "or give the window in samples",
+    "Cannot compare PlainQuantity": "one window has units and the other has none",
+    "A len 2 or 4 sequence": "A band has two or four",
+    "need at least one array to stack": "has no samples|needs a trace along",
+    "rename them with rename_coords": "give them other names first",
+    "range is not an array": "No frequency lies in the range",
+}
+
+
+def _own_words(rust, python):
+    """Whether a refusal is one the Rust API words itself, as it must then."""
+    for theirs, ours in OWN_WORDS.items():
+        if theirs in str(python):
+            assert re.search(ours, str(rust)), (rust, python)
+            return True
+    return False
 
 
 def _selected(queries, samples=False):

@@ -2,7 +2,7 @@
 //! would spell it, numbers as numpy prints them. Where the spelling needs
 //! the interpreter it differs: a set lists its items sorted, or in the
 //! order given, not in hash order; an array is its items' text, unpadded;
-//! a coordinate, or a caller's input, is a placeholder.
+//! a coordinate is named as one, and a caller's input is a placeholder.
 
 use crate::values::dtype::{FloatTy, TimeTy, TimeUnit};
 use crate::values::num::NAT;
@@ -70,7 +70,7 @@ impl Arg {
                 });
                 format!("[{}]", items.collect::<Vec<_>>().join(" "))
             }
-            Arg::This | Arg::Coord(_) => "<coordinate>".into(),
+            Arg::This | Arg::Coord(_) => "the coordinate".into(),
             Arg::Input(_) => "<input>".into(),
             Arg::Given(_) => String::new(),
         }

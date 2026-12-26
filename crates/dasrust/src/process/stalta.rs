@@ -63,9 +63,8 @@ impl Patch {
             );
             return Err(refused(Kind::Parameter, message));
         }
-        let axis = self.one_axis(dim, &short.clone().into())?;
-        // as dascore names what asks
-        even(self.coords(), dim, "_roller")?;
+        let axis = self.one_axis(dim)?;
+        even(self.coords(), dim, "stalta")?;
         let count = |amount| window(self.coords(), dim, amount, options.samples, false);
         let mut op = detect::Stalta {
             short: count(&short)?,

@@ -41,7 +41,7 @@ pub(super) fn sampling_rate(coords: &CoordManager, dim: &str, caller: &str) -> R
     let held = coord.numeric().filter(|c| c.evenly_sampled());
     let step = held.and_then(|c| c.step.filter(|step| !step.is_null()));
     let (Some(held), Some(step)) = (held, step) else {
-        return Err(refused(Kind::CoordData, uneven(dim, coord, caller)?));
+        return Err(refused(Kind::CoordData, uneven(dim, coord, caller)));
     };
     Ok(match step {
         Num::Float(x, FloatTy::F32) => Rate {
@@ -104,7 +104,7 @@ pub(super) fn even(coords: &CoordManager, dim: &str, caller: &str) -> Result<()>
     let coord = coord(coords, dim)?;
     match coord.numeric().is_some_and(|c| c.evenly_sampled()) {
         true => Ok(()),
-        false => Err(refused(Kind::Coord, uneven(dim, coord, caller)?)),
+        false => Err(refused(Kind::Coord, uneven(dim, coord, caller))),
     }
 }
 
@@ -113,7 +113,7 @@ pub(super) fn even(coords: &CoordManager, dim: &str, caller: &str) -> Result<()>
 pub(super) fn unsegmented(coords: &CoordManager, dim: &str, caller: &str) -> Result<()> {
     let coord = coord(coords, dim)?;
     match coord.numeric().is_some_and(|c| c.runs_count() > 1) {
-        true => Err(refused(Kind::Coord, uneven(dim, coord, caller)?)),
+        true => Err(refused(Kind::Coord, uneven(dim, coord, caller))),
         false => Ok(()),
     }
 }
@@ -123,8 +123,9 @@ pub(super) fn unsegmented(coords: &CoordManager, dim: &str, caller: &str) -> Res
 pub(super) fn spaced(coords: &CoordManager, dim: &str) -> Result<Spaced> {
     let coord = coord(coords, dim)?;
     if !(coord.sorted()? || coord.reverse_sorted()?) {
-        let message =
-            format!("Coordinate {dim} is not sorted as required by _get_dx_or_spacing_and_axes");
+        let message = format!(
+            "Coordinate {dim} is not sorted. Put the samples in the order of its labels first."
+        );
         return Err(refused(Kind::Coord, message));
     }
     let held = numbers(coord, dim)?;
@@ -173,24 +174,18 @@ pub(super) fn seconds(step: Num) -> Result<f64> {
     }
 }
 
-/// `_uneven_message`: why a coordinate is not evenly sampled, and what
-/// makes it so.
-fn uneven(dim: &str, coord: &Coord, caller: &str) -> Result<String> {
+/// Why a coordinate is not evenly sampled, and what to do about it.
+fn uneven(dim: &str, coord: &Coord, caller: &str) -> String {
     let count = coord.numeric().map_or(1, |c| c.runs_count());
-    let snap = "Patch.snap_coords to put the labels on a grid";
-    let split = ", Patch.split_gaps to split at them";
-    let (why, fix) = match coord.numeric().filter(|_| count > 1) {
-        None => ("it has no step".to_string(), snap.to_string()),
-        Some(coord) => {
-            let on_grids = coord.segments()?.iter().all(|s| s.step.is_some());
-            let fix = match on_grids {
-                true => format!("Patch.fill_gaps to fill gaps{split}, or {snap}"),
-                false => format!("{snap}{split}"),
-            };
-            (format!("it has {count} segments"), fix)
-        }
+    let (why, fix) = match count > 1 {
+        true => (format!("it has {count} segments"), "Select one of them"),
+        false => (
+            "it has no step".to_string(),
+            "Give it even labels with update_coords",
+        ),
     };
-    Ok(format!(
-        "Coordinate {dim} is not evenly sampled as required by {caller}: {why}. Use {fix}."
-    ))
+    format!(
+        "Coordinate {dim} is not evenly sampled as required by {caller}: {why}. {fix}, or put \
+         the samples on an even grid with interpolate."
+    )
 }

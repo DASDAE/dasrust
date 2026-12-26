@@ -91,17 +91,12 @@ impl Patch {
                 why: "a spectrum is whitened by dascore alone".into(),
             });
         }
-        if !has(dim) {
-            let message =
-                format!("passed dim of {dim} to whiten but it is not in patch dimensions.");
-            return Err(refused(Kind::Parameter, message));
-        }
-        let (axis, n) = (held.axis(dim)?, held.coord(dim)?.length()?);
+        let (axis, n) = (self.one_axis(dim)?, held.coord(dim)?.length()?);
         if n == 0 {
-            let message = format!("dft cannot transform {dim}; the dimension is empty.");
+            let message = format!("whiten cannot transform {dim}; the dimension is empty.");
             return Err(refused(Kind::Coord, message));
         }
-        even(held, dim, "dft")?;
+        even(held, dim, "whiten")?;
         // the coordinates and units dascore's transform and its inverse leave
         let (size, dims) = (fast_length(n), [dim.to_string()]);
         let (labels, step) = (extended(held, dim, size - n)?, steps(held, &dims)?);
@@ -185,7 +180,7 @@ fn gains(hertz: &NumericCoord, band: &[f64]) -> Result<Vec<f64>> {
         return Err(refused(Kind::Parameter, "Frequency range is too narrow"));
     }
     if !matches!(band.len(), 2 | 4) {
-        let message = "A len 2 or 4 sequence is required for taper values";
+        let message = format!("A band has two or four frequencies, not {}.", band.len());
         return Err(refused(Kind::Parameter, message));
     }
     // one at a time, as a refusal names the first out of range

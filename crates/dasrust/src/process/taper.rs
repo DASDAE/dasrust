@@ -138,7 +138,7 @@ impl Patch {
     /// ```
     pub fn taper(&self, dim: &str, edges: impl Into<Edges>, options: &Taper) -> Result<Patch> {
         let edges = edges.into();
-        let axis = self.one_axis(dim, &edges.arg())?;
+        let axis = self.one_axis(dim)?;
         unsegmented(self.coords(), dim, "taper")?;
         let length = self.shape()[axis];
         let coord = numbers(self.coords().coord(dim)?, dim)?;

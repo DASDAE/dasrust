@@ -5,7 +5,6 @@ use dasrust_core::error::Kind;
 use dasrust_core::kernels::ops::Along;
 pub use dasrust_core::kernels::ops::Norm;
 use dasrust_core::kernels::{agc, lanes, missing};
-use dasrust_core::values::text::py_tuple;
 
 use super::amount::Amount;
 use super::call::Call;
@@ -84,12 +83,7 @@ impl Patch {
     /// the fit and stays NaN; a trace of fewer than two samples beside one
     /// comes out NaN.
     pub fn detrend(&self, dim: &str, options: &Detrend) -> Result<Patch> {
-        let dims = self.dims();
-        let Some(axis) = dims.iter().position(|d| d == dim) else {
-            let dims = py_tuple(dims);
-            let message = format!("dim '{dim}' is not in patch dimensions {dims}");
-            return Err(refused(Kind::Parameter, message));
-        };
+        let axis = self.one_axis(dim)?;
         let (op, name) = match options.trend {
             Trend::Linear => (Along::Detrend, "linear"),
             Trend::Constant => (Along::Demean, "constant"),
@@ -130,22 +124,21 @@ impl Patch {
         let norm = options.norm;
         let count = match &options.window {
             None if options.norm == Norm::Max && self.shape()[axis] == 0 => {
-                let message = "zero-size array to reduction operation fmax which has no identity";
+                let message = format!("{dim} has no samples, so none is the largest.");
                 return Err(refused(Kind::Value, message));
             }
             None => None,
             Some(held) => {
                 if options.norm == Norm::Bit {
-                    let message = "normalize(norm='bit') scales each sample by its own \
-                        magnitude, so a window means nothing. Drop the window, or pick another \
-                        norm.";
+                    let message = "The norm 'bit' scales each sample by its own magnitude, so \
+                        a window means nothing. Drop the window, or pick another norm.";
                     return Err(refused(Kind::Parameter, message));
                 }
                 let count = window(self.coords(), dim, held, options.samples, true)?;
                 let length = self.shape()[axis];
                 if options.norm == Norm::Max && count > length {
                     let message = format!(
-                        "Window size ({count}) larger than data size ({length}) along axis {axis}"
+                        "The window holds {count} samples, more than the {length} of {dim}."
                     );
                     return Err(refused(Kind::Parameter, message));
                 }
@@ -179,7 +172,8 @@ fn trended(data: &Data, axis: usize, op: &Along) -> Result<Data> {
         if missing::any_nan(&x) {
             lanes::dense_of(missing::detrended(&x, axis, linear))
         } else if linear && x.iter().any(|v| v.is_infinite()) {
-            let message = "array must not contain infs or NaNs";
+            let message = "detrend fits no line to an infinite sample. Make it NaN, which is \
+                left out.";
             return Err(refused(Kind::Value, message));
         } else {
             missing::along(op, axis, &dense, float).expect(PLACED)

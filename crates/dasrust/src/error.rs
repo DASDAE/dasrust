@@ -1,5 +1,5 @@
 //! What can go wrong: reading a file, selecting from a patch, building one,
-//! or the engine's own refusals, which carry dascore's message.
+//! or the engine's own refusals.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -80,8 +80,8 @@ impl EngineError {
         self.0.kind
     }
 
-    /// The message as dascore's would read, filled without Python
-    /// (`docs/design/rust-api.md`, §3).
+    /// What is wrong, in dascore's words, or in plain ones where those name
+    /// what a Rust program does not have (`docs/design/rust-api.md`, §3).
     pub fn message(&self) -> String {
         self.0.message()
     }

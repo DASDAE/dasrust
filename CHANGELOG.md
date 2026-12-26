@@ -127,6 +127,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: `idft` of padded spectra that `concatenate` joined along another dimension gives the samples there were (#123). It gave the padding too, 14 samples for 13.
 - Changed: `idft` refuses a spectrum whose frequencies run the other way than `dft` gives them, as one reversed by hand, and says to reverse it (#123). It gave the samples in another order without a word.
 - Fixed: `taper` leaves an end given a length of 0 as it is (#114). It was refused, or set the first sample to zero.
+- Changed: `pass_filter` and `notch_filter` say of a record too short for them how many samples it has, how many the filter needs and what to do: "time has 27 samples, and the filter needs at least 28. Use a longer record or fewer corners, or turn zerophase off." (#114). They named `padlen`, which neither has.
 
 ## [0.0.1] - 2026-12-19
 

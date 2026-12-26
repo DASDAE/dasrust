@@ -164,7 +164,7 @@ impl Patch {
         if !clash.is_empty() {
             let message = format!(
                 "dispersion_phase_shift creates {}, which the patch already has as dimensions; \
-                 rename them with rename_coords.",
+                 give them other names first.",
                 py_list(&clash)
             );
             return Err(refused(Kind::Parameter, message));
@@ -176,7 +176,8 @@ impl Patch {
         let velocities = checked(&labels)?;
         let grid = Grid::of(samples, step, options)?;
         if places.is_empty() {
-            return Err(refused(Kind::Value, "need at least one array to stack"));
+            let message = format!("dispersion_phase_shift needs a trace along {distance}.");
+            return Err(refused(Kind::Value, message));
         }
         let coords = imaged(held, &others, &labels, grid.labels())?;
         let attrs = self.imaged_attrs(options.normalize, &places, spacing);
@@ -327,7 +328,10 @@ impl Grid {
         };
         let bins = from(low)..from(high);
         if bins.is_empty() {
-            return parameter("Combination of frequency resolution and range is not an array");
+            return parameter(
+                "No frequency lies in the range asked for. Ask for a wider approx_freq, or a \
+                 smaller approx_resolution.",
+            );
         }
         grid.bins = bins;
         Ok(grid)
@@ -363,8 +367,8 @@ fn step(coords: &CoordManager, time: &str, samples: usize) -> Result<f64> {
     let seconds = time == "lag_time" && matches!(held.units.as_deref(), None | Some("s"));
     if !held.is_time() && !seconds {
         let message = format!(
-            "Coordinate {time} holds no times: give it datetimes or timedeltas; a lag_time \
-             may also hold numbers of seconds."
+            "Coordinate {time} holds no times: give it dates or durations; a lag_time may also \
+             hold numbers of seconds."
         );
         return Err(refused(Kind::Type, message));
     }

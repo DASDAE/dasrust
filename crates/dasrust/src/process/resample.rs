@@ -77,12 +77,12 @@ impl Patch {
     /// ```
     pub fn resample(&self, dim: &str, to: impl Into<Amount>, options: &Resample) -> Result<Patch> {
         let to = to.into();
-        let axis = self.one_axis(dim, &to.clone().into())?;
+        let axis = self.one_axis(dim)?;
         even(self.coords(), dim, "resample")?;
         let coord = numbers(self.coords().coord(dim)?, dim)?;
         let length = self.shape()[axis];
         if length < 2 {
-            let message = format!("index {length} is out of bounds for axis 0 with size {length}");
+            let message = format!("resample needs two or more samples along {dim}.");
             return Err(refused(Kind::Index, message));
         }
         let asked = match options.samples {
@@ -292,7 +292,7 @@ fn period(coord: &NumericCoord, dim: &str, to: &Amount) -> Result<Num> {
             let given = Some((number, text));
             // a period is one over a frequency in one over its units
             let inverse = coord.units.as_ref().map(|units| format!("1/({units})"));
-            let read = bounds::inverted([given, None], inverse.as_deref(), "");
+            let read = bounds::inverted([given, None], inverse.as_deref(), dim);
             let [low, high] = read.ok_or_else(|| pints_along("a period", dim))??;
             low.or(high).expect("a bound is given")
         }
@@ -300,19 +300,21 @@ fn period(coord: &NumericCoord, dim: &str, to: &Amount) -> Result<Num> {
     Ok(number.into())
 }
 
-/// The whole number of samples nearest to what a period makes, refused as
-/// dascore refuses it and where `lanes` of them do not fit in memory; and
+/// The whole number of samples nearest to what a period makes, refused where
+/// it is no number of them and where `lanes` of them do not fit in memory; and
 /// whether the two are one. dascore takes them for one within a hundred
 /// thousandth of the number, which is whole samples of a long record.
 fn nearest(made: f64, lanes: usize) -> Result<(usize, bool)> {
     let num = made.round_ties_even();
     cut(num)?;
     if num == 0.0 {
-        return Err(refused(Kind::ZeroDivision, "division by zero"));
+        let message = "resample would leave no sample. Ask for a shorter period, or for more \
+            samples.";
+        return Err(refused(Kind::ZeroDivision, message));
     }
     if num < 0.0 {
-        let bins = (num / 2.0).floor() + 1.0;
-        let message = format!("invalid number of data points ({bins}) specified");
+        let message = "resample takes a period that is positive, or negative along falling \
+            labels, and a positive number of samples.";
         return Err(refused(Kind::Value, message));
     }
     let met = is_close(Num::f64(made), Num::f64(num)) && (made - num).abs() < 1e-3;

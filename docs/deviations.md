@@ -157,6 +157,12 @@ Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_patch_function_ha
 
 The `dasrust` crate (`docs/design/rust-api.md`) gives dascore's answers to a Rust caller; these are where it does not.
 
+### Refusals name what the Rust API has
+
+Where a message of dascore's names a Python function or argument, another library, or something inside dascore, the Rust API says the same in plain words, with what to do there. dascore says of a short record that "The length of the input vector x must be greater than padlen, which is 27."; the Rust API says "time has 27 samples, and the filter needs at least 28. Use a longer record or fewer corners, or turn zerophase off." (#114). The kind is that of dascore's exception, but for a derivative of too few samples along uneven labels: `Kind::Value`, as along even ones, where dascore raises an `IndexError`. All other messages are dascore's, and so are all of the Python package.
+
+Tests: `OWN_WORDS` in `tests/rust_api/test_patch.py` holds each such message beside dascore's, and every comparison of refusals reads it, as `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestAsDascore::test_refusals_name_the_method`; `tests/rust_api/test_process.py::TestCalculus::test_too_few_samples`.
+
 ### `update_attrs` takes values unvalidated
 
 `Patch::update_attrs` keeps each value as given, where dascore validates the attrs: `tag=5` stays an int, which dascore refuses. It spells `data_units` through the units core, as dascore does (`m/s` is held as `m / s`, and its id encodes the quantity dascore reads), but keeps as given the units the core leaves to pint, such as `2 m`. Its id holds those as text. It finds the units changed as dascore does, where their spellings differ or, spelled alike, their quantities do (`nmile`, a nanomile, is spelled `nmi`, a nautical mile). Where the units given are the units held as a quantity but spelled otherwise (`Hz`, then `1/s`), dascore's `update_attrs` finds no change, and the patch it builds stamps the id dascore's `update` derives over the whole attrs; the Rust API stamps update_attrs's. Units the core leaves to pint compare as text: `degC` given where `°C` is held is a change here and none in dascore. It does not warn of names that are coordinates'. The Rust API has no attrs model.
@@ -501,8 +507,6 @@ Test: `tests/rust_api/test_process.py::TestTaper::test_shuffled_labels`.
 By the weights, the two are within 5 epsilons of float32 times the root of their number (20 times the factor, and one).
 
 scipy pads the weights with zeros, so one sample of its result may read a sample by a weight of zero, and is NaN where that one is NaN or infinite. The Rust API sums only the weights there are, so such a sample is the sum of the others.
-
-Where the filter cannot run, as on a trace too short for it, the error (`Kind::FilterValue`) says so in the Rust API's words, not scipy's. So does the one of `stalta` for one window with units and one without.
 
 Tests: `tests/rust_api/test_process.py::TestDecimate::test_scipys_designs`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestDecimate::test_single_samples_are_filtered_in_float64`; `tests/rust_api/test_process.py::TestDecimate::test_a_missing_sample_reaches_its_weights`.
 

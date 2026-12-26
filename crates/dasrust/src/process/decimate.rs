@@ -89,13 +89,13 @@ impl Patch {
     /// ```
     pub fn decimate(&self, dim: &str, factor: usize, options: &Decimate) -> Result<Patch> {
         let step = i64::try_from(factor).map_err(|_| {
-            let message = "Python int too large to convert to C ssize_t";
+            let message = format!("decimate: a factor of {factor} is too large.");
             refused(Kind::Overflow, message)
         })?;
-        let given = Arg::Int(step);
-        let axis = self.one_axis(dim, &given)?;
+        let axis = self.one_axis(dim)?;
         if factor == 0 {
-            return Err(refused(Kind::Value, "slice step cannot be zero"));
+            let message = "decimate: the factor must be 1 or more, not 0.";
+            return Err(refused(Kind::Value, message));
         }
         let held = Arc::new(self.coords().clone());
         let coords = reshape::decimate(&held, &[(dim.into(), step)], MAX_INDEX_RUNS)?;
@@ -112,7 +112,7 @@ impl Patch {
         }
         let filter = |of: &Decimate| of.filter.map_or(Arg::Null, |f| f.name().into());
         let call = Call::new("decimate", "1.0")
-            .given(dim, given)
+            .given(dim, Arg::Int(step))
             .option("filter_type", filter(options), filter(&Decimate::default()))
             .option("copy", true, true);
         let (attrs, length) = (self.attrs(), self.shape()[axis]);

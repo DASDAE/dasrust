@@ -340,9 +340,9 @@ The Rust API merges each group of a spool's patches as a spool of that group alo
 - One whose coordinate `aux` is text, where others hold numbers, changes the order of the others' outputs, and can hide a conflict that they are refused for without it.
 - One in kilometres is labelled in the metres of another group's.
 
-The outputs come in the order of their first labels, then of their patches in the spool. dascore puts all outputs that hold a coordinate as numbers before or after those that hold it as text, also where all patches are of one group.
+Whole stretches come in the order of their first labels, then of their patches in the spool, each with all of its windows. dascore puts all outputs that hold a coordinate as numbers before or after those that hold it as text, also where all patches are of one group.
 
-Tests: `tests/rust_api/test_merge.py::TestDeviations::test_a_group_merges_as_it_does_alone` and `::test_a_conflict_is_refused_beside_another_group`, `tests/rust_api/test_merge.py::TestSeeded::test_spool_cases`, `crates/dasrust/tests/merge_random.rs::each_group_merges_as_it_does_alone`.
+Tests: `tests/rust_api/test_merge.py::TestDeviations::test_a_group_merges_as_it_does_alone` and `::test_a_conflict_is_refused_beside_another_group`, `tests/rust_api/test_merge.py::TestSeeded::test_spool_cases`, `tests/rust_api/test_merge.py::TestWindows::test_seeded` and `::test_the_windows_of_a_stretch_stay_together`, `crates/dasrust/tests/merge_random.rs::each_group_merges_as_it_does_alone`.
 
 ### The step of one label parts no patches
 

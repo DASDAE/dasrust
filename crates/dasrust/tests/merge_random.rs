@@ -438,7 +438,9 @@ fn each_group_merges_as_it_does_alone() {
         assert_eq!(all.len(), count);
         for (tag, own) in alone {
             let held = |patch: &&Patch| patch.attrs().get("tag") == Some(&tag.into());
-            for (got, own) in all.iter().filter(held).zip(own) {
+            let gots: Vec<&Patch> = all.iter().filter(held).collect();
+            assert_eq!(gots.len(), own.len(), "{tag}");
+            for (got, own) in gots.into_iter().zip(own) {
                 assert_eq!(got.attrs(), &own.attrs().clone());
                 assert!(same_coords(got.coords(), own.coords()).unwrap());
                 assert_eq!(got.view::<f64>().unwrap(), own.view::<f64>().unwrap());

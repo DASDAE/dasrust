@@ -132,10 +132,11 @@ def _whatever_moves(after):
     return out
 
 
-def _rust(patches, dim="time", **selected):
+def _rust(patches, dim="time", cut=None, **selected):
     samples = selected.pop("samples", False)
     steps = [(selected, samples)] if selected else []
-    return RUST.spool(patches, steps, after=_whatever_moves([("merge", dim)]))[1]
+    after = _whatever_moves([("merge", dim, cut or {})])
+    return RUST.spool(patches, steps, after=after)[1]
 
 
 def _assert_same(got, patch):
@@ -679,20 +680,33 @@ def _groups(spool, dim):
     return {key: spool[np.array(rows[key])] for key in first}
 
 
-def _assert_alike(patches, dim="time", **selected):
-    """Rust merges each group of the patches as Python merges it by itself
-    (docs/deviations.md, DASDAE/dasrust#96), all in the order of their first
-    labels; refuses them with Python's class and message, or declines units
-    dascore converts (L5).
+def _by_group(spool, dim, length=None, **options):
+    """Python's merge of each group of a spool by itself; a group too short for
+    a window has none, unless all of them are.
     """
+    merge = lambda own: own.chunk(**{dim: length}, **options)  # noqa: E731
+    merged = {
+        key: _outcome(lambda own=own: merge(own))
+        for key, own in _groups(spool, dim).items()
+    }
+    whys = [why for _, why in merged.values() if why is not None]
+    others = [why for why in whys if type(why).__name__ != "_NoOutputError"]
+    if others or (whys and len(whys) == len(merged)):
+        raise (others or whys)[0]
+    return {key: list(outputs or []) for key, (outputs, _) in merged.items()}
 
-    def by_group():
-        spool = dasrust.spool(patches).select(**selected)
-        merged = {k: own.chunk(**{dim: None}) for k, own in _groups(spool, dim).items()}
-        return {key: list(outputs) for key, outputs in merged.items()}
 
-    python, refused = _outcome(by_group)
-    rust, declined = _outcome(lambda: _rust(patches, dim, **selected))
+def _assert_alike(patches, dim="time", cut=None, **selected):
+    """Rust merges the patches, or `cut`s them into windows by these options,
+    each group as Python does it by itself (docs/deviations.md,
+    DASDAE/dasrust#96), whole stretches in the order of their first labels;
+    refuses them with Python's class and message, or declines units dascore
+    converts (L5).
+    """
+    cut = cut or {}
+    spool = lambda: dasrust.spool(patches).select(**selected)  # noqa: E731
+    python, refused = _outcome(lambda: _by_group(spool(), dim, **cut))
+    rust, declined = _outcome(lambda: _rust(patches, dim, cut, **selected))
     if declined is not None and DECLINED in str(declined):
         assert "several units" in str(declined), declined
         return
@@ -706,10 +720,11 @@ def _assert_alike(patches, dim="time", **selected):
         held[_group(got["dims"], ids, got["attrs"], dim)].append(got)
         labels = got["coords"][dim]["values"]
         firsts.setdefault(labels.dtype.kind, []).append(labels.min())
-    for labels in firsts.values():
+    for labels in () if cut else firsts.values():
         np.testing.assert_array_equal(labels, np.sort(labels))
     for key, outputs in python.items():
-        outputs.sort(key=lambda patch: patch.get_coord(dim).min())
+        if not cut:
+            outputs.sort(key=lambda patch: patch.get_coord(dim).min())
         assert len(held[key]) == len(outputs)
         for got, patch in zip(held[key], outputs, strict=True):
             _assert_same(got, patch)
@@ -963,18 +978,29 @@ class TestWindows:
             for got, patch in zip(outputs, spool, strict=True):
                 _assert_same(got, patch)
 
-    @pytest.mark.parametrize("case", range(60))
+    @pytest.mark.parametrize("case", range(100))
     def test_seeded(self, case):
-        """Windows of members joined, overlapping and apart."""
+        """Windows of members joined, overlapping and apart, of all groups in
+        one call.
+        """
         patches, dim, _ = merge_case(case)
         rng = np.random.default_rng(1000 + case)
-        step = 1.0 if dim == "distance" else 0.01
-        length = float(step * rng.integers(2, 40) * rng.choice([1.0, 0.97]))
+        kind = patches[0].get_coord(dim).dtype.kind
+        step = {"f": 1.0 if dim == "distance" else 0.25, "i": 1.0}.get(kind, 0.01)
+        length = float(step * rng.integers(2, 20) * rng.choice([1.0, 0.97]))
         overlap = float(length * rng.choice([0.0, 0.1, 0.5, -0.2]))
         partial = bool(rng.random() < 0.5)
-        options = {"length": length, "overlap": overlap, "keep_partial": partial}
-        for own in _groups(dasrust.spool(patches), dim).values():
-            _assert_options(list(own), dim, **options)
+        cut = {"length": length, "overlap": overlap, "keep_partial": partial}
+        _assert_alike(patches, dim, cut)
+
+    def test_the_windows_of_a_stretch_stay_together(self):
+        """Stretches come in the order of their first samples, each with all of
+        its windows, as dascore gives them.
+        """
+        patches = [_trace(100, 100, tag="late"), _trace(0, 200)]
+        outputs = _assert_options(patches, length=0.6, overlap=0.1)
+        firsts = [(got["data"][0, 0], got["attrs"]["tag"]) for got in outputs]
+        assert firsts == [(0, ""), (50, ""), (100, ""), (100, "late")]
 
 
 def _held(patches, hop, length, keep):

@@ -175,7 +175,7 @@ impl Patch {
     /// rode them, the data type and the units given back. Windows may be
     /// missing, or in another order, and then count as zeros; frequencies
     /// left out at the top do too. Another dimension transformed since is
-    /// inverted first.
+    /// inverted first, and is known by its name, as in `idft`.
     pub fn istft(&self) -> Result<Patch> {
         let (held, attrs) = (self.coords(), self.attrs());
         let source = |dim: &str| format!("_tile_source_{dim}");

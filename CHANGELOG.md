@@ -125,6 +125,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - A file of a format that the Rust API does not read, as a `notes.txt` or a table beside the data, says so: "notes.txt was not read: no reader of dasrust's Rust API knows its format. DASCore reads more formats." It said that such a file is undecided, as RSF, which nearly any text may be, might claim it. The error is `Error::Unsupported`; `Error::Undecided` is removed, and an HDF5 file that only DASCore can tell gives `Unsupported` with the reason. Every message of `Error::Unsupported` begins with the file's name.
 - Fixed: `integrate` and `differentiate` along uneven whole numbers past 2**53, such as nanoseconds since 1970 held as integers, take the distances between them as they are (#121). They were rounded, or zero: ones at three labels with distances of 1 and 2 integrated to 4 or to 0, not 3.
 - Fixed: `idft` of padded spectra that `concatenate` joined along another dimension gives the samples there were (#123). It gave the padding too, 14 samples for 13.
+- Changed: `idft` refuses a spectrum whose frequencies run the other way than `dft` gives them, as one reversed by hand, and says to reverse it (#123). It gave the samples in another order without a word.
 
 ## [0.0.1] - 2026-12-19
 

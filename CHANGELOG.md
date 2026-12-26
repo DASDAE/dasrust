@@ -36,6 +36,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: spools added together list a spool of one file by the path it was given, as dascore does, and `select(source_path=...)` finds it by that. The file's folder was put before it (`sub/sub/a.h5` for `sub/a.h5`).
 - Fixed: a MiniSEED channel code of one or two letters, or none, is read as the file holds it, `HZ`, `Z` or empty (#69). `source_id` is as before.
 - Fixed: detecting the format of a damaged HDF5 file whose group holds a name with a slash in it no longer panics. Such a file is left to dascore; the Rust API gives an error.
+- Fixed: a damaged HDF5 file that states values larger than what it stores of them is refused at once. It was read first, into up to a thousand times the file's size of memory.
 - A MiniSEED file's samples are read into the array they are loaded as, not into a buffer first (#111). A day of three stations at 100 Hz, 104 MB as int32, took 229 MB while it loaded and takes 105. Other formats that hold an array whole, as compressed HDF5, gain where a file's array is a patch's.
 - Fixed: a new index of a directory of several formats decodes each file once (#53, #104). A file listed after one of another format could be decoded twice; the index was the same.
 - Fixed: `select` takes an empty array of text on a coordinate of numbers, as dascore does, and selects nothing (#90).

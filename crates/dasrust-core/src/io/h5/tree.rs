@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use hdf5_reader::group::Group;
 use hdf5_reader::messages::HdfMessage;
+use hdf5_reader::messages::layout::DataLayout;
 use hdf5_reader::messages::link::LinkTarget;
 use hdf5_reader::{Dataset, Datatype};
 
@@ -264,6 +265,15 @@ impl File {
             .chunks()
             .map(|c| c.iter().take(shape.len()).map(|x| *x as u64).collect());
         let stored = layout::stored(self, address);
+        // nor does it open values stored in fewer bytes than they take
+        let held = match stored.as_ref().filter(|s| !s.external).map(|s| &s.layout) {
+            Some(DataLayout::Compact { data }) => data.len() as u64,
+            Some(DataLayout::Contiguous { address, size }) if *address != self.undefined() => *size,
+            _ => u64::MAX,
+        };
+        if ds.raw_byte_len().is_ok_and(|bytes| bytes as u64 > held) {
+            return Err(Decline::new("values past their storage"));
+        }
         let null = shape.is_empty() && ds.num_elements()? == 0;
         let mut info = DsInfo {
             shape,
@@ -291,6 +301,7 @@ impl File {
 
 #[cfg(test)]
 mod tests {
+    use super::DataLayout;
     use crate::io::h5::{Elem, File, read};
 
     #[test]
@@ -312,6 +323,29 @@ mod tests {
         assert_eq!(info.elem, Elem::Other);
         assert!(info.layout.is_none());
         assert!(read::window(&file, ds, info, &[(0, 4)], &mut [0u8; 16]).is_err());
+    }
+
+    #[test]
+    fn values_past_their_storage_decline() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/data/fuzz/h5simple_channels.h5"
+        );
+        // whose headers have no checksums
+        let mut bytes = std::fs::read(path).unwrap();
+        let file = File::of_bytes("whole", bytes.clone()).unwrap().unwrap();
+        let obj = file.obj("/time").unwrap().unwrap();
+        let DataLayout::Contiguous { address, size } =
+            obj.info().unwrap().stored.as_ref().unwrap().layout
+        else {
+            panic!("a contiguous dataset")
+        };
+        let stated = [address.to_le_bytes(), size.to_le_bytes()].concat();
+        let at = bytes.windows(16).position(|b| b == stated).unwrap();
+        bytes[at + 8..at + 16].copy_from_slice(&(size - 1).to_le_bytes());
+        let file = File::of_bytes("damaged", bytes).unwrap().unwrap();
+        let refused = file.obj("/time").err().map(|e| e.0);
+        assert_eq!(refused.as_deref(), Some("values past their storage"));
     }
 
     #[test]

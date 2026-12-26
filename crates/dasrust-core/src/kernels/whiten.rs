@@ -1,7 +1,7 @@
 //! dascore's `whiten` of real data along one axis, as its numpy kernel
 //! computes it: each lane's one-sided spectrum (realfft), its amplitudes
 //! divided by their smoothing (scipy's `uniform_filter1d` in the wrap mode)
-//! floored at a fraction of the whole array's largest smoothing, or unit
+//! floored at a fraction of the lane's largest smoothing, or unit
 //! amplitudes; the phases kept; a taper of frequencies; the inverse to the
 //! padded length, trimmed, divided by the step as dascore's inverse divides
 //! (the whitening keeps none of the scale the transform's step gave the
@@ -9,7 +9,7 @@
 //! (`docs/deviations.md`): the FFTs' rounding divided by each bin's
 //! smoothed amplitude.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use ndarray::{ArrayD, ArrayViewD};
 use realfft::num_complex::Complex;
@@ -29,7 +29,7 @@ pub struct Whitening {
     pub keep: (usize, usize),
     /// The smoothing's length in bins; None for unit amplitudes.
     pub window: Option<usize>,
-    /// The floor of the smoothing, a fraction of the whole array's largest.
+    /// The floor of a lane's smoothing, a fraction of its largest.
     pub water: Option<f64>,
     /// A gain per bin (`taper_range` of frequencies), in the spectrum's float.
     pub env: Option<Vec<f64>>,
@@ -74,10 +74,9 @@ impl Whitening {
     }
 
     /// Each lane whitened whatever the samples hold: one whose samples or
-    /// amplitudes are not all finite, or are all zero, is NaN, and counts for
-    /// no other's floor. A bin whose smoothed amplitude is zero is zero;
-    /// unsmoothed, one of zero is given a phase of nought or a half turn, as
-    /// its sign tells.
+    /// amplitudes are not all finite, or are all zero with no floor, is NaN.
+    /// A bin whose smoothed amplitude is zero is zero; unsmoothed, one of
+    /// zero is given a phase of nought or a half turn, as its sign tells.
     pub fn whitened_any<T: Sample + FftNum>(
         &self,
         x: &ArrayViewD<'_, T>,
@@ -101,49 +100,18 @@ impl Whitening {
         let back = RealFftPlanner::<T>::new().plan_fft_inverse(m);
         let need = forward.get_scratch_len().max(back.get_scratch_len());
         let init = || Lane::new(m, bins, need);
-        let c_order = |shape: &[usize]| -> Vec<usize> { (0..shape.len()).collect() };
         let mut shape = x.shape().to_vec();
         shape[axis] = self.length();
-        let mut out = laid::<T>(&shape, &c_order(&shape));
+        let c_order: Vec<usize> = (0..shape.len()).collect();
+        let mut out = laid::<T>(&shape, &c_order);
         let declined = AtomicBool::new(false);
-        let finite = |v: &T| v.is_finite();
-        if let (Some(water), Some(window)) = (self.water, self.window) {
-            // the spectra first, for the whole array's largest smoothing
-            let mut spectra_shape = x.shape().to_vec();
-            spectra_shape[axis] = bins;
-            let order = c_order(&spectra_shape);
-            let mut spectra = laid::<Complex<T>>(&spectra_shape, &order);
-            let largest = AtomicU64::new(0);
-            slices_into(x, &mut spectra, axis, init, |b, lane, out| {
-                if !b.transform(&*forward, self.pad.0, lane, self.step) {
-                    declined.store(true, Relaxed);
-                }
-                let top = b.smoothed(window);
-                if any && !b.amplitude.iter().all(finite) {
-                    return out.fill(Complex::new(T::nan(), T::nan()));
-                }
-                out.copy_from_slice(&b.half);
-                // non-negative floats order as their bits do
-                largest.fetch_max(top.wide().to_bits(), Relaxed);
-            });
-            let largest = T::narrow(f64::from_bits(largest.into_inner()));
-            let floor = Some(T::narrow(water) * largest);
-            slices_into(&spectra.view(), &mut out, axis, init, |b, lane, out| {
-                b.half.copy_from_slice(lane);
-                if !b.finish(&*back, self, (floor, any), out) {
-                    declined.store(true, Relaxed);
-                    out.fill(T::nan());
-                }
-            });
-        } else {
-            slices_into(x, &mut out, axis, init, |b, lane, out| {
-                let normal = b.transform(&*forward, self.pad.0, lane, self.step);
-                if !(normal || any) || !b.finish(&*back, self, (None, any), out) {
-                    declined.store(true, Relaxed);
-                    out.fill(T::nan());
-                }
-            });
-        }
+        slices_into(x, &mut out, axis, init, |b, lane, out| {
+            let normal = b.transform(&*forward, self.pad.0, lane, self.step);
+            if !(normal || any) || !b.finish(&*back, self, any, out) {
+                declined.store(true, Relaxed);
+                out.fill(T::nan());
+            }
+        });
         (any || !declined.into_inner()).then_some(out)
     }
 }
@@ -214,7 +182,8 @@ impl<T: Sample + FftNum> Lane<T> {
     }
 
     /// The whitened lane from `half` into `out`: each bin's phase, times its
-    /// amplitude over its smoothing (floored) where there is a window, times
+    /// amplitude over its smoothing (floored at the plan's part of the
+    /// largest, or at one for a lane of zeros) where there is a window, times
     /// the bin's gain, transformed back, the span kept; false where a bin is
     /// not finite, a smoothed amplitude is zero, or, unsmoothed, a bin is:
     /// every one, where `any` is what is wanted, and a bin of a smoothed
@@ -223,7 +192,7 @@ impl<T: Sample + FftNum> Lane<T> {
         &mut self,
         back: &dyn realfft::ComplexToReal<T>,
         plan: &Whitening,
-        (floor, any): (Option<T>, bool),
+        any: bool,
         out: &mut [T],
     ) -> bool {
         let finite = |z: &Complex<T>| z.re.is_finite() && z.im.is_finite();
@@ -231,8 +200,12 @@ impl<T: Sample + FftNum> Lane<T> {
             return false;
         }
         if let Some(window) = plan.window {
-            self.smoothed(window);
-            if let Some(floor) = floor {
+            let largest = self.smoothed(window);
+            if let Some(water) = plan.water {
+                let floor = match largest == T::zero() {
+                    true => T::one(),
+                    false => T::narrow(water) * largest,
+                };
                 self.smooth.iter_mut().for_each(|s| *s = s.max(floor));
             }
             let zero = |s: &T| *s == T::zero();
@@ -314,7 +287,7 @@ mod tests {
                 assert_eq!(got.index_axis(Axis(0), at), want.index_axis(Axis(0), row));
             }
             assert!(got.index_axis(Axis(0), 2).iter().all(|v| v.is_nan()));
-            // the water level of the others divides nothing
+            // under a water level nothing divides it by zero
             let dead = got.index_axis(Axis(0), 1);
             let lifted = water.is_some();
             assert!((dead.iter()).all(|v| if lifted { *v == 0.0 } else { v.is_nan() }));

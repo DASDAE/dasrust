@@ -44,9 +44,9 @@ impl Whiten {
     }
 
     /// The least mean amplitude divided by, as a fraction (0 to 1) of the
-    /// largest of all traces of the patch: a trace much weaker than another
-    /// is not whitened to its level. It does nothing without a
-    /// `smooth_size`.
+    /// trace's largest, so that frequencies at which it holds next to
+    /// nothing are not raised to the level of the others. It does nothing
+    /// without a `smooth_size`.
     pub fn water_level(mut self, level: f64) -> Whiten {
         self.water_level = Some(level);
         self
@@ -122,13 +122,11 @@ impl Patch {
                 .transpose()?,
             step: step[0].as_f64().abs(),
         };
-        // with a water level every spectrum is held at once
         let traces = self.shape().iter().product::<usize>() / n;
-        let spectra = op.water.map_or(0, |_| traces * (size + 2));
-        roomy(self.shape(), 1, spectra + working(traces, n, size))?;
+        roomy(self.shape(), 1, working(traces, n, size))?;
         let shown = |x: Option<f64>| x.map_or(Arg::Null, |x| Arg::Amount(x.into()));
         let corners = |band: &Vec<f64>| Arg::Tuple(band.iter().map(|&x| shown(Some(x))).collect());
-        let call = Call::new("whiten", "1.1")
+        let call = Call::new("whiten", "1.2")
             .given(dim, options.band.as_ref().map_or(Arg::Null, corners))
             .option("smooth_size", shown(options.smooth_size), Arg::Null)
             .option("water_level", shown(options.water_level), Arg::Null);

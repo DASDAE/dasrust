@@ -69,7 +69,8 @@ def whitening_bound(patch, kwargs):
     else:
         w = uniform_filter1d(np.abs(z), plan["window"], axis=axis, mode="wrap")
         if kwargs.get("water_level") is not None:
-            w = np.maximum(w, kwargs["water_level"] * w.max())
+            peak = w.max(axis=axis, keepdims=True)
+            w = np.maximum(w, kwargs["water_level"] * peak)
         w = w.astype(np.float64)
     g = 1.0 if plan["env"] is None else np.asarray(plan["env"], dtype=np.float64)
     # the spectrum's root sum of squares over the root of its length (Parseval)
@@ -129,6 +130,23 @@ class TestWhiten:
         got, ran = computed(call, ours)
         assert ran
         within(got, call(theirs).data, whitening_bound(theirs, kwargs))
+
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    def test_a_water_level_for_each_trace(self, dtype):
+        """A trace much weaker than the one beside it is held to a part of its
+        own largest amplitude, and one of zeros stays zeros.
+        """
+        kwargs = {"smooth_size": 5.0, "water_level": 0.05}
+        scale = np.array([[1.0], [1e-3], [0.0]], dtype)
+        both = (record(dc, dtype, 3) for dc in (dascore, dasrust))
+        theirs, ours = (p.new(data=np.asarray(p.data) * scale) for p in both)
+        call = lambda p: p.whiten(**kwargs)  # noqa: E731
+        expected = np.asarray(call(theirs).data)
+        got, ran = computed(call, ours)
+        assert ran
+        assert not got[2].any() and not expected[2].any()
+        heard = theirs.select(distance=(0, 2), samples=True)
+        within(got[:2], expected[:2], whitening_bound(heard, kwargs))
 
     def test_nan_is_numpys(self):
         """Data holding NaN run dascore's kernel."""

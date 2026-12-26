@@ -615,7 +615,7 @@ K8_FLOWS = {
     # demean, whiten (in jobs), the 2-D slope filter, correlate
     "spectral": lambda p: (
         p.detrend("time", type="constant")
-        .whiten(smooth_size=5.0)
+        .whiten(smooth_size=5.0, water_level=0.05)
         .slope_filter(filt=[500, 800, 4000, 6000])
         .correlate(distance=[0, 50], samples=True)
     ),

@@ -1433,15 +1433,6 @@ def _same_whitened(got, expected):
     np.testing.assert_allclose(got[held], expected[held], rtol=0, atol=bound)
 
 
-def _same_floored(got, expected):
-    """As `_same_whitened`; dascore holds to no water level beside a trace
-    that is not finite (docs/deviations.md), and NaN alone is compared there.
-    """
-    np.testing.assert_array_equal(np.isfinite(got), np.isfinite(expected))
-    if np.isfinite(expected).all():
-        _same_whitened(got, expected)
-
-
 def _where_both(same):
     """The comparison of the samples both give."""
 
@@ -1721,7 +1712,7 @@ CALLS = dict(
             smooth_size=(0.04, 5.0),
         ),
         *_calls(
-            *("whiten", _same_floored, {"time": (5.0, 10.0, 30.0, 40.0)}),
+            *("whiten", _same_whitened, {"time": (5.0, 10.0, 30.0, 40.0)}),
             {"distance": None},
             smooth_size=(0.04, 5.0),
             water_level=(0.05,),
@@ -1900,7 +1891,7 @@ GIVEN = dict(
             lag_dim=(None, "time"),
         ),
         *_calls(
-            *("whiten", _same_floored, {"time": None}, {"time": (5.0, 10.0, 20.0)}),
+            *("whiten", _same_whitened, {"time": None}, {"time": (5.0, 10.0, 20.0)}),
             *({"time": (5.0, 5.01, 30.0, 40.0)}, {"time": (30.0, 10.0)}, {"tim": None}),
             {"time": (-5.0, 10.0, 60.0, 90.0)},
             smooth_size=(None, 0, -1.0, 49.0, 51.0),
@@ -3378,8 +3369,8 @@ class TestWhiten:
     @pytest.mark.parametrize("smooth", [None, 4.0])
     @pytest.mark.parametrize("water", [None, 0.05])
     def test_a_trace_that_cannot_be_whitened(self, dtype, smooth, water):
-        """Is NaN, and changes no other, where dascore's holds the others to
-        no water level, and makes a dead trace without smoothing a spike.
+        """Is NaN, and changes no other; dascore makes a dead trace without
+        smoothing a spike.
         """
         whole = _patch((5, 400), dtype)
         patch = _with(whole, (1, 0), ((3, 50), np.nan), ((4, 7), np.inf))
@@ -3408,7 +3399,7 @@ class TestWhiten:
 
     @pytest.mark.parametrize("water", [None, 0.05])
     def test_a_transform_that_overflows(self, water):
-        """Makes its trace NaN, and counts for no other's water level."""
+        """Makes its trace NaN, and no other."""
         data = np.random.default_rng(42).normal(size=(2, 10_000)).astype("f4")
         data[0] *= 1e36
         given = {"time": None, "smooth_size": 5.0, "water_level": water}
@@ -3434,12 +3425,11 @@ class TestWhiten:
         with pytest.raises(ParameterError, match="spans no frequency"):
             RUST.whiten(patch, time=None, smooth_size=1e-322)
 
-    def test_traces_apart(self):
-        """Each trace is whitened alike alone and beside others, without a
-        water level.
-        """
+    @pytest.mark.parametrize("water", [None, 0.05])
+    def test_traces_apart(self, water):
+        """Each trace is whitened alike alone and beside others."""
         patch = _with(_patch((4, 400)), (2, 1e-3))
-        given = {"time": (5, 10, 30, 40), "smooth_size": 2.0}
+        given = {"time": (5, 10, 30, 40), "smooth_size": 2.0, "water_level": water}
         whole = RUST.whiten(patch, **given)["data"]
         for k in range(4):
             alone = patch.select(distance=np.array([k]), samples=True)

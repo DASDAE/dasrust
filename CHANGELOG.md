@@ -51,6 +51,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - A warning about a file that a native reader reads comes from your own line that reads it, no longer as if from a line of DASCore's source. Its class and text are the same. A warnings filter on a DASCore module (`module="dascore.io.segy.utils"`) no longer catches it: filter by `message` or `category`.
 - An index is built again, with a warning, when it is opened under other reading settings: `native_readers(False)` is now one, as `snap` and `max_shift` are, and so is another dascore than the release dasrust is written against. The scan and its warning come when the spool is first read, not when it is opened; spools already open keep their patches until then. A folder used both ways is scanned whole at each change; `dasrust.spool(folder, index=...)` keeps an index for one of them elsewhere.
 - A single long channel (65,536 samples or more) is filtered, integrated and detrended in the thread that asks, which waited for one of the engine's threads to wake. For 100,000 float64 samples after a pause, in the Rust API, `pass_filter` takes 1.2 ms where it took 1.5, and `integrate` 0.30 where it took 0.43.
+- On `lazy[dasrust]`, the patches of a spool of files, `pass_filter`, `detrend`, `taper`, `decimate`, `normalize` and other common steps on whole numbers, as most miniSEED files hold, wait until the data are asked for, as those on floats do. They read and computed at the call (#72; `docs/deviations.md` lists them).
 
 ### Rust API
 

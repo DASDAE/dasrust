@@ -63,11 +63,11 @@ def pushed(seconds, keep=100, **kwargs):
 
 def let_go(arrays):
     """Whether none is held any more, soon after: a thread may be the last to."""
-    for _ in range(1000):
+    for _ in range(100):
         gc.collect()
         if all(array() is None for array in arrays):
             return True
-        time.sleep(0.01)
+        time.sleep(0.1)
     return False
 
 
@@ -304,10 +304,10 @@ class TestEnd:
                 yield item
             del item
             read.set()
-            end.wait()
+            end.wait(10)
 
         stream = dc.stream(source(), keep=60)
-        read.wait()
+        assert read.wait(10)
         stream.close()
         del stream
         end.set()
@@ -315,9 +315,10 @@ class TestEnd:
 
     def test_close_does_not_wait_for_a_source(self):
         """A source that never gives a thing keeps no one waiting."""
-        never = threading.Event()
-        with dc.stream(iter(never.wait, True), keep=60) as stream:
+        never, start = threading.Event(), time.monotonic()
+        with dc.stream(iter(lambda: never.wait(10), True), keep=60) as stream:
             pass
+        assert time.monotonic() - start < 5
         with pytest.raises(ParameterError, match="closed"):
             stream.push(packet(0))
         never.set()

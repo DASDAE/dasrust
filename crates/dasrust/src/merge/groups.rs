@@ -40,18 +40,17 @@ pub(super) fn groups(
     if rel.is_empty() {
         return Ok(vec![]);
     }
-    let columns = &over.columns;
     let texts: Vec<String> = (names.iter().copied().flatten())
         .filter(|name| of_text(&over.rel, name))
         .cloned()
         .collect();
     // a name of neither kind is refused as no column
     let attrs = names.map(|names| {
-        let attr = |name: &&String| columns.contains(name) || !texts.contains(name);
+        let attr = |name: &&String| over.columns.contains(name) || !texts.contains(name);
         names.iter().filter(attr).cloned().collect::<Vec<_>>()
     });
     let mut keys = vec![values(rel, "dims", false)];
-    for name in group_names(attrs.as_deref(), &KINDS.map(String::from), columns)? {
+    for name in group_names(attrs.as_deref(), &KINDS.map(String::from), &over.columns)? {
         keys.push(values(rel, &name, false));
     }
     if !texts.is_empty() {
@@ -156,21 +155,12 @@ pub(super) fn together(over: &Over<()>, dim: &str, plans: Vec<(Vec<usize>, Plan)
         ..Plan::default()
     };
     let mut fed: Vec<Vec<Vec<Member>>> = plans.iter().map(|p| p.1.members_by_output()).collect();
-    let carried: Vec<Vec<Option<usize>>> = (plans.iter())
-        .map(|(_, plan)| {
-            let own = |c| plan.policed.iter().position(|held| held == c);
-            out.policed.iter().map(own).collect()
-        })
-        .collect();
     for (_, g, j) in order {
         let (rows, plan) = &plans[g];
         let (id, output) = (out.outputs.len() as i64, &plan.outputs[j]);
-        // (a column that no row of the group states is carried)
-        let carries = |k: &Option<usize>| k.is_none_or(|k| output.carried[k]);
         out.outputs.push(Output {
             id,
             first: rows[output.first],
-            carried: carried[g].iter().map(carries).collect(),
             ..output.clone()
         });
         let members = std::mem::take(&mut fed[g][j]).into_iter();

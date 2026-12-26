@@ -776,6 +776,21 @@ class TestPlanAccidents:
             viewed(dascore)
         assert viewed(dasrust)
 
+    @pytest.mark.parametrize("verb", ["cut", "select"])
+    def test_windows_after_positions_of_a_fill(self, verb):
+        """Six of a filled patch's samples: windows of all leave dascore four."""
+
+        def cut(dc):
+            patch = dc.Patch(np.arange(8), coords={"x": np.arange(8)}, dims=("x",))
+            filled = dc.spool([patch]).fill_gaps(x=None, fill_value=-1)
+            view = filled.select(x=(1, -1), samples=True)
+            (whole,), (piece,) = view, getattr(view, verb)(x=[[0, 9]])
+            return whole.data.tolist(), piece.data.tolist()
+
+        kept = [1, 2, 3, 4, 5, 6]
+        assert cut(dasrust) == (kept, kept)
+        assert cut(dascore) == (kept, kept[1:-1])
+
     def test_pieces_planned_once(self, tmp_path):
         """Explicit windows' pieces: dascore's follow an update of their
         source and plan each view anew; dasrust's are planned once.
@@ -1234,6 +1249,15 @@ INTERNAL = {
         lambda dc: _durations(dc, "10 seconds", "20 seconds"),
         dascore.exceptions.TimeOverflowError,
         [],
+    ),
+    "windows on a spool a range left empty": (
+        lambda dc: len(
+            dc.spool([dc.Patch(np.zeros(4), coords={"x": np.arange(4)}, dims=("x",))])
+            .select(x=(50, 60))
+            .select(x=[[1, 3]])
+        ),
+        KeyError,
+        0,
     ),
     "a text distance to xarray": (
         lambda dc: dc.spool(

@@ -36,10 +36,10 @@ pub fn main_dim(rel: &Relation, have: &[String], bounded: &[usize]) -> usize {
     best
 }
 
-/// Whether some row holds text along `name`.
+/// Whether some row has a dimension `name` of text.
 pub fn holds_text(rel: &Relation, name: &str) -> bool {
     let mut texts = rel.coords_named(name).filter(|c| c.family == Family::Str);
-    texts.any(|c| (0..rel.len()).any(|i| c.held(i)))
+    texts.any(|c| (0..rel.len()).any(|i| c.held(i) && rel.has_dim(i, name)))
 }
 
 /// How many distinct least labels rows state along `name` (`nunique`).

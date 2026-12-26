@@ -507,9 +507,9 @@ impl<'py> Cut<'py> {
                 None if Some((lo.clone(), hi.clone())) == envelope(p.row) => return true,
                 None => (lo, hi),
             };
-            let kept = cut.0 <= cut.1;
+            // which samples lie there, if any, their labels tell
             p.cuts[0] = Some(cut);
-            kept
+            true
         });
         Ok(())
     }

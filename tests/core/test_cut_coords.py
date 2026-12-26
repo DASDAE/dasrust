@@ -196,6 +196,22 @@ class TestPlansOfAPlan:
         _, patches = both(run).value
         assert [x.shape for x in patches] == [(6, 3), (3, 3)]
 
+    @pytest.mark.parametrize("sign", [1, -1])
+    def test_a_sample_on_the_bound(self, sign):
+        """Outputs that overlap share the sample a window ends on, whose label
+        is known to rounding.
+        """
+
+        def run(dc):
+            x = sign * (0.1 * np.arange(7) - 0.3)
+            spool = dc.spool([dc.Patch(np.arange(7), coords={"x": x}, dims=("x",))])
+            pieces = spool.chunk(x=0.6, overlap=0.1, keep_partial=True)
+            ends = {1: (-0.2, 0.3), -1: (-0.3, 0.2)}[sign]
+            out = pieces.cut(x=[ends])
+            return out.get_contents(), list(out)
+
+        both(run)
+
     @pytest.mark.parametrize("where", ["memory", "directory"])
     @pytest.mark.parametrize("selection", SELECTIONS)
     @pytest.mark.parametrize("source", ["longer", "riders"])

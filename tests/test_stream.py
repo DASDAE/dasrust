@@ -130,6 +130,12 @@ class TestPackets:
         assert_equal(stream.spool(), expected)
         assert stream.spool()[0].get_coord("time").dtype == f"M8[{unit}]"
 
+    @pytest.mark.parametrize("off, stretches", [(0.015, 1), (0.025, 2)])
+    def test_a_clock_that_jumps(self, off, stretches):
+        """A packet more than a fifth of a step early or late begins a stretch."""
+        for start in (1 - off, 1 + off):
+            assert len(pushed([0, start]).spool()) == stretches
+
     def test_quantities_are_text(self):
         """An attr's quantity comes out as the Arrow format's reader gives it."""
         gauge = dc.get_quantity("10 m")
@@ -338,6 +344,41 @@ class TestEnd:
                     list(stream.windows(5))
                 1 / 0
 
+    @pytest.mark.parametrize("closed", [True, False])
+    def test_a_program_ends_while_its_source_waits(self, closed):
+        """Also where the source wakes as the interpreter ends."""
+        code = f"""
+import time
+import dasrust as dc
+def source():
+    while True:
+        time.sleep(0.001)
+        yield dc.get_example_patch()
+stream = dc.stream(source(), keep=60)
+time.sleep(0.2)
+if {closed}:
+    stream.close()
+"""
+        for _ in range(3):
+            assert subprocess.run([sys.executable, "-c", code]).returncode == 0
+
+    def test_a_program_ends_with_packets_not_saved(self, tmp_path):
+        """What had come is written as it ends."""
+        code = f"""
+import time
+import dasrust as dc
+def source():
+    yield dc.get_example_patch()
+    time.sleep(60)
+stream = dc.stream(source(), keep=600)
+stream.save({str(tmp_path)!r}, time=60)
+while not len(stream.spool()):
+    time.sleep(0.01)
+"""
+        assert subprocess.run([sys.executable, "-c", code]).returncode == 0
+        (saved,) = dc.spool(tmp_path).update()
+        np.testing.assert_array_equal(saved.data, dc.get_example_patch().data)
+
 
 class TestSave:
     """A folder holds what came in."""
@@ -366,6 +407,12 @@ class TestSave:
             stream.push(dc.Patch(np.arange(20), {"time": coord}, ("time",)))
         (name,) = os.listdir(tmp_path)
         assert name.startswith("2024-01-01T00-00-00_")
+
+    def test_a_folder_that_cannot_be_made(self, tmp_path):
+        """Is named."""
+        (tmp_path / "file").touch()
+        with dc.stream(keep=200) as stream, pytest.raises(OSError, match="file"):
+            stream.save(tmp_path / "file" / "folder")
 
     def test_a_folder_that_fails_ends_the_stream(self, tmp_path):
         """An error of the writer's is raised by the loop and by `close`."""

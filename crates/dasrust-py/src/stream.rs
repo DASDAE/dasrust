@@ -1,5 +1,6 @@
 //! `dasrust.stream`: the crate's live stream, with Python's patches in and
-//! out. One thread reads the source, and one writes what is saved.
+//! out. One thread reads the source (`dasrust._helpers.feed`), and one writes
+//! what is saved.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use std::time::Duration;
 use dasrust::{Attrs, Data, Patch, Spool, Value};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyUserWarning};
 use pyo3::prelude::*;
-use pyo3::types::{PyByteArray, PyBytes, PyDict, PyTuple};
+use pyo3::types::{IntoPyDict, PyByteArray, PyBytes, PyDict, PyTuple};
 
 use crate::errors::host;
 use crate::lazy::{LazyArray, memory_recipe};
@@ -48,10 +49,12 @@ impl<'py> FromPyObject<'_, 'py> for Seconds {
 /// See `docs/streaming.md`.
 #[pyfunction]
 #[pyo3(signature = (source=None, *, keep))]
-pub fn stream(source: Option<&Bound<'_, PyAny>>, keep: Bound<'_, PyAny>) -> PyResult<Stream> {
+pub fn stream(source: Option<&Bound<'_, PyAny>>, keep: Bound<'_, PyAny>) -> PyResult<Py<Stream>> {
     let py = keep.py();
     let keep: Seconds = keep.extract()?;
     let inner = dasrust::Stream::new(keep.0).map_err(|e| raised(py, e))?;
+    let writer = Mutex::default();
+    let stream = Py::new(py, Stream { inner, writer })?;
     if let Some(source) = source {
         let packets = source
             .try_iter()
@@ -62,24 +65,9 @@ pub fn stream(source: Option<&Bound<'_, PyAny>>, keep: Bound<'_, PyAny>) -> PyRe
                 ),
                 false => e,
             })?;
-        let packets = packets.unbind();
-        spawn(&inner, move |stream| {
-            Python::attach(|py| {
-                let mut packets = packets.into_bound(py);
-                let read = packets.try_for_each(|packet| push(stream, &packet?));
-                match stream.is_closed() {
-                    // what comes after the stream was closed changes nothing
-                    true => Ok(()),
-                    // (an error that ended it just now is not for this thread)
-                    false => read.map(|()| stream.close().unwrap_or_else(|e| stream.fail(e))),
-                }
-            })
-        });
+        python!(py, "dasrust._helpers", "feed")?.call1((&stream, packets))?;
     }
-    Ok(Stream {
-        inner,
-        writer: Mutex::default(),
-    })
+    Ok(stream)
 }
 
 /// The last packets of live data (`dasrust.stream`).
@@ -142,7 +130,9 @@ impl Stream {
     )]
     fn save(slf: &Bound<'_, Stream>, folder: PathBuf, time: Seconds) -> PyResult<()> {
         let (py, this) = (slf.py(), slf.get());
-        std::fs::create_dir_all(&folder)?;
+        // (Python's error names the folder)
+        let exists = [("exist_ok", true)].into_py_dict(py)?;
+        python!(py, "os", "makedirs")?.call((&folder,), Some(&exists))?;
         let mut batches = this.inner.batches(time.0).map_err(|e| raised(py, e))?;
         let writer = spawn(&this.inner, move |_| {
             batches.try_for_each(|batch| Python::attach(|py| write(py, batch, &folder)))
@@ -168,6 +158,20 @@ impl Stream {
             ended = ended.and(this.inner.close());
         }
         ended.map_err(|e| raised(py, e))
+    }
+
+    /// End the stream as its source has: with an error or without. What comes
+    /// after the stream was closed changes nothing.
+    #[pyo3(signature = (error=None))]
+    fn _end(&self, error: Option<Bound<'_, PyAny>>) {
+        if self.inner.is_closed() {
+            return;
+        }
+        match error {
+            Some(error) => self.inner.fail(host(PyErr::from_value(error)).into()),
+            // (an error that ended it just now is not for the source)
+            None => self.inner.close().unwrap_or_else(|e| self.inner.fail(e)),
+        }
     }
 
     fn __enter__(slf: Py<Stream>) -> Py<Stream> {

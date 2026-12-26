@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use dasrust_core::assemble::Trim;
+use dasrust_core::assemble::{Trim, over};
 use dasrust_core::catalog::live::SCHEME;
 use dasrust_core::catalog::replay::SourceRuns;
 use dasrust_core::catalog::residual::trimmed_by;
@@ -658,6 +658,12 @@ impl Spool {
     pub(crate) fn member(&self, rows: &Relation, i: usize) -> Result<Patch> {
         let inner = &self.0;
         (inner.source).member(rows, i, (&inner.view, &inner.steps), self.1, None)
+    }
+
+    /// Whether a member's read may be told a range along `dim`.
+    pub(crate) fn told(&self, dim: &str) -> Result<bool> {
+        let view = &self.0.view;
+        Ok(over::enveloped(view, &view.spec.log, dim)?)
     }
 
     /// `member`, a collapsed plan's member cut to its trims as the plan

@@ -119,12 +119,18 @@ impl Planned {
     /// was cut, the plan's own its window unless the source spells its units
     /// otherwise (`PlanResolver._load_member`): a collapsed plan's member is
     /// read with them as hints, and one loaded under a sample or relative
-    /// selection is trimmed to them after.
-    pub fn trims(&self, m: &Member) -> Vec<Trim> {
+    /// selection is trimmed to them after. Of the other dimensions only those
+    /// `told` holds for: one that no selection names was cut by what rides
+    /// it, which no range says.
+    pub fn trims<E>(
+        &self,
+        m: &Member,
+        mut told: impl FnMut(&str) -> Result<bool, E>,
+    ) -> Result<Vec<Trim>, E> {
         let (rel, i) = (&self.rows, m.row);
         let cut = m.modified || (self.mode == Mode::Concat && rel.rows.modified.value(i));
         if !cut || !rel.rows.dims.is_valid(i) {
-            return vec![];
+            return Ok(vec![]);
         }
         let mut out = vec![];
         for dim in rel.rows.dims.value(i).split(',').filter(|d| !d.is_empty()) {
@@ -152,7 +158,7 @@ impl Planned {
                 continue;
             };
             let (lo, hi, def) = (c.lo.get(i), c.hi.get(i), rel.defs.get(c.def.value(i)));
-            if (&lo, &hi) == (&def.min, &def.max) {
+            if (&lo, &hi) == (&def.min, &def.max) || !told(dim)? {
                 continue;
             }
             out.push(Trim {
@@ -162,7 +168,7 @@ impl Planned {
                 time: Some(c.family == Family::Time),
             });
         }
-        out
+        Ok(out)
     }
 
     /// Whether a member states no step along the dimension.
@@ -544,13 +550,19 @@ mod tests {
         }
     }
 
+    /// A member's ranges, `told` those along any dimension.
+    fn trims(plan: &Planned, m: &Member) -> Vec<Trim> {
+        let told = |_: &str| Ok::<_, Malformed>(true);
+        plan.trims(m, told).ok().unwrap()
+    }
+
     #[test]
     fn a_cut_member_reads_its_padded_window() {
         let plan = planned();
         let cut = &plan.members[0][0];
         assert_eq!(plan.window(cut), Some((Bound::Num(1.9), Bound::Num(1.1))));
         assert_eq!(plan.window(&plan.members[0][1]), None);
-        let trims = plan.trims(cut);
+        let trims = trims(&plan, cut);
         assert_eq!(trims.len(), 1);
         assert_eq!((trims[0].dim.as_str(), trims[0].time), ("distance", None));
         assert_eq!(plan.order(0), vec![1, 0]);
@@ -566,18 +578,19 @@ mod tests {
         plan.rows = Arc::new(rows.clone());
         // an uncut member of a cut row has no window along the plan's
         // dimension, and a dimension of no coordinate no range
-        let trims = plan.trims(&plan.members[0][1]);
-        assert!(trims.is_empty());
+        assert!(trims(&plan, &plan.members[0][1]).is_empty());
         plan.dim = "time".into();
-        let trims = plan.trims(&plan.members[0][1]);
-        assert_eq!(trims.len(), 0);
+        assert!(trims(&plan, &plan.members[0][1]).is_empty());
         // the whole of a dimension is no cut, and a part of it is
-        assert!(plan.trims(&plan.members[0][0]).is_empty());
+        assert!(trims(&plan, &plan.members[0][0]).is_empty());
         rows.coords[0].lo = Bounds::Num(vec![Some(1.0), None].into());
         plan.rows = Arc::new(rows);
-        let cut = plan.trims(&plan.members[0][0]);
+        let cut = trims(&plan, &plan.members[0][0]);
         let dims: Vec<_> = cut.iter().map(|t| (t.dim.as_str(), t.lo.clone())).collect();
         assert_eq!(dims, [("distance", Some(Bound::Num(1.0)))]);
+        // but none a read is told of, where no selection names it
+        let untold = plan.trims(&plan.members[0][0], |_| Ok::<_, Malformed>(false));
+        assert!(untold.is_ok_and(|t| t.is_empty()));
     }
 
     #[test]

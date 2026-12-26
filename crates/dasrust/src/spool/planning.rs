@@ -46,7 +46,7 @@ impl Spool {
             }
         };
         let mut frames = Frames::new(over, &residuals, Members(self.clone()));
-        frames.unemptied(dim, |name| Ok(over::enveloped(view, &residuals, name)?))?;
+        frames.unemptied(dim, |name| self.told(name))?;
         Ok(Planning { frames, parent })
     }
 

@@ -380,17 +380,16 @@ impl View {
         Ok(self.realized.get_or_init(|| rel).clone())
     }
 
-    /// Whether a read is told its row's untrimmed envelopes, by which it
-    /// trims and restates what it trimmed: not where some candidate lies
-    /// off a selected coordinate's dimensions, as a rider does, which an
-    /// envelope cannot follow sample by sample (`_source_envelopes`).
-    pub fn tells_envelopes(&self) -> Result<bool> {
+    /// Whether a read under the view's selections, `log`, is told its row's
+    /// untrimmed envelopes, by which it trims and restates what it trimmed:
+    /// not where some candidate lies off a selected coordinate's dimensions,
+    /// as a rider does, which an envelope cannot follow sample by sample
+    /// (`_source_envelopes`).
+    pub fn tells_envelopes(&self, log: &[Selection]) -> Result<bool> {
         if let Some(x) = self.envelopes.get() {
             return Ok(*x);
         }
-        let names: Vec<&str> = self
-            .spec
-            .log
+        let names: Vec<&str> = log
             .iter()
             .flat_map(|s| s.coords.iter().map(|(n, _)| &**n))
             .collect();

@@ -393,8 +393,9 @@ fn hints<'py>(
     // the selections as the residuals state them, which an unpickled view
     // keeps without its log
     let residuals = s.residuals_py(py)?;
-    let envelopes = s.engine(py, |v| v.tells_envelopes())?;
-    let found = hints::hints(s.residuals.log(), rel, i, envelopes);
+    let log = s.residuals.log();
+    let envelopes = s.engine(py, |v| v.tells_envelopes(log))?;
+    let found = hints::hints(log, rel, i, envelopes);
     // each restated range's first and last labels, and half a step
     let picked = |coord: &std::sync::Arc<dasrust_core::coords::numeric::NumericCoord>| {
         let coord = Bound::new(py, crate::coord::Coord::new(coord.clone()))?;

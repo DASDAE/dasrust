@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::Planned;
 use super::collapse::{members, numbered, with_output_runs};
 use crate::catalog::replay::Selection;
+use crate::catalog::replay::hints::hintable;
 use crate::catalog::residual::Residuals;
 use crate::catalog::view::View;
 use crate::error::Result;
@@ -154,13 +155,14 @@ pub fn presented<P>(
     }
 }
 
-/// Whether a view's rows keep their untrimmed envelopes along `name`
-/// (`_source_envelopes`): a selection a reader may be told of, or a
-/// relative one, names it, and `view` tells its reads their envelopes.
-pub fn enveloped(view: &View, residuals: &Residuals, name: &str) -> Result<bool> {
+/// Whether the rows of a view under the selections `log` keep their
+/// untrimmed envelopes along `name` (`_source_envelopes`): a selection a
+/// reader may be told of, or a relative one, names it, and `view` tells its
+/// reads their envelopes.
+pub fn enveloped(view: &View, log: &[Selection], name: &str) -> Result<bool> {
     let relative = |s: &Selection| s.relative && s.coords.iter().any(|(n, _)| &**n == name);
-    let named = residuals.hintable_names().contains(&name) || residuals.log().iter().any(relative);
-    Ok(named && view.tells_envelopes()?)
+    let named = hintable(log).contains(&name) || log.iter().any(relative);
+    Ok(named && view.tells_envelopes(log)?)
 }
 
 /// A view of a plan's outputs, as a re-chunk along the plan's own

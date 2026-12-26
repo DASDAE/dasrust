@@ -12,6 +12,7 @@ use pyo3::types::{PyDict, PyList, PyTuple};
 
 use super::merge::{concatenated, merge};
 use super::reads::projected;
+use super::report::enveloped;
 use super::{Planned, Source, spec, value_of};
 use crate::py::none;
 
@@ -113,7 +114,11 @@ fn loaded<'py>(
     let dim = &plan.dim;
     let parent = planned.parent.get();
     let local = !plan.raw && parent.local();
-    let windows = PyList::new(py, planned.windows.as_deref().unwrap_or(&[]))?;
+    let windows = planned.windows.as_deref().unwrap_or(&[]);
+    let told = |x: &str| match windows.iter().any(|w| w == x) {
+        true => Ok(true),
+        false => enveloped(py, parent, x),
+    };
     let mut patches = vec![];
     let mut learned = learned.into_iter();
     for (k, m) in plan.members[output].iter().enumerate() {
@@ -126,7 +131,7 @@ fn loaded<'py>(
             None => None,
         };
         let trims = PyDict::new(py);
-        for t in plan.trims(m) {
+        for t in plan.trims(m, told)? {
             let end = |b: Option<End>| match b {
                 Some(b) => value_of(py, &b, t.time),
                 None => Ok(none(py)),
@@ -161,7 +166,7 @@ fn loaded<'py>(
             patch,
             dim,
             &trims,
-            &windows,
+            windows.to_vec(),
             local,
             m.units.as_deref(),
             window,

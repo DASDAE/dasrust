@@ -92,9 +92,12 @@ impl Source for Merged {
         let output = self.output(rows, i)?;
         // a collapsed plan's member is read cut to its trims
         // (`PlanResolver._load_member`)
-        let member = |m: &Member| match self.plan.raw {
-            true => (self.parent).member_cut(&self.plan.rows, m.row, &self.plan.trims(m)),
-            false => (self.parent).member(&self.plan.rows, m.row),
+        let member = |m: &Member| {
+            let (plan, parent) = (&self.plan, &self.parent);
+            match plan.raw {
+                true => parent.member_cut(&plan.rows, m.row, &plan.trims(m, |x| parent.told(x))?),
+                false => parent.member(&plan.rows, m.row),
+            }
         };
         match self.plan.mode {
             Mode::Concat => concat::assembled(&self.plan, output, member),

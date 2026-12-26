@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::catalog::replay::{Selection, hints};
+use crate::catalog::replay::Selection;
 use crate::relation::Relation;
 use crate::values::Erased;
 
@@ -120,11 +120,6 @@ impl Residuals {
         })
     }
 
-    /// The coordinates a reader may be told of (`_hintable_names`).
-    pub fn hintable_names(&self) -> Vec<&str> {
-        hints::hintable(&self.log)
-    }
-
     /// The dimensions these selections trim on the rows: each selected
     /// coordinate's dimensions where a row holds it, else its name.
     pub fn trimmed_by(&self, rel: &Relation) -> HashSet<String> {
@@ -155,6 +150,7 @@ pub fn trimmed_by(log: &[Selection], rel: &Relation) -> HashSet<String> {
 mod tests {
     use super::*;
     use crate::catalog::replay::Sel;
+    use crate::catalog::replay::hints::hintable;
 
     /// A selection of `coords`, each `(name, plain, bare)`, no value read.
     fn one(
@@ -249,7 +245,7 @@ mod tests {
             ),
             one(&[("time", true, true)], false, false),
         ]);
-        let names: HashSet<&str> = r.hintable_names().into_iter().collect();
+        let names: HashSet<&str> = hintable(r.log()).into_iter().collect();
         assert_eq!(names, HashSet::from(["time"]));
     }
 }

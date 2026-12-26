@@ -195,19 +195,10 @@ pub fn config_kinds(py: Python<'_>) -> PyResult<(Vec<String>, f64)> {
     Ok((kinds, tolerance))
 }
 
-/// Whether the frame keeps a dimension's untrimmed envelopes: a
-/// coordinate a reader can be told of, or one a relative range selects
-/// (`_source_envelopes`).
+/// Whether the rows keep their untrimmed envelopes along `name`.
 pub fn enveloped(py: Python<'_>, s: &State, name: &str) -> PyResult<bool> {
-    let residuals = &s.residuals;
-    if residuals.is_empty() {
-        return Ok(false);
-    }
-    let relative = |sel: &dasrust_core::catalog::replay::Selection| {
-        sel.relative && sel.coords.iter().any(|(n, _)| &**n == name)
-    };
-    let named = residuals.hintable_names().contains(&name) || residuals.log().iter().any(relative);
-    Ok(named && s.engine(py, |v| v.tells_envelopes())?)
+    let log = s.residuals.log();
+    s.engine(py, |v| over::enveloped(v, log, name))
 }
 
 /// The runs of `name` in the patch `load` gives each of `rows`; a row

@@ -41,9 +41,6 @@ pub struct Args<'a> {
     pub conflict: Conflict,
     pub group: Option<&'a [String]>,
     pub kind_names: &'a [String],
-    /// Codes of the rows the host parts beside `group`'s attrs, by row; none
-    /// where empty.
-    pub apart: &'a [i64],
     /// The most steps a stretch's grid may move a label of its rows, over
     /// the whole of it; None, as dascore plans, for any number. A fill
     /// moves by its first row's grid, whatever it says.
@@ -195,6 +192,7 @@ pub fn plan(
             id: o.id + offset,
             ..o
         }));
+        out.places.extend(plan.places);
         out.members.extend(plan.members.into_iter().map(|m| Member {
             output: m.output + offset,
             ..m
@@ -267,13 +265,7 @@ fn plan_as<T: Label>(
     }
     let items = &items[..];
     let n = items.len();
-    let codes = cell_labels::<T>(
-        rel,
-        read,
-        items,
-        (group, args.apart),
-        args.sampling_tolerance,
-    );
+    let codes = cell_labels::<T>(rel, read, items, group, args.sampling_tolerance);
     let (steps, adopted) = adopt(items, &codes);
     let max_shift = Tolerances::begin(host)?;
     let kind = LabelKind::of(family, T::TICKS);
@@ -467,6 +459,8 @@ fn plan_as<T: Label>(
         };
         let rows: Vec<usize> = members.iter().map(|&k| items[k].pos).collect();
         let dtype = attributes.dtype(rel, &rows, descending, &names, host)?;
+        let place = bound(planner.parts.low[p], time);
+        out.places.push((place, planner.parts.patch_row[p]));
         out.outputs.push(Output {
             id,
             family,

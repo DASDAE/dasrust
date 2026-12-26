@@ -1,9 +1,8 @@
-//! A merge's plan: the core's chunk planner over a spool's rows, as `chunk`
-//! plans them under the options given, whole stretches or windows of them,
-//! and dascore's kind attrs and sampling tolerance. Units are read by the
-//! core's table,
-//! and a member whose labels would be converted is declined where its
-//! output is assembled.
+//! A merge's plan: the core's chunk planner over each group of a spool's
+//! rows, as `chunk` plans them under the options given, whole stretches or
+//! windows of them, and dascore's kind attrs and sampling tolerance. Units
+//! are read by the core's table, and a member whose labels would be
+//! converted is declined where its output is assembled.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,20 +10,21 @@ use std::sync::Arc;
 use dasrust_core::assemble;
 use dasrust_core::assemble::over::Over;
 use dasrust_core::error::{Error as CoreError, Kind, Result as CoreResult};
-use dasrust_core::plan::along::Units;
-use dasrust_core::plan::cells::frame_columns;
+use dasrust_core::plan::along::{Origin, Units};
 use dasrust_core::plan::chunk::{self, Args, Host, Length, PartInfo};
+use dasrust_core::plan::output::Plan;
 use dasrust_core::plan::report::{LabelKind, Tolerances};
 use dasrust_core::plan::seams::Tolerance;
-use dasrust_core::relation::{CoordCol, Family, Relation};
+use dasrust_core::relation::Relation;
 use dasrust_core::units::{self};
-use dasrust_core::values::text::py_repr;
+use dasrust_core::values::Column;
 
 use super::Merge;
+use super::groups::{groups, together};
 use super::options::Resolved;
 use super::windows::{Unread, Windows};
 use crate::error::{Error, Result};
-use crate::spool::{Held, Planning, Spool, Texts, token};
+use crate::spool::{Planning, token};
 
 /// dascore's `patch_kind_attrs`: attrs patches of one kind share, which a
 /// merge never joins across.
@@ -62,26 +62,20 @@ pub(crate) fn planned(
     let stale = frames.stale();
     let over = frames.over;
     let trimmed: Vec<String> = stale.iter().cloned().collect();
-    let (group, texts) = grouped(options.group.as_deref(), &over);
-    let apart = match texts.is_empty() {
-        true => vec![],
-        false => told_apart(&over, &parent, (dim, &texts), &trimmed)?,
-    };
-    let kinds: Vec<String> = KINDS.iter().map(|k| k.to_string()).collect();
+    let groups = groups(&over, &parent, (dim, options.group.as_deref()), &trimmed)?;
     let args = Args {
         name: dim,
         merge: windows.is_none(),
         keep_partial: windows.as_ref().is_some_and(|w| w.keep_partial),
         align: windows.as_ref().is_some_and(|w| w.align),
         conflict: options.conflict,
-        group: group.as_deref(),
-        kind_names: &kinds,
-        apart: &apart,
+        group: Some(&[]),
+        kind_names: &[],
         max_drift: options.drift(dim),
         sampling_tolerance: SAMPLING_TOLERANCE,
         raise_missing: options.raise_missing,
-        origins: &over.origins,
-        labels: &labels,
+        origins: &[],
+        labels: &HashMap::new(),
         per_partition: windows.as_ref().is_some_and(|w| w.in_units),
         data_size: windows.as_ref().is_some_and(|w| w.data_size),
         trimmed: &trimmed,
@@ -94,88 +88,47 @@ pub(crate) fn planned(
         tolerance: None,
         units: Table::default(),
     };
-    let planned = chunk::plan(&over.working, &over.cands, &args, &mut host, &mut false);
+    let planned = each(&over, groups, labels, &args, &mut host);
     if let Some(why) = host.units.declined {
         return Err(Error::unmerged(why));
     }
     let named = |e| windows.iter().fold(e, |e, w| w.named(e));
-    let plan = planned.map_err(named)?.coalesced();
+    let plan = together(&over, dim, planned.map_err(named)?).coalesced();
     Ok(over.planned(&plan, (dim, &stale), (None, options.conflict), &token())?)
 }
 
-/// The names a merge groups by: those the planner takes (the frame's
-/// columns, and names it refuses), and the text coordinates among them, or
-/// those of a range a plan forgot, whose members tell.
-fn grouped(names: Option<&[String]>, over: &Over<()>) -> (Option<Vec<String>>, Vec<String>) {
-    let Some(names) = names else {
-        return (None, vec![]);
-    };
-    let columns = frame_columns(&over.rel, &over.cands);
-    let forgot = |c: &CoordCol| (0..over.rel.len()).any(|i| c.held(i) && c.lo.is_null(i));
-    let text = |name: &String| {
-        let mut cols = over.rel.coords_named(name);
-        let held = |c: &CoordCol| (0..over.rel.len()).any(|i| c.held(i));
-        cols.any(|c| (c.family == Family::Str && held(c)) || forgot(c))
-    };
-    let texts: Vec<String> = names.iter().filter(|x| text(x)).cloned().collect();
-    let framed = (names.iter()).filter(|x| columns.contains(x) || !texts.contains(x));
-    (Some(framed.cloned().collect()), texts)
-}
-
-/// A row's labels of a text coordinate; None where it holds none.
-type Labels = Option<Arc<[Box<[u8]>]>>;
-
-/// The rows of a merge along `dim` told apart by the labels of these text
-/// coordinates, all of a row's as one, those holding none together: dense
-/// codes, by row. `stale` names the dimensions a selection cuts.
-fn told_apart(
+/// Each group's plan, made of its rows as a spool of their own, beside them;
+/// refused where no group feeds an output.
+fn each(
     over: &Over<()>,
-    parent: &Spool,
-    (dim, names): (&str, &[String]),
-    stale: &[String],
-) -> Result<Vec<i64>> {
-    let rel = &over.rel;
-    let along =
-        |col: &CoordCol, i: usize| col.held(i) && col.dims.value(i).split(',').any(|d| d == dim);
-    let mut coords: Vec<(&str, Vec<&CoordCol>)> = vec![];
-    for name in names {
-        let cols: Vec<&CoordCol> = rel.coords_named(name).collect();
-        if (cols.iter()).any(|c| (0..rel.len()).any(|i| along(c, i))) {
-            return Err(ungrouped(name, &format!("lies along {}", py_repr(dim))));
+    groups: Vec<Vec<usize>>,
+    mut labels: HashMap<usize, Column>,
+    args: &Args<'_>,
+    host: &mut Plain<'_>,
+) -> CoreResult<Vec<(Vec<usize>, Plan)>> {
+    let alone = groups.len() == 1;
+    let (mut plans, mut fed) = (vec![], Ok(()));
+    for rows in groups {
+        let rel = match alone {
+            true => over.working.clone(),
+            false => Arc::new(over.working.take(&rows)),
+        };
+        let origins: Vec<Origin> = rows.iter().map(|&i| over.origins[i].clone()).collect();
+        let read = |(k, i): (usize, &usize)| Some((k, labels.remove(i)?));
+        let args = Args {
+            origins: &origins,
+            labels: &rows.iter().enumerate().filter_map(read).collect(),
+            ..*args
+        };
+        match chunk::plan(&rel, &over.cands, &args, host, &mut false) {
+            Err(none) if none.kind == Kind::NoOutput => fed = fed.and(Err(none)),
+            plan => plans.push((rows, plan?)),
         }
-        coords.push((name, cols));
     }
-    // the members of a collapse's rows are cut by where each lies in its
-    // output
-    let apart = if over.raw { stale } else { &[] };
-    let mut texts = Texts::of(parent, rel, apart);
-    let mut codes = HashMap::new();
-    let mut out = vec![];
-    for i in 0..rel.len() {
-        let mut key: Vec<Labels> = vec![];
-        // (one without the dimension is refused or left out, by its policy)
-        let merged = rel.coords_named(dim).any(|c| c.held(i));
-        for (name, cols) in coords.iter().filter(|_| merged) {
-            key.push(match texts.get((name, cols), i)? {
-                Held::None => None,
-                Held::One(label) => Some([label.as_bytes().into()].into()),
-                Held::Text(text) => Some(text.labels.clone()),
-                Held::Numbers => return Err(ungrouped(name, "holds no text")),
-            });
-        }
-        let next = codes.len() as i64;
-        out.push(*codes.entry(key).or_insert(next));
+    if plans.iter().all(|(_, plan)| plan.outputs.is_empty()) {
+        fed?;
     }
-    Ok(out)
-}
-
-/// The refusal of a coordinate no merge groups by.
-fn ungrouped(name: &str, why: &str) -> Error {
-    let message = format!(
-        "Cannot group by the coordinate {}, which {why}.",
-        py_repr(name)
-    );
-    CoreError::text(Kind::InvalidSpoolQuery, message).into()
+    Ok(plans)
 }
 
 /// The planner's host without Python: dascore's defaults, and units read

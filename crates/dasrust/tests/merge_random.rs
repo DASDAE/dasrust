@@ -1,14 +1,15 @@
 //! Random sections of a recording merged in several ways: every sample
 //! recorded comes out once, but for two limits (`dropped_first`, `known`), and
 //! one merge moves no label past its bound. Samples are numbers, one of each place recorded, so
-//! what was lost or doubled is known.
+//! what was lost or doubled is known. And random spools of several groups,
+//! each of which merges as it does alone.
 #![cfg(feature = "spool")]
 
 use std::collections::HashMap;
 
 use dasrust::{
-    Attrs, Coord, Data, Labels, Merge, Patch, Ratio, Spool, Tolerance, array, coordinate,
-    exact_time, manager, range, times,
+    Attrs, Conflict, Coord, Data, Error, Labels, Merge, Patch, Ratio, Result, Spool, Tolerance,
+    Value, array, coordinate, exact_time, labels, manager, range, same_coords, times,
 };
 
 const T0: i64 = 1_700_000_000_000_000_000;
@@ -335,4 +336,124 @@ fn every_date_comes_out_once_within_a_max_drift() {
         faults.retain(|fault, _| !known(*fault));
         assert!(faults.is_empty(), "{most}: {faults:#?}");
     }
+}
+
+/// Pieces of one group, tagged `tag`, along `dim`: of a spacing, units, another
+/// dimension and coordinates beside it that are the group's own, some
+/// pieces without one of these coordinates. They touch, overlap or lie apart.
+fn pieces(dim: &str, tag: &str, random: &mut Random) -> Vec<Patch> {
+    let spacing = [98, 100, 102, 104, 200][random.below(5)];
+    let units = ["m", "km", "ft"][random.below(3)];
+    let across = [None, Some("channel"), Some("depth")][random.below(3)];
+    let (aux, depth) = (random.below(3), across.is_none() && random.below(2) == 0);
+    let mut at = random.below(40) as i64;
+    let mut out = vec![];
+    for k in 0..1 + random.below(4) {
+        let n = 5 + random.below(20);
+        let along = match dim {
+            "time" => exact_time(T0 + at * spacing, Ratio::from(i128::from(spacing)), n),
+            _ => range(at * spacing, spacing, n, Some(units)),
+        };
+        let mut coords = vec![(dim, None, along.unwrap())];
+        if let Some(name) = across {
+            coords.insert(0, (name, None, range(0i64, 1, 2, None).unwrap()));
+        }
+        let numbers: Vec<f64> = (0..n).map(|j| (at + j as i64) as f64).collect();
+        if depth {
+            coords.push(("depth", Some(dim), array(&numbers, &[n], None).unwrap()));
+        }
+        if aux > 0 && random.below(4) > 0 {
+            let texts: Vec<String> = numbers.iter().map(f64::to_string).collect();
+            let rider = match aux {
+                1 => array(&numbers, &[n], None),
+                _ => labels(&texts),
+            };
+            coords.push(("aux", Some(dim), rider.unwrap()));
+        }
+        let dims: Vec<&str> = across.into_iter().chain([dim]).collect();
+        let shape = [vec![2; dims.len() - 1], vec![n]].concat();
+        let data = Data::from_vec(numbers.repeat(dims.len()), shape).unwrap();
+        let id = format!("{tag}{k}");
+        let attrs: Attrs = [("tag", Value::from(tag)), ("data_id", id.as_str().into())]
+            .into_iter()
+            .collect();
+        out.push(Patch::new(data, manager(&dims, coords).unwrap(), attrs).unwrap());
+        at += n as i64 + [0, 0, 0, -3, 4][random.below(5)];
+    }
+    out
+}
+
+/// What no patch of another group changes: each group's patches are those of
+/// its merge alone, and those of all come in the order of their first labels.
+#[test]
+fn each_group_merges_as_it_does_alone() {
+    let mut random = Random(11);
+    let (mut joined, mut refused) = (0, 0);
+    for k in 0..20 * sets() {
+        let dim = ["time", "distance"][k % 2];
+        let tags = &["a", "b", "c", "d"][..2 + random.below(3)];
+        let mut patches: Vec<(f64, &str, Patch)> = vec![];
+        for tag in tags {
+            let own = pieces(dim, tag, &mut random);
+            patches.extend(own.into_iter().map(|patch| (random.unit(), *tag, patch)));
+        }
+        patches.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let policies = [Conflict::Raise, Conflict::Drop, Conflict::KeepFirst];
+        let mut how = Merge::default().conflict(policies[random.below(3)]);
+        let windows = random.below(3) == 0;
+        if windows {
+            let steps = 100.0 * random.between(4.0, 25.0);
+            how = how.keep_partial(random.below(2) == 0);
+            how = how.length(if dim == "time" { steps * 1e-9 } else { steps });
+        }
+        let merged = |kept: &dyn Fn(&str) -> bool| -> Result<Vec<Patch>> {
+            let own = patches.iter().filter(|(_, tag, _)| kept(tag));
+            let spool = Spool::new(own.map(|(_, _, patch)| patch.clone()))?;
+            spool.merge_with(dim, &how)?.iter().collect()
+        };
+        let mut alone = vec![];
+        let mut why = vec![];
+        for tag in tags {
+            match merged(&|other| other == *tag) {
+                Ok(own) => alone.push((*tag, own)),
+                Err(error) => why.push(error),
+            }
+        }
+        // a group too short for a window leaves the others theirs
+        let short = |e: &Error| e.kind() == Some(dasrust::Kind::NoOutput);
+        let all = merged(&|_| true);
+        if alone.is_empty() || !why.iter().all(short) {
+            let error = all.unwrap_err().to_string();
+            assert!(
+                why.iter().any(|e| e.to_string() == error),
+                "{error}: {why:?}"
+            );
+            refused += 1;
+            continue;
+        }
+        let all = all.unwrap();
+        let count: usize = alone.iter().map(|(_, own)| own.len()).sum();
+        assert_eq!(all.len(), count);
+        for (tag, own) in alone {
+            let held = |patch: &&Patch| patch.attrs().get("tag") == Some(&tag.into());
+            for (got, own) in all.iter().filter(held).zip(own) {
+                assert_eq!(got.attrs(), &own.attrs().clone());
+                assert!(same_coords(got.coords(), own.coords()).unwrap());
+                assert_eq!(got.view::<f64>().unwrap(), own.view::<f64>().unwrap());
+            }
+        }
+        let first = |patch: &Patch| {
+            patch
+                .coordinate(dim)
+                .unwrap()
+                .coord()
+                .min()
+                .unwrap()
+                .unwrap()
+                .as_f64()
+        };
+        assert!(windows || all.iter().map(first).is_sorted());
+        joined += patches.len().saturating_sub(count);
+    }
+    assert!(joined > 100 && refused > 10, "{joined} {refused}");
 }

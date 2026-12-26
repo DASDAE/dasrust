@@ -2522,8 +2522,9 @@ class TestAsDascore:
     @pytest.mark.parametrize(
         "name, kwargs, said",
         [
-            ("pass_filter", {"time": (1, 50)}, "above 0 and below half the sampling"),
+            ("pass_filter", {"time": (1, 50)}, "between 0 and 50.0, half the"),
             ("pass_filter", {"time": (1, 51)}, "between 0 and 50.0, half the"),
+            ("pass_filter", {"time": (0, 5)}, "both left out; 0 does not."),
             ("notch_filter", {"time": 51, "q": 2.0}, "between 0, left out, and 50.0"),
             ("decimate", {"distance": 2}, "distance has 3 samples and the filter"),
         ],
@@ -3164,13 +3165,25 @@ class TestAsDascore:
         _refused_alike(rust, python)
         assert isinstance(rust.error, UnitError)
 
+    @pytest.mark.parametrize(
+        "source, samples", [(0, False), (None, False), (None, True)]
+    )
+    def test_sources_along_text(self, source, samples):
+        """Are positions, and the refusal of others says so."""
+        patch = _patch((3, 40)).update_coords(distance=["a", "b", "c"])
+        with pytest.raises(TypeError, match="distance are text, along which"):
+            RUST.correlate(patch, distance=source, samples=samples)
+        lags = RUST.correlate(patch, distance=1, samples=True)["data"]
+        numbered = RUST.correlate(_patch((3, 40)), distance=1, samples=True)["data"]
+        np.testing.assert_array_equal(lags, numbered)
+
     def test_a_source_past_an_index(self):
         """Refused as numpy's cast of it to an index is, whatever that
         gives.
         """
         rust, python = _both(_called("correlate", distance=1e300, samples=True), NOISE)
         assert type(rust.error) is type(python.error)
-        assert "out of bounds" in str(rust.error)
+        assert "no source at 1e+300: distance has" in str(rust.error)
 
     def test_windows_not_as_cut(self):
         """A window held twice and frequencies without the first are refused."""

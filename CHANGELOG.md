@@ -52,6 +52,8 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - An index is built again, with a warning, when it is opened under other reading settings: `native_readers(False)` is now one, as `snap` and `max_shift` are, and so is another dascore than the release dasrust is written against. The scan and its warning come when the spool is first read, not when it is opened; spools already open keep their patches until then. A folder used both ways is scanned whole at each change; `dasrust.spool(folder, index=...)` keeps an index for one of them elsewhere.
 - A single long channel (65,536 samples or more) is filtered, integrated and detrended in the thread that asks, which waited for one of the engine's threads to wake. For 100,000 float64 samples after a pause, in the Rust API, `pass_filter` takes 1.2 ms where it took 1.5, and `integrate` 0.30 where it took 0.43.
 - On `lazy[dasrust]`, the patches of a spool of files, `pass_filter`, `detrend`, `taper`, `decimate`, `normalize` and other common steps on whole numbers, as most miniSEED files hold, wait until the data are asked for, as those on floats do. They read and computed at the call (#72). `docs/deviations.md` says which wait.
+- A MiniSEED file that is gone since its folder was indexed raises `FileNotFoundError` with its path.
+- The messages of a filter's limits, of `whiten`'s band and of a source that `correlate` does not find say what is allowed.
 
 ### Rust API
 
@@ -133,6 +135,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: `taper` leaves an end given a length of 0 as it is (#114). It was refused, or set the first sample to zero.
 - Changed: `pass_filter` and `notch_filter` say of a record too short for them how many samples it has, how many the filter needs and what to do: "time has 27 samples, and the filter needs at least 28. Use a longer record or fewer corners, or turn zerophase off." (#114). They named `padlen`, which neither has.
 - Changed: errors no longer name what a Rust program does not have, such as `Patch.snap_coords`, `np.array` or a function inside DASCore. They say what is wrong and what to do about it. `Error::kind` is as it was, but for two: `Kind::Value` for `differentiate` of too few samples along uneven labels (`Kind::Index` before), and `Kind::InvalidSpoolQuery` for any list of labels on a spool's coordinate of numbers or times (`Kind::Parameter` before, unless it held two).
+- `Patch::correlate` along text, such as `seed_id`, says that its sources are positions there; it said that the coordinate "holds no numbers".
 
 ## [0.0.1] - 2026-12-19
 

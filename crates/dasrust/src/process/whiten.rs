@@ -9,6 +9,7 @@ use dasrust_core::kernels::spectral::fast_length;
 use dasrust_core::kernels::tapers::Window;
 use dasrust_core::kernels::whiten::Whitening;
 use dasrust_core::values::Num;
+use dasrust_core::values::text::py_float;
 use ndarray::{ArrayD, IxDyn};
 
 use super::call::{Arg, Call};
@@ -183,9 +184,18 @@ fn gains(hertz: &NumericCoord, band: &[f64]) -> Result<Vec<f64>> {
         let message = format!("A band has two or four frequencies, not {}.", band.len());
         return Err(refused(Kind::Parameter, message));
     }
-    // one at a time, as a refusal names the first out of range
+    let (low, high) = (hertz.min()?.as_f64(), hertz.max()?.as_f64());
     let mut at = vec![];
     for &corner in band {
+        if !(low <= corner && corner <= high) {
+            let message = format!(
+                "The band of whiten must lie between {} and {}; {} does not.",
+                py_float(low),
+                py_float(high),
+                py_float(corner)
+            );
+            return Err(refused(Kind::Value, message));
+        }
         let corner = Next::Values(vec![Num::PyFloat(corner)]);
         at.push(next_index(hertz, corner, false, false)?[0] as usize);
     }

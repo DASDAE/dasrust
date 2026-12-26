@@ -233,6 +233,9 @@ fn spawn(
         if let Err(e) = done.unwrap_or_else(panicked) {
             stream.fail(host(e).into());
         }
+        // its packets are Python's arrays: a thread that is not attached would
+        // leave them until the next call of this library
+        Python::try_attach(|_| drop(stream));
     })
 }
 

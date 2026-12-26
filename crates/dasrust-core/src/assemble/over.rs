@@ -13,6 +13,7 @@ use crate::catalog::residual::Residuals;
 use crate::catalog::view::View;
 use crate::error::Result;
 use crate::plan::along::Origin;
+use crate::plan::cells::frame_columns;
 use crate::plan::derived;
 use crate::plan::output::{Conflict, Mode, Plan};
 use crate::relation::Relation;
@@ -26,6 +27,9 @@ pub struct Over<P> {
     /// tell (`Frames`), a collapse's members listing their outputs' runs.
     pub working: Arc<Relation>,
     pub cands: Arc<Relation>,
+    /// The columns of the rows' frame (`frame_columns`), which keeps them
+    /// whichever rows are left out.
+    pub columns: Vec<String>,
     pub parent: P,
     /// The selections members take after their parent loads them.
     pub outer: Residuals,
@@ -50,6 +54,7 @@ impl<P> Over<P> {
             rel: self.rel,
             working: self.working,
             cands: self.cands,
+            columns: self.columns,
             parent,
             outer: self.outer,
             raw: self.raw,
@@ -147,6 +152,7 @@ pub fn presented<P>(
         index: rel.clone(),
         index_rows: (0..n).map(Some).collect(),
         working: rel.clone(),
+        columns: frame_columns(&rel, &cands),
         rel,
         cands,
         parent,
@@ -254,6 +260,7 @@ impl Collapsing<'_> {
             index_rows,
             working: Arc::new(working),
             rel: m.rel,
+            columns: frame_columns(&plan.rows, &m.cands),
             cands: m.cands,
             parent: (),
             ranged: under.value_ranges_on(name).then_some(kept),

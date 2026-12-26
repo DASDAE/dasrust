@@ -286,20 +286,20 @@ fn to_float(read: &Read, step: f64) -> f64 {
     }
 }
 
-/// The relation's gaps and coverage along a dimension, by cell.
+/// The gaps and coverage of a relation along a dimension, by cell; its
+/// frame shows the rows `cands` and has these `columns`.
 pub fn report(
     rel: &Relation,
-    cands: &Relation,
+    (cands, columns): (&Relation, &[String]),
     args: &Args<'_>,
     units: &mut dyn Units,
     tolerances: &mut dyn Tolerances,
 ) -> Result<Report> {
-    let columns = super::cells::frame_columns(rel, cands);
-    let group = framing::group_names(args.group, args.kind_names, &columns)?;
+    let group = framing::group_names(args.group, args.kind_names, columns)?;
     let present = framing::present(rel);
     let name = args.name;
     if !columns.iter().any(|x| *x == format!("{name}_min")) {
-        let dims = dims_of_columns(&columns);
+        let dims = dims_of_columns(columns);
         let missing: Vec<String> = ["_max", "_min", "_step"]
             .iter()
             .map(|e| py_repr(&format!("{name}{e}")))

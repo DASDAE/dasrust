@@ -12,7 +12,6 @@ use dasrust_core::assemble;
 use dasrust_core::assemble::over::Over;
 use dasrust_core::error::{Error as CoreError, Kind, Result as CoreResult};
 use dasrust_core::plan::along::Units;
-use dasrust_core::plan::cells::frame_columns;
 use dasrust_core::plan::chunk::{self, Args, Host, Length, PartInfo};
 use dasrust_core::plan::report::{LabelKind, Tolerances};
 use dasrust_core::plan::seams::Tolerance;
@@ -94,7 +93,7 @@ pub(crate) fn planned(
         tolerance: None,
         units: Table::default(),
     };
-    let planned = chunk::plan(&over.working, &over.cands, &args, &mut host, &mut false);
+    let planned = chunk::plan(&over.working, &over.columns, &args, &mut host, &mut false);
     if let Some(why) = host.units.declined {
         return Err(Error::unmerged(why));
     }
@@ -110,7 +109,6 @@ fn grouped(names: Option<&[String]>, over: &Over<()>) -> (Option<Vec<String>>, V
     let Some(names) = names else {
         return (None, vec![]);
     };
-    let columns = frame_columns(&over.rel, &over.cands);
     let forgot = |c: &CoordCol| (0..over.rel.len()).any(|i| c.held(i) && c.lo.is_null(i));
     let text = |name: &String| {
         let mut cols = over.rel.coords_named(name);
@@ -118,7 +116,7 @@ fn grouped(names: Option<&[String]>, over: &Over<()>) -> (Option<Vec<String>>, V
         cols.any(|c| (c.family == Family::Str && held(c)) || forgot(c))
     };
     let texts: Vec<String> = names.iter().filter(|x| text(x)).cloned().collect();
-    let framed = (names.iter()).filter(|x| columns.contains(x) || !texts.contains(x));
+    let framed = (names.iter()).filter(|x| over.columns.contains(x) || !texts.contains(x));
     (Some(framed.cloned().collect()), texts)
 }
 

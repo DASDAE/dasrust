@@ -272,7 +272,7 @@ fn run<'py>(
     let mut tolerances = PyTolerances::new(py, dim, tolerance, max_shift);
     let mut out = report::report(
         &over.working,
-        &over.cands,
+        (&over.cands, &over.columns),
         &args,
         &mut units,
         &mut tolerances,

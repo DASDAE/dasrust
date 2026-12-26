@@ -173,7 +173,8 @@ pub fn spool_concatenate<'py>(
         group: group.as_deref(),
         kind_names: &kinds,
     };
-    let planned = concat::plan(&over.working, &over.cands, &args, &mut PyUnits { py });
+    let frame = (&*over.cands, over.columns.as_slice());
+    let planned = concat::plan(&over.working, frame, &args, &mut PyUnits { py });
     let plan = planned.raised(py)?;
     for w in &plan.warnings {
         warn_with(py, w, &[])?;

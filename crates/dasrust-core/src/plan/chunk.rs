@@ -9,7 +9,6 @@ use std::sync::Arc;
 use arrow_array::Array;
 
 use super::along::{self, Item, Origin, Read, Units};
-use super::cells::frame_columns;
 use super::framing;
 use super::grids::Grid;
 use super::output::{Conflict, Member, Output, Plan, Reason, Record, Size, Stretch};
@@ -132,27 +131,26 @@ fn shown(x: Num, time: bool) -> String {
     }
 }
 
-/// The plan `chunk` makes of a relation.
+/// The plan `chunk` makes of a relation, whose frame has these `columns`.
 /// `spread` is set where only `tolerance` joins a seam wider than 1.5
 /// steps, which warns whether or not planning goes on to fail.
 pub fn plan(
     rel: &Relation,
-    cands: &Relation,
+    columns: &[String],
     args: &Args<'_>,
     host: &mut dyn Host,
     spread: &mut bool,
 ) -> Result<Plan> {
     let name = args.name;
-    let columns = frame_columns(rel, cands);
     if !columns.contains(&format!("{name}_min")) && !rel.is_empty() {
         return Err(Error::chunk(format!(
             "No patch in the spool has a {} dimension to chunk.",
             py_repr(name)
         )));
     }
-    let group = framing::group_names(args.group, args.kind_names, &columns)?;
+    let group = framing::group_names(args.group, args.kind_names, columns)?;
     let present = framing::present(rel);
-    let policed = police::policed(rel, cands, name);
+    let policed = police::policed(columns, name);
     let along = (name, args.origins);
     let usable = (args.raise_missing, "chunk dimension", "chunking");
     let (read, parts) = framing::by_kind(rel, &present, along, host, usable)?;

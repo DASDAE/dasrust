@@ -9,7 +9,7 @@ use std::sync::Arc;
 use arrow_array::Array;
 
 use super::along::{self, Units};
-use super::cells::{Key, frame_columns, ngroup, values};
+use super::cells::{Key, ngroup, values};
 use super::framing;
 use super::output::{Conflict, Member, Mode, Output, Plan};
 use super::police;
@@ -107,21 +107,21 @@ fn family_text(rel: &Relation, read: &along::Read, i: usize) -> &'static str {
     }
 }
 
-/// The plan `concatenate` makes of a relation.
+/// The plan `concatenate` makes of a relation, whose frame shows the rows
+/// `cands` and has these `columns`.
 pub fn plan(
     rel: &Relation,
-    cands: &Relation,
+    (cands, columns): (&Relation, &[String]),
     args: &Args<'_>,
     host: &mut dyn Units,
 ) -> Result<Plan> {
     let name = args.name;
-    let columns = frame_columns(rel, cands);
-    let group = framing::group_names(args.group, args.kind_names, &columns)?;
+    let group = framing::group_names(args.group, args.kind_names, columns)?;
     let present = framing::present(rel);
     let mut read = along::read(rel, name, &cands.shown(name));
     let mut out = Plan {
         mode: Mode::Concat,
-        policed: police::policed(rel, cands, name),
+        policed: police::policed(columns, name),
         group: group.clone(),
         ..Default::default()
     };

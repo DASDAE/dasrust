@@ -235,7 +235,7 @@ fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> P
     over.keep(&kept);
     let made = pieces(py, s.get(), over, &names, found, |_, _, _| Ok(()))?;
     let (over, made) = (made.over, made.cut);
-    let policed = dasrust_core::plan::police::policed(&made.rel, &over.cands, &names[0]);
+    let policed = dasrust_core::plan::police::policed(&over.columns, &names[0]);
     // a trimmed row's samples are placed only where its frame says from what
     let origin = match enveloped(py, s.get(), &names[0])? {
         true => Origin::Source,

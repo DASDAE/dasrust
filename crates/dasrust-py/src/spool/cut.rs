@@ -13,7 +13,7 @@ use std::sync::Arc;
 use arrow_array::Array;
 use dasrust_core::assemble::Merge;
 use dasrust_core::plan::along::Origin;
-use dasrust_core::plan::cells::{Key, envelope_values, frame_columns};
+use dasrust_core::plan::cells::{Key, envelope_values};
 use dasrust_core::plan::cut::{self, Parts, STAMPS, Stamp};
 use dasrust_core::plan::output::{Conflict, Member, Plan};
 use dasrust_core::plan::police::policed;
@@ -306,12 +306,12 @@ struct Made {
     windows: Vec<usize>,
 }
 
-/// What a join plans over: the rows, its frame's candidates, where the
+/// What a join plans over: the rows, their frame's columns, where the
 /// rows' samples count from, the dimensions whose identities are stale,
 /// and each row's window.
 struct Joining<'a> {
     rel: &'a Relation,
-    cands: &'a Relation,
+    columns: &'a [String],
     origins: &'a [Origin],
     trimmed: &'a [String],
     windows: &'a [usize],
@@ -385,11 +385,11 @@ impl<'py> Cut<'py> {
             });
             found.set_item(x, ranges.call1((PyTuple::new(py, rows)?,))?)?;
         }
-        let (cands, origins) = (over.cands.clone(), over.origins.clone());
+        let (columns, origins) = (over.columns.clone(), over.origins.clone());
         let planned = over.working.clone();
         let own = |_: &Relation, asked: &[core_windows::Dim], pieces: &mut Vec<Piece>| {
             cut::begun(&planned, main, pieces);
-            let rows = (&*planned, &*cands, origins.as_slice());
+            let rows = (&*planned, columns.as_slice(), origins.as_slice());
             self.owned(py, rows, &dims, &asked[0].spans, pieces)
         };
         let mut made = pieces(py, s.get(), over, &dims.along, &found, own)?;
@@ -442,7 +442,7 @@ impl<'py> Cut<'py> {
     fn owned(
         &self,
         py: Python<'py>,
-        (rel, cands, origins): (&Relation, &Relation, &[Origin]),
+        (rel, columns, origins): (&Relation, &[String], &[Origin]),
         dims: &Dims,
         spans: &[bool],
         pieces: &mut Vec<Piece>,
@@ -463,7 +463,7 @@ impl<'py> Cut<'py> {
             col.filter(|c| c.units.is_valid(i))
                 .map(|c| c.units.value(i))
         };
-        let mut group = kinds_of(py, rel, cands)?;
+        let mut group = kinds_of(py, columns)?;
         group.extend(ends(&dims.beside(main)));
         let mut owned: HashMap<(usize, usize), Option<(End, End)>> = HashMap::new();
         for ((rows, spanned), windows) in sets {
@@ -477,7 +477,7 @@ impl<'py> Cut<'py> {
             let origins: Vec<_> = rows.iter().map(|&i| origins[i].clone()).collect();
             let (plan, _) = merge_plan(
                 py,
-                (&sub, cands),
+                (&sub, columns),
                 (main, &origins, &[]),
                 (&group, &self.conflict),
                 (None, shift),
@@ -529,20 +529,13 @@ impl<'py> Cut<'py> {
         let main = &made.names[0];
         let of: Vec<usize> = made.pieces.iter().map(|p| asks[p.window]).collect();
         let rel = cut::stamped(made.rel.clone(), &self.columns(&of));
-        let policed = policed(&rel, &over.cands, main);
+        let with = self.layered(None)?;
+        let policed = policed(&[&over.columns[..], &with.stamps].concat(), main);
         let origins: Vec<_> = made.rows.iter().map(|&i| over.origins[i].clone()).collect();
         let alone = core_windows::plan(&rel, (main, &origins), &made.first, policed);
         let at = (over, made.rows.as_slice());
         let trims = (main.as_str(), made.later(), &made.trimmed);
-        let pieces = layer(
-            py,
-            s,
-            at,
-            trims.clone(),
-            rel.clone(),
-            alone.clone(),
-            self.layered(None)?,
-        )?;
+        let pieces = layer(py, s, at, trims.clone(), rel.clone(), alone.clone(), with)?;
         let pieces = Bound::new(py, pieces)?;
         let mut rows = chunk::over(py, &pieces, main)?.over;
         let from = (&*over.working, made.rows.as_slice());
@@ -631,7 +624,7 @@ impl<'py> Cut<'py> {
             .collect();
         let at = Joining {
             rel: &rel,
-            cands: &over.cands,
+            columns: &over.columns,
             origins: &over.origins,
             trimmed: &trimmed,
             windows: &of,
@@ -674,12 +667,12 @@ impl<'py> Cut<'py> {
         if !many.iter().any(|x| *x) {
             return Ok(None);
         }
-        let mut group = kinds_of(py, rel, at.cands)?;
+        let mut group = kinds_of(py, at.columns)?;
         group.extend(
             self.stamps
                 .iter()
                 .map(|(n, _)| n.to_string())
-                .filter(|n| rel.frames_attr(n)),
+                .filter(|n| at.columns.contains(n)),
         );
         group.extend(alike.into_iter().chain(steps));
         let (mut plans, mut merge) = (vec![], None);
@@ -694,7 +687,7 @@ impl<'py> Cut<'py> {
                 true => (self.tolerance.clone(), self.max_shift.clone()),
                 false => (None, None),
             };
-            let rows = (&cut::among(rel, &keep), at.cands);
+            let rows = (&cut::among(rel, &keep), at.columns);
             let options = (dim, at.origins, at.trimmed);
             let grouping = (group.as_slice(), &self.conflict);
             let unit_error = python!(py, "dascore.exceptions", "UnitError")?;
@@ -710,7 +703,7 @@ impl<'py> Cut<'py> {
         }
         let rest: Vec<bool> = many.iter().map(|x| !x).collect();
         if rest.contains(&true) {
-            let policed = policed(rel, at.cands, dim);
+            let policed = policed(at.columns, dim);
             let alone = core_windows::plan(rel, (dim, at.origins), &vec![None; rel.len()], policed);
             plans.push(cut::only(alone, &rest));
         }
@@ -848,8 +841,7 @@ fn outputs_windows(plan: &Plan, of: &[usize]) -> Vec<usize> {
 }
 
 /// The kinds of patch the config names, where the frame holds them.
-fn kinds_of(py: Python<'_>, rel: &Relation, cands: &Relation) -> PyResult<Vec<String>> {
-    let columns = frame_columns(rel, cands);
+fn kinds_of(py: Python<'_>, columns: &[String]) -> PyResult<Vec<String>> {
     let (kinds, _) = config_kinds(py)?;
     Ok(kinds.into_iter().filter(|k| columns.contains(k)).collect())
 }

@@ -85,7 +85,8 @@ pub(super) fn planned(
         kind_names: &kinds,
     };
     let mut units = Table::default();
-    let plan = concat::plan(&over.working, &over.cands, &args, &mut units);
+    let frame = (&*over.cands, over.columns.as_slice());
+    let plan = concat::plan(&over.working, frame, &args, &mut units);
     if let Some(why) = units.declined {
         return Err(Error::unmerged(why));
     }

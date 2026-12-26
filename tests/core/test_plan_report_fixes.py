@@ -79,6 +79,27 @@ class TestReports:
 
         both(gaps)
 
+    @pytest.mark.parametrize("name", ["get_gaps", "get_coverage"])
+    @pytest.mark.parametrize("window", [(0, 1), (3, 3), (1.2, 1.8)])
+    def test_attrs_of_emptied_patches_group(self, name, window):
+        """The patches that a selection left empty tell which attrs there are."""
+
+        def report(dc):
+            depth = ("x", np.array([0.0, 1.0, 4.0, 9.0]))
+            patches = [
+                dc.Patch(
+                    data=np.zeros(4),
+                    coords={"x": np.arange(4.0) + 4 * k, "depth": depth},
+                    dims=("x",),
+                    attrs={"tag": tag},
+                )
+                for k, tag in enumerate("ab")
+            ]
+            spool = dc.spool(patches).select(x=(0, 2)).select(depth=window)
+            return getattr(spool, name)("x", group="tag")
+
+        both(report)
+
     @pytest.mark.parametrize(
         ("name", "dtype"),
         [("get_gaps", T), ("get_gaps", "timedelta64[ns]"), ("get_coverage", T)],

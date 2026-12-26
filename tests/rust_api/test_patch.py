@@ -118,6 +118,19 @@ OWN_WORDS = {
     "need at least one array to stack": "has no samples|needs a trace along",
     "rename them with rename_coords": "give them other names first",
     "range is not an array": "No frequency lies in the range",
+    # of selections, spools and merges
+    "Only 1 dimensional coordinates": "Only coordinates of one dimension select",
+    "Range values must be": "which text does not select",
+    "Range indices must be": "which text does not select",
+    "boolean index did not match": "The mask has",
+    "samples=True selections are": "Samples are selected along coordinates alone",
+    "Update the root spool and": "Update that one, and make this one of it again",
+    "accepts range selectors": "by a range alone",
+    "Try using spool.chunk with": 'merge under the conflict policy "drop"',
+    "Cannot merge models": 'conflict policy "drop" or "keep_first"',
+    "The chunk value for": "The length for .* must be finite",
+    "Chunk value must be": "The length of a window must be",
+    "When chunk value is None": "Give their length",
 }
 
 
@@ -128,6 +141,14 @@ def _own_words(rust, python):
             assert re.search(ours, str(rust)), (rust, python)
             return True
     return False
+
+
+def _assert_words(rust, python):
+    """A refusal has dascore's message, a time as it reads and not as the call
+    that makes it, or one of the Rust API's own.
+    """
+    said = re.sub(r"np\.datetime64\('(.*?)'\)", r"\1", str(python))
+    assert _own_words(rust, python) or str(rust) == said
 
 
 def _selected(queries, samples=False):
@@ -462,7 +483,9 @@ class TestSelectByArray:
         """Refused as numpy refuses it."""
         patch = _nslc_patch(0)
         mask = np.ones(len(patch.coords.get_array("channel")) + 1, bool)
-        _assert_same(*_both(_selected({"channel": mask}), patch))
+        rust, python = _both(_selected({"channel": mask}), patch)
+        _assert_same(rust, python)
+        _assert_words(rust.error, python.error)
 
 
 class TestPositions:
@@ -685,7 +708,7 @@ class TestRefusals:
         rust, python = _both(call, patch)
         _assert_same(rust, python)
         assert python.error is not None
-        assert str(rust.error) == str(python.error)
+        _assert_words(rust.error, python.error)
 
     def test_a_range_of_text(self):
         """Text takes no range, nor numbers, each library saying what it

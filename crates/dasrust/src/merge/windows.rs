@@ -45,7 +45,7 @@ impl Windows {
     pub fn of(merge: &Merge, dim: &str) -> CoreResult<Option<Windows>> {
         let refused = |message: String| Err(CoreError::text(Kind::Parameter, message));
         let overlap = merge.overlap.as_ref();
-        for (label, given) in [("chunk value", merge.length.as_ref()), ("overlap", overlap)] {
+        for (label, given) in [("length", merge.length.as_ref()), ("overlap", overlap)] {
             let Some(amount) = given.filter(|a| a.parts().1.is_some()) else {
                 continue;
             };
@@ -58,20 +58,14 @@ impl Windows {
         }
         let Some(length) = merge.length.as_ref().filter(|l| !bare_nan(l)) else {
             let asked = overlap.is_some_and(|o| o.parts().0.float() != 0.0);
-            if merge.keep_partial || asked {
-                return refused(
-                    "When chunk value is None (ie chunking is used for merging) keep_partial \
-                     and overlap are not supported."
-                        .into(),
-                );
-            }
-            if merge.align {
-                return refused("align needs the length of the windows it places.".into());
+            if merge.keep_partial || asked || merge.align {
+                let message = "overlap, keep_partial and align are of windows. Give their length.";
+                return refused(message.into());
             }
             return Ok(None);
         };
         if length.parts().0.float() <= 0.0 {
-            return refused("Chunk value must be greater than 0.".into());
+            return refused("The length of a window must be greater than 0.".into());
         }
         let in_units = |amount: &Amount| amount.parts().1.is_some();
         Ok(Some(Windows {
@@ -166,7 +160,7 @@ fn length(amount: &Amount, dim: &str, part: &PartInfo<'_>) -> Result<Length, Unr
     let refused = |why| of_kind(Kind::Unit, why);
     let Some(base) = units::simplest(Some(text)) else {
         return Err(Unread::Pint(format!(
-            "a length in {text:?}, which pint reads"
+            "a length in {text:?}, which this crate cannot read"
         )));
     };
     if base.is_none() || scaled(number, text, "dimensionless").is_some() {

@@ -153,7 +153,7 @@ pub(super) fn samples(meta: &Meta, queries: &[(&str, Samples)]) -> Result<Narrow
     if !attrs.is_empty() {
         attrs.sort();
         let message = format!(
-            "samples=True selections are coordinate-only; got attrs [{}].",
+            "Samples are selected along coordinates alone; got attrs [{}].",
             attrs.join(", ")
         );
         return Err(refused(message));
@@ -371,9 +371,6 @@ fn shaped(name: &str, query: &Query) -> Result<Option<Range>> {
         Query::Range(r) => Ok(Some(*r)),
         Query::Value(Value::Null) => Ok(None),
         Query::Equal(label) | Query::Glob(label) => Err(not_a_range(name, &py_repr(label))),
-        // a list dascore reads as a range's ends, which takes two
-        Query::In(labels) if labels.len() != 2 => Err(not_two(name)),
-        Query::Value(Value::List(items)) if items.len() != 2 => Err(not_two(name)),
         Query::In(labels) => Err(not_a_range(name, &py_list(labels))),
         Query::Value(value) => Err(not_a_range(name, &shown(value))),
         Query::Labels(_) => Err(not_a_range(name, AN_ARRAY)),
@@ -629,22 +626,13 @@ fn refused(message: String) -> Error {
     Error::select(Kind::InvalidSpoolQuery, message)
 }
 
-/// dascore's refusal of a coordinate selector that is no range.
+/// The refusal of a coordinate selector that is no range.
 fn not_a_range(name: &str, got: &str) -> Error {
     refused(format!(
-        "Coordinate {} accepts range selectors (a (start, stop) tuple or slice, None/... for \
-         open ends); scalar, membership, and boolean-mask values are not supported. Got {got}.",
+        "A spool selects along {} by a range alone, and each of its patches by labels, samples \
+         and masks too. Got {got}.",
         py_repr(name)
     ))
-}
-
-/// dascore's refusal of a list of other than two items on a coordinate.
-fn not_two(name: &str) -> Error {
-    let message = format!(
-        "Coordinate range for {} must be a length 2 sequence.",
-        py_repr(name)
-    );
-    Error::select(Kind::Parameter, message)
 }
 
 /// `Patch::select`'s refusal of a number as the end of a range of times.
@@ -665,7 +653,7 @@ fn numbers_on_times(range: &Range, timed: &CoordMeta) -> Error {
     Error::select(Kind::Type, message)
 }
 
-/// A value as Python shows the one a caller would pass.
+/// A value as a message shows it.
 fn shown(value: &Value) -> String {
     match value {
         Value::Null => "None".into(),
@@ -673,8 +661,8 @@ fn shown(value: &Value) -> String {
         Value::Int(i) => i.to_string(),
         Value::Float(x) => py_float(*x),
         Value::Str(s) => py_repr(s),
-        Value::Time(ns) => Arg::Num(Num::ns(*ns, false)).text(true),
-        Value::Duration(ns) => Arg::Num(Num::ns(*ns, true)).text(true),
+        Value::Time(ns) => Arg::Num(Num::ns(*ns, false)).text(false),
+        Value::Duration(ns) => Arg::Num(Num::ns(*ns, true)).text(false),
         Value::List(items) => {
             let items: Vec<String> = items.iter().map(shown).collect();
             format!("[{}]", items.join(", "))

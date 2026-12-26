@@ -271,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn an_end_of_another_kind_is_shown_as_a_caller_passes_it() {
+    fn an_end_of_another_kind_is_shown() {
         let coords = manager(
             &["time"],
             vec![("time", None, exact_time(0, 1.into(), 3).unwrap())],
@@ -280,7 +280,7 @@ mod tests {
         let ends = [
             (End::Int(0), "0"),
             (End::Float(1.0), "1.0"),
-            (End::Duration(5), "np.timedelta64(5,'ns')"),
+            (End::Duration(5), "5 nanoseconds"),
         ];
         for (end, shown) in ends {
             let asked = [("time", Query::Range(Range::new(end, End::Open)))];

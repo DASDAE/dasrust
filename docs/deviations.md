@@ -159,7 +159,7 @@ The `dasrust` crate (`docs/design/rust-api.md`) gives dascore's answers to a Rus
 
 ### Refusals name what the Rust API has
 
-Where a message of dascore's names a Python function or argument, another library, or something inside dascore, the Rust API says the same in plain words, with what to do there. dascore says of a short record that "The length of the input vector x must be greater than padlen, which is 27."; the Rust API says "time has 27 samples, and the filter needs at least 28. Use a longer record or fewer corners, or turn zerophase off." (#114). The kind is that of dascore's exception, but for a derivative of too few samples along uneven labels: `Kind::Value`, as along even ones, where dascore raises an `IndexError`. All other messages are dascore's, and so are all of the Python package.
+Where a message of dascore's names a Python function or argument, another library, or something inside dascore, the Rust API says the same in plain words, with what to do there, and shows a time as it reads, not as the call that makes it. dascore says of a short record that "The length of the input vector x must be greater than padlen, which is 27."; the Rust API says "time has 27 samples, and the filter needs at least 28. Use a longer record or fewer corners, or turn zerophase off." (#114). The kind is that of dascore's exception, but for a derivative of too few samples along uneven labels: `Kind::Value`, as along even ones, where dascore raises an `IndexError`. All other messages are dascore's, and so are all of the Python package.
 
 Tests: `OWN_WORDS` in `tests/rust_api/test_patch.py` holds each such message beside dascore's, and every comparison of refusals reads it, as `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestAsDascore::test_refusals_name_the_method`; `tests/rust_api/test_process.py::TestCalculus::test_too_few_samples`.
 
@@ -255,15 +255,15 @@ Tests: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges
 
 ### A spool's selectors are judged at select
 
-`Spool::select` refuses a selector dascore refuses, with its class and message (which shows an array as `an array`), when it selects. dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
+`Spool::select` refuses a selector dascore refuses, with its class, when it selects. dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_select`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
-### A spool takes labels on a coordinate of no text as a list
+### A spool takes no list on a coordinate of no text
 
-dascore reads a list on a spool's coordinate as a range's ends: one of other than two items is a `ParameterError` (`Coordinate range for 'channel' must be a length 2 sequence.`), which the Rust spool gives too, for `Query::In` and a list value alike. A list of two, which dascore selects by, as `[0, 1]` selects as `(0, 1)`, is refused here as membership (`InvalidSpoolQueryError`): a range is a `Range`. A set, which dascore refuses as membership, is the Rust API's `Query::In` as a list is, so one of other than two labels is the `ParameterError`.
+dascore reads a list on a spool's coordinate as a range's ends: `[0, 1]` selects as `(0, 1)`, and a list of other than two items is a `ParameterError`. A Rust spool refuses every list there, as both refuse a set (`Kind::InvalidSpoolQuery`): a range is a `Range`.
 
-Test: `tests/rust_api/test_spool.py::TestDeviations::test_two_items_on_a_coordinate_are_no_range` and `test_a_set_on_a_coordinate_is_a_list`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_items_on_a_coordinate_are_no_range`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
 ### Text follows one glob rule
 

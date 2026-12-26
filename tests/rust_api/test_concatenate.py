@@ -23,6 +23,7 @@ from rust_api.test_merge import (
     _seed,
     _trace,
 )
+from rust_api.test_patch import _assert_words
 
 RUST = _engine._rust_api
 QUIET = pytest.mark.filterwarnings(
@@ -61,14 +62,15 @@ def _assert_joined(patches, dim, *steps, **options):
     )
     if refused is not None or declined is not None:
         assert type(declined) is type(refused), (refused, declined)
-        assert str(declined) == str(refused)
+        _assert_words(declined, refused)
         return []
     (spool, length), (held, outputs, _) = made, rust
     assert held == length
     for k, got in enumerate(outputs):
         patch, error = _outcome(lambda k=k: spool[k])
         if error is not None:
-            assert type(got) is type(error) and str(got) == str(error)
+            assert type(got) is type(error)
+            _assert_words(got, error)
             continue
         _assert_same(got, patch)
     return outputs

@@ -691,6 +691,7 @@ Some calls fail in dascore inside a Python or numpy operation on a value dascore
 - the patches or contents of a spool of durations of which a range keeps none (`select(time=(a, b))` past them all, whose `len` is 0): TypeError ("float() argument must be a string or a real number, not 'datetime.timedelta'"), or TimeOverflowError for bounds of text, in dascore; dasrust lists none, as both libraries do for numbers and datetimes;
 - a spool of a text `distance` to xarray: ValueError ("could not convert string to float: 'c000'") in dascore; PatchConversionError here, its refusal of labels no row states a step for;
 - a chunk by data size beside a text dimension (`chunk(time=1 * MB)`): TypeError ("operation 'sub' not supported for dtype 'str' with dtype 'str'") in dascore; ChunkError here ("the sample count of another dimension cannot be determined from its envelope");
+- a cut of patches whose dimensions all hold text (`cut(channel=[[None, None]])`): ValueError ("min() iterable argument is empty") in dascore; ParameterError here, which says that a cut joins patches along dimensions of numbers or times;
 - a lazy recipe of negative shapes: ValueError ("length should not be negative", from Python's `slice.indices` inside the recipe) in dascore; ParameterError ("A lazy array cannot have shape (-5, -4).") here, the words of dascore's own validation, which dasrust runs first.
 
 Failing as dascore does would mean failing inside dasrust's own code where it has no such operation.
@@ -798,6 +799,18 @@ Test: `tests/core/test_chunk_plan.py::TestEdges::test_public_columns`.
 Patches merged with `conflict="drop"` whose rider differs (two time halves of the example patch, `lat` on `distance` of other values in each) hold no `lat` in either. dascore's contents of them keep `lat_step`, the first patch's step, or, where the riders differ only between equal ends, `lat_min` and `lat_max`, as attributes: loading such a patch warns that they collide with the contents' columns. So the contents describe a coordinate no patch holds. dasrust's state no `lat` column.
 
 Test: `tests/core/test_deviations.py::TestPlanContents::test_a_dropped_rider_leaves_nothing`.
+
+### A cut that reaches a patch's first run leaves out its other runs
+
+A cut (`Spool.cut`) parts patches where a dimension has a hole, as channels 0 to 2 and 10 to 12 with a step of 1 do. Where its windows reach only the first of two runs (`cut(channel=[[0, 2]])`), dascore's patches still hold all six channels, though the contents state 0 to 2, unless the cut joins its pieces along that dimension first, as it does where the patches start in more places there than along any other. dasrust's patches hold the three channels the window asks for.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_cut_of_a_first_run`.
+
+### A cut of a plan's outputs derives its ids from theirs
+
+`chunk(time=5).cut(time=...)` cuts the chunk's outputs in dasrust. dascore cuts the patches the chunk was made of, where both are along one dimension. The patches and contents agree, but not the `origin_id` and `data_id` of an output made of several files.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_cut_of_a_chunk`.
 
 ### Every output of a chunk along float labels keeps its grid
 

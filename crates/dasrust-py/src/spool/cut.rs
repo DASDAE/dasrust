@@ -14,7 +14,7 @@ use arrow_array::Array;
 use dasrust_core::assemble::Merge;
 use dasrust_core::plan::along::Origin;
 use dasrust_core::plan::cells::{Key, envelope_values, frame_columns};
-use dasrust_core::plan::cut::{self, STAMPS, Stamp};
+use dasrust_core::plan::cut::{self, Parts, STAMPS, Stamp};
 use dasrust_core::plan::output::{Conflict, Member, Plan};
 use dasrust_core::plan::police::policed;
 use dasrust_core::plan::windows::{self as core_windows, Piece};
@@ -267,6 +267,39 @@ struct Cut<'py> {
     conflict: Bound<'py, PyAny>,
 }
 
+/// The dimensions of a group's rows.
+struct Dims {
+    /// Those its pieces join along, the one they are planned along first.
+    along: Vec<String>,
+    /// Those holding text, which has no order to join along, that no window
+    /// bounds.
+    texts: Vec<String>,
+}
+
+impl Dims {
+    /// The dimensions pieces join along beside `dim`.
+    fn beside(&self, dim: &str) -> Vec<&String> {
+        let mut others: Vec<&String> = self.along.iter().filter(|x| *x != dim).collect();
+        others.sort();
+        others
+    }
+
+    /// The columns pieces that join along `dim` share: the ends of every
+    /// other dimension, and the steps of those pieces join along.
+    fn alike(&self, dim: &str) -> (Vec<String>, Vec<String>) {
+        let mut others = self.beside(dim);
+        let steps = others.iter().map(|x| format!("{x}_step")).collect();
+        others.extend(&self.texts);
+        (ends(&others), steps)
+    }
+}
+
+/// The columns of the dimensions' ends.
+fn ends(dims: &[&String]) -> Vec<String> {
+    let both = |x: &&String| [format!("{x}_min"), format!("{x}_max")];
+    dims.iter().flat_map(both).collect()
+}
+
 /// A layer of a group's cut: its spool state, and each output's window.
 struct Made {
     state: Py<State>,
@@ -329,22 +362,23 @@ impl<'py> Cut<'py> {
         have: &[String],
         asks: &[usize],
     ) -> PyResult<Option<Made>> {
-        let bounded: Vec<usize> = have
-            .iter()
-            .map(|x| asks.iter().filter(|&&w| self.bounds(w, x)).count())
-            .collect();
-        let main = &have[cut::main_dim(&*s.get().framed_rows(py)?, have, &bounded)];
-        let frames = unemptied(py, s, presented(py, s, main)?, main)?;
-        let mut names = vec![main.clone()];
-        names.extend(have.iter().filter(|x| *x != main).cloned());
-        // pieces never span a hole: rows are cut between their runs first;
+        let dims = self.dims(&*s.get().framed_rows(py)?, have, asks);
+        let Some(main) = dims.along.first() else {
+            let msg = format!(
+                "cut joins patches along the dimensions which hold no text; some hold only {}.",
+                dims.texts.join(", ")
+            );
+            return Err(dascore(py, "ParameterError", msg));
+        };
+        let mut frames = unemptied(py, s, presented(py, s, main)?, main)?;
         // the labels an earlier cut stated are replaced
-        let (mut over, held) = segmented(py, frames, &names)?;
-        over.rel = Arc::new(cut::unstamped((*over.rel).clone()));
+        frames.over.working = Arc::new(cut::unstamped((*frames.over.working).clone()));
+        // pieces never span a hole: rows are cut between their runs first
+        let (over, parts) = segmented(py, frames, &dims.along)?;
         let found = PyDict::new(py);
         let ranges = python!(py, "dasrust._borrowed", "ExplicitRanges")?;
         let open = PyTuple::new(py, [py.None(), py.None()])?.into_any();
-        for x in &names {
+        for x in &dims.along {
             let rows = asks.iter().map(|&w| {
                 let bound = self.windows[w].iter().find(|(d, _)| d == x);
                 bound.map_or(open.clone(), |(_, b)| b.clone())
@@ -352,30 +386,33 @@ impl<'py> Cut<'py> {
             found.set_item(x, ranges.call1((PyTuple::new(py, rows)?,))?)?;
         }
         let (cands, origins) = (over.cands.clone(), over.origins.clone());
-        let own = |rel: &Relation, dims: &[core_windows::Dim], pieces: &mut Vec<Piece>| {
-            cut::begun(rel, &names[0], pieces);
-            let rows = (rel, &*cands, origins.as_slice());
-            self.owned(py, rows, &names, &dims[0].spans, pieces)
+        let planned = over.working.clone();
+        let own = |_: &Relation, asked: &[core_windows::Dim], pieces: &mut Vec<Piece>| {
+            cut::begun(&planned, main, pieces);
+            let rows = (&*planned, &*cands, origins.as_slice());
+            self.owned(py, rows, &dims, &asked[0].spans, pieces)
         };
-        let mut made = pieces(py, s.get(), over, &names, &found, own)?;
-        made.cut.trimmed.extend(held);
+        let mut made = pieces(py, s.get(), over, &dims.along, &found, own)?;
+        let of = |&i: &usize| planned.rows.patch_row.value(i);
+        let kept: HashSet<i64> = made.cut.rows.iter().map(of).collect();
+        let parts = parts
+            .into_iter()
+            .filter(|(_, rows)| !rows.is_disjoint(&kept));
+        made.cut.trimmed.extend(parts.map(|(x, _)| x));
         if made.cut.pieces.is_empty() {
             return Ok(None);
         }
-        let mut out = self.first_pass(py, s, &made, asks)?;
+        let mut out = self.first_pass(py, s, &made, (asks, &dims))?;
         // a later pass joins pieces alike only once the one before joined
-        let mut passes = names.clone();
+        let mut passes = dims.along.clone();
         let mut num = 1;
         while num < passes.len() {
             let dim = passes[num].clone();
             let prev = out.state.bind(py).clone();
-            if let Some((next, joined)) = self.pass(py, &prev, &out.windows, &names, &dim)? {
+            if let Some((next, joined)) = self.pass(py, &prev, &out.windows, &dims, &dim)? {
                 if joined {
-                    let again: Vec<String> = have
-                        .iter()
-                        .filter(|x| **x != dim && !passes[num + 1..].contains(x))
-                        .cloned()
-                        .collect();
+                    let mut again: Vec<String> = dims.along.clone();
+                    again.retain(|x| *x != dim && !passes[num + 1..].contains(x));
                     passes.extend(again);
                 }
                 out = next;
@@ -385,6 +422,20 @@ impl<'py> Cut<'py> {
         Ok(Some(out))
     }
 
+    /// The dimensions `have` of a group's rows, `rel`, cut by the windows
+    /// `asks`.
+    fn dims(&self, rel: &Relation, have: &[String], asks: &[usize]) -> Dims {
+        let bounded = |x: &String| asks.iter().filter(|&&w| self.bounds(w, x)).count();
+        let text = |x: &String| bounded(x) == 0 && cut::holds_text(rel, x);
+        let (texts, mut along): (Vec<String>, Vec<String>) = have.iter().cloned().partition(text);
+        if !along.is_empty() {
+            let counts: Vec<usize> = along.iter().map(bounded).collect();
+            let main = along.remove(cut::main_dim(rel, &along, &counts));
+            along.insert(0, main);
+        }
+        Dims { along, texts }
+    }
+
     /// Each window's pieces cut to the samples their rows own along the
     /// first dimension: where rows a window reaches overlap, an earlier
     /// row's samples are its own (`_owned`), as a merge of the rows judges.
@@ -392,11 +443,11 @@ impl<'py> Cut<'py> {
         &self,
         py: Python<'py>,
         (rel, cands, origins): (&Relation, &Relation, &[Origin]),
-        names: &[String],
+        dims: &Dims,
         spans: &[bool],
         pieces: &mut Vec<Piece>,
     ) -> PyResult<()> {
-        let main = &names[0];
+        let main = &dims.along[0];
         // windows reaching the same rows share their judgement
         let mut reach: HashMap<usize, Vec<usize>> = HashMap::new();
         for p in pieces.iter() {
@@ -413,7 +464,7 @@ impl<'py> Cut<'py> {
                 .map(|c| c.units.value(i))
         };
         let mut group = kinds_of(py, rel, cands)?;
-        group.extend(alike(names, main));
+        group.extend(ends(&dims.beside(main)));
         let mut owned: HashMap<(usize, usize), Option<(End, End)>> = HashMap::new();
         for ((rows, spanned), windows) in sets {
             // envelopes compare as they stand only in one unit
@@ -472,7 +523,7 @@ impl<'py> Cut<'py> {
         py: Python<'py>,
         s: &Bound<'py, State>,
         made: &Pieces,
-        asks: &[usize],
+        (asks, dims): (&[usize], &Dims),
     ) -> PyResult<Made> {
         let (over, made) = (&made.over, &made.cut);
         let main = &made.names[0];
@@ -493,9 +544,11 @@ impl<'py> Cut<'py> {
             self.layered(None)?,
         )?;
         let pieces = Bound::new(py, pieces)?;
-        let rows = chunk::over(py, &pieces, main)?.over;
-        let Some((_, mut plan, merge, _)) =
-            self.planned(py, (&pieces, rows), &of, &made.names, main)?
+        let mut rows = chunk::over(py, &pieces, main)?.over;
+        let from = (&*over.working, made.rows.as_slice());
+        let names = (made.names.as_slice(), &made.trimmed);
+        rows.working = Arc::new(cut::riding(&rows.working, from, names));
+        let Some((_, mut plan, merge, _)) = self.planned(py, (&pieces, rows), &of, dims, main)?
         else {
             return Ok(Made {
                 state: pieces.unbind(),
@@ -524,12 +577,12 @@ impl<'py> Cut<'py> {
         py: Python<'py>,
         prev: &Bound<'py, State>,
         windows: &[usize],
-        names: &[String],
+        dims: &Dims,
         dim: &str,
     ) -> PyResult<Option<(Made, bool)>> {
         let one = [dim.to_string()];
         let (over, _) = segmented(py, chunk::over(py, prev, dim)?, &one)?;
-        let planned = self.planned(py, (prev, over), windows, names, dim)?;
+        let planned = self.planned(py, (prev, over), windows, dims, dim)?;
         let Some((over, plan, merge, of)) = planned else {
             return Ok(None);
         };
@@ -565,10 +618,10 @@ impl<'py> Cut<'py> {
         py: Python<'py>,
         (prev, over): (&Bound<'py, State>, Over),
         windows: &[usize],
-        names: &[String],
+        dims: &Dims,
         dim: &str,
     ) -> PyResult<Option<Pass>> {
-        let rel = over.rel.clone();
+        let rel = over.working.clone();
         let of: Vec<usize> = (0..rel.len())
             .map(|i| windows[(rel.rows.patch_row.value(i) - 1) as usize])
             .collect();
@@ -580,7 +633,7 @@ impl<'py> Cut<'py> {
             trimmed: &trimmed,
             windows: &of,
         };
-        let Some((plan, merge)) = self.joined(py, &at, names, dim)? else {
+        let Some((plan, merge)) = self.joined(py, &at, dims, dim)? else {
             return Ok(None);
         };
         Ok(Some((over, plan, merge, of)))
@@ -595,11 +648,11 @@ impl<'py> Cut<'py> {
         &self,
         py: Python<'py>,
         at: &Joining<'_>,
-        names: &[String],
+        dims: &Dims,
         dim: &str,
     ) -> PyResult<Option<(Plan, Option<Merge>)>> {
         let rel = at.rel;
-        let alike = alike(names, dim);
+        let (alike, steps) = dims.alike(dim);
         let columns: Vec<Vec<Key>> = alike
             .iter()
             .map(|c| envelope_values(rel, c, None, true).unwrap_or_default())
@@ -625,8 +678,7 @@ impl<'py> Cut<'py> {
                 .map(|(n, _)| n.to_string())
                 .filter(|n| rel.frames_attr(n)),
         );
-        group.extend(alike);
-        group.extend(others(names, dim).iter().map(|x| format!("{x}_step")));
+        group.extend(alike.into_iter().chain(steps));
         let (mut plans, mut merge) = (vec![], None);
         for bounding in [true, false] {
             let keep: Vec<bool> = (0..rel.len())
@@ -717,14 +769,15 @@ impl<'py> Cut<'py> {
     }
 }
 
-/// The rows as they are planned, cut between the runs they hold along each
-/// of `names`, and the dimensions that cut.
+/// The rows cut between the runs they hold along each of `names`, and by
+/// the dimension the patches it cuts (`cut::parts`): the first, and others
+/// where it cuts any.
 fn segmented(
     py: Python<'_>,
     mut frames: Frames<'_, '_>,
     names: &[String],
-) -> PyResult<(Over, HashSet<String>)> {
-    let mut held = HashSet::new();
+) -> PyResult<(Over, Parts)> {
+    let mut parts = Parts::from([(names[0].clone(), HashSet::new())]);
     for x in names {
         frames.cut(x, false).raised(py)?;
         let over = &mut frames.over;
@@ -734,8 +787,13 @@ fn segmented(
         }
         let (positions, runs): (Vec<usize>, Vec<_>) = segments.into_iter().unzip();
         over.take(&positions);
-        let rows = cut::split((*over.working).clone(), x, &runs);
-        over.working = Arc::new(cut::parted(rows, &over.rel, x));
+        let mut rows = cut::split((*over.working).clone(), x, &runs);
+        let of = cut::parts(&rows, &over.rel, x);
+        if *x == names[0] || !of.is_empty() {
+            rows = cut::parted(rows, &over.rel, x);
+            parts.insert(x.clone(), of);
+        }
+        over.working = Arc::new(rows);
         // along the plan's dimension a segment's samples count from its
         // run's first label
         for (k, run) in runs.into_iter().enumerate().filter(|_| *x == names[0]) {
@@ -743,12 +801,11 @@ fn segmented(
                 over.origins[k] = run.first.map_or(Origin::Unplaced, Origin::Label);
             }
         }
-        held.insert(x.clone());
     }
     frames.sources.warn()?;
     let mut over = frames.over;
-    over.rel = over.working.clone();
-    Ok((over, held))
+    over.rel = Arc::new(cut::published(&over.working, &over.rel, names, &parts));
+    Ok((over, parts))
 }
 
 /// A member's ends in its row's own units, which a plan may state in
@@ -792,17 +849,4 @@ fn kinds_of(py: Python<'_>, rel: &Relation, cands: &Relation) -> PyResult<Vec<St
     let columns = frame_columns(rel, cands);
     let (kinds, _) = config_kinds(py)?;
     Ok(kinds.into_iter().filter(|k| columns.contains(k)).collect())
-}
-
-/// Every dimension but `dim`, by name.
-fn others<'a>(names: &'a [String], dim: &str) -> Vec<&'a String> {
-    let mut out: Vec<&String> = names.iter().filter(|x| *x != dim).collect();
-    out.sort();
-    out
-}
-
-/// The envelope columns of every dimension but `dim`.
-fn alike(names: &[String], dim: &str) -> Vec<String> {
-    let ends = |x: &&String| [format!("{x}_min"), format!("{x}_max")];
-    others(names, dim).iter().flat_map(ends).collect()
 }

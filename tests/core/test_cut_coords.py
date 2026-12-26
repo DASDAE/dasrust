@@ -55,6 +55,7 @@ PLANS = {
     "merged again": lambda s: s.chunk(time=None).chunk(time=None),
     "concatenate": lambda s: s.concatenate(time=None),
     "stack": lambda s: s.concatenate(shot=None),
+    "cut": lambda s: s.cut(time=T0 + np.array([[2, 8], [6, 30]]) * SECOND),
     "fill": lambda s: s.fill_gaps(time=5 * SECOND),
 }
 REPORTS = {"gaps": lambda s: s.get_gaps(), "coverage": lambda s: s.get_coverage()}

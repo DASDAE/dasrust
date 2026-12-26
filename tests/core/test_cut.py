@@ -365,3 +365,85 @@ class TestReview:
             return types, union[:2].get_contents(), union[0], union[1:].chunk(time=None)
 
         both(run)
+
+
+def _stations(dc, names, start, seconds=8):
+    """A patch of these stations, a second a sample."""
+    time = np.datetime64("2024-01-01", "ns") + (start + np.arange(seconds)) * SEC
+    return dc.Patch(
+        data=np.arange(float(len(names) * seconds)).reshape(len(names), seconds),
+        coords={"station": np.array(list(names)), "time": time},
+        dims=("station", "time"),
+    )
+
+
+# Each patch's stations and its first second.
+STATIONS = {
+    "alike": (("ABD", 0), ("ABD", 8)),
+    "between equal ends": (("ABD", 0), ("ACD", 8)),
+    "elsewhere": (("ABD", 0), ("ABE", 8)),
+    "overlapping": (("ABD", 0), ("ABD", 5)),
+    "after a gap": (("ABD", 0), ("ABD", 12)),
+    "out of order": (("ABD", 8), ("ABD", 0), ("ACD", 0)),
+}
+SECONDS = np.datetime64("2024-01-01", "ns") + np.arange(40) * SEC
+STATION_WINDOWS = {
+    "windows": {"time": SECONDS[[[0, 3], [2, 12], [5, 30]]]},
+    "open": {"time": [[None, None]]},
+    "along text": {"station": [["A", "B"]]},
+}
+
+
+class TestBesideText:
+    """A dimension of text stands beside a cut, which joins only patches of
+    the same labels there.
+    """
+
+    @staticmethod
+    def _spool(dc, patches, root):
+        made = [_stations(dc, *x) for x in patches]
+        if root is None:
+            return dc.spool(made)
+        if not root.exists():
+            root.mkdir()
+            for num, patch in enumerate(made):
+                patch.io.write(root / f"{num}.h5", "DASDAE")
+        return dc.spool(root).update(progress=None)
+
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    @pytest.mark.parametrize("windows", STATION_WINDOWS)
+    @pytest.mark.parametrize("name", STATIONS)
+    def test_cut(self, name, windows, where, tmp_path):
+        """Whole, and after a selection of samples among the stations."""
+        root = tmp_path / "stations" if where == "directory" else None
+
+        def run(dc):
+            spool = self._spool(dc, STATIONS[name], root)
+            part = spool.select(station=(1, None), samples=True)
+            return [_seen(x.cut(**STATION_WINDOWS[windows])) for x in (spool, part)]
+
+        both(run)
+
+
+class TestPieces:
+    """The pieces of patches with uneven labels."""
+
+    @pytest.mark.parametrize("along", ["time", "x"])
+    def test_out_of_order(self, along):
+        """The patches come later first, each with a coordinate riding time."""
+
+        def run(dc):
+            patches = []
+            for start in (20, 0, 10):
+                time = start + np.array([0.0, 1, 3, 4, 8])
+                coords = {
+                    "x": [0.0, 1.0, 5.0],
+                    "time": time,
+                    "depth": ("time", time**2),
+                }
+                data = np.arange(15.0).reshape(3, 5) + start
+                patches.append(dc.Patch(data=data, coords=coords, dims=("x", "time")))
+            windows = {"time": [[2, 14], [0, 40]], "x": [[0, 2], [0, 9]]}
+            return _seen(dc.spool(patches).cut(**{along: windows[along]}))
+
+        both(run)

@@ -106,6 +106,7 @@ PLANS = {
     "partial": lambda s, n: s.chunk(time=n * 100 * MS, keep_partial=True),
     "concatenate": lambda s, _: s.concatenate(time=None),
     "stack": lambda s, _: s.concatenate(shot=None),
+    "cut": lambda s, n: s.cut(time=T0 + np.array([[1, 9 + n], [9, 20 * n]]) * 100 * MS),
     "fill": lambda s, n: s.fill_gaps(time=n * 100 * MS),
     "channels": lambda s, _: s.chunk(channel=None, on_missing_dim="drop"),
     "gaps": lambda s, _: s.get_gaps(),

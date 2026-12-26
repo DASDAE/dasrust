@@ -776,6 +776,50 @@ class TestPlanAccidents:
             )
         )
 
+    def test_a_cut_of_a_first_run(self):
+        """Channels 0 to 2 of patches that hold 10 to 12 too: dascore's cut
+        states them and loads all six.
+        """
+
+        def cut(dc):
+            channel = dc.get_coord(values=np.array([0.0, 1, 2, 10, 11, 12]), step=1.0)
+            patches = [
+                dc.Patch(
+                    data=np.arange(24.0).reshape(6, 4) + 100 * k,
+                    coords={"channel": channel, "time": np.arange(4.0) + 4 * k},
+                    dims=("channel", "time"),
+                )
+                for k in range(2)
+            ]
+            (row,) = (
+                (made := dc.spool(patches).cut(channel=[[0, 2]]))
+                .get_contents()[["channel_min", "channel_max"]]
+                .to_numpy()
+            )
+            return row.tolist(), made[0]
+
+        (theirs, whole), (ours, patch) = cut(dascore), cut(dasrust)
+        assert theirs == ours == [0, 2]
+        assert whole.get_array("channel").tolist() == [0, 1, 2, 10, 11, 12]
+        assert patch.get_array("channel").tolist() == [0, 1, 2]
+        np.testing.assert_array_equal(whole.data[:3], patch.data)
+
+    def test_a_cut_of_a_chunk(self, tmp_path):
+        """The ids differ, the rest agrees."""
+        for k, patch in enumerate(_split(dascore, "time")):
+            patch.io.write(tmp_path / f"{k}.h5", "DASDAE")
+
+        def cut(dc):
+            spool = dc.spool(tmp_path).update(progress=None)
+            time = spool.get_contents()["time_min"].min().to_datetime64()
+            window = [[time, time + np.timedelta64(7, "s")]]
+            return spool.chunk(time=3).cut(time=window)
+
+        ids = [[(p.attrs.origin_id, p.attrs.data_id) for p in cut(x)] for x in LIBS]
+        assert len(ids[0]) == len(ids[1]) == 1 and ids[0] != ids[1]
+        both(lambda dc: cut(dc).get_contents())
+        both(lambda dc: [(np.asarray(p.data), p.coords) for p in cut(dc)])
+
     @pytest.mark.parametrize("beside", [False, True])
     def test_a_chunk_beside_an_output_of_no_step(self, beside):
         """Whether dascore joins two patches depends on a third."""
@@ -1146,6 +1190,13 @@ INTERNAL = {
         ).io.to_xarray(),
         ValueError,
         dascore.exceptions.PatchConversionError,
+    ),
+    "a cut along nothing but text": (
+        lambda dc: dc.spool(
+            [dc.Patch(np.zeros(3), coords={"channel": _text(3)}, dims=("channel",))]
+        ).cut(channel=[[None, None]]),
+        ValueError,
+        dascore.exceptions.ParameterError,
     ),
     "a size chunk beside a text dimension": (
         lambda dc: dc.spool(

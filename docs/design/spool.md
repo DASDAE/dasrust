@@ -198,16 +198,16 @@ Planner semantics are `spool_chunking.qmd` and coordinate rules 5, 6, 8 and 9, u
 
 | piece | rule |
 |---|---|
-| cells | kind (`group=`, default `patch_kind_attrs`; explicit names must exist somewhere); structure (dims, every other dim's coordinate identity, the chunked dim's units normalized per dimensionality, family); sampling (steps within `sampling_group_tolerance` of the group's smallest, same direction; step-less rows by the direction their labels run, one running neither way taking its nearest directed neighbour's, `_split_directions`) |
+| cells | kind (`group=`, default `patch_kind_attrs`; explicit names must exist somewhere); structure (dims, every other dim's coordinate identity, the chunked dim's units normalized per dimensionality, family; a coordinate that a selection cut goes by the labels left of it, or, where nothing at hand tells them, by its source's identity and what cut it, so that patches of equal coordinates join after equal selections, `assemble/cut_coords.rs`); sampling (steps within `sampling_group_tolerance` of the group's smallest, same direction; step-less rows by the direction their labels run, one running neither way taking its nearest directed neighbour's, `_split_directions`) |
 | seams | furthest label so far; join within `max_shift` of one step on the earlier patch's step, at label precision; overlaps trimmed, earlier patch wins; `tolerance` as steps, a width (quantity, timedelta) or a `GapTolerance`; a seam wider than 1.5 steps joined by `tolerance` warns |
-| holes | rows cut at their stored runs along the dim, or at runs read from the source past `max_index_runs` (`with_runs`) |
+| rows | a row whose samples only its source tells (a selection cut it on a coordinate without a step, or its runs are past `max_index_runs`) is read first as it loads, once for rows of equal coordinates, with one warning that counts the files; a row that a selection leaves no sample of is left out; the others are cut at the runs their definitions list (`assemble/frames.rs`, `plan/unseen.rs`, `plan/emptied.rs`) |
 | grid | one per stretch: the roundest stated step that keeps every patch's ends within `max_shift` of their numbered positions, else spread evenly; exact tick fractions; no grid for a stretch holding a stepless piece or needing a fractional step under 100 ticks |
 | windows | half-open `[start, start + length)` from the stretch's first label, every `length − overlap`; a window holds the samples whose labels on the stretch's grid fall inside, and members map back onto each source's own lattice (source-lattice snapping), so no sample is lost or doubled at an edge; `get_intervals` uses numpy's `arange` arithmetic per kind |
 | partials | complete when it ends ≤ one sample past the group's last; dropped unless `keep_partial` |
 | sizes | a data size per partition: `n = floor(bytes / (itemsize · other dims' samples)) / packing`; packing is the highest local sample density; a one-sample output that exceeds the request warns |
 | dtype | per output: the members' upcast |
 | conflicts | other attrs equal within a partition (null and `""` are values); `raise`, `drop`, `keep_first`; history, SEG-Y text header and ids never policed; differing histories warn at load |
-| re-chunk | the same dim collapses to the members unless the plan is lossy, a fill, or carries sample or relative residuals; another dim plans over the outputs |
+| re-chunk | the same dim collapses to the members, unless their rows do not say what they load: the plan is a fill or the pieces of windows, a concatenation that dropped or picked among conflicting attrs, or one of members without a step (but for a concatenation that no selection cuts); or a sample or relative selection, or one on a coordinate riding the dim, trims them (`assemble/over.rs`). Another dim plans over the outputs, and so does a chunk of a fill, over the rows that the fill read |
 
 Kernels: the earlier `plan.rs` (seams, cells, grids, lattice labels) and `chunk.rs` (partitions, windows, members, pieces, carried grids, police), with their pyo3 glue removed and their inputs read straight from the relation's columns. The edge resolves only pint quantities, data sizes (`get_byte_count`), `GapTolerance` per distinct (dtype, units), and config values.
 
@@ -215,7 +215,7 @@ Errors, as dascore (chunk_plan.py line): `ParameterError` "Chunking only support
 
 ### 3.5 `get_gaps` and `get_coverage`
 
-Same cells and seams as `chunk` (rules 1–4), over the rows the spool presents (a chunked spool reports its outputs; never collapsed), cut at holes. `on_missing_dim` defaults to `"drop"`.
+Same cells and seams as `chunk` (rules 1–4), over the rows the spool presents (a chunked spool reports its outputs; never collapsed), read and cut as those of `chunk` are. A dimension of text has no holes and is refused. `on_missing_dim` defaults to `"drop"`.
 
 - Gap rows: `{d}_min` (the last sample before), `{d}_max` (the first after), `{d}_step`, `gap_size = max − min`, `missing` (samples missing on the earlier step, NaN without one), `group_id`, then the carried group attrs. Sorted by `(group_id, {d}_min)`.
 - Coverage rows: min, max, step (`get_middle_value`), `span`, `gap_total`, `covered`, `coverage` (1.0 for a zero span), `missing` (summed, NaN if any is unknown), `group_id`, carried attrs.
@@ -233,6 +233,7 @@ Union: the operands' realized relations are concatenated. Attr and coordinate co
 - Partitions as `chunk`, conflicts as `chunk`.
 - Rows are ordered along the dim, or by spool order where nothing orders them, and bundled by `count` (None means the whole partition).
 - A dim no patch has concatenates along a new axis.
+- A row is one member, whatever holes it has, and an output lists the runs of its members.
 - Assembly keeps every label, each member its own segment unless it continues the one before exactly; overlapping labels give an unordered coordinate and a warning.
 - Errors (`dascore.utils._chunk_plan.build_concat_plan`): exactly one keyword; a whole number of at least 1; envelope attrs colliding with a new dim. Warnings: the all-missing new dim (`DASCoreWarning`), and the `check_behavior` deprecation.
 
@@ -244,7 +245,7 @@ A plan is `Plan { token, mode: chunk | concat | identity, dim, members, outputs,
 - `outputs` is a relation in §1's schema, with its own defs table and `_resolver = plan`, so select, sort, chunk, gaps and union on a chunked spool are the ordinary operations.
 - The plan holds a reference to its parent base and the parent view's log. Nested plans are rows whose resolver is another plan.
 - Collapse (re-chunking the same dim) reads `members` restricted to the presented outputs, in plan order, with `_modified` carried (dascore's #832 fix). A collapsed plan's members load from their sources without the selections made before the first plan, a file read with the row's ranges as hints (`PlanResolver._load_member`); a row whose source spells the dimension in other units takes the plan's (`assemble/collapse.rs`).
-- Outputs state the coordinates they hold off their dimensions from their members (`plan/auxiliary.rs`, `_aux_coord_info`): envelopes joined, a rider's cut to each member's window, an identity only where the values survive assembly.
+- Outputs state the coordinates they hold off their dimensions from their members (`plan/auxiliary.rs`, `_aux_coord_info`): envelopes joined, a rider's cut to each member's window by the rule of selections (`catalog/replay/`) and unknown where the row can't tell the samples, an identity only where the values survive assembly.
 
 Planned catalogs, computed at first use, cover `fill_gaps` (`_PendingFill`). They are outside the MVP; the `Plan` type leaves room for one.
 
@@ -305,8 +306,8 @@ relation/   schema.rs (columns, families, kinds), defs.rs (the defs table), side
 catalog/    view.rs (batches, keyset paging), names.rs, pred.rs (evaluation), replay/ (which rows a selection cuts, the samples each keeps, its runs, the hints a reader gets), order.rs (sort keys), resolve.rs (row and side table → load request)
 index/      conn.rs, raw.rs, schema.rs (DDL and triggers), meta.rs, query.rs (candidate SQL, exact or superset per predicate), fetch.rs (rows → batches, defs, side table), records.rs, ingest.rs, write.rs, order.rs, walk.rs, sync.rs, hive.rs
 coords/     intervals.rs (windows of a range, which resample uses too)
-plan/       seams.rs, cells.rs, grids.rs, chunk.rs, concat.rs, police.rs, report.rs, derived.rs
-assemble/   mod.rs (the plan a spool keeps: members' windows, trims and order, its pickle), collapse.rs (the members a re-plan plans over)
+plan/       seams.rs, cells.rs, grids.rs, chunk.rs, concat.rs, pieces.rs (explicit windows), cut.rs, unseen.rs (which rows to read), emptied.rs, auxiliary.rs (riders), police.rs, report.rs, derived.rs
+assemble/   mod.rs (the plan a spool keeps: members' windows, trims and order, its pickle), over.rs (the rows a plan is made over), frames.rs (those rows read and cut), cut_coords.rs (coordinates cut on other dimensions), collapse.rs (the members a re-plan plans over)
 error.rs    kinds with message text; warnings collected per call
 ```
 

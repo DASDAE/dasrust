@@ -104,6 +104,7 @@ OWN_WORDS = {
     "possible filter bounds are": "must lie between 0 and .*, half the sampling",
     "possible filter values are": "must lie between 0, left out, and .*, half the",
     "division by zero": "must not be 0|would leave no sample|^division by zero$",
+    "invalid number of data points": "takes a positive number of samples",
     "Cannot use units on dimension  because": "Cannot use units on dimension .+ bec",
     "to_units are not specified": "and these have none. Give a plain number",
     "to_unit must be a unit": "The units of .* hold a number",

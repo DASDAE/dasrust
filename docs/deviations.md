@@ -499,18 +499,9 @@ dascore raises an `AttributeError` there. `Patch::taper` refuses the dimension a
 
 Test: `tests/rust_api/test_process.py::TestTaper::test_shuffled_labels`.
 
-### `decimate` designs its own filters, and runs them in float64
+### `decimate` designs its own filters
 
-`Patch::decimate` filters with a Chebyshev low pass or windowed weights of its own design, within 1e-13 and 1e-15 of scipy's, the recursive filter's gain within 1e-11 of itself. A float64 sample is within 1e-10 of dascore's, as a fraction of the data's largest, for any factor tested (to 1,000), and within 1e-12 at a factor of 4. Float32 samples are filtered in float64, as `pass_filter` filters them, and stored in float32. scipy filters them in float32, and its recursive filter loses them with the factor and with an offset. Over 200,000 samples of noise of deviation 1, dascore's largest error, as a fraction of the data's largest sample:
-
-| Factor | No offset | An offset of 1,000 |
-|---|---|---|
-| 4 | 7e-7 | 9e-6 |
-| 10 | 2e-6 | 5e-5 |
-| 100 | 7e-5 | 2e-3, twice the noise |
-| 1,000 | 3e-2 | 0.4 |
-
-By the weights, the two are within 5 epsilons of float32 times the root of their number (20 times the factor, and one).
+`Patch::decimate` filters with a Chebyshev low pass or windowed weights of its own design, within 1e-13 and 1e-15 of scipy's, the recursive filter's gain within 1e-11 of itself. A float64 sample is within 1e-10 of dascore's, as a fraction of the data's largest, for any factor tested (to 1,000), and within 1e-12 at a factor of 4. Float32 samples are filtered in float64, as in dascore, and are within a rounding to float32 of its own.
 
 scipy pads the weights with zeros, so one sample of its result may read a sample by a weight of zero, and is NaN where that one is NaN or infinite. The Rust API sums only the weights there are, so such a sample is the sum of the others.
 
@@ -522,17 +513,11 @@ Tests: `tests/rust_api/test_process.py::TestDecimate::test_scipys_designs`; `tes
 
 Tests: `tests/rust_api/test_process.py::TestInterpolate::test_refusals`; `tests/rust_api/test_process.py::TestInterpolate::test_single_labels`.
 
-### Times are interpolated counted from the first
+### Numbers given for times have no units
 
-`interpolate`, and the interpolation `resample` ends with, count times in nanoseconds from the dimension's first label. dascore hands scipy nanoseconds since 1970, which float64 holds to 256 ns today, so its positions are rounded by up to 128 ns and the samples' own times do not give the samples back. On 100,000 samples of white noise of deviation 1, dascore's largest error is 1e-4 at 100 Hz, 9e-4 at 1 kHz, 8e-3 at 10 kHz and 0.9 at 1 MHz; the Rust API's is float64's rounding. Integers given to `interpolate` for dates are their nanoseconds, and taken as exactly.
+`Patch::interpolate` takes numbers given for the labels of dates or durations as nanoseconds, as dascore does, and gives the new labels no units. dascore gives them the dimension's, which are seconds: an integral along them is then in `m s` and a thousand million times too large.
 
-Tests: `tests/rust_api/test_process.py::TestInterpolate::test_the_samples_at_their_own_times`; `tests/rust_api/test_process.py::TestUnitsOfNewLabels::test_numbers_given_for_times`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
-
-### New labels keep the units of the dimension
-
-`Patch::interpolate` and `Patch::resample` give the new labels the units of those they replace, which both take their positions and periods in. dascore puts a plain array in their place, and the units are lost (#28): a later limit with units is then refused, and the data units of an integral or a derivative along the dimension leave the dimension's out, so that strain rate integrated along metres stays `1 / s`. Dates and durations are in seconds in both. Numbers given to `interpolate` for the labels of dates or durations are nanoseconds, and are left without units, as in dascore.
-
-Tests: `tests/rust_api/test_process.py::TestUnitsOfNewLabels`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+Test: `tests/rust_api/test_process.py::TestUnitsOfNewLabels::test_numbers_given_for_times`.
 
 ### `resample` keeps the fractions of a nanosecond
 
@@ -545,17 +530,9 @@ Tests: `tests/rust_api/test_process.py::TestUnitsOfNewLabels`; `tests/rust_api/t
 | 300 Hz | 100 Hz | 0.36 ms, 0.04 samples | 0.02 |
 | 100 Hz | 200 Hz | 0 | 2e-11 |
 
-The labels are in nanoseconds whatever the unit of the dimension's, where dascore cuts them to a coarser unit too. The period of a plain float is the simplest fraction within two units in its last place.
+The labels are in nanoseconds whatever the unit of the dimension's, where dascore cuts them to a coarser unit too: of times in whole seconds it leaves no sample at a period of 13 ms. The period of a plain float is the simplest fraction within two units in its last place.
 
 Tests: `tests/rust_api/test_process.py::TestResample::test_long_records`; `tests/rust_api/test_process.py::TestResample::test_times`; `tests/rust_api/test_process.py::TestResample::test_coarse_times`.
-
-### `resample` gives the period asked for
-
-Where the record holds no whole number of periods, `Patch::resample` makes the nearest number of samples and interpolates them at the period. dascore skips the interpolation where the two numbers are within a hundred thousandth of one another, which any are from 50,000 samples on: an hour at 100 Hz, both ends included, comes back every 20000055 ns where 20 ms was asked for, its last label half a sample off. The Rust API skips it within a thousandth of a sample. The interpolation is linear, as dascore's is for shorter records: halfway between two samples it takes 5% off a sinusoid of a tenth of the new rate, and 19% off one of a fifth. A period that fits the record a whole number of times needs none.
-
-Along a falling dimension dascore interpolates at no sample, and the result is empty. The Rust API steps from the first label to the last.
-
-Tests: `tests/rust_api/test_process.py::TestResample::test_the_period_asked_for`; `tests/rust_api/test_process.py::TestResample::test_falling_labels`.
 
 ### `resample` transforms float32 along any axis in float32
 
@@ -564,12 +541,6 @@ The bindings leave float32 data along any axis but the last to scipy (below, "Tr
 A dimension of one sample has no period, and is refused as `Kind::Index` in other words than dascore's.
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestResample::test_not_finite`.
-
-### A period against the labels is one refusal
-
-A period of the other sign than a dimension's step asks `resample` for samples below none. dascore raises what numpy or scipy comes to first (an `IndexError`, or a `ValueError` about NaT or about the number of points); the Rust API always refuses it as `Kind::Value`.
-
-Test: `tests/rust_api/test_process.py::TestResample::test_coordinates`.
 
 ### What rides a resampled dimension is dropped without a warning
 

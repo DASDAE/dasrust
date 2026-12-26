@@ -7,7 +7,7 @@ use dasrust_core::coords::exact_grid::{ExactGrid, to_tick};
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::run::Run;
 use dasrust_core::coords::stored::simplest_fraction;
-use dasrust_core::coords::{Coord, intervals, query::is_close, select::seconds};
+use dasrust_core::coords::{Coord, intervals, select::seconds};
 use dasrust_core::error::Kind;
 use dasrust_core::kernels::{lanes, spectral};
 use dasrust_core::manager::CoordManager;
@@ -49,7 +49,8 @@ impl Patch {
     /// nearest whole number of samples, which are then interpolated where
     /// the period asked lies between two such numbers. A plain number is a
     /// period in seconds along times, and in the coordinate's units along
-    /// any other; one with units is that, or a frequency or wavenumber. The
+    /// any other; one with units is that, or a frequency or wavenumber. A
+    /// period is a size: along falling labels, the new ones fall by it. The
     /// labels must be evenly spaced, and times keep the fractions of a
     /// nanosecond of their step and of the period, so that none drifts off
     /// its sample. The dimension keeps its units, and what rides it is left
@@ -145,7 +146,9 @@ fn along_times(coord: &NumericCoord, length: usize, asked: Asked, lanes: usize) 
     let (made, period) = match asked {
         Asked::Samples(number) => (number.as_f64(), None),
         Asked::Period(number) => {
-            let period = exact_period(number)?;
+            // the new labels run the way the old ones do
+            let way = Frac::int(step.num.signum());
+            let period = exact_period(number)?.and_then(|p| p.abs().checked_mul(way));
             let steps = period.map_or(f64::NAN, |period| {
                 let exact = step.checked_div(period).map(Frac::to_f64);
                 exact.unwrap_or(step.to_f64() / period.to_f64())
@@ -252,6 +255,8 @@ fn along_numbers(
     let (made, period) = match asked {
         Asked::Samples(number) => (number, None),
         Asked::Period(period) => {
+            let size = period.abs();
+            let period = if step.lt(step.zero()) { -size } else { size };
             let made = Num::PyInt(length as i128) * (step / period)?;
             (made?, Some(period))
         }
@@ -303,8 +308,8 @@ fn period(coord: &NumericCoord, dim: &str, to: &Amount) -> Result<Num> {
 
 /// The whole number of samples nearest to what a period makes, refused where
 /// it is no number of them and where `lanes` of them do not fit in memory; and
-/// whether the two are one. dascore takes them for one within a hundred
-/// thousandth of the number, which is whole samples of a long record.
+/// whether the two are one, to a small part of a sample however long the
+/// record is.
 fn nearest(made: f64, lanes: usize) -> Result<(usize, bool)> {
     let num = made.round_ties_even();
     cut(num)?;
@@ -314,11 +319,10 @@ fn nearest(made: f64, lanes: usize) -> Result<(usize, bool)> {
         return Err(refused(Kind::ZeroDivision, message));
     }
     if num < 0.0 {
-        let message = "resample takes a period that is positive, or negative along falling \
-            labels, and a positive number of samples.";
+        let message = "resample takes a positive number of samples.";
         return Err(refused(Kind::Value, message));
     }
-    let met = is_close(Num::f64(made), Num::f64(num)) && (made - num).abs() < 1e-3;
+    let met = (made - num).abs() <= 1e-6;
     let num = num as usize;
     // the samples of the transform and of the interpolation, whose labels
     // and weights are fewer than twelve numbers each

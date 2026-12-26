@@ -46,7 +46,7 @@ impl Sources for Reads<'_, '_> {
     ) -> CoreResult<Option<Arc<CoordManager>>> {
         if told {
             self.names.insert(name.to_string());
-            files_read(self.s, rel, i, name, &mut self.files);
+            files_read(self.py, (self.s, rel, i), name, false, &mut self.files).map_err(host)?;
         }
         let read = read_coords(self.py, self.s, rel, i, name, false);
         read.and_then(managed).map_err(host)
@@ -220,12 +220,20 @@ pub(super) fn projected(
     Ok(projection == Some(dim) && planned.outer.only_on(dim) && parent)
 }
 
-/// The files reading row `i`'s coordinate `name` opens (`_source_manager`):
-/// a file row's own; a plan output's, those of the members their rows
-/// cannot state the labels of (no step, or floats, which the index holds
-/// only to their rounding); a union row's, its part's; none in memory.
-fn files_read(s: &State, rel: &Relation, i: usize, name: &str, out: &mut Files) {
+/// The files `read_coords` opens for a row's coordinate `name`: a file
+/// row's own; a plan output's, those of its members, but where `name` is
+/// read alone of the ones their rows state the labels of (not floats, which
+/// the index holds only to their rounding); a union row's, its part's; none
+/// in memory.
+fn files_read(
+    py: Python<'_>,
+    (s, rel, i): (&State, &Relation, usize),
+    name: &str,
+    whole: bool,
+    out: &mut Files,
+) -> PyResult<()> {
     use arrow_array::Array;
+    let whole = whole || !s.residuals(py)?.only_on(name);
     match &s.source {
         Source::Directory(dir) if rel.rows.source_path.is_valid(i) => {
             let path = rel.rows.source_path.value(i).to_string();
@@ -233,7 +241,8 @@ fn files_read(s: &State, rel: &Relation, i: usize, name: &str, out: &mut Files) 
         }
         Source::Plan(planned) => {
             let output = (rel.rows.patch_row.value(i) - 1) as usize;
-            let rows = &planned.plan.rows;
+            let rows = &*planned.plan.rows;
+            let alone = projected(py, planned, (!whole).then_some(name))?;
             for m in planned.plan.members.get(output).into_iter().flatten() {
                 let stated = rows
                     .coords_named(name)
@@ -247,18 +256,21 @@ fn files_read(s: &State, rel: &Relation, i: usize, name: &str, out: &mut Files) 
                             c.dtype.is_valid(m.row) && c.dtype.value(m.row).starts_with("float");
                         step && !float
                     });
-                if !stated {
-                    files_read(planned.parent.get(), rows, m.row, name, out);
+                if !(alone && stated) {
+                    let parent = (planned.parent.get(), rows, m.row);
+                    files_read(py, parent, name, !alone, out)?;
                 }
             }
         }
         Source::Union(u) => {
             let origin = u.origins[(rel.rows.patch_row.value(i) - 1) as usize];
             let (part, rows) = &u.parts[origin.part];
-            files_read(part.get(), rows, origin.row, name, out);
+            let whole = whole || u.snap.is_some();
+            files_read(py, (part.get(), rows, origin.row), name, whole, out)?;
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// Whether making row `i` reads a file: one of its members, for a plan's

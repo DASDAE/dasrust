@@ -222,6 +222,34 @@ class TestReplannedLabels:
 
         both(planned)
 
+    @pytest.mark.parametrize("first", ["windows", "concatenate"])
+    def test_selected_outputs_are_warned_of(self, tmp_path, first):
+        """Each selected coordinate of no step is read of every output, and the
+        warning names them all with the files that hold them.
+        """
+        start, step = np.datetime64("2024-01-02", "ns"), np.timedelta64(1, "ms")
+        for k in range(3):
+            coords = {
+                "distance": np.array([0.0, 1.0, 5.0]),
+                "time": start + (4 * k + np.arange(4)) * step,
+                "depth": ("distance", np.array([3.0, 4.0, 9.0])),
+                "offset": ("time", np.array([0.0, 1.0, 1.5, 7.0]) + 10 * k),
+            }
+            data, dims = np.zeros((3, 4)), ("distance", "time")
+            patch = dascore.Patch(data=data, coords=coords, dims=dims)
+            patch.io.write(tmp_path / f"{k}.h5", "DASDAE")
+        plans = {
+            "windows": lambda spool: spool.chunk(time=6 * step),
+            "concatenate": lambda spool: spool.concatenate(time=None),
+        }
+
+        def planned(dc):
+            out = plans[first](dc.spool(tmp_path).update(progress=None))
+            out = out.select(offset=(0.5, 11.2), depth=(3.5, 9.5))
+            return len(out.get_coverage("time")), len(out.chunk(time=None))
+
+        assert both(planned).warnings
+
     def test_member_a_selection_emptied(self, tmp_path):
         """A member a selection left between two labels is left out of a
         merge over the plan's members.

@@ -128,8 +128,9 @@ impl<P, S: Sources> Frames<P, S> {
         let along = (planned, self.over.origins.as_slice());
         let along = selected.contains(&planned).then_some(along);
         let mut keep = emptied::kept(&self.over.working, along, &known);
+        let marked = self.over.working.rows.emptied.clone();
         for (i, name) in emptied::stepless(&self.over.working, &selected) {
-            if keep[i] && self.read(i, name)?.is_some_and(|c| no_labels(&c)) {
+            if !marked.value(i) && self.read(i, name)?.is_some_and(|c| no_labels(&c)) {
                 keep[i] = false;
             }
         }

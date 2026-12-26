@@ -214,6 +214,32 @@ class TestExplicitWindows:
 
         both(run)
 
+    def test_several_on_an_irregular_rider(self):
+        """Each piece states the ends its own window leaves of the rider."""
+
+        def run(dc):
+            x = np.arange(12)
+            coords = {"x": x, "lat": ("x", np.cumsum(1 + x % 3) * 1.0)}
+            patch = dc.Patch(np.arange(12.0), coords=coords, dims=("x",))
+            pieces = dc.spool([patch]).select(lat=[[3, 9], [10, 17], [0, 30]])
+            ends = pieces.get_contents()[["lat_min", "lat_max", "x_min", "x_max"]]
+            return ends, list(pieces)
+
+        both(run)
+
+    @pytest.mark.parametrize("windows", [OPEN[:1], [[4, 9]]], ids=["open", "closed"])
+    def test_over_a_patch_left_empty(self, windows):
+        """A range between two labels of the first patch, then windows."""
+
+        def run(dc):
+            patches = [
+                dc.Patch(np.arange(4.0), coords={"x": x}, dims=("x",))
+                for x in ([0.0, 1, 5, 9], [2.0, 3, 4, 7])
+            ]
+            return _seen(dc.spool(patches).select(x=(2, 4)).select(x=windows))
+
+        both(run)
+
     def test_non_dimensional(self):
         """A coordinate off the dimensions windows alone."""
 

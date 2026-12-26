@@ -10,20 +10,17 @@ use arrow_array::Array;
 use dasrust_core::assemble::{self, Merge};
 use dasrust_core::catalog::residual::Residuals;
 use dasrust_core::catalog::view::{Memory, Spec, View};
-use dasrust_core::coords::Coord;
-use dasrust_core::error::Result as CoreResult;
-use dasrust_core::manager::CoordManager;
 use dasrust_core::plan::along::Origin;
 use dasrust_core::plan::derived;
 use dasrust_core::plan::output::{Conflict, Mode};
-use dasrust_core::plan::pieces::{self, PiecesHost};
+use dasrust_core::plan::pieces;
 use dasrust_core::plan::windows::{self, Dim};
 use dasrust_core::relation::Family;
 use dasrust_core::relation::defs::Bound as End;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use super::chunk::{Over, Planned, presented, value_of};
+use super::chunk::{Over, Planned, presented, read_coord};
 use super::report::enveloped;
 use super::union::token;
 use super::{Source, State, spool_of, state};
@@ -282,65 +279,12 @@ pub(super) fn pieces(
     let count = dims[0].spans.len();
     let mut cut = windows::pieces(&rel, &dims, count);
     own(&rel, &dims, &mut cut)?;
-    let selected: Vec<&str> = s.residuals.names().collect();
+    let selected = s.residuals.trimmed_by(&rel);
     let files = matches!(s.source, Source::Directory(_));
-    let mut sources = Sources { py, s, rel: &rel };
-    let made = pieces::cut(&rel, names, cut, (&selected, files), &mut sources);
+    let mut read = |row: usize, name: &str| read_coord(py, s, &rel, row, name).map_err(host);
+    let made = pieces::cut(&rel, names, cut, (&selected, files), &mut read);
     let made = made.raised(py)?;
     Ok(Pieces { over, cut: made })
-}
-
-/// The sources a cut reads labels from where the index holds no grid of
-/// them, through the spool the rows load from.
-struct Sources<'a, 'py> {
-    py: Python<'py>,
-    s: &'a State,
-    rel: &'a dasrust_core::relation::Relation,
-}
-
-impl PiecesHost for Sources<'_, '_> {
-    fn coord(&mut self, row: usize, name: &str) -> CoreResult<Option<Coord>> {
-        super::chunk::read_coord(self.py, self.s, self.rel, row, name).map_err(host)
-    }
-
-    fn riders(
-        &mut self,
-        row: usize,
-        name: &str,
-        ends: (&End, &End),
-    ) -> CoreResult<Option<Arc<CoordManager>>> {
-        self.selected(row, name, ends).map_err(host)
-    }
-}
-
-impl Sources<'_, '_> {
-    /// Row `row`'s coordinates as it loads, selected on `name` to the ends
-    /// given; None where it holds no `name`.
-    fn selected(
-        &self,
-        row: usize,
-        name: &str,
-        (lo, hi): (&End, &End),
-    ) -> PyResult<Option<Arc<CoordManager>>> {
-        let py = self.py;
-        let Some(manager) = super::chunk::read_coords(py, self.s, self.rel, row, name, true)?
-        else {
-            return Ok(None);
-        };
-        let time = matches!(lo, End::Ticks(_)).then(|| {
-            self.rel
-                .coords_named(name)
-                .any(|c| c.held(row) && c.family == Family::Time)
-        });
-        let ranges = PyDict::new(py);
-        let ends = [value_of(py, lo, time)?, value_of(py, hi, time)?];
-        ranges.set_item(name, PyTuple::new(py, ends)?)?;
-        let selected = manager
-            .call_method("select", (), Some(&ranges))?
-            .get_item(0)?;
-        let selected = selected.cast::<crate::manager::Manager>()?;
-        Ok(Some(selected.get().inner.clone()))
-    }
 }
 
 /// What a layer of pieces' plan holds beyond its plan: how its members

@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use arrow_array::{Array, BooleanArray};
 
-use crate::coords::numeric::NumericCoord;
 use crate::plan::along::Origin;
 use crate::plan::output::{Member, Output, Plan};
 use crate::plan::planner::{Members, OnGrid, carry_grids};
@@ -86,11 +85,6 @@ fn stated(x: Num) -> Option<Bound> {
         _ if x.is_null() => None,
         _ => Some(Bound::Num(x.cast(NumTy::F64).as_f64())),
     }
-}
-
-/// A coordinate's least and greatest labels as the frame states them.
-pub fn extent(coord: &NumericCoord) -> Option<(Bound, Bound)> {
-    Some((stated(coord.min().ok()?)?, stated(coord.max().ok()?)?))
 }
 
 /// The first and last of `labels` inside `lo..=hi`, None where none is;

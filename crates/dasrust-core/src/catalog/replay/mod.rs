@@ -15,7 +15,7 @@ mod rebuild;
 mod runs;
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::{Array, BooleanArray};
@@ -118,30 +118,65 @@ pub fn unclipped(rel: Relation, log: &[Selection]) -> Relation {
     replayed(rel, log, None)
 }
 
-/// The rows, each cut to a range of its own along `dim` where it has one,
-/// and whether each holds a sample of it.
-pub fn windowed(mut rel: Relation, dim: &str, ranges: &[Option<Sel>]) -> (Relation, Vec<bool>) {
-    let n = rel.len();
-    let (mut keep, mut cuts) = (vec![true; n], vec![vec![]; n]);
-    let named = rel.coords.iter().enumerate();
-    for (column, col) in named.filter(|(_, c)| &*c.name == dim) {
-        for i in (0..n).filter(|&i| col.held(i)) {
-            let Some(sel @ Sel::Range(range)) = &ranges[i] else {
-                continue;
-            };
-            match reached(col, i, range) {
-                Some(true) => cuts[i].push(Cut {
-                    column,
-                    sel,
-                    samples: false,
-                }),
-                Some(false) => {}
-                None => keep[i] = false,
-            }
-        }
+/// The rows, each cut to the samples between two labels of `name` where
+/// `windows` gives it some. Where the row does not place them, as none lies
+/// between the labels, or a selection cut the dimension first (one of those
+/// `trimmed`), the coordinates riding the dimension are unknown.
+pub fn windowed(
+    mut rel: Relation,
+    name: &str,
+    windows: &[Option<(Bound, Bound)>],
+    trimmed: &HashSet<String>,
+) -> Relation {
+    let mut left = Left::of(rel.coords.len());
+    for (i, window) in windows.iter().enumerate() {
+        let column = rel
+            .coords
+            .iter()
+            .position(|c| *c.name == *name && c.held(i));
+        let (Some((lo, hi)), Some(column)) = (window, column) else {
+            continue;
+        };
+        let col = &rel.coords[column];
+        let range = CoordRange {
+            family: col.family,
+            native: Span {
+                lo: Some(lo.clone()),
+                hi: Some(hi.clone()),
+            },
+            by_unit: None,
+            times: None,
+        };
+        let inside = reached(col, i, &range);
+        let sel = Sel::Range(range);
+        let cut = Cut {
+            column,
+            sel: &sel,
+            samples: false,
+        };
+        let on = dimensions(&rel, i, &[cut]).pop();
+        let Some((axis, on)) = on.filter(|(x, _)| !x.contains(',')) else {
+            continue;
+        };
+        let kept = match inside {
+            Some(false) => continue,
+            Some(true) if !trimmed.contains(axis) => kept::kept(&rel, i, axis, &on, &[cut]),
+            _ => Kept {
+                empty: true,
+                ..Kept::default()
+            },
+        };
+        let kept = match kept.empty {
+            true => Kept {
+                ends: vec![(column, (lo.clone(), hi.clone()))],
+                ..Kept::default()
+            },
+            false => kept,
+        };
+        left.take(&rel, i, (axis, &on), kept);
     }
-    apply(&mut rel, &mut keep, &cuts);
-    (rel, keep)
+    left.state(&mut rel);
+    rel
 }
 
 fn replayed(mut rel: Relation, log: &[Selection], clip: Option<&SourceRuns>) -> Relation {

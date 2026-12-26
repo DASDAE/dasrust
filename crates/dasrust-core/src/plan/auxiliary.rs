@@ -10,8 +10,7 @@ use arrow_array::Array;
 
 use super::derived::Stated;
 use super::output::Conflict;
-use crate::catalog::pred::{CoordRange, Span};
-use crate::catalog::replay::{Sel, windowed};
+use crate::catalog::replay::windowed;
 use crate::coords::float_grid::FloatTerms;
 use crate::error::{Error, Result};
 use crate::relation::defs::{Bound, Def, Terms};
@@ -159,105 +158,37 @@ impl Cell {
     }
 }
 
-/// The windows cutting the members' riders along the plan's dimension.
-struct Windows<'a> {
-    /// Per member, in the outputs' order: its window, where its source
-    /// states the dimension in the window's units, which alone places its
-    /// samples.
-    of: Vec<Option<&'a (Bound, Bound)>>,
-    /// The members' rows cut to them, and whether each holds a sample of
-    /// its own; None where the parent's selections trimmed the dimension
-    /// first, or no rider lies on it.
-    cut: Option<(Relation, Vec<bool>)>,
-}
-
-impl<'a> Windows<'a> {
-    fn new(rel: &Relation, members: &[&'a Fed], dim: &str, trimmed: bool) -> Windows<'a> {
-        let along = |i: usize| rel.coords_named(dim).find(|d| d.held(i));
-        let of: Vec<_> = members
-            .iter()
-            .map(|f| {
-                let own = along(f.row).and_then(|d| rel.defs.get(d.def.value(f.row)).units.clone());
-                let same = f.units.is_none() || own.is_none() || own == f.units;
-                f.window.as_ref().filter(|_| same)
-            })
-            .collect();
-        let rides = |c: &CoordCol| {
-            &*c.name != dim && (0..rel.len()).any(|i| c.held(i) && c.lies_on(i, dim))
-        };
-        let any = of.iter().any(Option::is_some) && rel.coords.iter().any(rides);
-        let cut = (any && !trimmed).then(|| {
-            let rows: Vec<usize> = members.iter().map(|f| f.row).collect();
-            let bare = Relation {
-                attrs: vec![],
-                ..rel.clone()
-            };
-            let mut rows = bare.take(&rows);
-            let ranges: Vec<Option<Sel>> = (0..of.len())
-                .map(|k| {
-                    let (lo, hi) = of[k]?;
-                    Some(Sel::Range(CoordRange {
-                        family: along(members[k].row)?.family,
-                        native: Span {
-                            lo: Some(lo.clone()),
-                            hi: Some(hi.clone()),
-                        },
-                        by_unit: None,
-                        times: None,
-                    }))
-                })
-                .collect();
-            whole(&mut rows, dim, members);
-            windowed(rows, dim, &ranges)
-        });
-        Windows { of, cut }
+/// The members' rows, in the outputs' order, cut to the samples their
+/// windows keep (`_trim_to_member_windows`); None where no window cuts a
+/// coordinate beside the plan's own.
+fn trimmed_to_windows(
+    rel: &Relation,
+    members: &[&Fed],
+    dim: &str,
+    trimmed: &HashSet<String>,
+) -> Option<Relation> {
+    let windows: Vec<Option<(Bound, Bound)>> = (members.iter())
+        .map(|f| {
+            // only a source stating the dimension in the window's units
+            // places its samples
+            let along = rel.coords_named(dim).find(|d| d.held(f.row))?;
+            let own = &rel.defs.get(along.def.value(f.row)).units;
+            let same = f.units.is_none() || own.is_none() || *own == f.units;
+            f.window.clone().filter(|_| same)
+        })
+        .collect();
+    let rides =
+        |c: &CoordCol| &*c.name != dim && (0..rel.len()).any(|i| c.held(i) && c.lies_on(i, dim));
+    if windows.iter().all(Option::is_none) || !rel.coords.iter().any(rides) {
+        return None;
     }
-
-    /// Member `k`'s rider, held by its row `i` in the column `c`, cut to
-    /// the samples its window keeps (`_trim_to_member_windows`).
-    fn trim(
-        &self,
-        cell: Cell,
-        k: usize,
-        (rel, dim): (&Relation, &str),
-        c: &CoordCol,
-        i: usize,
-    ) -> Cell {
-        let Some((lo, hi)) = self.of[k].filter(|_| c.lies_on(i, dim)) else {
-            return cell;
-        };
-        let alone = c.dims.value(i) == dim;
-        let Some((cut, kept)) = &self.cut else {
-            // the parent's selections cut the row first, so the samples of
-            // a window that moves it are none its envelopes place
-            let own = rel.coords_named(dim).find(|d| d.held(i));
-            let ends = own.map(|d| (d.lo.get(i), d.hi.get(i)));
-            let moved = ends.is_some_and(|x| x != (Some(lo.clone()), Some(hi.clone())));
-            return match moved && alone {
-                true => cell.unknown(),
-                false => cell,
-            };
-        };
-        if cell.lo.is_none() {
-            return cell;
-        }
-        // a window holding no sample of the row loses its riders on that
-        // dimension alone, else leaves their envelopes as they are
-        if !kept[k] {
-            return match alone {
-                true => cell.unknown(),
-                false => cell,
-            };
-        }
-        let named = |x: &&CoordCol| x.held(k) && x.family == c.family;
-        match cut.coords_named(&c.name).find(named) {
-            Some(x) if cut.unknown_at(&c.name, k) => {
-                cell.cut(bound(&x.lo, k), bound(&x.hi, k)).unknown()
-            }
-            Some(x) => cell.cut(bound(&x.lo, k), bound(&x.hi, k)),
-            None => cell,
-        }
-    }
+    let bare = Relation {
+        attrs: vec![],
+        ..rel.clone()
+    };
+    let mut rows = bare.take(&members.iter().map(|f| f.row).collect::<Vec<_>>());
+    whole(&mut rows, dim, members);
+    Some(windowed(rows, dim, &windows, trimmed))
 }
 
 /// The members' rows an earlier plan cut from their sources, whose samples
@@ -352,7 +283,7 @@ pub fn aux(
         }
     }
     let members: Vec<&Fed> = outputs.iter().flat_map(|(_, fed)| fed).collect();
-    let windows = Windows::new(rel, &members, dim, trimmed.contains(dim));
+    let cut = trimmed_to_windows(rel, &members, dim, trimmed);
     for name in names {
         let families = rel.shown(&name);
         // the dims a row states it on, the first row's standing in for an
@@ -398,7 +329,16 @@ pub fn aux(
                     let Some(c) = column(rel, &families, &name, i) else {
                         return Cell::default();
                     };
-                    windows.trim(cell(rel, c, i, lost[i]), k, (rel, dim), c, i)
+                    let cell = cell(rel, c, i, lost[i]);
+                    let left = cut.as_ref().and_then(|cut| {
+                        let left = cut.coords_named(&name).find(|x| x.held(k))?;
+                        Some((left, cut.unknown_at(&name, k)))
+                    });
+                    match left {
+                        Some((_, true)) => cell.unknown(),
+                        Some((x, false)) => cell.cut(bound(&x.lo, k), bound(&x.hi, k)),
+                        None => cell,
+                    }
                 })
                 .collect();
             let held = |c: &Cell| c.lo.is_some() || c.key.is_some() || c.unknown;

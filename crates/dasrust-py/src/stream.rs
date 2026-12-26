@@ -134,7 +134,7 @@ impl Stream {
         let exists = [("exist_ok", true)].into_py_dict(py)?;
         python!(py, "os", "makedirs")?.call((&folder,), Some(&exists))?;
         let mut batches = this.inner.batches(time.0).map_err(|e| raised(py, e))?;
-        let writer = spawn(&this.inner, move |_| {
+        let writer = spawn(&this.inner, move || {
             batches.try_for_each(|batch| Python::attach(|py| write(py, batch, &folder)))
         });
         *this.writer.lock().expect("no thread panics here") = Some(writer);
@@ -228,11 +228,11 @@ impl Windows {
 /// Runs work in a thread of its own, which ends the stream where it fails.
 fn spawn(
     stream: &dasrust::Stream,
-    work: impl FnOnce(&dasrust::Stream) -> PyResult<()> + Send + 'static,
+    work: impl FnOnce() -> PyResult<()> + Send + 'static,
 ) -> JoinHandle<()> {
     let stream = stream.clone();
     std::thread::spawn(move || {
-        let done = catch_unwind(AssertUnwindSafe(|| work(&stream)));
+        let done = catch_unwind(AssertUnwindSafe(work));
         let panicked = |_| Err(PyRuntimeError::new_err("A thread of the stream panicked."));
         if let Err(e) = done.unwrap_or_else(panicked) {
             stream.fail(host(e).into());

@@ -48,24 +48,28 @@ def feed(stream, packets):
     not wait is given the time to end.
     """
 
-    def read():
-        error = None
-        try:
-            for packet in packets:
-                stream.push(packet)
-        except BaseException as raised:
-            # (this frame holds the stream)
-            error = raised.with_traceback(raised.__traceback__.tb_next)
-        atexit.unregister(end)
-        stream._end(error)
-
     def end():
         stream._end()
         thread.join(timeout=1)
 
-    thread = threading.Thread(target=read, daemon=True)
+    thread = threading.Thread(target=_read, args=(stream, packets, end), daemon=True)
     atexit.register(end)
     thread.start()
+
+
+def _read(stream, packets, end):
+    error = None
+    try:
+        while True:
+            stream.push(next(packets))
+    except StopIteration:
+        pass
+    except BaseException as raised:
+        error = raised.with_traceback(raised.__traceback__.tb_next)
+    stream._end(error)
+    atexit.unregister(end)
+    # an error's frames lead back to this one, which would keep the stream
+    del stream, packets, end, error
 
 
 @contextmanager

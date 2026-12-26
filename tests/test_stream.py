@@ -300,6 +300,39 @@ class TestEnd:
             run()
         assert len(arrays) == 10 and let_go(arrays)
 
+    def test_an_error_no_one_asks_for_holds_no_data(self):
+        """Nor does the stream that it ended, where `map` called what failed."""
+        arrays, failed = [], threading.Event()
+
+        def decode(second):
+            if second == 10:
+                failed.set()
+                raise ConnectionError("the cable is cut")
+            item = packet(second)
+            arrays.append(weakref.ref(item.data))
+            return item
+
+        stream = dc.stream(map(decode, range(11)), keep=60)
+        assert failed.wait(10)
+        del stream
+        assert len(arrays) == 10 and let_go(arrays)
+
+    def test_a_source_is_opened_once(self):
+        """One that connects in `__iter__`, say."""
+        opened = []
+
+        class Source:
+            def __iter__(self):
+                opened.append(self)
+                return self
+
+            def __next__(self):
+                raise StopIteration
+
+        with dc.stream(Source(), keep=60) as stream:
+            assert not list(stream.windows(1))
+        assert len(opened) == 1
+
     def test_a_source_that_ends_last_holds_no_data(self):
         """The thread that reads a source lets go of a closed stream's data."""
         arrays, read, end = [], threading.Event(), threading.Event()
@@ -355,14 +388,13 @@ def source():
         time.sleep(0.001)
         yield dc.get_example_patch()
 stream = dc.stream(source(), keep=60)
-time.sleep(0.2)
+while not len(stream.spool()):
+    time.sleep(0.01)
 if {closed}:
     stream.close()
 """
-        for _ in range(3):
-            assert (
-                subprocess.run([sys.executable, "-c", code], timeout=60).returncode == 0
-            )
+        programs = [subprocess.Popen([sys.executable, "-c", code]) for _ in range(3)]
+        assert [program.wait(60) for program in programs] == [0, 0, 0]
 
     def test_a_program_ends_with_packets_not_saved(self, tmp_path):
         """What had come is written as it ends."""

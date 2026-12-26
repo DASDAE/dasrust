@@ -81,7 +81,8 @@ def joined_managers(managers, dim, options, down):
 def finished_coords(coords, dim, row, grid, name):
     """Place recovered coordinates and drop riders lacking filled labels.
 
-    None where they do not hold the one asked for by name.
+    None where they do not hold the one asked for by name, and with the steps
+    their labels infer where they do, as dascore reads one alone.
     """
     coords = on_stretch_grid(coords, dim, row)
     current = coords.coord_map.get(dim)
@@ -91,7 +92,12 @@ def finished_coords(coords, dim, row, grid, name):
         ]
         coords = coords.drop_coords(*riding)[0]
         coords = coords._update_grid(dim, **{dim: grid})
-    return coords if name is None or name in coords.coord_map else None
+    if name is None:
+        return coords
+    if name not in coords.coord_map:
+        return None
+    held = {x: (coords.dim_map[x], coord) for x, coord in coords.coord_map.items()}
+    return _engine.get_coord_manager(held, coords.dims)
 
 
 def snapped(snap, coords):

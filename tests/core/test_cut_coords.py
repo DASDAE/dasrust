@@ -135,6 +135,26 @@ class TestPlansOfACut:
 
         assert both(run).error is None
 
+    @pytest.mark.parametrize("first", ["merge", "concatenate"])
+    def test_a_step_its_labels_infer(self, first):
+        """What a selection left of uneven labels has a step in the rows of a
+        plan over a plan, where it is as even as a grid.
+        """
+
+        def run(dc):
+            labels = np.array([0, 0.1, 0.2, 0.3, 0.42, 0.5])
+            coords = {
+                "channel": labels,
+                "time": T0 + np.arange(10) * SECOND,
+                "depth": ("channel", labels**2),
+            }
+            data, dims = np.zeros((6, 10)), ("channel", "time")
+            spool = dc.spool([dc.Patch(data=data, coords=coords, dims=dims)])
+            made = PLANS[first](spool.select(depth=(1, 4), samples=True))
+            return PLANS["cut"](made).get_contents()
+
+        assert both(run).value["channel_step"].notna().all()
+
     @pytest.mark.parametrize("case", range(90))
     def test_seeded(self, case, tmp_path):
         """Random channels, riders and selections, then two plans."""

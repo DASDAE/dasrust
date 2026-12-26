@@ -162,11 +162,9 @@ fn in_percent(query: &Bound<'_, PyAny>) -> PyResult<bool> {
         }
         Err(_) => return Ok(false),
     };
-    let percent = python!(query.py(), "dascore.units", "percent")?;
+    let is_percent = python!(query.py(), "dascore.units", "is_percent")?;
     for end in ends {
-        if let Some(units) = end.getattr_opt("units")?
-            && units.eq(percent)?
-        {
+        if is_percent.call1((end,))?.is_truthy()? {
             return Ok(true);
         }
     }

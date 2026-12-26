@@ -14,6 +14,7 @@ use crate::catalog::replay::{indexed_coord, windowed};
 use crate::coords::Coord;
 use crate::coords::numeric::NumericCoord;
 use crate::error::{Arg, Error, Kind, Result};
+use crate::plan::along::Units;
 use crate::plan::windows::{Piece, Samples, envelope};
 use crate::relation::defs::Bound;
 use crate::relation::{Relation, text_at};
@@ -97,6 +98,49 @@ fn told(rel: &Relation, i: usize, name: &str, read: Read<'_>) -> Result<Arc<Nume
     Err(Error::new(Kind::MissingPatch, msg, args))
 }
 
+/// The bounds `asked` of a row stating them in units of its own, moved to
+/// the first and last of its labels inside them; None where none is.
+fn on_samples(
+    coord: Arc<NumericCoord>,
+    mut asked: Vec<(Bound, Bound)>,
+    stated: &str,
+    units: &mut dyn Units,
+) -> Result<Vec<Option<(Bound, Bound)>>> {
+    let other = |own: &Arc<str>| **own != *stated && !stated.is_empty();
+    let own = coord.units.clone().filter(other);
+    if let Some(own) = &own {
+        respelled(asked.iter_mut(), (stated, own), units)?;
+    }
+    let labels = Samples::of(coord)?;
+    let mut held = vec![];
+    for (lo, hi) in &asked {
+        held.push(labels.inside(lo, hi)?);
+    }
+    if let Some(own) = &own {
+        respelled(held.iter_mut().flatten(), (own, stated), units)?;
+    }
+    Ok(held)
+}
+
+/// Bounds of numbers told in one unit, told in another.
+fn respelled<'a>(
+    bounds: impl Iterator<Item = &'a mut (Bound, Bound)>,
+    (from, to): (&str, &str),
+    units: &mut dyn Units,
+) -> Result<()> {
+    let ends = bounds.flat_map(|(lo, hi)| [lo, hi]);
+    let mut numbers: Vec<&mut f64> = ends
+        .filter_map(|end| match end {
+            Bound::Num(x) => Some(x),
+            _ => None,
+        })
+        .collect();
+    let values: Vec<f64> = numbers.iter().map(|x| **x).collect();
+    let values = units.convert(&values, from, to)?;
+    numbers.iter_mut().zip(values).for_each(|(x, y)| **x = y);
+    Ok(())
+}
+
 /// The `pieces` of windows on `names` over `rel`, each cut on every
 /// dimension to the samples its row holds there. The view's selections cut
 /// the dimensions `selected`, and leave the others whole; where `files` (a
@@ -107,7 +151,7 @@ pub fn cut(
     names: &[String],
     pieces: Vec<Piece>,
     (selected, files): (&HashSet<String>, bool),
-    read: Read<'_>,
+    (read, units): (Read<'_>, &mut dyn Units),
 ) -> Result<Cut> {
     let mut pieces = pieces;
     let unselected = |i: usize, x: &str| !dims_of(rel, i, x).any(|d| selected.contains(d));
@@ -119,13 +163,15 @@ pub fn cut(
         }
         for (i, of) in asked {
             let indexed = (files && unselected(i, x)).then(|| indexed_coord(rel, i, x));
-            let labels = Samples::of(match indexed.flatten() {
+            let coord = match indexed.flatten() {
                 Some(coord) => coord,
                 None => told(rel, i, x, read)?,
-            })?;
-            for k in of {
-                let (lo, hi) = pieces[k].cuts[d].as_ref().expect("a cut piece");
-                let cut = labels.inside(lo, hi)?;
+            };
+            let col = rel.coords_named(x).find(|c| c.held(i));
+            let stated = col.map_or("", |c| text_at(&c.units, i));
+            let bounds = of.iter().filter_map(|&k| pieces[k].cuts[d].clone());
+            let held = on_samples(coord, bounds.collect(), stated, units)?;
+            for (k, cut) in of.into_iter().zip(held) {
                 keep[k] &= cut.is_some();
                 pieces[k].cuts[d] = cut;
             }
@@ -180,15 +226,36 @@ mod tests {
     use crate::relation::{Bounds, Family, strings};
     use crate::values::Column;
 
-    fn coord(labels: &[f64]) -> Coord {
-        labelled(&Column::f64s(labels.to_vec()), None, usize::MAX).unwrap()
+    fn coord(labels: &[f64], units: Option<&str>) -> Coord {
+        let units = units.map(Arc::from);
+        labelled(&Column::f64s(labels.to_vec()), units, usize::MAX).unwrap()
     }
 
-    /// Rows' labels as their sources hold them, and how often each is read.
+    /// Rows' labels as their sources hold them, in `units` of their own, and
+    /// how often each is read.
     #[derive(Default)]
     struct Sources {
         labels: HashMap<(usize, String), Vec<f64>>,
+        units: Option<&'static str>,
         reads: BTreeMap<(usize, String), usize>,
+    }
+
+    /// What converts metres and centimetres.
+    struct Metric;
+
+    impl Units for Metric {
+        fn base(&mut self, _unit: &str) -> Result<String> {
+            Ok("m".to_string())
+        }
+
+        fn convert(&mut self, values: &[f64], from: &str, to: &str) -> Result<Vec<f64>> {
+            let by = match (from, to) {
+                ("m", "cm") => 100.0,
+                ("cm", "m") => 0.01,
+                other => panic!("{other:?} are not converted"),
+            };
+            Ok(values.iter().map(|x| x * by).collect())
+        }
     }
 
     impl Sources {
@@ -217,9 +284,11 @@ mod tests {
         let mut read = |row: usize, name: &str| {
             let place = (row, name.to_string());
             *sources.reads.entry(place.clone()).or_default() += 1;
-            Ok(sources.labels.get(&place).map(|v| coord(v)))
+            let labels = sources.labels.get(&place);
+            Ok(labels.map(|v| coord(v, sources.units)))
         };
-        cut(rel, &names, pieces, (&selected, files), &mut read)
+        let host = (&mut read as Read<'_>, &mut Metric as _);
+        cut(rel, &names, pieces, (&selected, files), host)
     }
 
     fn num(lo: f64, hi: f64) -> Option<(Bound, Bound)> {
@@ -265,6 +334,22 @@ mod tests {
         let once = [((0, "x".to_string()), 1), ((1, "x".to_string()), 1)];
         assert_eq!(sources.reads, BTreeMap::from(once));
         assert!(made.trimmed.is_empty());
+    }
+
+    #[test]
+    fn bounds_meet_labels_in_other_units() {
+        let mut rel = numeric(&[(1, 0, &[("x", 5.0, 9.0, 1.0, 5)])]);
+        rel.coords[0].units = strings([Some("m")]);
+        let labels = vec![500.0, 600.0, 700.0, 800.0, 900.0];
+        let mut sources = Sources::of(&[(0, "x", labels)]);
+        sources.units = Some("cm");
+        let pieces = || vec![piece(0, 0, 5.0, 7.5), piece(1, 0, 7.2, 7.9)];
+        let cut = made(&rel, &["x"], pieces(), (&[], false), &mut sources).unwrap();
+        assert_eq!(cut.first, [num(5.0, 7.0)]);
+        // where one of the two states none, they are taken as they stand
+        rel.coords[0].units = strings([None::<&str>]);
+        let cut = made(&rel, &["x"], pieces(), (&[], false), &mut sources).unwrap();
+        assert!(cut.rows.is_empty());
     }
 
     #[test]

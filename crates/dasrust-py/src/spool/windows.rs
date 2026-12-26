@@ -21,7 +21,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use super::chunk::{Over, Planned, presented, read_coord};
-use super::report::enveloped;
+use super::report::{PyUnits, enveloped};
 use super::union::token;
 use super::{Source, State, spool_of, state};
 use crate::errors::{Raised, dascore, host};
@@ -288,7 +288,8 @@ pub(super) fn pieces(
     let selected = over.trimmed(s.residuals(py)?);
     let files = matches!(over.parent.get().source, Source::Directory(_));
     let mut read = |row: usize, name: &str| read_coord(py, s, &over, row, name).map_err(host);
-    let made = pieces::cut(&rel, names, cut, (&selected, files), &mut read);
+    let host = (&mut read as pieces::Read<'_>, &mut PyUnits { py } as _);
+    let made = pieces::cut(&rel, names, cut, (&selected, files), host);
     let made = made.raised(py)?;
     Ok(Pieces { over, cut: made })
 }

@@ -176,6 +176,26 @@ class TestPlansOfAPlan:
 
         both(run)
 
+    @pytest.mark.parametrize("plan", ["chunk", "concatenate"])
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    def test_members_in_other_units(self, tmp_path, where, plan):
+        """The windows are in the units of the output, its members in theirs."""
+        labels = {"m": np.arange(5.0), "cm": np.arange(500.0, 1000, 100)}
+        time = T0 + np.arange(3) * SECOND
+
+        def run(dc):
+            made = [
+                {"channel": dc.get_coord(data=x, units=units), "time": time}
+                for units, x in labels.items()
+            ]
+            spool = cut_spool(dc, made, where, tmp_path)
+            joined = getattr(spool, plan)(channel=None)
+            out = joined.cut(channel=[[2, 7], [6.5, 20], [4.2, 4.8]])
+            return out.get_contents(), list(out)
+
+        _, patches = both(run).value
+        assert [x.shape for x in patches] == [(6, 3), (3, 3)]
+
     @pytest.mark.parametrize("where", ["memory", "directory"])
     @pytest.mark.parametrize("selection", SELECTIONS)
     @pytest.mark.parametrize("source", ["longer", "riders"])

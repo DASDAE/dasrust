@@ -161,7 +161,8 @@ def _convert_coord(patch, dim, units):
 def _cut_window(patch, dim, window, units, numeric, file):
     """Trim the planned window, distinguishing an empty file read from a selection."""
     lo, hi = window
-    if units is not None and numeric and units:
+    # a coordinate stating units is in the plan's by now, and so are numbers
+    if units and numeric and _coord_units(patch, dim) is None:
         quantity = get_quantity(units)
         lo, hi = lo * quantity, hi * quantity
     axis = patch.get_axis(dim) if dim in patch.dims else None

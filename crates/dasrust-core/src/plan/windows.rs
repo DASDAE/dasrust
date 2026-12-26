@@ -197,6 +197,7 @@ pub fn plan(
             .or_else(|| envelope(rel, name, k))
             .unwrap_or((Bound::Num(f64::NAN), Bound::Num(f64::NAN)));
         let step = held.and_then(|c| c.step.get(k));
+        let units = held.and_then(|c| text(&c.units));
         let r = &rel.rows;
         let modified = r.modified.value(k) || cut.is_some();
         out.outputs.push(Output {
@@ -211,7 +212,7 @@ pub fn plan(
             stretch: None,
             dtype: text(&r.dtype).unwrap_or_else(|| Arc::from("")),
             coord_dtype: held.and_then(|c| text(&c.dtype)),
-            units: held.and_then(|c| text(&c.units)),
+            units: units.clone(),
             carried: carried.clone(),
             size: (!modified && r.data_size.is_valid(k) && !r.forgot.value(k))
                 .then(|| r.data_size.value(k)),
@@ -226,7 +227,7 @@ pub fn plan(
             hi,
             step,
             modified,
-            units: None,
+            units,
             segment: None,
             record: None,
         });

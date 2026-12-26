@@ -39,6 +39,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - A cut of a chunk's outputs along one dimension (`chunk(time=5).cut(time=...)`) cuts the patches the chunk was made of, as in DASCore: the `origin_id` and `data_id` of its outputs are DASCore's too.
 - Fixed: planning took a time that grew with the square of the number of patches where they have a second coordinate along the chunked dimension: `chunk(time=5)` of 8,000 patches took 16 s and takes 0.16.
 - `select` and `cut` with windows find the samples of a long record at once: 1,440 windows of 20 million samples took two minutes and take 0.02 s. Each window read every label of the record.
+- The patches of a chunk or a cut along a dimension with units load in half the time: windows of a `distance` in metres in 0.15 ms each, not 0.32.
 - Fixed: a selection of a chunk along labels in floating point (`chunk(distance=0.5)`, then `select(distance=(0.4, 0.7))`) states the labels that are left to their last digit, and a range between two samples leaves no patch, where in single precision it left one of no samples.
 - Fixed: a range with its ends crossed (`select(time=(4, 1))`) is refused also where another selection follows it and then `load_coords`, `cut` or a range on a second coordinate of the dimension. These left the first range out without a word.
 - Fixed: False and True as the ends of a sample range are the positions 0 and 1 for a spool too, as for a patch. Its contents stated the whole patch.

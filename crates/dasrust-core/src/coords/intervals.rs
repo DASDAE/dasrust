@@ -88,10 +88,10 @@ fn arange_length(value: f64, float: bool) -> Result<usize, Refusal> {
         return Err(Refusal::TooBig);
     }
     // numpy allocates the whole range before any window is kept
-    Vec::<u64>::new()
-        .try_reserve_exact(length as usize)
-        .map_err(|_| Refusal::Memory(length, float))?;
-    Ok(length as usize)
+    usize::try_from(length)
+        .ok()
+        .filter(|&count| Vec::<u64>::new().try_reserve_exact(count).is_ok())
+        .ok_or(Refusal::Memory(length, float))
 }
 
 /// `np.arange(start, stop, step)` of numbers, rising or falling.

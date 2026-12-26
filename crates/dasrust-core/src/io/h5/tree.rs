@@ -265,14 +265,14 @@ impl File {
             .chunks()
             .map(|c| c.iter().take(shape.len()).map(|x| *x as u64).collect());
         let stored = layout::stored(self, address);
-        // nor does it open values stored in fewer bytes than they take
-        let held = match stored.as_ref().filter(|s| !s.external).map(|s| &s.layout) {
-            Some(DataLayout::Compact { data }) => data.len() as u64,
-            Some(DataLayout::Contiguous { address, size }) if *address != self.undefined() => *size,
-            _ => u64::MAX,
+        // values that are not compressed take no more bytes than the file has
+        let whole = match stored.as_ref().filter(|s| !s.external).map(|s| &s.layout) {
+            Some(DataLayout::Contiguous { address, .. }) => *address != self.undefined(),
+            Some(DataLayout::Compact { .. }) => true,
+            _ => false,
         };
-        if ds.raw_byte_len().is_ok_and(|bytes| bytes as u64 > held) {
-            return Err(Decline::new("values past their storage"));
+        if whole && ds.raw_byte_len().is_ok_and(|n| n as u64 > self.stat.size) {
+            return Err(Decline::new("more values than the file could hold"));
         }
         let null = shape.is_empty() && ds.num_elements()? == 0;
         let mut info = DsInfo {
@@ -301,7 +301,6 @@ impl File {
 
 #[cfg(test)]
 mod tests {
-    use super::DataLayout;
     use crate::io::h5::{Elem, File, read};
 
     #[test]
@@ -326,26 +325,23 @@ mod tests {
     }
 
     #[test]
-    fn values_past_their_storage_decline() {
+    fn values_without_room_in_the_file_decline() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/data/fuzz/h5simple_channels.h5"
         );
-        // whose headers have no checksums
+        // whose headers have no checksums: the 30 times, and at most 30
         let mut bytes = std::fs::read(path).unwrap();
-        let file = File::of_bytes("whole", bytes.clone()).unwrap().unwrap();
-        let obj = file.obj("/time").unwrap().unwrap();
-        let DataLayout::Contiguous { address, size } =
-            obj.info().unwrap().stored.as_ref().unwrap().layout
-        else {
-            panic!("a contiguous dataset")
-        };
-        let stated = [address.to_le_bytes(), size.to_le_bytes()].concat();
+        let stated = [30u64.to_le_bytes(); 2].concat();
         let at = bytes.windows(16).position(|b| b == stated).unwrap();
-        bytes[at + 8..at + 16].copy_from_slice(&(size - 1).to_le_bytes());
+        let more = (bytes.len() as u64 / 8 + 1).to_le_bytes();
+        bytes[at..at + 16].copy_from_slice(&[more; 2].concat());
         let file = File::of_bytes("damaged", bytes).unwrap().unwrap();
         let refused = file.obj("/time").err().map(|e| e.0);
-        assert_eq!(refused.as_deref(), Some("values past their storage"));
+        assert_eq!(
+            refused.as_deref(),
+            Some("more values than the file could hold")
+        );
     }
 
     #[test]

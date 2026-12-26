@@ -496,7 +496,7 @@ fn selectors_are_refused_at_select_as_dascore_refuses_them() {
     // a coordinate of no text takes a range only
     let (kind, message) = refusal(spool.select(&[("time", Query::Glob("HH*".into()))]));
     assert_eq!(kind, Kind::InvalidSpoolQuery);
-    assert!(message.ends_with("Got 'HH*'."), "{message}");
+    assert!(message.contains("along 'time' by 'HH*'."), "{message}");
     // nor labels, however many, of which dascore takes two as a range's ends
     for labels in [vec!["0".into()], vec!["0".into(), "1".into()]] {
         let (kind, _) = refusal(spool.select(&[("time", Query::In(labels))]));

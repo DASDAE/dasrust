@@ -629,8 +629,8 @@ fn refused(message: String) -> Error {
 /// The refusal of a coordinate selector that is no range.
 fn not_a_range(name: &str, got: &str) -> Error {
     refused(format!(
-        "A spool selects along {} by a range alone, and each of its patches by labels, samples \
-         and masks too. Got {got}.",
+        "A spool does not select along {} by {got}. Numbers, times and samples are selected by a \
+         range, text by its labels.",
         py_repr(name)
     ))
 }

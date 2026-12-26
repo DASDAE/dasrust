@@ -785,7 +785,8 @@ class TestDeviations:
         """
         python = _python(_traces(0), [({"channel": items}, False)])
         assert (python.error is None) == (len(items) == 2)
-        with pytest.raises(dasrust.exceptions.InvalidSpoolQueryError):
+        said = re.escape(f"does not select along 'channel' by {items}. Numbers, times")
+        with pytest.raises(dasrust.exceptions.InvalidSpoolQueryError, match=said):
             RUST.spool(_traces(0), [({"channel": items}, False)])
 
     def test_numbers_select_times_no_member_left_holds(self):

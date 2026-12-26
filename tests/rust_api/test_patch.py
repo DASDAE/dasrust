@@ -127,7 +127,7 @@ OWN_WORDS = {
     "boolean index did not match": "The mask has",
     "samples=True selections are": "Samples are selected along coordinates alone",
     "Update the root spool and": "Update that one, and make this one of it again",
-    "accepts range selectors": "by a range alone",
+    "accepts range selectors": "does not select along .* are selected by a range",
     "Try using spool.chunk with": 'merge under the conflict policy "drop"',
     "Cannot merge models": 'conflict policy "drop" or "keep_first"',
     "The chunk value for": "The length for .* must be finite",

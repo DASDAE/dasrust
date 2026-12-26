@@ -292,8 +292,8 @@ class TestEmptied:
         "get_contents": lambda s: s.get_contents(),
         "list": list,
         "pickle": lambda s: list(pickle.loads(pickle.dumps(s))),
-        "chunk": lambda s: list(s.chunk(time=None)),
-        "select": lambda s: list(s.select(time=(None, None))),
+        "chunk": lambda s: list(s.chunk(x=None)),
+        "select": lambda s: list(s.select(x=(None, None))),
     }
 
     @pytest.mark.parametrize("use", USES)

@@ -159,14 +159,18 @@ class TestCounterpart:
         both(run)
 
     def test_positions_that_are_no_integers(self):
-        """A sample range of a fraction is refused as a patch loads."""
+        """A sample range of a fraction is refused as a patch loads, not
+        before, though the range after it counts from its samples.
+        """
 
         def spool(dc):
             whole = _spool(dc, {"x": np.arange(5)})
-            return whole.select(x=(0.5, 2), samples=True).select(x=(0, None))
+            whole = whole.select(x=(0.5, 2), samples=True)
+            return whole.select(x=(0, None), relative=True)
 
-        both(lambda dc: (len(spool(dc)), spool(dc).get_contents()))
-        both(lambda dc: list(spool(dc)))
+        assert both(lambda dc: len(spool(dc))).value == 1
+        both(lambda dc: spool(dc).get_contents())
+        assert "integers" in str(both(lambda dc: list(spool(dc))).error)
 
     @pytest.mark.parametrize("then", [None, (3, None), (0, 1)])
     def test_bools_are_positions(self, then):

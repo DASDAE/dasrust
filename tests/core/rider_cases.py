@@ -82,7 +82,9 @@ def build_patch(dc, spec):
         step = one[spec["time"]]
         coords["time"] = dc.get_coord(start=start, shape=(spec["m"],), step=step)
         dims, shape = ("x", "time"), (n, spec["m"])
-    return dc.Patch(data=np.zeros(shape), coords=coords, dims=dims)
+    # samples unlike each other, so that a wrong one shows
+    data = np.arange(float(np.prod(shape))).reshape(shape)
+    return dc.Patch(data=data, coords=coords, dims=dims)
 
 
 def _values(patches) -> dict:

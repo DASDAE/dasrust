@@ -547,6 +547,30 @@ mod tests {
         assert_eq!((ends(&out, "x"), ends(&out, "y")), (None, None));
         log.push(from("x", 0.0, 9.0));
         assert_eq!(after(&rel, &log).len(), 0);
+    #[test]
+    fn positions_slice_what_is_left_as_python_does() {
+        let rel = row(vec![("x", grid(0.0, 1.0, 7))]);
+        let every = [None, Some(-7), Some(-2), Some(0), Some(1), Some(3), Some(9)];
+        // samples 0 to 4, 2 to 6 and 3 alone, which an earlier cut left
+        for (lo, hi) in [(0, 5), (2, 7), (3, 4)] {
+            let left: Vec<i64> = (lo..hi).collect();
+            let n = hi - lo;
+            let at = |end: Option<i64>, open: i64| match end.unwrap_or(open) {
+                k if k < 0 => (n + k).max(0) as usize,
+                k => k.min(n) as usize,
+            };
+            for (start, stop) in every.iter().flat_map(|a| every.map(|b| (*a, b))) {
+                let kept = left.get(at(start, 0)..at(stop, n)).unwrap_or(&[]);
+                let kept = kept.first().zip(kept.last());
+                let earlier = samples("x", Some(lo), Some(hi));
+                let out = after(&rel, &[earlier, samples("x", start, stop)]);
+                let expected = kept.and_then(|(a, b)| nums(*a as f64, *b as f64));
+                assert_eq!(ends(&out, "x"), expected, "{lo}..{hi} [{start:?}:{stop:?}]");
+                assert_eq!(out.rows.emptied.value(0), expected.is_none());
+            }
+        }
+    }
+
     }
 
     #[test]

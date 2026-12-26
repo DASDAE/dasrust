@@ -73,6 +73,9 @@ fn frame_number<T: Label>(x: Num) -> Option<T> {
     })
 }
 
+/// Items, and beside each its labels, where read.
+pub type Labelled<T> = (Vec<Item>, Vec<Option<Held<T>>>);
+
 /// The items, each stating no step holding the labels read for its row
 /// inside its envelope (`with_labels`): the envelope narrowed to them, an
 /// item holding none left out. Each item's labels, where read, beside it.
@@ -83,7 +86,7 @@ pub fn narrowed<T: Label>(
     read: &Read,
     labels: &HashMap<usize, Column>,
     units: &mut dyn Units,
-) -> Result<(Vec<Item>, Vec<Option<Held<T>>>)> {
+) -> Result<Labelled<T>> {
     let mut out = (vec![], vec![]);
     for item in items {
         let found = labels.get(&item.pos).filter(|_| item.env.step.is_nan());

@@ -81,8 +81,9 @@ pub(super) enum Spaced {
     /// One step; whether numpy computes float32 data in float64 with it, as
     /// it does with a duration's.
     Step(f64, bool),
-    /// Labels of their own, whole numbers and times (in seconds) counted from
-    /// the first, as float64 holds neither to the last digit.
+    /// Labels of their own, times in seconds. Whole numbers and datetimes are
+    /// counted from the first, as float64 holds neither to the last digit;
+    /// durations are not.
     Labels(Vec<f64>),
 }
 

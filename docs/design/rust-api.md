@@ -151,7 +151,7 @@ Cost (2026-12-19, release, best of 25, a shared 24-core machine): a spool of sei
 
 ### 2.8 Processing
 
-`process/` holds dascore's processing methods, each a method of `Patch` under dascore's name. Each is a step over a kernel of the core, as dascore's processor is over its numpy kernel: it works out what the kernel takes of the coordinates, and what the result's coordinates are, refusing what dascore refuses with its class, and runs the kernel (`dasrust_core::kernels`). No arithmetic is written here.
+`process/` holds dascore's processing methods, each a method of `Patch` under dascore's name. Each is a step over a kernel of the core, as dascore's processor is over its numpy kernel: it works out what the kernel takes of the coordinates, and what the result's coordinates are, refusing what dascore refuses, with its class but where `docs/deviations.md` says otherwise, and runs the kernel (`dasrust_core::kernels`). No arithmetic is written here.
 
 - **Arguments.** What dascore requires is an argument: the dimension (`demean`'s too, which dascore takes as time), then what is asked of it. What dascore has a default for is a field of an options struct named after dascore's processor, `#[non_exhaustive]` and built from `Default` by builder methods, as `Merge` is. An `Amount` is a number or a number of units (`2.5`, `(200.0, "ft")`), units read by the units core; one it leaves to pint is `Error::NeedsDascore`.
 - **When.** A method computes when it is called, unless the patch is set lazy (2.11). It refuses at the call what the coordinates, the shape and the dtype tell, on either backend.

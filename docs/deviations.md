@@ -159,9 +159,9 @@ The `dasrust` crate (`docs/design/rust-api.md`) gives dascore's answers to a Rus
 
 ### Refusals name what the Rust API has
 
-Where a message of dascore's names a Python function or argument, another library, or something inside dascore, the Rust API says the same in plain words, with what to do there, and shows a time as it reads, not as the call that makes it. dascore says of a short record that "The length of the input vector x must be greater than padlen, which is 27."; the Rust API says "time has 27 samples, and the filter needs at least 28. Use a longer record or fewer corners, or turn zerophase off." (#114). The kind is that of dascore's exception, but for a derivative of too few samples along uneven labels: `Kind::Value`, as along even ones, where dascore raises an `IndexError`. All other messages are dascore's, and so are all of the Python package.
+Where a message of dascore's names a Python function or argument, another library, or something inside dascore, the Rust API says the same in plain words, with what to do there, and shows a time as it reads, not as the call that makes it. dascore says of a short record that "The length of the input vector x must be greater than padlen, which is 27."; the Rust API says "time has 27 samples, and the filter needs at least 28. Use a longer record or fewer corners, or turn zerophase off." (#114). The kind stays that of dascore's exception, but where `differentiate` has so few samples along uneven labels that dascore raises an `IndexError`: there it is `Kind::Value`, as along even labels. Of two faults in one call it may name the one that dascore does not. The Python package keeps dascore's words.
 
-Tests: `OWN_WORDS` in `tests/rust_api/test_patch.py` holds each such message beside dascore's, and every comparison of refusals reads it, as `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestAsDascore::test_refusals_name_the_method`; `tests/rust_api/test_process.py::TestCalculus::test_too_few_samples`.
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`, by the parts of such messages beside parts of dascore's that `OWN_WORDS` in `tests/rust_api/test_patch.py` holds; `tests/rust_api/test_process.py::TestAsDascore::test_refusals_name_the_method`, `test_a_gap_is_not_crossed`, `test_a_window_of_too_few_samples` and `test_refusals_name_the_limits`; `tests/rust_api/test_process.py::TestCalculus::test_too_few_samples`.
 
 ### `update_attrs` takes values unvalidated
 
@@ -255,7 +255,7 @@ Tests: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges
 
 ### A spool's selectors are judged at select
 
-`Spool::select` refuses a selector dascore refuses, with its class, when it selects. dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
+`Spool::select` refuses a selector that dascore refuses, and does so when it selects; the kind is that of dascore's exception, but for a list (the next entry). dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_select`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
@@ -469,7 +469,7 @@ Tests: `tests/rust_api/test_process.py::TestCalculus::test_text_labels`; `tests/
 
 ### Uneven whole numbers are counted from the first
 
-`Patch::differentiate` and `integrate` take what lies between uneven labels that are whole numbers exactly. dascore makes each label a float64 first, which past 2**53 rounds the distances between them, or makes them zero: ones at the labels 2**62 + 1, + 2 and + 4 integrate to 3 here, and to 0 in dascore (#121).
+`Patch::differentiate` and `integrate` count uneven labels that are whole numbers from the first one, so what lies between them is exact while the labels span less than 2**53. dascore makes each label a float64 first, which past 2**53 rounds the distances between them, or makes them zero: ones at the labels 2**62 + 1, + 2 and + 4 integrate to 3 here, and to 0 in dascore (#121).
 
 Test: `tests/rust_api/test_process.py::TestCalculus::test_uneven_whole_labels`.
 

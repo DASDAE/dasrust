@@ -10,7 +10,8 @@ use dasrust_core::catalog::replay::hints::{self, Hint};
 use dasrust_core::index::base::Directory;
 use dasrust_core::index::hive;
 use dasrust_core::io::kernels;
-use dasrust_core::relation::Relation;
+use dasrust_core::lazy::source::grows;
+use dasrust_core::relation::{Relation, text_at};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{IntoPyDict, PyDict, PyList, PyTuple};
@@ -183,30 +184,11 @@ fn own_keys(rel: &Relation, i: usize) -> bool {
         && kernels::own_keys(format.value(i), version.value(i))
 }
 
-/// A file row read with read hints (`resolved`), to the last time it lists of
-/// a file that may have grown.
-fn read<'py>(
-    py: Python<'py>,
-    s: &State,
-    dir: &Directory,
-    rel: &Relation,
-    i: usize,
-    trim: &Bound<'py, PyDict>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let patch = resolved(py, s, dir, rel, i, trim)?;
-    let Some(last) = last_time(rel, i) else {
-        return Ok(patch);
-    };
-    let last = python!(py, "numpy", "datetime64")?.call1((last, "ns"))?;
-    let kwargs = [("time", (py.None(), last))].into_py_dict(py)?;
-    patch.call_method("select", (), Some(&kwargs))
-}
-
 /// A file row read with read hints: natively where a kernel reads it and
 /// the backend reads none its own way, or could not, else through dascore's
 /// resolver, lazily where the reader leaves one stored window, the engine
 /// reading the formats its kernels read; the patch as dasrust's.
-fn resolved<'py>(
+fn read<'py>(
     py: Python<'py>,
     s: &State,
     dir: &Directory,
@@ -218,12 +200,26 @@ fn resolved<'py>(
     if (!own || own_keys(rel, i))
         && let Some(patch) = native(py, s, dir, rel, i, trim)?
     {
-        return Ok(patch);
+        let Some(last) = last_time(rel, i) else {
+            return Ok(patch);
+        };
+        let last = python!(py, "numpy", "datetime64")?.call1((last, "ns"))?;
+        let kwargs = [("time", (py.None(), last))].into_py_dict(py)?;
+        return patch.call_method("select", (), Some(&kwargs));
     }
     let row = row_dict(py, rel, i)?;
     let resolver = s.resolver(py, dir)?;
+    // a patch dascore scanned, of a format whose kernel has keys of its own,
+    // is under dascore's key
+    let r = &rel.rows;
+    let of = (&r.source_format, &r.source_patch_key);
+    let theirs = own_keys(rel, i) && !grows(text_at(of.0, i), text_at(of.1, i));
     let resolve = || {
-        crate::io::provider::natively(py, || resolver.call_method("resolve", (&row,), Some(trim)))
+        let resolve = || resolver.call_method("resolve", (&row,), Some(trim));
+        match theirs {
+            true => resolve(),
+            false => crate::io::provider::natively(py, resolve),
+        }
     };
     // a remote file reads now, as dascore's spool of no backend reads it: a
     // lazy source names its path as text, without the path's storage options

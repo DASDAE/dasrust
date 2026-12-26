@@ -95,9 +95,14 @@ struct Labels {
 }
 
 /// The last time row `i` lists of a file records are added to (`grows`),
-/// where its patch ends until an update, before any selection; None for one of another format.
+/// where its patch ends
+/// until an update, before any selection; None for another file's.
 pub fn last_time(rel: &Relation, i: usize) -> Option<i64> {
-    if !grows(text_at(&rel.rows.source_format, i)) {
+    let rows = &rel.rows;
+    if !grows(
+        text_at(&rows.source_format, i),
+        text_at(&rows.source_patch_key, i),
+    ) {
         return None;
     }
     let time = (rel.coords.iter()).find(|c| *c.name == *"time" && c.held(i))?;

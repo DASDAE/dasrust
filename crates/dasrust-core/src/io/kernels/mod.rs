@@ -469,7 +469,7 @@ impl Natives {
             let file = self.file(path)?;
             // the file a patch's metadata were read from, or none
             let since = stored.stat.filter(|&then| then != file.stat);
-            if since.is_some_and(|then| !grown(&stored.format, then, file.stat)) {
+            if since.is_some_and(|then| !grown((&stored.format, &stored.key), then, file.stat)) {
                 return Err(Failure::Declined(CHANGED.into()));
             }
             let read = kernel.read(&file, &stored.key, &windows, &stored.dtype, out);

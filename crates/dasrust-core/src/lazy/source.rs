@@ -17,16 +17,17 @@ pub struct Stat {
     pub size: u64,
 }
 
-/// Whether records are added to files of this format while they are read,
-/// which leave the patches there as they were, by the keys they had.
-pub fn grows(format: &str) -> bool {
-    format.eq_ignore_ascii_case("MSEED")
+/// Whether records may be added to the file of a patch of this format and
+/// key, which leave the patch there by that key: the MiniSEED kernel's keys
+/// state a sample type after an `@`, and dascore's, which count samples, none.
+pub fn grows(format: &str, key: &str) -> bool {
+    format.eq_ignore_ascii_case("MSEED") && key.contains('@')
 }
 
-/// Whether a file of this format, of the stat `then` when it was read, may
-/// only have grown since: its patches are looked for by their keys.
-pub fn grown(format: &str, then: Stat, now: Stat) -> bool {
-    now.size > then.size && grows(format)
+/// Whether such a patch's file, of the stat `then` when it was read, may
+/// only have grown since: the patch is looked for by its key.
+pub fn grown((format, key): (&str, &str), then: Stat, now: Stat) -> bool {
+    now.size > then.size && grows(format, key)
 }
 
 /// The refusal of a file that is no longer what its patch was read from, or
@@ -322,5 +323,24 @@ impl Source {
 
     pub fn is_constant(&self) -> bool {
         matches!(self, Source::Constant(_))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_patch_under_the_kernels_key_outlasts_records_added() {
+        let stat = |size| Stat { mtime_ns: 0, size };
+        let ours = "v2:XX..HHZ:0:100:i@10000000/1:5b1c0e";
+        let key = |key| grown(("MSEED", key), stat(1), stat(2));
+        // dascore's count samples, so another patch may come to have one
+        assert_eq!(
+            [ours, "v2:XX..HHZ:0:100:600", ""].map(key),
+            [true, false, false]
+        );
+        assert!(!grown(("MSEED", ours), stat(2), stat(1)));
+        assert!(!grown(("SAC", ours), stat(1), stat(2)));
     }
 }

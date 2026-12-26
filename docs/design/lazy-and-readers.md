@@ -134,7 +134,7 @@ For the engine `LazyArray`, a computing kernel receives `patch.data`, a plain re
 
 - A native job that meets something the kernel does not map (an unknown filter, a window past the stored extent, another dtype) declines that member alone, which is then read by dascore's reader inside the same fill.
 - An I/O error raises `OSError` from the fill.
-- Each stored source carries the `(mtime_ns, size)` its metadata were read under. The fill stats each distinct file once. If the stat changed, a spool row's member falls back as dascore's `_sources_unchanged` does for index-fed merges. A patch whose own metadata came from that file raises `PatchError` saying the file changed after the patch was read from it and should be read again. This is a deviation (decisions).
+- Each stored source carries the `(mtime_ns, size)` its metadata were read under. The fill stats each distinct file once. If the stat changed (a miniSEED file under the kernel's keys may grow), a spool row's member falls back as dascore's `_sources_unchanged` does for index-fed merges. A patch whose own metadata came from that file raises `PatchError` saying the file changed after the patch was read from it and should be read again. This is a deviation (decisions).
 
 ### 4.3 Why it is fast
 
@@ -361,7 +361,7 @@ Each row records the engine's thread count (§4.1).
 ## 11. Open decisions
 
 1. **Patch data model.** `_data` holds the engine's `LazyArray`, and `.data` fills once and returns a read-only ndarray, so dascore's processing always sees numpy and `backend` stays `"numpy"`. Patch-core methods and metadata operations stay lazy.
-2. **When spool patches read.** Spool rows stay lazy until `.data`, with a stat check that raises if the file changed after the patch was made (a deviation), while `dc.read` fills at once. The alternative is filling at `spool[i]`, as dascore reads then, which gives up lazy `spool[i].select(...)`.
+2. **When spool patches read.** Spool rows stay lazy until `.data`, with a stat check that raises if the file changed after the patch was made, but for a miniSEED file that has only grown (a deviation), while `dc.read` fills at once. The alternative is filling at `spool[i]`, as dascore reads then, which gives up lazy `spool[i].select(...)`.
 3. **Native kernels are complete Rust mappings** (detection, attrs payloads, coordinates, summaries, jobs), and the h5py facade that ran dascore's reader code goes. With the facade, DASDAE scans stayed at 0.31 ms/file (dascore 2.62) against an estimated ~0.1 ms fully native, and each patch would also have to be converted from dascore's objects.
 4. **Attrs validation.** A kernel emits typed payloads, and Python validates each distinct payload once through the reader's own constructor. The alternative is re-implementing each vendor attrs class's validation in Rust.
 5. **Legacy DASDAE stays declined**; unpickling needs Python anyway.
@@ -374,7 +374,7 @@ Each row records the engine's thread count (§4.1).
 
 ## Decided (2026-11-21)
 
-- Spool patches stay lazy until `.data`. If the source file has changed since its metadata were read, `.data` raises `PatchError`. This is a deviation from dascore, logged with its test; the maintainers may still choose to fill at `spool[i]` instead.
+- Spool patches stay lazy until `.data`. If the source file has changed since its metadata were read, `.data` raises `PatchError`, but for a miniSEED file that has only grown. This is a deviation from dascore, logged with its test; the maintainers may still choose to fill at `spool[i]` instead.
 - Vendor attrs are validated in Python through the reader's own attrs constructor, once per distinct payload.
 - Legacy PyTables DASDAE stays with dascore's reader. Big-endian data is byte-swapped natively.
 - The native switch is a dasrust config value, so a test can force dascore's readers.

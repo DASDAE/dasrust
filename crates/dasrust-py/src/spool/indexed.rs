@@ -221,11 +221,11 @@ pub fn changed(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<boo
             continue;
         };
         let path = dir.file_path(stored);
-        let format = text(&r.source_format, i).unwrap_or("");
+        let of = |column| text(column, i).unwrap_or("");
         if !holds(
             py,
             &path,
-            format,
+            (of(&r.source_format), of(&r.source_patch_key)),
             r.mtime_ns.value(i),
             r.size_bytes.value(i),
         )? {
@@ -1001,12 +1001,12 @@ fn recipe_data<'py>(
     }
 }
 
-/// Whether a source still holds what the index lists of it: it is unchanged,
-/// or may only have grown.
+/// Whether a source still holds the patch the index lists, `of` a format and
+/// key: it is unchanged, or may only have grown.
 fn holds(
     py: Python<'_>,
     path: &std::path::Path,
-    format: &str,
+    of: (&str, &str),
     mtime_ns: i64,
     size: i64,
 ) -> PyResult<bool> {
@@ -1015,7 +1015,7 @@ fn holds(
         size: size as u64,
     };
     Ok(unchanged(py, path, mtime_ns, size)?
-        || (size != NO_STAT && stat_of(path).is_some_and(|now| grown(format, then, now))))
+        || (size != NO_STAT && stat_of(path).is_some_and(|now| grown(of, then, now))))
 }
 
 /// Whether a source is still what the index measured (`scan_unit_stats`):

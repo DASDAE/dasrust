@@ -377,7 +377,9 @@ fn check_stats(block: &Block) -> Result<(), Error> {
         let Some(now) = *measured else {
             continue;
         };
-        if now != Some(stat) && !now.is_some_and(|now| grown(&stored.format, stat, now)) {
+        if now != Some(stat)
+            && !now.is_some_and(|now| grown((&stored.format, &stored.key), stat, now))
+        {
             return Err(changed(&stored.path, now));
         }
     }

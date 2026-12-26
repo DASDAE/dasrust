@@ -300,7 +300,15 @@ pub(super) fn unchanged(path: &Path, row: &Row<'_>) -> Result<bool> {
     match stat_of(path) {
         None => Ok(true),
         Some(now) if now == row.stat => Ok(true),
-        Some(now) if grown(row.reader.0, row.stat, now) => Ok(false),
+        Some(now)
+            if grown(
+                (row.reader.0, text_at(&row.rel.rows.source_patch_key, row.i)),
+                row.stat,
+                now,
+            ) =>
+        {
+            Ok(false)
+        }
         now => Err(changed(path.display(), now).into()),
     }
 }

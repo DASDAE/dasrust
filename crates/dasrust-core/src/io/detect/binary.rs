@@ -44,30 +44,18 @@ pub fn arrow(file: &File) -> D<Answer> {
     }
 }
 
-/// `_is_seed_code`, but a blank one is a code too, and one in lower case, as
-/// `write_mseed` writes it: only letters and digits (and spaces).
-fn seed_code(value: &[u8], space: bool) -> bool {
-    let allowed = |c: &u8| c.is_ascii_alphanumeric() || (space && *c == b' ');
-    value.iter().all(allowed)
-}
-
-/// `_detect_mseed_v2_header`, the station and the network blank or not, as
-/// it takes the channel: SEED pads a code that is absent with spaces.
+/// `_detect_mseed_v2_header`, but its codes are any printable ASCII, blank
+/// or not, as they are read, and its first record may hold no samples.
 fn mseed_v2(h: &[u8]) -> bool {
     if h.len() < 48 || !h[..6].iter().all(u8::is_ascii_digit) {
         return false;
     }
-    if !b"DRQM".contains(&h[6]) || !matches!(h[7], 0 | 32) || !seed_code(&h[8..13], true) {
-        return false;
-    }
-    let mut channel = &h[15..18];
-    while let [rest @ .., b' '] = channel {
-        channel = rest;
-    }
-    if !seed_code(channel, false) {
-        return false;
-    }
-    if !seed_code(&h[18..20], true) {
+    // the station, and the channel and the network
+    let mut codes = h[8..13].iter().chain(&h[15..20]);
+    if !b"DRQM".contains(&h[6])
+        || !matches!(h[7], 0 | 32)
+        || !codes.all(|c| matches!(c, b' '..=b'~'))
+    {
         return false;
     }
     // the numbers are big-endian or, as some writers store them, little-endian
@@ -76,8 +64,8 @@ fn mseed_v2(h: &[u8]) -> bool {
         .any(|big| mseed_v2_numbers(h, big))
 }
 
-/// `_v2_numbers_valid`: a fixed header's time, sample count and offsets
-/// plausible in one byte order.
+/// `_v2_numbers_valid`: a fixed header's time and offsets plausible in one
+/// byte order, that of its samples where it has any.
 fn mseed_v2_numbers(h: &[u8], big: bool) -> bool {
     let u16_at = |at: usize| match big {
         true => u16::from_be_bytes([h[at], h[at + 1]]),
@@ -93,7 +81,7 @@ fn mseed_v2_numbers(h: &[u8], big: bool) -> bool {
         && minute <= 59
         && second <= 60
         && fraction <= 9_999;
-    time && data >= 48 && (blockette == 0 || blockette >= 48) && samples > 0
+    time && (data >= 48 || (samples, data) == (0, 0)) && (blockette == 0 || blockette >= 48)
 }
 
 /// MiniSEED: version 3 by its marker, version 2 by a plausible fixed header.
@@ -113,12 +101,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn seed_codes() {
-        assert!(seed_code(b"AB 1 ", true));
-        assert!(seed_code(b"   ", true));
-        assert!(!seed_code(b"   ", false));
-        assert!(seed_code(b"ab1", false));
-        assert!(!seed_code(b"A-B", true));
-        assert!(!seed_code(b"A B", false));
+    fn a_version_2_header_has_printable_codes() {
+        let mut head = *b"000001D STA  00HHZXX\x07\xe8\0\x21\x04\x05\x06\0\x03\x15\0\x64\
+                          \0\x64\0\x01\0\0\0\x01\0\0\0\0\0\x40\0\x30";
+        assert!(mseed_v2(&head));
+        // no samples, as of a record of blockettes alone
+        head[30..32].fill(0);
+        head[44..46].fill(0);
+        for codes in [b"B-12 00HHZXX", b"     00   xx", b"STA  00H Z  "] {
+            head[8..20].copy_from_slice(codes);
+            assert!(mseed_v2(&head), "{codes:?}");
+        }
+        for at in [8, 12, 15, 19] {
+            let mut head = head;
+            head[at] = 0;
+            assert!(!mseed_v2(&head), "{at}");
+        }
     }
 }

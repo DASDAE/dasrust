@@ -509,7 +509,10 @@ class TestMemory:
         rows, columns = 256, 1 << 18
         script = tmp_path / "memory.py"
         script.write_text(textwrap.dedent(MEMORY))
+        # freed buffers go back at once: glibc keeps them where it raises its
+        # threshold itself, some 150 MB the chain does not hold
         env = {**os.environ, "DASRUST_NUM_THREADS": "2"}
+        env["MALLOC_MMAP_THRESHOLD_"] = "65536"
         path = tmp_path / "big.h5"
         args = [sys.executable, script, path, str(rows), str(columns)]
         ran = subprocess.run(args, env=env, capture_output=True, text=True, check=True)

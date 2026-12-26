@@ -21,7 +21,7 @@ use super::records;
 use crate::attrs::{Attrs, Value, base_attrs};
 use crate::error::Result;
 use crate::patch::Patch;
-use crate::read::{self, Found, Read, Shift, load};
+use crate::read::{self, Found, Read, Shift};
 
 /// The runs of an index's rows, and the directory its ids name.
 #[derive(Default)]
@@ -153,8 +153,6 @@ impl Rows {
             "" => told_by.as_deref().unwrap_or(&key),
             key => key,
         };
-        // a file read before it was indexed as it is now
-        load::NATIVES.forget_replaced(&path, row.stat);
         let dtype = text_at(&row.rel.rows.dtype, row.i);
         let named = (dtype, ids.data_id.as_str());
         let Some(array) = read::array(&path, row.stat, row.reader, stored, named) else {

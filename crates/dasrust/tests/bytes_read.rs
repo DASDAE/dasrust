@@ -17,7 +17,7 @@ fn a_window_reads_the_records_that_hold_it_and_a_patch_its_file_once() {
     std::fs::create_dir_all(&dir).unwrap();
     let count = 500_000;
     // on whole microseconds, and drifting from them
-    for rate in [100.0, 99.98] {
+    let files = [100.0, 99.98].map(|rate| {
         let mut record = Record::new("FDSN:XX_STA_00_H_H_Z", NsTime::from_nanos(0));
         record.sample_rate = rate;
         record.samples = Some(Counts::Int32((0..count).map(|i| i * 7 % 1000).collect()));
@@ -30,6 +30,11 @@ fn a_window_reads_the_records_that_hold_it_and_a_patch_its_file_once() {
         let raw = record.pack(&options).unwrap().concat();
         let path = dir.join(format!("{rate}.mseed"));
         std::fs::write(&path, &raw).unwrap();
+        (rate, raw, path)
+    });
+    // a file changed in the last three seconds is not kept for the next read
+    std::thread::sleep(std::time::Duration::from_millis(3100));
+    for (rate, raw, path) in files {
         let patches = read(&path).unwrap();
         let [patch] = &patches[..] else {
             panic!("{} patches at {rate} Hz", patches.len());

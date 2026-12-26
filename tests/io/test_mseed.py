@@ -102,6 +102,13 @@ def station(name, **kwargs):
     return trace(sid=f"FDSN:XX_{name}_00_H_S_F", **kwargs)
 
 
+def no_samples():
+    """A version 2 record of a station's that holds blockettes alone."""
+    raw = bytearray(split(station("A"))[0])
+    raw[30:32] = raw[44:46] = bytes(2)
+    return bytes(raw)
+
+
 def split(raw):
     """The records of `raw`, apart."""
     out, at = [], 0
@@ -595,12 +602,14 @@ class TestWritten:
             for row in rows.values():
                 np.testing.assert_array_equal(row, [wanted])
 
-    @pytest.mark.parametrize("codes", ["XX__00", "_STA_00", "__", "xx_sta_a1"])
+    @pytest.mark.parametrize(
+        "codes", ["XX__00", "_STA_00", "__", "xx_sta_a1", "X-_B-12_00"]
+    )
     @pytest.mark.parametrize("name", NAMES)
     def test_codes_of_no_detector(self, tmp_path, name, codes):
-        """A version 2 file of no station or network, or with codes in lower
-        case, is found to be MiniSEED, whatever it is called, and read as
-        dascore reads it when told so.
+        """A version 2 file of no station or network, or whose codes are in
+        lower case or hold other characters, is found to be MiniSEED, whatever
+        it is called, and read as dascore reads it when told so.
         """
         path = write(tmp_path / name, trace(sid=f"FDSN:{codes}_H_S_F"))
         with pytest.raises(UnknownFiberFormatError):
@@ -614,13 +623,31 @@ class TestWritten:
         assert len(dasrust.scan(path)) == 1
         assert dasrust.spool(tmp_path).update()[0] == patch
 
+    def test_first_record_without_samples(self, tmp_path):
+        """A file whose first record holds blockettes alone is found, and the
+        rest read as where that record is told; dascore finds it by a record
+        of samples only.
+        """
+        path = write(tmp_path / "x", no_samples() + station("A"))
+        with pytest.raises(UnknownFiberFormatError):
+            dascore.get_format(path)
+        assert dasrust.get_format(path) == ("MSEED", "2")
+        rest = dasrust.read(write(tmp_path / "rest", station("A")))
+        read = dasrust.read(path)
+        assert [p.data.tolist() for p in read] == [p.data.tolist() for p in rest]
+        both(lambda dc: dc.read(path, file_format="MSEED", file_version="2"))
+
     @pytest.mark.parametrize("name", NAMES)
     def test_no_other_reader_claims_one(self, tmp_path, name):
         """No reader of another format in dascore claims any of the files here,
         so passing over them changes no answer.
         """
         path = tmp_path / name
-        others = [trace(sid=f"FDSN:{codes}_H_S_F") for codes in ("__", "xx_sta_a1")]
+        others = [
+            trace(sid=f"FDSN:{codes}_H_S_F")
+            for codes in ("__", "xx_sta_a1", "X-_B-12_")
+        ]
+        others += [no_samples() + station("A")]
         for made in (*WRITTEN.values(), *(lambda raw=raw: raw for raw in others)):
             path.write_bytes(made())
             assert claimed(path, "MSEED") == []

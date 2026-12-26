@@ -260,7 +260,8 @@ fn least<T>(values: &[T], of: impl Fn(&T) -> f64) -> Option<(usize, f64)> {
 /// behind them, so that `quality` is the notch over its width at half power.
 pub fn notch(at: f64, quality: f64) -> Result<[f64; 5]> {
     if !(0.0..=1.0).contains(&at) && !at.is_nan() {
-        let msg = "The frequency of a notch must lie between 0 and half the sampling rate.";
+        let msg = "The frequency of a notch must lie above 0 and no higher than half the \
+                   sampling rate.";
         return Err(err!(Value, msg));
     }
     if quality == 0.0 {
@@ -474,8 +475,8 @@ mod tests {
             assert!(refused(order, Band::Between(1e-200, 2e-200)).contains("corners"));
         }
         let refused = |at, quality| notch(at, quality).unwrap_err().message();
-        assert!(refused(-0.1, 2.0).contains("must lie between 0"));
-        assert!(refused(1.1, 2.0).contains("must lie between 0"));
+        assert!(refused(-0.1, 2.0).contains("must lie above 0"));
+        assert!(refused(1.1, 2.0).contains("must lie above 0"));
         assert!(refused(0.5, 0.0).contains("must not be 0"));
         let none = butterworth(0, Band::Below(0.5)).unwrap();
         assert_eq!(none, [[1.0, 0.0, 0.0, 0.0, 0.0]]);

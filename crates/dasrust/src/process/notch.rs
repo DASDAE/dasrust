@@ -102,7 +102,10 @@ impl Patch {
         let nyquist = 0.5 * rate.hertz;
         if rate.round(hertz) > nyquist {
             let (top, hertz) = (py_float(nyquist), py_float(hertz));
-            let message = format!("possible filter values are in [0, {top}] you passed {hertz}");
+            let message = format!(
+                "The frequency of a notch must lie above 0 and no higher than {top}, half the \
+                 sampling rate; {hertz} does not."
+            );
             return Err(refused(Kind::FilterValue, message));
         }
         let section = design::notch(2.0 * hertz / rate.hertz, q)?;

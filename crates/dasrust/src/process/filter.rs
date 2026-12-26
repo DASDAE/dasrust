@@ -147,7 +147,10 @@ fn designed(rate: Rate, limits: [Option<Num>; 2], options: &PassFilter) -> Resul
         let within = fraction(limit);
         if 0.0 > within || within > 1.0 {
             let (top, limit) = (py_float(nyquist), limit.repr());
-            let message = format!("possible filter bounds are [0, {top}] you passed {limit}");
+            let message = format!(
+                "The limits of a filter must lie above 0 and below {top}, half the sampling \
+                 rate; {limit} does not."
+            );
             return Err(refused(Kind::FilterValue, message));
         }
     }
@@ -169,7 +172,7 @@ fn designed(rate: Rate, limits: [Option<Num>; 2], options: &PassFilter) -> Resul
 
 /// The refusal of a filter with no steady state to start from.
 pub(super) fn unstable() -> Error {
-    let message = "The filter is not stable: its frequency is too close to 0.";
+    let message = "The filter is not stable. Give it other values.";
     refused(Kind::Value, message)
 }
 

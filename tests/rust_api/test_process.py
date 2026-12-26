@@ -1993,7 +1993,7 @@ LEAVES = (
         for dim in BOTH
     ),
     *(
-        ("needs two or more samples", IndexError, f"resample({dim}", _short(dim))
+        (f"along {dim}, which has ", IndexError, f"resample({dim}", _short(dim))
         for dim in BOTH
     ),
     (
@@ -2513,6 +2513,20 @@ class TestAsDascore:
         said += " time is sampled every 0.01 s: ask for a longer one"
         with pytest.raises(ParameterError, match=re.escape(said)):
             RUST.stft(_patch(), time=n / 100)
+
+    @pytest.mark.parametrize(
+        "name, kwargs, said",
+        [
+            ("pass_filter", {"time": (1, 50)}, "above 0 and below half the sampling"),
+            ("pass_filter", {"time": (1, 51)}, "above 0 and below 50.0, half the"),
+            ("notch_filter", {"time": 51, "q": 2.0}, "above 0 and no higher than 50.0"),
+            ("decimate", {"distance": 2}, "distance has 3 samples and the filter"),
+        ],
+    )
+    def test_refusals_name_the_limits(self, name, kwargs, said):
+        """Those of a frequency, and the dimension that is too short."""
+        with pytest.raises(ValueError, match=re.escape(said)):
+            getattr(RUST, name)(_patch(), **kwargs)
 
     @pytest.mark.parametrize("name", sorted(EVERY))
     def test_by_definition(self, name):

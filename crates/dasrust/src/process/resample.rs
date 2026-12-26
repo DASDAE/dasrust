@@ -82,7 +82,8 @@ impl Patch {
         let coord = numbers(self.coords().coord(dim)?, dim)?;
         let length = self.shape()[axis];
         if length < 2 {
-            let message = format!("resample needs two or more samples along {dim}.");
+            let message =
+                format!("resample needs two or more samples along {dim}, which has {length}.");
             return Err(refused(Kind::Index, message));
         }
         let asked = match options.samples {

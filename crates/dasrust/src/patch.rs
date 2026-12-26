@@ -22,6 +22,9 @@ use crate::error::{Error, Result};
 use crate::ids;
 use crate::select::{Indexer, Query, Samples, iselect_indexers, select_indexers};
 
+/// Samples with the coordinates that label them and attrs, dascore's
+/// `Patch`. It never changes: each method gives another one. A clone is the
+/// same patch, made at no cost, and threads may share it.
 #[derive(Clone, Debug)]
 pub struct Patch(Arc<Inner>);
 
@@ -341,7 +344,8 @@ impl Patch {
     /// again where it is in memory. Positions that are not one run in
     /// order (unsorted labels, text matched on a dimension) read the part
     /// of the data they lie in and gather them into an array of their own.
-    /// A name no coordinate has is refused, as dascore refuses it.
+    /// A name no coordinate has is refused, as dascore refuses it. Where no
+    /// label matches, the patch has no samples.
     pub fn select(&self, queries: &[(&str, Query)]) -> Result<Patch> {
         self.known(queries.iter().map(|(name, _)| *name))?;
         let (coords, indexers) = select_indexers(&self.0.coords, queries)?;

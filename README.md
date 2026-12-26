@@ -29,9 +29,19 @@ cargo add dasrust
 
 ```python
 import dasrust as dc   # in place of: import dascore as dc
+
+spool = dc.spool("recordings").update()   # a folder of files, or one file
+print(spool.get_contents()[["time_min", "time_max", "time_step"]])
+
+hour = spool.select(time=("2026-03-01T23:30", "2026-03-02T00:30"))
+print(hour.get_gaps())
+
+windows = hour.chunk(time=600, overlap=300)   # files joined, then cut; seconds
+filtered = windows.map(lambda patch: patch.pass_filter(time=(1, 5)))   # a list
+dc.write(dc.spool(filtered), "filtered.h5", "DASDAE")
 ```
 
-`dasrust` covers the API listed in [`docs/mvp_api.md`](https://github.com/DASDAE/dasrust/blob/main/docs/mvp_api.md) and takes the rest from dascore, which it depends on, pinned to one release. Between two releases the tests may run on a later commit of dascore, which [`ci.yml`](https://github.com/DASDAE/dasrust/blob/main/.github/workflows/ci.yml) then names (`DASCORE`). Processing methods from dascore work on its patches.
+The API is dascore's, and so is its documentation: the [tutorials](https://dascore.org/tutorial/spool.html), and `help(dascore.Spool.chunk)` for a method's options. What dasrust implements itself is listed for developers in [`docs/mvp_api.md`](https://github.com/DASDAE/dasrust/blob/main/docs/mvp_api.md). It takes the rest from dascore, which it depends on, pinned to one release. Between two releases the tests may run on a later commit of dascore, which [`ci.yml`](https://github.com/DASDAE/dasrust/blob/main/.github/workflows/ci.yml) then names (`DASCORE`). Processing methods from dascore work on its patches.
 
 The traces of miniSEED and SAC files are labelled by their SEED ids, `NET.STA.LOC.CHA` along `seed_id`, as in the dascore after 1.0.0b1 (DASDAE/dascore#1867). dascore 1.0.0b1 itself, which DASRust depends on until then, numbers them along `channel`.
 
@@ -39,8 +49,10 @@ Live data, from a network or a cable, come as spools too: `dc.stream` ([`docs/st
 
 Good to know:
 
+- `update()` finds the files that are new, changed or gone since the last time. It keeps an index in the folder, `.dasrust_index.sqlite3`.
+- `chunk` joins nothing across a gap, and windows start anew after one. A last window that is not full is left out, unless `keep_partial=True`.
 - A patch from files is read again by each method. Call `load()` first if you use it more than once.
-- `chunk` joins patches whose sampling steps differ by less than 5 % on their mean step, and labels can move by many samples. The Rust API's `max_drift` limits that.
+- `chunk` joins patches whose sampling steps differ by less than 5 % on their mean step, and labels can move by many samples. `with dc.config_context(sampling_group_tolerance=0.01):` makes it 1 %, and the Rust API's `max_drift` limits how far labels move.
 - Where patches overlap, `chunk` keeps the samples of the one that starts first and leaves the later one's out, also where they lie between the first one's labels.
 
 The Rust API is the [`dasrust`](https://crates.io/crates/dasrust) crate: patches and memory spools read, selected and merged with no Python.

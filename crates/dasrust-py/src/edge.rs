@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple};
+use pyo3::types::{PyDict, PyString, PyTuple};
 
 use crate::convert::numpy;
 use crate::errors::dascore;
@@ -19,7 +19,13 @@ pub fn units(value: &Bound<'_, PyAny>) -> PyResult<Option<Arc<str>>> {
     }
     let py = value.py();
     let quantity = python!(py, "dascore.units", "get_quantity")?.call1((value,))?;
-    hashed(value, &quantity)?;
+    // dascore gives one quantity for a string all session long
+    if !value.is_exact_instance_of::<PyString>() {
+        hashed(value, &quantity)?;
+    } else if !crate::units::known(py, &quantity) {
+        hashed(value, &quantity)?;
+        crate::units::know(py, &quantity);
+    }
     let spelled: Option<String> = python!(py, "dascore.units", "get_quantity_str")?
         .call1((&quantity,))?
         .extract()?;

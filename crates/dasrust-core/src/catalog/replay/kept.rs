@@ -43,6 +43,20 @@ pub struct Kept {
     pub gone: bool,
 }
 
+/// A coordinate's samples from `start` to `stop`: itself, where those are
+/// all `size` of them.
+fn part(
+    coord: &Arc<NumericCoord>,
+    (start, stop): (i64, i64),
+    size: i64,
+) -> Option<Arc<NumericCoord>> {
+    if (start, stop) == (0, size) {
+        return Some(coord.clone());
+    }
+    let step = 1;
+    slice_runs(coord, Span { start, stop, step }).ok()
+}
+
 /// What the cuts leave of the coordinates in the columns `on`, all those row
 /// `i` holds along the dimension `axis`.
 pub fn kept(rel: &Relation, i: usize, axis: &str, on: &[usize], cuts: &[Cut<'_>]) -> Kept {
@@ -79,16 +93,8 @@ pub fn kept(rel: &Relation, i: usize, axis: &str, on: &[usize], cuts: &[Cut<'_>]
         // positions are the same on every coordinate of the dimension
         let follows = of.or(told.first().filter(|_| samples));
         if let Some((_, coord, _)) = follows.filter(|_| sure || ranged) {
-            let left = slice_runs(
-                coord,
-                Span {
-                    start,
-                    stop,
-                    step: 1,
-                },
-            )
-            .ok()
-            .and_then(|x| picked(&x, sel, &rel.coords[column], i));
+            let left = part(coord, (start, stop), size);
+            let left = left.and_then(|x| picked(&x, sel, &rel.coords[column], i));
             sure &= left.is_some();
             let before = stop - start;
             if let Some(left) = left {
@@ -144,14 +150,7 @@ pub fn kept(rel: &Relation, i: usize, axis: &str, on: &[usize], cuts: &[Cut<'_>]
     let stated = |c: usize| sure || size == 0 || is_axis(c) || stands == Some(c);
     out.ends = narrowed.into_iter().filter(|(c, _)| stated(*c)).collect();
     for (c, coord, _) in told.into_iter().filter(|(c, ..)| stated(*c)) {
-        let Ok(left) = slice_runs(
-            &coord,
-            Span {
-                start,
-                stop,
-                step: 1,
-            },
-        ) else {
+        let Some(left) = part(&coord, (start, stop), size) else {
             continue;
         };
         out.ends.extend(extremes(&left).map(|ends| (c, ends)));

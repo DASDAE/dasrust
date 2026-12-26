@@ -846,7 +846,6 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
             }
         }
         return Ok(Rel::Offset(Offset {
-            from_start: magnitude >= 0.0,
             finite: magnitude.is_finite(),
             amount: Amount::Quantity { ticks, by_unit },
         }));
@@ -881,7 +880,6 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
         return Ok(Rel::Unresolved);
     };
     Ok(Rel::Offset(Offset {
-        from_start: num >= 0.0,
         finite: num.is_finite(),
         amount,
     }))

@@ -263,20 +263,21 @@ fn bounds(sel: &Sel, family: Family, units: Option<&str>) -> Option<((End, End),
     }
 }
 
-/// The positions a selection picks of a coordinate, None where the
-/// coordinate refuses it.
+/// The samples of a coordinate between two positions.
+pub fn sampled(coord: &Arc<NumericCoord>, range: (Option<i64>, Option<i64>)) -> Option<Span> {
+    let open = (End::Open, End::Open);
+    span_of(coord, select::select_range(coord, open, false, Some(range)))
+}
+
+/// The samples a selection picks of a coordinate, None where the coordinate
+/// refuses it.
 pub fn picked(coord: &Arc<NumericCoord>, sel: &Sel, col: &CoordCol, i: usize) -> Option<Span> {
-    let chosen = match sel {
-        Sel::Samples(lo, hi) => {
-            select::select_range(coord, (End::Open, End::Open), false, Some((*lo, *hi)))
-        }
-        _ => {
-            let (_, units) = stored(col, i);
-            let (bounds, relative) = bounds(sel, col.family, units.as_deref())?;
-            select::select_range(coord, bounds, relative, None)
-        }
-    };
-    span_of(coord, chosen)
+    if let Sel::Samples(lo, hi) = sel {
+        return sampled(coord, (*lo, *hi));
+    }
+    let (_, units) = stored(col, i);
+    let (bounds, relative) = bounds(sel, col.family, units.as_deref())?;
+    span_of(coord, select::select_range(coord, bounds, relative, None))
 }
 
 /// A range's bounds inside the ends of a coordinate, all that is known of

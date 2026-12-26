@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::rebuild::{picked, row_coord};
+use super::rebuild::{row_coord, sampled};
 use super::{Sel, Selection};
 use crate::coords::index::slice_runs;
 use crate::coords::numeric::NumericCoord;
@@ -53,13 +53,9 @@ pub fn hints(log: &[Selection], rel: &Relation, i: usize, envelopes: bool) -> Hi
         let mut restated = vec![];
         if sel.samples {
             for (name, range) in &sel.coords {
-                if !named.contains(&&**name) || !matches!(range, Sel::Samples(..)) {
-                    continue;
-                }
-                let Some(c) = coord(name) else { continue };
-                let col = rel.coords_named(name).find(|c| c.held(i));
-                let span = picked(&c, range, col.expect("a held coordinate"), i);
-                if let Some(span) = span.filter(|s| !s.is_empty())
+                if let (true, Sel::Samples(lo, hi)) = (named.contains(&&**name), range)
+                    && let Some(c) = coord(name)
+                    && let Some(span) = sampled(&c, (*lo, *hi)).filter(|s| !s.is_empty())
                     && let Ok(kept) = slice_runs(&c, span)
                 {
                     restated.push((name.clone(), kept));

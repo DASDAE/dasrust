@@ -55,8 +55,6 @@ pub enum Rel {
 /// A relative end's offset, in what each row's family adds.
 #[derive(Clone, Debug)]
 pub struct Offset {
-    /// Its sign, as its magnitude states it, is not negative.
-    pub from_start: bool,
     /// A time coordinate takes an infinite offset as no bound at all.
     pub finite: bool,
     pub amount: Amount,
@@ -547,6 +545,8 @@ mod tests {
         assert_eq!((ends(&out, "x"), ends(&out, "y")), (None, None));
         log.push(from("x", 0.0, 9.0));
         assert_eq!(after(&rel, &log).len(), 0);
+    }
+
     #[test]
     fn positions_slice_what_is_left_as_python_does() {
         let rel = row(vec![("x", grid(0.0, 1.0, 7))]);
@@ -569,8 +569,6 @@ mod tests {
                 assert_eq!(out.rows.emptied.value(0), expected.is_none());
             }
         }
-    }
-
     }
 
     #[test]

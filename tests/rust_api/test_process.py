@@ -3154,6 +3154,15 @@ class TestAsDascore:
         assert python.error is None
         _assert_same(rust, python, _same_transform)
 
+    @pytest.mark.parametrize("kind", ["datetime64[ns]", "timedelta64[ns]"])
+    @pytest.mark.parametrize("given, error", [("NaT", ValueError), (1, TypeError)])
+    def test_times_among_numbers(self, kind, given, error):
+        """A missing one is refused as a missing number is."""
+        call = _called("correlate", distance=np.array([given], kind))
+        rust, python = _both(call, NOISE)
+        _refused_alike(rust, python)
+        assert isinstance(rust.error, error)
+
     def test_infinite_sources(self):
         """No lag of a trace with a source that is not finite is."""
         patch = _patch((2, 2)).new(data=np.array([[np.inf, 0.0], [1.0, 1.0]]))

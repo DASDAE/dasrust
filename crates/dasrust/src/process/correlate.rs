@@ -327,17 +327,24 @@ fn labelled_so(
     }
     let mut values = vec![];
     for value in given.nums() {
-        let value = timed(coord, dim, value)?;
+        let value = timed(coord, value)?;
         values.push(compatible(coord, Bound::Value(value), false)?.unwrap_or(value));
     }
     let labels = Column::from_nums(&promoted_dtype(&values), values.iter().copied());
-    let index = next_index(coord, Next::Values(values), false, false)?;
+    let index = next_index(coord, Next::Values(values), false, false);
+    let index = index.map_err(|e| match e.kind {
+        Kind::Type => {
+            let message = format!("{dim} holds numbers, and a time finds no source in it.");
+            refused(Kind::Type, message)
+        }
+        _ => e.into(),
+    })?;
     Ok((index, labels.expect("labels of one dtype")))
 }
 
 /// A source along times as a time of their kind, a plain number in seconds,
 /// of an instant since 1970 (`get_compatible_values`).
-fn timed(coord: &NumericCoord, dim: &str, value: Num) -> Result<Num> {
+fn timed(coord: &NumericCoord, value: Num) -> Result<Num> {
     let delta = |dtype: &DType| match dtype {
         DType::Time(ty) => Some(ty.delta),
         _ => None,
@@ -349,10 +356,6 @@ fn timed(coord: &NumericCoord, dim: &str, value: Num) -> Result<Num> {
                 false => seconds(value)?,
             };
             Num::ns(time.ns_ticks().expect("a time in nanoseconds"), held)
-        }
-        None if value.is_time() => {
-            let message = format!("{dim} holds numbers, and a time finds no source in it.");
-            return Err(refused(Kind::Type, message));
         }
         _ => value,
     })

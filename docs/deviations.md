@@ -842,7 +842,7 @@ Test: `tests/io/test_rows.py::TestDroppedValueSaidOnce`.
 
 ### A member made from its index row describes its file as indexed
 
-A member made from its index row (as above) states what the index read from its file, where dascore's read opens the file each time. Only the stat tells a changed file, as for every lazy read (DAS files are written once; decided 2026-11-24): a file rewritten in place keeping its size, its mtime set back, hands out what its row states until an update reads it again. A file rewritten in place at the same size within one tick of the file system's clock is not seen to have changed (#124).
+A member made from its index row (as above) states what the index read from its file, where dascore's read opens the file each time. Only the stat tells a changed file, as for every lazy read (DAS files are written once; decided 2026-11-24): a file rewritten in place keeping its size, its mtime set back, hands out what its row states until an update reads it again. A file rewritten in place at the same size within one tick of the file system's clock (some milliseconds, two seconds on FAT) states the same times, so it is not seen to have changed since it was indexed, or since a patch was read whose samples are asked for after. The new samples are then read under the old labels, unless the file holds no patch of that key; `Patch::load` right after the read avoids it. A later `read`, or an `update()` once the file's times have moved, finds the new file (#124, #38).
 
 Test: `tests/io/test_rows.py::TestRewrittenInPlace`.
 

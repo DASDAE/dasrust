@@ -1,9 +1,11 @@
 //! What is held of the files read last: the files a fill keeps open
-//! (`kernels::Natives`), and what kernels parsed of files, kept past the
-//! fills that parsed them (`Parses`). A parse is held only of a file last
-//! changed, by the later of its two times (one can be put back), three
-//! seconds or more before it was opened, longer than any tick of a file
-//! system's clock, so that a write since shows by its time.
+//! (`kernels::Natives`) and those kept past it (`kernels::Files`), and what
+//! kernels parsed of files, kept past the fills that parsed them (`Parses`).
+//! Past a fill, either is held only of a file last changed three seconds or
+//! more before it was opened, longer than any tick of a file system's clock,
+//! so that a write since shows by its time. When it changed is its ctime,
+//! which no one sets, unlike the time of its last write; that only where
+//! the platform states no other.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,9 +20,17 @@ use crate::lazy::source::{Identity, Stat};
 /// for another.
 pub const HELD_FILES: usize = 64;
 
-/// How long before it was opened a file whose parse is held was changed, in
+/// How long before it was opened a file that is held was changed, in
 /// nanoseconds: FAT's tick of two seconds, and the lag of a system's clock.
 const SETTLED: i128 = 3_000_000_000;
+
+/// Whether a file of this stat and identity, opened now, was last changed
+/// so long before that a write from now on shows by its time.
+pub(super) fn settled(stat: Stat, identity: Option<Identity>, now: SystemTime) -> bool {
+    let changed = identity.map_or(stat.mtime_ns, |id| id.ctime_ns);
+    now.duration_since(UNIX_EPOCH)
+        .is_ok_and(|now| i128::from(changed) + SETTLED <= now.as_nanos() as i128)
+}
 
 /// How often a lock is tried before going on without what it guards, at
 /// first at once and then after waits: some two milliseconds in all.
@@ -102,20 +112,16 @@ impl Parses {
 
     /// `open`, at this time by the system's clock.
     fn open_at(&'static self, path: &Path, now: SystemTime) -> Result<Option<File>> {
-        let now = now.duration_since(UNIX_EPOCH);
-        let Some(file) = File::open(path)? else {
+        let Some(file) = File::open_at(path, || now)? else {
             return Ok(None);
         };
         let parse = self.held().and_then(|mut held| {
             let kept = held.get(path)?;
             (Some(kept.file) == file.told()).then(|| kept.parse.clone())
         });
-        let written = file.stat.mtime_ns;
-        let changed = file.identity.map_or(written, |id| id.ctime_ns.max(written));
-        let settled = now.is_ok_and(|now| i128::from(changed) + SETTLED <= now.as_nanos() as i128);
         Ok(Some(match parse {
             Some(parse) => file.with_parse(parse),
-            None if settled => file.kept_by(self),
+            None if file.settled => file.kept_by(self),
             None => file,
         }))
     }
@@ -255,6 +261,11 @@ mod tests {
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(SystemTime::now() - MINUTE).unwrap();
         assert_eq!(looks(), 2);
+        // but one whose time of writing is ahead, as a recorder's clock can
+        // be, is held as any other
+        file.set_modified(SystemTime::now() + 60 * MINUTE).unwrap();
+        assert_eq!(parsed(&opened()), 24);
+        assert_eq!(unparsed(&opened()), 24);
         // the file is not kept open
         std::fs::remove_file(&path).unwrap();
         assert!(PARSES.open(&path).unwrap().is_none());

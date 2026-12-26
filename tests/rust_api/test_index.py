@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 from itertools import pairwise
 from pathlib import Path
 
@@ -771,6 +772,8 @@ class TestMerge:
             made = RUST.open_spool(root, [], False, maps, after, "iter")["answers"]
             return made, _engine.kernel_parses() - before
 
+        # one changed in the last three seconds is scanned for each window
+        time.sleep(3.1)
         rust, scans = windows()
         assert scans == len(paths)
         python = list(dasrust.spool(root).chunk(time=7.0, keep_partial=True))
@@ -782,6 +785,7 @@ class TestMerge:
         with pytest.raises(dc.exceptions.PatchError, match=r"4\.mseed.*`update\(\)`"):
             windows()
         _rust(root, members=False, update=True)
+        time.sleep(3.1)
         again, scans = windows()
         assert (len(again), scans) == (len(rust), 1)
 

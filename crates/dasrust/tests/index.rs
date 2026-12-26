@@ -397,6 +397,36 @@ fn channels(path: &Path, first: &[u8; 3], second: &[u8; 3]) {
 /// folder's names stand over its attrs.
 const HIVED: &str = "kind=raw/small.mseed";
 
+/// A file rewritten at the same size as soon as it was read, within a tick
+/// of the file system's clock, gives no patch of the old one's labels.
+#[test]
+fn a_file_rewritten_at_once_is_read_again() {
+    let dir = directory("rewritten-at-once");
+    let file = dir.join(HIVED);
+    fs::remove_file(dir.join("small.mseed")).unwrap();
+    channels(&file, b"HHZ", b"HHZ");
+    let old = fs::read(&file).unwrap();
+    // an hour later
+    let mut new = old.clone();
+    new[24] += 1;
+    new[512 + 24] += 1;
+    let spool = Spool::open(&dir).unwrap();
+    let spool = spool
+        .select(&[("seed_id", Query::Glob("XX.*".into()))])
+        .unwrap();
+    let starts = |patch: &Patch, at: i64| laid(patch).contains(&format!("Time([{at},"));
+    for _ in 0..20 {
+        fs::write(&file, &old).unwrap();
+        assert!(starts(&spool.get(0).unwrap(), MSEED_START));
+        let patch = read(&file).unwrap().remove(0);
+        fs::write(&file, &new).unwrap();
+        // the samples of a patch read before are refused
+        assert!(patch.view::<i32>().is_err());
+        let later = MSEED_START + 3600 * SECOND;
+        assert!(starts(&spool.get(0).unwrap(), later));
+    }
+}
+
 /// A member whose file, rewritten in its format, holds no patch of its key
 /// is missing, and iteration skips it.
 #[test]
@@ -407,13 +437,7 @@ fn a_member_its_file_no_longer_holds_is_missing() {
     channels(&file, b"HHZ", b"BHN");
     let spool = Spool::open(&dir).unwrap();
     assert_eq!(spool.len().unwrap(), 4);
-    // each file read is of another size than the one before, as a change of
-    // the same size within a tick of the file system's clock is not seen (#124)
     channels(&file, b"HHZ", b"EHE");
-    let mut longer = fs::read(&file).unwrap();
-    longer.extend_from_within(512..);
-    longer[1024 + 15..1024 + 18].copy_from_slice(b"EHN");
-    fs::write(&file, longer).unwrap();
     let missing: Vec<String> = (0..4)
         .filter_map(|k| match spool.get(k) {
             Ok(_) => None,

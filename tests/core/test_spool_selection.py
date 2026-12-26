@@ -168,6 +168,17 @@ class TestCounterpart:
         both(lambda dc: (len(spool(dc)), spool(dc).get_contents()))
         both(lambda dc: list(spool(dc)))
 
+    @pytest.mark.parametrize("then", [None, (3, None), (0, 1)])
+    def test_bools_are_positions(self, then):
+        """False and True as the ends of a sample range are 0 and 1."""
+
+        def run(dc):
+            spool = _spool(dc, {"x": np.arange(6)})
+            spool = spool.select(x=(False, True), samples=True)
+            return seen(spool if then is None else spool.select(x=then))
+
+        both(run)
+
     @pytest.mark.parametrize("use", FOLLOWS)
     def test_a_refusal_comes_first(self, use):
         """A range with its ends crossed is refused by whatever reads the

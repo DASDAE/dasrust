@@ -740,9 +740,7 @@ pub(super) fn sample_sel(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<S
         let x = x?;
         if x.is_none() || x.is(py.Ellipsis()) {
             ends.push(None);
-        } else if x.is_instance(&python!(py, "numbers", "Integral")?.clone())?
-            && !x.is_instance_of::<pyo3::types::PyBool>()
-        {
+        } else if x.is_instance(&python!(py, "numbers", "Integral")?.clone())? {
             ends.push(Some(crate::py::held_index(&x)?));
         } else {
             return Ok(Sel::Opaque);

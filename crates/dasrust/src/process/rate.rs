@@ -111,11 +111,19 @@ pub(super) fn even(coords: &CoordManager, dim: &str, caller: &str) -> Result<()>
 /// `_refuse_segments`: a dimension of several segments has gaps `caller`
 /// would compute across.
 pub(super) fn unsegmented(coords: &CoordManager, dim: &str, caller: &str) -> Result<()> {
-    let coord = coord(coords, dim)?;
-    match coord.numeric().is_some_and(|c| c.runs_count() > 1) {
-        true => Err(refused(Kind::Coord, uneven(dim, coord, caller))),
-        false => Ok(()),
+    let count = segments(coord(coords, dim)?);
+    if count > 1 {
+        let message = format!(
+            "{caller} does not cross the gaps between the {count} segments of {dim}. Select one \
+             of them, or put the samples on an even grid with interpolate."
+        );
+        return Err(refused(Kind::Coord, message));
     }
+    Ok(())
+}
+
+fn segments(coord: &Coord) -> usize {
+    coord.numeric().map_or(1, |c| c.runs_count())
 }
 
 /// `_get_dx_or_spacing_and_axes` of one dimension, refused where its labels
@@ -176,16 +184,12 @@ pub(super) fn seconds(step: Num) -> Result<f64> {
 
 /// Why a coordinate is not evenly sampled, and what to do about it.
 fn uneven(dim: &str, coord: &Coord, caller: &str) -> String {
-    let count = coord.numeric().map_or(1, |c| c.runs_count());
-    let (why, fix) = match count > 1 {
-        true => (format!("it has {count} segments"), "Select one of them"),
-        false => (
-            "it has no step".to_string(),
-            "Give it even labels with update_coords",
-        ),
+    let (why, fix) = match segments(coord) {
+        1 => ("no step".to_string(), "Put"),
+        count => (format!("{count} segments"), "Select one of them, or put"),
     };
     format!(
-        "Coordinate {dim} is not evenly sampled as required by {caller}: {why}. {fix}, or put \
-         the samples on an even grid with interpolate."
+        "Coordinate {dim} is not evenly sampled as required by {caller}: it has {why}. {fix} the \
+         samples on an even grid with interpolate."
     )
 }

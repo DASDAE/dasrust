@@ -368,6 +368,14 @@ def _gapped(patch):
     return patch.update_coords(time=times)
 
 
+def _segments(patch):
+    """The patch with its 400 times in two segments, a second apart."""
+    times = patch.get_array("time")
+    parts = [times[:200], times[200:] + np.timedelta64(1, "s")]
+    parts = [dasrust.get_coord(data=part) for part in parts]
+    return patch.update_coords(time=dasrust.concat_coords(*parts))
+
+
 def _riding(patch, dim="time"):
     """The patch with the bounds of a dimension's cells, and numbers, times,
     flags and text riding it, one array of numbers over every dimension.
@@ -2471,18 +2479,28 @@ class TestAsDascore:
         """Of times with no step and in two segments: the method called, and
         what the Rust API has for them.
         """
-        patch = _patch()
-        times = patch.get_array("time")
-        parts = [times[:200], times[200:] + np.timedelta64(1, "s")]
-        parts = [dasrust.get_coord(data=part) for part in parts]
-        gapped = patch.update_coords(time=dasrust.concat_coords(*parts))
         for patch, why in (
-            (_uneven(patch), "no step. Give it even labels with update_coords"),
-            (gapped, "2 segments. Select one of them"),
+            (_uneven(_patch()), "no step. Put"),
+            (_segments(_patch()), "2 segments. Select one of them, or put"),
         ):
-            said = f"as required by {name}: it has {why}, or put the samples on an even"
+            said = f"as required by {name}: it has {why} the samples on an even grid"
             with pytest.raises((CoordError, CoordDataError), match=re.escape(said)):
                 getattr(RUST, name)(patch, *args, **kwargs)
+
+    @pytest.mark.parametrize(
+        "name, args, kwargs",
+        [
+            *((name, ["time"], {}) for name in ("integrate", "differentiate")),
+            ("taper", [], {"time": 0.1}),
+        ],
+    )
+    def test_a_gap_is_not_crossed(self, name, args, kwargs):
+        """Uneven labels will do, and segments will not."""
+        call = getattr(RUST, name)
+        assert call(_uneven(_patch()), *args, **kwargs)["data"].shape == (3, 400)
+        said = f"{name} does not cross the gaps between the 2 segments of time. Select"
+        with pytest.raises(CoordError, match=re.escape(said)):
+            call(_segments(_patch()), *args, **kwargs)
 
     @pytest.mark.parametrize("name", sorted(EVERY))
     def test_by_definition(self, name):

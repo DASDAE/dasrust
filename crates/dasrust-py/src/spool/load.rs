@@ -5,6 +5,7 @@
 //! as dascore applies them.
 
 use arrow_array::Array;
+use dasrust_core::catalog::names::IDS;
 use dasrust_core::catalog::replay::hints::{self, Hint};
 use dasrust_core::index::base::Directory;
 use dasrust_core::index::hive;
@@ -186,6 +187,14 @@ fn read<'py>(
     i: usize,
     trim: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    // a reader takes a hint of an id's name for the attr, so a coordinate
+    // named so is read whole
+    let trim = &trim.copy()?;
+    for id in IDS {
+        if trim.contains(id)? {
+            trim.del_item(id)?;
+        }
+    }
     let own = super::backend::reads_its_own_way(py)?;
     if (!own || own_keys(rel, i))
         && let Some(patch) = native(py, s, dir, rel, i, trim)?

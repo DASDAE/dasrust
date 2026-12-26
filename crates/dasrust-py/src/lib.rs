@@ -38,6 +38,7 @@ use pyo3::prelude::*;
 
 #[pymodule(gil_used = false)]
 fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    dasrust_core::error::hold_warnings();
     helpers::register(m)?;
     typed::register(m)?;
     m.add("__version__", dasrust_core::version::VERSION)?;

@@ -571,7 +571,7 @@ parity = [
 "crates/dasrust-py/src/io/eligible.rs:role" = ["dascore.io."]
 
 [processor]
-names = ["_tapers", "analysis", "approximate", "cond", "constant_values", "cval", "db", "definite", "detrend", "ends", "fill", "filter_type", "function", "function_args", "function_kwargs", "include_inf", "interp_kind", "kind", "method", "mode", "norm", "normalize", "operation", "order", "other", "polyorder", "power", "recursive", "taper_window", "threshold", "truncate", "type", "value", "water_level", "window", "zerophase"]
+names = ["_tapers", "analysis", "approximate", "cond", "constant_values", "cval", "db", "definite", "detrend", "ends", "fill", "filter_type", "function", "function_args", "function_kwargs", "get_dtype", "include_inf", "interp_kind", "kind", "method", "mode", "norm", "normalize", "operation", "order", "other", "polyorder", "power", "recursive", "taper_window", "threshold", "truncate", "type", "value", "water_level", "window", "zerophase"]
 
 [plans]
 names = ["add", "ahead", "axes", "axis", "before", "behind", "centres", "const", "coord", "curves", "cycles", "dft", "divisor", "energy", "env", "factor", "filters", "first", "fmt", "freqs", "gauge_length", "halo", "head", "idft", "index", "indexer", "inner", "keep", "length", "mask", "mult1", "mult2", "nffts", "num", "nwin", "order", "pad_width", "pair", "real", "samples", "scale", "shape", "shift", "size", "sizes", "slices", "sos", "source_axis", "spacing", "squeeze", "stack_axis", "starts", "step", "steps", "stride", "strides", "swap", "symmetric", "tail", "tiles", "total", "transform", "transform_axis", "valid", "weights", "window"]

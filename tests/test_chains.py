@@ -500,6 +500,55 @@ class TestProcessingChains:
         np.testing.assert_array_equal(values, eager(path, call))
 
 
+WHOLE = {
+    "detrend": lambda p: p.detrend("time"),
+    "pass_filter": lambda p: p.pass_filter(time=(5, 50)),
+    "taper": lambda p: p.taper(time=0.1),
+    "decimate": lambda p: p.decimate(time=2),
+    "std": lambda p: p.std("time"),
+    "in turn": lambda p: p.detrend("time").taper(time=0.1).pass_filter(time=(5, 50)),
+}
+
+
+class TestWholeNumbers:
+    """Steps that make floats of whole numbers wait too (#72)."""
+
+    @pytest.fixture(scope="class", params=["int16", "int32", "int64", "uint8", ">i4"])
+    def record(self, request, tmp_path_factory):
+        """A DASDAE file of whole numbers over all of their range."""
+        dtype = np.dtype(request.param)
+        lo, hi = np.iinfo(dtype).min, np.iinfo(dtype).max
+        native = dtype.newbyteorder("=")
+        rng = np.random.default_rng(72)
+        data = rng.integers(lo, hi, (4, 900), native, endpoint=True).astype(dtype)
+        coords = {"distance": np.arange(4.0), "time": np.arange(900) * 0.001}
+        patch = dasrust.Patch(data=data, coords=coords, dims=("distance", "time"))
+        out = tmp_path_factory.mktemp("whole") / "one.h5"
+        patch.io.write(out, "dasdae")
+        return out
+
+    @pytest.mark.parametrize("name", WHOLE)
+    def test_waits(self, record, name):
+        """Nothing is read at the call; the values are those of a patch in
+        memory, dascore's kernel run once.
+        """
+        call, before = WHOLE[name], counts()
+        out = call(lazy(record))
+        assert str(out.backend) == "lazy[dasrust]" and out.dtype == np.float64
+        assert not any(since(before).values())
+        got = np.asarray(out.data)
+        ran = since(before)
+        assert (ran["runs"], ran["fills"], ran["bridged"]) == (1, 1, 1)
+        expected = np.asarray(call(lazy(record).load()).data)
+        assert got.dtype == expected.dtype
+        np.testing.assert_array_equal(got, expected)
+
+    def test_kept_whole_at_the_call(self, record):
+        """A step that keeps whole numbers is computed."""
+        out = lazy(record).abs()
+        assert str(out.backend) == "dasrust" and out.dtype.kind in "iu"
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
 class TestMemory:
     """A chain's run holds about a job's input per thread, not the patch."""

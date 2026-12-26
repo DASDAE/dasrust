@@ -829,10 +829,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sizes(), [3, 1]);
+        // nor by the time alone, which two writes may share
+        write(b"xxxx", 4_000_000_002);
+        let grow = || write(b"xxxxx", 4_000_000_002);
+        let mut host = Meanwhile::grown(&other, &grow);
+        update_in(&base, &Update::default(), &mut host, 2).unwrap();
+        assert_eq!(sizes(), [5, 1]);
         // an older file put in its place is listed, no other update at work
-        write(b"xxxx", 3_000_000_000);
+        write(b"xx", 3_000_000_000);
         update_in(&base, &Update::default(), &mut Counting::new(usize::MAX), 2).unwrap();
-        assert_eq!(sizes(), [4, 1]);
+        assert_eq!(sizes(), [2, 1]);
     }
 
     #[test]

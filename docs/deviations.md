@@ -892,12 +892,6 @@ dascore's `LazyArray` cannot be pickled (its recipe table holds a `mappingproxy`
 
 Test: `tests/lazy/test_deviations.py::TestPickling::test_pickles_where_dascore_refuses`.
 
-### A lazy rechunk's piece of one member states its window pending
-
-Under dascore's lazy backend, a chunk's output that is a window of one member (a piece of a file, `spool.set_backend("lazy").chunk(time=1)[1]`) holds dascore's lazy array of the member with the window as one step pending: `len(patch.data.chain)` is 1, and the patch prints `1 operation pending`. dascore's holds a recipe of the window, with none pending. dasrust reads such a member as a patch and cuts it; an output of several members it lays out from their rows as one recipe, as dascore does. Their values are the same.
-
-Test: `tests/lazy/test_deviations.py::TestLazyRechunk`.
-
 ### dasrust's lazy array is described unread without its pending count
 
 A patch holding dasrust's lazy array unread, where dascore's patch holds dascore's lazy array (built from a recipe or a source, or set to `lazy`), prints `not read yet` where dascore's prints `not read yet; N operations pending`. dascore states the count only for an array whose namespace names its lazy backend (`dascore.utils._display.lazy_to_text`, through `backend_name`). dasrust's array names numpy's namespace, because its kernels are looked up under that name, and it holds no chain: windows, transposes and squeezes compose on its recipe. So where dascore's states one operation pending after a `select`, dasrust's has none to state. The rest of the text is dascore's, and neither reads anything.

@@ -2321,7 +2321,9 @@ class TestDispersion:
         """What it holds on the way is counted: it is refused or made, and
         the process goes on.
         """
-        env = os.environ | {"DASRUST_NUM_THREADS": "1"}
+        # one arena, as glibc may reserve 64 MiB for the pool's thread after
+        # the script measured what it holds
+        env = os.environ | {"DASRUST_NUM_THREADS": "1", "MALLOC_ARENA_MAX": "1"}
         script = [sys.executable, "-c", NO_ROOM_FOR_SPECTRA]
         ran = subprocess.run(script, env=env, capture_output=True, text=True)
         assert ran.returncode == 0, ran.stderr

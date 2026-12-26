@@ -650,12 +650,13 @@ class TestCalculus:
         ):
             call(RUST, patch)
 
-    def test_too_few_samples(self):
+    @pytest.mark.parametrize("n", [3, 8])
+    def test_too_few_samples(self, n):
         """Each of the step takes three, which the error says of even labels
         and of others.
         """
-        patch = _patch((4, 8))
-        said = "time has 8 samples, and differentiate needs at least 9"
+        patch = _patch((4, n))
+        said = f"time has {n} samples, and differentiate needs at least 9"
         for held in (patch, _uneven(patch)):
             with pytest.raises(ValueError, match=said):
                 RUST.differentiate(held, "time", step=3)
@@ -1996,10 +1997,6 @@ LEAVES = (
         (f"along {dim}, which has ", IndexError, f"resample({dim}", _short(dim))
         for dim in BOTH
     ),
-    (
-        *("differentiate needs at least", ValueError, _of("differentiate")),
-        [*UNEVEN, "uneven distances", "falling distances"],
-    ),
     # of two faults the window's, where dascore names nfft's
     ("must hold 2 or more", ParameterError, "stft(time=10 %, nfft=16.0)", ["coarse"]),
     # a period of the other sign than the step
@@ -2431,6 +2428,11 @@ class TestAsDascore:
             ):
                 assert type(rust.error) is kind
                 return
+        if name == "differentiate" and "out of bounds for axis" in str(python.error):
+            # too few samples along uneven labels (docs/deviations.md)
+            assert type(rust.error) is ValueError
+            assert "differentiate needs at least" in str(rust.error)
+            return
         for calls, patches, words in GIVES:
             given = shown.startswith(calls) and patch in patches
             if given and words in str(python.error):

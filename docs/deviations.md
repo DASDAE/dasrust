@@ -351,6 +351,12 @@ Tests: `tests/rust_api/test_merge.py::TestAligned::test_seeded`; `tests/rust_api
 
 Tests: `tests/rust_api/test_concatenate.py::TestDeviations`.
 
+### A concatenation keeps what an inverse transform needs
+
+`dft` pads the samples, and notes beside the spectrum which there were, for `idft` to take the padding off. dascore's `concatenate` drops all such notes, so the inverse of padded spectra joined along `distance` ends with samples that are padding. `Spool::concatenate` keeps those that every member holds alike, as `merge` does in both, and the inverse has the samples there were. Where the members' notes differ they are dropped, as in dascore.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_padded_spectra_joined`; `tests/rust_api/test_process.py::TestAsDascore::test_spectra_of_other_padding_joined`.
+
 ### A window of single samples runs down a descending dimension
 
 A patch of one sample states no step, so where such patches join others down a descending dimension, the direction is the whole stretch's alone. dascore joins the samples of a window that holds only single ones from the lowest label up and puts the descending labels over them (DASDAE/dascore#1843): `distance` of `[4, 3]`, `[2]` and `[1]` in windows of 2 gives the second window the labels `[2, 1]` and the samples of `[1, 2]`, those of a coordinate along the dimension too. The Python package and the Rust API join them down as the grid runs, the first member's attrs and history that of the top label; such a window's data id is not dascore's. Where a member of the window states its step, or no length is given, all three give the same attrs.

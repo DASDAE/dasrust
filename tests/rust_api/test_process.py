@@ -2680,6 +2680,27 @@ class TestAsDascore:
         with pytest.raises(CoordDataError, match="as dft gave it"):
             RUST.idft(merged.select(ft_time=(0, None)))
 
+    @pytest.mark.parametrize("join", ["merge", "concatenate"])
+    def test_padded_spectra_joined(self, join):
+        """The samples come back without their padding."""
+        patch = _patch((6, 13))
+        parts = [patch.select(distance=(k, k + 3), samples=True) for k in (0, 3)]
+        spectra = [_taken_up(RUST.dft(part, "time", real=True)) for part in parts]
+        (joined,) = RUST.spool(spectra, [], after=[(join, "distance")])[1]
+        back = RUST.idft(_taken_up(joined))
+        _same_transform(back["data"], np.asarray(patch.data))
+        assert not any(name.startswith("_") for name in back["coords"])
+
+    def test_spectra_of_other_padding_joined(self):
+        """Each has 14 frequencies, of 13 samples and of 14: all 14 come back."""
+        spectra = []
+        for start, n in ((0, 13), (3, 14)):
+            part = _patch((6, n)).select(distance=(start, start + 3), samples=True)
+            spectra.append(_taken_up(RUST.dft(part, "time")))
+        after = [("concatenate", "distance")]
+        (joined,) = map(_taken_up, RUST.spool(spectra, [], after=after)[1])
+        assert RUST.idft(joined)["data"].shape == (6, 14)
+
     @pytest.mark.parametrize("made_of", ["real", "complex", "both", "two calls"])
     def test_spectra_joined_end_to_end(self, made_of):
         """Whole, the samples come back; a half gives them, or is refused where

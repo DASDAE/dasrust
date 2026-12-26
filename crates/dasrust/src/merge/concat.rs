@@ -159,15 +159,16 @@ pub(super) fn assembled(
 
 /// The members' coordinates joined along `dim`, those off it carried where
 /// every member that holds one holds it alike; refused where one is held
-/// otherwise, or along `dim` by some alone.
+/// otherwise, or along `dim` by some alone. A private one, as those the
+/// inverse of a transform needs, is never refused: it is kept where every
+/// member holds it alike.
 fn joined_coords(dim: &str, members: &[Patch]) -> Result<CoordManager> {
-    let public = |entry: &&Entry| !entry.name.starts_with('_');
     let first = members[0].coords();
-    let mut names: Vec<&str> = (first.entries.iter().filter(public))
+    let mut names: Vec<&str> = (first.entries.iter())
         .map(|entry| entry.name.as_str())
         .collect();
     let others = members[1..].iter().flat_map(|p| &p.coords().entries);
-    let others: BTreeSet<&str> = (others.filter(public))
+    let others: BTreeSet<&str> = others
         .map(|entry| entry.name.as_str())
         .filter(|name| !names.contains(name))
         .collect();
@@ -179,13 +180,16 @@ fn joined_coords(dim: &str, members: &[Patch]) -> Result<CoordManager> {
         let held: Vec<&Entry> = held.collect();
         let one = held[0].clone();
         let axis = one.dims.iter().position(|held| held == dim);
+        let private = name.starts_with('_');
         let alike = held.iter().all(|other| {
             other.dims == one.dims && (axis.is_some() || same(&other.coord, &one.coord))
         });
         let coord = match axis {
             _ if name == dim => along(dim, members, &order)?,
-            _ if !alike || axis.is_some() && held.len() < members.len() => {
-                unlike.push(name);
+            _ if !alike || (axis.is_some() || private) && held.len() < members.len() => {
+                if !private {
+                    unlike.push(name);
+                }
                 continue;
             }
             Some(axis) => ridden(&one, axis, members, &order)?,

@@ -149,7 +149,8 @@ impl<'py> Placed<'py> {
             rel = cut::stamped(rel, &columns);
             stamps.push(name.to_string());
         }
-        let policed = dasrust_core::plan::police::policed(&rel, &self.over.cands, dim);
+        let columns = [&self.over.columns[..], &stamps].concat();
+        let policed = dasrust_core::plan::police::policed(&columns, dim);
         let origins: Vec<_> = rows.iter().map(|&i| self.over.origins[i].clone()).collect();
         let plan = core_windows::plan(&rel, (dim, &origins), &cuts, policed);
         let trimmed: HashSet<String> = cuts

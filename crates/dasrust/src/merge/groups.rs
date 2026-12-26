@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use dasrust_core::assemble::over::Over;
 use dasrust_core::error::{Error as CoreError, Kind};
-use dasrust_core::plan::cells::{Key, distinct, frame_columns, values};
+use dasrust_core::plan::cells::{Key, distinct, values};
 use dasrust_core::plan::framing::group_names;
 use dasrust_core::plan::output::{Member, Output, Plan};
 use dasrust_core::plan::police::policed;
@@ -40,7 +40,7 @@ pub(super) fn groups(
     if rel.is_empty() {
         return Ok(vec![]);
     }
-    let columns = frame_columns(rel, &over.cands);
+    let columns = &over.columns;
     let texts: Vec<String> = (names.iter().copied().flatten())
         .filter(|name| of_text(&over.rel, name))
         .cloned()
@@ -51,7 +51,7 @@ pub(super) fn groups(
         names.iter().filter(attr).cloned().collect::<Vec<_>>()
     });
     let mut keys = vec![values(rel, "dims", false)];
-    for name in group_names(attrs.as_deref(), &KINDS.map(String::from), &columns)? {
+    for name in group_names(attrs.as_deref(), &KINDS.map(String::from), columns)? {
         keys.push(values(rel, &name, false));
     }
     if !texts.is_empty() {
@@ -152,7 +152,7 @@ pub(super) fn together(over: &Over<()>, dim: &str, plans: Vec<(Vec<usize>, Plan)
     }
     order.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal));
     let mut out = Plan {
-        policed: policed(rel, &over.cands, dim),
+        policed: policed(&over.columns, dim),
         ..Plan::default()
     };
     let mut fed: Vec<Vec<Vec<Member>>> = plans.iter().map(|p| p.1.members_by_output()).collect();

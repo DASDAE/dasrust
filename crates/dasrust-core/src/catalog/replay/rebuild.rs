@@ -259,7 +259,7 @@ fn bounds(sel: &Sel, family: Family, units: Option<&str>) -> Option<((End, End),
             );
             Some(((lo, hi), true))
         }
-        Sel::Samples(..) | Sel::Opaque => None,
+        Sel::Samples(..) | Sel::Labels | Sel::Opaque => None,
     }
 }
 

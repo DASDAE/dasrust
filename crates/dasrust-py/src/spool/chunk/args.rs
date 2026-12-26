@@ -568,7 +568,7 @@ pub fn plan_chunk<'py>(
         overlap: overlap.clone().filter(|o| !o.is_none()),
     };
     let mut spread = false;
-    let planned = chunk::plan(&over.working, &over.cands, &args, &mut host, &mut spread);
+    let planned = chunk::plan(&over.working, &over.columns, &args, &mut host, &mut spread);
     let shown = || -> PyResult<Vec<Bound<'py, PyAny>>> {
         // the request as the caller gave it, and in seconds
         let seconds = python!(py, "dascore.utils.time", "to_float")?
@@ -624,11 +624,12 @@ pub fn plan_chunk<'py>(
 }
 
 /// The plan merging `rel`'s rows along `name` as `chunk(name=None)` plans
-/// them, by `group` and under the caller's seam options; and the merge's
-/// options, which its outputs load with.
+/// them, their frame having these `columns`, by `group` and under the
+/// caller's seam options; and the merge's options, which its outputs load
+/// with.
 pub fn merge_plan<'py>(
     py: Python<'py>,
-    (rel, cands): (&Relation, &Relation),
+    (rel, columns): (&Relation, &[String]),
     (name, origins, trimmed): (&str, &[Origin], &[String]),
     (group, conflict): (&[String], &Bound<'py, PyAny>),
     (tolerance, max_shift): (Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>),
@@ -664,7 +665,7 @@ pub fn merge_plan<'py>(
         overlap: None,
     };
     let mut spread = false;
-    let planned = chunk::plan(rel, cands, &args, &mut host, &mut spread);
+    let planned = chunk::plan(rel, columns, &args, &mut host, &mut spread);
     let none = || Ok(vec![PyString::new(py, "None").into_any(); 2]);
     let plan = settled(py, planned, (spread, &host), none)?;
     Ok((plan, merge_options(conflict_kind, &host)))

@@ -33,6 +33,7 @@ pub fn spool_snap_coords<'py>(
     max_shift: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
+    let spool = &super::labels::cut(spool)?;
     let s = state(spool)?;
     let rows = s.get().framed_rows(py)?;
     let kwargs = PyDict::new(py);
@@ -85,7 +86,7 @@ pub fn spool_snap_coords<'py>(
             snapped.insert((i, Arc::from(dim.as_str())), def);
         }
     }
-    let dims = s.get().residuals.trimmed_by(&rows);
+    let dims = s.get().residuals(py)?.trimmed_by(&rows);
     let cands = s.get().engine(py, |v| v.ordered())?;
     let rel = identity(&rows, &cands, &dims, &token(), &snapped);
     let origins = (0..rows.len()).map(|row| Origin { part: 0, row }).collect();

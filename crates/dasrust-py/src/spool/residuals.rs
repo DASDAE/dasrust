@@ -33,9 +33,9 @@ pub fn held<'py>(py: Python<'py>, value: &Erased) -> Bound<'py, PyAny> {
 }
 
 /// One selection as dascore holds it, `(coords, samples, relative)`: each
-/// coordinate's sample range (where `samples`), whether a reader may be
-/// told it (`_is_reader_hintable`), and whether it is one plain value range
-/// (a `(start, stop)` tuple, `is_range`, of bounds without units).
+/// coordinate's sample range (where `samples`) or labels, whether a reader
+/// may be told it (`_is_reader_hintable`), and whether it is one plain value
+/// range (a `(start, stop)` tuple, `is_range`, of bounds without units).
 pub fn residual(
     py: Python<'_>,
     coords: &Bound<'_, PyDict>,
@@ -53,6 +53,7 @@ pub fn residual(
         let name = Arc::from(k.extract::<String>()?.as_str());
         let samples = match samples {
             true => sample_sel(py, &v)?,
+            false if super::labels::names_labels(&v)? => Sel::Labels,
             false => Sel::Opaque,
         };
         sel.coords.push((name, samples));

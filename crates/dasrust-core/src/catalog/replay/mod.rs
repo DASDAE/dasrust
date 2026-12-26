@@ -11,6 +11,7 @@
 
 pub mod hints;
 mod kept;
+pub mod labels;
 mod rebuild;
 mod runs;
 
@@ -36,6 +37,8 @@ pub enum Sel {
     Samples(Option<i64>, Option<i64>),
     /// Bounds relative to each row's ends.
     Relative(Rel, Rel),
+    /// Labels of a text coordinate, by which the patch is cut.
+    Labels,
     /// A selector the envelopes cannot follow; left to the patch.
     Opaque,
 }
@@ -184,7 +187,9 @@ fn replayed(mut rel: Relation, log: &[Selection], clip: Option<&SourceRuns>) -> 
     if let Some(read) = clip {
         runs::clip(&mut rel, &mut keep, log, read);
     }
-    rel.filter(&keep)
+    let mut rel = rel.filter(&keep);
+    labels::state(&mut rel, log);
+    rel
 }
 
 /// Make each kept row's cuts, and tell the rows a range trimmed, and those
@@ -236,7 +241,7 @@ fn met<'a>(rel: &Relation, log: &'a [Selection]) -> (Vec<bool>, Vec<Vec<Cut<'a>>
         for (name, sel) in coords {
             let named = rel.coords.iter().enumerate();
             for (column, col) in named.filter(|(_, c)| c.name == *name) {
-                if samples || !matches!(sel, Sel::Opaque) {
+                if samples || !matches!(sel, Sel::Labels | Sel::Opaque) {
                     parts.push((column, sel));
                 }
                 let Sel::Range(range) = sel else { continue };
@@ -398,7 +403,7 @@ mod tests {
     use crate::values::{Column, CoordDType, DType, Num};
 
     /// `n` numbers from `start`, `step` apart.
-    fn grid(start: f64, step: f64, n: usize) -> Coord {
+    pub(super) fn grid(start: f64, step: f64, n: usize) -> Coord {
         sampled(Num::f64(start), Step::Num(Num::f64(step)), n, None).unwrap()
     }
 
@@ -428,7 +433,7 @@ mod tests {
     }
 
     /// The row of a patch along `x`, every other coordinate riding it.
-    fn row(coords: Vec<(&str, Coord)>) -> Relation {
+    pub(super) fn row(coords: Vec<(&str, Coord)>) -> Relation {
         let on = |name: &str| (name != "x").then_some("x");
         let entries = coords.into_iter().map(|(name, c)| (name, on(name), c));
         let coords = of_coords(entries.collect(), &["x"], 256).unwrap();
@@ -460,14 +465,14 @@ mod tests {
         range(name, Some(Bound::Num(lo)), Some(Bound::Num(hi)))
     }
 
-    fn samples(name: &str, lo: Option<i64>, hi: Option<i64>) -> Selection {
+    pub(super) fn samples(name: &str, lo: Option<i64>, hi: Option<i64>) -> Selection {
         Selection {
             samples: true,
             ..chosen(name, Sel::Samples(lo, hi))
         }
     }
 
-    fn chosen(name: &str, sel: Sel) -> Selection {
+    pub(super) fn chosen(name: &str, sel: Sel) -> Selection {
         Selection {
             coords: vec![(name.into(), sel)],
             samples: false,
@@ -476,17 +481,17 @@ mod tests {
         }
     }
 
-    fn after(rel: &Relation, log: &[Selection]) -> Relation {
+    pub(super) fn after(rel: &Relation, log: &[Selection]) -> Relation {
         replay(rel.clone(), log, &SourceRuns::new())
     }
 
     /// The ends the one row left states of a coordinate.
-    fn ends(rel: &Relation, name: &str) -> Option<(Bound, Bound)> {
+    pub(super) fn ends(rel: &Relation, name: &str) -> Option<(Bound, Bound)> {
         let col = rel.coords_named(name).next().unwrap();
         Some((col.lo.get(0)?, col.hi.get(0)?))
     }
 
-    fn nums(lo: f64, hi: f64) -> Option<(Bound, Bound)> {
+    pub(super) fn nums(lo: f64, hi: f64) -> Option<(Bound, Bound)> {
         Some((Bound::Num(lo), Bound::Num(hi)))
     }
 

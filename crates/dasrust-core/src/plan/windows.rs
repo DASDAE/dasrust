@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use arrow_array::{Array, BooleanArray};
 
-use crate::plan::along::Origin;
+use crate::plan::along::{Origin, counted_on};
 use crate::plan::output::{Member, Output, Plan};
 use crate::plan::planner::{Members, OnGrid, carry_grids};
 use crate::relation::defs::{Bound, Terms};
@@ -222,14 +222,13 @@ fn sliced_grids(
         let Some(col) = rel.coords_named(name).find(|c| c.held(k)) else {
             continue;
         };
-        let def = rel.defs.get(col.def.value(k));
         let least = match origin {
             _ if !rel.rows.modified.value(k) => col.lo.get(k),
-            Origin::Source => def.min.clone(),
+            Origin::Source => rel.defs.get(col.def.value(k)).min.clone(),
             Origin::Label(b) => Some(b.clone()),
             Origin::Unplaced => None,
         };
-        if let (Some(grid), Some(Bound::Ticks(least))) = (def.grid(), least) {
+        if let (Some(grid), Some(Bound::Ticks(least))) = (counted_on(rel, col, k), least) {
             rows.insert(rel.rows.patch_row.value(k), OnGrid::of(&grid, least));
         }
     }

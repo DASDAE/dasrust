@@ -60,8 +60,8 @@ pub struct Read {
     pub units: Vec<Option<Arc<str>>>,
     pub coord_dtype: Vec<Option<Arc<str>>>,
     pub direction: Vec<Option<i64>>,
-    /// The exact grid `(num, den, phase, len)` its samples count on from
-    /// `source_lo`: its source's, where an envelope cannot state it.
+    /// The exact grid `(num, den, phase, len)` its samples count on, where
+    /// an envelope cannot state it (`counted_on`).
     pub grid: Vec<Option<Terms>>,
     /// The float grid the index records for the row's source, with its
     /// labels' dtype.
@@ -124,7 +124,7 @@ pub fn read(rel: &Relation, name: &str, families: &[Family]) -> Read {
             }
             out.row_family[i] = Some(col.family);
             let def = rel.defs.get(col.def.value(i));
-            out.grid[i] = def.grid();
+            out.grid[i] = counted_on(rel, col, i);
             out.direction[i] = def.direction;
             out.float[i] = def
                 .float_grid()
@@ -142,6 +142,16 @@ pub fn read(rel: &Relation, name: &str, families: &[Family]) -> Read {
         }
     }
     out
+}
+
+/// The exact grid a row's samples count on: its source's where a range
+/// trimmed it, as they count from there (`Origin`), and else its own, as a
+/// selection by position leaves it.
+pub fn counted_on(rel: &Relation, col: &CoordCol, i: usize) -> Option<Terms> {
+    match rel.rows.modified.value(i) {
+        true => rel.defs.get(col.def.value(i)).grid(),
+        false => col.grid(i),
+    }
 }
 
 /// A row's envelope from its columns; None where the frame shows NaN.

@@ -104,6 +104,14 @@ impl Bounds {
         })
     }
 
+    /// Row `i`'s text, None where null or of another family.
+    pub fn text(&self, i: usize) -> Option<&str> {
+        match self {
+            Bounds::Str(a) if a.is_valid(i) => Some(a.value(i)),
+            _ => None,
+        }
+    }
+
     /// A family's column of values, null where a value is of another.
     pub fn of(family: Family, values: impl IntoIterator<Item = Option<Bound>>) -> Bounds {
         let values = values.into_iter();

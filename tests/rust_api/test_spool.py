@@ -887,31 +887,33 @@ class TestDeviations:
         assert self._held(patches, {"shot": START}) == (1, 1)
 
     @pytest.mark.parametrize(
-        "queries",
+        ("queries", "alike"),
         [
-            {"source_id": "FDSN:*_S01*"},
-            {"component": "BHZ"},
-            {"component": {"BHZ", "HH*"}},
-            {"location": ["0?", "1*"]},
-            {"location": ["00", "1?", "x"]},
-            {"source_id": "FDSN:*_S0[!1]*"},
-            {"location": ""},
-            {"source_id": "FDSN:??_S0[^1]*", "component": "?HZ"},
-            {"component": "nope"},
+            ({"source_id": "FDSN:*_S01*"}, True),
+            ({"component": "BHZ"}, True),
+            ({"component": ["BHZ", "HHZ"]}, True),
+            ({"component": {"BHZ", "HH*"}}, False),
+            ({"location": ["0?", "1*"]}, False),
+            ({"location": ["00", "1?", "x"]}, False),
+            ({"source_id": "FDSN:*_S0[!1]*"}, False),
+            ({"location": ""}, True),
+            ({"source_id": "FDSN:??_S0[^1]*", "component": "?HZ"}, True),
+            ({"component": "nope"}, True),
         ],
     )
-    def test_text_selects_a_spools_text_coordinates(self, queries):
+    def test_text_selects_a_spools_text_coordinates(self, queries, alike):
         """Text on a text coordinate keeps the members holding a label it
         matches (dascore#1833), as `fnmatch` reads it, and a later
-        selection narrows them. dascore refuses text there, and reads a
-        list as a range, which keeps none of these. The traces' network
-        and station are attrs too, which a name selects first.
+        selection narrows them. dascore keeps the same but for its other
+        reading of patterns: it refuses a set, and takes the items of a
+        list as they are. The traces' network and station are attrs too,
+        which a name selects first.
         """
         patches = _traces(0, count=40)
         names = queries.items()
         kept = [p for p in patches if all(_matched(p, n, q) for n, q in names)]
         python = run(lambda: list(dasrust.spool(patches).select(**queries)))
-        assert python.error is not None or (python.value == [] != kept)
+        assert (python.value == kept) == alike
         _same_members(RUST.spool(patches, [(queries, False)]), kept)
         later = {"time": (START + np.timedelta64(300, "s"), None)}
         steps = [(queries, False), (later, False)]
@@ -925,6 +927,8 @@ class TestDeviations:
     def test_rows_of_several_labels_are_trimmed(self, query, members):
         """A text keeps the members holding a label it matches, each
         trimmed to those labels as its own select trims it (dascore#1833).
+        dascore keeps others too, whose ends leave room for one, and loads
+        them without samples.
         """
         stations = [
             ["AB01", "AB02", "CD01"],
@@ -937,6 +941,8 @@ class TestDeviations:
         trimmed = [p.select(station=query) for p in held]
         steps = [({"station": query}, False)]
         _same_members(RUST.spool(patches, steps, False, members), trimmed)
+        python = list(dasrust.spool(patches).select(station=query))
+        assert [p for p in python if p.size] == trimmed
         later = {"time": (START + np.timedelta64(61, "s"), None)}
         rust = RUST.spool(patches, [*steps, (later, False)], True, members)
         _same_members(rust, list(dasrust.spool(trimmed).select(**later)))

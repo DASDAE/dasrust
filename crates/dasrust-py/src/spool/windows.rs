@@ -67,8 +67,14 @@ pub fn of<'py>(
     call.set_item("kwargs", kwargs)?;
     let resolved = python!(py, "dascore.extensions", "resolve_selector_namespaces")?
         .call((names.attr_set(py)?, names.coord_set(py)?), Some(&call))?;
+    let ranges = PyDict::new(py);
+    for (k, v) in resolved.get_item(1)?.cast_into::<PyDict>()?.iter() {
+        if !super::labels::names_labels(&v)? {
+            ranges.set_item(k, v)?;
+        }
+    }
     let found = python!(py, "dasrust._borrowed", "explicit_windows")?
-        .call1((resolved.get_item(1)?,))?
+        .call1((ranges,))?
         .cast_into::<PyDict>()?;
     Ok((!found.is_empty()).then_some(found))
 }
@@ -98,7 +104,7 @@ pub fn select<'py>(
     }
     rest.set_item("_attrs", attrs)?;
     rest.set_item("_coords", others)?;
-    let base = spool.call_method("select", (), Some(&rest))?;
+    let base = super::labels::cut(&spool.call_method("select", (), Some(&rest))?)?;
     let s = state(&base)?;
     match s.get().check(py).and_then(|()| planned(py, &s, &found)) {
         Ok(out) => spool_of(&base, out),
@@ -229,7 +235,7 @@ fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> P
     over.keep(&kept);
     let made = pieces(py, s.get(), over, &names, found, |_, _, _| Ok(()))?;
     let (over, made) = (made.over, made.cut);
-    let policed = dasrust_core::plan::police::policed(&made.rel, &over.cands, &names[0]);
+    let policed = dasrust_core::plan::police::policed(&over.columns, &names[0]);
     // a trimmed row's samples are placed only where its frame says from what
     let origin = match enveloped(py, s.get(), &names[0])? {
         true => Origin::Source,
@@ -279,7 +285,7 @@ pub(super) fn pieces(
     let count = dims[0].spans.len();
     let mut cut = windows::pieces(&rel, &dims, count);
     own(&rel, &dims, &mut cut)?;
-    let selected = s.residuals.trimmed_by(&rel);
+    let selected = s.residuals(py)?.trimmed_by(&rel);
     let files = matches!(s.source, Source::Directory(_));
     let mut read = |row: usize, name: &str| read_coord(py, s, &rel, row, name).map_err(host);
     let made = pieces::cut(&rel, names, cut, (&selected, files), &mut read);
@@ -317,7 +323,7 @@ pub(super) fn layer(
         rows: rows.iter().map(|&i| over.index_rows[i]).collect(),
     };
     let mut stale: HashSet<String> = stale.clone();
-    stale.extend(over.trimmed(&s.get().residuals));
+    stale.extend(over.trimmed(s.get().residuals(py)?));
     let outputs = derived::outputs(
         (&rel, &parents),
         &plan,

@@ -14,18 +14,18 @@ use crate::relation::Relation;
 pub const CONFLICT: &str = "Cannot merge on dim {} because {} holds conflicting values. \
     Consider using the `conflict` argument to loosen this restriction.";
 
-/// The frame columns `conflict` polices: the public ones but the lineage
-/// ids and the chunked dimension's own envelope.
-pub fn policed(rel: &Relation, cands: &Relation, name: &str) -> Vec<String> {
+/// Those of a frame's columns that `conflict` polices: the public ones but
+/// the lineage ids and the chunked dimension's own envelope.
+pub fn policed(columns: &[String], name: &str) -> Vec<String> {
     let skip = ["origin_id", "data_id", "patch_id", "processing_id"];
-    cells::frame_columns(rel, cands)
-        .into_iter()
+    (columns.iter())
         .filter(|c| !skip.contains(&c.as_str()))
         .filter(|c| {
             !["_min", "_max", "_step", "_units"]
                 .iter()
                 .any(|s| c.strip_suffix(s) == Some(name))
         })
+        .cloned()
         .collect()
 }
 

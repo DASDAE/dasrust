@@ -197,7 +197,7 @@ pub fn config_kinds(py: Python<'_>) -> PyResult<(Vec<String>, f64)> {
 
 /// Whether the rows keep their untrimmed envelopes along `name`.
 pub fn enveloped(py: Python<'_>, s: &State, name: &str) -> PyResult<bool> {
-    let log = s.residuals.log();
+    let log = s.residuals(py)?.log();
     s.engine(py, |v| over::enveloped(v, log, name))
 }
 
@@ -246,8 +246,9 @@ fn run<'py>(
     s.get().check(py)?;
     let rel = s.get().engine(py, |v| v.realized())?;
     let cands = s.get().engine(py, |v| v.ordered())?;
-    let rows = over::presented((rel, cands), &s.get().residuals, dim, s.clone().unbind());
-    let mut frames = Frames::new(rows, &s.get().residuals, Reads::new(py, s.get()));
+    let under = s.get().residuals(py)?;
+    let rows = over::presented((rel, cands), under, dim, s.clone().unbind());
+    let mut frames = Frames::new(rows, under, Reads::new(py, s.get()));
     frames.beside(dim).raised(py)?;
     frames.cut(dim, false).raised(py)?;
     frames.sources.warn()?;
@@ -271,7 +272,7 @@ fn run<'py>(
     let mut tolerances = PyTolerances::new(py, dim, tolerance, max_shift);
     let mut out = report::report(
         &over.working,
-        &over.cands,
+        (&over.cands, &over.columns),
         &args,
         &mut units,
         &mut tolerances,

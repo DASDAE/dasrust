@@ -16,7 +16,7 @@ use crate::catalog::names::sanitize;
 use crate::catalog::order::{Order, Variants, sorted};
 use crate::catalog::positions::Positions;
 use crate::catalog::pred::{CoordRange, Pred, mask, patterns};
-use crate::catalog::replay::{Sel, Selection, SourceRuns, replay};
+use crate::catalog::replay::{Sel, Selection, SourceRuns, labels, replay};
 use crate::error::Result;
 use crate::pool::locked;
 use crate::relation::defs::Bound;
@@ -373,6 +373,7 @@ impl View {
         let rel = match &self.spec.log[..] {
             [] => matched,
             log => {
+                labels::countable(&matched, log)?;
                 let runs = self.runs.get_or_init(SourceRuns::new);
                 Arc::new(replay((*matched).clone(), log, runs))
             }
@@ -384,14 +385,14 @@ impl View {
     /// untrimmed envelopes, by which it trims and restates what it trimmed:
     /// not where some candidate lies off a selected coordinate's dimensions,
     /// as a rider does, which an envelope cannot follow sample by sample
-    /// (`_source_envelopes`).
+    /// (`_source_envelopes`). Labels no envelope follows.
     pub fn tells_envelopes(&self, log: &[Selection]) -> Result<bool> {
         if let Some(x) = self.envelopes.get() {
             return Ok(*x);
         }
-        let names: Vec<&str> = log
-            .iter()
-            .flat_map(|s| s.coords.iter().map(|(n, _)| &**n))
+        let names: Vec<&str> = (log.iter().flat_map(|s| &s.coords))
+            .filter(|(_, sel)| !matches!(sel, Sel::Labels))
+            .map(|(n, _)| &**n)
             .collect();
         let rel = self.matched()?;
         let mut seen = std::collections::HashSet::new();
@@ -493,7 +494,8 @@ impl View {
     fn find_empties(&self) -> Result<bool> {
         let mut ranges: Vec<(&str, Vec<&Sel>)> = vec![];
         for s in self.spec.log.iter().filter(|s| !(s.samples || s.relative)) {
-            for (name, sel) in &s.coords {
+            let selected = s.coords.iter();
+            for (name, sel) in selected.filter(|(_, sel)| !matches!(sel, Sel::Labels)) {
                 match ranges.iter_mut().find(|(n, _)| *n == &**name) {
                     Some((_, sels)) => sels.push(sel),
                     None => ranges.push((name, vec![sel])),

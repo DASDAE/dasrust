@@ -14,6 +14,7 @@ use dasrust_core::catalog::view::{Memory, Spec, View};
 use dasrust_core::index::union::{Origin, Part, path_of, union};
 use dasrust_core::path::posix;
 use dasrust_core::plan::derived::identity;
+use dasrust_core::relation::coords::{CoordCol, Family};
 use dasrust_core::relation::{AttrValues, Relation};
 use pyo3::PyTraverseError;
 use pyo3::gc::PyVisit;
@@ -87,7 +88,7 @@ fn part_of<'py>(py: Python<'py>, s: &Bound<'py, State>) -> PyResult<Taken<'py>> 
     if lossy {
         // the dimensions its selections trim, which its rows' definitions
         // no longer describe (`_trimmed_dims`)
-        let dims = state.residuals.trimmed_by(&rel);
+        let dims = state.residuals(py)?.trimmed_by(&rel);
         let cands = state.engine(py, |v| v.ordered())?;
         let restated = identity(&rel, &cands, &dims, &token(), &Default::default());
         return Ok((restated, rel, None, PyDict::new(py)));
@@ -159,7 +160,7 @@ pub fn union_of<'py>(
     let held = python!(py, "dasrust._borrowed", "FileResolver")?.call0()?;
     let mut parts = vec![];
     for x in spools {
-        let s = state(x)?;
+        let s = state(&super::labels::cut(x)?)?;
         let (rel, rows, root, decodes) = part_of(py, &s)?;
         held.call_method1("hold_decodes", (decodes,))?;
         parts.push((s.unbind(), rel, rows, root));
@@ -450,7 +451,24 @@ fn same_rows<'py>(
             }
         }
     }
-    Ok(true)
+    Ok(!other_labels(rels))
+}
+
+/// Whether a row's labels of text have another id in the second relation,
+/// which their ends may not tell (`_other_labels`).
+fn other_labels([one, two]: [&Relation; 2]) -> bool {
+    let id = |rel: &Relation, name: &str, i: usize| {
+        let held = |c: &CoordCol| *c.name == *name && c.held(i) && c.family == Family::Str;
+        let id = rel.identity(rel.coords.iter().position(held)?, i)?;
+        id.starts_with("fp:").then_some(id)
+    };
+    let text = |c: &&CoordCol| c.family == Family::Str;
+    one.coords.iter().filter(text).any(|c| {
+        (0..one.len()).any(|i| {
+            let ids = (id(one, &c.name, i), id(two, &c.name, i));
+            matches!(ids, (Some(a), Some(b)) if a != b)
+        })
+    })
 }
 
 /// Which cells of a column hold floats, NaN included (`_floats`).
@@ -580,7 +598,7 @@ fn row_loads<'py>(
                 return Ok(Loads::id(stated));
             }
             let base = stored_id(rel, i);
-            if let (Some(base), Some(window)) = (base, window(s, rel, i)) {
+            if let (Some(base), Some(window)) = (base, window(s.residuals(py)?, rel, i)) {
                 let (windows, extent): (Vec<_>, Vec<_>) = window.into_iter().unzip();
                 let id = python!(py, "dascore.extensions", "window_data_id")?
                     .call1((base, windows, extent))?;
@@ -592,7 +610,7 @@ fn row_loads<'py>(
             let output = (rel.rows.patch_row.value(i) - 1) as usize;
             // a chunk of files is named by what it does, unless a selection
             // trims it as it loads
-            if s.residuals.is_empty()
+            if s.residuals(py)?.is_empty()
                 && let Some(id) = super::chunk::layout_id(py, planned, output)?
             {
                 return Ok(Loads::id(Some(&id)));
@@ -634,9 +652,13 @@ fn row_loads<'py>(
 /// The samples a trimmed file row keeps of its stored array, where loading
 /// names it by them: not where a selection names a coordinate beside its
 /// dimensions (`_window_ids`).
-fn window(s: &State, rel: &Relation, i: usize) -> Option<dasrust_core::catalog::replay::Window> {
+fn window(
+    taken: &Residuals,
+    rel: &Relation,
+    i: usize,
+) -> Option<dasrust_core::catalog::replay::Window> {
     let dims: HashSet<&str> = rel.rows.dims.value(i).split(',').collect();
-    if s.residuals.names().any(|n| !dims.contains(n)) {
+    if taken.names().any(|n| !dims.contains(n)) {
         return None;
     }
     dasrust_core::catalog::replay::stored_window(rel, i)
@@ -661,11 +683,8 @@ fn plan_loads<'py>(
     };
     recipe.set_item("mode", mode)?;
     recipe.set_item("dim", &plan.dim)?;
-    let mut trims: Vec<String> = parent
-        .residuals
-        .trimmed_by(&plan.rows)
-        .into_iter()
-        .collect();
+    let taken = parent.residuals(py)?;
+    let mut trims: Vec<String> = taken.trimmed_by(&plan.rows).into_iter().collect();
     trims.sort();
     recipe.set_item("trim_dims", trims)?;
     recipe.set_item("count", plan.count)?;

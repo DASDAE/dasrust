@@ -121,7 +121,7 @@ fn each(
             labels: &rows.iter().enumerate().filter_map(read).collect(),
             ..*args
         };
-        let plan = chunk::plan(&rel, &over.cands, &args, host, &mut false);
+        let plan = chunk::plan(&rel, &over.columns, &args, host, &mut false);
         let named = |e| host.windows.iter().fold(e, |e, w| w.named(e));
         match plan.map_err(|e| own(named(e), &rel)) {
             Err(none) if none.kind == Kind::NoOutput => fed = fed.and(Err(none)),

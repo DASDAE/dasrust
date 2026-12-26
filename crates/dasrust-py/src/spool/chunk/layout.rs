@@ -27,7 +27,7 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
     let order = plan.order_on_grid(output);
     let members: Vec<&Member> = order.iter().map(|&k| &plan.members[output][k]).collect();
     let rows: Vec<usize> = members.iter().map(|m| m.row).collect();
-    let named: Vec<&str> = parent.residuals.names().collect();
+    let named: Vec<&str> = parent.residuals(py)?.names().collect();
     let units = |i: usize| -> Option<String> {
         use arrow_array::Array;
         use dasrust_core::relation::AttrValues;

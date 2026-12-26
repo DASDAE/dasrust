@@ -3,12 +3,11 @@
 //! the engine's predicates and log. Name resolution is dascore's own
 //! helper; values coerce as `crate::typed` does, refusing as dascore does.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use dasrust_core::catalog::frame;
 use dasrust_core::catalog::pred::{
-    AttrPred, AttrTest, CoordPred, CoordRange, CoordTest, Matches, Pred, Span, Typed, Value,
+    AttrPred, AttrTest, CoordPred, CoordRange, CoordTest, Pred, Span, Typed, Value,
 };
 use dasrust_core::catalog::replay::{Amount, Offset, Rel, Sel, Selection};
 use dasrust_core::catalog::residual::Residuals;
@@ -17,9 +16,11 @@ use dasrust_core::index::records::Value as Coerced;
 use dasrust_core::relation::defs::Bound as End;
 use dasrust_core::relation::{Family, Kind};
 use dasrust_core::values::glob::Glob;
+use dasrust_core::values::text::py_list;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PySet, PyString, PyTuple};
 
+use super::labels::names_labels;
 use super::report::{convert, convertible};
 use super::residuals::residual;
 use super::{State, spool_of, state};
@@ -73,6 +74,12 @@ impl Names {
         PySet::new(py, &self.coords)
     }
 
+    /// The coordinates some patch holds as text, which labels select.
+    fn texts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
+        let text = self.meta.coords.iter().filter(|c| &*c.kind == "str");
+        PySet::new(py, text.map(|c| &*c.name))
+    }
+
     /// The names, with the attrs an inventory could state besides.
     pub(super) fn widened(&self, selectable: &Bound<'_, PyAny>) -> PyResult<Names> {
         let mut attrs = self.attrs.clone();
@@ -88,22 +95,6 @@ impl Names {
             meta: self.meta.clone(),
         })
     }
-}
-
-/// The texts an attr holds that a regex searches out.
-pub(super) fn matched(
-    py: Python<'_>,
-    s: &State,
-    name: &str,
-    regex: &Bound<'_, PyAny>,
-) -> PyResult<HashSet<Arc<str>>> {
-    let mut out = HashSet::new();
-    for t in s.distinct_texts(py, name)? {
-        if regex.call_method1("search", (&t,))?.is_truthy()? {
-            out.insert(Arc::from(t.as_str()));
-        }
-    }
-    Ok(out)
 }
 
 fn value_of(v: Coerced) -> Value {
@@ -158,11 +149,7 @@ fn attr_pred(
             .is_ok_and(|v| v.to_str().is_ok_and(|t| t.contains(['*', '?', '['])))
     };
     let test = if value.is_instance(python!(py, "re", "Pattern")?)? {
-        AttrTest::Pattern(Arc::new(Matches {
-            // A later base can contain text the regex does not match yet.
-            texts: matched(py, s, name, value)?,
-            finder: Arc::new(value.clone().unbind()),
-        }))
+        AttrTest::Pattern(super::labels::attr_pattern(s, name, value)?)
     } else if is_range(value)? {
         // the bounds compare in the stored unit of the first one's kind
         let mut probe = None;
@@ -475,31 +462,12 @@ pub fn spool_select<'py>(
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
-    if spool.getattr(pyo3::intern!(py, "_inventory"))?.is_none() {
-        return plain(spool, _attrs, _coords, samples, relative, kwargs);
-    }
     let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
     // the riders it bounds read first, so the rows judged are the ones kept
-    // (`_resolving`): a bare name an attr's, as the selection resolves it
-    let tagged = python!(py, "dascore.extensions", "selector_spec_names")?.call1((_coords,))?;
-    let attrs = Names::of(py, state(spool)?.get())?.attrs;
-    let bounds = PyDict::new(py);
-    for (k, v) in kwargs.iter() {
-        if tagged.contains(&k)? || !attrs.contains(&k.extract::<String>()?) {
-            bounds.set_item(k, v)?;
-        }
-    }
-    if let Some(c) = _coords.filter(|c| c.is_instance_of::<PyDict>()) {
-        bounds.update(c.cast::<PyDict>()?.as_mapping())?;
-    }
-    if let Some(known) = super::riders::resolving(spool, &bounds)? {
-        let call = PyDict::new(py);
-        call.set_item("_attrs", _attrs)?;
-        call.set_item("_coords", _coords)?;
-        call.set_item("samples", samples)?;
-        call.set_item("relative", relative)?;
-        call.update(kwargs.as_mapping())?;
-        return known.call_method("select", (), Some(&call));
+    let known = super::riders::resolving(spool, _coords, &kwargs)?;
+    let spool = known.as_ref().unwrap_or(spool);
+    if spool.getattr(pyo3::intern!(py, "_inventory"))?.is_none() {
+        return plain(spool, _attrs, _coords, samples, relative, Some(&kwargs));
     }
     let selectors = (_attrs, _coords);
     let (out, count) = super::answers::counted(spool, selectors, (samples, relative), &kwargs)?;
@@ -557,20 +525,27 @@ fn selected<'py>(
             found,
         );
     }
-    let known = (names.attr_set(py)?, names.coord_set(py)?);
-    let (q, call): (Bound<'_, PyAny>, Bound<'_, PyDict>) =
-        python!(py, "dasrust.core._selection", "resolved")?
-            .call1((known, (_attrs, _coords), &kwargs))?
-            .extract()?;
+    let known = (names.attr_set(py)?, names.coord_set(py)?, names.texts(py)?);
+    let q = python!(py, "dasrust.core._selection", "resolved")?.call1((
+        spool,
+        known,
+        (_attrs, _coords),
+        &kwargs,
+    ))?;
     let attrs = q.getattr("attrs")?.cast_into::<PyDict>()?;
     let coords = q.getattr("coords")?.cast_into::<PyDict>()?;
-    if let Some(known) = super::riders::resolving(spool, &coords)? {
-        if !filter {
-            return trimmed(&known, &coords);
+    if samples || relative {
+        let mut labelled: Vec<String> = vec![];
+        for (k, v) in coords.iter() {
+            if names_labels(&v)? {
+                labelled.push(k.extract()?);
+            }
         }
-        call.set_item("samples", samples)?;
-        call.set_item("relative", relative)?;
-        return known.call_method("select", (), Some(&call));
+        if !labelled.is_empty() {
+            let shown = py_list(&labelled);
+            let msg = format!("samples=True and relative=True can't select {shown} by label.");
+            return Err(dascore(py, "InvalidSpoolQueryError", msg));
+        }
     }
     let mut spec = s.view.spec.clone();
     if samples {
@@ -587,7 +562,7 @@ fn selected<'py>(
         // the envelopes follow a sample range as the hints read it
         let (sel, given) = residual(py, &coords, true, relative)?;
         spec.log.push(sel.clone());
-        let residuals = s.residuals.then(&Residuals::new(vec![(sel, given)]));
+        let residuals = s.given.then(&Residuals::new(vec![(sel, given)]));
         let out = s.narrowed(py, spec, residuals);
         return spool_of(spool, out);
     }
@@ -637,7 +612,7 @@ fn selected<'py>(
             bare: flags,
         });
         let added = residual(py, &coords, false, true)?;
-        let residuals = s.residuals.then(&Residuals::new(vec![added]));
+        let residuals = s.given.then(&Residuals::new(vec![added]));
         let mut out = s.narrowed(py, spec, residuals);
         if let Some(e) = failed {
             out.failed
@@ -645,12 +620,23 @@ fn selected<'py>(
         }
         return spool_of(spool, out);
     }
-    let mut residuals = s.residuals.clone();
+    let mut residuals = s.given.clone();
     if !coords.is_empty() {
         let stated = PyDict::new(py);
         let (mut sel, mut flags) = (vec![], vec![]);
         for (k, v) in coords.iter() {
             let name: String = k.extract()?;
+            if names_labels(&v)? {
+                if filter {
+                    let test = CoordTest::Labels(super::labels::labels(s, &name, &v)?);
+                    let name = Arc::from(name.as_str());
+                    spec.preds.push(Pred::Coord(CoordPred { name, test }));
+                }
+                sel.push((Arc::from(name.as_str()), Sel::Labels));
+                flags.push(false);
+                stated.set_item(&k, v)?;
+                continue;
+            }
             let range = match coord_range(py, &names, &name, &v) {
                 Ok(r) => r,
                 Err(e) => {

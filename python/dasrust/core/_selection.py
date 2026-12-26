@@ -3,7 +3,15 @@
 from dasrust import _borrowed
 
 
-def resolved(known, selectors, kwargs):
-    """Resolve namespaces while retaining the arguments needed after a read."""
-    call = {"_attrs": selectors[0], "_coords": selectors[1], **kwargs}
-    return _borrowed.resolve_query(*known, **call), call
+def resolved(spool, known, selectors, kwargs):
+    """The selectors of attributes and of coordinates, by name."""
+    attrs, coords, texts = known
+    return _borrowed.resolve_query(
+        attrs,
+        coords,
+        # an empty spool states no kind, so any coordinate takes labels
+        lambda name: name in texts or not len(spool),
+        _attrs=selectors[0],
+        _coords=selectors[1],
+        **kwargs,
+    )

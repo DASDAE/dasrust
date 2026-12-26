@@ -1,8 +1,8 @@
 //! Explicit windows' pieces cut to the samples their rows hold
 //! (`window_plan`): each piece's bounds on a dimension moved to the first
-//! and last labels its row holds inside them, read from the index where it
-//! holds a file's grid exactly and from the caller otherwise; pieces that
-//! keep no sample dropped; and the rows cut to their pieces, with every
+//! and last labels its row holds inside them, as its definition states them
+//! where that holds a grid exactly and read by the caller otherwise; pieces
+//! that keep no sample dropped; and the rows cut to their pieces, with every
 //! coordinate on a cut dimension.
 
 use std::collections::{BTreeMap, HashSet};
@@ -143,14 +143,13 @@ fn respelled<'a>(
 
 /// The `pieces` of windows on `names` over `rel`, each cut on every
 /// dimension to the samples its row holds there. The view's selections cut
-/// the dimensions `selected`, and leave the others whole; where `files` (a
-/// directory's rows), a grid of integers or ticks the index holds exactly
-/// is read from it.
+/// the dimensions `selected`, and leave the others whole: a grid of integers
+/// or ticks, which a row's definition holds exactly, is taken from there.
 pub fn cut(
     rel: &Relation,
     names: &[String],
     pieces: Vec<Piece>,
-    (selected, files): (&HashSet<String>, bool),
+    selected: &HashSet<String>,
     (read, units): (Read<'_>, &mut dyn Units),
 ) -> Result<Cut> {
     let mut pieces = pieces;
@@ -162,8 +161,8 @@ pub fn cut(
             asked.entry(pieces[k].row).or_default().push(k);
         }
         for (i, of) in asked {
-            let indexed = (files && unselected(i, x)).then(|| indexed_coord(rel, i, x));
-            let coord = match indexed.flatten() {
+            let grid = unselected(i, x).then(|| indexed_coord(rel, i, x));
+            let coord = match grid.flatten() {
                 Some(coord) => coord,
                 None => told(rel, i, x, read)?,
             };
@@ -271,12 +270,12 @@ mod tests {
     }
 
     /// The windows' pieces, of rows whose dimensions `selected` a selection
-    /// cut, and which are a directory's where `files`.
+    /// cut.
     fn made(
         rel: &Relation,
         names: &[&str],
         pieces: Vec<Piece>,
-        (selected, files): (&[&str], bool),
+        selected: &[&str],
         sources: &mut Sources,
     ) -> Result<Cut> {
         let names: Vec<String> = names.iter().map(|x| x.to_string()).collect();
@@ -288,7 +287,7 @@ mod tests {
             Ok(labels.map(|v| coord(v, sources.units)))
         };
         let host = (&mut read as Read<'_>, &mut Metric as _);
-        cut(rel, &names, pieces, (&selected, files), host)
+        cut(rel, &names, pieces, &selected, host)
     }
 
     fn num(lo: f64, hi: f64) -> Option<(Bound, Bound)> {
@@ -317,7 +316,7 @@ mod tests {
             piece(1, 0, 3.5, 4.0),
             piece(2, 0, -1.0, 5.0),
         ];
-        let made = made(&rel, &["x"], pieces, (&[], false), &mut sources).unwrap();
+        let made = made(&rel, &["x"], pieces, &[], &mut sources).unwrap();
         // the piece between 5 and 7 holds no sample of row 1
         assert_eq!(made.rows, [0, 1, 0, 0]);
         let ends: Vec<_> = made.pieces.iter().map(|p| p.cuts[0].clone()).collect();
@@ -344,11 +343,11 @@ mod tests {
         let mut sources = Sources::of(&[(0, "x", labels)]);
         sources.units = Some("cm");
         let pieces = || vec![piece(0, 0, 5.0, 7.5), piece(1, 0, 7.2, 7.9)];
-        let cut = made(&rel, &["x"], pieces(), (&[], false), &mut sources).unwrap();
+        let cut = made(&rel, &["x"], pieces(), &[], &mut sources).unwrap();
         assert_eq!(cut.first, [num(5.0, 7.0)]);
         // where one of the two states none, they are taken as they stand
         rel.coords[0].units = strings([None::<&str>]);
-        let cut = made(&rel, &["x"], pieces(), (&[], false), &mut sources).unwrap();
+        let cut = made(&rel, &["x"], pieces(), &[], &mut sources).unwrap();
         assert!(cut.rows.is_empty());
     }
 
@@ -357,7 +356,7 @@ mod tests {
         let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5)])]);
         let refused = |rel: &Relation| {
             let window = vec![piece(0, 0, 0.0, 1.0)];
-            let made = made(rel, &["x"], window, (&[], false), &mut Sources::default());
+            let made = made(rel, &["x"], window, &[], &mut Sources::default());
             let Err(err) = made else { panic!("no labels") };
             assert_eq!(err.kind, Kind::MissingPatch);
             err
@@ -396,29 +395,27 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_row_reads_an_exact_integer_grid_from_the_index() {
+    fn an_exact_integer_grid_is_read_from_no_source() {
         let mut rel = numeric(&[(1, 0, &[("x", 0.0, 9.0, 1.0, 10)])]);
         rel.coords[0].dtype = strings([Some("int64")]);
         let all: Vec<f64> = (0..10).map(f64::from).collect();
         let pieces = || vec![piece(0, 0, 2.5, 6.5)];
-        for (selected, files, reads) in [
-            (&[][..], true, false),
-            // a selection on another dimension leaves the grid the index's
-            (&["y"][..], true, false),
+        for (selected, reads) in [
+            (&[][..], false),
+            // a selection on another dimension leaves the grid as stated
+            (&["y"][..], false),
             // one sharing its dimension changes what loads
-            (&["x"][..], true, true),
-            // and a memory row holds no index grid
-            (&[][..], false, true),
+            (&["x"][..], true),
         ] {
             let mut sources = Sources::of(&[(0, "x", all.clone())]);
-            let made = made(&rel, &["x"], pieces(), (selected, files), &mut sources).unwrap();
+            let made = made(&rel, &["x"], pieces(), selected, &mut sources).unwrap();
             assert_eq!(made.pieces[0].cuts[0], num(3.0, 6.0));
-            assert_eq!(!sources.reads.is_empty(), reads, "{selected:?} {files}");
+            assert_eq!(!sources.reads.is_empty(), reads, "{selected:?}");
         }
         // Unknown coordinate dimensions establish no shared selection dimension.
         rel.coords[0].dims = strings([None::<&str>]);
         let mut sources = Sources::default();
-        let made = made(&rel, &["x"], pieces(), (&["x"], true), &mut sources).unwrap();
+        let made = made(&rel, &["x"], pieces(), &["x"], &mut sources).unwrap();
         assert_eq!(made.pieces[0].cuts[0], num(3.0, 6.0));
         assert!(sources.reads.is_empty());
     }
@@ -460,7 +457,7 @@ mod tests {
         };
         let (rel, mut sources) = row();
         let xy = ["x", "y"];
-        let cut = made(&rel, &xy, window(), (&[], false), &mut sources).unwrap();
+        let cut = made(&rel, &xy, window(), &[], &mut sources).unwrap();
         assert_eq!(ends(&cut.rel, "y"), num(3.0, 6.0));
         assert_eq!(ends(&cut.rel, "r"), num(30.0, 60.0));
         assert_eq!(ends(&cut.rel, "x"), num(0.0, 4.0));
@@ -473,7 +470,7 @@ mod tests {
         let mut bare = rel.clone();
         bare.coords[1].step = Bounds::of(Family::Num, [None]);
         for (rel, selected) in [(&bare, &[][..]), (&rel, &["y"][..])] {
-            let cut = made(rel, &xy, window(), (selected, false), &mut sources).unwrap();
+            let cut = made(rel, &xy, window(), selected, &mut sources).unwrap();
             assert_eq!(ends(&cut.rel, "y"), num(3.0, 6.0));
             assert_eq!(cut.rel.unknown("r"), [true]);
             assert_eq!(cut.trimmed, trimmed(&["y"]));
@@ -484,14 +481,14 @@ mod tests {
     fn windows_off_the_dimensions_cut_the_one_they_lie_on() {
         let window = || vec![piece(0, 0, 25.0, 60.0)];
         let (rel, mut sources) = row();
-        let cut = made(&rel, &["r"], window(), (&[], false), &mut sources).unwrap();
+        let cut = made(&rel, &["r"], window(), &[], &mut sources).unwrap();
         assert_eq!(ends(&cut.rel, "r"), num(30.0, 60.0));
         assert_eq!(ends(&cut.rel, "y"), num(3.0, 6.0));
         assert_eq!(cut.trimmed, trimmed(&["y"]));
         // one of no step says nothing of the samples along it
         let mut bare = rel;
         bare.coords[2].step = Bounds::of(Family::Num, [None]);
-        let cut = made(&bare, &["r"], window(), (&[], false), &mut sources).unwrap();
+        let cut = made(&bare, &["r"], window(), &[], &mut sources).unwrap();
         assert_eq!(ends(&cut.rel, "r"), num(30.0, 60.0));
         assert_eq!(ends(&cut.rel, "y"), num(0.0, 9.0));
         assert!(cut.trimmed.is_empty());

@@ -286,13 +286,9 @@ pub(super) fn pieces(
     let mut cut = windows::pieces(&rel, &dims, count);
     own(&rel, &dims, &mut cut)?;
     let selected = over.trimmed(s.residuals(py)?);
-    let files = matches!(
-        over.parent.get().source,
-        Source::Directory(_) | Source::Plan(_)
-    );
     let mut read = |row: usize, name: &str| read_coord(py, s, &over, row, name).map_err(host);
     let host = (&mut read as pieces::Read<'_>, &mut PyUnits { py } as _);
-    let made = pieces::cut(&rel, names, cut, (&selected, files), host);
+    let made = pieces::cut(&rel, names, cut, &selected, host);
     let made = made.raised(py)?;
     Ok(Pieces { over, cut: made })
 }

@@ -221,9 +221,9 @@ pub(super) fn output_coord<'py>(
         let order = planned.plan.order_on_grid(output);
         managers = order.iter().map(|&k| managers[k].clone()).collect();
     }
-    let options = match managers.len() {
-        1 => None,
-        _ => Some(planned.merge_py(py)?),
+    let options = match planned.plan.mode {
+        Mode::Chunk => Some(planned.merge_py(py)?),
+        Mode::Concat => None,
     };
     let coords = python!(py, "dasrust.core._members", "joined_managers")?.call1((
         PyList::new(py, managers)?,

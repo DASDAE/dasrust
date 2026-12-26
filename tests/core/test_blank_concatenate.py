@@ -130,6 +130,49 @@ class TestBlankConcatenate:
         both(join)
 
 
+class TestUnreadRiders:
+    """A concatenation whose coordinates a selection left unknown."""
+
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    @pytest.mark.parametrize("dim", ["shot", "time", "distance"])
+    @pytest.mark.parametrize("apart", [0.0, 0.5])
+    def test_loaded_coords(self, tmp_path, dim, apart, where):
+        """They are joined as the outputs' data are, along a new dimension too,
+        and refused as those are where the members' differ.
+        """
+
+        def run(dc):
+            depth = np.array([0.0, 1.0, 4.0, 9.0, 16.0])
+            patches = [
+                dc.Patch(
+                    data=np.zeros((5, 4)),
+                    coords={
+                        "distance": np.arange(5.0),
+                        "time": np.arange(4) + 4 * k * (dim == "time"),
+                        "depth": ("distance", depth + k * apart),
+                    },
+                    dims=("distance", "time"),
+                )
+                for k in range(3)
+            ]
+            spool = dc.spool(patches)
+            if where == "directory":
+                folder = tmp_path / dc.__name__
+                folder.mkdir()
+                for k, patch in enumerate(patches):
+                    patch.io.write(folder / f"{k}.h5", "DASDAE")
+                spool = dc.spool(folder).update(progress=None)
+            joined = spool.select(distance=(1, 3)).concatenate(**{dim: None})
+            assert "depth" in joined.unresolved_coords
+            loaded = joined.load_coords()
+            frame = loaded.get_contents()
+            ends = [x for x in frame if x.startswith(("depth_", "shot_", "distance_"))]
+            assert loaded.unresolved_coords == ()
+            return loaded == joined, frame[ends], [p.coords for p in loaded]
+
+        both(run)
+
+
 class TestLackingDimension:
     """Members whose envelope along a dimension is missing lack that dimension."""
 

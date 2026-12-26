@@ -9,18 +9,21 @@ shards stay even without stored durations. Each test's incidental counts
 ride on its report, so they add up across xdist workers; the summary prints
 them, and `--ledger PATH` writes them as JSON.
 
-dascore's miniSEED reader writes its keys as dasrust's kernel does, with the
-sample type, the step and a digest of the rows after them, so the keys and
-the ids made of them compare, but in a test that uses `dascores_keys`
-(docs/deviations.md).
+dascore's miniSEED reader writes its keys as dasrust's kernel does, without
+the count of samples and with the sample type, the step and a digest of the
+rows after them, so the keys and the ids made of them compare, but in a test
+that uses `dascores_keys`; and its index states the key of a miniSEED file's
+one patch too (docs/deviations.md).
 """
 
 import hashlib
 import json
 from collections import Counter
+from dataclasses import replace
 from fractions import Fraction
 
 import pytest
+from dascore.io._index import catalog, indexer, ingest
 from dascore.io.mseed import core as mseed
 from dascore.io.mseed import utils as mseed_utils
 
@@ -31,35 +34,59 @@ SEEDS = {"seed": (2_000, 100_000), "spool_seed": (1_000, 2_000)}
 
 DASCORES_KEY = mseed._source_patch_key
 GROUPS = mseed._group_segments
+RECORDS = ingest.summaries_to_records
 
 
-def _with_rows(*args):
-    """The groups of dascore, each with its first row's sample type and a
-    digest of its rows' source ids.
+def _with_rows(segments, *args):
+    """The groups of dascore, each with its first row's sample type, a digest
+    of its rows' source ids, and how many before it in the file have its key.
     """
-    for group, rows in GROUPS(*args):
+    segments = list(segments)
+    place = {id(segment): k for k, segment in enumerate(segments)}
+    groups, seen = GROUPS(segments, *args), Counter()
+    for group, rows in sorted(groups, key=lambda x: place[id(x[1][0])]):
         ids = "\0".join(row.source_id for row in rows).encode()
         digest = hashlib.blake2b(ids, digest_size=16).hexdigest()[:16]
-        object.__setattr__(group, "kind", rows[0].sample_type)
-        object.__setattr__(group, "rows", digest)
-        yield group, rows
+        for name, value in (("kind", rows[0].sample_type), ("rows", digest)):
+            object.__setattr__(group, name, value)
+        object.__setattr__(group, "copy", 0)
+        key = _as_the_kernel(group)
+        object.__setattr__(group, "copy", seen[key])
+        seen[key] += 1
+    return groups
 
 
 def _as_the_kernel(group):
-    """The key dascore gives a group, its sample type, its step in
-    nanoseconds and the digest of its rows.
+    """The key dascore gives a group without its count of samples, its sample
+    type, its step in nanoseconds and the digest of its rows.
     """
     if not group.sample_rate:
         return DASCORES_KEY(group)
     step = 10**9 / Fraction(str(group.sample_rate))
     step = step.limit_denominator(10**8)
-    key = f"{DASCORES_KEY(group)}:{group.kind}"
-    return f"{key}@{step.numerator}/{step.denominator}:{group.rows}"
+    uncounted, _, _ = DASCORES_KEY(group).rpartition(":")
+    key = f"{uncounted}:{group.kind}"
+    copy = f"#{group.copy}" if group.copy else ""
+    return f"{key}@{step.numerator}/{step.denominator}:{group.rows}{copy}"
+
+
+def _with_keys(summaries, *args, **kwargs):
+    """The records dascore makes, a miniSEED file's one patch with its key."""
+    keys = {str(x.source_path): x.source_patch_key for x in summaries}
+    alone = iter(keys.values())
+    for record in RECORDS(summaries, *args, **kwargs):
+        key = next(alone)
+        if record.source_format == "MSEED" and len(record.patches) == 1:
+            patch = replace(record.patches[0], source_patch_key=key)
+            record = replace(record, patches=(patch,))
+        yield record
 
 
 for module in (mseed, mseed_utils):
     module._source_patch_key = _as_the_kernel
     module._group_segments = _with_rows
+for module in (ingest, indexer, catalog):
+    module.summaries_to_records = lambda *a, **k: list(_with_keys(*a, **k))
 
 
 @pytest.fixture

@@ -322,7 +322,7 @@ impl Indexed {
     /// before any selection: the first of each kind is read from its file,
     /// as are those whose rows do not state all of it (the core's
     /// `catalog::made`). A file whose patches are made from their rows is
-    /// refused where it changed since it was indexed.
+    /// refused where it changed since it was indexed, but by growing.
     pub fn patch(&self, held: &Held, row: Option<(&Relation, usize)>) -> Result<Patch> {
         let shift = &self.shift;
         let Some((rows, i)) = row else {
@@ -334,12 +334,15 @@ impl Indexed {
         if let Some(patch) = self.rows.patch(&self.dir, &row, shift)? {
             return Ok(patch);
         }
-        made::unchanged(&self.dir.file_path(held.path), row.stat)?;
+        let same = made::unchanged(&self.dir.file_path(held.path), &row)?;
         if let Some(patch) = self.rows.again(&row) {
             return Ok(patch);
         }
         let (read, patch) = self.read(held)?;
-        self.rows.learn(&self.dir, (rows, i), &read, shift)?;
+        // (of a file that has grown, the read says more than its rows)
+        if same {
+            self.rows.learn(&self.dir, (rows, i), &read, shift)?;
+        }
         let patch = patch?;
         self.rows.keep(&row, &patch);
         Ok(patch)

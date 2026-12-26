@@ -25,7 +25,7 @@ One row per patch, in presentation order, held as Arrow record batches in `dasru
 | `base_uri` | dict utf8 | joined into `source_path` | |
 | `source_path` | utf8 | `source_path` | relative for a directory; absolute after a union; `memorypatch://<id>`; `plan://<token>/<n>` |
 | `source_format`, `source_version` | dict utf8 | same | |
-| `source_patch_key` | utf8 | same | empty for a one-patch source unless an HDF5 dataset path |
+| `source_patch_key` | utf8 | same | empty for a one-patch source unless an HDF5 dataset path or a miniSEED key |
 | `_mtime_ns`, `_size_bytes` | int64, nullable | `SOURCE_STAT_COLUMNS` | checked before an index-fed read |
 | `dims` | dict utf8 | `dims` | comma joined |
 | `_dtype` | dict utf8 | `_dtype` | data dtype |

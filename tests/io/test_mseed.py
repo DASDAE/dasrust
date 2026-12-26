@@ -30,6 +30,7 @@ import pymseed
 import pytest
 from dascore.exceptions import (
     InvalidFiberFileError,
+    PatchError,
     UnknownFiberFormatError,
 )
 from dascore.extensions import ArraySource, Recipe
@@ -548,6 +549,10 @@ class TestWritten:
         write(path, whole + records[-1])
         (patch,) = spool.update()
         np.testing.assert_array_equal(patch.data, [samples("steim2", 600)])
+        write(path, whole + bytes(20))
+        with pytest.warns(UserWarning, match="the last 20 bytes are left out"):
+            (patch,) = dasrust.spool(path)
+        np.testing.assert_array_equal(patch.data, wanted.data)
 
     @pytest.mark.parametrize("case", sorted(DECLINED))
     def test_declined(self, tmp_path, case):
@@ -1107,7 +1112,7 @@ class TestRecordings:
         assert stations(dasrust.read(path)) == [["A", "B"], ["B"], ["B"]]
         keys = [x.source_patch_key for x in dasrust.scan(path)]
         pair, *alone = (key.partition("#") for key in keys)
-        assert [at for _, _, at in (pair, *alone)] == ["", "1", "2"]
+        assert [at for _, _, at in (pair, *alone)] == ["", "", "1"]
         assert alone[0][0] == alone[1][0] != pair[0]
         (third,) = dasrust.read(path, source_patch_key=keys[2])
         assert third.shape == (1, 100)
@@ -1115,7 +1120,7 @@ class TestRecordings:
 
     def test_the_second_stays_the_second(self, tmp_path):
         """The recordings of a channel over one time are numbered in the order
-        the file ends them, so an index updated after the file grew has each
+        the file begins them, so an index updated after the file grew has each
         under the key it had, also where records added complete another.
         """
         parts = [station("A", count=100, seed=k) for k in range(3)]
@@ -1139,8 +1144,7 @@ class TestRecordings:
         rest = station("A", count=50, seed=4, start=START + ms(500))
         two = held(half + parts[0] + parts[1])
         grown = held(half + parts[0] + parts[1] + rest)
-        kept = {key: first for key, first in two.items() if ":100:i" in key}
-        assert len(kept) == 2 and len(grown) == 3 and kept.items() <= grown.items()
+        assert len(two) == len(grown) == 3 and two.items() <= grown.items()
 
     @pytest.mark.parametrize(
         "encodings", ["steim2 float32 steim1", "float32 float64", "steim2 text"]
@@ -1381,6 +1385,68 @@ class TestKeys:
             assert sorted(found) == ["S1", "S2"]
             for name, data in zip(("S1", "S2"), wanted, strict=True):
                 np.testing.assert_array_equal(found[name], [data])
+
+    def test_a_file_that_grows(self, tmp_path):
+        """Records added at the end of a file change nothing of what a spool
+        or a patch made before lists of it: a file of one piece, to which a
+        gap comes, then one of two, whose last piece grows.
+        """
+
+        def piece(seconds, count=600):
+            start = START + seconds * 1_000_000_000
+            return trace(count, "int32", start=start)
+
+        first = samples("int32", 600, 0)
+        path = write(tmp_path / "x.mseed", piece(0))
+        spool = dasrust.spool(tmp_path).update()
+        windows = spool.chunk(time=2)
+        held, merged = spool[0], spool.chunk(time=None)[0]
+        raw = piece(0)
+        for more in (piece(20), piece(26), piece(60)):
+            raw += more
+            write(path, raw)
+            for patch in (held, merged, spool[0], spool.chunk(time=None)[0]):
+                np.testing.assert_array_equal(patch.data, [first])
+            assert len(list(spool)) == 1
+            parts = [patch.data for patch in windows]
+            np.testing.assert_array_equal(np.hstack(parts), [first])
+            held, merged = spool[0], spool.chunk(time=None)[0]
+        spool = spool.update()
+        assert [patch.shape for patch in spool] == [(1, 600), (1, 1200), (1, 600)]
+        # the last piece grows, which a patch made before does not
+        last = spool[2]
+        write(path, raw + piece(66))
+        np.testing.assert_array_equal(last.data, [first])
+        assert [patch.shape[1] for patch in spool] == [600, 1200, 1200]
+
+    @pytest.mark.parametrize(
+        "written",
+        [
+            pytest.param([(1, 600), (20, 600)], id="anew"),
+            pytest.param([(0, 600), (20, 600), (-6, 600)], id="before the first"),
+        ],
+    )
+    def test_a_file_written_anew(self, tmp_path, written):
+        """A file that holds the patch no longer is refused, not skipped,
+        with an error that says what to do.
+        """
+
+        def raw(pieces):
+            starts = [(START + s * 1_000_000_000, n) for s, n in pieces]
+            return b"".join(trace(n, "int32", start=at) for at, n in starts)
+
+        path = write(tmp_path / "x.mseed", raw([(0, 600)]))
+        spool = dasrust.spool(tmp_path).update()
+        held, windows = spool[0], spool.chunk(time=2)
+        write(path, raw(written))
+        for read in (
+            lambda: np.asarray(held.data),
+            lambda: spool[0],
+            lambda: list(spool),
+            lambda: list(windows),
+        ):
+            with pytest.raises(PatchError, match=r"changed.*`update\(\)`"):
+                read()
 
     @pytest.mark.parametrize("indexed", [False, True])
     def test_a_file_that_grew(self, tmp_path, indexed):

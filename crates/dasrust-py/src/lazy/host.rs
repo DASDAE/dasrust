@@ -10,7 +10,7 @@ use dasrust_core::lazy::fill::{self, Dest, Host, Place, Prepared, Readers, Strid
 use dasrust_core::lazy::jobs::{Read, Task};
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{Source, Stored};
-use pyo3::exceptions::PyException;
+use pyo3::exceptions::{PyException, PyMemoryError, PyOSError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySlice, PyTuple};
 
@@ -177,9 +177,15 @@ fn read_resource(
     let open = python!(py, "dasrust._borrowed", "live")?.call1(("_open_array_reader",))?;
     crate::py::within(&open.call1((&sources[0],))?, |load| {
         for ((i, read, why), source) in rest.into_iter().zip(&sources) {
-            // (an interrupt, say, is told as it is)
             let array = load.call1((source,)).map_err(|e| match why {
-                Some(why) if e.is_instance_of::<PyException>(py) => why,
+                // that dascore's reader has no such patch, or fails on it
+                Some(why)
+                    if e.is_instance_of::<PyException>(py)
+                        && !e.is_instance_of::<PyOSError>(py)
+                        && !e.is_instance_of::<PyMemoryError>(py) =>
+                {
+                    why
+                }
                 _ => e,
             })?;
             each(i, &converted(array, read)?)?;
@@ -215,6 +221,7 @@ fn own<'py>(
             let class = python!(py, "dascore.exceptions", "InvalidFiberFileError")?;
             Ok(Err(Some(PyErr::from_value(class.call1((message,))?))))
         }
+        Err(Failure::Changed(error)) => Ok(Err(Some(crate::errors::to_py(py, error, None)))),
         Err(Failure::Io(_)) => Ok(Err(None)),
     }
 }

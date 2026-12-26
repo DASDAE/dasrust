@@ -93,14 +93,6 @@ pub(crate) fn read_empty(e: &Error) -> bool {
     matches!(e, Error::Core(e) if e.kind() == Kind::MissingPatch && e.message() == EMPTIED)
 }
 
-/// Whether an error is a member's `Kind::MissingPatch`: its read cut to
-/// nothing, or its file no longer holding its patch. dascore's iteration
-/// skips such a member (#583), as its reader, filtered to the patch's key,
-/// finds nothing in either.
-fn missing(e: &Error) -> bool {
-    matches!(e, Error::Core(e) if e.kind() == Kind::MissingPatch)
-}
-
 /// What a spool's rows stand for: the patch of each, by the row as the
 /// spool's rows state it (`rows` at `i`), so a member is found as the spool
 /// was made though its base changed since.
@@ -370,10 +362,10 @@ impl Spool {
     /// The members in order, each made as it is reached. The spool keeps
     /// nothing that they read, join or compute, as with `get`: a second loop
     /// does it again, unless it is over a spool of `load_all`'s patches. A
-    /// missing member
-    /// (`get`'s `Kind::MissingPatch`) is skipped, as dascore's iteration
-    /// skips it, but with no warning, where dascore warns "Skipping patch
-    /// at index k (see #583)": the members given may be fewer than `len`.
+    /// member that a selection leaves no sample of is skipped, as dascore's
+    /// iteration skips it, but with no warning, where dascore warns "Skipping
+    /// patch at index k (see #583)": the members given may be fewer than
+    /// `len`. A file that no longer holds its patch is an error.
     pub fn iter(&self) -> impl Iterator<Item = Result<Patch>> + '_ {
         let (rows, failed) = match self.realized() {
             Ok(rows) => (Some(rows), None),
@@ -382,7 +374,7 @@ impl Spool {
         let count = rows.as_ref().map_or(0, |r| r.len());
         let members = (0..count)
             .map(move |i| self.member(rows.as_ref().expect("realized"), i))
-            .filter(|made| !matches!(made, Err(e) if missing(e)));
+            .filter(|made| !matches!(made, Err(e) if read_empty(e)));
         failed.map(Err).into_iter().chain(members)
     }
 
@@ -405,7 +397,7 @@ impl Spool {
             }
         });
         (loaded.into_iter())
-            .filter(|made| !matches!(made, Err(e) if missing(e)))
+            .filter(|made| !matches!(made, Err(e) if read_empty(e)))
             // few that wait for a step: one after another, each on all threads
             .map(|made| made?.load())
             .collect()

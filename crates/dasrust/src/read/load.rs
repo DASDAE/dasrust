@@ -41,6 +41,7 @@ pub fn fill(recipe: &Recipe, files: &Arc<Files>) -> Result<Dense> {
     let filled = fill::prepare(recipe)?.dense(&mut Unread, &reads);
     filled.map_err(|error| match locked(&reads.failed).pop_first() {
         Some(((path, ..), Failure::Io(error))) => Error::Io(at(Path::new(&*path), error)),
+        Some((_, Failure::Changed(error))) => error.into(),
         Some(((path, ..), Failure::Declined(why))) => Error::Declined {
             path: path.to_string().into(),
             why,

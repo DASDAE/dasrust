@@ -60,12 +60,6 @@ impl Kind {
         }
     }
 
-    /// The kind of a numpy dtype.
-    pub fn of_dtype(dtype: &str) -> Option<Kind> {
-        let kinds = [Kind::Int, Kind::Float, Kind::Double, Kind::Text];
-        kinds.into_iter().find(|kind| kind.dtype() == dtype)
-    }
-
     /// The bytes of one sample.
     pub fn size(self) -> usize {
         match self {
@@ -201,7 +195,7 @@ impl LeftOut {
 /// of it is left out; declined where pymseed raises reading the file whole
 /// (bytes not a record, a bad CRC), or where a record is one the engine
 /// leaves to dascore; but a last record cut short is left out, as a file that
-/// is being written has one: an end shorter than the longest record.
+/// is being written has one: an end no longer than the longest record.
 pub fn scan(file: &File) -> Result<(Vec<Header>, LeftOut)> {
     let stream = Stream { file, at: 0 };
     let mut reader = MsReader::new(stream, ParseFlags::VALIDATE_CRC);

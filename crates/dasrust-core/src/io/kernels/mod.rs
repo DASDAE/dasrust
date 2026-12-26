@@ -24,7 +24,7 @@ use crate::io::held::{Held, Parses};
 use crate::io::plain;
 use crate::lazy::fill::Readers;
 use crate::lazy::source::{
-    Identity, Stat, Stored, identity_from, identity_of_open, stat_from, stat_of_open,
+    Identity, Stat, Stored, changed, identity_from, identity_of_open, stat_from, stat_of_open,
 };
 use crate::manager::CoordManager;
 use crate::manager::build;
@@ -48,17 +48,10 @@ pub trait Kernel: Sync {
     fn rows_apart(&self) -> bool {
         false
     }
-    /// The key of the one patch a file holds, which an index records none of,
-    /// from the version the file is read as, the patch's dtype, its
-    /// coordinates and its attrs' numbers; None where its read alone tells
-    /// it.
-    fn key_of(
-        &self,
-        (_version, _dtype): (&str, &str),
-        _coords: &CoordManager,
-        _number: &dyn Fn(&str) -> Option<f64>,
-    ) -> Option<String> {
-        None
+    /// Whether records are added to its files as they are read, which leave
+    /// the patches there as they are, by the keys they had.
+    fn grows(&self) -> bool {
+        false
     }
     /// What tells a file's one patch, of these coordinates, from that of
     /// another file of the same size and time, where its key does not: given
@@ -215,6 +208,13 @@ pub fn own_keys(format: &str, version: &str) -> bool {
     kernel(format, version).is_some_and(|k| k.own_keys())
 }
 
+/// Whether a file of this format, of the stat `then` when it was read, may
+/// only have grown since (`Kernel::grows`): its patches are looked for by
+/// their keys.
+pub fn grown(format: &str, version: &str, then: Stat, now: Stat) -> bool {
+    now.size > then.size && kernel(format, version).is_some_and(|k| k.grows())
+}
+
 /// A file a fill reads, opened at most once each way while it is held: as
 /// bytes, for plain reads by the offsets its sources record, with its stat
 /// then; and parsed, for its kernel, once it parses.
@@ -244,10 +244,11 @@ const SWAPPED: &str = "though its size and time are the same, so a spool's `upda
                        find it changed; set its time to now, then update the spool";
 
 /// Why a kernel did not read a stored array: its file could not be opened,
-/// or the kernel declined it.
+/// has grown and holds it no longer, or the kernel declined it.
 #[derive(Debug)]
 pub enum Failure {
     Io(std::io::Error),
+    Changed(crate::error::Error),
     Declined(String),
 }
 
@@ -478,7 +479,9 @@ impl Natives {
         let parsed = |out: &mut [u8]| -> std::result::Result<(), Failure> {
             let file = self.file(path)?;
             // the file a patch's metadata were read from, or none
-            if stored.stat.is_some_and(|s| s != file.stat) {
+            let (format, version) = (&stored.format, &stored.version);
+            let since = stored.stat.filter(|&then| then != file.stat);
+            if since.is_some_and(|then| !grown(format, version, then, file.stat)) {
                 return Err(Failure::Declined(CHANGED.into()));
             }
             let read = kernel.read(&file, &stored.key, &windows, &stored.dtype, out);
@@ -489,7 +492,10 @@ impl Natives {
                 if let Some(files) = &self.files {
                     files.let_go(&file);
                 }
-                Failure::Declined(why.0)
+                match since {
+                    Some(_) => Failure::Changed(changed(path.display(), Some(file.stat))),
+                    None => Failure::Declined(why.0),
+                }
             })
         };
         if !self.plain(stored, &windows, &extent, out) {

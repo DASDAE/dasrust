@@ -107,6 +107,12 @@ Units whose exponent the six-digit format would round are spelled term by term, 
 
 Test: `tests/core/test_deviations.py::TestUnits::test_rounded_exponents_keep_their_order`.
 
+### The units of a string are not hashed at each use
+
+dascore hashes the quantity of a unit string at each use, for which pint converts it to base units. dasrust hashes it when the string is first read, and once more where coordinates are joined. So a warning of that conversion comes for the first coordinate, not for each: `10000 dB` warns of an overflow once. An error comes each time, as in dascore, but not for a string that was hashed before the default system of dascore's registry was changed (`m**200`, then `cgs`). Two coordinates of the same units without a value (`nan dB`) can be joined, which dascore refuses.
+
+Test: `tests/core/test_deviations.py::TestUnits::test_a_string_is_hashed_once`.
+
 ## Coordinate managers
 
 ### A blank's `Fraction` step survives the manager
@@ -156,6 +162,12 @@ Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_patch_function_ha
 ## The Rust API
 
 The `dasrust` crate (`docs/design/rust-api.md`) gives dascore's answers to a Rust caller; these are where it does not.
+
+### Refusals name what the Rust API has
+
+Where a message of dascore's names a Python function or argument, another library, or something inside dascore, the Rust API says the same in plain words, with what to do there, and shows a time as it reads, not as the call that makes it. dascore says of a short record that "The length of the input vector x must be greater than padlen, which is 27."; the Rust API says "time has 27 samples, and the filter needs at least 28. Use a longer record or fewer corners, or turn zerophase off." (#114). Of a source that is not there, `correlate` names the dimension and where it ends. The kind stays that of dascore's exception, but where `differentiate` has so few samples along uneven labels that dascore raises an `IndexError`: there it is `Kind::Value`, as along even labels. Of two faults in one call it may name the one that dascore does not. The Python package keeps dascore's words.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`, by the parts of such messages beside parts of dascore's that `OWN_WORDS` in `tests/rust_api/test_patch.py` holds; `tests/rust_api/test_process.py::TestAsDascore::test_refusals_name_the_method`, `test_a_gap_is_not_crossed`, `test_a_window_of_too_few_samples` and `test_refusals_name_the_limits`; `tests/rust_api/test_process.py::TestCalculus::test_too_few_samples`.
 
 ### `update_attrs` takes values unvalidated
 
@@ -249,15 +261,15 @@ Tests: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges
 
 ### A spool's selectors are judged at select
 
-`Spool::select` refuses a selector dascore refuses, with its class and message (which shows an array as `an array`), when it selects. dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
+`Spool::select` refuses a selector that dascore refuses, and does so when it selects; the kind is that of dascore's exception, but for a list (the next entry). dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_select`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
-### A spool takes labels on a coordinate of no text as a list
+### A spool takes no list on a coordinate of no text
 
-dascore reads a list on a spool's coordinate as a range's ends: one of other than two items is a `ParameterError` (`Coordinate range for 'channel' must be a length 2 sequence.`), which the Rust spool gives too, for `Query::In` and a list value alike. A list of two, which dascore selects by, as `[0, 1]` selects as `(0, 1)`, is refused here as membership (`InvalidSpoolQueryError`): a range is a `Range`. A set, which dascore refuses as membership, is the Rust API's `Query::In` as a list is, so one of other than two labels is the `ParameterError`.
+dascore reads a list on a spool's coordinate as a range's ends: `[0, 1]` selects as `(0, 1)`, and a list of other than two items is a `ParameterError`. A Rust spool refuses every list there, as both refuse a set (`Kind::InvalidSpoolQuery`): a range is a `Range`.
 
-Test: `tests/rust_api/test_spool.py::TestDeviations::test_two_items_on_a_coordinate_are_no_range` and `test_a_set_on_a_coordinate_is_a_list`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_items_on_a_coordinate_are_no_range`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
 ### Text follows one glob rule
 
@@ -351,6 +363,12 @@ Tests: `tests/rust_api/test_merge.py::TestAligned::test_seeded`; `tests/rust_api
 
 Tests: `tests/rust_api/test_concatenate.py::TestDeviations`.
 
+### A concatenation keeps what an inverse transform needs
+
+`dft` pads the samples, and notes beside the spectrum which there were, for `idft` to take the padding off. dascore's `concatenate` drops all such notes, so the inverse of padded spectra joined along `distance` ends with samples that are padding. `Spool::concatenate` keeps those that every member holds alike, as `merge` does in both, and the inverse has the samples there were. Where the members' notes differ they are dropped, as in dascore, and so is every coordinate along `distance` whose name begins with `_`. dascore's history names `drop_private_coords()` where it drops one of the first member's; the Rust API's does not.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_padded_spectra_joined`; `tests/rust_api/test_process.py::TestAsDascore::test_spectra_of_other_padding_joined`; `tests/rust_api/test_concatenate.py::TestAsPython::test_private_labels_along_the_dimension`.
+
 ### A window of single samples runs down a descending dimension
 
 A patch of one sample states no step, so where such patches join others down a descending dimension, the direction is the whole stretch's alone. dascore joins the samples of a window that holds only single ones from the lowest label up and puts the descending labels over them (DASDAE/dascore#1843): `distance` of `[4, 3]`, `[2]` and `[1]` in windows of 2 gives the second window the labels `[2, 1]` and the samples of `[1, 2]`, those of a coordinate along the dimension too. The Python package and the Rust API join them down as the grid runs, the first member's attrs and history that of the top label; such a window's data id is not dascore's. Where a member of the window states its step, or no length is given, all three give the same attrs.
@@ -413,7 +431,7 @@ Test: `tests/rust_api/test_merge.py::TestDeviations::test_differing_histories_me
 
 ### On the Rust API's lazy backend every method waits
 
-dascore's lazy backends record the steps their engine can run and refuse the rest (`LazyOperationError`), or read the data for them under `numpy_fallback`; `lazy[dasrust]` records steps on float data and computes at the call on others, integers among them. On the Rust API's `Backend::Lazy` every method waits, whatever the dtype. What only the samples tell a method to refuse is given when they are first used, as `Error::Step`, which names the method beside dascore's class and message.
+dascore's lazy backends record the steps their engine can run and refuse the rest (`LazyOperationError`), or read the data for them under `numpy_fallback`; `lazy[dasrust]` records steps on float data, and on whole numbers those of `pass_filter`, `notch_filter`, `detrend`, `demean`, `standardize`, `normalize`, `taper`, `decimate`, `differentiate`, `velocity_to_strain_rate`, `integrate`, `envelope`, `mean` and `std` that it plans itself and that make float64 of them. dascore's numpy kernel runs the first of them when the data are asked for, and warns then; the engine runs the rest, but for a step it declines, as of data with NaN. Other steps on whole numbers are computed at the call. On the Rust API's `Backend::Lazy` every method waits, whatever the dtype. What only the samples tell a method to refuse is given when they are first used, as `Error::Step`, which names the method beside dascore's class and message.
 
 `set_backend` follows from it. A patch in memory set to a lazy backend stays on numpy in dascore, and its methods compute at the call; here they wait, as those of any other patch do. A patch whose samples wait, set back to a backend in memory, is computed by dascore's `set_backend`; here they go on waiting, and only the methods called after it compute at the call. `load` computes in both.
 
@@ -455,6 +473,12 @@ Tests: `tests/rust_api/test_process.py::TestTaper::test_windows_are_scipys`; `te
 
 Tests: `tests/rust_api/test_process.py::TestCalculus::test_text_labels`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
+### Uneven whole numbers are counted from the first
+
+`Patch::differentiate` and `integrate` count uneven labels that are whole numbers from the first one, so what lies between them is exact while the labels span less than 2**53. dascore makes each label a float64 first, which past 2**53 rounds the distances between them, or makes them zero: ones at the labels 2**62 + 1, + 2 and + 4 integrate to 3 here, and to 0 in dascore (#121).
+
+Test: `tests/rust_api/test_process.py::TestCalculus::test_uneven_whole_labels`.
+
 ### A definite integral's label is the mean of whole numbers and coarse times too
 
 A definite integral of `Patch::integrate` leaves its dimension one label, the mean of those it had. Along a dimension of integers dascore casts the mean to their dtype, which cuts it to an integer towards zero: 0 to 3 give 1, not 1.5 (#34). The Rust API takes the mean exactly. A whole number stays of the dimension's dtype, as in dascore, and any other is a float64. A whole mean past 2**53 is exact too, where numpy's sum in float64 is rounded; any other is the float64 nearest to it. The labels before, in `pre_integrate_{dim}_min` and `_max`, are of the dimension's dtype in both.
@@ -462,6 +486,12 @@ A definite integral of `Patch::integrate` leaves its dimension one label, the me
 Along times in a unit coarser than nanoseconds dascore cuts the mean to that unit: 0 to 3 s give 1 s. The Rust API gives it in nanoseconds (1.5 s) where it lies between two ticks and nanoseconds hold it, and in the times' own unit where it is a tick. The mean of times in nanoseconds is taken in float64 in both, so for dates of today it can be some 100 ns off.
 
 Tests: `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_whole_labels`; `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_coarse_times`; `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_many_coarse_times`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
+### A taper of no length changes nothing
+
+A length of 0 leaves its end of the dimension as it is in `Patch::taper` (#114). dascore refuses one at both ends or at the last, `Total taper lengths exceed total dim length`, and at the first alone it sets the first sample to zero.
+
+Test: `tests/rust_api/test_process.py::TestTaper::test_a_length_of_zero`.
 
 ### A taper refuses labels in no order
 
@@ -483,8 +513,6 @@ Test: `tests/rust_api/test_process.py::TestTaper::test_shuffled_labels`.
 By the weights, the two are within 5 epsilons of float32 times the root of their number (20 times the factor, and one).
 
 scipy pads the weights with zeros, so one sample of its result may read a sample by a weight of zero, and is NaN where that one is NaN or infinite. The Rust API sums only the weights there are, so such a sample is the sum of the others.
-
-Where the filter cannot run, as on a trace too short for it, the error (`Kind::FilterValue`) says so in the Rust API's words, not scipy's. So does the one of `stalta` for one window with units and one without.
 
 Tests: `tests/rust_api/test_process.py::TestDecimate::test_scipys_designs`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestDecimate::test_single_samples_are_filtered_in_float64`; `tests/rust_api/test_process.py::TestDecimate::test_a_missing_sample_reaches_its_weights`.
 
@@ -601,7 +629,9 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_rates_of_no_whole_na
 
 A spectrum whose number of frequencies is not that of its samples' transform is refused by its own message (`Kind::CoordData`): dascore transforms it and then refuses the result's shape or, where the labels left begin at zero, takes the frequencies missing at the end as zeros. A transform that would name a dimension as another is named is refused too, such as `dft` and `stft` along `time`, and `idft` along `ft_time`, of the patch with both that dascore's `stft` gives: dascore gives a patch with two dimensions of one name. So is a dimension named twice (`Kind::Parameter`), where dascore refuses the result's coordinates.
 
-Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestAsDascore::test_a_dimension_named_twice`.
+A spectrum reversed is refused (`Kind::CoordData`), the whole one, a one-sided one, or the half below zero, which then begins at zero: its frequencies run the other way than `dft` gives them. Of the whole spectrum of an odd number of samples dascore gives the samples in another order: 0, 6, 5, 4, 3, 2, 1 for those from 0 to 6.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestAsDascore::test_a_dimension_named_twice`; `tests/rust_api/test_process.py::TestAsDascore::test_a_reversed_spectrum`.
 
 ### `stalta` sums its windows in float64
 
@@ -832,7 +862,9 @@ Test: `tests/io/test_rows.py::TestDroppedValueSaidOnce`.
 
 ### A member made from its index row describes its file as indexed
 
-A member made from its index row (as above) states what the index read from its file, where dascore's read opens the file each time. Only the stat tells a changed file, as for every lazy read (DAS files are written once; decided 2026-11-24): a file rewritten in place keeping its size, its mtime set back, hands out what its row states until an update reads it again. A file rewritten in place at the same size within one tick of the file system's clock is not seen to have changed (#124).
+A member made from its index row (as above) states what the index read from its file, where dascore's read opens the file each time. Only the stat tells a changed file, as for every lazy read (DAS files are written once; decided 2026-11-24): a file rewritten in place keeping its size, its mtime set back, hands out what its row states until an update reads it again. A same-size rewrite can leave the modification time unchanged. An index or a lazy patch may then describe the old file while reading the new samples. Load the patch before rewriting its file. A fresh `read` sees the rewrite; `update()` needs a change in size or modification time (#124, #38).
+
+After a directory moves with its index, `get_contents()` still lists ids made from the old paths, also after `update()`; the patches have the new ones. Building the index again brings them together (#94).
 
 Test: `tests/io/test_rows.py::TestRewrittenInPlace`.
 
@@ -1075,11 +1107,11 @@ A load the kernel fails, as of a record that does not unpack, is not asked of da
 
 Tests: `tests/io/test_mseed.py::TestRecordings` (against ObsPy's traces, and against dascore's patches joined by `chunk`), `::TestDrift`, `::TestKeys` and `::TestRandom`. The other tests compare keys and ids with those of a dascore that writes the sample type and the step after its keys (`tests/conftest.py`).
 
-### A MiniSEED 2 file may lack a station or a network, and have codes in lower case
+### A MiniSEED 2 file may have blank codes or any printable ones, and a first record without samples
 
-dascore takes a file for MiniSEED 2 where its first record has a station and a network, and a channel or none, all in upper case. SEED pads a code that is absent with spaces, and files of synthetic data, of a temporary network or converted from another format often have no network, so dascore's `read` of one raises `UnknownFiberFormatError`, though its reader reads the file when told its format and version, and an index of a directory leaves the file out. dasrust's detector takes a blank station or network as dascore's takes a blank channel, the rest of the header judged as before, and the codes are read empty. It takes codes in lower case too, as temporary stations and synthetic data have them: `write_mseed` writes them, and they are read as the file holds them. MiniSEED is told by its first 48 bytes, whatever the file is called: a reader of dascore's with no detector here is not asked of a file that has a MiniSEED header, which none of them claims. An index under a stated snap or with a client, and the functions of `dasrust.io`, are dascore's, and refuse the file as before. An index that left one out takes it at `update(retry_unreadable=True)`.
+dascore takes a file for MiniSEED 2 where its first record has samples, a station and a network, and a channel or none, all of letters in upper case and digits. SEED pads a code that is absent with spaces, and files of synthetic data, of a temporary network or converted from another format often have no network, so dascore's `read` of one raises `UnknownFiberFormatError`, though its reader reads the file when told its format and version, and an index of a directory leaves the file out. dasrust's detector takes a blank station or network as dascore's takes a blank channel, the rest of the header judged as before, and the codes are read empty. It takes codes in lower case too, as temporary stations and synthetic data have them: `write_mseed` writes them, and they are read as the file holds them; and any other printable character, as in a station `B-12`. The first record may hold no samples, only blockettes, as records later in the file may; a file of nothing else has no patches. MiniSEED is told by its first 48 bytes, whatever the file is called: a reader of dascore's with no detector here is not asked of a file that has a MiniSEED header, which none of them claims. An index under a stated snap or with a client, and the functions of `dasrust.io`, are dascore's, and refuse the file as before. An index that left one out takes it at `update(retry_unreadable=True)`.
 
-Tests: `tests/io/test_mseed.py::TestWritten::test_codes_of_no_detector` and `test_no_other_reader_claims_one`, `tests/io/test_detect_bytes.py` (`test_registry_files_taken`: no other example file is taken for MiniSEED), `tests/rust_api/test_write.py::TestMseed::test_blank_codes` and `test_lower_case`.
+Tests: `tests/io/test_mseed.py::TestWritten::test_codes_of_no_detector`, `test_first_record_without_samples` and `test_no_other_reader_claims_one`, `tests/io/test_detect_bytes.py` (`test_registry_files_taken`: no other example file is taken for MiniSEED), `tests/rust_api/test_write.py::TestMseed::test_blank_codes` and `test_lower_case`.
 
 ### A MiniSEED channel in an encoding that is not read is left out
 

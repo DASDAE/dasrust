@@ -496,19 +496,12 @@ fn selectors_are_refused_at_select_as_dascore_refuses_them() {
     // a coordinate of no text takes a range only
     let (kind, message) = refusal(spool.select(&[("time", Query::Glob("HH*".into()))]));
     assert_eq!(kind, Kind::InvalidSpoolQuery);
-    assert!(message.ends_with("Got 'HH*'."), "{message}");
-    // labels, which dascore takes as a list, a range's two ends
-    let (kind, message) = refusal(spool.select(&[("time", Query::In(vec!["0".into()]))]));
-    assert_eq!(kind, Kind::Parameter);
-    assert_eq!(
-        message,
-        "Coordinate range for 'time' must be a length 2 sequence."
-    );
-    let two = Query::In(vec!["0".into(), "1".into()]);
-    assert_eq!(
-        refusal(spool.select(&[("time", two)])).0,
-        Kind::InvalidSpoolQuery
-    );
+    assert!(message.contains("along 'time' by 'HH*'."), "{message}");
+    // nor labels, however many, of which dascore takes two as a range's ends
+    for labels in [vec!["0".into()], vec!["0".into(), "1".into()]] {
+        let (kind, _) = refusal(spool.select(&[("time", Query::In(labels))]));
+        assert_eq!(kind, Kind::InvalidSpoolQuery);
+    }
     let open = Range::new(End::Open, End::Open);
     let (kind, message) = refusal(spool.select(&[("station", open.into())]));
     assert_eq!(kind, Kind::InvalidSpoolQuery);
@@ -520,7 +513,7 @@ fn selectors_are_refused_at_select_as_dascore_refuses_them() {
     assert_eq!(kind, Kind::InvalidSpoolQuery);
     assert_eq!(
         message,
-        "samples=True selections are coordinate-only; got attrs ['station']."
+        "Samples are selected along coordinates alone; got attrs ['station']."
     );
     let (kind, _) = refusal(spool.iselect(&[("time", Samples::At(3))]));
     assert_eq!(kind, Kind::InvalidSpoolQuery);

@@ -19,7 +19,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
-use super::format::{Detected, Orders, detect, local_file, open, unknown};
+use super::format::{Detected, Orders, detect, local_file, local_path, open, unknown};
 use super::{eligible, kernel_io, meta, natives, switch};
 use crate::convert::dtype_in;
 
@@ -33,10 +33,12 @@ type Opened = (Py<PyAny>, Option<PathBuf>, Option<Arc<File>>);
 /// The local file a resource manager holds a path of; None for an open
 /// resource, which is dascore's to read as it is.
 fn path_of(manager: &Bound<'_, PyAny>) -> PyResult<Option<PathBuf>> {
-    let py = manager.py();
+    local_file(&source_of(manager)?)
+}
+
+fn source_of<'py>(manager: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let source = manager.getattr("source")?;
-    let source = python!(py, "dasrust._borrowed", "resolve_example_uri")?.call1((source,))?;
-    local_file(&source)
+    python!(manager.py(), "dasrust._borrowed", "resolve_example_uri")?.call1((source,))
 }
 
 /// The file a manager holds, opened natively once for every question
@@ -145,7 +147,17 @@ fn reader_prepare<'py>(
         return Ok(None);
     }
     let Some(file) = file_of(manager)? else {
-        return Ok(None);
+        // dascore's miniSEED reader asks for pymseed before it opens the file
+        if fiber_io.getattr("name")?.extract::<String>()? != "MSEED" {
+            return Ok(None);
+        }
+        return match local_path(&source_of(manager)?)? {
+            Some(path) if matches!(path.try_exists(), Ok(false)) => {
+                let why = (2, "No such file or directory", path);
+                Err(pyo3::exceptions::PyFileNotFoundError::new_err(why))
+            }
+            _ => Ok(None),
+        };
     };
     let keys: HashSet<String> = keys
         .try_iter()?

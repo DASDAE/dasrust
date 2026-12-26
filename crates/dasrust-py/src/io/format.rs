@@ -13,18 +13,22 @@ use pyo3::types::{PyDict, PyTuple};
 
 use super::{eligible, switch};
 
-/// The local regular file a path names, after an examples:// name
-/// resolves; None for anything else (a directory, a remote path, an open
-/// resource), which dascore reads.
-pub fn local_file(path: &Bound<'_, PyAny>) -> PyResult<Option<PathBuf>> {
+/// The local path a path names, after an examples:// name resolves; None
+/// for a remote path or an open resource.
+pub fn local_path(path: &Bound<'_, PyAny>) -> PyResult<Option<PathBuf>> {
     let py = path.py();
     let text = py.import("builtins")?.getattr("str")?;
     let path_like = path.is_instance(&text)? || path.hasattr("__fspath__")?;
     if !path_like || !crate::helpers::is_local_path(path)? {
         return Ok(None);
     }
-    let local: PathBuf = crate::helpers::coerce_to_local_path(path)?.extract()?;
-    Ok(local.is_file().then_some(local))
+    Ok(Some(crate::helpers::coerce_to_local_path(path)?.extract()?))
+}
+
+/// The local regular file a path names; None for anything else (a
+/// directory, a remote path, an open resource), which dascore reads.
+pub fn local_file(path: &Bound<'_, PyAny>) -> PyResult<Option<PathBuf>> {
+    Ok(local_path(path)?.filter(|local| local.is_file()))
 }
 
 /// A file opened natively, or None where it is dascore's to open: an HDF5

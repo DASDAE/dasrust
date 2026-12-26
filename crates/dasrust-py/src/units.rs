@@ -49,6 +49,31 @@ pub fn hold(py: Python<'_>, units: &Arc<str>, quantity: Py<PyAny>) {
         .insert(key(units), (Arc::downgrade(units), quantity));
 }
 
+/// The quantities dascore keeps for unit strings that pint has hashed, by
+/// address. pint converts a quantity to base units to hash it, which is
+/// slow, and the files of a directory name the same few units.
+static HASHED: Mutex<FxHashMap<usize, Py<PyAny>>> =
+    Mutex::new(FxHashMap::with_hasher(rustc_hash::FxBuildHasher));
+
+/// Whether pint has hashed this very quantity, read of a string.
+pub fn known(py: Python<'_>, quantity: &Bound<'_, PyAny>) -> bool {
+    let hashed = HASHED
+        .lock_py_attached(py)
+        .unwrap_or_else(PoisonError::into_inner);
+    hashed.contains_key(&(quantity.as_ptr() as usize))
+}
+
+/// Keep a quantity read of a string as one that pint has hashed.
+pub fn know(py: Python<'_>, quantity: &Bound<'_, PyAny>) {
+    let mut hashed = HASHED
+        .lock_py_attached(py)
+        .unwrap_or_else(PoisonError::into_inner);
+    let kept = || quantity.clone().unbind();
+    hashed
+        .entry(quantity.as_ptr() as usize)
+        .or_insert_with(kept);
+}
+
 /// The quantity held for a coordinate's unit string.
 pub fn held<'py>(py: Python<'py>, units: &Arc<str>) -> Option<Bound<'py, PyAny>> {
     let table = HELD

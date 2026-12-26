@@ -358,8 +358,8 @@ fn unequal(name: &str, dimension: bool) -> Error {
              conflict policy can merge the coordinate managers."
         ),
         false => format!(
-            "Non merging coordinates {name} are not equal. Coordinate managers cannot be \
-             merged. Try using spool.chunk with conflict='drop'."
+            "Non merging coordinates {name} are not equal. Drop them first, or merge under the \
+             conflict policy \"drop\"."
         ),
     };
     CoreError::text(Kind::CoordMerge, message).into()

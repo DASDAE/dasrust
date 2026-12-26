@@ -10,13 +10,14 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 
 use arrow_buffer::Buffer;
 
 use super::decline::{Decline, Result};
 #[cfg(feature = "hdf5")]
 use super::h5::open::Structure;
-use super::held::Parses;
+use super::held::{Parses, settled};
 use crate::lazy::source::{Identity, Stat, identity_of_open, stat_of};
 
 /// The bytes every HDF5 file starts with, at offset 0 or past a userblock.
@@ -76,6 +77,8 @@ pub struct File {
     /// The file opened, told from another of its stat; None where the
     /// platform states none.
     pub identity: Option<Identity>,
+    /// Whether a write since it was opened shows by its time (`settled`).
+    pub(super) settled: bool,
     raw: Raw,
     pub(super) h5: Option<Structure>,
     canonical: OnceLock<String>,
@@ -92,17 +95,27 @@ impl File {
     /// None where it finds one past a userblock (h5py opens that file, so
     /// it is dascore's), or the file cannot be opened.
     pub fn open(path: &Path) -> Result<Option<File>> {
+        File::open_at(path, SystemTime::now)
+    }
+
+    /// `open`, at this time by the system's clock, asked once there is a
+    /// file: WebAssembly in a browser has neither.
+    pub(super) fn open_at(path: &Path, now: impl FnOnce() -> SystemTime) -> Result<Option<File>> {
         let before = stat_of(path);
         let Ok(raw) = std::fs::File::open(path) else {
             return Ok(None);
         };
+        let now = now();
         let stat = before.unwrap_or_default();
         let identity = identity_of_open(&raw);
         let file = File::of(path, Raw::Disk(raw), stat, identity)?;
         if file.is_some() && (before.is_none() || before != stat_of(path)) {
             return Err(Decline::new("changed while opened"));
         }
-        Ok(file)
+        Ok(file.map(|file| File {
+            settled: settled(stat, identity, now),
+            ..file
+        }))
     }
 
     /// The file these bytes are, under a name that is no path to it: opened
@@ -126,6 +139,7 @@ impl File {
             path: path.to_path_buf(),
             stat,
             identity,
+            settled: true,
             raw,
             h5,
             canonical: OnceLock::new(),

@@ -292,7 +292,9 @@ mod tests {
             file.set_modified(at).unwrap();
             assert_eq!(stat_of(&path), Some(stat));
         };
-        // the same file written in place, its time put back
+        // the same file written in place, its time put back, once the file
+        // system's clock has moved, whose tick is some milliseconds
+        std::thread::sleep(Duration::from_millis(50));
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         std::io::Write::write_all(&mut &file, &[0x11; 34]).unwrap();
         as_found(&file);

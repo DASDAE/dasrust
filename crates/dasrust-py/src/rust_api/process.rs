@@ -126,7 +126,7 @@ fn pending(patch: &Patch) -> dasrust::Result<Patch> {
 /// What only the samples tell a method to refuse, so that a lazy patch's
 /// waits until they are made.
 const TOLD_BY_SAMPLES: [&str; 2] = [
-    "array must not contain infs or NaNs",
+    "detrend fits no line to an infinite sample.",
     "The sum of a window is past float64.",
 ];
 

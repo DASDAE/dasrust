@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import weakref
 from pathlib import Path
 
@@ -58,6 +59,16 @@ def pushed(seconds, keep=100, **kwargs):
     for item in packets(seconds, **kwargs):
         stream.push(item)
     return stream
+
+
+def let_go(arrays):
+    """Whether none is held any more, soon after: a thread may be the last to."""
+    for _ in range(100):
+        gc.collect()
+        if all(array() is None for array in arrays):
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def assert_equal(made, expected):
@@ -118,6 +129,12 @@ class TestPackets:
         expected = dc.spool(packets(range(10), unit=unit)).chunk(time=None)
         assert_equal(stream.spool(), expected)
         assert stream.spool()[0].get_coord("time").dtype == f"M8[{unit}]"
+
+    @pytest.mark.parametrize("off, stretches", [(0.015, 1), (0.025, 2)])
+    def test_a_clock_that_jumps(self, off, stretches):
+        """A packet more than a fifth of a step early or late begins a stretch."""
+        for start in (1 - off, 1 + off):
+            assert len(pushed([0, start]).spool()) == stretches
 
     def test_quantities_are_text(self):
         """An attr's quantity comes out as the Arrow format's reader gives it."""
@@ -281,14 +298,73 @@ class TestEnd:
 
         with pytest.raises(ConnectionError):
             run()
-        gc.collect()
-        assert [array() is None for array in arrays] == [True] * 10
+        assert len(arrays) == 10 and let_go(arrays)
+
+    def test_an_error_no_one_asks_for_holds_no_data(self):
+        """Nor does the stream that it ended, where `map` called what failed."""
+        arrays, failed = [], threading.Event()
+
+        def decode(second):
+            if second == 10:
+                failed.set()
+                raise ConnectionError("the cable is cut")
+            item = packet(second)
+            arrays.append(weakref.ref(item.data))
+            return item
+
+        stream = dc.stream(map(decode, range(11)), keep=60)
+        assert failed.wait(10)
+        del stream
+        assert len(arrays) == 10 and let_go(arrays)
+
+    def test_a_source_is_opened_once(self):
+        """One that connects in `__iter__`, say."""
+        opened = []
+
+        class Source:
+            def __iter__(self):
+                opened.append(self)
+                return self
+
+            def __next__(self):
+                raise StopIteration
+
+        with dc.stream(Source(), keep=60) as stream:
+            assert not list(stream.windows(1))
+        assert len(opened) == 1
+
+    def test_a_source_that_ends_last_holds_no_data(self):
+        """The thread that reads a source lets go of a closed stream's data."""
+        arrays, read, end = [], threading.Event(), threading.Event()
+
+        def source():
+            for item in packets(range(10)):
+                arrays.append(weakref.ref(item.data))
+                yield item
+            del item
+            read.set()
+            end.wait(10)
+
+        stream = dc.stream(source(), keep=60)
+        assert read.wait(10)
+        stream.close()
+        del stream
+        end.set()
+        assert len(arrays) == 10 and let_go(arrays)
 
     def test_close_does_not_wait_for_a_source(self):
         """A source that never gives a thing keeps no one waiting."""
-        never = threading.Event()
-        with dc.stream(iter(never.wait, True), keep=60) as stream:
-            pass
+        asked, never = threading.Event(), threading.Event()
+
+        def source():
+            asked.set()
+            never.wait(10)
+            yield from ()
+
+        with dc.stream(source(), keep=60) as stream:
+            assert asked.wait(10)
+            start = time.monotonic()
+        assert time.monotonic() - start < 5
         with pytest.raises(ParameterError, match="closed"):
             stream.push(packet(0))
         never.set()
@@ -300,6 +376,42 @@ class TestEnd:
                 with pytest.raises(TypeError):
                     list(stream.windows(5))
                 1 / 0
+
+    @pytest.mark.parametrize("closed", [True, False])
+    def test_a_program_ends_while_its_source_waits(self, closed):
+        """Also where the source wakes as the interpreter ends."""
+        code = f"""
+import time
+import dasrust as dc
+def source():
+    while True:
+        time.sleep(0.001)
+        yield dc.get_example_patch()
+stream = dc.stream(source(), keep=60)
+while not len(stream.spool()):
+    time.sleep(0.01)
+if {closed}:
+    stream.close()
+"""
+        programs = [subprocess.Popen([sys.executable, "-c", code]) for _ in range(3)]
+        assert [program.wait(60) for program in programs] == [0, 0, 0]
+
+    def test_a_program_ends_with_packets_not_saved(self, tmp_path):
+        """What had come is written as it ends."""
+        code = f"""
+import time
+import dasrust as dc
+def source():
+    yield dc.get_example_patch()
+    time.sleep(60)
+stream = dc.stream(source(), keep=600)
+stream.save({str(tmp_path)!r}, time=60)
+while not len(stream.spool()):
+    time.sleep(0.01)
+"""
+        assert subprocess.run([sys.executable, "-c", code], timeout=60).returncode == 0
+        (saved,) = dc.spool(tmp_path).update()
+        np.testing.assert_array_equal(saved.data, dc.get_example_patch().data)
 
 
 class TestSave:
@@ -329,6 +441,12 @@ class TestSave:
             stream.push(dc.Patch(np.arange(20), {"time": coord}, ("time",)))
         (name,) = os.listdir(tmp_path)
         assert name.startswith("2024-01-01T00-00-00_")
+
+    def test_a_folder_that_cannot_be_made(self, tmp_path):
+        """Is named."""
+        (tmp_path / "file").touch()
+        with dc.stream(keep=200) as stream, pytest.raises(OSError, match="file"):
+            stream.save(tmp_path / "file" / "folder")
 
     def test_a_folder_that_fails_ends_the_stream(self, tmp_path):
         """An error of the writer's is raised by the loop and by `close`."""

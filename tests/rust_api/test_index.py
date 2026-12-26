@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 from itertools import pairwise
 from pathlib import Path
 
@@ -29,6 +30,7 @@ import dasrust
 from dasrust import _engine
 from h5edits import edited, replace, set_attr
 from parity import counted
+from rust_api.test_patch import _assert_words
 
 RUST = _engine._rust_api
 INDEX = ".dasrust_index.sqlite3"
@@ -771,6 +773,8 @@ class TestMerge:
             made = RUST.open_spool(root, [], False, maps, after, "iter")["answers"]
             return made, _engine.kernel_parses() - before
 
+        # one changed in the last three seconds is scanned for each window
+        time.sleep(3.1)
         rust, scans = windows()
         assert scans == len(paths)
         python = list(dasrust.spool(root).chunk(time=7.0, keep_partial=True))
@@ -782,6 +786,7 @@ class TestMerge:
         with pytest.raises(dc.exceptions.PatchError, match=r"4\.mseed.*`update\(\)`"):
             windows()
         _rust(root, members=False, update=True)
+        time.sleep(3.1)
         again, scans = windows()
         assert (len(again), scans) == (len(rust), 1)
 
@@ -1281,7 +1286,7 @@ class TestUpdate:
             after = [*after, ("update",)]
             with pytest.raises(dc.exceptions.InvalidSpoolError) as rust:
                 RUST.open_spool(root, steps, False, maps, after)
-            assert str(rust.value) == str(python.value)
+            _assert_words(rust.value, python.value)
         patches = list(_python(root))
         updated = RUST.spool(patches, [], after=[("update",)])[1]
         assert len(updated) == len(patches)

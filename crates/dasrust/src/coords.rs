@@ -137,7 +137,17 @@ pub fn labels<S: AsRef<str>>(labels: &[S]) -> Result<Coord> {
 /// dimension `on` names, or a dimension itself where `on` is None, checked
 /// as dascore checks a manager.
 pub fn manager(dims: &[&str], coords: Vec<(&str, Option<&str>, Coord)>) -> Result<CoordManager> {
+    let mut own = coords.iter().filter(|(_, on, _)| on.is_none());
+    if let Some((name, ..)) = own.find(|(name, ..)| !dims.contains(name)) {
+        return Err(undimensioned(name));
+    }
     Ok(of_coords(coords, dims, MAX_INDEX_RUNS)?)
+}
+
+/// The refusal of labels given as a dimension's under a name that is none.
+pub(crate) fn undimensioned(name: &str) -> Error {
+    let msg = "{} is no dimension, so say along which one its labels lie.";
+    err!(Coord, msg, name).into()
 }
 
 /// Whether two managers are equal, as dascore's `==` compares them: the

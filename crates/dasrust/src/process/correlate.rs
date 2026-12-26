@@ -7,7 +7,7 @@ use dasrust_core::coords::build::{Step, labelled};
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::query::{Next, next_index, next_samples, promoted_dtype};
 use dasrust_core::coords::select::{Bound, compatible, seconds};
-use dasrust_core::error::Kind;
+use dasrust_core::error::{Arg as CoreArg, Kind};
 use dasrust_core::kernels::lags::Lags;
 use dasrust_core::kernels::lanes;
 use dasrust_core::kernels::spectral::{fast_length, transform_length};
@@ -36,7 +36,8 @@ use crate::error::{Error, Result};
 use crate::patch::Patch;
 
 /// The traces `Patch::correlate` correlates all others with, by their
-/// labels along the source dimension or by their positions.
+/// labels along the source dimension, or by their positions where
+/// `Correlate::samples` is set, as it has to be along text (`seed_id`).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Sources {
@@ -110,6 +111,9 @@ impl Patch {
     /// arrival than at the source. What rode the dimension correlated along
     /// is left out.
     ///
+    /// A value is, but for `normalize`, the sum of the products of the samples
+    /// that the two traces share at that lag: float32 of float32 samples, else float64.
+    ///
     /// ```
     /// # use dasrust::{Attrs, Data, Patch, Ratio, exact_time, manager};
     /// use dasrust::Correlate;
@@ -132,16 +136,20 @@ impl Patch {
         options: &Correlate,
     ) -> Result<Patch> {
         let (sources, held) = (sources.into(), self.coords());
-        let stated = stated(&sources)?;
+        let stated = stated(&sources).map_err(|e| match held.coord(dim) {
+            Ok(Coord::Text(_)) => unnumbered(dim),
+            _ => e,
+        })?;
         let given = match (&sources, &stated) {
             (Sources::One(amount), _) => amount.clone().into(),
             (_, Some((labels, _))) => Arg::Labels(labels.clone()),
             (_, None) => Arg::Null,
         };
         if held.dims.len() < 2 {
-            return Err(refused(Kind::Parameter, "must be at least a 2D patch."));
+            let message = "correlate takes a patch of two dimensions or more.";
+            return Err(refused(Kind::Parameter, message));
         }
-        let source_axis = self.one_axis(dim, &given)?;
+        let source_axis = self.one_axis(dim)?;
         let others: Vec<&String> = held.dims.iter().filter(|held| *held != dim).collect();
         let lag = match &options.lag_dim {
             None if others.len() == 1 => others[0],
@@ -157,7 +165,7 @@ impl Patch {
                 why: "a spectrum is correlated with its own sources by dascore alone".into(),
             });
         }
-        even(held, lag, "pad")?;
+        even(held, lag, "correlate")?;
         let axis = held.axis(lag)?;
         let samples = held.coord(lag)?.length()?;
         let length = fast_length((2 * samples).saturating_sub(1));
@@ -258,18 +266,30 @@ fn chosen(
     counted: bool,
 ) -> Result<(Vec<usize>, Coord)> {
     let coord = coords.coord(dim)?;
-    let (sorted, n) = (coord.sorted()?, coord.length()? as i64);
-    // labels in no order are refused before the sources are read
-    next_samples(sorted, n, vec![], false)?;
+    if !coord.sorted()? {
+        let message = format!(
+            "correlate finds its sources along rising labels, and those of {dim} are not. Put \
+             the samples in that order first."
+        );
+        return Err(refused(Kind::Coord, message));
+    }
     let (index, labels, units) = match stated {
         Some((given, units)) if counted => {
             // as numpy casts it, what is no integer out of any bounds
             let cast = |at: f64| if at.is_nan() { i64::MIN } else { at as i64 };
-            let at = given.nums().map(|at| cast(at.as_f64())).collect();
-            (next_samples(sorted, n, at, false)?, given, units)
+            let at: Vec<i64> = given.nums().map(|at| cast(at.as_f64())).collect();
+            let n = coord.length()? as i64;
+            let index = next_samples(true, n, at.clone(), false).map_err(|e| {
+                let mut each = at.iter().zip(given.nums());
+                match each.find(|(at, _)| !(-n..n).contains(at)) {
+                    Some((_, asked)) => sourceless(dim, asked, format!("has {n} samples")),
+                    None => e.into(),
+                }
+            })?;
+            (index, given, units)
         }
         stated => {
-            let coord = numbers(coord, dim)?;
+            let coord = coord.numeric().ok_or_else(|| unnumbered(dim))?;
             let given = stated.map(|(given, _)| given);
             let (index, labels) = labelled_so(coord, dim, sources, given)?;
             (index, labels, coord.units.clone())
@@ -277,6 +297,15 @@ fn chosen(
     };
     let labels = labelled(&labels, units, MAX_INDEX_RUNS)?;
     Ok((index.into_iter().map(|at| at as usize).collect(), labels))
+}
+
+/// The refusal of sources by their labels along text.
+fn unnumbered(dim: &str) -> Error {
+    let message = format!(
+        "The labels of {dim} are text, along which correlate takes its sources by their \
+         positions: a number or `Labels::Int`, with `samples(true)`."
+    );
+    refused(Kind::Type, message)
 }
 
 fn stated(sources: &Sources) -> Result<Stated> {
@@ -325,8 +354,29 @@ fn labelled_so(
         values.push(compatible(coord, Bound::Value(value), false)?.unwrap_or(value));
     }
     let labels = Column::from_nums(&promoted_dtype(&values), values.iter().copied());
-    let index = next_index(coord, Next::Values(values), false, false)?;
+    let (low, high) = (coord.min()?, coord.max()?);
+    let index = next_index(coord, Next::Values(values.clone()), false, false);
+    let index = index.map_err(|e| match e.kind {
+        Kind::Type => {
+            let message = format!("{dim} holds numbers, and a time finds no source in it.");
+            refused(Kind::Type, message)
+        }
+        _ => match values.iter().find(|x| !(x.ge(low) && x.le(high))) {
+            Some(asked) => {
+                let ends = [low, high].map(|end| CoreArg::Num(end).text(false));
+                sourceless(dim, *asked, format!("runs from {} to {}", ends[0], ends[1]))
+            }
+            None => e.into(),
+        },
+    })?;
     Ok((index, labels.expect("labels of one dtype")))
+}
+
+/// The refusal of a source that is not along its dimension.
+fn sourceless(dim: &str, asked: Num, reach: String) -> Error {
+    let asked = CoreArg::Num(asked).text(false);
+    let message = format!("correlate finds no source at {asked}: {dim} {reach}.");
+    refused(Kind::Value, message)
 }
 
 /// A source along times as a time of their kind, a plain number in seconds,

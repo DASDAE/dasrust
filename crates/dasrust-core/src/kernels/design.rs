@@ -47,16 +47,13 @@ pub fn butterworth(order: usize, band: Band) -> Result<Vec<[f64; 5]>> {
         Band::Above(low) => [low, low],
         Band::Between(low, high) => [low, high],
     };
-    if corners.iter().any(|&w| w <= 0.0) {
-        let msg = "filter critical frequencies must be greater than 0";
-        return Err(err!(Value, msg));
-    }
-    if corners.iter().any(|&w| w.is_nan() || w >= 1.0) {
-        let msg = "Digital filter critical frequencies must be 0 < Wn < 1";
+    if !corners.iter().all(|&w| 0.0 < w && w < 1.0) {
+        let msg = "The limits of a filter must lie above 0 and below half the sampling rate.";
         return Err(err!(Value, msg));
     }
     if matches!(band, Band::Between(low, high) if low >= high) {
-        return Err(err!(Value, "Wn[0] must be less than Wn[1]"));
+        let msg = "The low limit of a filter must be below the high one.";
+        return Err(err!(Value, msg));
     }
     if order == 0 {
         // no pole and no zero: the samples as they are
@@ -263,10 +260,12 @@ fn least<T>(values: &[T], of: impl Fn(&T) -> f64) -> Option<(usize, f64)> {
 /// behind them, so that `quality` is the notch over its width at half power.
 pub fn notch(at: f64, quality: f64) -> Result<[f64; 5]> {
     if !(0.0..=1.0).contains(&at) && !at.is_nan() {
-        return Err(err!(Value, "w0 should be such that 0 < w0 < 1"));
+        let msg = "The frequency of a notch must lie above 0 and no higher than half the \
+                   sampling rate.";
+        return Err(err!(Value, msg));
     }
     if quality == 0.0 {
-        return Err(err!(ZeroDivision, "division by zero"));
+        return Err(err!(ZeroDivision, "The q of a notch must not be 0."));
     }
     let width = at / quality * PI;
     let gain = 1.0 / (1.0 + (width / 2.0).tan());
@@ -464,11 +463,11 @@ mod tests {
     #[test]
     fn what_is_not_designed_is_refused() {
         let refused = |order, band| butterworth(order, band).unwrap_err().message();
-        assert!(refused(4, Band::Above(0.0)).contains("greater than 0"));
-        assert!(refused(4, Band::Between(0.5, 1.0)).contains("0 < Wn < 1"));
-        assert!(refused(4, Band::Below(f64::NAN)).contains("0 < Wn < 1"));
-        assert!(refused(2, Band::Between(0.6, 0.2)).contains("must be less than"));
-        assert!(refused(2, Band::Between(0.3, 0.3)).contains("must be less than"));
+        assert!(refused(4, Band::Above(0.0)).contains("must lie above 0"));
+        assert!(refused(4, Band::Between(0.5, 1.0)).contains("must lie above 0"));
+        assert!(refused(4, Band::Below(f64::NAN)).contains("must lie above 0"));
+        assert!(refused(2, Band::Between(0.6, 0.2)).contains("below the high one"));
+        assert!(refused(2, Band::Between(0.3, 0.3)).contains("below the high one"));
         assert!(refused(1001, Band::Below(0.5)).contains("1001 corners"));
         assert!(refused(900, Band::Below(1e-3)).contains("900 corners"));
         // the product of the corners underflows, and the poles with it
@@ -476,9 +475,9 @@ mod tests {
             assert!(refused(order, Band::Between(1e-200, 2e-200)).contains("corners"));
         }
         let refused = |at, quality| notch(at, quality).unwrap_err().message();
-        assert!(refused(-0.1, 2.0).contains("0 < w0 < 1"));
-        assert!(refused(1.1, 2.0).contains("0 < w0 < 1"));
-        assert!(refused(0.5, 0.0).contains("division by zero"));
+        assert!(refused(-0.1, 2.0).contains("must lie above 0"));
+        assert!(refused(1.1, 2.0).contains("must lie above 0"));
+        assert!(refused(0.5, 0.0).contains("must not be 0"));
         let none = butterworth(0, Band::Below(0.5)).unwrap();
         assert_eq!(none, [[1.0, 0.0, 0.0, 0.0, 0.0]]);
     }

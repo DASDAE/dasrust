@@ -119,7 +119,8 @@ impl Taper {
 
 impl Patch {
     /// The patch with the ends of a dimension scaled by the edges of a
-    /// window, which for most windows fall to zero (`Patch.taper`). Integers and bools become
+    /// window, which for most windows fall to zero (`Patch.taper`). An end
+    /// given a length of 0 stays as it is. Integers and bools become
     /// float64.
     ///
     /// ```
@@ -137,7 +138,7 @@ impl Patch {
     /// ```
     pub fn taper(&self, dim: &str, edges: impl Into<Edges>, options: &Taper) -> Result<Patch> {
         let edges = edges.into();
-        let axis = self.one_axis(dim, &edges.arg())?;
+        let axis = self.one_axis(dim)?;
         unsegmented(self.coords(), dim, "taper")?;
         let length = self.shape()[axis];
         let coord = numbers(self.coords().coord(dim)?, dim)?;
@@ -146,13 +147,18 @@ impl Patch {
             None => Ok(None),
         };
         let (start, stop) = (cut(&edges.start, false)?, cut(&edges.stop, true)?);
-        let unbounded = |given: &Option<Amount>, cut: Option<i64>| {
-            given.is_some() && !cut.is_some_and(|at| (0..=length as i64).contains(&at))
+        let within = |given: &Option<Amount>, cut: Option<i64>| match given {
+            // an end of no length tapers nothing
+            Some(amount) if amount.parts().0.float() != 0.0 => match cut {
+                Some(at) if (0..=length as i64).contains(&at) => Ok(cut),
+                _ => {
+                    let message = "Total taper lengths exceed total dim length";
+                    Err(refused(Kind::Parameter, message))
+                }
+            },
+            _ => Ok(None),
         };
-        if unbounded(&edges.start, start) || unbounded(&edges.stop, stop) {
-            let message = "Total taper lengths exceed total dim length";
-            return Err(refused(Kind::Parameter, message));
-        }
+        let (start, stop) = (within(&edges.start, start)?, within(&edges.stop, stop)?);
         if let (Some(start), Some(stop)) = (start, stop)
             && start > stop
         {

@@ -93,20 +93,6 @@ impl Arg {
         }
     }
 
-    /// As Python's `repr` shows it, in a message.
-    pub(super) fn repr(&self) -> String {
-        match self {
-            Arg::Text(text) => py_repr(text),
-            Arg::Amount(amount) => amount.repr(),
-            Arg::Tuple(items) => {
-                let items: Vec<String> = items.iter().map(Arg::repr).collect();
-                format!("({})", items.join(", "))
-            }
-            Arg::Labels(labels) => format!("array({})", listed(labels)),
-            _ => self.shown(),
-        }
-    }
-
     /// `encode`.
     fn json(&self) -> Json {
         match self {

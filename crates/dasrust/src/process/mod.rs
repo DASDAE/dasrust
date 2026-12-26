@@ -57,14 +57,14 @@ use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::drop_coords;
 use dasrust_core::values::CoordDType;
-use dasrust_core::values::text::{py_ints, py_repr, py_tuple};
+use dasrust_core::values::text::py_ints;
 
 use crate::attrs::Attrs;
 use crate::data::Data;
 use crate::error::{Error, Result};
 use crate::ids;
 use crate::patch::Patch;
-use call::{Arg, Call};
+use call::Call;
 
 /// The attrs an operation leaves, the call's line added to their history, and
 /// the data id it derives (`PatchProcessor._record`).
@@ -87,48 +87,24 @@ impl Patch {
         self.computed(call.name(), coords, recorded(attrs, call), dtype, run)
     }
 
-    /// The axis of the one dimension a call names, `given` for it.
-    fn one_axis(&self, dim: &str, given: &Arg) -> Result<usize> {
-        self.axis_of(dim, given, "exactly one")
+    /// The axis of a dimension, refused as `named` refuses it.
+    fn one_axis(&self, dim: &str) -> Result<usize> {
+        self.named(&[dim])?;
+        Ok(self.coords().axis(dim)?)
     }
 
-    /// The axis of a dimension a call names, `given` for it, of as many as
-    /// dascore's takes (`get_dim_axis_value`).
-    fn axis_of(&self, dim: &str, given: &Arg, many: &str) -> Result<usize> {
-        let at = self.dims().iter().position(|held| held == dim);
-        at.ok_or_else(|| self.undimensioned(&[(dim, given.clone())], many))
-    }
-
-    /// Refused unless every name is a dimension's, and there is one
-    /// (`get_dim_axis_value`).
-    fn named(&self, given: &[(&str, Arg)]) -> Result<()> {
-        let known = |dim: &str| self.dims().iter().any(|held| held == dim);
-        if !given.iter().any(|(dim, _)| known(dim)) {
-            return Err(self.undimensioned(given, "at least one"));
-        }
-        let unknown: Vec<String> = (given.iter().filter(|(dim, _)| !known(dim)))
-            .map(|(dim, _)| py_repr(dim))
-            .collect();
-        if unknown.is_empty() {
-            return Ok(());
-        }
-        let message = format!(
-            "The following input dimensions are not found in the patch. {{{}}}",
-            unknown.join(", ")
-        );
-        Err(refused(Kind::PatchCoordinate, message))
-    }
-
-    /// What dascore says of a call that names none of the dimensions.
-    fn undimensioned(&self, given: &[(&str, Arg)], many: &str) -> Error {
-        let shown = |(dim, given): &(&str, Arg)| format!("{}: {}", py_repr(dim), given.repr());
-        let message = format!(
-            "You must specify {many} dimension name in args or kwargs. You passed the following \
-             kwargs: {{{}}} args: () to a patch with dimensions {}",
-            given.iter().map(shown).collect::<Vec<_>>().join(", "),
-            py_tuple(self.dims())
-        );
-        refused(Kind::Parameter, message)
+    /// Refused unless every name is a dimension's, and there is one, as
+    /// what dascore's `get_dim_axis_value` raises.
+    fn named(&self, given: &[&str]) -> Result<()> {
+        let known = |dim: &&&str| self.dims().iter().any(|held| held == **dim);
+        let kind = match given.iter().filter(known).count() {
+            0 => Kind::Parameter,
+            count if count < given.len() => Kind::PatchCoordinate,
+            _ => return Ok(()),
+        };
+        let held = self.dims();
+        let message = format!("The patch has the dimensions {held:?}; you gave {given:?}.");
+        Err(refused(kind, message))
     }
 }
 
@@ -191,7 +167,7 @@ fn roomy(shape: &[usize], each: usize, made: usize) -> Result<()> {
     fits(numbers, &format!("Data of shape {}", py_ints(shape)))
 }
 
-/// What dascore refuses, raised as `kind` with its message.
+/// What dascore refuses, raised as `kind`.
 fn refused(kind: Kind, message: impl Into<String>) -> Error {
     CoreError::text(kind, message).into()
 }

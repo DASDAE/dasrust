@@ -18,6 +18,7 @@ import dasrust
 from core.spool_cases import build_patch, spool_case
 from dasrust import _engine
 from rust_api.merge_cases import merge_case
+from rust_api.test_patch import _assert_words
 
 RUST = _engine._rust_api
 HISTORIES = pytest.mark.filterwarnings("ignore:Merging patches whose histories differ")
@@ -183,7 +184,8 @@ def _assert_after(patches, steps, dim="time"):
     for k, got in enumerate(rust):
         patch, error = _outcome(lambda k=k: spool[k])
         if error is not None:
-            assert type(got) is type(error) and str(got) == str(error)
+            assert type(got) is type(error)
+            _assert_words(got, error)
             continue
         _assert_same(got, patch)
     return rust
@@ -206,14 +208,15 @@ def _assert_options(patches, dim="time", length=None, **options):
     )
     if refused is not None or declined is not None:
         assert type(declined) is type(refused), (refused, declined)
-        assert str(declined) == str(refused)
+        _assert_words(declined, refused)
         return []
     (spool, length), (count, outputs, _) = made, rust
     assert count == length
     for k, got in enumerate(outputs):
         patch, error = _outcome(lambda k=k: spool[k])
         if error is not None:
-            assert type(got) is type(error) and str(got) == str(error)
+            assert type(got) is type(error)
+            _assert_words(got, error)
             continue
         _assert_same(got, patch)
     return outputs
@@ -225,7 +228,7 @@ def _assert_refused(patches, error, dim="time"):
         _python(patches, dim)
     with pytest.raises(error) as rust:
         _rust(patches, dim)
-    assert str(rust.value) == str(python.value)
+    _assert_words(rust.value, python.value)
 
 
 def _assert_declined(patches, why, dim="time"):
@@ -660,7 +663,7 @@ def _assert_alike(patches, dim="time", **selected):
         return
     if refused is not None or declined is not None:
         assert type(declined) is type(refused), (refused, declined)
-        assert str(declined) == str(refused)
+        _assert_words(declined, refused)
         return
     assert len(rust) == len(python)
     for got, patch in zip(rust, python, strict=True):
@@ -1041,7 +1044,9 @@ class TestAligned:
         merge = lambda **options: RUST.spool(  # noqa: E731
             [_trace(50, 120)], [], after=[("merge", "time", {"align": True} | options)]
         )
-        with pytest.raises(dasrust.exceptions.ParameterError, match="align needs"):
+        with pytest.raises(
+            dasrust.exceptions.ParameterError, match="align are of windows"
+        ):
             merge()
         assert merge(length=0.7)[0] == 1
         with pytest.raises(dasrust.exceptions.ChunkError, match="align") as said:

@@ -53,7 +53,7 @@ impl Patch {
     pub fn interpolate(&self, dim: &str, positions: Option<&Labels>) -> Result<Patch> {
         let positions = positions.map(column).transpose()?;
         let given = positions.clone().map_or(Arg::Null, Arg::Labels);
-        let axis = self.one_axis(dim, &given)?;
+        let axis = self.one_axis(dim)?;
         let held = numbers(self.coords().coord(dim)?, dim)?;
         let positions = match positions {
             Some(positions) => positions,

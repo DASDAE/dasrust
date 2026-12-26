@@ -48,11 +48,10 @@ pub(crate) use texts::{Held, Texts};
 
 use query::{Narrowing, Step};
 
-/// dascore's refusal of `update` on a spool made from another.
-const DERIVED: &str = "update() is only allowed on a root spool; this spool is the result of an \
-                       operation (select/slice/sort/chunk/combine). Update the root spool and \
-                       re-apply the operations, e.g. root = root.update(); view = \
-                       root.select(...).";
+/// The refusal of `update` on a spool made from another.
+const DERIVED: &str = "update() is only allowed on a root spool, and this one was made from \
+                       another, as by a selection or a merge. Update that one, and make this one \
+                       of it again.";
 
 /// Patches, selected by their attrs and coordinates as dascore's spool
 /// selects them. Cheap to clone; a selection gives a new spool and leaves
@@ -462,6 +461,11 @@ impl Spool {
     /// several units, are declined (`Error::NeedsDascore`,
     /// `Error::Unmerged`). As a merge's, each output is assembled when a read
     /// reaches it, and its samples are read when viewed or loaded.
+    ///
+    /// A station with no member over some times is missing from their patch,
+    /// so the place of a trace along `seed_id` does not say whose it is: read
+    /// its label. Windows of stations with gaps lie over the same times if
+    /// they were cut with `Merge::align`.
     pub fn concatenate(&self, dim: &str, options: &Concatenate) -> Result<Spool> {
         let (joined, rows) = crate::merge::concatenated(self, dim, options)?;
         Ok(Spool::based(Arc::new(joined), rows).on(self.1))
@@ -473,7 +477,8 @@ impl Spool {
     /// (equal, one of, a glob), a value of any kind, or a range of numbers
     /// or times; coordinates take a range, which trims each member to it,
     /// and text coordinates text, which keeps the members holding a label
-    /// it matches, each trimmed to those labels (dascore#1833).
+    /// it matches, each trimmed to those labels (dascore#1833). Where nothing
+    /// matches, the spool is empty.
     pub fn select(&self, queries: &[(&str, Query)]) -> Result<Spool> {
         let meta = self.0.view.base.meta()?;
         let spool = self.resolving(&query::bounded(&meta, queries, query::bounds))?;

@@ -20,7 +20,7 @@ fn main() -> dasrust::Result<()> {
     let spool = Spool::new(patches)?;
 
     // Codes are text coordinates along `seed_id`; times are nanoseconds
-    // since the epoch.
+    // since the epoch, here 2024-01-02T03:04:05.
     let start = 1_704_164_645_000_000_000;
     let picked = spool.select(&[
         ("station", Query::Equal("STA1".into())),
@@ -46,7 +46,7 @@ use dasrust::{Mseed, Sac};
 fn main() -> dasrust::Result<()> {
     let patch = &dasrust::read("in.mseed")?[0];
     patch.write_mseed("out.mseed", &Mseed::default().record_length(512))?;
-    // One file a channel, samples past float32 rounded.
+    // One file a channel in a folder that exists, samples past float32 rounded.
     patch.write_sac_files("sac", &Sac::default().round_samples(true))?;
     Ok(())
 }
@@ -54,12 +54,12 @@ fn main() -> dasrust::Result<()> {
 
 ## Features
 
-Every feature but `index` is on by default:
+Every feature but `index` is on by default (`cargo add dasrust --features index`):
 
 | feature | adds |
 |---|---|
 | `spool` | memory spools, their selections and merges, and streams of live data |
-| `index` | directory spools (`Spool::open`, `update`), on an index of a directory's patches, beside the one dasrust's Python keeps; it turns on `readers`, and builds SQLite from C |
+| `index` | directory spools (`Spool::open`, `update`), on an index of a directory's patches, beside the one dasrust's Python keeps; it turns on `spool` and `readers`, and builds SQLite from C |
 | `readers` | reading files: detection and the native kernels of the formats read as bytes; writing miniSEED and SAC |
 | `hdf5` | the HDF5 formats, read without the C library |
 | `parallel` | the engine's pool on threads |

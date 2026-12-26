@@ -56,7 +56,7 @@ fn args<'py>(
             Arg::Difference(first, second) => {
                 PySet::new(py, first)?.sub(PySet::new(py, second)?)?
             }
-            Arg::This => this.cloned().unwrap_or_else(|| text("<coordinate>")),
+            Arg::This => this.cloned().unwrap_or_else(|| text("the coordinate")),
             Arg::Coord(c) => {
                 let c = c
                     .downcast_ref::<dasrust_core::coords::Coord>()

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
-use super::{Kernel, SWAPPED, manager, text_coord};
+use super::{CHANGED, Kernel, manager, text_coord};
 use crate::coords::Coord;
 use crate::coords::build::{self, Step};
 use crate::coords::run::Run;
@@ -146,13 +146,13 @@ fn patch(parsed: &Parsed, group: &Group, key: String, limit: usize) -> Result<Pa
 
 /// `_metadata_from_summaries`: each group's patch, in order of their first
 /// rows. Records at 0 Hz, as a log's, and those in an encoding that is not
-/// read are left out; dascore raises on them, as this does on a file of
-/// nothing but the latter.
+/// read are left out, as is a last record cut short; dascore raises on them,
+/// as this does on a file of nothing but one of the last two.
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let parsed = Parsed::of(file)?;
     let told = parsed.left_out.told();
     ctx.undecoded = parsed.left_out.encoded();
-    if parsed.segments.is_empty() && ctx.undecoded {
+    if parsed.segments.is_empty() && (ctx.undecoded || parsed.left_out.unfinished()) {
         return declined(told.join("; "));
     }
     ctx.warned.extend(told.into_iter().map(|msg| (msg, true)));
@@ -204,8 +204,9 @@ fn keyed<'a>(parsed: &'a Parsed, key: &str) -> Result<&'a Group> {
         _ => parsed.keyed.get(key).copied(),
     };
     at.map(|i| &parsed.groups[i]).ok_or_else(|| {
-        let why = format!("it holds no patch {key:?}, as it did when it was indexed, {SWAPPED}");
-        Decline::new(why)
+        Decline::new(format!(
+            "{CHANGED}; where its size and time are as before, set its time to now first"
+        ))
     })
 }
 

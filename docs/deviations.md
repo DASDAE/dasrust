@@ -1135,6 +1135,12 @@ dascore reads the encodings 0, 1, 3, 4, 5, 10 and 11 (text, integers, floats, St
 
 Tests: `tests/io/test_mseed.py::TestWritten::test_gain_ranged`, `::TestWritten::test_encodings_not_read` and `::TestMutated::test_unread`, and `crates/dasrust/tests/index.rs::a_channel_in_an_encoding_not_read_is_listed`.
 
+### A MiniSEED file whose last record is cut short is read without it
+
+A network's file of today often ends in a part of a record, as writers flush blocks of bytes. dascore's reader raises on the whole file, so an update leaves the station out of the folder until the next one. dasrust reads the records before it, with a `UserWarning` naming the file and the bytes left out; in the Rust API `Spool::skipped` lists it, marked `partly`. The next update reads the file again, as its size has changed. A file of nothing but a part of a record is refused.
+
+Tests: `tests/io/test_mseed.py::TestWritten::test_last_record_cut_short`, `crates/dasrust/tests/index.rs::a_file_being_written_is_read_without_its_last_record`.
+
 ### A file mid-write is read as it is on disk
 
 h5py's file locking refuses a file another process holds open for writing; the engine sees a writer's mark only from superblock version 2 on, so a version 0 file being written is read as it stands. Not pinned by a test: it needs a second process holding the file open.

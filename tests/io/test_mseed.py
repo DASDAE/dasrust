@@ -459,8 +459,7 @@ def flipped(raw, at):
 # Files dascore refuses, or reads in ways the kernel leaves to it: declined.
 DECLINED = {
     # dascore's scans fail, and warn
-    "cut_short": lambda: cut(station("A"), 100),
-    "trailing_bytes": lambda: station("A") + b"\x00" * 20,
+    "cut_short": lambda: cut(split(station("A"))[0], 100),
     "bad_crc": lambda: flipped(station("A", version=3), 200),
     # nothing but records in an encoding that is not read
     "unmapped_encoding": lambda: encoded(station("A", encoding="int32"), 19),
@@ -527,6 +526,28 @@ class TestWritten:
         path = write(tmp_path / f"{case}.mseed", WRITTEN[case]())
         assert _engine.native_format(path) == tuple(dasrust.get_format(path))
         same(path)
+
+    @pytest.mark.parametrize("version", [2, 3])
+    @pytest.mark.parametrize("kept", [1, 60, 300])
+    def test_last_record_cut_short(self, tmp_path, version, kept):
+        """A file that is being written ends in a part of a record: the
+        records before it are read, with a warning, and an update takes the
+        rest once it is there. dascore raises on the file.
+        """
+        records = split(station("A", version=version))
+        whole = b"".join(records[:-1])
+        write(tmp_path / "whole.mseed", whole)
+        (wanted,) = dasrust.read(tmp_path / "whole.mseed")
+        folder = tmp_path / "folder"
+        folder.mkdir()
+        path = write(folder / "x.mseed", whole + records[-1][:kept])
+        with pytest.warns(UserWarning, match=f"the last {kept} bytes are left out"):
+            spool = dasrust.spool(folder).update()
+        (patch,) = spool
+        np.testing.assert_array_equal(patch.data, wanted.data)
+        write(path, whole + records[-1])
+        (patch,) = spool.update()
+        np.testing.assert_array_equal(patch.data, [samples("steim2", 600)])
 
     @pytest.mark.parametrize("case", sorted(DECLINED))
     def test_declined(self, tmp_path, case):
@@ -1364,8 +1385,8 @@ class TestKeys:
     @pytest.mark.parametrize("indexed", [False, True])
     def test_a_file_that_grew(self, tmp_path, indexed):
         """A patch whose file holds another station in its place by the time
-        its samples are read is refused, not given that station's (#103).
-        The kernel leaves the file to dascore's reader, which says so.
+        its samples are read is refused, not given that station's (#103),
+        and the error says what to do.
         """
         path = write(tmp_path / "x.mseed", station("B", seed=1))
 
@@ -1374,7 +1395,7 @@ class TestKeys:
 
         patch = opened()[0]
         write(path, station("B", seed=1) + station("A"))
-        with pytest.raises(Exception, match="No patch named"):
+        with pytest.raises(InvalidFiberFileError, match=r"changed.*`update\(\)`"):
             np.asarray(patch.data)
         (patch,) = opened()
         wanted = [samples("steim2", 600, seed=k) for k in range(2)]
@@ -1398,7 +1419,7 @@ class TestKeys:
                 wanted = samples("int32", 600, seed="ABCD".index(name))
                 np.testing.assert_array_equal(patch.data, [wanted])
                 continue
-            with pytest.raises(Exception, match="No patch named"):
+            with pytest.raises(InvalidFiberFileError, match="set its time to now"):
                 np.asarray(patch.data)
 
     def test_dascores_reader(self, tmp_path):
@@ -1692,6 +1713,8 @@ HUGE = pytest.mark.skipif(sys.platform == "win32", reason="11 GiB may be refused
 NEAR = {6, 22}
 # Those of a record whose encoding became one that is not read.
 UNREAD = {18, 23, 37}
+# That of a last record that states more bytes than are left.
+CUT = {31}
 
 
 class TestMutated:
@@ -1699,7 +1722,7 @@ class TestMutated:
     scans and reads alike, wherever the kernel takes or leaves the file.
     """
 
-    @pytest.mark.parametrize("drawn", sorted(set(range(40)) - NEAR - UNREAD))
+    @pytest.mark.parametrize("drawn", sorted(set(range(40)) - NEAR - UNREAD - CUT))
     def test_scans(self, tmp_path, drawn):
         """A scan."""
         path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
@@ -1709,7 +1732,7 @@ class TestMutated:
         "drawn",
         [
             pytest.param(d, marks=HUGE) if d == 21 else d
-            for d in sorted(set(range(40)) - NEAR - UNREAD)
+            for d in sorted(set(range(40)) - NEAR - UNREAD - CUT)
         ],
     )
     def test_reads(self, tmp_path, drawn):

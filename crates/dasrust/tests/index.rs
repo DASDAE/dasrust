@@ -184,6 +184,24 @@ fn what_a_file_is_read_without_is_listed() {
 }
 
 #[test]
+fn a_file_being_written_is_read_without_its_last_record() {
+    let dir = directory("being_written");
+    let path = dir.join("small.mseed");
+    let raw = fs::read(MSEED).unwrap();
+    // the first of its two records, and a part of the second
+    fs::write(&path, &raw[..512 + 100]).unwrap();
+    let spool = Spool::open(&dir).unwrap();
+    assert_eq!(read(&path).unwrap()[0].shape()[0], 1);
+    let skipped = spool.skipped().unwrap();
+    let told = skipped.iter().find(|s| s.path == path).unwrap();
+    assert!(told.partly && told.why.starts_with("the last 100 bytes are left out"));
+    fs::write(&path, raw).unwrap();
+    let whole = spool.update().unwrap();
+    assert_eq!(read(&path).unwrap()[0].shape()[0], 2);
+    assert!(whole.skipped().unwrap().iter().all(|s| s.path != path));
+}
+
+#[test]
 fn a_channel_in_an_encoding_not_read_is_listed() {
     let dir = directory("not_read");
     let path = dir.join("small.mseed");
@@ -1069,7 +1087,7 @@ fn a_file_swapped_for_one_of_its_size_and_time_is_refused() {
         for k in [c, d] {
             let refused = made[k].load().unwrap_err().to_string();
             assert!(
-                refused.contains("though its size and time are the same"),
+                refused.contains("set its time to now"),
                 "{format}: {refused}"
             );
         }

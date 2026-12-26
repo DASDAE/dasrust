@@ -18,6 +18,7 @@ use super::planner::{Cut, Kinds, Piece, Planner, Rows};
 use super::police;
 use super::report::{LabelKind, Tolerances, adopt, cell_labels};
 use super::seams::{self, SeamInput};
+use crate::coords::float_grid::{FloatGrid, FloatTerms};
 use crate::coords::lattice::Label;
 use crate::error::{Arg, Category, Error, Kind, Result, Warning, escape};
 use crate::relation::defs::Bound;
@@ -452,6 +453,7 @@ fn plan_as<T: Label>(
             .map(|&c| dtype_codes[c as usize].clone())
             .collect();
         let members = by_output.get(&id).map_or(&[][..], Vec::as_slice);
+        let float = float_of(stretch.as_ref(), members, &planner.rows.recorded);
         // a descending output loads its members from the top down
         let descending = !members.is_empty()
             && members
@@ -472,6 +474,7 @@ fn plan_as<T: Label>(
             hi: Some(bound(planned.out_stop[j], time)),
             step,
             grid: exact,
+            float,
             stretch,
             dtype,
             coord_dtype: stated.clone(),
@@ -643,6 +646,34 @@ fn cuts<T: Label>(
         });
     }
     Ok((Some(cuts), sizes, deferred))
+}
+
+/// The float grid labelling an output (`_float_slices`): its slice of its
+/// stretch's, or of the grid the index records for its one member, whose
+/// labels it keeps.
+fn float_of(
+    stretch: Option<&Stretch>,
+    members: &[usize],
+    recorded: &[Option<(FloatGrid, DType)>],
+) -> Option<(FloatTerms, i64)> {
+    if let Some(Stretch::Float {
+        grid,
+        first,
+        size,
+        dtype,
+    }) = stretch
+    {
+        let terms = FloatTerms {
+            grid: *grid,
+            first: *first,
+            stride: 1,
+        };
+        // spaced in float64, which places no other labels
+        return (&**dtype == "float64").then_some((terms, *size));
+    }
+    let &[one] = members else { return None };
+    let (grid, dtype) = recorded[one].as_ref().filter(|_| stretch.is_none())?;
+    Some((FloatTerms::of(grid, dtype)?, grid.count))
 }
 
 /// An output's slice of its stretch's grid, and the step and exact terms

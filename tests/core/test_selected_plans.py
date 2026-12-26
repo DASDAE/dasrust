@@ -149,6 +149,42 @@ class TestPlansOfWhatIsLeft:
         both(run_plan_chain, patches, steps, plans, materialize(patches, tmp_path))
 
 
+class TestFloatLabels:
+    """Float labels a tenth apart, of which no step says the last digits."""
+
+    @staticmethod
+    def _patch(dc, dtype, count):
+        x = dc.get_coord(start=0.3, step=0.1, shape=(count,))
+        if dtype == "float32":
+            x = x.values.astype(dtype)
+        coords = {"x": x, "channel": [0.0]}
+        data = np.arange(float(count))[:, None]
+        return dc.Patch(data, coords=coords, dims=("x", "channel"))
+
+    @pytest.mark.parametrize(
+        "selection",
+        [
+            {"x": (0.51, 0.59)},
+            {"x": (0.5, 0.5)},
+            {"x": (0.4, 0.7)},
+            {"x": (1, 3), "samples": True},
+            {"x": (0.1, 0.3), "relative": True},
+        ],
+        ids=["between labels", "one label", "range", "samples", "relative"],
+    )
+    @pytest.mark.parametrize("size", [0.5, None])
+    @pytest.mark.parametrize("dtype", ["float64", "float32"])
+    def test_a_chunk_selected(self, dtype, size, selection):
+        """Each output states the labels it keeps of its part of the grid."""
+
+        def run(dc):
+            chunks = dc.spool([self._patch(dc, dtype, 10)]).chunk(x=size)
+            left = chunks.select(**selection)
+            return len(left), left.get_contents(), list(left)
+
+        both(run)
+
+
 class TestPickledViews:
     """An unpickled view plans as the one it was pickled of."""
 

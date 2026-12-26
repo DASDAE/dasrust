@@ -368,6 +368,38 @@ impl FloatTerms {
         })
     }
 
+    /// The part of the grid of `count` labels of `dtype` these terms state
+    /// that runs from one label to another, and its length (`grid_between`);
+    /// None where the ends are not labels of it.
+    pub fn between(
+        &self,
+        count: i64,
+        (low, high): (f64, f64),
+        dtype: &DType,
+    ) -> Option<(FloatTerms, i64)> {
+        let grid = self.grid(count, dtype)?;
+        let ends = |grid: &FloatGrid, dtype: &DType| {
+            let labels = grid.labels(&[0, grid.count - 1], dtype).ok()?;
+            Some((labels.get(0).as_f64(), labels.get(1).as_f64()))
+        };
+        let spans = |grid: &FloatGrid| {
+            ends(grid, dtype).is_some_and(|(a, b)| (a.min(b), a.max(b)) == (low, high))
+        };
+        if spans(&grid) {
+            return Some((*self, count));
+        }
+        let (begin, end) = ends(&grid, &DType::F64)?;
+        let last = (count - 1) as f64;
+        let at = |x: f64| ((x - begin) / (end - begin) * last).round_ties_even();
+        let (first, stop) = (at(low).min(at(high)), at(low).max(at(high)));
+        if !(first >= 0.0 && stop <= last) {
+            return None;
+        }
+        let (first, count) = (first as i64, (stop - first) as i64 + 1);
+        let part = grid.sliced(first, 1, count).ok().filter(spans)?;
+        Some((FloatTerms::of(&part, dtype)?, count))
+    }
+
     /// The grid of `count` labels of `dtype` these terms state (`float_grid`).
     pub fn grid(&self, count: i64, dtype: &DType) -> Option<FloatGrid> {
         let DType::Float(ty) = dtype else {

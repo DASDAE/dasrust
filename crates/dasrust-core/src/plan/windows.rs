@@ -181,6 +181,7 @@ pub fn plan(
             hi: Some(hi.clone()),
             step: step.clone(),
             grid: None,
+            float: None,
             stretch: None,
             dtype: text(&r.dtype).unwrap_or_else(|| Arc::from("")),
             coord_dtype: held.and_then(|c| text(&c.dtype)),

@@ -17,8 +17,8 @@ use crate::plan::output::{Conflict, Member, Mode, Output, Plan, Stretch};
 use crate::relation::defs::{Bound, Def, Defs, Terms};
 use crate::relation::side::Side;
 use crate::relation::{CoordCol, Family, Relation, Resolver, Rows, strings};
+use crate::values::DType;
 use crate::values::ids::digest;
-use crate::values::{DType, FloatTy};
 
 /// The scheme of a plan's output rows' source paths.
 pub const SCHEME: &str = "plan://";
@@ -38,7 +38,8 @@ pub struct Stated {
     /// An exact grid's `(num, den, phase, len)`, kept with the identity,
     /// or the plan's own on its dimension, which states no key.
     pub grid: Option<Terms>,
-    /// A float grid's terms and length, kept with the identity.
+    /// A float grid's terms and length, of which it states the part from
+    /// `lo` to `hi`, whatever its identity.
     pub float: Option<(FloatTerms, i64)>,
 }
 
@@ -102,10 +103,12 @@ impl Stated {
         // without one (`_coord_record_from_row`)
         let held = data_id.is_some() || self.key.is_none();
         let grid = self.grid.filter(|_| held);
-        // float terms, of the float32 or float64 labels they were taken from
-        let float = self
-            .float
-            .filter(|_| held && matches!(named, Some(DType::Float(FloatTy::F32 | FloatTy::F64))));
+        let float = match (&self.float, &self.lo, &self.hi, &named) {
+            (Some((terms, count)), Some(Bound::Num(lo)), Some(Bound::Num(hi)), Some(dtype)) => {
+                terms.between(*count, (*lo, *hi), dtype)
+            }
+            _ => None,
+        };
         let len = grid.map(|g| g.count).or(float.map(|f| f.1)).or(len);
         let range_like = step.is_some();
         let data_id = data_id.or_else(|| {
@@ -221,20 +224,17 @@ impl Parents<'_> {
     }
 }
 
-/// The exact or float grid of the samples a selection left row `i` of the
-/// coordinate in a column, where the row tells its labels.
-fn left(rel: &Relation, column: usize, i: usize) -> (Option<Terms>, Option<(FloatTerms, i64)>) {
-    let coord = known(rel, column, i);
-    let (Some(coord), Some(count)) = (&coord, coord.as_ref().and_then(|c| c.len().ok())) else {
-        return (None, None);
-    };
+/// The exact grid row `i` states of the coordinate in a column: its
+/// source's, or where that is `stale` that of the samples a selection left,
+/// if the row tells its labels (`_with_exact_grids`).
+fn exact(rel: &Relation, column: usize, i: usize, stale: bool) -> Option<Terms> {
+    if !stale {
+        return rel.defs.get(rel.coords[column].def.value(i)).grid();
+    }
+    let coord = known(rel, column, i)?;
     match coord.runs() {
-        [Run::Exact(g)] => (Some(Terms::of(g, count as i64)), None),
-        [Run::Float(g)] => {
-            let terms = FloatTerms::of(g, coord.num_dtype());
-            (None, terms.map(|x| (x, count as i64)))
-        }
-        _ => (None, None),
+        [Run::Exact(g)] => Some(Terms::of(g, coord.len().ok()? as i64)),
+        _ => None,
     }
 }
 
@@ -297,10 +297,6 @@ pub fn identity(
             let rides = rel.rows.dims.is_valid(i)
                 && !rel.rows.dims.value(i).split(',').any(|d| d == &*c.name);
             let fractional = def.grid().is_some_and(|g| g.den > 1);
-            let (grid, float) = match stale {
-                true => left(rel, column, i),
-                false => (def.grid(), def.float.zip(def.len)),
-            };
             let stated = Stated {
                 family: c.family,
                 dtype: c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i))),
@@ -309,8 +305,10 @@ pub fn identity(
                 hi: c.hi.get(i),
                 step: c.step.get(i).filter(|_| !(rides && stale && fractional)),
                 key,
-                grid: grid.filter(|_| !(rides && stale)),
-                float,
+                grid: (!(rides && stale))
+                    .then(|| exact(rel, column, i, stale))
+                    .flatten(),
+                float: def.float.zip(def.len),
             };
             codes[i] = Some(defs.code(stated.def_of(!(rides && stale))));
         }
@@ -591,7 +589,7 @@ pub fn outputs(
                 id: o.id,
                 first: o.first,
                 dims,
-                planned: planned(o, held.len()),
+                planned: planned(o, held.len(), trimmed.contains(name)),
                 carried: &o.carried,
                 dtype: o.dtype.clone(),
                 size: o.size,
@@ -636,8 +634,12 @@ pub fn outputs(
 }
 
 /// The definition an output of `members` members states its planned
-/// dimension by.
-fn planned(o: &Output, members: usize) -> Option<Def> {
+/// dimension by. One of no labels is told by its identity alone, which a
+/// selection along the dimension takes (`stale_def_keys`).
+fn planned(o: &Output, members: usize, trimmed: bool) -> Option<Def> {
+    if trimmed && (o.lo.is_none() || o.hi.is_none()) {
+        return None;
+    }
     if o.new_dim {
         let blank = crate::coords::build::from_shape(
             vec![members],
@@ -663,7 +665,7 @@ fn planned(o: &Output, members: usize) -> Option<Def> {
         step: o.step.clone(),
         key: None,
         grid: o.grid.filter(|g| grid_fits(g, lo, hi)),
-        float: None,
+        float: o.float,
     };
     let mut def = stated.def();
     if !o.runs.is_empty() {
@@ -834,9 +836,11 @@ fn restate(
                 continue;
             }
             let shown = rel.shown(dim);
-            let Some(c) = rel.coords_named(dim).find(|c| c.held(i)) else {
+            let held = |c: &CoordCol| &*c.name == dim && c.held(i);
+            let Some(column) = rel.coords.iter().position(held) else {
                 continue;
             };
+            let c = &rel.coords[column];
             let def = rel.defs.get(c.def.value(i));
             let cdims = if c.dims.is_valid(i) {
                 c.dims.value(i)
@@ -867,8 +871,8 @@ fn restate(
                 hi: keep("_max").then(|| c.hi.get(i)).flatten(),
                 step: keep("_step").then(|| c.step.get(i)).flatten(),
                 key: (!stale).then(|| def.key.clone()),
-                grid: (!stale).then(|| def.grid()).flatten(),
-                float: (!stale).then(|| def.float.zip(def.len)).flatten(),
+                grid: exact(rel, column, i, stale),
+                float: def.float.zip(def.len),
             };
             if stated.lo.is_none() && stated.hi.is_none() {
                 // no values stated: its identity alone, where it has one
@@ -1419,12 +1423,13 @@ mod tests {
                 keep[1].then_some(Bound::Num(if trim { 12.0 } else { 13.0 }))
             );
             assert_eq!(def.step, keep[2].then_some(Bound::Num(1.0)));
-            assert_eq!(
-                def.float,
-                (!trim && (keep[0] || keep[1]))
-                    .then_some(ydef.float)
-                    .flatten()
-            );
+            // its grid between the ends it states, where it states both
+            let ends = if trim { (11.0, 12.0) } else { (10.0, 13.0) };
+            let grid = def.float_grid().map(|g| {
+                let at = |k| g.labels(&[k], &DType::F64).unwrap().get(0).as_f64();
+                (at(0), at(g.count - 1))
+            });
+            assert_eq!(grid, (keep[0] && keep[1]).then_some(ends));
             assert_eq!(def.key == ydef.key, !trim);
         }
     }
@@ -1449,7 +1454,7 @@ mod tests {
         );
     }
     #[test]
-    fn carried_exact_terms_leave_with_a_trimmed_identity() {
+    fn a_trimmed_dimension_states_the_exact_grid_of_what_is_left() {
         let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5), ("y", 0.0, 3.0, 1.0, 4)])]);
         let source = Stated {
             family: Family::Time,
@@ -1521,7 +1526,7 @@ mod tests {
             .unwrap();
             let y = out.coords_named("y").next().unwrap();
             let def = out.defs.get(y.def.value(0));
-            assert_eq!(def.terms, if trim { None } else { Some((7, 2, 0)) });
+            assert_eq!(def.terms, Some((7, 2, if trim { 1 } else { 0 })));
             assert_eq!(def.len, Some(if trim { 2 } else { 4 }));
             assert_eq!(def.key == source.key, !trim);
         }
@@ -1592,7 +1597,7 @@ mod tests {
     #[test]
     fn concatenation_marks_a_previously_cut_rows_rider_modified() {
         use crate::coords::numeric::NumericCoord;
-        use crate::values::{Column, Store};
+        use crate::values::{Column, FloatTy, Store};
         let labels = Column::floats(vec![0.0, 1.0, 4.0, 9.0, 16.0], FloatTy::F64);
         let coord = NumericCoord::from_labels(Arc::new(Store::from_column(&labels, vec![5])), None)
             .unwrap();

@@ -230,6 +230,7 @@ pub fn plan(
             hi,
             step,
             grid: None,
+            float: None,
             stretch: None,
             dtype,
             coord_dtype: None,

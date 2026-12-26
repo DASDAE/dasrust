@@ -10,6 +10,7 @@ use dasrust_core::lazy::fill::{self, Dest, Host, Place, Prepared, Readers, Strid
 use dasrust_core::lazy::jobs::{Read, Task};
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{Source, Stored};
+use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySlice, PyTuple};
 
@@ -162,9 +163,9 @@ fn read_resource(
             unreachable!("one resource's members are stored");
         };
         match own(py, read, stored, natives)? {
-            Some(array) => each(i, &converted(array, read)?)?,
-            None => {
-                rest.push((i, read));
+            Ok(array) => each(i, &converted(array, read)?)?,
+            Err(why) => {
+                rest.push((i, read, why));
                 sources.push(array_source(py, read, stored)?);
             }
         }
@@ -175,25 +176,30 @@ fn read_resource(
     // Looked up each time, so a reader dascore's module holds now is used.
     let open = python!(py, "dasrust._borrowed", "live")?.call1(("_open_array_reader",))?;
     crate::py::within(&open.call1((&sources[0],))?, |load| {
-        for ((i, read), source) in rest.iter().zip(&sources) {
-            each(*i, &converted(load.call1((source,))?, read)?)?;
+        for ((i, read, why), source) in rest.into_iter().zip(&sources) {
+            // (an interrupt, say, is told as it is)
+            let array = load.call1((source,)).map_err(|e| match why {
+                Some(why) if e.is_instance_of::<PyException>(py) => why,
+                _ => e,
+            })?;
+            each(i, &converted(array, read)?)?;
         }
         Ok(())
     })
 }
 
 /// A stored array as its kernel reads it, for numpy to convert, where the
-/// kernel gives patches keys of its own (`Kernel::own_keys`): dascore's
-/// reader has none of them. None where the kernel has not the array, which
-/// is dascore's to read; refused where it has it and cannot read it.
+/// kernel gives patches keys of its own (`Kernel::own_keys`). Else it is
+/// dascore's to read, whose reader has none of those keys: with the kernel's
+/// reason, which says more than dascore's error where that reads it neither.
 fn own<'py>(
     py: Python<'py>,
     read: &Read<'_>,
     stored: &Stored,
     natives: &Natives,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
+) -> PyResult<Result<Bound<'py, PyAny>, Option<PyErr>>> {
     if !natives.claims(stored) || !own_keys(&stored.format, &stored.version) {
-        return Ok(None);
+        return Ok(Err(None));
     }
     let shape = PyTuple::new(py, read.windows.iter().map(|(a, z)| z - a))?;
     let zeros = numpy(py)?.getattr("zeros")?;
@@ -202,22 +208,14 @@ fn own<'py>(
     let ptr = layout(&out)?.0 as usize;
     // SAFETY: the new array is C-contiguous, and no one else holds it.
     let bytes = || unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, len) };
-    let none = vec![(0, 0); read.extent.len()];
-    let failed = py.detach(|| {
-        let why = (natives.attempt(stored, &read.windows, &read.extent, bytes())).err()?;
-        let has = natives
-            .attempt(stored, &none, &read.extent, &mut [])
-            .is_ok();
-        Some((why, has))
-    });
-    match failed {
-        None => Ok(Some(out)),
-        Some((Failure::Declined(why), true)) => {
+    match py.detach(|| natives.attempt(stored, &read.windows, &read.extent, bytes())) {
+        Ok(()) => Ok(Ok(out)),
+        Err(Failure::Declined(why)) => {
             let message = format!("{} was not read: {why}", stored.path);
             let class = python!(py, "dascore.exceptions", "InvalidFiberFileError")?;
-            Err(PyErr::from_value(class.call1((message,))?))
+            Ok(Err(Some(PyErr::from_value(class.call1((message,))?))))
         }
-        Some(_) => Ok(None),
+        Err(Failure::Io(_)) => Ok(Err(None)),
     }
 }
 

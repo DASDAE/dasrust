@@ -9,14 +9,14 @@ use crate::patch::Patch;
 /// What the core leaves to pint.
 pub(super) fn pints(units: &str) -> Error {
     Error::NeedsDascore {
-        why: format!("the units {units} are pint's to read"),
+        why: format!("this crate cannot read the units {units}"),
     }
 }
 
 /// What the core leaves to pint of `what` given along a dimension.
 pub(super) fn pints_along(what: &str, dim: &str) -> Error {
     Error::NeedsDascore {
-        why: format!("the units of {what} along {dim} are pint's to read"),
+        why: format!("this crate cannot read the units of {what} along {dim}"),
     }
 }
 

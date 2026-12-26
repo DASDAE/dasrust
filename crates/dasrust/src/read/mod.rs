@@ -124,8 +124,8 @@ pub(crate) fn message(bytes: Vec<u8>) -> Result<Patch> {
         Some(Err(why @ Error::Declined { .. })) => Err(why),
         _ => Err(Error::select(
             dasrust_core::error::Kind::Parameter,
-            "The message is not a patch in DASCore's Arrow format. Make a patch of it first, as \
-             in `dc.stream(map(decode, messages), keep=...)`.",
+            "The message is not a patch in DASCore's Arrow format. Make a patch of it, and push \
+             that: in Python, `dc.stream(map(decode, messages), keep=...)`.",
         )),
     }
 }
@@ -256,7 +256,7 @@ fn read_as(
     let kernel = kernels::kernel(name, &version)
         .ok_or_else(|| unsupported(path, format!("{name} {version} has no native reader")))?;
     if kernel.name() == DASDAE {
-        let why = "DASDAE files are read by their own decoder, which this does not run yet";
+        let why = "dasrust's Rust API does not read DASDAE files yet. DASCore reads them";
         return Err(unsupported(path, why.into()));
     }
     let reader = reader_of(name, &version)

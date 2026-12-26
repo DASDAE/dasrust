@@ -78,9 +78,8 @@ pub(crate) fn settled(
     }
     if !conflicts.is_empty() && conflict == Conflict::Raise {
         let message = format!(
-            "Cannot merge models, the following non-dim attrs hold conflicting values: {}. \
-             Consider setting the `conflict` argument for more flexibility in merging unequal \
-             attributes.",
+            "Cannot merge patches that hold conflicting values of the attrs {}. Merge under the \
+             conflict policy \"drop\" or \"keep_first\" to allow them.",
             py_list(&conflicts)
         );
         return Err(CoreError::text(Kind::AttributeMerge, message).into());

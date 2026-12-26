@@ -37,6 +37,7 @@ from core.spool_cases import (
 from core.test_spool_selection import KINDS, _at, _narrowing, _stations
 from dasrust import _engine
 from rust_api.test_patch import _assert_same as _assert_patch
+from rust_api.test_patch import _assert_words
 
 RUST = _engine._rust_api
 START = np.datetime64("2024-01-02T00:00:00", "ns")
@@ -223,7 +224,7 @@ def _assert_spool(
         )
         assert type(rust.error) is type(python.error), (rust.error, python.error)
         if message:
-            assert str(rust.error) == str(python.error)
+            _assert_words(rust.error, python.error)
         return
     assert rust.error is None, f"Rust raises {rust.error!r}"
     (count, members, _), (length, held) = rust.value, python.value
@@ -696,7 +697,7 @@ class TestSelect:
 
 
 class TestRefusals:
-    """Selectors refused as dasrust refuses them, class and message."""
+    """Selectors refused as dasrust refuses them, in its class."""
 
     @pytest.mark.parametrize(
         "queries",
@@ -707,6 +708,7 @@ class TestRefusals:
             {"time": 5},
             {"time": START},
             {"time": True},
+            {"channel": {"0"}},
             {"tag": (None, None)},
             {"tag": (1, START)},
             {"time": (1, START)},
@@ -715,17 +717,12 @@ class TestRefusals:
             {"network": [np.nan]},
             {"network": [None]},
             {"time": (np.nan, None)},
-            {"channel": ["0"]},
-            {"channel": [0]},
-            {"channel": []},
-            {"time": ["0", "1", "2"]},
-            {"time": [0, 1, 2]},
         ],
     )
     def test_selectors(self, queries):
-        """Unknown names; a coordinate of no text given other than a range,
-        or a list of other than two items; ranges of no bound, of two kinds
-        or reversed; values the index cannot type.
+        """Unknown names; a coordinate of no text given other than a range;
+        ranges of no bound, of two kinds or reversed; values the index cannot
+        type.
         """
         _assert_spool(_traces(0), queries)
 
@@ -780,25 +777,17 @@ class TestDeviations:
         with pytest.raises(TypeError, match="does not select labels of datetime64"):
             RUST.spool(patches, [({"time": (0, 2e9)}, False)])
 
-    @pytest.mark.parametrize("items", [["0", "1"], [0, 1]])
-    def test_two_items_on_a_coordinate_are_no_range(self, items):
-        """A list of two items on a coordinate of no text is its range's ends
-        to dascore; the Rust API refuses it as it refuses membership.
+    @pytest.mark.parametrize("items", [["0", "1"], [0, 1], [], ["0"], [0, 1, 2]])
+    def test_items_on_a_coordinate_are_no_range(self, items):
+        """A list on a coordinate of no text is its range's ends to dascore,
+        which takes two and refuses others; the Rust API refuses it as both
+        refuse a set.
         """
         python = _python(_traces(0), [({"channel": items}, False)])
-        assert python.error is None
-        with pytest.raises(dasrust.exceptions.InvalidSpoolQueryError):
+        assert (python.error is None) == (len(items) == 2)
+        said = re.escape(f"does not select along 'channel' by {items}. Numbers, times")
+        with pytest.raises(dasrust.exceptions.InvalidSpoolQueryError, match=said):
             RUST.spool(_traces(0), [({"channel": items}, False)])
-
-    def test_a_set_on_a_coordinate_is_a_list(self):
-        """A set of labels on a coordinate of no text is membership, which
-        dascore refuses; the Rust API takes its labels as a list, which
-        dascore refuses where it holds other than two.
-        """
-        python = _python(_traces(0), [({"channel": {"0"}}, False)])
-        assert isinstance(python.error, dasrust.exceptions.InvalidSpoolQueryError)
-        with pytest.raises(dasrust.exceptions.ParameterError, match="length 2"):
-            RUST.spool(_traces(0), [({"channel": {"0"}}, False)])
 
     def test_numbers_select_times_no_member_left_holds(self):
         """The refusal is judged on the members a selection kept: where none

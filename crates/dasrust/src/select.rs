@@ -274,10 +274,8 @@ fn one_dimensional(name: &str, coord: &Coord) -> Result<()> {
         return Ok(());
     }
     let message = format!(
-        "Only 1 dimensional coordinates can be used for selection; {name} has {ndim} \
-         dimensions. Use a mask instead, such as patch.where(cond) with cond built from \
-         patch.get_array({}).",
-        py_repr(name)
+        "Only coordinates of one dimension select, and {name} has {ndim}. Make a mask of it along \
+         one dimension, and select that dimension by the mask."
     );
     Err(Error::select(Kind::Coord, message))
 }
@@ -290,7 +288,7 @@ fn by_value(name: &str, coord: &Coord, query: &Query) -> Result<(Coord, Picked)>
         (Coord::Numeric(c), Query::Labels(_)) if c.is_blank() => {
             Err(CoreError::coord(coord_select::BLANK_QUERY).into())
         }
-        (_, Query::Labels(Labels::Bool(mask))) => masked(coord, mask),
+        (_, Query::Labels(Labels::Bool(mask))) => masked(name, coord, mask),
         (_, Query::Labels(labels)) if labels.is_empty() => at(coord, vec![]),
         (Coord::Numeric(c), Query::Labels(labels)) => among(name, c, labels),
         (Coord::Numeric(c), Query::Range(range)) => in_range(c, *range),
@@ -299,17 +297,18 @@ fn by_value(name: &str, coord: &Coord, query: &Query) -> Result<(Coord, Picked)>
             _ => Err(not_by("range selection")),
         },
         (Coord::Text(t), query) => matching(t, query),
-        (Coord::Numeric(_), Query::Equal(_) | Query::Glob(_)) => {
-            Err(Error::select(Kind::Parameter, ONE_LABEL))
-        }
-        (Coord::Numeric(_), Query::In(labels)) if labels.len() != 2 => Err(Error::select(
-            Kind::Parameter,
-            "Range indices must be a length 2 sequence.",
-        )),
-        (Coord::Numeric(c), Query::In(_)) => {
+        (Coord::Numeric(c), Query::Equal(_) | Query::Glob(_) | Query::In(_)) => {
+            // dascore reads a list of two as the ends of a range
+            let kind = match query {
+                Query::In(labels) if labels.len() == 2 => Kind::Type,
+                _ => Kind::Parameter,
+            };
             let held = c.dtype.name();
-            let message = format!("{name} holds labels of {held}, which text does not bound.");
-            Err(Error::select(Kind::Type, message))
+            let message = format!(
+                "{name} holds labels of {held}, which text does not select. Ask for a range, or \
+                 for labels of that type."
+            );
+            Err(Error::select(kind, message))
         }
     }
 }
@@ -317,11 +316,6 @@ fn by_value(name: &str, coord: &Coord, query: &Query) -> Result<(Coord, Picked)>
 /// The refusal of a value of a spool's attrs as a coordinate's query.
 const VALUE: &str = "A value selects a spool's attrs; a patch's coordinates take a range or \
     text labels.";
-
-/// dascore's refusal of a string as the range of a numeric coordinate.
-const ONE_LABEL: &str = "Range values must be a (start, stop) tuple or slice. For a single \
-    value pass an array, e.g. np.array([value]), or use Patch.sel on a dimension; a boolean \
-    mask also works.";
 
 /// The labels of a numeric coordinate within a range.
 fn in_range(c: &Arc<NumericCoord>, range: Range) -> Result<(Coord, Picked)> {
@@ -341,12 +335,11 @@ fn in_range(c: &Arc<NumericCoord>, range: Range) -> Result<(Coord, Picked)> {
 }
 
 /// The labels where a mask is true (`np.flatnonzero`), which is of as many.
-fn masked(coord: &Coord, mask: &[bool]) -> Result<(Coord, Picked)> {
+fn masked(name: &str, coord: &Coord, mask: &[bool]) -> Result<(Coord, Picked)> {
     let length = coord.length()?;
     if mask.len() != length {
         let message = format!(
-            "boolean index did not match indexed array along axis 0; size of axis is {length} \
-             but size of corresponding boolean axis is {}",
+            "The mask has {} values, and {name} has {length} labels.",
             mask.len()
         );
         return Err(Error::select(Kind::Index, message));
@@ -496,7 +489,7 @@ fn bound(coord: &NumericCoord, end: End) -> Result<Bound> {
             | (End::Int(_) | End::Float(_), None)
     );
     if !fits {
-        let (end, held) = (Arg::Num(value).text(true), coord.dtype.name());
+        let (end, held) = (Arg::Num(value).text(false), coord.dtype.name());
         let message = format!("A range end of {end} does not select labels of {held}.");
         return Err(Error::select(Kind::Type, message));
     }
@@ -849,14 +842,7 @@ mod tests {
             panic!("a refusal");
         };
         assert_eq!(kind, Kind::Coord);
-        assert!(
-            message.starts_with("Only 1 dimensional coordinates"),
-            "{message}"
-        );
-        assert!(
-            message.ends_with("patch.get_array('quality')."),
-            "{message}"
-        );
+        assert!(message.contains("quality has 2"), "{message}");
     }
 
     #[test]

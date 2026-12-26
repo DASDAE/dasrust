@@ -9,7 +9,7 @@ use dasrust_core::values::text::{py_float, py_repr};
 
 use super::amount::Amount;
 use super::call::Call;
-use super::filter::{padded, unstable};
+use super::filter::{long_enough, unstable};
 use super::rate::sampling_rate;
 use super::units::pints_along;
 use super::{PLACED, by_float, refused};
@@ -17,10 +17,6 @@ use crate::coords::Number;
 use crate::data::{Data, dtype_of};
 use crate::error::Result;
 use crate::patch::Patch;
-
-/// The samples a section run forward and back reads past each end
-/// (`Filtfilt::edge`).
-const EDGE: usize = 9;
 
 impl Patch {
     /// The patch with one frequency taken out along each dimension named,
@@ -58,17 +54,21 @@ impl Patch {
                 None => given.push((dim, at)),
             }
         }
-        let named = given.iter().map(|(dim, at)| (*dim, at.clone().into()));
-        self.named(&named.collect::<Vec<_>>())?;
+        self.named(&given.iter().map(|(dim, _)| *dim).collect::<Vec<_>>())?;
         let q: Amount = q.into();
         let quality = q.parts().0.float();
         let each = given.iter().map(|(dim, at)| self.notch(dim, at, quality));
         // dascore designs every notch before it runs one
-        let sections = each.collect::<Result<Vec<_>>>()?.into_iter();
-        let filters = sections.map(|(axis, section)| {
-            padded(self.shape()[axis], EDGE)?;
-            Filtfilt::of_section(axis, section).ok_or_else(unstable)
-        });
+        let sections = each.collect::<Result<Vec<_>>>()?;
+        let filters = given
+            .iter()
+            .zip(sections)
+            .map(|((dim, _), (axis, section))| {
+                let filter = Filtfilt::of_section(axis, section).ok_or_else(unstable)?;
+                let fix = "Use a longer record.";
+                long_enough(dim, self.shape()[axis], filter.edge(), fix)?;
+                Ok(filter)
+            });
         let filters = filters.collect::<Result<Vec<_>>>()?;
         let (coords, made) = (self.coords().clone(), dtype_of(self.data().float()?));
         let call = Call::new("notch_filter", "1.1").given("q", q);
@@ -102,7 +102,10 @@ impl Patch {
         let nyquist = 0.5 * rate.hertz;
         if rate.round(hertz) > nyquist {
             let (top, hertz) = (py_float(nyquist), py_float(hertz));
-            let message = format!("possible filter values are in [0, {top}] you passed {hertz}");
+            let message = format!(
+                "The frequency of a notch must lie between 0, left out, and {top}, half the \
+                 sampling rate; {hertz} does not."
+            );
             return Err(refused(Kind::FilterValue, message));
         }
         let section = design::notch(2.0 * hertz / rate.hertz, q)?;
@@ -117,7 +120,6 @@ fn notched(data: &Data, filters: &[Filtfilt]) -> Result<Data> {
     if dense.size() == 0 {
         return Data::made(dense, float);
     }
-    debug_assert!(filters.iter().all(|filter| filter.edge() == EDGE));
     let out = by_float!(float, T => {
         let x = lanes::view::<T>(&dense).expect(PLACED);
         iir::in_turn(filters, &x, true)

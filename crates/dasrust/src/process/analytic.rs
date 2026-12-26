@@ -45,7 +45,8 @@ impl Patch {
         let axis = self.coords().axis(dim)?;
         let float = self.data().number()?;
         if float.is_complex() {
-            return Err(refused(Kind::Value, "x must be real."));
+            let message = format!("{name} takes real samples, and these are complex.");
+            return Err(refused(Kind::Value, message));
         }
         let made = dtype_of(op.float_out(float));
         let call = Call::new(name, "1.0").given("dim", dim);

@@ -48,11 +48,10 @@ pub(crate) use texts::{Held, Texts};
 
 use query::{Narrowing, Step};
 
-/// dascore's refusal of `update` on a spool made from another.
-const DERIVED: &str = "update() is only allowed on a root spool; this spool is the result of an \
-                       operation (select/slice/sort/chunk/combine). Update the root spool and \
-                       re-apply the operations, e.g. root = root.update(); view = \
-                       root.select(...).";
+/// The refusal of `update` on a spool made from another.
+const DERIVED: &str = "update() is only allowed on a root spool, and this one was made from \
+                       another, as by a selection or a merge. Update that one, and make this one \
+                       of it again.";
 
 /// Patches, selected by their attrs and coordinates as dascore's spool
 /// selects them. Cheap to clone; a selection gives a new spool and leaves

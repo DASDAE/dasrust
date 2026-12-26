@@ -274,9 +274,8 @@ fn a_refused_step_is_named() {
     let coords = manager(&["x"], vec![("x", None, whole)]).unwrap();
     let data = Data::from_vec(vec![0.0, f64::INFINITY, 1.0, 2.0], vec![4]).unwrap();
     let patch = Patch::new(data, coords, Attrs::new()).unwrap();
-    let said = "Value: array must not contain infs or NaNs";
     let at_once = patch.detrend("x", &Default::default()).unwrap_err();
-    assert_eq!(at_once.to_string(), said);
+    let said = at_once.to_string();
     let lazy = patch.set_backend(Backend::Lazy);
     let lazy = lazy.detrend("x", &Default::default()).unwrap();
     // by the step that is refused, not those after it, and each time

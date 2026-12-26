@@ -41,7 +41,7 @@ from scipy.signal import (
 
 import dasrust
 from dasrust import _engine
-from rust_api.test_patch import _assert_same, _both, run
+from rust_api.test_patch import _assert_same, _both, _own_words, run
 
 RUST = _engine._rust_api
 FLOATS = ("float64", "float32")
@@ -132,37 +132,20 @@ def _patch(shape=(3, 400), dtype="float64", seed=0, dims=("distance", "time")):
     return dasrust.Patch(data=data.astype(dtype), coords=coords, dims=dims)
 
 
-# The refusals the Rust API words itself, by how dascore's begin
-OWN_WORDS = {
-    "Scipy decimation failed.": "decimate: ",
-    "Cannot compare PlainQuantity": "stalta: one window has units and the other",
-}
-
-
 def _refused_alike(rust, python):
-    """A refusal has dascore's class and message, but for the names of its
-    own functions, how it shows coordinates and arrays, and `OWN_WORDS`.
+    """A refusal has dascore's class, and its message but for how it shows
+    coordinates, or one of the Rust API's own.
     """
     if python.error is not None:
         assert type(rust.error) is type(python.error)
-        for theirs, ours in OWN_WORDS.items():
-            if str(python.error).startswith(theirs):
-                assert str(rust.error).startswith(ours)
-                return
-        said = str(python.error).replace("_get_idft_dims_steps_axis", "idft")
-        # (Python before 3.14 says of what)
-        said = said.replace("float division by zero", "division by zero")
+        if _own_words(rust.error, python.error):
+            return
+        said = str(python.error)
         if "missing required coordinates" in said:
             # in a set's order
             assert sorted(str(rust.error)) == sorted(said)
             return
-        said = re.sub(r"NumericCoord\(.* \)", "<coordinate>", said)
-        said = re.sub(
-            r"array\((\[.*?\])(,\s+dtype=\S+)?\)",
-            lambda held: f"array({held[1].replace(',', '')})",
-            said,
-            flags=re.S,
-        )
+        said = re.sub(r"NumericCoord\(.* \)", "the coordinate", said)
         assert str(rust.error).split() == said.split()
 
 
@@ -257,6 +240,18 @@ class TestPassFilter:
         for n in (15, 16):
             _check(call, _patch((2, n)))
 
+    def test_a_short_record(self):
+        """The error says how many samples the filter needs, and what to do."""
+        call = functools.partial(RUST.pass_filter, _patch((2, 27)), time=(1.5, 15.0))
+        said = (
+            "time has 27 samples, and the filter needs at least 28. Use a longer "
+            "record or fewer corners, or turn zerophase off."
+        )
+        with pytest.raises(ValueError, match=re.escape(said)):
+            call()
+        for options in ({"corners": 2}, {"zerophase": False}):
+            assert call(**options)["data"].shape == (2, 27)
+
     @pytest.mark.parametrize("dtype", FLOATS)
     def test_a_float32_step(self, dtype):
         """Limits rounded to float32 with a float32 coordinate's step."""
@@ -310,7 +305,19 @@ class TestNotchFilter:
     def test_shapes(self, shape):
         """The shortest lane, one too short, and no lanes."""
         _check(_called("notch_filter", q=2.0, time=20.0), _patch(shape))
+
+    @pytest.mark.parametrize("shape", [(2, 10), (0, 400), (1, 400)])
+    def test_at_zero(self, shape):
+        """No filter takes out what is constant."""
         _check(_called("notch_filter", q=2.0, time=0), _patch(shape))
+
+    def test_a_short_record(self):
+        """The error says how many samples the filter needs."""
+        said = (
+            "time has 9 samples, and the filter needs at least 10. Use a longer record."
+        )
+        with pytest.raises(ValueError, match=re.escape(said)):
+            RUST.notch_filter(_patch((2, 9)), q=2.0, time=20.0)
 
 
 def _like(data):
@@ -359,6 +366,14 @@ def _gapped(patch):
     times = np.array(patch.get_array("time"))
     times[len(times) // 2 :] += np.timedelta64(1, "s")
     return patch.update_coords(time=times)
+
+
+def _segments(patch):
+    """The patch with its 400 times in two segments, a second apart."""
+    times = patch.get_array("time")
+    parts = [times[:200], times[200:] + np.timedelta64(1, "s")]
+    parts = [dasrust.get_coord(data=part) for part in parts]
+    return patch.update_coords(time=dasrust.concat_coords(*parts))
 
 
 def _riding(patch, dim="time"):
@@ -465,6 +480,24 @@ class TestTaper:
             expected = get_window(name, size, fftbins=False)
             np.testing.assert_allclose(got, expected, atol=3e-15, rtol=0)
 
+    @pytest.mark.parametrize("none", [0.0, 0, q("0 s"), q("0 percent")])
+    def test_a_length_of_zero(self, none):
+        """Tapers nothing, at either end or both (docs/deviations.md)."""
+        patch = _patch()
+
+        def tapered(ends):
+            return RUST.taper(patch, time=ends)["data"]
+
+        for ends in (none, (none, none), (none, None), (None, none)):
+            np.testing.assert_array_equal(tapered(ends), patch.data)
+        for ends, other in (((none, 0.1), (None, 0.1)), ((0.1, none), (0.1, None))):
+            np.testing.assert_array_equal(tapered(ends), tapered(other))
+
+    def test_a_length_of_zero_in_other_units(self):
+        """Is refused, as any length is."""
+        with pytest.raises(UnitError):
+            RUST.taper(_patch(), time=q("0 m"))
+
     def test_shuffled_labels(self):
         """Labels in no order have no ends (docs/deviations.md)."""
         labels = np.array([4.0, 0.0, 2.0])
@@ -548,6 +581,24 @@ class TestCalculus:
             held = patch.update_coords(time=labels.astype(dtype))
             _exact(_called("integrate", "time", definite=True), held)
 
+    @pytest.mark.parametrize(
+        "start, dtype",
+        [(0, "int64"), (2**53, "int64"), (2**62, "int64"), (2**63, "uint64")],
+    )
+    def test_uneven_whole_labels(self, start, dtype):
+        """Lie as far apart as they do, where float64 holds no whole numbers
+        as large (docs/deviations.md, DASDAE/dasrust#121).
+        """
+        labels = np.array([start + k for k in (1, 2, 4)], dtype)
+        patch = _patch((2, 3)).new(data=np.array([[1.0, 1, 1], [2, 4, 8]]))
+        patch = patch.update_coords(time=labels)
+        area = RUST.integrate(patch, "time", definite=False)["data"]
+        np.testing.assert_array_equal(area, [[0, 1, 3], [0, 3, 15]])
+        area = RUST.integrate(patch, "time", definite=True)["data"]
+        np.testing.assert_array_equal(area, [[3], [15]])
+        slope = RUST.differentiate(patch, "time")["data"]
+        np.testing.assert_allclose(slope, [[0] * 3, [2] * 3], atol=1e-15)
+
     def test_fine_labels(self):
         """Uneven times a nanosecond is too coarse for."""
         patch = _patch((2, 4))
@@ -599,12 +650,16 @@ class TestCalculus:
         ):
             call(RUST, patch)
 
-    def test_one_label(self):
-        """Labels of no difference, which numpy looks for first."""
-        patch = _patch((4, 3))
-        _exact(_called("differentiate", "time", step=3), _uneven(patch))
-        one = _patch((4, 1)).update_coords(time=np.array([0]))
-        _exact(_called("differentiate", "time"), one)
+    @pytest.mark.parametrize("n", [3, 8])
+    def test_too_few_samples(self, n):
+        """Each of the step takes three, which the error says of even labels
+        and of others.
+        """
+        patch = _patch((4, n))
+        said = f"time has {n} samples, and differentiate needs at least 9"
+        for held in (patch, _uneven(patch)):
+            with pytest.raises(ValueError, match=said):
+                RUST.differentiate(held, "time", step=3)
 
 
 class TestDecimate:
@@ -1104,7 +1159,7 @@ class TestResample:
         for held, sign in ((_time(400), 1), (_time(400, -10_000_000), -1)):
             patch = _patch().update_coords(time=held)
             for to in (0.013, 0.02, 1 / 450):
-                with pytest.raises(ValueError, match="invalid number of data points"):
+                with pytest.raises(ValueError, match="takes a period that is positive"):
                     RUST.resample(patch, time=-sign * to)
         patch = _patch((60, 5), dims=("shot", "distance"))
         for to in (2, 3, 1.7, 0.4):
@@ -1939,12 +1994,16 @@ LEAVES = (
         for dim in BOTH
     ),
     *(
-        ("out of bounds for axis", IndexError, f"resample({dim}", _short(dim))
+        (f"which has {len(held)}.", IndexError, f"resample({dim}", [name])
         for dim in BOTH
+        for name in _short(dim)
+        for held in [PATCHES[name].get_array(dim)]
     ),
+    # of two faults the window's, where dascore names nfft's
+    ("must hold 2 or more", ParameterError, "stft(time=10 %, nfft=16.0)", ["coarse"]),
     # a period of the other sign than the step
-    ("invalid number of data points", ValueError, "resample(time=-", PATCHES),
-    ("invalid number of data points", ValueError, "resample(time=", ["falling"]),
+    ("takes a period that is positive", ValueError, "resample(time=-", PATCHES),
+    ("takes a period that is positive", ValueError, "resample(time=", ["falling"]),
     *(
         (words, kind, _of("dispersion_phase_shift"), patches)
         for words, kind, patches in (
@@ -1969,8 +2028,8 @@ REWORDED = {
     ),
 }
 # given by the Rust API, which transforms no coordinates on the way, fits no
-# samples a line and takes no step along no dimension, where dascore fails in
-# these words (docs/deviations.md)
+# samples a line, takes no step along no dimension and tapers nothing by a
+# length of zero, where dascore fails in these words (docs/deviations.md)
 GIVES = (
     ("correlate", ["taken"], "cannot be kept for the inverse"),
     ("correlate", ["falling"], "doesnt match the coordinate"),
@@ -1978,6 +2037,7 @@ GIVES = (
     ("correlate", ["magnitudes of windows"], "Incorrect dim"),
     ("whiten", ["magnitudes", "amplitudes", *WINDOWS], "only one real axis allowed"),
     ("whiten", ["(0, 97)", "(3, 0)"], "zero-size array to reduction operation"),
+    ("taper(time=0.0)", PATCHES, "Total taper lengths exceed"),
     ("differentiate", PATCHES, "tuple index out of range"),
     ("detrend", ["(0, 97)", "(3, 0)"], "slice 0 emits lapack info"),
     ("detrend", ["(0, 97)", "(3, 0)"], "cannot reshape array of size 0"),
@@ -2263,7 +2323,9 @@ class TestDispersion:
         """What it holds on the way is counted: it is refused or made, and
         the process goes on.
         """
-        env = os.environ | {"DASRUST_NUM_THREADS": "1"}
+        # one arena, as glibc may reserve 64 MiB for the pool's thread after
+        # the script measured what it holds
+        env = os.environ | {"DASRUST_NUM_THREADS": "1", "MALLOC_ARENA_MAX": "1"}
         script = [sys.executable, "-c", NO_ROOM_FOR_SPECTRA]
         ran = subprocess.run(script, env=env, capture_output=True, text=True)
         assert ran.returncode == 0, ran.stderr
@@ -2312,7 +2374,7 @@ class TestDispersion:
             ("gap", {}, CoordError, "it has no step"),
             ("(3, 1)", {}, ParameterError, "two or more samples along time"),
             ("whole", {}, TypeError, "holds no times"),
-            ("attrs", {"approx_resolution": 1e9}, ParameterError, "is not an array"),
+            ("attrs", {"approx_resolution": 1e9}, ParameterError, "No frequency lies"),
             ("attrs", {"approx_resolution": 1e-12}, MemoryError, "fit in memory"),
             ("attrs", {"approx_freq": (1 * HZ, 10)}, TypeError, "plain numbers"),
             ("attrs", {"distance_dim": "time"}, ParameterError, "one dimension"),
@@ -2346,7 +2408,8 @@ class TestDispersion:
 
 class TestAsDascore:
     """Every call gives on every patch what it gives in Python: its data,
-    coordinates, attrs, history and ids, or its refusal, word for word.
+    coordinates, attrs, history and ids, or its refusal, word for word or as
+    `OWN_WORDS` has it.
     """
 
     @pytest.mark.parametrize(("call", "patch"), CASES)
@@ -2369,8 +2432,15 @@ class TestAsDascore:
             ):
                 assert type(rust.error) is kind
                 return
-        for method, patches, words in GIVES:
-            if name == method and patch in patches and words in str(python.error):
+        if name == "differentiate" and "out of bounds for axis" in str(python.error):
+            # too few samples along uneven labels (docs/deviations.md)
+            assert type(python.error) is IndexError
+            assert type(rust.error) is ValueError
+            assert "differentiate needs at least" in str(rust.error)
+            return
+        for calls, patches, words in GIVES:
+            given = shown.startswith(calls) and patch in patches
+            if given and words in str(python.error):
                 assert rust.error is None
                 if name == "detrend":
                     assert rust.value["data"].shape == PATCHES[patch].shape
@@ -2401,6 +2471,67 @@ class TestAsDascore:
         _assert_same(rust, python, same)
         if (name, patch) not in REWORDED:
             _refused_alike(rust, python)
+
+    @pytest.mark.parametrize(
+        "name, args, kwargs",
+        [
+            *(("dft", ["time"], {}), ("stft", [], {"time": 0.1})),
+            *(("hilbert", ["time"], {}), ("envelope", ["time"], {})),
+            ("pass_filter", [], {"time": (1, 10)}),
+            ("notch_filter", [], {"time": 10.0, "q": 2.0}),
+            ("stalta", [], {"time": (0.05, 0.1)}),
+            ("correlate", [], {"distance": 0, "samples": True}),
+            *(("whiten", [], {"time": None}), ("resample", [], {"time": 0.02})),
+        ],
+    )
+    def test_refusals_name_the_method(self, name, args, kwargs):
+        """Of times with no step and in two segments: the method called, and
+        what the Rust API has for them.
+        """
+        for patch, why in (
+            (_uneven(_patch()), "no step. Put"),
+            (_segments(_patch()), "2 segments. Select one of them, or put"),
+        ):
+            said = f"as required by {name}: it has {why} the samples on an even grid"
+            with pytest.raises((CoordError, CoordDataError), match=re.escape(said)):
+                getattr(RUST, name)(patch, *args, **kwargs)
+
+    @pytest.mark.parametrize(
+        "name, args, kwargs",
+        [
+            *((name, ["time"], {}) for name in ("integrate", "differentiate")),
+            ("taper", [], {"time": 0.1}),
+        ],
+    )
+    def test_a_gap_is_not_crossed(self, name, args, kwargs):
+        """Uneven labels will do, and segments will not."""
+        call = getattr(RUST, name)
+        assert call(_uneven(_patch()), *args, **kwargs)["data"].shape == (3, 400)
+        said = f"{name} does not cross from one of the 2 segments of time to the next. "
+        with pytest.raises(CoordError, match=re.escape(said)):
+            call(_segments(_patch()), *args, **kwargs)
+
+    @pytest.mark.parametrize("n", [0, 1])
+    def test_a_window_of_too_few_samples(self, n):
+        """The samples it must hold, those there are, and those asked for."""
+        said = f"time must hold 2 or more of its 400 samples, not {n}."
+        for window in ({"time": n, "samples": True}, {"time": n / 100}):
+            with pytest.raises(ParameterError, match=re.escape(said)):
+                RUST.stft(_patch(), **window)
+
+    @pytest.mark.parametrize(
+        "name, kwargs, said",
+        [
+            ("pass_filter", {"time": (1, 50)}, "above 0 and below half the sampling"),
+            ("pass_filter", {"time": (1, 51)}, "between 0 and 50.0, half the"),
+            ("notch_filter", {"time": 51, "q": 2.0}, "between 0, left out, and 50.0"),
+            ("decimate", {"distance": 2}, "distance has 3 samples and the filter"),
+        ],
+    )
+    def test_refusals_name_the_limits(self, name, kwargs, said):
+        """Those of a frequency, and the dimension that is too short."""
+        with pytest.raises(ValueError, match=re.escape(said)):
+            getattr(RUST, name)(_patch(), **kwargs)
 
     @pytest.mark.parametrize("name", sorted(EVERY))
     def test_by_definition(self, name):
@@ -2661,6 +2792,46 @@ class TestAsDascore:
         assert merged.shape == (8, 75)
         with pytest.raises(CoordDataError, match="as dft gave it"):
             RUST.idft(merged.select(ft_time=(0, None)))
+
+    @pytest.mark.parametrize("join", ["merge", "concatenate"])
+    def test_padded_spectra_joined(self, join):
+        """The samples come back without their padding."""
+        patch = _patch((6, 13))
+        parts = [patch.select(distance=(k, k + 3), samples=True) for k in (0, 3)]
+        spectra = [_taken_up(RUST.dft(part, "time", real=True)) for part in parts]
+        (joined,) = RUST.spool(spectra, [], after=[(join, "distance")])[1]
+        back = RUST.idft(_taken_up(joined))
+        _same_transform(back["data"], np.asarray(patch.data))
+        assert not any(name.startswith("_") for name in back["coords"])
+
+    def test_spectra_of_other_padding_joined(self):
+        """Each has 14 frequencies, of 13 samples and of 14: all 14 come back."""
+        spectra = []
+        for start, n in ((0, 13), (3, 14)):
+            part = _patch((6, n)).select(distance=(start, start + 3), samples=True)
+            spectra.append(_taken_up(RUST.dft(part, "time")))
+        after = [("concatenate", "distance")]
+        (joined,) = map(_taken_up, RUST.spool(spectra, [], after=after)[1])
+        assert RUST.idft(joined)["data"].shape == (6, 14)
+
+    @pytest.mark.parametrize("n", [7, 8])
+    @pytest.mark.parametrize("falling", [False, True])
+    def test_a_reversed_spectrum(self, n, falling):
+        """Is refused, and gives the samples once it is reversed again: the
+        whole one, and a one-sided one. So is the half below zero.
+        """
+        patch = _patch((3, n))
+        patch = patch.flip("time") if falling else patch
+        whole, half = (
+            _taken_up(RUST.dft(patch, "time", real=real, pad=False))
+            for real in (None, True)
+        )
+        for held in (whole, half, whole.select(ft_time=(None, 0))):
+            with pytest.raises(CoordDataError, match="Reverse it before idft"):
+                RUST.idft(held.flip("ft_time"))
+        for held in (whole, half):
+            back = RUST.idft(held.flip("ft_time").flip("ft_time"))["data"]
+            _same_transform(back, np.asarray(patch.data).astype(back.dtype))
 
     @pytest.mark.parametrize("made_of", ["real", "complex", "both", "two calls"])
     def test_spectra_joined_end_to_end(self, made_of):
@@ -2984,6 +3155,15 @@ class TestAsDascore:
         labels = got["coords"]["source_distance"]["values"]
         np.testing.assert_array_equal(labels, NOISE.get_array("distance"))
 
+    @pytest.mark.parametrize("name", ["pass_filter", "resample"])
+    def test_a_dimension_in_tens_of_metres(self, name):
+        """Reads no amount with units."""
+        given = {"pass_filter": (20 * M, None), "resample": 5 * M}[name]
+        patch = _patch((60, 40)).set_units(distance="10 m")
+        rust, python = _both(_called(name, distance=given), patch)
+        _refused_alike(rust, python)
+        assert isinstance(rust.error, UnitError)
+
     def test_a_source_past_an_index(self):
         """Refused as numpy's cast of it to an index is, whatever that
         gives.
@@ -3031,6 +3211,15 @@ class TestAsDascore:
         rust, python = _both(call, patch)
         assert python.error is None
         _assert_same(rust, python, _same_transform)
+
+    @pytest.mark.parametrize("kind", ["datetime64[ns]", "timedelta64[ns]"])
+    @pytest.mark.parametrize("given, error", [("NaT", ValueError), (1, TypeError)])
+    def test_times_among_numbers(self, kind, given, error):
+        """A missing one is refused as a missing number is."""
+        call = _called("correlate", distance=np.array([given], kind))
+        rust, python = _both(call, NOISE)
+        _refused_alike(rust, python)
+        assert isinstance(rust.error, error)
 
     def test_infinite_sources(self):
         """No lag of a trace with a source that is not finite is."""

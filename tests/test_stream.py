@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import weakref
 from pathlib import Path
 
@@ -58,6 +59,16 @@ def pushed(seconds, keep=100, **kwargs):
     for item in packets(seconds, **kwargs):
         stream.push(item)
     return stream
+
+
+def let_go(arrays):
+    """Whether none is held any more, soon after: a thread may be the last to."""
+    for _ in range(100):
+        gc.collect()
+        if all(array() is None for array in arrays):
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def assert_equal(made, expected):
@@ -281,14 +292,40 @@ class TestEnd:
 
         with pytest.raises(ConnectionError):
             run()
-        gc.collect()
-        assert [array() is None for array in arrays] == [True] * 10
+        assert len(arrays) == 10 and let_go(arrays)
+
+    def test_a_source_that_ends_last_holds_no_data(self):
+        """The thread that reads a source lets go of a closed stream's data."""
+        arrays, read, end = [], threading.Event(), threading.Event()
+
+        def source():
+            for item in packets(range(10)):
+                arrays.append(weakref.ref(item.data))
+                yield item
+            del item
+            read.set()
+            end.wait(10)
+
+        stream = dc.stream(source(), keep=60)
+        assert read.wait(10)
+        stream.close()
+        del stream
+        end.set()
+        assert len(arrays) == 10 and let_go(arrays)
 
     def test_close_does_not_wait_for_a_source(self):
         """A source that never gives a thing keeps no one waiting."""
-        never = threading.Event()
-        with dc.stream(iter(never.wait, True), keep=60) as stream:
-            pass
+        asked, never = threading.Event(), threading.Event()
+
+        def source():
+            asked.set()
+            never.wait(10)
+            yield from ()
+
+        with dc.stream(source(), keep=60) as stream:
+            assert asked.wait(10)
+            start = time.monotonic()
+        assert time.monotonic() - start < 5
         with pytest.raises(ParameterError, match="closed"):
             stream.push(packet(0))
         never.set()

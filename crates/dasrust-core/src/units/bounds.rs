@@ -29,8 +29,9 @@ pub fn inverted(
     };
     let to = tree::evaluate(&lex::tokens(to_text)?)?;
     if !to.magnitude.same(Int(1)) {
-        let msg = "to_unit must be a unit of magnitude 1, got {}";
-        return Some(Err(err!(Unit, msg, to_text)));
+        let msg = "The units of {} hold a number, so an amount with units cannot be read along \
+                   it. Give a plain number.";
+        return Some(Err(err!(Unit, msg, dim)));
     }
     let (low, high) = (read(low)?, read(high)?);
     if let (Some(low), Some(high)) = (&low, &high)
@@ -67,8 +68,7 @@ pub fn inverse(given: Given, to: &str) -> Option<Result<Num>> {
     }
     let given = read(Some(given))??;
     if given.1.0.is_empty() {
-        // dascore shows the units here as the quantity it reads them as
-        return bare(&given, shown(&(Int(1), to.units))?);
+        return bare(&given);
     }
     Some(one(given, &to.units)?.map(|(value, _)| value))
 }
@@ -88,7 +88,7 @@ fn read(given: Option<Given>) -> Option<Option<Read>> {
 /// (`get_inverted_quant`).
 fn one((value, units): Read, to: &Terms<Unit>) -> Option<Result<(Num, bool)>> {
     if units.0.is_empty() {
-        return bare(&(value, units), print::pint_str(to)?);
+        return bare(&(value, units));
     }
     let target = Terms::default().div(to)?;
     let flipped = root::dims(&units)?.same(&root::dims(to)?);
@@ -129,7 +129,8 @@ pub fn converted(given: Given, to: Option<&str>) -> Option<Result<Num>> {
         return Some(Ok(value));
     }
     let Some(to) = to.filter(|to| !to.is_empty()) else {
-        let msg = "Cannot convert units to_units are not specified";
+        let msg = "An amount with units needs labels with units, and these have none. Give a \
+                   plain number.";
         return Some(Err(err!(Unit, msg)));
     };
     let target = tree::evaluate(&lex::tokens(to)?)?;
@@ -147,10 +148,10 @@ pub fn converted(given: Given, to: Option<&str>) -> Option<Result<Num>> {
     Some(Ok(Num::Float(value.float())))
 }
 
-/// A bound of no units refused beside units shown as `to`.
-fn bare<T>(bound: &Read, to: String) -> Option<Result<T>> {
-    let msg = "Both inputs must be quantities to get filter parameters. You passed ({}, {})";
-    Some(Err(err!(Unit, msg, shown(bound)?, to)))
+/// The refusal of a bound of no units.
+fn bare<T>(bound: &Read) -> Option<Result<T>> {
+    let msg = "{} is neither in the units of the dimension nor in one over them.";
+    Some(Err(err!(Unit, msg, shown(bound)?)))
 }
 
 /// A quantity as `str` shows it.
@@ -189,7 +190,7 @@ mod tests {
         assert!(one((Int(5), "m"), "s").unwrap().is_err());
         assert!(one((Int(5), "m"), "10 m").is_none());
         let bare = one((Int(5), "dimensionless"), "s").unwrap().unwrap_err();
-        assert!(bare.message().ends_with("You passed (5, 1 s)"));
+        assert!(bare.message().starts_with("5 is neither in the units"));
     }
 
     #[test]
@@ -207,12 +208,11 @@ mod tests {
             refused("m", Some("s")),
             "Cannot convert from 'meter' ([length]) to 'second' ([time])"
         );
-        let unstated = "Cannot convert units to_units are not specified";
-        assert_eq!(refused("m", None), unstated);
+        assert!(refused("m", None).ends_with("Give a plain number."));
     }
 
     #[test]
-    fn refusals_read_as_dascores() {
+    fn refusals_show_what_was_given() {
         let refused = |low, high, to| bounds(low, high, to).unwrap_err().message();
         let hz = Some((Int(1), "Hz"));
         assert_eq!(
@@ -228,10 +228,7 @@ mod tests {
             "Cannot convert from 'meter ** 2 / second' ([length] ** 2 / [time]) \
              to '1 / second' (1 / [time])"
         );
-        assert_eq!(
-            refused(hz, None, "10 s"),
-            "to_unit must be a unit of magnitude 1, got 10 s"
-        );
+        assert!(refused(hz, None, "10 s").starts_with("The units of time hold a number"));
         assert_eq!(refused(Some((Int(0), "s")), None, "s"), "division by zero");
     }
 }

@@ -30,6 +30,7 @@ import dasrust
 from dasrust import _engine
 from h5edits import edited, replace, set_attr
 from parity import counted
+from rust_api.test_patch import _assert_words
 
 RUST = _engine._rust_api
 INDEX = ".dasrust_index.sqlite3"
@@ -1285,7 +1286,7 @@ class TestUpdate:
             after = [*after, ("update",)]
             with pytest.raises(dc.exceptions.InvalidSpoolError) as rust:
                 RUST.open_spool(root, steps, False, maps, after)
-            assert str(rust.value) == str(python.value)
+            _assert_words(rust.value, python.value)
         patches = list(_python(root))
         updated = RUST.spool(patches, [], after=[("update",)])[1]
         assert len(updated) == len(patches)

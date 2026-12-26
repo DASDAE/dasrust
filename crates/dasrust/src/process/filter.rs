@@ -97,11 +97,7 @@ impl Patch {
         let band = band.into();
         let ends = [&band.low, &band.high].map(Option::as_ref);
         let unlimited = || {
-            let shown = |end: &Option<Amount>| end.as_ref().map_or("None".into(), Amount::repr);
-            let (low, high) = (shown(&band.low), shown(&band.high));
-            let message = format!(
-                "pass filter requires at least one filter limit, you passed ({low}, {high})"
-            );
+            let message = "pass_filter needs a limit, and those given are NaN.";
             refused(Kind::FilterValue, message)
         };
         if ends.iter().flatten().all(|end| end.is_nan()) {
@@ -118,7 +114,8 @@ impl Patch {
         let sections = designed(rate, limits, options)?;
         let made = dtype_of(self.data().float()?);
         if sections.start.is_some() {
-            padded(self.shape()[axis], sections.edge)?;
+            let fix = "Use a longer record or fewer corners, or turn zerophase off.";
+            long_enough(dim, self.shape()[axis], sections.edge, fix)?;
         }
         let (call, coords) = (options.call(dim, &band), self.coords().clone());
         self.processed(self.attrs(), coords, &call, made, move |data| {
@@ -150,17 +147,18 @@ fn designed(rate: Rate, limits: [Option<Num>; 2], options: &PassFilter) -> Resul
         let within = fraction(limit);
         if 0.0 > within || within > 1.0 {
             let (top, limit) = (py_float(nyquist), limit.repr());
-            let message = format!("possible filter bounds are [0, {top}] you passed {limit}");
+            let message = format!(
+                "The limits of a filter must lie between 0 and {top}, half the sampling rate, \
+                 both left out; {limit} does not."
+            );
             return Err(refused(Kind::FilterValue, message));
         }
     }
     let band = match (low, high) {
         (Some(low), Some(high)) if fraction(high) <= fraction(low) => {
             let (low, high) = (low.repr(), high.repr());
-            let message = format!(
-                "Low filter param must be less than high filter param, you passed:\
-                 filt_min = {low}, filt_max = {high}"
-            );
+            let message =
+                format!("The low limit of a filter, {low}, must be below the high one, {high}.");
             return Err(refused(Kind::FilterValue, message));
         }
         (Some(low), Some(high)) => design::Band::Between(fraction(low), fraction(high)),
@@ -172,20 +170,22 @@ fn designed(rate: Rate, limits: [Option<Num>; 2], options: &PassFilter) -> Resul
     Sections::new(sections, options.zerophase).ok_or_else(unstable)
 }
 
-/// What scipy says of a filter with no steady state to start from.
+/// The refusal of a filter with no steady state to start from.
 pub(super) fn unstable() -> Error {
-    let message = "Filter not stable due to sum(a) == 0, i.e., having a pole at z = 1!";
+    let message = "The filter is not stable. Give it other values.";
     refused(Kind::Value, message)
 }
 
-/// What scipy says of lanes of `length` samples no longer than the
-/// extension a filter run forward and back reads.
-pub(super) fn padded(length: usize, edge: usize) -> Result<()> {
+/// Refuses a dimension of no more samples than a filter run forward and back
+/// reads past each end, its `edge`.
+pub(super) fn long_enough(dim: &str, length: usize, edge: usize, fix: &str) -> Result<()> {
     if length > edge {
         return Ok(());
     }
-    let message =
-        format!("The length of the input vector x must be greater than padlen, which is {edge}.");
+    let message = format!(
+        "{dim} has {length} samples, and the filter needs at least {}. {fix}",
+        edge + 1
+    );
     Err(refused(Kind::Value, message))
 }
 

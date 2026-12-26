@@ -7,7 +7,7 @@ use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::run::Run;
 use dasrust_core::error::Kind;
 use dasrust_core::manager::CoordManager;
-use dasrust_core::values::text::{py_float, py_list};
+use dasrust_core::values::text::py_list;
 use dasrust_core::values::{FloatTy, Frac, Num};
 
 use super::interpolate::numbers;
@@ -41,7 +41,7 @@ pub(super) fn sampling_rate(coords: &CoordManager, dim: &str, caller: &str) -> R
     let held = coord.numeric().filter(|c| c.evenly_sampled());
     let step = held.and_then(|c| c.step.filter(|step| !step.is_null()));
     let (Some(held), Some(step)) = (held, step) else {
-        return Err(refused(Kind::CoordData, uneven(dim, coord, caller)?));
+        return Err(refused(Kind::CoordData, uneven(dim, coord, caller)));
     };
     Ok(match step {
         Num::Float(x, FloatTy::F32) => Rate {
@@ -65,23 +65,14 @@ pub(super) fn fractional(coord: &NumericCoord) -> Option<&ExactGrid> {
     (shown != Some(grid.step_ticks())).then_some(grid)
 }
 
-/// A step as a message shows it.
-pub(super) fn step_shown(coord: &Coord) -> Result<String> {
-    let step = coord.numeric().and_then(|c| c.step);
-    Ok(match step {
-        Some(step) if step.is_time() => format!("{} s", py_float(seconds(step)?)),
-        Some(step) if step.is_int() => (step.int_value().unwrap_or(0)).to_string(),
-        Some(step) => py_float(step.as_f64()),
-        None => "None".into(),
-    })
-}
-
 /// What lies between the samples along a dimension, or their labels.
 pub(super) enum Spaced {
     /// One step; whether numpy computes float32 data in float64 with it, as
     /// it does with a duration's.
     Step(f64, bool),
-    /// Labels of their own, times as seconds from the first.
+    /// Labels of their own, times in seconds. Whole numbers and datetimes are
+    /// counted from the first, as float64 holds neither to the last digit;
+    /// durations are not.
     Labels(Vec<f64>),
 }
 
@@ -103,18 +94,26 @@ pub(super) fn even(coords: &CoordManager, dim: &str, caller: &str) -> Result<()>
     let coord = coord(coords, dim)?;
     match coord.numeric().is_some_and(|c| c.evenly_sampled()) {
         true => Ok(()),
-        false => Err(refused(Kind::Coord, uneven(dim, coord, caller)?)),
+        false => Err(refused(Kind::Coord, uneven(dim, coord, caller))),
     }
 }
 
-/// `_refuse_segments`: a dimension of several segments has gaps `caller`
-/// would compute across.
+/// `_refuse_segments`: `caller` would compute across the segments of a
+/// dimension that has several.
 pub(super) fn unsegmented(coords: &CoordManager, dim: &str, caller: &str) -> Result<()> {
-    let coord = coord(coords, dim)?;
-    match coord.numeric().is_some_and(|c| c.runs_count() > 1) {
-        true => Err(refused(Kind::Coord, uneven(dim, coord, caller)?)),
-        false => Ok(()),
+    let count = segments(coord(coords, dim)?);
+    if count > 1 {
+        let message = format!(
+            "{caller} does not cross from one of the {count} segments of {dim} to the next. \
+             Select one of them, or put the samples on an even grid with interpolate."
+        );
+        return Err(refused(Kind::Coord, message));
     }
+    Ok(())
+}
+
+fn segments(coord: &Coord) -> usize {
+    coord.numeric().map_or(1, |c| c.runs_count())
 }
 
 /// `_get_dx_or_spacing_and_axes` of one dimension, refused where its labels
@@ -122,8 +121,9 @@ pub(super) fn unsegmented(coords: &CoordManager, dim: &str, caller: &str) -> Res
 pub(super) fn spaced(coords: &CoordManager, dim: &str) -> Result<Spaced> {
     let coord = coord(coords, dim)?;
     if !(coord.sorted()? || coord.reverse_sorted()?) {
-        let message =
-            format!("Coordinate {dim} is not sorted as required by _get_dx_or_spacing_and_axes");
+        let message = format!(
+            "Coordinate {dim} is not sorted. Put the samples in the order of its labels first."
+        );
         return Err(refused(Kind::Coord, message));
     }
     let held = numbers(coord, dim)?;
@@ -132,9 +132,10 @@ pub(super) fn spaced(coords: &CoordManager, dim: &str) -> Result<Spaced> {
     }
     let labels = held.labels()?;
     let first = labels.get_or_zero();
-    let offsets = labels.nums().map(|label| match label.is_datetime() {
-        true => seconds((label - first)?),
-        false => seconds(label),
+    let offsets = labels.nums().map(|label| match label.int_value() {
+        Some(at) => Ok((at - first.int_value().unwrap_or(0)) as f64),
+        None if label.is_datetime() => seconds((label - first)?),
+        None => seconds(label),
     });
     Ok(Spaced::Labels(offsets.collect::<Result<_>>()?))
 }
@@ -171,24 +172,14 @@ pub(super) fn seconds(step: Num) -> Result<f64> {
     }
 }
 
-/// `_uneven_message`: why a coordinate is not evenly sampled, and what
-/// makes it so.
-fn uneven(dim: &str, coord: &Coord, caller: &str) -> Result<String> {
-    let count = coord.numeric().map_or(1, |c| c.runs_count());
-    let snap = "Patch.snap_coords to put the labels on a grid";
-    let split = ", Patch.split_gaps to split at them";
-    let (why, fix) = match coord.numeric().filter(|_| count > 1) {
-        None => ("it has no step".to_string(), snap.to_string()),
-        Some(coord) => {
-            let on_grids = coord.segments()?.iter().all(|s| s.step.is_some());
-            let fix = match on_grids {
-                true => format!("Patch.fill_gaps to fill gaps{split}, or {snap}"),
-                false => format!("{snap}{split}"),
-            };
-            (format!("it has {count} segments"), fix)
-        }
+/// Why a coordinate is not evenly sampled, and what to do about it.
+fn uneven(dim: &str, coord: &Coord, caller: &str) -> String {
+    let (why, fix) = match segments(coord) {
+        1 => ("no step".to_string(), "Put"),
+        count => (format!("{count} segments"), "Select one of them, or put"),
     };
-    Ok(format!(
-        "Coordinate {dim} is not evenly sampled as required by {caller}: {why}. Use {fix}."
-    ))
+    format!(
+        "Coordinate {dim} is not evenly sampled as required by {caller}: it has {why}. {fix} the \
+         samples on an even grid with interpolate."
+    )
 }

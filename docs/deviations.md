@@ -157,6 +157,12 @@ Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_patch_function_ha
 
 The `dasrust` crate (`docs/design/rust-api.md`) gives dascore's answers to a Rust caller; these are where it does not.
 
+### Refusals name what the Rust API has
+
+Where a message of dascore's names a Python function or argument, another library, or something inside dascore, the Rust API says the same in plain words, with what to do there, and shows a time as it reads, not as the call that makes it. dascore says of a short record that "The length of the input vector x must be greater than padlen, which is 27."; the Rust API says "time has 27 samples, and the filter needs at least 28. Use a longer record or fewer corners, or turn zerophase off." (#114). The kind stays that of dascore's exception, but where `differentiate` has so few samples along uneven labels that dascore raises an `IndexError`: there it is `Kind::Value`, as along even labels. Of two faults in one call it may name the one that dascore does not. The Python package keeps dascore's words.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`, by the parts of such messages beside parts of dascore's that `OWN_WORDS` in `tests/rust_api/test_patch.py` holds; `tests/rust_api/test_process.py::TestAsDascore::test_refusals_name_the_method`, `test_a_gap_is_not_crossed`, `test_a_window_of_too_few_samples` and `test_refusals_name_the_limits`; `tests/rust_api/test_process.py::TestCalculus::test_too_few_samples`.
+
 ### `update_attrs` takes values unvalidated
 
 `Patch::update_attrs` keeps each value as given, where dascore validates the attrs: `tag=5` stays an int, which dascore refuses. It spells `data_units` through the units core, as dascore does (`m/s` is held as `m / s`, and its id encodes the quantity dascore reads), but keeps as given the units the core leaves to pint, such as `2 m`. Its id holds those as text. It finds the units changed as dascore does, where their spellings differ or, spelled alike, their quantities do (`nmile`, a nanomile, is spelled `nmi`, a nautical mile). Where the units given are the units held as a quantity but spelled otherwise (`Hz`, then `1/s`), dascore's `update_attrs` finds no change, and the patch it builds stamps the id dascore's `update` derives over the whole attrs; the Rust API stamps update_attrs's. Units the core leaves to pint compare as text: `degC` given where `°C` is held is a change here and none in dascore. It does not warn of names that are coordinates'. The Rust API has no attrs model.
@@ -249,15 +255,15 @@ Tests: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges
 
 ### A spool's selectors are judged at select
 
-`Spool::select` refuses a selector dascore refuses, with its class and message (which shows an array as `an array`), when it selects. dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
+`Spool::select` refuses a selector that dascore refuses, and does so when it selects; the kind is that of dascore's exception, but for a list (the next entry). dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_select`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
-### A spool takes labels on a coordinate of no text as a list
+### A spool takes no list on a coordinate of no text
 
-dascore reads a list on a spool's coordinate as a range's ends: one of other than two items is a `ParameterError` (`Coordinate range for 'channel' must be a length 2 sequence.`), which the Rust spool gives too, for `Query::In` and a list value alike. A list of two, which dascore selects by, as `[0, 1]` selects as `(0, 1)`, is refused here as membership (`InvalidSpoolQueryError`): a range is a `Range`. A set, which dascore refuses as membership, is the Rust API's `Query::In` as a list is, so one of other than two labels is the `ParameterError`.
+dascore reads a list on a spool's coordinate as a range's ends: `[0, 1]` selects as `(0, 1)`, and a list of other than two items is a `ParameterError`. A Rust spool refuses every list there, as both refuse a set (`Kind::InvalidSpoolQuery`): a range is a `Range`.
 
-Test: `tests/rust_api/test_spool.py::TestDeviations::test_two_items_on_a_coordinate_are_no_range` and `test_a_set_on_a_coordinate_is_a_list`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_items_on_a_coordinate_are_no_range`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
 ### Text follows one glob rule
 
@@ -350,6 +356,12 @@ Tests: `tests/rust_api/test_merge.py::TestAligned::test_seeded`; `tests/rust_api
 `Spool::concatenate` joins members as dascore's does, along a dimension they have, and promotes data of several dtypes as numpy does, but refuses complex data beside those of another dtype (`Kind::Type`). It refuses a dimension no member has (`Error::NeedsDascore`), along which dascore stacks them; and, as a merge does, data in several units (`Error::Unmerged`), which dascore converts under a policy other than "raise", and labels of the dimension in several units (`Error::Unmerged`), or of a coordinate along it (`Kind::CoordMerge`), which dascore converts too. It does not warn that histories differ or that labels join in no order.
 
 Tests: `tests/rust_api/test_concatenate.py::TestDeviations`.
+
+### A concatenation keeps what an inverse transform needs
+
+`dft` pads the samples, and notes beside the spectrum which there were, for `idft` to take the padding off. dascore's `concatenate` drops all such notes, so the inverse of padded spectra joined along `distance` ends with samples that are padding. `Spool::concatenate` keeps those that every member holds alike, as `merge` does in both, and the inverse has the samples there were. Where the members' notes differ they are dropped, as in dascore, and so is every coordinate along `distance` whose name begins with `_`. dascore's history names `drop_private_coords()` where it drops one of the first member's; the Rust API's does not.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_padded_spectra_joined`; `tests/rust_api/test_process.py::TestAsDascore::test_spectra_of_other_padding_joined`; `tests/rust_api/test_concatenate.py::TestAsPython::test_private_labels_along_the_dimension`.
 
 ### A window of single samples runs down a descending dimension
 
@@ -455,6 +467,12 @@ Tests: `tests/rust_api/test_process.py::TestTaper::test_windows_are_scipys`; `te
 
 Tests: `tests/rust_api/test_process.py::TestCalculus::test_text_labels`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
+### Uneven whole numbers are counted from the first
+
+`Patch::differentiate` and `integrate` count uneven labels that are whole numbers from the first one, so what lies between them is exact while the labels span less than 2**53. dascore makes each label a float64 first, which past 2**53 rounds the distances between them, or makes them zero: ones at the labels 2**62 + 1, + 2 and + 4 integrate to 3 here, and to 0 in dascore (#121).
+
+Test: `tests/rust_api/test_process.py::TestCalculus::test_uneven_whole_labels`.
+
 ### A definite integral's label is the mean of whole numbers and coarse times too
 
 A definite integral of `Patch::integrate` leaves its dimension one label, the mean of those it had. Along a dimension of integers dascore casts the mean to their dtype, which cuts it to an integer towards zero: 0 to 3 give 1, not 1.5 (#34). The Rust API takes the mean exactly. A whole number stays of the dimension's dtype, as in dascore, and any other is a float64. A whole mean past 2**53 is exact too, where numpy's sum in float64 is rounded; any other is the float64 nearest to it. The labels before, in `pre_integrate_{dim}_min` and `_max`, are of the dimension's dtype in both.
@@ -462,6 +480,12 @@ A definite integral of `Patch::integrate` leaves its dimension one label, the me
 Along times in a unit coarser than nanoseconds dascore cuts the mean to that unit: 0 to 3 s give 1 s. The Rust API gives it in nanoseconds (1.5 s) where it lies between two ticks and nanoseconds hold it, and in the times' own unit where it is a tick. The mean of times in nanoseconds is taken in float64 in both, so for dates of today it can be some 100 ns off.
 
 Tests: `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_whole_labels`; `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_coarse_times`; `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_many_coarse_times`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+
+### A taper of no length changes nothing
+
+A length of 0 leaves its end of the dimension as it is in `Patch::taper` (#114). dascore refuses one at both ends or at the last, `Total taper lengths exceed total dim length`, and at the first alone it sets the first sample to zero.
+
+Test: `tests/rust_api/test_process.py::TestTaper::test_a_length_of_zero`.
 
 ### A taper refuses labels in no order
 
@@ -483,8 +507,6 @@ Test: `tests/rust_api/test_process.py::TestTaper::test_shuffled_labels`.
 By the weights, the two are within 5 epsilons of float32 times the root of their number (20 times the factor, and one).
 
 scipy pads the weights with zeros, so one sample of its result may read a sample by a weight of zero, and is NaN where that one is NaN or infinite. The Rust API sums only the weights there are, so such a sample is the sum of the others.
-
-Where the filter cannot run, as on a trace too short for it, the error (`Kind::FilterValue`) says so in the Rust API's words, not scipy's. So does the one of `stalta` for one window with units and one without.
 
 Tests: `tests/rust_api/test_process.py::TestDecimate::test_scipys_designs`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestDecimate::test_single_samples_are_filtered_in_float64`; `tests/rust_api/test_process.py::TestDecimate::test_a_missing_sample_reaches_its_weights`.
 
@@ -601,7 +623,9 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_rates_of_no_whole_na
 
 A spectrum whose number of frequencies is not that of its samples' transform is refused by its own message (`Kind::CoordData`): dascore transforms it and then refuses the result's shape or, where the labels left begin at zero, takes the frequencies missing at the end as zeros. A transform that would name a dimension as another is named is refused too, such as `dft` and `stft` along `time`, and `idft` along `ft_time`, of the patch with both that dascore's `stft` gives: dascore gives a patch with two dimensions of one name. So is a dimension named twice (`Kind::Parameter`), where dascore refuses the result's coordinates.
 
-Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestAsDascore::test_a_dimension_named_twice`.
+A spectrum reversed is refused (`Kind::CoordData`), the whole one, a one-sided one, or the half below zero, which then begins at zero: its frequencies run the other way than `dft` gives them. Of the whole spectrum of an odd number of samples dascore gives the samples in another order: 0, 6, 5, 4, 3, 2, 1 for those from 0 to 6.
+
+Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestAsDascore::test_a_dimension_named_twice`; `tests/rust_api/test_process.py::TestAsDascore::test_a_reversed_spectrum`.
 
 ### `stalta` sums its windows in float64
 

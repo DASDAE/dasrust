@@ -174,8 +174,7 @@ impl Patch {
             dims.push(real.clone());
         }
         if options.pad {
-            let padded = dims.iter().map(|dim| (dim.as_str(), "fft".into()));
-            self.named(&padded.collect::<Vec<_>>())?;
+            self.named(&dims.iter().map(String::as_str).collect::<Vec<_>>())?;
         }
         let float = self.data().number()?;
         let pads = match options.pad {
@@ -187,7 +186,9 @@ impl Patch {
         let labels = labels.collect::<Result<Vec<_>>>()?;
         let steps = steps(held, &dims)?;
         if real.is_some() && float.is_complex() {
-            return Err(refused(Kind::Type, "x must be a real sequence"));
+            let message = "A one-sided dft takes real samples, and these are complex. Leave \
+                out its option real.";
+            return Err(refused(Kind::Type, message));
         }
         let coords = spectral(held, &dims, &labels, &steps, real.as_ref(), options.pad)?;
         let attrs = self.spectral_attrs(&dims)?;
@@ -217,7 +218,9 @@ impl Patch {
     /// otherwise, as of a dimension of one sample. The frequencies must be
     /// those `dft` gave. Samples once real are no more so while another
     /// dimension is transformed, so a one-sided transform is the last to be
-    /// inverted, or inverted with the others.
+    /// inverted, or inverted with the others. A transformed dimension is known
+    /// by its name, as `ft_time`: of a patch you make that names it otherwise,
+    /// or drops it, `idft` can give wrong samples, with no error.
     pub fn idft(&self, dims: impl Into<Dims>) -> Result<Patch> {
         let (given, held) = (dims.into(), self.coords());
         let call = Call::new("idft", "1.1").option("dim", given.arg(), Arg::Null);
@@ -225,7 +228,7 @@ impl Patch {
             && &**output != "FFT"
         {
             let message = format!(
-                "Only dft(output='FFT') can be inverted with idft, not {}.",
+                "idft inverts the complex spectrum that dft gives, not one made as {}.",
                 py_repr(output)
             );
             return Err(refused(Kind::Value, message));
@@ -248,8 +251,23 @@ impl Patch {
         for dim in &dims {
             unheld(held, &inverse(dim))?;
             even(held, dim, "idft")?;
-            if one_sided(held.coord(dim)?)? && real.replace(dim.clone()).is_some() {
-                return Err(refused(Kind::Assertion, "only one real axis allowed."));
+            if let Some(samples) = held.entry(&inverse(dim))
+                && samples.coord.reverse_sorted()? != held.coord(dim)?.reverse_sorted()?
+            {
+                let message = format!(
+                    "{dim} runs the other way than the frequencies dft gives. Reverse it before \
+                     idft."
+                );
+                return Err(refused(Kind::CoordData, message));
+            }
+            if one_sided(held.coord(dim)?)?
+                && let Some(other) = real.replace(dim.clone())
+            {
+                let message = format!(
+                    "{other} and {dim} both hold the frequencies from zero up alone. idft takes \
+                     one such dimension, as dft gives no more."
+                );
+                return Err(refused(Kind::Assertion, message));
             }
         }
         if let Some(real) = &real {

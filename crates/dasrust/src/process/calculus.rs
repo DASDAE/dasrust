@@ -99,17 +99,14 @@ impl Patch {
             .given("dim", dims.arg())
             .option("order", 2_usize, 2)
             .option("step", options.step, 1);
-        let shape = self.shape();
-        for along in &axes {
-            let n = shape[along.axis];
-            // numpy looks at the first of the labels' differences first
-            if matches!(along.spaced, Spaced::Labels(_)) && n <= step {
-                let message = "index 0 is out of bounds for axis 0 with size 0";
-                return Err(refused(Kind::Index, message));
-            }
+        for Along1 { dim, axis, .. } in &axes {
+            let n = self.shape()[*axis];
             if step > n / 3 {
-                let message = "Shape of array too small to calculate a numerical gradient, at \
-                    least (edge_order + 1) elements are required.";
+                let message = format!(
+                    "{dim} has {n} samples, and differentiate needs at least {}, three for \
+                     each of its step.",
+                    3 * step as u128
+                );
                 return Err(refused(Kind::Value, message));
             }
         }

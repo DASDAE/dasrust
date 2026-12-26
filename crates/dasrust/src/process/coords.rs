@@ -13,7 +13,7 @@ use dasrust_core::values::text::py_repr;
 use super::call::{Arg, Call};
 use super::dims::Dims;
 use super::{recorded, refused};
-use crate::coords::MAX_INDEX_RUNS;
+use crate::coords::{MAX_INDEX_RUNS, undimensioned};
 use crate::error::Result;
 use crate::patch::Patch;
 
@@ -104,6 +104,9 @@ impl Patch {
             }
             call = call.given(name, change.spelled(self.dims())?);
             match change {
+                CoordChange::Own(_) if !self.dims().iter().any(|dim| dim == name) => {
+                    return Err(undimensioned(name));
+                }
                 CoordChange::Own(coord) => asked.adds.push(Input {
                     name: name.into(),
                     form: Form::Simple,
@@ -158,6 +161,17 @@ mod tests {
         let phase = CoordChange::Whole(labels(&["a"]).unwrap());
         let out = patch().update_coords(&[("phase_min", phase)]).unwrap();
         assert!(out.coordinate("phase_min").is_ok());
+    }
+
+    #[test]
+    fn labels_of_no_dimension_say_along_which_they_lie() {
+        let codes = || labels(&["a", "b", "c"]).unwrap();
+        let said = "Coord: station is no dimension, so say along which one its labels lie.";
+        let change = CoordChange::Own(codes());
+        let refused = patch().update_coords(&[("station", change)]).unwrap_err();
+        assert_eq!(refused.to_string(), said);
+        let refused = manager(&["time"], vec![("station", None, codes())]).unwrap_err();
+        assert_eq!(refused.to_string(), said);
     }
 
     #[test]

@@ -8,9 +8,8 @@ use dasrust_core::values::text::py_repr;
 
 use super::along::{percent, samples};
 use super::amount::Amount;
-use super::rate::step_shown;
 use super::{fits, refused};
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 /// The samples an amount spans along a dimension, a plain number in samples
 /// where `counted` (`_to_samples`): no more than the dimension has, but of
@@ -27,7 +26,10 @@ fn spanned(
     let coord = coords.coord(dim)?;
     let count = match counted {
         true if !centred && matches!(number, Num::Float(_)) => {
-            let message = "When samples==True values must be integers.";
+            let message = format!(
+                "A window in samples is a whole number of them, not {}.",
+                amount.shown()
+            );
             return Err(refused(Kind::Parameter, message));
         }
         true => match number {
@@ -45,8 +47,7 @@ fn spanned(
     let length = coord.length()? as i128;
     if count > length && !(counted && centred) {
         let message = format!(
-            "value of {} with samples={count} results in a window larger than coordinate \
-             length of {length}.",
+            "A window of {} along {dim} holds {count} samples, more than the {length} there are.",
             amount.shown()
         );
         return Err(refused(Kind::Parameter, message));
@@ -54,42 +55,27 @@ fn spanned(
     Ok(count)
 }
 
-/// Why a window of so few samples is none (`_too_small`): its amount in
-/// units of the dimension, whose `step` is shown, or in samples.
-pub(super) fn too_small(dim: &str, count: i128, least: i128, step: Option<String>) -> Error {
-    let hint = match step {
-        None => "Try increasing its value.".to_string(),
-        Some(step) => format!(
-            "The value is in the units of {dim}, which is sampled every {step}; increase it, or \
-             use samples=True to give the window in samples."
-        ),
-    };
-    let message = format!(
-        "Window must have at least {least} samples along each dimension. {dim} has {count} \
-         samples. {hint}"
-    );
-    refused(Kind::Parameter, message)
-}
-
-/// The samples of a window along a dimension (`resolve_window`), a plain
-/// number in samples where `counted`. A `centred` one has an odd number, a
-/// length rounded up to one, and may be longer than the dimension where it
-/// is counted.
+/// The samples of a window along a dimension (`resolve_window`), `least` or
+/// more, a plain number in samples where `counted`. A `centred` one has an odd
+/// number, a length rounded up to one, and may be longer than the dimension
+/// where it is counted.
 pub(super) fn window(
     coords: &CoordManager,
     dim: &str,
     amount: &Amount,
     counted: bool,
     centred: bool,
+    least: i128,
 ) -> Result<usize> {
     let count = spanned(coords, dim, amount, counted, centred)?;
     let counted = counted && amount.parts().1.is_none();
-    let coord = coords.coord(dim)?;
-    if count < 1 {
-        let step = (!counted).then(|| step_shown(coord)).transpose()?;
-        return Err(too_small(dim, count, 1, step));
+    let length = coords.coord(dim)?.length()? as i128;
+    if count < least {
+        let message = format!(
+            "A window along {dim} must hold {least} or more of its {length} samples, not {count}."
+        );
+        return Err(refused(Kind::Parameter, message));
     }
-    let (length, shown) = (coord.length()? as i128, amount.shown());
     let count = match (centred && count % 2 == 0, counted) {
         (false, _) => count,
         (true, true) => {
@@ -101,8 +87,9 @@ pub(super) fn window(
         }
         (true, false) if count + 1 > length => {
             let message = format!(
-                "A window of {shown} along {dim} rounds up to {} samples to be centered, which \
-                 is longer than the {length} samples {dim} has.",
+                "A window of {} along {dim} rounds up to {} samples to be centered, which is \
+                 longer than the {length} samples {dim} has.",
+                amount.shown(),
                 count + 1
             );
             return Err(refused(Kind::Parameter, message));

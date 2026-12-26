@@ -1400,7 +1400,7 @@ pub(crate) struct Unread;
 
 impl Host for Unread {
     fn read(&mut self, _: &Task<'_>, _: &mut Place<'_>) -> std::result::Result<(), CoreError> {
-        let msg = "Part of this array is read by dascore, which is not here: a stored array no native reader reads, or a conversion only numpy makes.";
+        let msg = "Part of this array is read by dascore, which is not here: a stored array no native reader reads, or a conversion this crate does not make.";
         Err(CoreError::text(Kind::NotImplemented, msg))
     }
 }

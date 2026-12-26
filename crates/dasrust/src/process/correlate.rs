@@ -139,9 +139,10 @@ impl Patch {
             (_, None) => Arg::Null,
         };
         if held.dims.len() < 2 {
-            return Err(refused(Kind::Parameter, "must be at least a 2D patch."));
+            let message = "correlate takes a patch of two dimensions or more.";
+            return Err(refused(Kind::Parameter, message));
         }
-        let source_axis = self.one_axis(dim, &given)?;
+        let source_axis = self.one_axis(dim)?;
         let others: Vec<&String> = held.dims.iter().filter(|held| *held != dim).collect();
         let lag = match &options.lag_dim {
             None if others.len() == 1 => others[0],
@@ -157,7 +158,7 @@ impl Patch {
                 why: "a spectrum is correlated with its own sources by dascore alone".into(),
             });
         }
-        even(held, lag, "pad")?;
+        even(held, lag, "correlate")?;
         let axis = held.axis(lag)?;
         let samples = held.coord(lag)?.length()?;
         let length = fast_length((2 * samples).saturating_sub(1));
@@ -258,15 +259,20 @@ fn chosen(
     counted: bool,
 ) -> Result<(Vec<usize>, Coord)> {
     let coord = coords.coord(dim)?;
-    let (sorted, n) = (coord.sorted()?, coord.length()? as i64);
-    // labels in no order are refused before the sources are read
-    next_samples(sorted, n, vec![], false)?;
+    if !coord.sorted()? {
+        let message = format!(
+            "correlate finds its sources along rising labels, and those of {dim} are not. Put \
+             the samples in that order first."
+        );
+        return Err(refused(Kind::Coord, message));
+    }
     let (index, labels, units) = match stated {
         Some((given, units)) if counted => {
             // as numpy casts it, what is no integer out of any bounds
             let cast = |at: f64| if at.is_nan() { i64::MIN } else { at as i64 };
             let at = given.nums().map(|at| cast(at.as_f64())).collect();
-            (next_samples(sorted, n, at, false)?, given, units)
+            let n = coord.length()? as i64;
+            (next_samples(true, n, at, false)?, given, units)
         }
         stated => {
             let coord = numbers(coord, dim)?;
@@ -325,7 +331,14 @@ fn labelled_so(
         values.push(compatible(coord, Bound::Value(value), false)?.unwrap_or(value));
     }
     let labels = Column::from_nums(&promoted_dtype(&values), values.iter().copied());
-    let index = next_index(coord, Next::Values(values), false, false)?;
+    let index = next_index(coord, Next::Values(values), false, false);
+    let index = index.map_err(|e| match e.kind {
+        Kind::Type => {
+            let message = format!("{dim} holds numbers, and a time finds no source in it.");
+            refused(Kind::Type, message)
+        }
+        _ => e.into(),
+    })?;
     Ok((index, labels.expect("labels of one dtype")))
 }
 

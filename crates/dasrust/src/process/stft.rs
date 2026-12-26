@@ -29,7 +29,7 @@ use super::interpolate::numbers;
 use super::rate::{even, fractional};
 use super::spectrum::{complexes, forward, scaled_by, steps, unheld, whole};
 use super::units::pints;
-use super::window::{held, stride, too_small, window};
+use super::window::{held, stride, window};
 use super::{PLACED, by_float, fits, refused, roomy};
 use crate::attrs::{Attrs, Value};
 use crate::coords::MAX_INDEX_RUNS;
@@ -130,18 +130,15 @@ impl Patch {
     /// ```
     pub fn stft(&self, dim: &str, size: impl Into<Amount>, options: &Stft) -> Result<Patch> {
         let (given, held) = (size.into(), self.coords());
-        let axis = self.axis_of(dim, &given.clone().into(), "at least one")?;
+        let axis = self.one_axis(dim)?;
         even(held, dim, "stft")?;
-        let size = window(held, dim, &given, options.samples, false)?;
+        let size = window(held, dim, &given, options.samples, false, 2)?;
         let stride = match &options.overlap {
             None => size,
             Some(overlap) => stride(held, dim, size, overlap, options.samples)?,
         };
         let nfft = options.nfft.as_ref();
         let nfft = nfft.map_or(Ok(size), |nfft| padded(held, dim, size, nfft))?;
-        if size < 2 {
-            return Err(too_small(dim, size as i128, 2, None));
-        }
         let step = steps(held, &[dim.to_string()])?[0];
         let mut op = windows::Stft {
             axis,
@@ -175,7 +172,7 @@ impl Patch {
     /// rode them, the data type and the units given back. Windows may be
     /// missing, or in another order, and then count as zeros; frequencies
     /// left out at the top do too. Another dimension transformed since is
-    /// inverted first.
+    /// inverted first, and is known by its name, as in `idft`.
     pub fn istft(&self) -> Result<Patch> {
         let (held, attrs) = (self.coords(), self.attrs());
         let source = |dim: &str| format!("_tile_source_{dim}");
@@ -205,7 +202,7 @@ impl Patch {
         let taper = taper.coord.labels()?.f64_values().into_owned();
         let whole = |name: String| match attrs.get(&name) {
             Some(Value::Int(n)) if *n > 0 => Ok(*n as usize),
-            _ => Err(uncut(&format!("has no {name}"))),
+            _ => Err(uncut("has lost what stft noted of them")),
         };
         let (stride, nfft) = (
             whole(format!("_tile_stride_{dim}"))?,
@@ -307,7 +304,7 @@ fn padded(coords: &CoordManager, dim: &str, size: usize, nfft: &Amount) -> Resul
         (None, Number::Float(_)) => {
             let message = format!(
                 "nfft must be a whole number of samples or a quantity; got {}.",
-                nfft.repr()
+                nfft.shown()
             );
             return Err(refused(Kind::Parameter, message));
         }
@@ -487,10 +484,10 @@ fn cells(coord: &Arc<NumericCoord>, starts: &[i64], size: usize) -> Result<(Colu
     Ok((column(low), column(high)))
 }
 
-/// Refuses data of no samples, as numpy's `stack` refuses no windows.
+/// Refuses data of no samples, of which dascore has no window to stack.
 fn stackable(shape: &[usize]) -> Result<()> {
     match shape.contains(&0) {
-        true => Err(refused(Kind::Value, "need at least one array to stack")),
+        true => Err(refused(Kind::Value, "The patch has no samples.")),
         false => Ok(()),
     }
 }

@@ -428,8 +428,8 @@ fn plan_as<T: Label>(
     // are its own members', and it is read from the one it loads first
     let mut attributes = Attributes::new(rel, name, policed, &keeps, args.conflict);
     let mut by_output: HashMap<i64, Vec<usize>> = HashMap::new();
-    for (&id, &k) in planned.m_out.iter().zip(&planned.m_row) {
-        by_output.entry(id).or_default().push(k);
+    for (m, &id) in planned.m_out.iter().enumerate() {
+        by_output.entry(id).or_default().push(m);
     }
     let units_of = |p: usize| read.units[items[first_rows[p]].pos].clone();
     for (j, &id) in planned.out_id.iter().enumerate() {
@@ -447,8 +447,13 @@ fn plan_as<T: Label>(
             .iter()
             .map(|&c| dtype_codes[c as usize].clone())
             .collect();
-        let members = by_output.get(&id).map_or(&[][..], Vec::as_slice);
-        let float = float_of(stretch.as_ref(), members, &planner.rows.recorded);
+        let own = by_output.get(&id).map_or(&[][..], Vec::as_slice);
+        let step = match stretch {
+            Some(Stretch::Labels) => inferred(&planner, &planned, own, time),
+            _ => step,
+        };
+        let members: Vec<usize> = own.iter().map(|&m| planned.m_row[m]).collect();
+        let float = float_of(stretch.as_ref(), &members, &planner.rows.recorded);
         // a descending output loads its members from the top down
         let descending = !members.is_empty()
             && members
@@ -521,7 +526,6 @@ fn plan_as<T: Label>(
             }),
         });
     }
-    inferred_steps(&mut out, (&planner, &planned), time);
     whole_sizes(&mut out, rel);
     out.warnings.extend(clamped(&out.sizes, name));
     Ok(out)
@@ -726,29 +730,19 @@ fn stretch_of(
     })
 }
 
-/// Each output whose members hold labels read from their sources, with
-/// the step they infer.
-fn inferred_steps<T: Label>(
-    out: &mut Plan,
-    (planner, planned): (&Planner<T>, &super::planner::Plan<T>),
+/// The step that an output's `members` infer by the labels read from their
+/// sources; None where not each holds some.
+fn inferred<T: Label>(
+    planner: &Planner<T>,
+    planned: &super::planner::Plan<T>,
+    members: &[usize],
     time: bool,
-) {
-    for (j, o) in out.outputs.iter_mut().enumerate() {
-        if o.stretch != Some(Stretch::Labels) {
-            continue;
-        }
-        let fed: Vec<_> = (0..planned.m_out.len())
-            .filter(|&m| planned.m_out[m] == planned.out_id[j])
-            .map(|m| {
-                let rows = &planner.rows.labels[planned.m_row[m]];
-                rows.as_ref().map(|h| (h, planned.m_lo[m], planned.m_hi[m]))
-            })
-            .collect::<Option<_>>()
-            .unwrap_or_default();
-        if !fed.is_empty() {
-            o.step = super::labels::inferred_step(&fed, time);
-        }
-    }
+) -> Option<Bound> {
+    let held = members.iter().map(|&m| {
+        let labels = planner.rows.labels[planned.m_row[m]].as_ref()?;
+        Some((labels, planned.m_lo[m], planned.m_hi[m]))
+    });
+    super::labels::inferred_step(&held.collect::<Option<Vec<_>>>()?, time)
 }
 
 /// Each output of one whole member, with that member's size.

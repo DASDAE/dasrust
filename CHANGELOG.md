@@ -29,6 +29,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: patches that a selection made alike are joined, as in DASCore after 1.0.0b1 (#107, DASDAE/dascore#1874). `select(channel=(1, 4))` leaves patches of 6 and of 9 channels with the same four, which `chunk(time=None)` and `concatenate` left apart.
 - `Spool.cut` cuts patches that have a dimension of text, as stations, along the others, as in DASCore after 1.0.0b1 (DASDAE/dascore#1876). It raised `ParameterError`, "Windows on 'station' need it to hold numbers, datetimes or timedeltas."
 - Fixed: planning took a time that grew with the square of the number of patches where they have a second coordinate along the chunked dimension: `chunk(time=5)` of 8,000 patches took 16 s and takes 0.16.
+- Fixed: planning windows over times given one by one, in no step, took a time that grew with the windows times the samples (#89). A day at 100 Hz in windows of 10 s took 3 minutes and takes 0.6 s.
 - Fixed: a selection of a chunk along labels in floating point (`chunk(distance=0.5)`, then `select(distance=(0.4, 0.7))`) states the labels that are left to their last digit, and a range between two samples leaves no patch, where in single precision it left one of no samples.
 - Fixed: `select` with several windows on a coordinate without a step (`select(depth=[[3, 9], [10, 17]])`) states each window's own ends in `get_contents`, not those of the first for all.
 - Fixed: `chunk` left out a patch with labels in single precision of which a selection kept only the last sample.
@@ -144,6 +145,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: a selection from an empty spool is an empty spool, whatever names it asks for (#66), and so is a merge or a concatenation by names to group by. It was refused with the message for a misspelt name, so a loop over days or stations stopped at the first one with no data. A spool with patches refuses a misspelt name as before. The Python package does as dascore's.
 - The refusals of `Spool::merge` and `concatenate` name the options of `Merge` and `Concatenate`, where they named arguments that only Python has, as `keep_partial=True`. Where the patches hold data in several units, the refusal names the units: the option it advised was no help there.
 - Fixed: labels in the millions held as float32, as northings in metres, merge as they do in float64 (#120). A sample that two patches held came out twice, and a gap of a sample or two was closed, its labels moved by as much. The Python package does as dascore's.
+- Fixed: `Merge::length` plans windows over times given one by one in a time that grows with the samples alone, as in the Python package (#89).
 
 ## [0.0.1] - 2026-12-19
 

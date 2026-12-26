@@ -38,12 +38,27 @@ pub fn stepless_rows(rel: &Relation, name: &str) -> Vec<usize> {
 }
 
 /// One row's labels inside its envelope: ascending in the frame's numbers,
-/// and as stored, in the order they load.
+/// and as stored, in the order they load, which may be the same.
 #[derive(Clone, Debug)]
 pub struct Held<T> {
     pub sorted: Vec<T>,
     pub stored: Vec<(T, Num)>,
+    pub ascending: bool,
     pub dtype: DType,
+}
+
+impl<T: Label> Held<T> {
+    /// The labels from `lo` to `hi`, in the order they load.
+    fn within(&self, lo: T, hi: T) -> impl Iterator<Item = Num> {
+        let mut near = &self.stored[..];
+        if self.ascending {
+            // their two ends are found, with no look at the labels outside
+            near = &near[near.partition_point(|x| x.0 < lo)..];
+            near = &near[..near.partition_point(|x| x.0 <= hi)];
+        }
+        let inside = near.iter().filter(move |(v, _)| lo <= *v && *v <= hi);
+        inside.map(|(_, x)| *x)
+    }
 }
 
 /// A label in the frame's numbers: ticks for times (and counted integers),
@@ -112,9 +127,11 @@ pub fn narrowed<T: Label>(
         }
         (item.env.lo, item.env.hi) = (ends.0.f(), ends.1.f());
         out.0.push(item);
+        let ascending = stored.is_sorted_by(|a, b| a.0 <= b.0);
         out.1.push(Some(Held {
             sorted,
             stored,
+            ascending,
             dtype,
         }));
     }
@@ -138,8 +155,7 @@ pub fn inferred_step<T: Label>(members: &[(&Held<T>, T, T)], time: bool) -> Opti
     let dtype = DType::promote_all(members.iter().map(|(held, ..)| &held.dtype))?;
     let mut values = vec![];
     for (held, lo, hi) in members {
-        let inside = held.stored.iter().filter(|(v, _)| lo <= v && v <= hi);
-        values.extend(inside.map(|(_, x)| *x));
+        values.extend(held.within(*lo, *hi));
     }
     let column = Column::from_nums(&dtype, values)?;
     let coord = labelled(&column, None, usize::MAX).ok()?;

@@ -35,54 +35,60 @@ fn unknown_def(def: &Def) -> Def {
 }
 
 impl Relation {
-    /// State `name` unknown on these rows: held, with no range, step or
-    /// identity.
-    pub fn forget(&mut self, name: &str, rows: &[usize]) {
-        let n = self.len();
-        for c in 0..self.coords.len() {
-            let col = &self.coords[c];
-            if &*col.name != name {
-                continue;
-            }
-            let mut mask = vec![false; n];
-            for &i in rows.iter().filter(|&&i| col.held(i)) {
-                mask[i] = true;
-            }
-            if !mask.contains(&true) {
-                continue;
-            }
-            let defs = Arc::make_mut(&mut self.defs);
-            let col = &mut self.coords[c];
-            let codes: Vec<Option<u32>> = (0..n)
-                .map(|i| {
-                    let code = col.def.is_valid(i).then(|| col.def.value(i))?;
-                    Some(match mask[i] {
-                        true => defs.code(unknown_def(defs.get(code))),
-                        false => code,
-                    })
-                })
-                .collect();
-            col.def = UInt32Array::from(codes);
-            col.lo = col.lo.nulled(&mask);
-            col.hi = col.hi.nulled(&mask);
-            col.step = col.step.nulled(&mask);
-            let kept = |a: &arrow_array::Int64Array| {
-                ints((0..n).map(|i| (!mask[i] && a.is_valid(i)).then(|| a.value(i))))
-            };
-            col.len = kept(&col.len);
-            col.num = kept(&col.num);
-            col.den = kept(&col.den);
-            col.phase = kept(&col.phase);
-            col.exact = BooleanArray::from(
-                (0..n)
-                    .map(|i| {
-                        col.exact
-                            .is_valid(i)
-                            .then(|| col.exact.value(i) && !mask[i])
-                    })
-                    .collect::<Vec<_>>(),
-            );
+    /// State the coordinate of a column with no range or step on these
+    /// rows, as they hold none of its labels.
+    pub fn blank(&mut self, column: usize, rows: &[usize]) {
+        let mask = self.mask(rows);
+        let col = &mut self.coords[column];
+        col.lo = col.lo.nulled(&mask);
+        col.hi = col.hi.nulled(&mask);
+        col.step = col.step.nulled(&mask);
+    }
+
+    /// State the coordinate of a column unknown on these rows, which hold
+    /// it: with no range, step or identity.
+    pub fn forget(&mut self, column: usize, rows: &[usize]) {
+        if rows.is_empty() {
+            return;
         }
+        self.blank(column, rows);
+        let (n, mask) = (self.len(), self.mask(rows));
+        let defs = Arc::make_mut(&mut self.defs);
+        let col = &mut self.coords[column];
+        let codes: Vec<Option<u32>> = (0..n)
+            .map(|i| {
+                let code = col.def.is_valid(i).then(|| col.def.value(i))?;
+                Some(match mask[i] {
+                    true => defs.code(unknown_def(defs.get(code))),
+                    false => code,
+                })
+            })
+            .collect();
+        col.def = UInt32Array::from(codes);
+        let kept = |a: &arrow_array::Int64Array| {
+            ints((0..n).map(|i| (!mask[i] && a.is_valid(i)).then(|| a.value(i))))
+        };
+        col.len = kept(&col.len);
+        col.num = kept(&col.num);
+        col.den = kept(&col.den);
+        col.phase = kept(&col.phase);
+        col.exact = BooleanArray::from(
+            (0..n)
+                .map(|i| {
+                    col.exact
+                        .is_valid(i)
+                        .then(|| col.exact.value(i) && !mask[i])
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    fn mask(&self, rows: &[usize]) -> Vec<bool> {
+        let mut mask = vec![false; self.len()];
+        for &i in rows {
+            mask[i] = true;
+        }
+        mask
     }
 
     /// Whether each row holds the rider `name` with an unknown range: on

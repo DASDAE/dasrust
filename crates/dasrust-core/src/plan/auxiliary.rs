@@ -187,12 +187,10 @@ fn cell(rel: &Relation, families: &[Family], name: &str, fed: &Fed, cut: Cut, lo
     // a window holding no sample of the row leaves its envelopes as they are
     // a window holding no sample of the row loses its riders on that
     // dimension alone, else leaves its envelopes as they are
-    let Some(trimmed) = replay(one.clone(), &one, &[selection], &Default::default())
-        .ok()
-        .filter(|t| !t.is_empty())
-    else {
+    let trimmed = replay(one, &[selection], &Default::default());
+    if trimmed.is_empty() {
         return if alone { unknown(out) } else { out };
-    };
+    }
     if let Some(t) = trimmed
         .coords_named(name)
         .find(|x| x.held(0) && x.family == c.family)

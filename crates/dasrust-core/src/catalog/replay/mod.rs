@@ -1,37 +1,31 @@
-//! The selection log replayed onto a relation's envelopes, in call order,
-//! as dascore replays its residuals onto its frame.
+//! The selection log replayed onto a relation's envelopes, as dascore
+//! replays its residuals onto its frame (`patch_local_adjusted_envelopes`).
 //!
-//! An absolute range classifies each row on its envelope: a row wholly
-//! inside passes untouched, a row wholly outside drops, and a row a bound
-//! cuts keeps the part of its envelope inside, marked modified. A sample
-//! range counts positions from each row's envelope and never drops a row;
-//! a row it empties states no envelope. A relative range resolves each
-//! row's bounds from its own ends, recovered first where an earlier
-//! selection of the coordinate cut them. The coordinates sharing a
-//! selected one's dimension take the samples it keeps, and a range ending
-//! in a hole between runs ends at the runs it reaches.
+//! A row states what its patch holds once loaded and cut. An absolute range
+//! drops the rows it holds none of, and cuts those a bound falls inside; a
+//! relative range and a sample range may cut every row. Then each row's cuts
+//! along a dimension are taken together, in the order given (`kept`): every
+//! coordinate on it takes the samples they leave, where the row tells its
+//! labels, and one the row does not tell is held with no range. A range that
+//! ends in a hole between runs ends at the runs it reaches.
 
-mod absolute;
-mod ends;
 pub mod hints;
+mod kept;
 mod rebuild;
-mod relative;
 mod runs;
-mod samples;
-mod snap;
-mod track;
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow_array::BooleanArray;
+use arrow_array::{Array, BooleanArray};
 
-use crate::catalog::pred::CoordRange;
-use crate::error::{Error, Kind, Result};
-use crate::relation::defs::RunRow;
-use crate::relation::{CoordCol, Family, Relation};
+use crate::catalog::pred::{CoordRange, Span, overlaps};
+use crate::relation::defs::{Bound, RunRow, Terms};
+use crate::relation::{CoordCol, Relation, text_at};
+use kept::{Cut, Kept};
 
-pub use rebuild::{Window, indexed_coord, row_coord, stored_window};
+pub use rebuild::{Window, indexed_coord, known, row_coord, stored_coord, stored_window};
 
 /// One coordinate's part of a selection.
 #[derive(Clone, Debug)]
@@ -101,331 +95,402 @@ impl Selection {
         self.samples || self.coords.iter().any(|(_, s)| matches!(s, Sel::Opaque))
     }
 
-    fn names(&self, name: &str) -> bool {
-        self.coords.iter().any(|(n, _)| &**n == name)
+    /// The coordinates it names, in the order given.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.coords.iter().map(|(n, _)| &**n)
     }
-}
-
-/// Replay every selection onto the rows; then narrow cut rows to the
-/// runs they reach, and blank what a trim leaves untrue. The candidates
-/// the rows were kept from decide what the frame shows, as dascore's
-/// frame is pivoted on them.
-///
-/// No rows to replay on present `time` as absolute times, which a range of
-/// durations cannot be compared with, as dascore's frame refuses it.
-/// `runs` holds, by name and row, the runs read from the sources of rows
-/// whose definitions the index stores without them.
-pub fn replay(
-    rel: Relation,
-    candidates: &Relation,
-    log: &[Selection],
-    runs: &SourceRuns,
-) -> Result<Relation> {
-    replayed(rel, candidates, log, Some(runs))
-}
-
-/// The selections replayed as a re-plan's members take their view's
-/// (`collapse_working_df`): their envelopes not narrowed to their runs.
-pub fn unclipped(rel: Relation, candidates: &Relation, log: &[Selection]) -> Result<Relation> {
-    replayed(rel, candidates, log, None)
 }
 
 /// Runs read from sources, by coordinate name and row.
 pub type SourceRuns = HashMap<Arc<str>, HashMap<usize, Vec<RunRow>>>;
 
-fn replayed(
-    rel: Relation,
-    candidates: &Relation,
-    log: &[Selection],
-    clip: Option<&SourceRuns>,
-) -> Result<Relation> {
-    let durations = log.iter().flat_map(|s| &s.coords).any(|(name, sel)| {
-        &**name == "time" && matches!(sel, Sel::Range(r) if r.family == Family::Dur)
-    });
-    if rel.is_empty() && durations {
-        let msg = "float() argument must be a string or a real number, not 'datetime.timedelta'";
-        return Err(Error::text(Kind::Type, msg));
+/// Replay the selections onto the rows; then narrow the rows they cut to the
+/// runs they reach, and blank what a trim leaves untrue. `runs` holds, by
+/// name and row, the runs read from the sources of rows whose definitions
+/// the index stores without them.
+pub fn replay(rel: Relation, log: &[Selection], runs: &SourceRuns) -> Relation {
+    replayed(rel, log, Some(runs))
+}
+
+/// The selections replayed as a re-plan's members take their view's
+/// (`collapse_working_df`): their envelopes not narrowed to their runs.
+pub fn unclipped(rel: Relation, log: &[Selection]) -> Relation {
+    replayed(rel, log, None)
+}
+
+fn replayed(mut rel: Relation, log: &[Selection], clip: Option<&SourceRuns>) -> Relation {
+    let n = rel.len();
+    let (mut keep, cuts) = met(&rel, log);
+    let (mut trimmed, mut emptied) = (vec![false; n], vec![false; n]);
+    // a row that positions alone leave empty is presented, and marked
+    let marks = log.iter().any(|s| s.samples);
+    let mut left = Left::of(rel.coords.len());
+    let cut: Vec<usize> = (0..n).filter(|&i| keep[i] && !cuts[i].is_empty()).collect();
+    for i in cut {
+        for (axis, on) in dimensions(&rel, i, &cuts[i]) {
+            let here = cuts[i].iter().filter(|x| on.contains(&x.column));
+            let kept = kept::kept(&rel, i, axis, &on, &here.copied().collect::<Vec<_>>());
+            trimmed[i] |= kept.trimmed;
+            emptied[i] |= kept.empty;
+            keep[i] &= !(kept.gone || (kept.empty && !marks));
+            left.take(&rel, i, (axis, &on), kept);
+        }
     }
-    let kept = kept_envelopes(&rel, log);
-    let untyped: Vec<Arc<str>> = named(log)
-        .into_iter()
-        .filter(|n| snap::untyped(candidates, &rel, n))
-        .collect();
-    let mut state = State::new(rel, candidates);
-    let source = snap::ends_of(&state, &kept);
-    let mut tracker = track::Tracker::new(&state);
-    for p in 0..log.len() {
-        step(&mut state, &mut tracker, log, p, (&kept, &untyped, &source));
-    }
+    left.state(&mut rel);
+    mark(&mut rel, log, trimmed, emptied);
     if let Some(read) = clip {
-        runs::clip(&mut state, log, read);
+        runs::clip(&mut rel, &mut keep, log, read);
     }
-    Ok(state.finish(log))
+    rel.filter(&keep)
 }
 
-/// The names whose untrimmed envelopes snapping reads, the names left
-/// unsnapped, and the untrimmed ends.
-type Snapping<'a> = (&'a [&'a str], &'a [Arc<str>], &'a snap::Held);
-
-/// Replay selection `p` of the log.
-fn step(
-    state: &mut State,
-    tracker: &mut track::Tracker,
-    log: &[Selection],
-    p: usize,
-    (kept, untyped, source): Snapping<'_>,
-) {
-    let selection = &log[p];
-    if selection.samples {
-        for (name, sel) in &selection.coords {
-            samples::replay(state, tracker, name, sel);
-        }
-        tracker.trim(state, selection);
-        return;
-    }
-    let names: Vec<&str> = selection.coords.iter().map(|(n, _)| &**n).collect();
-    let was = snap::Before::of(state, &names);
-    let before = tracker.watches(state, selection).then(|| state.ends());
-    let uncertain = if selection.relative {
-        let uncertain = relative::endpoints(state, &log[..p], selection);
-        relative::replay(state, selection, &uncertain);
-        uncertain
-    } else {
-        for (name, sel) in &selection.coords {
-            if let Sel::Range(range) = sel {
-                absolute::replay(state, name, range);
+/// The rows the selections keep by their envelopes, and each one's cuts in
+/// the order `Patch.select` makes them. A range is judged on the envelope
+/// its row had before any selection, as a bound of an earlier range can lie
+/// just past a label it keeps. A selection of ranges cuts a row where a
+/// bound of any falls inside it, or where positions may have cut it before.
+fn met<'a>(rel: &Relation, log: &'a [Selection]) -> (Vec<bool>, Vec<Vec<Cut<'a>>>) {
+    let n = rel.len();
+    let (mut keep, mut cuts) = (vec![true; n], vec![vec![]; n]);
+    let mut placed = false;
+    for selection in log {
+        let samples = selection.samples;
+        if selection.relative && !samples {
+            let r = &rel.rows;
+            for (i, keep) in keep.iter_mut().enumerate() {
+                let sized = r.data_size.is_valid(i) && !r.forgot.value(i);
+                *keep &= !(sized && r.data_size.value(i) == 0);
             }
         }
-        vec![]
-    };
-    if let Some(before) = before {
-        tracker.follow(state, &before, selection, &uncertain);
-    }
-    tracker.trim(state, selection);
-    for name in names
-        .into_iter()
-        .filter(|n| !untyped.iter().any(|u| &**u == *n))
-    {
-        let source = kept.contains(&name).then_some(source);
-        let unsure = uncertain.iter().find(|(n, _)| &**n == name).map(|(_, s)| s);
-        snap::snap(state, name, &was, source, unsure);
-    }
-}
-
-/// What a replay decides of its rows taken together, for each name its
-/// log selects: the families the frame shows it in, whether its ends stay
-/// unsnapped, and whether snapping reads its untrimmed envelopes. Beyond
-/// these, a replay of value ranges takes each row as it stands.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Choices(Vec<(Arc<str>, Vec<Family>, bool, bool)>);
-
-impl Choices {
-    /// What a replay of `log` over `rel` decides; None where it carries
-    /// more than each row's envelopes from one selection to the next: a
-    /// sample or relative selection, samples followed along a shared
-    /// dimension, or runs to clip to.
-    pub fn of(
-        rel: &Relation,
-        candidates: &Relation,
-        log: &[Selection],
-        runs: &SourceRuns,
-    ) -> Option<Choices> {
-        let local = log.iter().any(|s| s.samples || s.relative);
-        if local || track::follows(rel) || !runs.is_empty() || rel.defs.holds_runs() {
-            return None;
-        }
-        let kept = kept_envelopes(rel, log);
-        let mut out: Vec<(Arc<str>, Vec<Family>, bool, bool)> = vec![];
-        for (name, _) in log.iter().flat_map(|s| &s.coords) {
-            if !out.iter().any(|(n, ..)| n == name) {
-                let untyped = snap::untyped(candidates, rel, name);
-                let read = kept.contains(&&**name);
-                out.push((name.clone(), candidates.shown(name), untyped, read));
+        let mut coords: Vec<&(Arc<str>, Sel)> = selection.coords.iter().collect();
+        coords.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut cut = vec![placed || samples || selection.relative; n];
+        let mut parts: Vec<(usize, &Sel)> = vec![];
+        for (name, sel) in coords {
+            let named = rel.coords.iter().enumerate();
+            for (column, col) in named.filter(|(_, c)| c.name == *name) {
+                if samples || !matches!(sel, Sel::Opaque) {
+                    parts.push((column, sel));
+                }
+                let Sel::Range(range) = sel else { continue };
+                for i in (0..n).filter(|&i| col.held(i)) {
+                    let units = col.units.is_valid(i).then(|| col.units.value(i));
+                    let span = range.span_for(col.family, units);
+                    let span = span.filter(|span| overlaps(col, i, span));
+                    keep[i] &= span.is_some();
+                    cut[i] |= span.is_some_and(|span| cuts_into(col, i, span));
+                }
             }
         }
-        Some(Choices(out))
-    }
-
-    /// Whether a replay deciding so decides each of `was`'s names alike.
-    pub fn agree(&self, was: &Choices) -> bool {
-        was.0.iter().all(|c| self.0.contains(c))
-    }
-}
-
-/// `replay` of the log over `rel`, continued from `from`: a replay of its
-/// first `done` selections over rows including `rel`'s, which decided its
-/// names as `chose` does (`Choices::agree`). Its rows `rel` holds are
-/// taken as they stand, and the rest of the log replayed onto them.
-pub fn continued(
-    from: &Relation,
-    rel: Relation,
-    candidates: &Relation,
-    (log, done): (&[Selection], usize),
-    chose: &Choices,
-) -> Relation {
-    let kept: Vec<&str> = chose.0.iter().filter(|c| c.3).map(|c| &*c.0).collect();
-    let untyped: Vec<Arc<str>> = chose
-        .0
-        .iter()
-        .filter(|c| c.2)
-        .map(|c| c.0.clone())
-        .collect();
-    let mut state = State::new(rel, candidates);
-    let source = snap::ends_of(&state, &kept);
-    let place = state.rel.positions();
-    let ids = from.rows.patch_row.values();
-    let at: Vec<Option<usize>> = ids.iter().map(|r| place.get(r).copied()).collect();
-    state.rel = from.filter(&at.iter().map(Option::is_some).collect::<Vec<_>>());
-    state.at = at.into_iter().flatten().collect();
-    state.emptied = vec![false; state.len()];
-    let mut tracker = track::Tracker::new(&state);
-    for p in done..log.len() {
-        step(&mut state, &mut tracker, log, p, (&kept, &untyped, &source));
-    }
-    state.finish(log)
-}
-
-/// The names whose untrimmed envelopes the frame keeps (`_source_envelopes`):
-/// those a reader may be told of and those a relative range selects; none
-/// where a selected name lies off some row's dimensions, as a rider does.
-fn kept_envelopes<'a>(rel: &Relation, log: &'a [Selection]) -> Vec<&'a str> {
-    let mut names = hints::hintable(log);
-    for s in log.iter().filter(|s| s.relative) {
-        names.extend(s.coords.iter().map(|(n, _)| &**n));
-    }
-    let mut selected: Vec<&str> = log
-        .iter()
-        .flat_map(|s| s.coords.iter().map(|(n, _)| &**n))
-        .collect();
-    selected.sort_unstable();
-    selected.dedup();
-    let off = rel
-        .rows
-        .dims
-        .iter()
-        .flatten()
-        .any(|d| selected.iter().any(|n| !d.split(',').any(|x| x == *n)));
-    if off { vec![] } else { names }
-}
-
-/// What the presented frame shows of a coordinate name.
-struct Shown {
-    name: Arc<str>,
-    /// The families whose envelopes the frame presents.
-    families: Vec<Family>,
-}
-
-/// The rows as the log is replayed onto them.
-pub(crate) struct State {
-    pub rel: Relation,
-    /// A selection left the row's patch empty.
-    pub emptied: Vec<bool>,
-    /// Each row's position among the rows before any selection.
-    pub at: Vec<usize>,
-    shown: Vec<Shown>,
-}
-
-impl State {
-    fn new(rel: Relation, candidates: &Relation) -> State {
-        let n = rel.len();
-        let mut shown: Vec<Shown> = vec![];
-        for col in &candidates.coords {
-            if !shown.iter().any(|s| s.name == col.name) {
-                shown.push(Shown {
-                    name: col.name.clone(),
-                    families: candidates.shown(&col.name),
+        for (column, sel) in parts {
+            let held = |i: usize| rel.coords[column].held(i);
+            for i in (0..n).filter(|&i| cut[i] && held(i)) {
+                cuts[i].push(Cut {
+                    column,
+                    sel,
+                    samples,
                 });
             }
         }
-        State {
-            rel,
-            emptied: vec![false; n],
-            at: (0..n).collect(),
-            shown,
+        placed |= samples;
+    }
+    (keep, cuts)
+}
+
+/// Whether a range's bound lies strictly inside a row's envelope.
+fn cuts_into(col: &CoordCol, i: usize, span: &Span) -> bool {
+    let lo = span.lo.as_ref().and_then(|b| col.lo.cmp_at(i, b));
+    let hi = span.hi.as_ref().and_then(|b| col.hi.cmp_at(i, b));
+    lo == Some(Ordering::Less) || hi == Some(Ordering::Greater)
+}
+
+/// The dimensions a row's cuts lie on, each with the columns of every
+/// coordinate the row holds along it.
+fn dimensions<'a>(rel: &'a Relation, i: usize, cuts: &[Cut<'_>]) -> Vec<(&'a str, Vec<usize>)> {
+    let dims = |c: usize| {
+        let col = &rel.coords[c];
+        (col.held(i) && col.dims.is_valid(i)).then(|| col.dims.value(i))
+    };
+    let mut out: Vec<(&str, Vec<usize>)> = vec![];
+    for axis in cuts.iter().filter_map(|x| dims(x.column)) {
+        if !out.iter().any(|(x, _)| *x == axis) {
+            let on = (0..rel.coords.len()).filter(|&c| dims(c) == Some(axis));
+            out.push((axis, on.collect()));
+        }
+    }
+    out
+}
+
+/// What the cuts leave of the rows' coordinates, each by its column.
+struct Left {
+    ends: Vec<Vec<(usize, (Bound, Bound))>>,
+    grids: Vec<Vec<(usize, Terms)>>,
+    /// The rows left with no label.
+    none: Vec<Vec<usize>>,
+    /// The rows cut by samples the index cannot place on the coordinate.
+    lost: Vec<Vec<usize>>,
+}
+
+impl Left {
+    fn of(columns: usize) -> Left {
+        Left {
+            ends: vec![vec![]; columns],
+            grids: vec![vec![]; columns],
+            none: vec![vec![]; columns],
+            lost: vec![vec![]; columns],
         }
     }
 
-    pub fn len(&self) -> usize {
-        self.rel.len()
-    }
-
-    /// Whether the frame presents this column's envelopes.
-    pub fn shows(&self, col: &CoordCol) -> bool {
-        self.shown
-            .iter()
-            .any(|s| s.name == col.name && s.families.contains(&col.family))
-    }
-
-    /// The positions of the presented columns of a name.
-    pub fn columns(&self, name: &str) -> Vec<usize> {
-        (0..self.rel.coords.len())
-            .filter(|&c| &*self.rel.coords[c].name == name && self.shows(&self.rel.coords[c]))
-            .collect()
-    }
-
-    /// Which of these columns holds row `i`.
-    pub fn holding(&self, columns: &[usize], i: usize) -> Option<usize> {
-        columns
-            .iter()
-            .copied()
-            .find(|&c| self.rel.coords[c].held(i))
-    }
-
-    /// The rows a mask keeps.
-    pub fn keep(&mut self, keep: &[bool]) {
-        if keep.iter().all(|k| *k) {
-            return;
+    /// What row `i` keeps along the dimension `axis`, whose coordinates are
+    /// in the columns `on`.
+    fn take(&mut self, rel: &Relation, i: usize, (axis, on): (&str, &[usize]), kept: Kept) {
+        let named = |c: usize, dim: &str| &*rel.coords[c].name == dim;
+        if kept.empty {
+            on.iter().for_each(|&c| self.none[c].push(i));
+        } else if !kept.whole {
+            let told = |c: usize| kept.ends.iter().any(|(x, _)| *x == c);
+            let lost = on.iter().filter(|&&c| !named(c, axis) && !told(c));
+            lost.for_each(|&c| self.lost[c].push(i));
         }
-        self.rel = self.rel.filter(keep);
-        self.emptied = self
-            .emptied
-            .iter()
-            .zip(keep)
-            .filter(|(_, k)| **k)
-            .map(|(x, _)| *x)
-            .collect();
-        self.at = self
-            .at
-            .iter()
-            .zip(keep)
-            .filter(|(_, k)| **k)
-            .map(|(x, _)| *x)
-            .collect();
+        if axis.contains(',') && !kept.whole {
+            // it cuts several dimensions, by samples no row says
+            for (c, col) in rel.coords.iter().enumerate().filter(|(_, x)| x.held(i)) {
+                let of = axis
+                    .split(',')
+                    .find(|d| col.dims.is_valid(i) && col.dims.value(i) == *d);
+                if of.is_some_and(|dim| !named(c, dim)) {
+                    self.lost[c].push(i);
+                }
+            }
+        }
+        for (c, ends) in kept.ends {
+            self.ends[c].push((i, ends));
+        }
+        for (c, grid) in kept.grids {
+            self.grids[c].push((i, grid));
+        }
     }
 
-    /// Each row's modified flag.
-    pub fn modified(&self) -> Vec<bool> {
-        self.rel
-            .rows
-            .modified
-            .iter()
-            .map(|x| x == Some(true))
-            .collect()
-    }
-
-    pub fn set_modified(&mut self, modified: Vec<bool>) {
-        self.rel.rows.modified = BooleanArray::from(modified);
-    }
-
-    /// Every presented envelope's ends now, by column and row.
-    fn ends(&self) -> ends::Snapshot {
-        ends::Snapshot::of(self)
-    }
-
-    fn finish(mut self, log: &[Selection]) -> Relation {
-        let all = log.iter().any(Selection::cuts_unmarked);
-        let forgot: Vec<bool> = (0..self.rel.len())
-            .map(|i| all || self.rel.rows.modified.value(i) || self.rel.rows.forgot.value(i))
-            .collect();
-        self.rel.rows.forgot = BooleanArray::from(forgot);
-        self.rel.rows.emptied = BooleanArray::from(self.emptied);
-        self.rel
+    fn state(self, rel: &mut Relation) {
+        for (c, ends) in self.ends.into_iter().enumerate() {
+            if !ends.is_empty() {
+                rel.coords[c].restate_ends(&ends);
+            }
+        }
+        for (c, grids) in self.grids.into_iter().enumerate() {
+            if !grids.is_empty() {
+                rel.coords[c].restate_grids(&grids);
+            }
+        }
+        for (c, (none, lost)) in self.none.into_iter().zip(self.lost).enumerate() {
+            if !none.is_empty() {
+                rel.blank(c, &none);
+            }
+            rel.forget(c, &lost);
+        }
     }
 }
 
-/// The names of every earlier selection.
-fn named(log: &[Selection]) -> HashSet<Arc<str>> {
-    log.iter()
-        .flat_map(|s| s.coords.iter().map(|(n, _)| n.clone()))
-        .collect()
+/// Mark the rows cut and those left empty. A row cut states no size or data
+/// id, nor does any where a selection cuts rows without marking them.
+fn mark(rel: &mut Relation, log: &[Selection], mut trimmed: Vec<bool>, emptied: Vec<bool>) {
+    for name in log.iter().filter(|s| s.relative).flat_map(Selection::names) {
+        // labels held narrower than their ends are rounded that far
+        let held = |i: usize| rel.coords_named(name).find(|c| c.held(i));
+        for (i, trimmed) in trimmed.iter_mut().enumerate() {
+            let narrow = |c: &CoordCol| matches!(text_at(&c.dtype, i), "float16" | "float32");
+            *trimmed |= held(i).map_or(rel.coords_named(name).next().is_none(), narrow);
+        }
+    }
+    let ranged = !log.iter().all(|s| s.samples);
+    let unmarked = log.iter().any(Selection::cuts_unmarked);
+    let flags = |a: &BooleanArray, more: &dyn Fn(usize) -> bool| {
+        (0..a.len()).map(|i| Some(a.value(i) || more(i))).collect()
+    };
+    let rows = &mut rel.rows;
+    rows.modified = flags(&rows.modified, &|i| ranged && trimmed[i]);
+    rows.forgot = flags(&rows.forgot, &|i| unmarked || rows.modified.value(i));
+    rows.emptied = flags(&rows.emptied, &|i| emptied[i]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::live::{Member, relation};
+    use crate::coords::Coord;
+    use crate::coords::build::{Snap, Step, from_data, labelled, sampled};
+    use crate::coords::index::stored;
+    use crate::manager::build::of_coords;
+    use crate::relation::Family;
+    use crate::values::{Column, CoordDType, DType, Num};
+
+    /// `n` numbers from `start`, `step` apart.
+    fn grid(start: f64, step: f64, n: usize) -> Coord {
+        sampled(Num::f64(start), Step::Num(Num::f64(step)), n, None).unwrap()
+    }
+
+    /// `n` times `step` milliseconds apart from 1970, counted in `unit`.
+    fn times(unit: &str, step: i64, n: usize) -> Coord {
+        let of = |name: &str| DType::named(name).unwrap().num_ty().unwrap();
+        let first = Num::ns(0, false).cast(of(unit));
+        let delta = of(&unit.replace("datetime", "timedelta"));
+        let step = Num::ns(step * 1_000_000, true).cast(delta);
+        sampled(first, Step::Num(step), n, None).unwrap()
+    }
+
+    /// Times at these milliseconds of 1970, in runs of one a millisecond.
+    fn runs(ms: &[i64]) -> Coord {
+        let labels = ms.iter().map(|x| Num::ns(x * 1_000_000, false));
+        let dtype = DType::named("datetime64[ns]").unwrap();
+        let labels = Column::from_nums(&dtype, labels).unwrap();
+        let store = Arc::new(stored(&labels, &CoordDType::native(dtype)));
+        let step = Step::Num(Num::ns(1_000_000, true));
+        let coord = from_data(store, Some(step), Snap::Exact, None, None, 256);
+        coord.unwrap().into()
+    }
+
+    /// Numbers as they are given.
+    fn uneven(labels: &[f64]) -> Coord {
+        labelled(&Column::f64s(labels.to_vec()), None, 256).unwrap()
+    }
+
+    /// The row of a patch along `x`, every other coordinate riding it.
+    fn row(coords: Vec<(&str, Coord)>) -> Relation {
+        let on = |name: &str| (name != "x").then_some("x");
+        let entries = coords.into_iter().map(|(name, c)| (name, on(name), c));
+        let coords = of_coords(entries.collect(), &["x"], 256).unwrap();
+        let member = Member {
+            path: "a",
+            key: "",
+            coords: &coords,
+            dtype: "<f8",
+            attrs: &[],
+        };
+        relation(&[member], 256).unwrap()
+    }
+
+    fn range(name: &str, lo: Option<Bound>, hi: Option<Bound>) -> Selection {
+        let family = match lo.as_ref().or(hi.as_ref()) {
+            Some(Bound::Ticks(_)) => Family::Time,
+            _ => Family::Num,
+        };
+        let range = CoordRange {
+            family,
+            native: Span { lo, hi },
+            by_unit: None,
+            times: None,
+        };
+        chosen(name, Sel::Range(range))
+    }
+
+    fn from(name: &str, lo: f64, hi: f64) -> Selection {
+        range(name, Some(Bound::Num(lo)), Some(Bound::Num(hi)))
+    }
+
+    fn samples(name: &str, lo: Option<i64>, hi: Option<i64>) -> Selection {
+        Selection {
+            samples: true,
+            ..chosen(name, Sel::Samples(lo, hi))
+        }
+    }
+
+    fn chosen(name: &str, sel: Sel) -> Selection {
+        Selection {
+            coords: vec![(name.into(), sel)],
+            samples: false,
+            relative: false,
+            bare: vec![true],
+        }
+    }
+
+    fn after(rel: &Relation, log: &[Selection]) -> Relation {
+        replay(rel.clone(), log, &SourceRuns::new())
+    }
+
+    /// The ends the one row left states of a coordinate.
+    fn ends(rel: &Relation, name: &str) -> Option<(Bound, Bound)> {
+        let col = rel.coords_named(name).next().unwrap();
+        Some((col.lo.get(0)?, col.hi.get(0)?))
+    }
+
+    fn nums(lo: f64, hi: f64) -> Option<(Bound, Bound)> {
+        Some((Bound::Num(lo), Bound::Num(hi)))
+    }
+
+    fn ms(x: i64) -> Bound {
+        Bound::Ticks(x * 1_000_000)
+    }
+
+    #[test]
+    fn every_coordinate_takes_the_samples_a_range_keeps() {
+        for unit in ["datetime64[ns]", "datetime64[us]", "datetime64[ms]"] {
+            for (step, kept) in [(1, (2, 4)), (-1, (-4, -2))] {
+                let t = times(unit, step, 8);
+                let rel = row(vec![("x", grid(0.0, 0.5, 8)), ("t", t)]);
+                let out = after(&rel, &[from("x", 0.6, 2.2)]);
+                assert_eq!(ends(&out, "x"), nums(1.0, 2.0));
+                let kept = (ms(kept.0), ms(kept.1));
+                assert_eq!(ends(&out, "t"), Some(kept), "{unit} by {step} ms");
+                assert!(out.rows.modified.value(0) && !out.rows.emptied.value(0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_rider_of_unknown_labels_keeps_its_range_only_while_nothing_cuts_it() {
+        let rel = row(vec![
+            ("x", grid(0.0, 0.5, 4)),
+            ("y", uneven(&[0.0, 3.0, 4.0, 9.0])),
+        ]);
+        let whole = after(&rel, &[from("x", -1.0, 5.0)]);
+        assert_eq!(ends(&whole, "y"), nums(0.0, 9.0));
+        assert!(!whole.rows.modified.value(0));
+        assert_eq!(ends(&after(&rel, &[from("x", 0.6, 2.0)]), "y"), None);
+        // a range of the rider is all that is known of it, and leaves the
+        // dimension's own range as it is
+        let out = after(&rel, &[from("y", 1.0, 5.0)]);
+        assert_eq!(ends(&out, "y"), nums(1.0, 5.0));
+        assert_eq!(ends(&out, "x"), nums(0.0, 1.5));
+        // a selection of both keeps both
+        let mut both = from("x", 0.6, 9.0);
+        both.coords.extend(from("y", -1.0, 9.5).coords);
+        let out = after(&rel, &[from("y", 1.0, 5.0), both]);
+        assert_eq!(ends(&out, "x"), nums(1.0, 1.5));
+    }
+
+    #[test]
+    fn positions_count_from_the_samples_left() {
+        let rel = row(vec![("x", grid(0.0, 0.5, 8)), ("y", grid(9.0, -1.0, 8))]);
+        let log = [from("x", 0.6, 3.0), samples("y", Some(1), Some(-1))];
+        let out = after(&rel, &log);
+        assert_eq!(ends(&out, "x"), nums(1.5, 2.5));
+        assert_eq!(ends(&out, "y"), nums(4.0, 6.0));
+        // positions that leave none keep the row, until a range meets it
+        let mut log = vec![from("x", 0.6, 3.0), samples("x", Some(6), None)];
+        let out = after(&rel, &log);
+        assert!(out.rows.emptied.value(0));
+        assert_eq!((ends(&out, "x"), ends(&out, "y")), (None, None));
+        log.push(from("x", 0.0, 9.0));
+        assert_eq!(after(&rel, &log).len(), 0);
+    }
+
+    #[test]
+    fn a_range_is_judged_on_the_ends_a_row_had_first() {
+        let rel = row(vec![("x", grid(0.0, 1.0, 10))]);
+        // the first bound lies past the last label it keeps
+        let out = after(&rel, &[from("x", 0.0, 4.9), from("x", 4.0, 9.0)]);
+        assert_eq!(ends(&out, "x"), nums(4.0, 4.0));
+        assert_eq!(after(&rel, &[from("x", 9.5, 12.0)]).len(), 0);
+        assert_eq!(after(&rel, &[from("x", 4.2, 4.8)]).len(), 0);
+    }
+
+    #[test]
+    fn a_range_ends_at_the_runs_it_reaches() {
+        let rel = row(vec![("x", runs(&[0, 1, 2, 7, 8, 9]))]);
+        let from = |lo: i64, hi: i64| range("x", Some(Bound::Ticks(lo)), Some(Bound::Ticks(hi)));
+        // half a millisecond past a label, and in the hole between the runs
+        let out = after(&rel, &[from(500_000, 5_000_000)]);
+        assert_eq!(ends(&out, "x"), Some((ms(1), ms(2))));
+        assert_eq!(after(&rel, &[from(3_000_000, 6_000_000)]).len(), 0);
+    }
 }

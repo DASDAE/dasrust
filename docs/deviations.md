@@ -688,39 +688,28 @@ Some calls fail in dascore inside a Python or numpy operation on a value dascore
 
 - text labels with text cell edges, a limit cleared (`cm.update(x_min=None)`): TypeError subtracting numpy strings in dascore; dasrust returns the manager;
 - a dimension given anew beside its limit (`get_coord_manager({"time": t}, dims=("time",)).update(time=("time", np.arange(3)), time_min=2)`): AttributeError ("'numpy.ndarray' object has no attribute 'update'") in dascore; dasrust returns the manager; and text edges given beside a limit: the same AttributeError there, CoordError ("String coordinates do not support limit updates.") here;
+- the patches or contents of a spool of durations of which a range keeps none (`select(time=(a, b))` past them all, whose `len` is 0): TypeError ("float() argument must be a string or a real number, not 'datetime.timedelta'"), or TimeOverflowError for bounds of text, in dascore; dasrust lists none, as both libraries do for numbers and datetimes;
 - a spool of a text `distance` to xarray: ValueError ("could not convert string to float: 'c000'") in dascore; PatchConversionError here, its refusal of labels no row states a step for;
 - a chunk by data size beside a text dimension (`chunk(time=1 * MB)`): TypeError ("operation 'sub' not supported for dtype 'str' with dtype 'str'") in dascore; ChunkError here ("the sample count of another dimension cannot be determined from its envelope");
 - a lazy recipe of negative shapes: ValueError ("length should not be negative", from Python's `slice.indices` inside the recipe) in dascore; ParameterError ("A lazy array cannot have shape (-5, -4).") here, the words of dascore's own validation, which dasrust runs first.
 
 Failing as dascore does would mean failing inside dasrust's own code where it has no such operation.
 
-Tests: `tests/core/test_deviations.py::TestInternalRefusals`, `tests/test_kernel_corners.py::TestLazyRefusals::test_negative_shapes`.
+Tests: `tests/core/test_deviations.py::TestInternalRefusals`, `tests/core/test_spool_positions.py::TestEmptied::test_durations`, `tests/test_kernel_corners.py::TestLazyRefusals::test_negative_shapes`.
 
 ## Spool selection
 
-### An empty duration range fails as its numbers do
+### Times stay times beside numbers of the same name
 
-A spool of durations selected by text bounds holding no sample (`select(time=("10 seconds", "20 seconds"))`) has no members in either library, and listing it or its contents raises: dascore's TimeOverflowError (its `_convert_times` reads the emptied frame's bounds as datetimes), dasrust's TypeError, which dascore itself raises for `timedelta64` bounds. Left raising (lead, H1d).
+Where some patches of a spool hold a coordinate as numbers and others hold it as times, and a pattern keeps only those of times (`select(tag=re.compile("b"))`), dascore's contents after a relative or sample selection give its ends as integers of nanoseconds (1704067201000000000). dasrust gives them as times, as both do before that selection.
 
-Test: `tests/core/test_deviations.py::TestLeftAsTheyAre::test_empty_duration_range`.
-
-### Envelopes present as float64 after a relative selection
-
-Where every row holds a coordinate as float32, dascore's frame presents its `_min` and `_max` columns as float32 after a relative selection, its per-group float32 arithmetic concatenated back. dasrust resolves the window in float32 as dascore does and presents the values as float64, as after every other selection.
-
-Test: `tests/core/test_deviations.py::TestSpoolSelection::test_float32_envelopes_present_as_float64`.
+Test: `tests/core/test_deviations.py::TestSpoolSelection::test_times_stay_times_beside_numbers`.
 
 ### A plan row's sample range at an integer dtype's edge restates
 
 A sample range on a plan's rows is restated as values on the row's untrimmed coordinate. Where that coordinate's last label is its dtype's largest, dascore rebuilds it with a stop one step past, which wraps, and raises `CoordError` ("Sign of step must match sign of stop - start"); dasrust rebuilds it without the overflow and selects the samples.
 
 Test: `tests/core/test_deviations.py::TestPlanSamples`.
-
-### A non-integer sample range raises when a patch loads
-
-`select(x=(0.5, 2), samples=True)` raises `ParameterError` when a patch loads, in both. Followed by a relative selection of the same coordinate, dascore raises it already at `len` and `get_contents`, where its replay reselects the coordinate; dasrust raises it at load.
-
-Test: `tests/core/test_deviations.py::TestSpoolSelection::test_sample_selector_error_at_load`.
 
 ### Positions are of the rows a selection keeps
 

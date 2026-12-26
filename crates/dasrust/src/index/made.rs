@@ -8,13 +8,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use dasrust_core::catalog::made::{Laid, Row, Runs};
 use dasrust_core::coords::Coord;
-use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::index::base::Directory;
 use dasrust_core::io::kernels;
 use dasrust_core::lazy::source::{Stat, changed, stat_of};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::pool::locked;
-use dasrust_core::relation::{AttrValues, CoordCol, Family, Relation, text_at};
+use dasrust_core::relation::{AttrValues, Relation, text_at};
 use dasrust_core::values::ids::read::{Ids, Origin};
 
 use super::records;
@@ -120,13 +119,7 @@ impl Rows {
         template: &Template,
         shift: &Shift,
     ) -> Result<Option<Patch>> {
-        // a definition counts times in nanoseconds, as these files do
-        let counted = |col: &CoordCol, coord: Arc<NumericCoord>| -> Result<_> {
-            let time = matches!(col.family, Family::Time | Family::Dur);
-            let held = !time || text_at(&col.dtype, row.i) == coord.dtype.name();
-            Ok(held.then_some(coord))
-        };
-        let Some(coords) = self.runs.coords(row, &template.laid, counted)? else {
+        let Some(coords) = self.runs.coords(row, &template.laid) else {
             return Ok(None);
         };
         let own = || own_key(row, &coords).map(Arc::from);

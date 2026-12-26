@@ -400,33 +400,26 @@ class TestMissingDependencyCounts:
 class TestSpoolSelection:
     """Selections replayed onto a spool's rows where dasrust differs."""
 
-    def test_float32_envelopes_present_as_float64(self):
-        """After a relative selection, float32 envelopes present as float64."""
+    def test_times_stay_times_beside_numbers(self):
+        """
+        Where a pattern leaves the patch holding `x` as times and drops the
+        one of numbers, a relative range's ends in the contents are times,
+        where dascore's are integers of nanoseconds.
+        """
+        time = np.datetime64("2024-01-01", "ns") + np.arange(5) * np.timedelta64(1, "s")
 
-        def contents(dc):
-            x = np.arange(5, dtype=np.float32) * np.float32(0.1)
-            patch = dc.Patch(data=np.zeros(5), coords={"x": x}, dims=("x",))
-            return dc.spool([patch]).select(x=(0.1, None), relative=True).get_contents()
+        def ends(dc):
+            made = [
+                dc.Patch(data=np.zeros(5), coords={"x": x}, dims=("x",), attrs=attrs)
+                for x, attrs in ((np.arange(5.0), {"tag": "a"}), (time, {"tag": "b"}))
+            ]
+            spool = dc.spool(made).select(tag=re.compile("b"))
+            spool = spool.select(x=(np.timedelta64(1, "s"), None), relative=True)
+            return spool.get_contents()[["x_min", "x_max"]].iloc[0].tolist()
 
-        expected, out = contents(dascore), contents(dasrust)
-        assert expected["x_min"].dtype == np.float32
-        assert out["x_min"].dtype == np.float64
-        assert out["x_min"].tolist() == expected["x_min"].astype("float64").tolist()
-
-    def test_sample_selector_error_at_load(self):
-        """A non-integer sample range raises when a patch loads, not at len."""
-
-        def spool(dc):
-            patch = dc.Patch(data=np.zeros(5), coords={"x": np.arange(5)}, dims=("x",))
-            selected = dc.spool([patch]).select(x=(0.5, 2), samples=True)
-            return selected.select(x=(0, None), relative=True)
-
-        with pytest.raises(dascore.exceptions.ParameterError):
-            len(spool(dascore))
-        out = spool(dasrust)
-        assert len(out) == 1
-        with pytest.raises(dascore.exceptions.ParameterError, match="integers"):
-            list(out)
+        kept = [pd.Timestamp(time[1]), pd.Timestamp(time[4])]
+        assert ends(dascore) == [x.value for x in kept]
+        assert ends(dasrust) == kept
 
     @pytest.mark.parametrize("kind", ["numbers", "durations"])
     @pytest.mark.parametrize("route", ["after samples", "in a hole"])
@@ -1161,18 +1154,6 @@ class TestLeftAsTheyAre:
         with pytest.raises(TypeError, match="as a number"):
             dasrust.get_coord(**kwargs)
 
-    def test_empty_duration_range(self):
-        """No members in either; listing raises TimeOverflowError or TypeError."""
-        bounds = ("10 seconds", "20 seconds")
-        errors = {dascore: dascore.exceptions.TimeOverflowError, dasrust: TypeError}
-        for dc, error in errors.items():
-            time = np.arange(5) * np.timedelta64(1, "s")
-            patch = dc.Patch(data=np.arange(5.0), coords={"time": time}, dims=("time",))
-            view = dc.spool([patch]).select(time=bounds)
-            assert len(view) == 0
-            with pytest.raises(error):
-                list(view)
-
 
 def _edged(dc, labels, start, stop):
     """A manager of one dimension `x` and its cell edges."""
@@ -1200,6 +1181,17 @@ def _split(dc, dim, labels=None):
 
 
 MB = dascore.units.get_quantity("MB")
+
+
+def _durations(dc, *bounds):
+    """The patches a value range leaves of a spool of durations."""
+    time = np.arange(5) * np.timedelta64(1, "s")
+    patch = dc.Patch(data=np.arange(5.0), coords={"time": time}, dims=("time",))
+    view = dc.spool([patch]).select(time=bounds)
+    assert len(view) == 0
+    return list(view)
+
+
 # Calls dascore fails inside numpy or Python, and dasrust's answer or refusal:
 # (call, dascore's exception, dasrust's exception class or its answer).
 INTERNAL = {
@@ -1231,6 +1223,16 @@ INTERNAL = {
         ),
         AttributeError,
         dascore.exceptions.CoordError,
+    ),
+    "a range past a spool's durations": (
+        lambda dc: _durations(dc, np.timedelta64(10, "s"), np.timedelta64(20, "s")),
+        TypeError,
+        [],
+    ),
+    "a range past a spool's durations as text": (
+        lambda dc: _durations(dc, "10 seconds", "20 seconds"),
+        dascore.exceptions.TimeOverflowError,
+        [],
     ),
     "a text distance to xarray": (
         lambda dc: dc.spool(

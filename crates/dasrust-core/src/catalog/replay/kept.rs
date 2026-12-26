@@ -1,0 +1,163 @@
+//! The samples a row keeps along one dimension (`_kept_samples`).
+//!
+//! `Patch.select` cuts every coordinate on a dimension by the same samples,
+//! one selection after another. So where a row tells a coordinate's labels,
+//! a selection of it says which samples stay of them all. One of a
+//! coordinate known by its ends alone cuts samples nothing here can name:
+//! it narrows those ends, and nothing after it counts from either end.
+
+use std::sync::Arc;
+
+use super::Sel;
+use super::rebuild::{between, extremes, known, picked};
+use crate::coords::index::{Span, slice_runs};
+use crate::coords::numeric::NumericCoord;
+use crate::coords::run::Run;
+use crate::relation::Relation;
+use crate::relation::defs::{Bound, Terms};
+
+/// One coordinate's part of a selection, which may cut a row.
+#[derive(Clone, Copy)]
+pub struct Cut<'a> {
+    /// The coordinate's column.
+    pub column: usize,
+    pub sel: &'a Sel,
+    /// It picks samples by position.
+    pub samples: bool,
+}
+
+/// What a row keeps along a dimension. Ends and grids are by column.
+#[derive(Default)]
+pub struct Kept {
+    /// The least and greatest label left of each coordinate they are told
+    /// for.
+    pub ends: Vec<(usize, (Bound, Bound))>,
+    /// The exact grid of the samples left of each coordinate on one.
+    pub grids: Vec<(usize, Terms)>,
+    /// Every sample stays.
+    pub whole: bool,
+    /// A range cut some, not positions alone.
+    pub trimmed: bool,
+    /// None stays, and whether a range left none or met none.
+    pub empty: bool,
+    pub gone: bool,
+}
+
+/// What the cuts leave of the coordinates in the columns `on`, all those row
+/// `i` holds along the dimension `axis`.
+pub fn kept(rel: &Relation, i: usize, axis: &str, on: &[usize], cuts: &[Cut<'_>]) -> Kept {
+    let is_axis = |c: usize| &*rel.coords[c].name == axis;
+    let told = on.iter().filter_map(|&c| {
+        let coord = known(rel, c, i)?;
+        let n = coord.len().ok()? as i64;
+        Some((c, coord, n))
+    });
+    let mut told: Vec<(usize, Arc<NumericCoord>, i64)> = told.collect();
+    let own = told.iter().find(|(c, ..)| is_axis(*c)).or(told.first());
+    let size = own.map_or(0, |(_, _, n)| *n);
+    told.retain(|(_, _, n)| *n == size);
+
+    let (mut start, mut stop) = (0, size);
+    let mut narrowed: Vec<(usize, (Bound, Bound))> = vec![];
+    // whether these are the samples that load, or those are among them; and
+    // then the one coordinate beside the dimension's own still told
+    let (mut sure, mut stands) = (true, None);
+    let (mut trimmed, mut gone) = (false, false);
+    for &Cut {
+        column,
+        sel,
+        samples,
+    } in cuts
+    {
+        let ranged = matches!(sel, Sel::Range(_));
+        let whole = sure && stop - start == size;
+        if gone || (size > 0 && start == stop) {
+            gone |= !samples;
+            continue;
+        }
+        let of = told.iter().find(|(c, ..)| *c == column);
+        // positions are the same on every coordinate of the dimension
+        let follows = of.or(told.first().filter(|_| samples));
+        if let Some((_, coord, _)) = follows.filter(|_| sure || ranged) {
+            let left = slice_runs(
+                coord,
+                Span {
+                    start,
+                    stop,
+                    step: 1,
+                },
+            )
+            .ok()
+            .and_then(|x| picked(&x, sel, &rel.coords[column], i));
+            sure &= left.is_some();
+            let before = stop - start;
+            if let Some(left) = left {
+                (start, stop) = (start + left.start, start + left.stop.max(left.start));
+            }
+            if !sure || stop - start < before {
+                (trimmed, stands) = (trimmed || !samples, Some(column));
+            }
+            gone = start == stop && !samples;
+            continue;
+        }
+        let ends = narrowed.iter().position(|(c, _)| *c == column);
+        let new = match of.is_none() && !samples && (whole || ranged) {
+            false => None,
+            true => {
+                let col = &rel.coords[column];
+                let old = match ends {
+                    Some(k) => narrowed[k].1.clone(),
+                    None => match (col.lo.get(i), col.hi.get(i)) {
+                        (Some(lo), Some(hi)) => (lo, hi),
+                        _ => continue,
+                    },
+                };
+                let new = between(&old, sel, col, i);
+                if new.as_ref() == Some(&old) {
+                    continue; // it keeps every label
+                }
+                new
+            }
+        };
+        (sure, trimmed) = (false, trimmed || !samples);
+        stands = new.is_some().then_some(column);
+        if let Some(new) = new {
+            gone = new.0 > new.1;
+            match ends {
+                Some(k) => narrowed[k].1 = new,
+                None => narrowed.push((column, new)),
+            }
+        }
+    }
+    let empty = gone || (size > 0 && start == stop);
+    let mut out = Kept {
+        whole: sure && !empty && stop - start == size,
+        trimmed,
+        empty,
+        gone,
+        ..Kept::default()
+    };
+    if empty {
+        return out;
+    }
+    // where no coordinate is told, each keeps the range it was given
+    let stated = |c: usize| sure || size == 0 || is_axis(c) || stands == Some(c);
+    out.ends = narrowed.into_iter().filter(|(c, _)| stated(*c)).collect();
+    for (c, coord, _) in told.into_iter().filter(|(c, ..)| stated(*c)) {
+        let Ok(left) = slice_runs(
+            &coord,
+            Span {
+                start,
+                stop,
+                step: 1,
+            },
+        ) else {
+            continue;
+        };
+        out.ends.extend(extremes(&left).map(|ends| (c, ends)));
+        if let [Run::Exact(grid)] = left.runs() {
+            out.grids.push((c, Terms::of(grid, stop - start)));
+        }
+    }
+    out
+}

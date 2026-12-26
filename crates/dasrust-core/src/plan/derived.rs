@@ -9,8 +9,10 @@ use std::sync::Arc;
 use arrow_array::types::UInt8Type;
 use arrow_array::{Array, BooleanArray, Int64Array, PrimitiveArray, StringArray, UInt32Array};
 
+use crate::catalog::replay::known;
 use crate::coords::float_grid::FloatTerms;
 use crate::coords::request::{Summary, summary_coord};
+use crate::coords::run::Run;
 use crate::plan::output::{Conflict, Member, Mode, Output, Plan, Stretch};
 use crate::relation::defs::{Bound, Def, Defs, Terms};
 use crate::relation::side::Side;
@@ -96,13 +98,14 @@ impl Stated {
             .and_then(|k| k.strip_prefix("fp:"))
             .map(String::from);
         // the grid is the source's, gone with its identity, but for the
-        // plan's own on its dimension, stated without one (`_coord_record_from_row`)
-        let planned = self.key.is_none();
-        let grid = self.grid.filter(|_| data_id.is_some() || planned);
+        // samples left of it and the plan's own on its dimension, stated
+        // without one (`_coord_record_from_row`)
+        let held = data_id.is_some() || self.key.is_none();
+        let grid = self.grid.filter(|_| held);
         // float terms, of the float32 or float64 labels they were taken from
-        let float = self.float.filter(|_| {
-            data_id.is_some() && matches!(named, Some(DType::Float(FloatTy::F32 | FloatTy::F64)))
-        });
+        let float = self
+            .float
+            .filter(|_| held && matches!(named, Some(DType::Float(FloatTy::F32 | FloatTy::F64))));
         let len = grid.map(|g| g.count).or(float.map(|f| f.1)).or(len);
         let range_like = step.is_some();
         let data_id = data_id.or_else(|| {
@@ -127,7 +130,7 @@ impl Stated {
                 dtype: named.clone(),
                 len: len.map(|x| x as usize),
                 terms: grid.map(|g| (g.num.into(), Some(g.den.into()), Some(g.phase.into()))),
-                float: None,
+                float: float.map(|f| f.0),
                 units: self.units.clone(),
             };
             summary_coord(&summary).ok()?.data_id().ok()
@@ -144,10 +147,11 @@ impl Stated {
         let key = match &data_id {
             Some(id) => format!("fp:{id}"),
             None => {
-                let text = format!(
+                let mut text = format!(
                     "{:?}",
                     (&dtype, &self.units, &lo, &hi, &step, len, self.family)
                 );
+                text.extend(float.map(|f| format!("{f:?}")));
                 format!("sum:{}", digest(&[text.as_bytes()]))
             }
         };
@@ -217,6 +221,23 @@ impl Parents<'_> {
     }
 }
 
+/// The exact or float grid of the samples a selection left row `i` of the
+/// coordinate in a column, where the row tells its labels.
+fn left(rel: &Relation, column: usize, i: usize) -> (Option<Terms>, Option<(FloatTerms, i64)>) {
+    let coord = known(rel, column, i);
+    let (Some(coord), Some(count)) = (&coord, coord.as_ref().and_then(|c| c.len().ok())) else {
+        return (None, None);
+    };
+    match coord.runs() {
+        [Run::Exact(g)] => (Some(Terms::of(g, count as i64)), None),
+        [Run::Float(g)] => {
+            let terms = FloatTerms::of(g, coord.num_dtype());
+            (None, terms.map(|x| (x, count as i64)))
+        }
+        _ => (None, None),
+    }
+}
+
 /// The rows of a relation restated as a plan's identity outputs (dascore's
 /// `_materialize_lossy`): each presented row one output, its envelopes its
 /// own as the frame shows them (a family the frame does not show states
@@ -233,7 +254,7 @@ pub fn identity(
     let n = rel.len();
     let mut defs = Defs::default();
     let mut coords: Vec<CoordCol> = vec![];
-    for c in &rel.coords {
+    for (column, c) in rel.coords.iter().enumerate() {
         let shown = cands.shown(&c.name).contains(&c.family);
         let unknown = rel.unknown(&c.name);
         let mut codes: Vec<Option<u32>> = vec![None; n];
@@ -276,6 +297,10 @@ pub fn identity(
             let rides = rel.rows.dims.is_valid(i)
                 && !rel.rows.dims.value(i).split(',').any(|d| d == &*c.name);
             let fractional = def.grid().is_some_and(|g| g.den > 1);
+            let (grid, float) = match stale {
+                true => left(rel, column, i),
+                false => (def.grid(), def.float.zip(def.len)),
+            };
             let stated = Stated {
                 family: c.family,
                 dtype: c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i))),
@@ -284,8 +309,8 @@ pub fn identity(
                 hi: c.hi.get(i),
                 step: c.step.get(i).filter(|_| !(rides && stale && fractional)),
                 key,
-                grid: (!stale).then(|| def.grid()).flatten(),
-                float: (!stale).then(|| def.float.zip(def.len)).flatten(),
+                grid: grid.filter(|_| !(rides && stale)),
+                float,
             };
             codes[i] = Some(defs.code(stated.def_of(!(rides && stale))));
         }

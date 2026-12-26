@@ -273,9 +273,9 @@ class TestChained:
 
 class TestEmptied:
     """
-    Windows of a spool of durations whose replay dropped every row: of the
-    rows dropped, they list none where dascore's do, and of none, they
-    raise where dascore's raise.
+    Windows of a spool whose replay dropped every row: of the rows dropped,
+    they list none where dascore's do, and of none, they raise where
+    dascore's raise.
     """
 
     WINDOWS: ClassVar[dict] = {
@@ -303,7 +303,15 @@ class TestEmptied:
         """Each window taken fresh, then used once."""
 
         def used(dc):
-            spool = _spool(dc, route, "durations", root, EMPTIED)
+            spool = _spool(dc, route, "numbers", root, EMPTIED)
             return self.USES[use](self.WINDOWS[window](spool))
 
         both(used)
+
+    @pytest.mark.parametrize("window", WINDOWS)
+    @pytest.mark.parametrize("route", EMPTIED)
+    def test_durations(self, route, window, root):
+        """Those of durations list none, where dascore fails (docs/deviations.md)."""
+        spool = self.WINDOWS[window](_spool(dasrust, route, "durations", root, EMPTIED))
+        assert list(spool) == []
+        assert spool.get_contents().empty

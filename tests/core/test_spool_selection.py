@@ -104,10 +104,7 @@ class TestCounterpart:
         def run(dc):
             x = np.arange(5, dtype=np.float32) * np.float32(0.1)
             spool = dc.spool([p.set_units(x="m") for p in _spool(dc, {"x": x})])
-            out = spool.select(x=(-0.3 * m, 0.1 * m), relative=True)
-            # dascore presents these columns as float32 (a deviation)
-            ends = out.get_contents()[["x_min", "x_max"]].astype("float64")
-            return len(out), ends, list(out)
+            return seen(spool.select(x=(-0.3 * m, 0.1 * m), relative=True))
 
         both(run)
 
@@ -124,22 +121,28 @@ class TestCounterpart:
             )
         )
 
-    @pytest.mark.parametrize("name", ["time", "distance"])
-    def test_candidates_decide_shown_families(self, name):
+    def test_candidates_decide_shown_families(self):
         """A family the candidates' frame hides stays hidden after a pattern."""
-        start = np.datetime64("2024-01-01", "ns")
-        times = start + np.arange(5) * np.timedelta64(1, "s")
-        # the hot family, which hides the other where any candidate holds it
-        shown, hidden = (times, np.arange(5.0))[:: 1 if name == "time" else -1]
-        offset = 10 if name == "time" else np.timedelta64(10, "ns")
+        seconds = np.arange(5) * np.timedelta64(1, "s")
+        times = np.datetime64("2024-01-01", "ns") + seconds
 
         def run(dc):
-            drop = _spool(dc, {name: shown}, (name,), tag="drop")
-            keep = _spool(dc, {name: hidden}, (name,), tag="keep")
+            drop = _spool(dc, {"time": times}, ("time",), tag="drop")
+            keep = _spool(dc, {"time": np.arange(5.0)}, ("time",), tag="keep")
             spool = dc.spool([*drop, *keep]).select(tag=re.compile("keep"))
-            return seen(spool.select(**{name: (offset, None)}, relative=True))
+            return seen(spool.select(time=(10, None), relative=True))
 
         both(run)
+
+    def test_positions_that_are_no_integers(self):
+        """A sample range of a fraction is refused as a patch loads."""
+
+        def spool(dc):
+            whole = _spool(dc, {"x": np.arange(5)})
+            return whole.select(x=(0.5, 2), samples=True).select(x=(0, None))
+
+        both(lambda dc: (len(spool(dc)), spool(dc).get_contents()))
+        both(lambda dc: list(spool(dc)))
 
     @pytest.mark.parametrize("then", [None, (0, 2)])
     def test_negative_percents_count_from_the_end(self, then):

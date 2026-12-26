@@ -7,10 +7,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow_array::Array;
-
-use super::rebuild::{row_coord, select};
+use super::rebuild::{picked, row_coord};
 use super::{Sel, Selection};
+use crate::coords::index::slice_runs;
 use crate::coords::numeric::NumericCoord;
 use crate::relation::Relation;
 
@@ -59,12 +58,11 @@ pub fn hints(log: &[Selection], rel: &Relation, i: usize, envelopes: bool) -> Hi
                 }
                 let Some(c) = coord(name) else { continue };
                 let col = rel.coords_named(name).find(|c| c.held(i));
-                let units = col.and_then(|c| c.units.is_valid(i).then(|| c.units.value(i)));
-                let family = col.map(|c| c.family).expect("a held coordinate");
-                if let Some(picked) = select(&c, range, family, units)
-                    && picked.len().is_ok_and(|n| n > 0)
+                let span = picked(&c, range, col.expect("a held coordinate"), i);
+                if let Some(span) = span.filter(|s| !s.is_empty())
+                    && let Ok(kept) = slice_runs(&c, span)
                 {
-                    restated.push((name.clone(), picked));
+                    restated.push((name.clone(), kept));
                 }
             }
         }

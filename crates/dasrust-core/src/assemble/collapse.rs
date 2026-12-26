@@ -64,7 +64,7 @@ pub fn members(plan: &Planned, presented: &Relation, log: &[Selection]) -> Resul
     let cands = view.ordered()?;
     let rel = match log {
         [] => cands.clone(),
-        _ => Arc::new(unclipped((*cands).clone(), &cands, log)?),
+        _ => Arc::new(unclipped((*cands).clone(), log)),
     };
     let at: Vec<usize> = (0..rel.len())
         .map(|j| rel.rows.ordinal.value(j) as usize)

@@ -206,6 +206,19 @@ impl CoordCol {
         Terms::stated(num, den, term(&self.phase)?, term(&self.len)?)
     }
 
+    /// Give rows other ends.
+    pub fn restate_ends(&mut self, ends: &[(usize, (Bound, Bound))]) {
+        let column = |b: &Bounds, pick: fn(&(Bound, Bound)) -> &Bound| {
+            let mut out: Vec<Option<Bound>> = (0..self.def.len()).map(|i| b.get(i)).collect();
+            for (i, e) in ends {
+                out[*i] = Some(pick(e).clone());
+            }
+            Bounds::of(self.family, out)
+        };
+        let (lo, hi) = (column(&self.lo, |e| &e.0), column(&self.hi, |e| &e.1));
+        (self.lo, self.hi) = (lo, hi);
+    }
+
     /// Give rows the exact grids of the samples they keep.
     pub fn restate_grids(&mut self, grids: &[(usize, Terms)]) {
         let column = |a: &Int64Array, pick: fn(&Terms) -> i64| {

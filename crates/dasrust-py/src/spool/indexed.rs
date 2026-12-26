@@ -15,7 +15,7 @@ use std::time::UNIX_EPOCH;
 
 use arrow_array::{Array, StringArray};
 use dasrust_core::catalog::made::attr_columns;
-use dasrust_core::catalog::replay::{Selection, row_coord};
+use dasrust_core::catalog::replay::{Selection, stored_coord};
 use dasrust_core::coords::concat;
 use dasrust_core::coords::index::{Span, sliced};
 use dasrust_core::coords::numeric::NumericCoord;
@@ -32,7 +32,7 @@ use dasrust_core::lazy::source::{Layout, OnChange, Stat, Stored};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::plan::output::{Member, Mode};
 use dasrust_core::relation::defs::Bound as Edge;
-use dasrust_core::relation::{AttrValues, CoordCol, Family, Kind, Relation, Resolver};
+use dasrust_core::relation::{AttrValues, Family, Kind, Relation, Resolver};
 use dasrust_core::values::{CoordDType, DType, Num};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -118,13 +118,14 @@ pub fn merged<'py>(
             return Ok(None);
         }
     }
-    let mut sized = vec![];
-    for (k, m) in members.iter().enumerate() {
-        match size(py, planned, m, read.as_ref().map(|x| &x.coords[k]))? {
-            Some(s) => sized.push(s),
-            None => return Ok(None),
-        }
-    }
+    let of = |k: usize| read.as_ref().map(|x| &x.coords[k]);
+    let sized = members
+        .iter()
+        .enumerate()
+        .map(|(k, m)| size(planned, m, of(k)));
+    let Some(sized) = sized.collect::<Option<Vec<Sized>>>() else {
+        return Ok(None);
+    };
     let Some(attrs) = attrs(py, rel, &members, &planned.stamped(py), read.as_ref())? else {
         return Ok(None);
     };
@@ -435,7 +436,7 @@ fn templated<'a, 'py>(
     for row in &rows {
         let (Some(p), Some(c)) = (
             made::placed(py, &template, row)?,
-            made::coords(py, runs, &template, row)?,
+            made::coords(runs, &template, row),
         ) else {
             return Ok(None);
         };
@@ -479,50 +480,13 @@ fn stated(rel: &Relation, dim: &str, members: &[&Member], ids: bool) -> bool {
     })
 }
 
-/// A row's coordinate counted in the unit its file counts datetimes in
-/// (`coord_at_stored_unit`): a row holds nanoseconds, so another unit is
-/// recounted; None where the row names no unit.
-pub(super) fn at_stored_unit(
-    py: Python<'_>,
-    col: &CoordCol,
-    i: usize,
-    name: &str,
-    coord: Arc<NumericCoord>,
-) -> PyResult<Option<Arc<NumericCoord>>> {
-    if !matches!(col.family, Family::Time | Family::Dur) {
-        return Ok(Some(coord));
-    }
-    let Some(dtype) = text(&col.dtype, i) else {
-        return Ok(None);
-    };
-    if matches!(dtype, "datetime64[ns]" | "timedelta64[ns]") {
-        return Ok(Some(coord));
-    }
-    let row = PyDict::new(py);
-    row.set_item(format!("_{name}_coord_dtype"), dtype)?;
-    let recounted = python!(py, "dasrust._borrowed", "coord_at_stored_unit")?.call1((
-        Coord::new(coord),
-        row,
-        name,
-    ))?;
-    Ok(match crate::public::coord_in(&recounted)? {
-        Some(dasrust_core::coords::Coord::Numeric(c)) => Some(c),
-        _ => None,
-    })
-}
-
 /// A member's coordinates and windows from its row (`_sized_meta`): each
 /// dimension's evenly sampled coordinate, and on the plan's dimension, for
 /// a member the plan cuts, the samples of its source the cut selects
 /// (`_trim_window`); None where the row cannot state one. With `read`, the
 /// coordinates its read gives, and on another dimension the view cut, the
 /// samples its row's envelope there keeps.
-fn size(
-    py: Python<'_>,
-    planned: &Planned,
-    m: &Member,
-    read: Option<&CoordManager>,
-) -> PyResult<Option<Sized>> {
+fn size(planned: &Planned, m: &Member, read: Option<&CoordManager>) -> Option<Sized> {
     let (plan, i) = (&planned.plan, m.row);
     let rel = &*plan.rows;
     let mut out = Sized {
@@ -531,25 +495,16 @@ fn size(
         extent: vec![],
     };
     for d in row_dims(rel, i) {
-        let Some(col) = rel.coords_named(d).find(|c| c.held(i)) else {
-            return Ok(None);
-        };
+        let col = rel.coords_named(d).find(|c| c.held(i))?;
         let whole = match read {
             Some(read) => read.entries.iter().find_map(|e| match &e.coord {
                 dasrust_core::coords::Coord::Numeric(c) if e.name == d => Some(c.clone()),
                 _ => None,
             }),
-            None => row_coord(col, i, rel.defs.get(col.def.value(i)))
-                .map(|c| at_stored_unit(py, col, i, d, c))
-                .transpose()?
-                .flatten(),
+            None => stored_coord(col, i, rel.defs.get(col.def.value(i))),
         };
-        let Some(whole) = whole else {
-            return Ok(None);
-        };
-        let Ok(n) = whole.len() else {
-            return Ok(None);
-        };
+        let whole = whole?;
+        let n = whole.len().ok()?;
         let (coord, span) = if d == plan.dim {
             // a range converted from the file's own units is not on its grid
             let own = text(&col.units, i);
@@ -558,21 +513,15 @@ fn size(
                 .as_deref()
                 .is_some_and(|u| own.is_some_and(|o| o != u));
             if converted || plan.restated[i] {
-                return Ok(None);
+                return None;
             }
             match plan.window(m) {
-                Some((lo, hi)) => match cut(&whole, col.family, (&lo, &hi)) {
-                    Some(found) => found,
-                    None => return Ok(None),
-                },
+                Some((lo, hi)) => cut(&whole, col.family, (&lo, &hi))?,
                 None => (whole, (0, n as i64)),
             }
         } else if read.is_some() && rel.rows.modified.value(i) {
             match (col.lo.get(i), col.hi.get(i)) {
-                (Some(lo), Some(hi)) => match cut(&whole, col.family, (&lo, &hi)) {
-                    Some(found) => found,
-                    None => return Ok(None),
-                },
+                (Some(lo), Some(hi)) => cut(&whole, col.family, (&lo, &hi))?,
                 _ => (whole, (0, n as i64)),
             }
         } else {
@@ -582,7 +531,7 @@ fn size(
         out.spans.push(span);
         out.extent.push(n as i64);
     }
-    Ok(Some(out))
+    Some(out)
 }
 
 /// The samples of a source's coordinate a cut's bounds select, as

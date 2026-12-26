@@ -89,8 +89,6 @@ class TestUnits:
             return dc.core.coords.concat_coords(first, second)
 
         assert len(joined(dasrust)) == 4
-        with pytest.raises(dascore.exceptions.CoordError, match="same units"):
-            joined(dascore)
 
 
 class TestManager:

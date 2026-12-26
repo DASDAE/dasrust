@@ -1046,7 +1046,7 @@ class TestSchema:
     """
 
     def test_version(self, traces):
-        """The Rust API writes version 8."""
+        """The Rust API writes version 9."""
         _rust(traces, members=False)
         meta = _meta(traces, "what_is_this", "index_version", index=RUST_INDEX)
         assert meta == ("dasrust_spool_index", 9)

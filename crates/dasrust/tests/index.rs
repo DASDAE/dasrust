@@ -562,7 +562,14 @@ fn a_file_that_grows_keeps_its_patches() {
         for more in [next, later(1), later(2)] {
             raw.extend(more);
             fs::write(&file, &raw).unwrap();
-            for patch in [&held, &joined, &spool.get(0).unwrap(), &merged()] {
+            let opened = Spool::open(&dir).unwrap().select(&station).unwrap();
+            for patch in [
+                &held,
+                &joined,
+                &spool.get(0).unwrap(),
+                &opened.get(0).unwrap(),
+                &merged(),
+            ] {
                 assert_eq!(samples(patch), wanted, "{name}");
             }
             for patch in [&first, &window()] {

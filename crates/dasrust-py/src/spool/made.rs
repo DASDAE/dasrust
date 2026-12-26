@@ -70,12 +70,6 @@ impl<'a> Row<'a> {
         let stat = self.of.stat;
         super::indexed::unchanged(py, &self.path, stat.mtime_ns, stat.size as i64)
     }
-
-    /// Whether it is, or has only grown, so a patch is made from its row.
-    pub fn holds(&self, py: Python<'_>) -> PyResult<bool> {
-        let (format, stat) = (self.of.reader.0, self.of.stat);
-        super::indexed::holds(py, &self.path, format, stat.mtime_ns, stat.size as i64)
-    }
 }
 
 /// Whether a row's run is decided: its rows made, or read from their files.
@@ -99,7 +93,7 @@ pub fn patch<'py>(
     let Some(template) = kept(runs, row) else {
         return Ok(None);
     };
-    if !row.holds(py)? {
+    if !row.unchanged(py)? {
         return Ok(None);
     }
     match row::under(py, row.max_shift, || parts(py, runs, &template, row, trim))? {

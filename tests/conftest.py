@@ -37,24 +37,22 @@ GROUPS = mseed._group_segments
 
 
 def _with_rows(segments, *args):
-    """The groups of dascore, each with its first row's sample type, a digest
-    of its rows' source ids, and how many before it in the file have its key
-    but for that digest.
+    """The groups of dascore, each with its first row's sample type and a digest
+    of its rows' source ids, each with which it is of its source's recordings
+    from one start in the file.
     """
     segments = list(segments)
-    place = {id(segment): k for k, segment in enumerate(segments)}
-    groups, seen = GROUPS(segments, *args), Counter()
-    begins = {id(rows): min(place[id(row)] for row in rows) for _, rows in groups}
-    for group, rows in sorted(groups, key=lambda x: begins[id(x[1])]):
-        ids = "\0".join(row.source_id for row in rows).encode()
+    copies, seen = {}, Counter()
+    for row in segments:
+        alike = (row.source_id, row.start_ns, row.sample_rate, row.sample_type)
+        copies[id(row)] = f"\0\0{seen[alike]}" if seen[alike] else ""
+        seen[alike] += 1
+    for group, rows in GROUPS(segments, *args):
+        ids = "\0".join(row.source_id + copies[id(row)] for row in rows).encode()
         digest = hashlib.blake2b(ids, digest_size=16).hexdigest()[:16]
-        for name, value in (("kind", rows[0].sample_type), ("rows", digest)):
-            object.__setattr__(group, name, value)
-        object.__setattr__(group, "copy", 0)
-        key = _as_the_kernel(group).rpartition(":")[0]
-        object.__setattr__(group, "copy", seen[key])
-        seen[key] += 1
-    return groups
+        object.__setattr__(group, "kind", rows[0].sample_type)
+        object.__setattr__(group, "rows", digest)
+        yield group, rows
 
 
 def _as_the_kernel(group):
@@ -67,8 +65,7 @@ def _as_the_kernel(group):
     step = step.limit_denominator(10**8)
     uncounted, _, _ = DASCORES_KEY(group).rpartition(":")
     key = f"{uncounted}:{group.kind}"
-    copy = f"#{group.copy}" if group.copy else ""
-    return f"{key}@{step.numerator}/{step.denominator}:{group.rows}{copy}"
+    return f"{key}@{step.numerator}/{step.denominator}:{group.rows}"
 
 
 def _with_its_key(record, **changes):

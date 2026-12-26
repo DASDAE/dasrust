@@ -420,7 +420,7 @@ fn templated<'a, 'py>(
     let mut rows = vec![];
     for m in in_plan {
         match super::load::made_row(py, dir, rel, m.row)? {
-            Some(row) if row.holds(py)? => rows.push(row),
+            Some(row) if row.unchanged(py)? => rows.push(row),
             _ => return Ok(None),
         }
     }
@@ -811,8 +811,7 @@ fn data<'py>(
         let fresh = match checked.get(stored) {
             Some(&fresh) => fresh,
             None => {
-                let format = text(&r.source_format, i).unwrap_or("");
-                let fresh = holds(py, &path, format, mtime_ns, size)?;
+                let fresh = unchanged(py, &path, mtime_ns, size)?;
                 checked.insert(stored, fresh);
                 fresh
             }
@@ -1004,7 +1003,7 @@ fn recipe_data<'py>(
 
 /// Whether a source still holds what the index lists of it: it is unchanged,
 /// or may only have grown.
-pub(super) fn holds(
+fn holds(
     py: Python<'_>,
     path: &std::path::Path,
     format: &str,

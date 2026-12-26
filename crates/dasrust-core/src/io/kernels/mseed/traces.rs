@@ -323,20 +323,24 @@ pub struct Group {
 
 /// The key of a group's patch: `_source_patch_key` without its count of
 /// samples, its rate as `.17g` writes it, then its sample type, `@` and its
-/// step in nanoseconds; and, apart, a digest of its rows' source ids. Records
+/// step in nanoseconds, and a digest of its rows' source ids, each with its
+/// recording's place among `copies` where it is not the first. Records
 /// added at the end of the file leave it as it is. dascore's reader joins fewer
 /// records, and would have other rows by the same key; so would a file that a
 /// source was added to, where the key did not tell its rows.
-fn key(segments: &[Segment], rows: &[usize], step: Frac) -> (String, String) {
+fn key(segments: &[Segment], rows: &[usize], step: Frac, copies: &[usize]) -> String {
     let h = &segments[rows[0]].first;
     let step = Frac::new(step.num * NS_PER_S, step.den);
     // (no id holds a zero byte: `records::header`)
     let ids: Vec<_> = (rows.iter())
-        .map(|&row| &*segments[row].first.source_id)
+        .map(|&row| match (&segments[row].first.source_id, copies[row]) {
+            (id, 0) => id.clone(),
+            (id, copy) => format!("{id}\0\0{copy}"),
+        })
         .collect();
     let digest = &digest(&[ids.join("\0").as_bytes()])[..16];
-    let own = format!(
-        "v{}:{}.{}.{}:{}:{}:{}@{}/{}",
+    format!(
+        "v{}:{}.{}.{}:{}:{}:{}@{}/{}:{digest}",
         h.version,
         h.network,
         h.location,
@@ -346,8 +350,30 @@ fn key(segments: &[Segment], rows: &[usize], step: Frac) -> (String, String) {
         h.kind.code(),
         step.num,
         step.den,
-    );
-    (own, format!(":{digest}"))
+    )
+}
+
+/// Which each segment is, from 0, of its source's recordings from one start
+/// that the file holds, in the order it begins them: one that grows, or
+/// follows them, leaves the others' as they are.
+fn copies(segments: &[Segment]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..segments.len()).collect();
+    order.sort_by_key(|&k| segments[k].first.offset);
+    let (mut out, mut before) = (vec![0; segments.len()], HashMap::new());
+    for k in order {
+        let h = &segments[k].first;
+        let alike = (
+            h.version,
+            &h.source_id,
+            h.start_ns,
+            h.rate.to_bits(),
+            h.kind.code(),
+        );
+        let next = before.entry(alike).or_insert(0);
+        out[k] = *next;
+        *next += 1;
+    }
+    out
 }
 
 /// The station and id a segment's rows are ordered by.
@@ -381,9 +407,7 @@ fn step_of(segment: &Segment, fitted: &mut Fitted) -> Frac {
 /// `_group_segments`: the segments sorted by group key, station and id,
 /// those of one key and step a group. The rows of a group are of different
 /// sources, so the recordings of one that a file holds twice are in groups
-/// of their own: past the first in the file, the keys of patches alike but
-/// in their rows end in `#` and which one it is, from 1, which records added
-/// leave as it is.
+/// of their own.
 pub fn groups(segments: &[Segment]) -> Vec<Group> {
     let mut order: Vec<usize> = (0..segments.len()).collect();
     order.sort_by(|&a, &b| {
@@ -419,17 +443,9 @@ pub fn groups(segments: &[Segment]) -> Vec<Group> {
             }
         }
     }
-    let mut alike: HashMap<String, usize> = HashMap::new();
-    let mut in_file: Vec<&mut Group> = out.iter_mut().collect();
-    in_file.sort_by_key(|g| g.rows.iter().map(|&row| segments[row].first.offset).min());
-    for group in in_file {
-        let (own, rows) = key(segments, &group.rows, group.step);
-        group.key = format!("{own}{rows}");
-        let before = alike.entry(own).or_default();
-        if *before > 0 {
-            group.key += &format!("#{before}");
-        }
-        *before += 1;
+    let copies = copies(segments);
+    for group in &mut out {
+        group.key = key(segments, &group.rows, group.step, &copies);
     }
     out
 }
@@ -660,9 +676,9 @@ mod tests {
         let rows: Vec<_> = groups.iter().map(|g| g.rows.clone()).collect();
         assert_eq!(rows, [vec![0, 1, 3], vec![2, 5], vec![4]]);
         let keys: Vec<_> = groups.iter().map(|g| g.key.clone()).collect();
-        let key = |ids: &str, copy: &str| {
+        let key = |ids: &str| {
             let rows = digest(&[ids.as_bytes()]);
-            format!("v3:XX..HSF:0:100:i@10000000/1:{}{copy}", &rows[..16])
+            format!("v3:XX..HSF:0:100:i@10000000/1:{}", &rows[..16])
         };
         let sid = |id: &str| {
             segments[ids.iter().position(|x| *x == id).unwrap()]
@@ -674,9 +690,9 @@ mod tests {
         assert_eq!(
             keys,
             [
-                key(&[&*a, &b, &c].join("\0"), ""),
-                key(&[&*b, &c].join("\0"), "#1"),
-                key(&b, "#2"),
+                key(&[&*a, &b, &c].join("\0")),
+                key(&format!("{b}\0\01\0{c}\0\01")),
+                key(&format!("{b}\0\02")),
             ]
         );
     }
@@ -704,13 +720,31 @@ mod tests {
             keys
         };
         let (two, all) = (keys(2), keys(4));
-        assert!(
-            !two[0].1.contains('#') && two[1].1.ends_with("#1"),
-            "{two:?}"
-        );
+        assert_ne!(two[0].1, two[1].1);
         assert_eq!(headers(4)[0].count, 20);
         assert_eq!(all[..2], two);
         assert_eq!(all.len(), 3);
+    }
+
+    #[test]
+    fn a_station_that_grows_leaves_anothers_keys() {
+        // B, then A twice over the same time; then B goes on, and is as long
+        // as the first of A
+        let records = [("B_", 0, 20), ("A_", 0, 40), ("A_", 0, 60), ("B_", 200, 20)];
+        let keys = |n: usize| -> HashMap<String, u64> {
+            let headers = (records[..n].iter().zip(0..)).map(|(&(id, ms, count), offset)| Header {
+                offset,
+                ..header(id, ms * 1_000_000, count, 100.0)
+            });
+            let segments = segments(headers.collect()).unwrap();
+            let of = |g: &Group| (g.key.clone(), segments[g.rows[0]].count);
+            groups(&segments).iter().map(of).collect()
+        };
+        let (before, after) = (keys(3), keys(4));
+        assert_eq!((before.len(), after.len()), (3, 2));
+        let kept: Vec<_> = before.iter().filter(|(key, _)| after.contains_key(*key)).collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!((*kept[0].1, after[kept[0].0]), (60, 60));
     }
 
     #[test]

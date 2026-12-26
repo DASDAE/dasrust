@@ -183,11 +183,30 @@ fn own_keys(rel: &Relation, i: usize) -> bool {
         && kernels::own_keys(format.value(i), version.value(i))
 }
 
+/// A file row read with read hints (`resolved`), to the last time it lists of
+/// a file that may have grown.
+fn read<'py>(
+    py: Python<'py>,
+    s: &State,
+    dir: &Directory,
+    rel: &Relation,
+    i: usize,
+    trim: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let patch = resolved(py, s, dir, rel, i, trim)?;
+    let Some(last) = last_time(rel, i) else {
+        return Ok(patch);
+    };
+    let last = python!(py, "numpy", "datetime64")?.call1((last, "ns"))?;
+    let kwargs = [("time", (py.None(), last))].into_py_dict(py)?;
+    patch.call_method("select", (), Some(&kwargs))
+}
+
 /// A file row read with read hints: natively where a kernel reads it and
 /// the backend reads none its own way, or could not, else through dascore's
 /// resolver, lazily where the reader leaves one stored window, the engine
 /// reading the formats its kernels read; the patch as dasrust's.
-fn read<'py>(
+fn resolved<'py>(
     py: Python<'py>,
     s: &State,
     dir: &Directory,
@@ -352,14 +371,7 @@ fn native<'py>(
                 }
                 _ => {}
             }
-            match last_time(rel, i) {
-                Some(last) => {
-                    let last = python!(py, "numpy", "datetime64")?.call1((last, "ns"))?;
-                    let kwargs = [("time", (py.None(), last))].into_py_dict(py)?;
-                    patch.call_method("select", (), Some(&kwargs))?
-                }
-                None => patch,
-            }
+            patch
         }
     };
     // hive path attrs override what the file recorded; the read named its

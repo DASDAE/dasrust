@@ -1111,9 +1111,7 @@ class TestRecordings:
         assert stations(dascore.read(path)) == [["A", "B", "B", "B"]]
         assert stations(dasrust.read(path)) == [["A", "B"], ["B"], ["B"]]
         keys = [x.source_patch_key for x in dasrust.scan(path)]
-        pair, *alone = (key.partition("#") for key in keys)
-        assert [at for _, _, at in (pair, *alone)] == ["", "1", "2"]
-        assert alone[0][0] == alone[1][0] != pair[0]
+        assert len(set(keys)) == 3
         (third,) = dasrust.read(path, source_patch_key=keys[2])
         assert third.shape == (1, 100)
         assert third.get_array("seed_id").tolist() == ["XX.B.00.HSF"]
@@ -1134,11 +1132,10 @@ class TestRecordings:
             return dict(zip(keys, firsts, strict=True))
 
         two = held(parts[0] + parts[1])
-        assert sorted(key.partition("#")[2] for key in two) == ["", "1"]
         grown = held(parts[0] + parts[1] + later + parts[2])
         assert len(grown) == 4 and two.items() <= grown.items()
         wanted = [samples("steim2", 100, seed=k)[:5].tolist() for k in range(3)]
-        assert [grown[key] for key in sorted(grown)[:3]] == wanted
+        assert all(first in grown.values() for first in wanted)
 
         half = station("A", count=50, seed=3)
         rest = station("A", count=50, seed=4, start=START + ms(500))
@@ -1423,10 +1420,22 @@ class TestKeys:
         for spool in (spool, dasrust.spool(tmp_path)):
             assert [p.shape[1] for p in spool] == [600, 1200, 600, 600]
             np.testing.assert_array_equal(spool[2].data, last.data)
-        assert {patch.shape for patch in windows} == {(1, 600)}
+        for k, seed in enumerate((0, 1, 2, 3, 8)):
+            np.testing.assert_array_equal(
+                windows[k].data, [samples("int32", 600, seed)]
+            )
+        assert len(windows) == 5
         for patch, held in zip(merged, wanted, strict=True):
             np.testing.assert_array_equal(patch.data, held)
         assert [p.shape[1] for p in spool.update()] == [600, 1200, 1200, 600]
+
+    def test_a_file_that_grows_unsnapped(self, tmp_path):
+        """The same through dascore's reader, which reads other snaps."""
+        path = write(tmp_path / "x.mseed", trace(600, "int32", start=START))
+        spool = dasrust.spool(path, snap=False)
+        more = trace(600, "int32", 1, start=START + 6_000_000_000)
+        write(path, path.read_bytes() + more)
+        np.testing.assert_array_equal(spool[0].data, [samples("int32", 600, 0)])
 
     @pytest.mark.parametrize(
         "written",

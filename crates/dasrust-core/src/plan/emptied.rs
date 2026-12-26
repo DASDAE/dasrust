@@ -7,11 +7,10 @@ use std::collections::HashSet;
 
 use arrow_array::Array;
 
-use crate::coords::lattice::tick_label;
+use crate::coords::lattice::{precision, tick_label};
 use crate::plan::along::Origin;
 use crate::relation::defs::Bound;
-use crate::relation::{Bounds, CoordCol, Relation};
-use crate::values::tolerance::GRID_SNAP_RTOL;
+use crate::relation::{Bounds, CoordCol, Relation, text_at};
 
 /// Per row, whether a plan keeps it. What places a trimmed row's lattice:
 /// where its samples count from `along` the plan's dimension, where that is
@@ -95,10 +94,39 @@ fn holds_none(rel: &Relation, col: &CoordCol, i: usize, origin: &Origin) -> bool
             if (hi - lo).partial_cmp(&(2.0 * stride)) != Some(std::cmp::Ordering::Less) {
                 return false;
             }
-            let first = ((lo - base) / stride - GRID_SNAP_RTOL).ceil();
-            let last = ((hi - base) / stride + GRID_SNAP_RTOL).floor();
+            let narrow = text_at(&col.dtype, i) == "float32";
+            let slack = precision(stride, narrow, lo, hi) / stride;
+            let first = ((lo - base) / stride - slack).ceil();
+            let last = ((hi - base) / stride + slack).floor();
             stride > 0.0 && first > last
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use arrow_array::BooleanArray;
+
+    use super::*;
+    use crate::relation::codec::tests::numeric;
+    use crate::relation::strings;
+
+    #[test]
+    fn a_row_between_two_samples_is_left_out() {
+        // one label of 0, 0.1, …, and a range between two of them: a step
+        // and a label of single precision are off by more than a double's
+        let step = f64::from(0.1f32);
+        let held = |lo: f64, hi: f64| [("x", lo, hi, step, 1)];
+        let one = f64::from(100.1f32);
+        let rows = [held(one, one), held(100.12, 100.18)];
+        let mut rel = numeric(&[(1, 0, &rows[0]), (2, 1, &rows[1])]);
+        rel.rows.modified = BooleanArray::from(vec![true; 2]);
+        rel.coords[0].dtype = strings([Some("float32"); 2]);
+        let origins = vec![Origin::Label(Bound::Num(0.0)); 2];
+        assert_eq!(kept(&rel, Some(("x", &origins)), &[]), [true, false]);
+        // where the lattice is not known a row is kept
+        let origins = vec![Origin::Unplaced; 2];
+        assert_eq!(kept(&rel, Some(("x", &origins)), &[]), [true, true]);
     }
 }

@@ -31,6 +31,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: planning took a time that grew with the square of the number of patches where they have a second coordinate along the chunked dimension: `chunk(time=5)` of 8,000 patches took 16 s and takes 0.16.
 - Fixed: a selection of a chunk along labels in floating point (`chunk(distance=0.5)`, then `select(distance=(0.4, 0.7))`) states the labels that are left to their last digit, and a range between two samples leaves no patch, where in single precision it left one of no samples.
 - Fixed: `select` with several windows on a coordinate without a step (`select(depth=[[3, 9], [10, 17]])`) states each window's own ends in `get_contents`, not those of the first for all.
+- Fixed: `chunk` left out a patch with labels in single precision of which a selection kept only the last sample.
 - A spool pickled by DASRust 0.0.1 is refused with a message that says to pickle it again.
 - Fixed: `select(time=...)` and then `concatenate` along a dimension of text gives the patch, where it raised `CoordError`, "String coordinates do not support range selection."
 - A coordinate of text refuses a number, which equals none of its labels, and a range, with an error that says what selects there, and takes a range open at both ends for every label.

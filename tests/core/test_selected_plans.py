@@ -184,6 +184,20 @@ class TestFloatLabels:
 
         both(run)
 
+    @pytest.mark.parametrize("plan", [{"x": None}, {"x": 0.3}, {"channel": None}])
+    def test_a_single_label_left(self, plan):
+        """The last label of single precision, more than a double's
+        rounding from where the step places it.
+        """
+
+        def run(dc):
+            patch = self._patch(dc, "float32", 1002)
+            last = float(patch.get_array("x")[-1])
+            made = dc.spool([patch]).select(x=(last, None)).chunk(**plan)
+            return len(made), made.get_contents(), list(made)
+
+        both(run)
+
 
 class TestPickledViews:
     """An unpickled view plans as the one it was pickled of."""

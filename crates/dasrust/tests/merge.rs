@@ -6,9 +6,9 @@
 #![cfg(feature = "spool")]
 
 use dasrust::{
-    Attrs, Concatenate, Conflict, Data, End, Error, Kind, Label, Labels, MAX_SHIFT, Merge, Missing,
-    Patch, Query, Range, Ratio, Result, Samples, Spool, Tolerance, Value, array, coordinate,
-    exact_time, labels, manager, range,
+    Attrs, Concatenate, Conflict, Coord, Data, End, Error, Kind, Label, Labels, MAX_SHIFT, Merge,
+    Missing, Patch, Query, Range, Ratio, Result, Samples, Spool, Tolerance, Value, array,
+    coordinate, exact_time, labels, manager, range,
 };
 
 const T0: i64 = 1_700_000_000_000_000_000;
@@ -148,6 +148,82 @@ fn each_kind_merges_apart() {
     assert_eq!(shapes(&out), [[1, 20], [1, 15]]);
     let stations: Vec<_> = out.iter().map(|p| p.attrs().get("tag").cloned()).collect();
     assert_eq!(stations, [Some("A".into()), Some("B".into())]);
+}
+
+/// A range of one channel states a step, which says nothing of it: patches of
+/// that channel join with a step, with another one and without.
+#[test]
+fn a_step_of_one_label_keeps_no_patches_apart() {
+    let one = |step: i64| range(0i64, step, 1, None).unwrap();
+    let alone = || array(&[0i64], &[1], None).unwrap();
+    let parts = |channels: [Coord; 3]| {
+        let part = |(k, channel): (usize, Coord)| {
+            let (first, rows) = (100 * k as i64, channel.size());
+            let time = exact_time(T0 + first * STEP, Ratio::from(STEP as i128), 100).unwrap();
+            let coords = vec![("channel", None, channel), ("time", None, time)];
+            let values = (0..rows * 100).map(|j| (first + j as i64) as f32).collect();
+            Patch::new(
+                Data::from_vec(values, vec![rows, 100]).unwrap(),
+                manager(&["channel", "time"], coords).unwrap(),
+                Attrs::new(),
+            )
+            .unwrap()
+        };
+        channels
+            .into_iter()
+            .enumerate()
+            .map(part)
+            .collect::<Vec<_>>()
+    };
+    for channels in [
+        [one(1), alone(), one(2)],
+        [alone(), one(1), alone()],
+        [one(3), one(2), one(1)],
+    ] {
+        let parts = parts(channels);
+        let out = merge(&parts, "time").unwrap();
+        assert_eq!(shapes(&out), [[1, 300]]);
+        let expected: Vec<f32> = (0..300).map(|k| k as f32).collect();
+        assert_eq!(samples(&out[0]), expected);
+        let joined = Spool::new(parts).unwrap();
+        let joined = joined.concatenate("time", &Concatenate::default()).unwrap();
+        assert_eq!(joined.len().unwrap(), 1);
+    }
+    // another label, and the label twice, stay apart
+    let twice = array(&[0i64, 0], &[2], None).unwrap();
+    let other = array(&[1i64], &[1], None).unwrap();
+    let out = merge(&parts([one(1), twice, other]), "time").unwrap();
+    assert_eq!(shapes(&out), [[1, 100], [2, 100], [1, 100]]);
+}
+
+/// The files of one station join after a selection, whatever other stations
+/// each of them holds, numbered evenly or not.
+#[test]
+fn a_station_selected_merges_whatever_was_beside_it() {
+    let numbered = |stations: &[&str], start: i64, numbers: &[i64]| {
+        let patch = network(stations, start, 100, 0);
+        let channel = array(numbers, &[numbers.len()], None).unwrap();
+        let time = patch.coords().coord("time").unwrap().clone();
+        let coords = vec![
+            ("channel", None, channel),
+            ("time", None, time),
+            ("station", Some("channel"), labels(stations).unwrap()),
+        ];
+        let coords = manager(&["channel", "time"], coords).unwrap();
+        Patch::new(patch.data().clone(), coords, Attrs::new()).unwrap()
+    };
+    let spool = Spool::new([
+        numbered(&["A", "B"], 0, &[0, 1]),
+        numbered(&["A"], 100, &[0]),
+        numbered(&["A", "C", "D"], 200, &[0, 3, 7]),
+    ]);
+    let kept = spool
+        .and_then(|spool| spool.select(&[("station", Query::Equal("A".into()))]))
+        .unwrap();
+    let out: Vec<Patch> = (kept.merge("time").unwrap().iter())
+        .collect::<Result<_>>()
+        .unwrap();
+    assert_eq!(held(&out), [("A".to_string(), 300, 65_000.0, 65_299.0)]);
 }
 
 #[test]

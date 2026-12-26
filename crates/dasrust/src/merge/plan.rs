@@ -20,7 +20,7 @@ use dasrust_core::units::{self};
 use dasrust_core::values::Column;
 
 use super::Merge;
-use super::groups::{groups, together};
+use super::groups::{groups, lone_labels, together};
 use super::options::Resolved;
 use super::windows::{Unread, Windows};
 use crate::error::{Error, Result};
@@ -60,7 +60,8 @@ pub(crate) fn planned(
         None => HashMap::new(),
     };
     let stale = frames.stale();
-    let over = frames.over;
+    let mut over = frames.over;
+    over.working = lone_labels(&over.working, dim);
     let trimmed: Vec<String> = stale.iter().cloned().collect();
     let groups = groups(&over, &parent, (dim, options.group.as_deref()), &trimmed)?;
     let args = Args {

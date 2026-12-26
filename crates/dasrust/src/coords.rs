@@ -115,7 +115,17 @@ fn stored<T: Element + ArrowNativeType>(
     units: Option<&str>,
 ) -> Result<Coord> {
     holds(values, shape)?;
-    let bytes = values.to_byte_slice().to_vec();
+    of_bytes(dtype, values.to_byte_slice().to_vec(), shape, units)
+}
+
+/// The coordinate `get_coord` makes of the values that these native bytes
+/// hold as `dtype`.
+pub(crate) fn of_bytes(
+    dtype: DType,
+    bytes: Vec<u8>,
+    shape: &[usize],
+    units: Option<&str>,
+) -> Result<Coord> {
     let store = Arc::new(Store::new(dtype, false, shape.to_vec(), bytes));
     Ok(request::get_coord(&Request {
         data: Some(Some(request::Data {

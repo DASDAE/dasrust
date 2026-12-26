@@ -338,6 +338,12 @@ The outputs come in the order of their first labels, then of their patches in th
 
 Tests: `tests/rust_api/test_merge.py::TestDeviations::test_a_group_merges_as_it_does_alone` and `::test_a_conflict_is_refused_beside_another_group`, `tests/rust_api/test_merge.py::TestSeeded::test_spool_cases`, `crates/dasrust/tests/merge_random.rs::each_group_merges_as_it_does_alone`.
 
+### The step of one label parts no patches
+
+A dimension of one label states a step where it was cut from a range, as one channel of several, and none where it was made alone. The two are equal, but dascore keeps patches apart that differ in this alone (DASDAE/dascore#1861): the files of one station stay in pieces where a selection cut other stations, numbered beside it, from some of them. The Rust API leaves that step out of what parts the members of a merge or a concatenation. The output holds its first member's coordinate. The Python package does as dascore does.
+
+Tests: `tests/rust_api/test_merge.py::TestDeviations::test_the_step_of_one_label_parts_nothing`, `crates/dasrust/tests/merge.rs::a_step_of_one_label_keeps_no_patches_apart` and `::a_station_selected_merges_whatever_was_beside_it`.
+
 ### A merge bounds how far it moves labels, but along time
 
 `chunk` joins members whose steps are within 5 % of each other where each starts within a fifth of a step of where the one before it ends, and lays their labels on one even grid, whatever that moves them by: 1,000 samples at 99 Hz after 1,000 at 100 Hz make one patch, labels up to 5 samples off (#75). The Rust API plans the same along `time` by default. Under `Merge::max_drift` it joins a member only where one step keeps every label of the whole stretch within that many steps of its own. A member that this alone keeps apart leaves out what it recorded twice, the labels a fifth of a step or less past the end before it.

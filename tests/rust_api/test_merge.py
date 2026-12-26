@@ -1301,6 +1301,24 @@ class TestDeviations:
         coords = [p.get_coord(dim) for p in alone]
         assert found != [(c.min(), c.units, len(c)) for c in coords]
 
+    @pytest.mark.parametrize("stepped", [0, 1])
+    def test_the_step_of_one_label_parts_nothing(self, stepped):
+        """Members that hold one label of another dimension, one as a range,
+        which states a step, and one alone, join; in dascore they stay apart
+        (DASDAE/dascore#1861).
+        """
+        lone = dasrust.get_coord(start=0, step=1, shape=(2,))[:1]
+        patches = [_trace(0, 10), _trace(10, 10)]
+        apart = [*patches]
+        apart[stepped] = apart[stepped].update_coords(channel=lone)
+        assert len(_python(apart)) == 2
+        (out,) = _rust(apart)
+        (joined,) = _python(patches)
+        np.testing.assert_array_equal(out["data"], joined.data)
+        assert out["coords"]["time"]["data_id"] == joined.get_coord("time").data_id
+        first = apart[0].get_coord("channel")
+        assert out["coords"]["channel"]["data_id"] == first.data_id
+
     def test_a_conflict_is_refused_beside_another_group(self):
         """Members that disagree are refused, which another group's patch
         hides in dascore (DASDAE/dascore#1870).

@@ -18,6 +18,7 @@ use dasrust_core::relation::Relation;
 use dasrust_core::values::Num;
 use dasrust_core::values::text::{py_list, py_repr};
 
+use super::groups::lone_labels;
 use super::options::Conflict;
 use super::output::{alike_units, ridden, same, trimmed};
 use super::plan::{KINDS, Table};
@@ -75,7 +76,8 @@ pub(super) fn planned(
     let mut frames = planning.frames;
     frames.cut(dim, true)?;
     let stale = frames.stale();
-    let over = frames.over;
+    let mut over = frames.over;
+    over.working = lone_labels(&over.working, dim);
     let args = concat::Args {
         index: (&over.index, &over.index_rows),
         name: dim,

@@ -13,10 +13,14 @@ use dasrust_core::plan::cells::{Key, distinct, frame_columns, values};
 use dasrust_core::plan::framing::group_names;
 use dasrust_core::plan::output::{Member, Output, Plan};
 use dasrust_core::plan::police::policed;
+use dasrust_core::relation::coords::Envelope;
+use dasrust_core::relation::defs::{Bound, Def};
 use dasrust_core::relation::{CoordCol, Family, Relation};
+use dasrust_core::values::DType;
 use dasrust_core::values::text::py_repr;
 
 use super::plan::KINDS;
+use crate::coords::of_bytes;
 use crate::error::{Error, Result};
 use crate::spool::{Held, Spool, Texts};
 
@@ -69,6 +73,55 @@ pub(super) fn groups(
         out.entry(along.then_some(code)).or_default().push(i);
     }
     Ok(out.into_values().collect())
+}
+
+/// The rows to plan along `dim`, those that hold the same one label of
+/// another dimension all as the first of them does. A range of one label
+/// states a step too, which says nothing of it, but would part it from the
+/// label alone (#76).
+pub(super) fn lone_labels(rel: &Arc<Relation>, dim: &str) -> Arc<Relation> {
+    let mut out = rel.clone();
+    for (c, col) in rel.coords.iter().enumerate() {
+        let across = |&i: &usize| *col.name != *dim && col.held(i) && rel.has_dim(i, &col.name);
+        let mut alone: HashMap<u32, Option<Arc<str>>> = HashMap::new();
+        for i in (0..rel.len()).filter(across) {
+            let def = col.def.value(i);
+            let label = || without_step(col, i, rel.defs.get(def));
+            alone.entry(def).or_insert_with(label);
+        }
+        if alone.values().all(Option::is_none) {
+            continue;
+        }
+        let (mut firsts, mut codes, mut ends) = (HashMap::new(), vec![], vec![]);
+        for i in (0..rel.len()).filter(across) {
+            let label = alone[&col.def.value(i)].clone();
+            let Some(label) = label.or_else(|| rel.identity(c, i)) else {
+                continue;
+            };
+            let first: usize = *firsts.entry(label).or_insert(i);
+            if col.def.value(first) != col.def.value(i) {
+                codes.push((i, col.def.value(first)));
+                let (lo, hi, step) = (col.lo.get(first), col.hi.get(first), col.step.get(first));
+                ends.push((i, Envelope { lo, hi, step }));
+            }
+        }
+        let col = &mut Arc::make_mut(&mut out).coords[c];
+        col.recode(&codes);
+        col.restate(&ends);
+    }
+    out
+}
+
+/// What identifies the one label of a range without the range's step; None
+/// for any other coordinate.
+fn without_step(col: &CoordCol, i: usize, def: &Def) -> Option<Arc<str>> {
+    let label = (col.lo.get(i)).filter(|lo| col.hi.get(i).as_ref() == Some(lo))?;
+    // (a step of 0 is of several labels alike)
+    (col.step.get(i)).filter(|step| ![Bound::Num(0.0), Bound::Ticks(0)].contains(step))?;
+    let dtype = DType::named(def.dtype.as_deref()?)?;
+    let label = label.number(col.family, None, false)?.cast(dtype.num_ty()?);
+    let coord = of_bytes(dtype, label.array_bytes()?.1, &[1], def.units.as_deref()).ok()?;
+    Some(format!("fp:{}", coord.numeric()?.id().ok()?).into())
 }
 
 /// Whether some row holds text of a coordinate's name, or a range a plan

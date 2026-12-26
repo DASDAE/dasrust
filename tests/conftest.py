@@ -23,7 +23,7 @@ from dataclasses import replace
 from fractions import Fraction
 
 import pytest
-from dascore.io._index import catalog, indexer, ingest
+from dascore.io._index import ingest
 from dascore.io.mseed import core as mseed
 from dascore.io.mseed import utils as mseed_utils
 
@@ -34,7 +34,6 @@ SEEDS = {"seed": (2_000, 100_000), "spool_seed": (1_000, 2_000)}
 
 DASCORES_KEY = mseed._source_patch_key
 GROUPS = mseed._group_segments
-RECORDS = ingest.summaries_to_records
 
 
 def _with_rows(segments, *args):
@@ -70,23 +69,19 @@ def _as_the_kernel(group):
     return f"{key}@{step.numerator}/{step.denominator}:{group.rows}{copy}"
 
 
-def _with_keys(summaries, *args, **kwargs):
-    """The records dascore makes, a miniSEED file's one patch with its key."""
-    keys = {str(x.source_path): x.source_patch_key for x in summaries}
-    alone = iter(keys.values())
-    for record in RECORDS(summaries, *args, **kwargs):
-        key = next(alone)
-        if record.source_format == "MSEED" and len(record.patches) == 1:
-            patch = replace(record.patches[0], source_patch_key=key)
-            record = replace(record, patches=(patch,))
-        yield record
+def _with_its_key(record, **changes):
+    """The index of dascore leaves out the key of a file's one patch, but where it
+    is one of `_as_the_kernel`'s.
+    """
+    if changes == {"source_patch_key": ""} and "@" in record.source_patch_key:
+        return record
+    return replace(record, **changes)
 
 
 for module in (mseed, mseed_utils):
     module._source_patch_key = _as_the_kernel
     module._group_segments = _with_rows
-for module in (ingest, indexer, catalog):
-    module.summaries_to_records = lambda *a, **k: list(_with_keys(*a, **k))
+ingest.replace = _with_its_key
 
 
 @pytest.fixture

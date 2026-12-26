@@ -29,8 +29,8 @@ import pandas as pd
 import pymseed
 import pytest
 from dascore.exceptions import (
+    DASCoreError,
     InvalidFiberFileError,
-    PatchError,
     UnknownFiberFormatError,
 )
 from dascore.extensions import ArraySource, Recipe
@@ -1445,7 +1445,7 @@ class TestKeys:
             lambda: list(spool),
             lambda: list(windows),
         ):
-            with pytest.raises(PatchError, match=r"changed.*`update\(\)`"):
+            with pytest.raises(DASCoreError, match=r"changed.*`update\(\)`"):
                 read()
 
     @pytest.mark.parametrize("indexed", [False, True])

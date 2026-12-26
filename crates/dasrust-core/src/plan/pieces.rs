@@ -5,14 +5,16 @@
 //! keep no sample dropped; and the rows cut to their pieces, with every
 //! coordinate on a cut dimension.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use arrow_array::{Array, BooleanArray};
 
 use crate::catalog::replay::{indexed_coord, windowed};
 use crate::coords::Coord;
+use crate::coords::numeric::NumericCoord;
 use crate::error::{Arg, Error, Kind, Result};
-use crate::plan::windows::{Piece, envelope, on_samples};
+use crate::plan::windows::{Piece, Samples, envelope};
 use crate::relation::defs::Bound;
 use crate::relation::{Relation, text_at};
 
@@ -77,6 +79,24 @@ pub fn dimensional(rel: &Relation, names: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The coordinate `name` of row `i`, or a refusal where no source tells it.
+fn told(rel: &Relation, i: usize, name: &str, read: Read<'_>) -> Result<Arc<NumericCoord>> {
+    if let Some(Coord::Numeric(coord)) = read(i, name)? {
+        return Ok(coord);
+    }
+    let path = &rel.rows.source_path;
+    let mut args = vec![Arg::Str(name.to_string())];
+    let at = match path.is_valid(i) {
+        true => {
+            args.push(Arg::Str(path.value(i).to_string()));
+            "{!r}"
+        }
+        false => "None",
+    };
+    let msg = format!("No {{!r}} labels in {at}: coordinate metadata is unavailable.");
+    Err(Error::new(Kind::MissingPatch, msg, args))
+}
+
 /// The `pieces` of windows on `names` over `rel`, each cut on every
 /// dimension to the samples its row holds there. The view's selections cut
 /// the dimensions `selected`, and leave the others whole; where `files` (a
@@ -90,46 +110,24 @@ pub fn cut(
     read: Read<'_>,
 ) -> Result<Cut> {
     let mut pieces = pieces;
-    let mut coords: HashMap<(usize, usize), Option<Coord>> = HashMap::new();
     let unselected = |i: usize, x: &str| !dims_of(rel, i, x).any(|d| selected.contains(d));
     let mut keep = vec![true; pieces.len()];
     for (d, x) in names.iter().enumerate() {
-        for (k, p) in pieces.iter_mut().enumerate() {
-            let Some((lo, hi)) = p.cuts[d].clone() else {
-                continue;
-            };
-            let coord = match coords.get(&(d, p.row)) {
-                Some(c) => c.clone(),
-                None => {
-                    let held = (files && unselected(p.row, x))
-                        .then(|| indexed_coord(rel, p.row, x))
-                        .flatten();
-                    let c = match held {
-                        Some(c) => Some(Coord::Numeric(c)),
-                        None => read(p.row, x)?,
-                    };
-                    coords.insert((d, p.row), c.clone());
-                    c
-                }
-            };
-            let Some(Coord::Numeric(coord)) = coord else {
-                let path = &rel.rows.source_path;
-                let mut args = vec![Arg::Str(x.clone())];
-                let at = match path.is_valid(p.row) {
-                    true => {
-                        args.push(Arg::Str(path.value(p.row).to_string()));
-                        "{!r}"
-                    }
-                    false => "None",
-                };
-                let msg = format!("No {{!r}} labels in {at}: coordinate metadata is unavailable.");
-                return Err(Error::new(Kind::MissingPatch, msg, args));
-            };
-            // the step of the coordinate as it loads, which the row may not state
-            let step = coord.step.map(|n| n.as_f64());
-            match on_samples(coord.labels()?, step, &lo, &hi) {
-                Some(cut) => p.cuts[d] = Some(cut),
-                None => keep[k] = false,
+        let mut asked: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for k in (0..pieces.len()).filter(|&k| pieces[k].cuts[d].is_some()) {
+            asked.entry(pieces[k].row).or_default().push(k);
+        }
+        for (i, of) in asked {
+            let indexed = (files && unselected(i, x)).then(|| indexed_coord(rel, i, x));
+            let labels = Samples::of(match indexed.flatten() {
+                Some(coord) => coord,
+                None => told(rel, i, x, read)?,
+            })?;
+            for k in of {
+                let (lo, hi) = pieces[k].cuts[d].as_ref().expect("a cut piece");
+                let cut = labels.inside(lo, hi)?;
+                keep[k] &= cut.is_some();
+                pieces[k].cuts[d] = cut;
             }
         }
     }
@@ -174,7 +172,7 @@ pub fn cut(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::HashMap;
 
     use super::*;
     use crate::coords::build::labelled;

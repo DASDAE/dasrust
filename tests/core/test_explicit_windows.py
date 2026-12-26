@@ -240,6 +240,23 @@ class TestExplicitWindows:
 
         both(run)
 
+    @pytest.mark.parametrize("verb", ["select", "cut"])
+    @pytest.mark.parametrize("start, step", [(0, 1), (T0, np.timedelta64(1, "ms"))])
+    def test_long_record(self, start, step, verb):
+        """Windows find their samples in a record of more labels than memory
+        has room for.
+        """
+        count = 10**12
+        windows = [[10, 20], [count // 2, count // 2 + 3], [count - 5, count + 5]]
+
+        def run(dc):
+            x = dc.get_coord(start=start, step=step, shape=(count,))
+            data = np.broadcast_to(np.float32(0), (count,))
+            spool = dc.spool([dc.Patch(data, coords={"x": x}, dims=("x",))])
+            return _seen(getattr(spool, verb)(x=start + np.array(windows) * step))
+
+        assert both(run).error is None
+
     def test_non_dimensional(self):
         """A coordinate off the dimensions windows alone."""
 

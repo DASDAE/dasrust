@@ -1101,7 +1101,7 @@ Of 87,000 recordings in files of seismic networks, 21 had the second kind. A rec
 
 The rows of a patch share all it states once. Recordings of two steps or sample types are in patches of their own: a station that keeps the rate it states is not given a step fitted to another's clock, and one of integers stays so beside one of floats, where dascore makes doubles of both. The attr `mseed_publication_version` is there where every record agrees, where dascore has the first one's.
 
-Nor does a patch have a channel twice. Where a file holds a channel twice over the same time, as one made of overlapping windows of events does, the second recording is in a patch of its own, whose key ends in `#1` (the third's in `#2`), in the order the file ends them, and `chunk` joins the two as it joins any overlap, where their patches hold the same channels; in a file of several stations, select the station first. dascore gives the channel two rows of one patch, which then joins only with patches that hold it twice as well (DASDAE/dascore#1864).
+Nor does a patch have a channel twice. Where a file holds a channel twice over the same time, as one made of overlapping windows of events does, the second recording is in a patch of its own, whose key ends in `#1` (the third's in `#2`), in the order the file begins them, and `chunk` joins the two as it joins any overlap, where their patches hold the same channels; in a file of several stations, select the station first. dascore gives the channel two rows of one patch, which then joins only with patches that hold it twice as well (DASDAE/dascore#1864).
 
 Files are never joined by a read: that is `chunk`'s, within its tolerance. It joins the files of a drifting recording as it joins dascore's patches of them, with no sample lost, and labels within 0.4 of a sample where the files drift alike. Two files that drift in opposite directions by 0.6 of a sample each were the worst measured, 0.59 of a sample off at their seam.
 
@@ -1119,11 +1119,11 @@ Tests: `tests/io/test_mseed.py::TestRecordings` (against ObsPy's traces, and aga
 
 ### Records added to a MiniSEED file change nothing listed of it
 
-A network's file of today grows as it is read. dascore's key counts a patch's samples, so a piece that has grown is not found by it: dascore's iteration skips the member ("No patch remained after applying load filters; …"), also a window of hours ago. dasrust's key has no count, and its index states it also for a file's one patch, which dascore's leaves out: what an index or a patch made before lists of a file is read from the file as it has grown, in Python and in the Rust API. A member that is a whole piece is read as long as it is now; a patch made before keeps its length. Two recordings of one source from one start are numbered in the order the file begins them (`#1`), which records added leave as it is.
+A network's file of today grows as it is read. dascore's key counts a patch's samples, so a piece that has grown is not found by it: dascore's iteration skips the member ("No patch remained after applying load filters; …"), also a window of hours ago. dasrust's key has no count, and its index states it also for a file's one patch, which dascore's leaves out: what an index or a patch made before lists of a file is read from the file as it has grown, in Python and in the Rust API, to the last time listed and no further. The records added are there after `update()`.
 
-What the file no longer holds by its key is refused, saying that it changed and to update the spool, and is not skipped: a file written anew, a record before a piece's first, a station added to a patch of several, a clock whose fitted step changes as the piece grows. A file of the same start, rate and stations written anew, and larger, can't be told from one that has grown.
+What the file no longer holds by its key is refused, saying that it changed and to update the spool, and is not skipped: a file written anew, a record before a piece's first, a station added to a patch of several, a clock whose fitted step changes as the piece grows. A file written anew with the same start, rate and stations can't always be told from one that has grown: its samples are those read. Nor can a record that comes late, to a file that holds another recording of the same time, and joins the first in its place.
 
-Tests: `tests/io/test_mseed.py::TestKeys::test_a_file_that_grows` and `::test_a_file_written_anew`, `crates/dasrust/tests/index.rs::a_file_that_grows_keeps_its_patches`.
+Tests: `tests/io/test_mseed.py::TestKeys::test_a_file_that_grows` and `::test_a_file_written_anew`, `tests/rust_api/test_index.py::TestSelect::test_a_member_of_a_rewritten_file`, `crates/dasrust/tests/index.rs::a_file_that_grows_keeps_its_patches`.
 
 ### A MiniSEED 2 file may have blank codes or any printable ones, and a first record without samples
 
@@ -1145,7 +1145,7 @@ Tests: `tests/io/test_mseed.py::TestWritten::test_gain_ranged`, `::TestWritten::
 
 ### A MiniSEED file whose last record is cut short is read without it
 
-A network's file of today often ends in a part of a record, as writers flush blocks of bytes. dascore's reader raises on the whole file, so an update leaves the station out of the folder until the next one. dasrust reads the records before it, with a `UserWarning` naming the file and the bytes left out; in the Rust API `Spool::skipped` lists it, marked `partly`. The next update reads the file again, as its size has changed. A file of nothing but a part of a record is refused.
+A network's file of today often ends in a part of a record, as writers flush blocks of bytes. dascore's reader raises on the whole file, so an update leaves the station out of the folder until the next one. dasrust reads the records before it, with a `UserWarning` naming the file and the bytes left out; in the Rust API, which has no warnings, `Spool::skipped` lists it, marked `partly`. The part left out is no longer than the file's longest record: a longer end is a damaged file's, which is refused. The next update reads the file again, as its size has changed. A file of nothing but a part of a record is refused.
 
 Tests: `tests/io/test_mseed.py::TestWritten::test_last_record_cut_short`, `crates/dasrust/tests/index.rs::a_file_being_written_is_read_without_its_last_record`.
 

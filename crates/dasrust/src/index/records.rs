@@ -75,7 +75,8 @@ pub fn keeps(found: &Found, ordinal: usize) -> String {
 
 /// The places among a read's patches of those a row's `key` names, as
 /// dascore's reads keep them: each patch under its own key, else its
-/// position; every one under no key, which a file's one patch records.
+/// position; every one under no key, which a file's one patch records where
+/// its kernel gives none of its own.
 pub fn keyed(found: &[Found], key: &str) -> Vec<usize> {
     let each = 0..found.len();
     each.filter(|&k| key.is_empty() || keeps(&found[k], k) == key)

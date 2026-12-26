@@ -323,19 +323,20 @@ pub struct Group {
 
 /// The key of a group's patch: `_source_patch_key` without its count of
 /// samples, its rate as `.17g` writes it, then its sample type, `@` and its
-/// step in nanoseconds, and a digest of its rows' source ids. Records added
-/// at the end of the file leave it as it is. dascore's reader joins fewer
+/// step in nanoseconds; and, apart, a digest of its rows' source ids. Records
+/// added at the end of the file leave it as it is. dascore's reader joins fewer
 /// records, and would have other rows by the same key; so would a file that a
 /// source was added to, where the key did not tell its rows.
-fn key(segments: &[Segment], rows: &[usize], step: Frac) -> String {
+fn key(segments: &[Segment], rows: &[usize], step: Frac) -> (String, String) {
     let h = &segments[rows[0]].first;
     let step = Frac::new(step.num * NS_PER_S, step.den);
     // (no id holds a zero byte: `records::header`)
     let ids: Vec<_> = (rows.iter())
         .map(|&row| &*segments[row].first.source_id)
         .collect();
-    format!(
-        "v{}:{}.{}.{}:{}:{}:{}@{}/{}:{}",
+    let digest = &digest(&[ids.join("\0").as_bytes()])[..16];
+    let own = format!(
+        "v{}:{}.{}.{}:{}:{}:{}@{}/{}",
         h.version,
         h.network,
         h.location,
@@ -345,8 +346,8 @@ fn key(segments: &[Segment], rows: &[usize], step: Frac) -> String {
         h.kind.code(),
         step.num,
         step.den,
-        &digest(&[ids.join("\0").as_bytes()])[..16],
-    )
+    );
+    (own, format!(":{digest}"))
 }
 
 /// The station and id a segment's rows are ordered by.
@@ -380,8 +381,9 @@ fn step_of(segment: &Segment, fitted: &mut Fitted) -> Frac {
 /// `_group_segments`: the segments sorted by group key, station and id,
 /// those of one key and step a group. The rows of a group are of different
 /// sources, so the recordings of one that a file holds twice are in groups
-/// of their own: past the first in the file, their patches' keys end in `#`
-/// and which one it is, from 1.
+/// of their own: past the first in the file, the keys of patches alike but
+/// in their rows end in `#` and which one it is, from 1, which records added
+/// leave as it is.
 pub fn groups(segments: &[Segment]) -> Vec<Group> {
     let mut order: Vec<usize> = (0..segments.len()).collect();
     order.sort_by(|&a, &b| {
@@ -419,10 +421,11 @@ pub fn groups(segments: &[Segment]) -> Vec<Group> {
     }
     let mut alike: HashMap<String, usize> = HashMap::new();
     let mut in_file: Vec<&mut Group> = out.iter_mut().collect();
-    in_file.sort_by_key(|g| segments[g.rows[0]].first.offset);
+    in_file.sort_by_key(|g| g.rows.iter().map(|&row| segments[row].first.offset).min());
     for group in in_file {
-        group.key = key(segments, &group.rows, group.step);
-        let before = alike.entry(group.key.clone()).or_default();
+        let (own, rows) = key(segments, &group.rows, group.step);
+        group.key = format!("{own}{rows}");
+        let before = alike.entry(own).or_default();
         if *before > 0 {
             group.key += &format!("#{before}");
         }
@@ -657,9 +660,9 @@ mod tests {
         let rows: Vec<_> = groups.iter().map(|g| g.rows.clone()).collect();
         assert_eq!(rows, [vec![0, 1, 3], vec![2, 5], vec![4]]);
         let keys: Vec<_> = groups.iter().map(|g| g.key.clone()).collect();
-        let key = |ids: &str| {
+        let key = |ids: &str, copy: &str| {
             let rows = digest(&[ids.as_bytes()]);
-            format!("v3:XX..HSF:0:100:i@10000000/1:{}", &rows[..16])
+            format!("v3:XX..HSF:0:100:i@10000000/1:{}{copy}", &rows[..16])
         };
         let sid = |id: &str| {
             segments[ids.iter().position(|x| *x == id).unwrap()]
@@ -671,9 +674,9 @@ mod tests {
         assert_eq!(
             keys,
             [
-                key(&[&*a, &b, &c].join("\0")),
-                key(&[&*b, &c].join("\0")),
-                key(&b),
+                key(&[&*a, &b, &c].join("\0"), ""),
+                key(&[&*b, &c].join("\0"), "#1"),
+                key(&b, "#2"),
             ]
         );
     }

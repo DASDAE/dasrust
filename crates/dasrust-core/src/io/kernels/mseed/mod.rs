@@ -43,21 +43,21 @@ impl Parsed {
             let (headers, left_out) = records::scan(file)?;
             Ok(Parsed {
                 left_out,
-                ..Parsed::from(traces::segments(headers)?)?
+                ..Parsed::from(traces::segments(headers)?)
             })
         })
     }
 
     /// What a file of these segments is read as.
-    fn from(segments: Vec<Segment>) -> Result<Parsed> {
+    fn from(segments: Vec<Segment>) -> Parsed {
         let groups = traces::groups(&segments);
         let keyed = groups.iter().map(|g| g.key.clone()).zip(0..).collect();
-        Ok(Parsed {
+        Parsed {
             segments,
             left_out: LeftOut::default(),
             groups,
             keyed,
-        })
+        }
     }
 
     /// The headers standing for a group's rows, in order.
@@ -267,10 +267,6 @@ impl Kernel for Mseed {
     }
 
     fn rows_apart(&self) -> bool {
-        true
-    }
-
-    fn grows(&self) -> bool {
         true
     }
 

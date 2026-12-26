@@ -429,7 +429,7 @@ impl Stretches {
     /// (`on_grid`).
     pub fn check(self, layout: &Layout) -> Result<()> {
         let parsed =
-            self.read.joined().and_then(Parsed::from).map_err(|e| {
+            self.read.joined().map(Parsed::from).map_err(|e| {
                 Unwritten::Refused(format!("its file would not be read back: {}", e.0))
             })?;
         let read = (parsed.groups.iter())

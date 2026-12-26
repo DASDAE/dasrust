@@ -17,10 +17,9 @@ use super::coalesce::coalesce;
 use super::jobs::{self, Native, Piece, RUN_BYTES, Task, for_rows};
 use super::output;
 use super::recipe::Recipe;
-use super::source::{OnChange, Source, Stat, Stored, changed, stat_from};
+use super::source::{OnChange, Source, Stat, Stored, changed, grown, stat_from};
 use super::validate::validate;
 use crate::error::{Error, Kind};
-use crate::io::kernels::grown;
 use crate::kernels::dense::{Dense, advise_huge};
 use crate::pool;
 use crate::pool::locked;
@@ -378,8 +377,7 @@ fn check_stats(block: &Block) -> Result<(), Error> {
         let Some(now) = *measured else {
             continue;
         };
-        let grown = |now| grown(&stored.format, &stored.version, stat, now);
-        if now != Some(stat) && !now.is_some_and(grown) {
+        if now != Some(stat) && !now.is_some_and(|now| grown(&stored.format, stat, now)) {
             return Err(changed(&stored.path, now));
         }
     }

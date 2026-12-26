@@ -17,6 +17,18 @@ pub struct Stat {
     pub size: u64,
 }
 
+/// Whether records are added to files of this format while they are read,
+/// which leave the patches there as they were, by the keys they had.
+pub fn grows(format: &str) -> bool {
+    format.eq_ignore_ascii_case("MSEED")
+}
+
+/// Whether a file of this format, of the stat `then` when it was read, may
+/// only have grown since: its patches are looked for by their keys.
+pub fn grown(format: &str, then: Stat, now: Stat) -> bool {
+    now.size > then.size && grows(format)
+}
+
 /// The refusal of a file that is no longer what its patch was read from, or
 /// made from an index's row of it: of another stat `now`, or gone.
 pub fn changed(path: impl std::fmt::Display, now: Option<Stat>) -> Error {

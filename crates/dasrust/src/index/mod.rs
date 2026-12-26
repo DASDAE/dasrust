@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, OnceLock};
 
-use dasrust_core::catalog::made::Row;
+use dasrust_core::catalog::made::{Row, last_time};
 use dasrust_core::catalog::view::Memory;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::index::base::Directory;
@@ -28,6 +28,7 @@ use dasrust_core::relation::{Relation, text_at};
 use crate::error::{Error, Result};
 use crate::patch::Patch;
 use crate::read::{self, Read, Shift};
+use crate::select::{End, Range};
 use crate::spool::Skipped;
 use dasrust_core::values::tolerance::MAX_SHIFT;
 use host::{Native, READERS};
@@ -322,14 +323,19 @@ impl Indexed {
     /// before any selection: the first of each kind is read from its file,
     /// as are those whose rows do not state all of it (the core's
     /// `catalog::made`). A file whose patches are made from their rows is
-    /// refused where it changed since it was indexed, but by growing.
+    /// refused where it changed since it was indexed, but by growing, which
+    /// leaves the patch at the last time its row lists.
     pub fn patch(&self, held: &Held, row: Option<(&Relation, usize)>) -> Result<Patch> {
         let shift = &self.shift;
         let Some((rows, i)) = row else {
             return self.read(held)?.1;
         };
+        let listed = |patch: Patch| match last_time(rows, i) {
+            Some(last) => patch.select(&[("time", Range::new(End::Open, End::Time(last)).into())]),
+            None => Ok(patch),
+        };
         let Some(row) = Row::of(rows, i) else {
-            return self.read(held)?.1;
+            return listed(self.read(held)?.1?);
         };
         if let Some(patch) = self.rows.patch(&self.dir, &row, shift)? {
             return Ok(patch);
@@ -343,7 +349,7 @@ impl Indexed {
         if same {
             self.rows.learn(&self.dir, (rows, i), &read, shift)?;
         }
-        let patch = patch?;
+        let patch = listed(patch?)?;
         self.rows.keep(&row, &patch);
         Ok(patch)
     }

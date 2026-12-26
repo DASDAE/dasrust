@@ -5,6 +5,7 @@
 //! as dascore applies them.
 
 use arrow_array::Array;
+use dasrust_core::catalog::made::last_time;
 use dasrust_core::catalog::replay::hints::{self, Hint};
 use dasrust_core::index::base::Directory;
 use dasrust_core::index::hive;
@@ -12,7 +13,7 @@ use dasrust_core::io::kernels;
 use dasrust_core::relation::Relation;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{IntoPyDict, PyDict, PyList, PyTuple};
 
 use super::{Source, State, made};
 use crate::errors::dascore;
@@ -344,10 +345,21 @@ fn native<'py>(
             let Some((patch, found)) = read else {
                 return Ok(None);
             };
-            if let Some(row) = &row {
-                made::learn(py, &s.runs, row, (&patch, &found), trim)?;
+            // (of a file that has grown, the read says more than its row)
+            match &row {
+                Some(row) if row.unchanged(py)? => {
+                    made::learn(py, &s.runs, row, (&patch, &found), trim)?;
+                }
+                _ => {}
             }
-            patch
+            match last_time(rel, i) {
+                Some(last) => {
+                    let last = python!(py, "numpy", "datetime64")?.call1((last, "ns"))?;
+                    let kwargs = [("time", (py.None(), last))].into_py_dict(py)?;
+                    patch.call_method("select", (), Some(&kwargs))?
+                }
+                None => patch,
+            }
         }
     };
     // hive path attrs override what the file recorded; the read named its

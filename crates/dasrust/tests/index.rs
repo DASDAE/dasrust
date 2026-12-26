@@ -555,9 +555,12 @@ fn a_file_that_grows_keeps_its_patches() {
         let (joined, first) = (merged(), window());
         let samples = |patch: &Patch| patch.load().unwrap().view::<i32>().unwrap().to_owned();
         let wanted = read(&file).unwrap()[0].view::<i32>().unwrap().to_owned();
-        // the first gap, then the second one
-        for hours in [1, 2] {
-            raw.extend(later(hours));
+        // the piece itself, whose first record ends after three seconds, then
+        // two after gaps
+        let mut next = later(0);
+        next[26] += 3;
+        for more in [next, later(1), later(2)] {
+            raw.extend(more);
             fs::write(&file, &raw).unwrap();
             for patch in [&held, &joined, &spool.get(0).unwrap(), &merged()] {
                 assert_eq!(samples(patch), wanted, "{name}");
@@ -572,6 +575,7 @@ fn a_file_that_grows_keeps_its_patches() {
         }
         let updated = root.update().unwrap().select(&station).unwrap();
         assert_eq!(updated.len().unwrap(), 3);
+        assert_eq!(updated.get(0).unwrap().shape(), [1, 600]);
         // written anew, a file is another, though it is larger
         let unread = spool.get(0).unwrap();
         fs::write(&file, [later(5), later(6), later(7), later(8)].concat()).unwrap();
@@ -821,7 +825,7 @@ fn a_directory_merges_as_a_spool_of_its_members_does() {
 
 #[test]
 fn the_index_version_is_the_one_dasrusts_python_writes() {
-    assert_eq!(dasrust::INDEX_VERSION, 8);
+    assert_eq!(dasrust::INDEX_VERSION, 9);
 }
 
 #[test]

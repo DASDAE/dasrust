@@ -1112,7 +1112,7 @@ class TestRecordings:
         assert stations(dasrust.read(path)) == [["A", "B"], ["B"], ["B"]]
         keys = [x.source_patch_key for x in dasrust.scan(path)]
         pair, *alone = (key.partition("#") for key in keys)
-        assert [at for _, _, at in (pair, *alone)] == ["", "", "1"]
+        assert [at for _, _, at in (pair, *alone)] == ["", "1", "2"]
         assert alone[0][0] == alone[1][0] != pair[0]
         (third,) = dasrust.read(path, source_patch_key=keys[2])
         assert third.shape == (1, 100)
@@ -1392,9 +1392,9 @@ class TestKeys:
         gap comes, then one of two, whose last piece grows.
         """
 
-        def piece(seconds, count=600):
+        def piece(seconds, seed=0):
             start = START + seconds * 1_000_000_000
-            return trace(count, "int32", start=start)
+            return trace(600, "int32", seed, start=start)
 
         first = samples("int32", 600, 0)
         path = write(tmp_path / "x.mseed", piece(0))
@@ -1402,8 +1402,8 @@ class TestKeys:
         windows = spool.chunk(time=2)
         held, merged = spool[0], spool.chunk(time=None)[0]
         raw = piece(0)
-        for more in (piece(20), piece(26), piece(60)):
-            raw += more
+        for k, start in enumerate((20, 26, 60), start=1):
+            raw += piece(start, seed=k)
             write(path, raw)
             for patch in (held, merged, spool[0], spool.chunk(time=None)[0]):
                 np.testing.assert_array_equal(patch.data, [first])
@@ -1413,11 +1413,20 @@ class TestKeys:
             held, merged = spool[0], spool.chunk(time=None)[0]
         spool = spool.update()
         assert [patch.shape for patch in spool] == [(1, 600), (1, 1200), (1, 600)]
-        # the last piece grows, which a patch made before does not
-        last = spool[2]
-        write(path, raw + piece(66))
-        np.testing.assert_array_equal(last.data, [first])
-        assert [patch.shape[1] for patch in spool] == [600, 1200, 1200]
+        # the last piece grows: a patch, a window that ends there and a merge
+        # with a file after it stay as they were until the next update
+        write(tmp_path / "y.mseed", piece(66, seed=8))
+        spool = spool.update()
+        last, windows, merged = spool[2], spool.chunk(time=6), spool.chunk(time=None)
+        wanted = [np.asarray(patch.data) for patch in merged]
+        write(path, raw + piece(66, seed=9))
+        for spool in (spool, dasrust.spool(tmp_path)):
+            assert [p.shape[1] for p in spool] == [600, 1200, 600, 600]
+            np.testing.assert_array_equal(spool[2].data, last.data)
+        assert {patch.shape for patch in windows} == {(1, 600)}
+        for patch, held in zip(merged, wanted, strict=True):
+            np.testing.assert_array_equal(patch.data, held)
+        assert [p.shape[1] for p in spool.update()] == [600, 1200, 1200, 600]
 
     @pytest.mark.parametrize(
         "written",

@@ -38,18 +38,20 @@ GROUPS = mseed._group_segments
 
 def _with_rows(segments, *args):
     """The groups of dascore, each with its first row's sample type, a digest
-    of its rows' source ids, and how many before it in the file have its key.
+    of its rows' source ids, and how many before it in the file have its key
+    but for that digest.
     """
     segments = list(segments)
     place = {id(segment): k for k, segment in enumerate(segments)}
     groups, seen = GROUPS(segments, *args), Counter()
-    for group, rows in sorted(groups, key=lambda x: place[id(x[1][0])]):
+    begins = {id(rows): min(place[id(row)] for row in rows) for _, rows in groups}
+    for group, rows in sorted(groups, key=lambda x: begins[id(x[1])]):
         ids = "\0".join(row.source_id for row in rows).encode()
         digest = hashlib.blake2b(ids, digest_size=16).hexdigest()[:16]
         for name, value in (("kind", rows[0].sample_type), ("rows", digest)):
             object.__setattr__(group, name, value)
         object.__setattr__(group, "copy", 0)
-        key = _as_the_kernel(group)
+        key = _as_the_kernel(group).rpartition(":")[0]
         object.__setattr__(group, "copy", seen[key])
         seen[key] += 1
     return groups

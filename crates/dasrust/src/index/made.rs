@@ -11,7 +11,7 @@ use dasrust_core::coords::Coord;
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::index::base::Directory;
 use dasrust_core::io::kernels;
-use dasrust_core::lazy::source::{changed, stat_of};
+use dasrust_core::lazy::source::{changed, grown, stat_of};
 use dasrust_core::pool::locked;
 use dasrust_core::relation::{AttrValues, CoordCol, Family, Relation, text_at};
 use dasrust_core::values::ids::read::{Ids, Origin};
@@ -297,11 +297,10 @@ fn same(made: &Patch, read: &Patch) -> bool {
 /// refused where it is another. One that is gone is left for its read to
 /// tell.
 pub(super) fn unchanged(path: &Path, row: &Row<'_>) -> Result<bool> {
-    let (format, version) = row.reader;
     match stat_of(path) {
         None => Ok(true),
         Some(now) if now == row.stat => Ok(true),
-        Some(now) if kernels::grown(format, version, row.stat, now) => Ok(false),
+        Some(now) if grown(row.reader.0, row.stat, now) => Ok(false),
         now => Err(changed(path.display(), now).into()),
     }
 }

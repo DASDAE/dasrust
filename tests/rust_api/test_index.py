@@ -23,7 +23,7 @@ from pathlib import Path
 import dascore as dc
 import numpy as np
 import pytest
-from dascore.exceptions import MissingPatchError
+from dascore.exceptions import MissingPatchError, PatchError
 from dascore.utils.downloader import fetch
 
 import dasrust
@@ -322,10 +322,10 @@ def _hived(root):
 # A file's channels as indexed and as rewritten since, and what each of its
 # members, the indexed channels in order, is then.
 REWRITTEN = {
-    "another for its one": ("A", "C", ["C"]),
-    "another version": ("A", "a", ["A"]),
-    "an earlier version": ("a", "A", ["A"]),
-    "several for its one": ("A", "AB", ["error"]),
+    "another for its one": ("A", "C", ["missing"]),
+    "another version": ("A", "a", ["missing"]),
+    "an earlier version": ("a", "A", ["missing"]),
+    "another beside its one": ("A", "AB", ["A"]),
     "one of several left": ("AB", "B", ["missing", "B"]),
     "another for several": ("AB", "C", ["missing", "missing"]),
     "another for one of several": ("AB", "CB", ["missing", "B"]),
@@ -490,9 +490,9 @@ class TestSelect:
     def test_a_member_its_file_no_longer_holds(self, tmp_path):
         """A file rewritten in its format since the index was updated, its
         first patch's key gone: dascore's member there is the emptied read's
-        `MissingPatchError`, as dasrust's is, and their iteration skips it
-        with a warning. The Rust API's names the file and the patch, and its
-        iteration and load of every member skip it, with no warning.
+        `MissingPatchError`, and its iteration skips it with a warning.
+        dasrust's spool and the Rust API say that the file changed, and
+        skip nothing.
         """
 
         def two(a, b, n=600):
@@ -513,18 +513,20 @@ class TestSelect:
         assert isinstance(each[0], MissingPatchError)
         assert str(each[0]).startswith(gone)
         skipping = r"^Skipping patch at index 0 \(see #583\): No patch remained"
-        for library in (dc, dasrust):
-            spool = library.spool(root)
-            with pytest.raises(MissingPatchError, match=r"^No patch remained"):
-                spool[0]
-            with pytest.warns(UserWarning, match=skipping):
-                iterated = list(spool)
-            assert len(iterated) == len(spool) - 1 == len(each) - 1
+        spool = dc.spool(root)
+        with pytest.raises(MissingPatchError, match=r"^No patch remained"):
+            spool[0]
+        with pytest.warns(UserWarning, match=skipping):
+            assert len(list(spool)) == len(spool) - 1 == len(each) - 1
+        spool = dasrust.spool(root)
+        for read in (lambda: spool[0], lambda: list(spool)):
+            with pytest.raises(PatchError, match=r"a\.mseed changed after"):
+                read()
         for by in ("iter", "load_all"):
-            rust = RUST.open_spool(root, [], False, maps, None, by)["answers"]
-            assert len(rust) == len(iterated)
-            for got, patch in zip(rust, iterated, strict=True):
-                MERGE._assert_same(got, patch)
+            with pytest.raises(MissingPatchError, match="no longer holds"):
+                for got in RUST.open_spool(root, [], False, maps, None, by)["answers"]:
+                    if isinstance(got, Exception):
+                        raise got
 
     def test_a_member_whose_file_is_of_another_format(self, tmp_path):
         """A file replaced by one of another format since the index was
@@ -564,9 +566,8 @@ class TestSelect:
     def test_a_member_of_a_rewritten_file(self, tmp_path, case):
         """Each member of a file rewritten in its format since the index was
         updated is what dascore's spool makes of it: the patch its row's key
-        names, read as the version recorded, its data id among its attrs; a
-        missing patch where none is left; an error where the row records the
-        file's one patch and the file now holds several.
+        names, its data id among its attrs; a missing patch where none is left,
+        which dasrust's spool says of a file that changed.
         """
         before, after, outcomes = REWRITTEN[case]
         root, path = _hived(tmp_path)
@@ -585,10 +586,12 @@ class TestSelect:
                 try:
                     patch = spool[k]
                 except Exception as error:
-                    missing = isinstance(error, MissingPatchError)
-                    assert isinstance(got, Exception)
-                    assert isinstance(got, MissingPatchError) == missing
-                    found.append("missing" if missing else "error")
+                    assert isinstance(got, MissingPatchError)
+                    if library is dc:
+                        assert isinstance(error, MissingPatchError)
+                    else:
+                        assert "`update()`" in str(error)
+                    found.append("missing")
                     continue
                 np.testing.assert_array_equal(got["data"], np.asarray(patch.data))
                 assert got["attrs"]["data_id"] == patch.attrs.data_id
@@ -1046,7 +1049,7 @@ class TestSchema:
         """The Rust API writes version 8."""
         _rust(traces, members=False)
         meta = _meta(traces, "what_is_this", "index_version", index=RUST_INDEX)
-        assert meta == ("dasrust_spool_index", 8)
+        assert meta == ("dasrust_spool_index", 9)
 
     @pytest.mark.parametrize("library", USES)
     def test_an_older_index_is_rebuilt(self, traces, library):
@@ -1057,7 +1060,7 @@ class TestSchema:
             conn.execute("UPDATE meta_data SET index_version = 7")
             conn.commit()
         assert _decoded(lambda: use(traces))[0] == len(TRACES)
-        assert _meta(traces, "index_version", index=index) == (8,)
+        assert _meta(traces, "index_version", index=index) == (9,)
         assert _decoded(lambda: use(traces))[0] == 0
 
     @pytest.mark.parametrize("library", USES)
@@ -1066,11 +1069,11 @@ class TestSchema:
         use, index = USES[library]
         use(traces)
         with contextlib.closing(sqlite3.connect(traces / index)) as conn:
-            conn.execute("UPDATE meta_data SET index_version = 9")
+            conn.execute("UPDATE meta_data SET index_version = 10")
             conn.commit()
         with pytest.raises(Exception, match="written by a newer dasrust"):
             use(traces)
-        assert _meta(traces, "index_version", index=index) == (9,)
+        assert _meta(traces, "index_version", index=index) == (10,)
 
     def test_the_index_dasrust_0_0_1_wrote(self, tmp_path):
         """The index dasrust 0.0.1 wrote, of a file its kernel declined among
@@ -1083,7 +1086,7 @@ class TestSchema:
         assert (rust["scanned"], (root / INDEX).read_bytes()) == (3, before)
         use, _ = USES["python"]
         assert _decoded(lambda: use(root))[0] == 3
-        assert _meta(root, "index_version") == (8,)
+        assert _meta(root, "index_version") == (9,)
         # the last file's text and numbers, one patch then, are two
         assert (len(_python(root)), rust["len"], rust["skipped"]) == (4, 4, [])
         for use, _ in USES.values():

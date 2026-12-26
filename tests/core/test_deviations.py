@@ -67,6 +67,29 @@ class TestUnits:
         assert spelled(dascore) == (first, first)
         assert spelled(dasrust) == (own, own)
 
+    def test_a_string_is_hashed_once(self):
+        """What pint says as it hashes a string's quantity comes once, and
+        the same units without a value are one.
+        """
+
+        def warned(dc):
+            with warnings.catch_warnings(record=True) as found:
+                warnings.simplefilter("always")
+                for _ in range(2):
+                    dc.get_coord(data=np.arange(2.0), units="20000 dB")
+            return sum("overflow" in str(x.message) for x in found)
+
+        assert (warned(dascore), warned(dasrust)) == (2, 1)
+
+        def joined(dc):
+            first = dc.get_coord(data=np.arange(2.0), units="nan dB")
+            second = dc.get_coord(data=np.arange(2.0) + 2, units="nan dB")
+            return dc.core.coords.concat_coords(first, second)
+
+        assert len(joined(dasrust)) == 4
+        with pytest.raises(dascore.exceptions.CoordError, match="same units"):
+            joined(dascore)
+
 
 class TestManager:
     """Coordinate managers."""

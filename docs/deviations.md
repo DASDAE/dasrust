@@ -107,6 +107,12 @@ Units whose exponent the six-digit format would round are spelled term by term, 
 
 Test: `tests/core/test_deviations.py::TestUnits::test_rounded_exponents_keep_their_order`.
 
+### The units of a string are not hashed at each use
+
+dascore hashes the quantity of a unit string at each use, for which pint converts it to base units. dasrust hashes it when the string is first read, and once more where coordinates are joined. So a warning of that conversion comes for the first coordinate, not for each: `10000 dB` warns of an overflow once. An error comes each time, as in dascore, but not for a string that was hashed before the default system of dascore's registry was changed (`m**200`, then `cgs`). Two coordinates of the same units without a value (`nan dB`) can be joined, which dascore refuses.
+
+Test: `tests/core/test_deviations.py::TestUnits::test_a_string_is_hashed_once`.
+
 ## Coordinate managers
 
 ### A blank's `Fraction` step survives the manager

@@ -119,11 +119,27 @@ pub fn items_in(values: &Bound<'_, PyAny>, unit: &Bound<'_, PyAny>) -> PyResult<
 }
 
 /// Whether coordinates' units are one as dascore's `concat_coords` asks:
-/// the quantities it holds for them in one set, each hashed.
+/// the quantities it holds for them in one set. pint hashes a quantity
+/// slowly, so the last one added is not added again, and the last spelling
+/// that dascore read is not read again.
 pub fn same_units(py: Python<'_>, units: &[Option<&Arc<str>>]) -> PyResult<bool> {
     let quantities = PySet::empty(py)?;
-    for u in units {
-        quantities.add(crate::units::quantity(py, *u)?)?;
+    let mut last: Option<Bound<'_, PyAny>> = None;
+    // the last one with no quantity held
+    let mut spelled = None;
+    for &u in units {
+        let quantity = match u.and_then(|u| crate::units::held(py, u)) {
+            Some(held) => held,
+            None if spelled == Some(u) => continue,
+            None => {
+                spelled = Some(u);
+                crate::units::quantity(py, u)?
+            }
+        };
+        if !last.as_ref().is_some_and(|last| last.is(&quantity)) {
+            quantities.add(&quantity)?;
+            last = Some(quantity);
+        }
     }
     Ok(quantities.len() <= 1)
 }

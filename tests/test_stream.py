@@ -315,9 +315,16 @@ class TestEnd:
 
     def test_close_does_not_wait_for_a_source(self):
         """A source that never gives a thing keeps no one waiting."""
-        never, start = threading.Event(), time.monotonic()
-        with dc.stream(iter(lambda: never.wait(10), True), keep=60) as stream:
-            pass
+        asked, never = threading.Event(), threading.Event()
+
+        def source():
+            asked.set()
+            never.wait(10)
+            yield from ()
+
+        with dc.stream(source(), keep=60) as stream:
+            assert asked.wait(10)
+            start = time.monotonic()
         assert time.monotonic() - start < 5
         with pytest.raises(ParameterError, match="closed"):
             stream.push(packet(0))

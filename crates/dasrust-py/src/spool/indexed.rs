@@ -238,7 +238,7 @@ fn located(s: &State, id: i64) -> Option<(Arc<Directory>, i64)> {
             let origin = u.origins.get(usize::try_from(id - 1).ok()?)?;
             let (part, rows) = u.parts.get(origin.part)?;
             let part = part.get();
-            if !part.residuals.is_empty() {
+            if !part.given.is_empty() {
                 return None;
             }
             located(part, rows.rows.patch_row.value(origin.row))
@@ -323,7 +323,7 @@ fn loadable(py: Python<'_>, planned: &Planned, members: &[&Member]) -> PyResult<
     let parent = planned.parent.get();
     let mut taken: Vec<&Selection> = planned.outer.log().iter().collect();
     if !plan.raw {
-        taken.extend(parent.residuals.log());
+        taken.extend(parent.residuals(py)?.log());
     }
     let mut whole = true;
     for r in &taken {
@@ -396,7 +396,7 @@ fn templated<'a, 'py>(
     let in_plan = &plan.members[output];
     // each selection on a dimension every member holds, as one plain
     // value range (`_value_residuals_on` of it alone)
-    for (sel, given) in parent.residuals.iter() {
+    for (sel, given) in parent.residuals(py)?.iter() {
         if sel.samples || sel.relative {
             return Ok(None);
         }

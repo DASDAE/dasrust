@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use rusqlite::OptionalExtension;
 
 use crate::catalog::order::{Order, Variants};
-use crate::catalog::pred::{Pred, mask};
+use crate::catalog::pred::{CoordPred, CoordTest, Labels, Pred, mask};
 use crate::catalog::view::{AttrMeta, Base, CoordMeta, Memory, Widest};
 use crate::error::{Kind, Result};
 use crate::index::conn::{Conn, Fresh, Metadata};
@@ -202,7 +202,7 @@ impl Directory {
         ids: Option<&[i64]>,
     ) -> Result<Relation> {
         let attrs = meta.attrs(conn)?;
-        let cond = self.lowered(preds, ids, &attrs, span);
+        let cond = lowered(&conn.conn, preds, ids, (&attrs, span))?;
         fetch(conn, &cond, &attrs)
     }
 
@@ -309,20 +309,56 @@ impl Directory {
         })
     }
 
-    /// The predicates and ids as SQL, `span` the index's `max_time_span`.
-    fn lowered(&self, preds: &[Pred], ids: Option<&[i64]>, attrs: &[AttrMeta], span: i64) -> Where {
-        let mut cond = lower(preds, attrs, Some(span));
-        if let Some(ids) = ids {
-            let json: Vec<String> = ids.iter().map(|x| x.to_string()).collect();
-            cond.clauses
-                .push("p.patch_row IN (SELECT value FROM json_each(?))".into());
-            cond.params.push(rusqlite::types::Value::Text(format!(
-                "[{}]",
-                json.join(",")
-            )));
-        }
-        cond
+    /// The labels that patches hold alone on `name`, for a pattern matched at
+    /// the edge.
+    pub fn lone_labels(&self, name: &str) -> Result<Vec<String>> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT min_str FROM coord_defs WHERE value_kind = 'str' \
+                 AND min_str = max_str \
+                 AND coord_row IN (SELECT coord_row FROM patch_coords WHERE coord_name = ?)",
+            )?;
+            let out = stmt.query_map([name], |r| r.get(0))?;
+            Ok(out.collect::<rusqlite::Result<_>>()?)
+        })
     }
+}
+
+/// The predicates and ids as SQL over an index of these attrs, `span` its
+/// `max_time_span`.
+fn lowered(
+    conn: &rusqlite::Connection,
+    preds: &[Pred],
+    ids: Option<&[i64]>,
+    (attrs, span): (&[AttrMeta], i64),
+) -> Result<Where> {
+    let mut cond = lower(preds, attrs, Some(span));
+    for pred in preds {
+        if let Pred::Coord(CoordPred { name, test }) = pred
+            && let CoordTest::Labels(labels) = test
+        {
+            cond.defined(name, &definitions(conn, labels)?);
+        }
+    }
+    if let Some(ids) = ids {
+        cond.among(ids);
+    }
+    Ok(cond)
+}
+
+/// The definitions of text that may hold one of these labels.
+fn definitions(conn: &rusqlite::Connection, labels: &Labels) -> Result<Vec<i64>> {
+    let mut stmt = conn
+        .prepare("SELECT coord_row, min_str, max_str FROM coord_defs WHERE value_kind = 'str'")?;
+    let ends = |r: &rusqlite::Row<'_>| {
+        let (lo, hi): (Option<String>, Option<String>) = (r.get(1)?, r.get(2)?);
+        let may = labels.may_lie(lo.as_deref(), hi.as_deref());
+        Ok(may.then_some(r.get(0)?))
+    };
+    let found = stmt.query_map([], ends)?;
+    Ok(found
+        .filter_map(rusqlite::Result::transpose)
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 impl Base for Directory {
@@ -348,7 +384,7 @@ impl Base for Directory {
                 let n: Option<i64> = conn.query_row(sql, [], |r| r.get(0))?;
                 return Ok(n.unwrap_or(0).max(0) as usize);
             }
-            let cond = self.lowered(preds, ids, attrs, span);
+            let cond = lowered(conn, preds, ids, (attrs, span))?;
             let sql = format!("SELECT COUNT(p.patch_row) {FROM}WHERE {}", cond.sql());
             let params = rusqlite::params_from_iter(cond.params.iter());
             let n: i64 = conn.query_row(&sql, params, |r| r.get(0))?;
@@ -362,7 +398,7 @@ impl Base for Directory {
 
     fn by_time(&self, preds: &[Pred]) -> Result<Option<Vec<i64>>> {
         self.snapshot(|conn, span, attrs| {
-            let cond = self.lowered(preds, None, attrs, span);
+            let cond = lowered(conn, preds, None, (attrs, span))?;
             let sql = format!("SELECT p.patch_row {FROM}WHERE {} {TIME_ORDER}", cond.sql());
             let mut stmt = conn.prepare(&sql)?;
             let ids =
@@ -630,6 +666,34 @@ mod tests {
         let rel = dir.candidates(&[], Some(&[3])).unwrap();
         assert_eq!(rel.rows.patch_row.values().to_vec(), [3]);
         assert_eq!(dir.count(&[], Some(&[])).unwrap(), 0);
+    }
+
+    #[test]
+    fn labels_keep_the_patches_whose_ends_leave_room_for_them() {
+        let dir = directory(7, 4);
+        // a station alone, several, one of unknown ends, and numbers
+        dir.write(|c| {
+            Ok(c.execute_batch(
+                "INSERT INTO coord_defs (coord_row, def_key, value_kind, min_str, max_str) \
+                 VALUES (1, 'a', 'str', 'AAA', 'AAA'), (2, 'b', 'str', 'BBB', 'DDD'), \
+                 (3, 'c', 'str', NULL, NULL), (4, 'd', 'num', NULL, NULL); \
+                 INSERT INTO patch_coords (patch_row, coord_name, coord_dims, coord_row) \
+                 SELECT coord_row, 'station', 'x', coord_row FROM coord_defs",
+            )?)
+        })
+        .unwrap();
+        let kept = |name: &str, labels: Labels| {
+            let name = name.into();
+            let test = CoordTest::Labels(labels);
+            let found = dir.candidates(&[Pred::Coord(CoordPred { name, test })], None);
+            let mut rows = found.unwrap().rows.patch_row.values().to_vec();
+            rows.sort();
+            rows
+        };
+        assert_eq!(kept("station", Labels::of("AAA")), [1, 3]);
+        assert_eq!(kept("station", Labels::of("C*")), [2, 3]);
+        assert!(kept("channel", Labels::of("AAA")).is_empty());
+        assert_eq!(dir.lone_labels("station").unwrap(), ["AAA"]);
     }
 
     #[test]

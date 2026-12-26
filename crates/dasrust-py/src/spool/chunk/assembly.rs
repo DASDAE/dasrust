@@ -191,7 +191,7 @@ pub(super) fn output_coord<'py>(
     projection: Option<&str>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let dim = planned.plan.dim.as_str();
-    let projected = projected(planned, projection);
+    let projected = projected(py, planned, projection)?;
     // a filled output takes its grid from the output, not its members
     let filled = match planned.fills() {
         true => super::fill::grid(py, planned, output)?,

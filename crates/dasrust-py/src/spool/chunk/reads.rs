@@ -65,10 +65,10 @@ impl Sources for Reads<'_, '_> {
 
     fn cut_before(&self, rel: &Relation, name: &str) -> CoreResult<Vec<bool>> {
         Ok(match &self.s.source {
-            Source::Plan(p) => vec![plan_cut(p, name); rel.len()],
+            Source::Plan(p) => vec![plan_cut(self.py, p, name).map_err(host)?; rel.len()],
             Source::Union(u) => {
-                let parts = u.parts.iter();
-                let parts: Vec<bool> = parts.map(|x| part_cut(x, name)).collect();
+                let cut = |x| part_cut(self.py, x, name).map_err(host);
+                let parts = u.parts.iter().map(cut).collect::<CoreResult<Vec<bool>>>()?;
                 let rows = rel.rows.patch_row.values().iter();
                 rows.map(|x| parts[u.origins[(x - 1) as usize].part])
                     .collect()
@@ -125,7 +125,7 @@ pub fn read_coords<'py>(
     name: &str,
     whole: bool,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let whole = whole || !s.residuals.only_on(name);
+    let whole = whole || !s.residuals(py)?.only_on(name);
     let coords = match &s.source {
         Source::Plan(planned) => {
             let output = (rel.rows.patch_row.value(i) - 1) as usize;
@@ -157,34 +157,44 @@ pub fn read_coords<'py>(
 
 /// Whether a plan was made after a selection cut `name`, its own or one of
 /// a plan it was made over; a chunk along `name` read the labels left.
-fn plan_cut(p: &Planned, name: &str) -> bool {
+fn plan_cut(py: Python<'_>, p: &Planned, name: &str) -> PyResult<bool> {
     if p.plan.mode == Mode::Chunk && p.plan.dim == name {
-        return false;
+        return Ok(false);
     }
     let parent = p.parent.get();
-    let under = if p.plan.raw {
-        &p.outer
-    } else {
-        &parent.residuals
+    let under = match p.plan.raw {
+        true => &p.outer,
+        false => parent.residuals(py)?,
     };
-    under.trimmed_by(&p.plan.rows).contains(name)
-        || match &parent.source {
-            Source::Plan(inner) => plan_cut(inner, name),
-            Source::Union(u) => u.parts.iter().any(|x| part_cut(x, name)),
-            _ => false,
+    Ok(under.trimmed_by(&p.plan.rows).contains(name) || made_cut(py, parent, name)?)
+}
+
+/// Whether a selection cut `name` under what a state's rows load from.
+fn made_cut(py: Python<'_>, s: &State, name: &str) -> PyResult<bool> {
+    match &s.source {
+        Source::Plan(p) => plan_cut(py, p, name),
+        Source::Union(u) => {
+            for part in &u.parts {
+                if part_cut(py, part, name)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         }
+        _ => Ok(false),
+    }
 }
 
 /// Whether a selection cut `name` in a union's part, as `plan_cut` says of
 /// a plan's rows.
-fn part_cut((part, rows): &(Py<State>, Arc<Relation>), name: &str) -> bool {
+fn part_cut(
+    py: Python<'_>,
+    (part, rows): &(Py<State>, Arc<Relation>),
+    name: &str,
+) -> PyResult<bool> {
     let part = part.get();
-    part.residuals.trimmed_by(rows).contains(name)
-        || match &part.source {
-            Source::Plan(p) => plan_cut(p, name),
-            Source::Union(u) => u.parts.iter().any(|x| part_cut(x, name)),
-            _ => false,
-        }
+    let cut = part.residuals(py)?.trimmed_by(rows).contains(name);
+    Ok(cut || made_cut(py, part, name)?)
 }
 
 /// Coordinates snapped as a `snap_coords` view snaps its rows' patches: the
@@ -200,10 +210,14 @@ fn snapped<'py>(
 
 /// Whether a plan's outputs are recovered projected to `projection`: its
 /// dimension, under selections of it alone.
-pub(super) fn projected(planned: &Planned, projection: Option<&str>) -> bool {
+pub(super) fn projected(
+    py: Python<'_>,
+    planned: &Planned,
+    projection: Option<&str>,
+) -> PyResult<bool> {
     let dim = planned.plan.dim.as_str();
-    let parent = planned.plan.raw || planned.parent.get().residuals.only_on(dim);
-    projection == Some(dim) && planned.outer.only_on(dim) && parent
+    let parent = planned.plan.raw || planned.parent.get().residuals(py)?.only_on(dim);
+    Ok(projection == Some(dim) && planned.outer.only_on(dim) && parent)
 }
 
 /// The files reading row `i`'s coordinate `name` opens (`_source_manager`):

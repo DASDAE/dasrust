@@ -65,6 +65,15 @@ impl Relation {
             })
             .collect();
         col.def = UInt32Array::from(codes);
+        self.unspace(column, rows);
+    }
+
+    /// State the coordinate of a column with no step or grid on these rows,
+    /// which say no more than between which ends its labels lie.
+    pub fn unspace(&mut self, column: usize, rows: &[usize]) {
+        let (n, mask) = (self.len(), self.mask(rows));
+        let col = &mut self.coords[column];
+        col.step = col.step.nulled(&mask);
         let kept = |a: &arrow_array::Int64Array| {
             ints((0..n).map(|i| (!mask[i] && a.is_valid(i)).then(|| a.value(i))))
         };

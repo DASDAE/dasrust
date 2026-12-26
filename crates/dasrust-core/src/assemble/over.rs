@@ -191,9 +191,10 @@ impl Collapsing<'_> {
         // out samples their sources do, which a plan over them would get
         // wrong; members load under sample or relative selections, the
         // view's or those the plan's members take, which bare member rows
-        // would drop
+        // would drop; and labels cut the outputs as they load
         let local = self.outer.local() || self.view.local() || self.parent.local();
-        plan.dim == name && !mixed && !self.pieces && !self.fills && !local
+        let whole = !local && !self.view.by_label();
+        plan.dim == name && !mixed && !self.pieces && !self.fills && whole
     }
 
     /// The relation a re-chunk along `name` plans over, an `eligible` one

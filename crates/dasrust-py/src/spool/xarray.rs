@@ -25,7 +25,7 @@ pub fn refuse_pending(spool: &Bound<'_, PyAny>, dims: HashSet<String>) -> PyResu
         return Err(dascore(py, "PatchConversionError", msg));
     }
     let s = state(spool)?;
-    for sel in s.get().residuals.log() {
+    for sel in s.get().residuals(py)?.log() {
         let (samples, relative) = (sel.samples, sel.relative);
         let names: HashSet<String> = sel.coords.iter().map(|(n, _)| n.to_string()).collect();
         if names.is_empty() || (samples && names.is_subset(&dims)) {
@@ -89,7 +89,7 @@ fn file_of_no_step(chunked: &Bound<'_, PyAny>, i: usize, dims: &HashSet<String>)
     let Source::Directory(dir) = &parent.source else {
         return Ok(false);
     };
-    if !parent.residuals.is_empty() || !planned.outer.is_empty() || planned.windows.is_some() {
+    if !parent.residuals(py)?.is_empty() || !planned.outer.is_empty() || planned.windows.is_some() {
         return Ok(false);
     }
     let outputs = s.get().engine(py, |v| v.realized())?;

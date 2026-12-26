@@ -43,7 +43,7 @@ pub fn unemptied<'a, 'py>(
     name: &str,
 ) -> PyResult<Frames<'a, 'py>> {
     let s = s.get();
-    let mut frames = Frames::new(over, &s.residuals, Reads::new(py, s));
+    let mut frames = Frames::new(over, s.residuals(py)?, Reads::new(py, s));
     let told = |n: &str| enveloped(py, s, n).map_err(host);
     frames.unemptied(name, told).raised(py)?;
     if !name.is_empty() {
@@ -56,7 +56,7 @@ pub fn unemptied<'a, 'py>(
 pub fn presented(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<Over> {
     let rel = s.get().framed_rows(py)?;
     let cands = s.get().engine(py, |v| v.ordered())?;
-    let (under, parent) = (&s.get().residuals, s.clone().unbind());
+    let (under, parent) = (s.get().residuals(py)?, s.clone().unbind());
     Ok(over::presented((rel, cands), under, name, parent))
 }
 
@@ -72,8 +72,8 @@ fn collapse(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<Option
         pieces: planned.windows.is_some(),
         fills: planned.fills(),
         outer: &planned.outer,
-        parent: &planned.parent.get().residuals,
-        view: &s.residuals,
+        parent: planned.parent.get().residuals(py)?,
+        view: s.residuals(py)?,
         log: &s.view.spec.log,
     };
     if !c.eligible(name) {

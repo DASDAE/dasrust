@@ -40,10 +40,29 @@ impl Where {
         }
     }
 
+    /// Keep the patches of these rows.
+    pub fn among(&mut self, rows: &[i64]) {
+        let clause = "p.patch_row IN (SELECT value FROM json_each(?))";
+        self.add(clause.into(), [listed(rows)]);
+    }
+
+    /// Keep the patches holding `name` by one of these definitions.
+    pub fn defined(&mut self, name: &str, defs: &[i64]) {
+        let clause = "p.patch_row IN (SELECT patch_row FROM patch_coords WHERE coord_name = ? \
+                      AND coord_row IN (SELECT value FROM json_each(?)))";
+        self.add(clause.into(), [Param::Text(name.into()), listed(defs)]);
+    }
+
     fn add(&mut self, clause: String, params: impl IntoIterator<Item = Param>) {
         self.clauses.push(clause);
         self.params.extend(params);
     }
+}
+
+/// Ids as `json_each` reads them.
+fn listed(ids: &[i64]) -> Param {
+    let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+    Param::Text(format!("[{}]", ids.join(",")))
 }
 
 fn param(value: &Value) -> Param {
@@ -64,7 +83,8 @@ fn bound_param(bound: &Bound) -> Param {
 }
 
 /// Lower every predicate; `attrs` is the index's `attr_meta`, `span` its
-/// `max_time_span`, which bounds where an absolute-time overlap can start.
+/// `max_time_span`, which bounds where an absolute-time overlap can start. A
+/// test of labels is left to the caller, as SQL has no words for it.
 pub fn lower(preds: &[Pred], attrs: &[AttrMeta], span: Option<i64>) -> Where {
     let mut out = Where::default();
     for pred in preds {
@@ -267,6 +287,7 @@ fn lower_coord(out: &mut Where, pred: &CoordPred, span: Option<i64>) {
                 }
             }
         }
+        CoordTest::Labels(_) => return,
         CoordTest::Exists { not_str, units } => {
             if *not_str {
                 conditions.push("cd.value_kind != 'str'".into());

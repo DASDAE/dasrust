@@ -465,6 +465,24 @@ class TestTaper:
             expected = get_window(name, size, fftbins=False)
             np.testing.assert_allclose(got, expected, atol=3e-15, rtol=0)
 
+    @pytest.mark.parametrize("none", [0.0, 0, q("0 s"), q("0 percent")])
+    def test_a_length_of_zero(self, none):
+        """Tapers nothing, at either end or both (docs/deviations.md)."""
+        patch = _patch()
+
+        def tapered(ends):
+            return RUST.taper(patch, time=ends)["data"]
+
+        for ends in (none, (none, none), (none, None), (None, none)):
+            np.testing.assert_array_equal(tapered(ends), patch.data)
+        for ends, other in (((none, 0.1), (None, 0.1)), ((0.1, none), (0.1, None))):
+            np.testing.assert_array_equal(tapered(ends), tapered(other))
+
+    def test_a_length_of_zero_in_other_units(self):
+        """Is refused, as any length is."""
+        with pytest.raises(UnitError):
+            RUST.taper(_patch(), time=q("0 m"))
+
     def test_shuffled_labels(self):
         """Labels in no order have no ends (docs/deviations.md)."""
         labels = np.array([4.0, 0.0, 2.0])
@@ -1987,8 +2005,8 @@ REWORDED = {
     ),
 }
 # given by the Rust API, which transforms no coordinates on the way, fits no
-# samples a line and takes no step along no dimension, where dascore fails in
-# these words (docs/deviations.md)
+# samples a line, takes no step along no dimension and tapers nothing by a
+# length of zero, where dascore fails in these words (docs/deviations.md)
 GIVES = (
     ("correlate", ["taken"], "cannot be kept for the inverse"),
     ("correlate", ["falling"], "doesnt match the coordinate"),
@@ -1996,6 +2014,7 @@ GIVES = (
     ("correlate", ["magnitudes of windows"], "Incorrect dim"),
     ("whiten", ["magnitudes", "amplitudes", *WINDOWS], "only one real axis allowed"),
     ("whiten", ["(0, 97)", "(3, 0)"], "zero-size array to reduction operation"),
+    ("taper(time=0.0)", PATCHES, "Total taper lengths exceed"),
     ("differentiate", PATCHES, "tuple index out of range"),
     ("detrend", ["(0, 97)", "(3, 0)"], "slice 0 emits lapack info"),
     ("detrend", ["(0, 97)", "(3, 0)"], "cannot reshape array of size 0"),
@@ -2387,8 +2406,9 @@ class TestAsDascore:
             ):
                 assert type(rust.error) is kind
                 return
-        for method, patches, words in GIVES:
-            if name == method and patch in patches and words in str(python.error):
+        for calls, patches, words in GIVES:
+            given = shown.startswith(calls) and patch in patches
+            if given and words in str(python.error):
                 assert rust.error is None
                 if name == "detrend":
                     assert rust.value["data"].shape == PATCHES[patch].shape

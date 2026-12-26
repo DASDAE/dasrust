@@ -475,6 +475,12 @@ Along times in a unit coarser than nanoseconds dascore cuts the mean to that uni
 
 Tests: `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_whole_labels`; `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_coarse_times`; `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_many_coarse_times`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
+### A taper of no length changes nothing
+
+A length of 0 leaves its end of the dimension as it is in `Patch::taper` (#114). dascore refuses one at both ends or at the last, `Total taper lengths exceed total dim length`, and at the first alone it sets the first sample to zero.
+
+Test: `tests/rust_api/test_process.py::TestTaper::test_a_length_of_zero`.
+
 ### A taper refuses labels in no order
 
 dascore raises an `AttributeError` there. `Patch::taper` refuses the dimension as `Kind::Coord`.

@@ -1394,6 +1394,7 @@ mod tests {
         let step = Some(Step::Num(Num::PyInt(1)));
         let out = exact_coord(&store(labels.clone()), &labels, step, None, 256).unwrap();
         assert_eq!(out.runs_count(), 2);
+        crate::error::hold_warnings();
         let capped = exact_coord(&store(labels.clone()), &labels, step, None, 1).unwrap();
         assert_eq!(capped.runs_count(), 1);
         assert!(!capped.evenly_sampled());

@@ -6,6 +6,7 @@
 //! as it was.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::values::{DType, Erased, Num, NumError};
 
@@ -342,9 +343,20 @@ thread_local! {
     static WARNINGS: std::cell::RefCell<Vec<Warning>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Whether warnings are held: in a program of the Rust API alone no one
+/// takes them, and they would pile up.
+static TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// Hold warnings from now on: the caller takes them (`take_warnings`).
+pub fn hold_warnings() {
+    TAKEN.store(true, Ordering::Relaxed);
+}
+
 /// Hold a warning for the bindings to issue once the call returns.
 pub fn warn(warning: Warning) {
-    WARNINGS.with(|w| w.borrow_mut().push(warning));
+    if TAKEN.load(Ordering::Relaxed) {
+        WARNINGS.with(|w| w.borrow_mut().push(warning));
+    }
 }
 
 /// The warnings issued on this thread since the last call, in order.

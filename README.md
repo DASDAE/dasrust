@@ -58,7 +58,7 @@ for patch in last.chunk(time=60):
     print(patch.data.std())
 ```
 
-Records added at the end of a miniSEED file since then don't disturb the reading, and are there after the next `update()`. Records that come late, before others of their trace, can change what a trace is: where it can't be found, the error says to update. A last record that is only half written is left out, with a warning.
+Records added at the end of a miniSEED file since then don't disturb the reading, and are there after the next `update()`. Where they change which stations are of one length in a file of several, or come late, before others of their trace, a patch may no longer be there: the error says to update. A last record that is only half written is left out, with a warning.
 
 Good to know:
 

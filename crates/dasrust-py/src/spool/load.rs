@@ -184,6 +184,13 @@ fn own_keys(rel: &Relation, i: usize) -> bool {
         && kernels::own_keys(format.value(i), version.value(i))
 }
 
+/// Whether dascore scanned row `i`, of a format whose kernel has keys of its
+/// own, as for a client or under a stated snap: only its reader finds the key.
+fn dascores(rel: &Relation, i: usize) -> bool {
+    let of = (&rel.rows.source_format, &rel.rows.source_patch_key);
+    own_keys(rel, i) && !grows(text_at(of.0, i), text_at(of.1, i))
+}
+
 /// A file row read with read hints: natively where a kernel reads it and
 /// the backend reads none its own way, or could not, else through dascore's
 /// resolver, lazily where the reader leaves one stored window, the engine
@@ -197,7 +204,8 @@ fn read<'py>(
     trim: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let own = super::backend::reads_its_own_way(py)?;
-    if (!own || own_keys(rel, i))
+    if !dascores(rel, i)
+        && (!own || own_keys(rel, i))
         && let Some(patch) = native(py, s, dir, rel, i, trim)?
     {
         let Some(last) = last_time(rel, i) else {
@@ -209,14 +217,9 @@ fn read<'py>(
     }
     let row = row_dict(py, rel, i)?;
     let resolver = s.resolver(py, dir)?;
-    // a patch dascore scanned, of a format whose kernel has keys of its own,
-    // is under dascore's key
-    let r = &rel.rows;
-    let of = (&r.source_format, &r.source_patch_key);
-    let theirs = own_keys(rel, i) && !grows(text_at(of.0, i), text_at(of.1, i));
     let resolve = || {
         let resolve = || resolver.call_method("resolve", (&row,), Some(trim));
-        match theirs {
+        match dascores(rel, i) {
             true => resolve(),
             false => crate::io::provider::natively(py, resolve),
         }
@@ -360,12 +363,8 @@ fn native<'py>(
             let Some((patch, found)) = read else {
                 return Ok(None);
             };
-            // (of a file that has grown, the read says more than its row)
-            match &row {
-                Some(row) if row.unchanged(py)? => {
-                    made::learn(py, &s.runs, row, (&patch, &found), trim)?;
-                }
-                _ => {}
+            if let Some(row) = &row {
+                made::learn(py, &s.runs, row, (&patch, &found), trim)?;
             }
             patch
         }

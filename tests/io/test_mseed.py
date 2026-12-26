@@ -19,6 +19,7 @@ import shutil
 import struct
 import sys
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from time import sleep
 
@@ -1435,20 +1436,22 @@ class TestKeys:
             np.testing.assert_array_equal(patch.data, held)
         assert [p.shape[1] for p in spool.update()] == [600, 1200, 1200, 600]
 
-    def test_pieces_unsnapped(self, tmp_path):
-        """A file read under another snap, which dascore scans, is read by its
-        keys, the pieces of a recording too.
+    @pytest.mark.parametrize("how", ["snap", "client"])
+    def test_pieces_dascore_scans(self, tmp_path, how):
+        """A file dascore scans, under another snap or for a client, is read
+        by its keys, the pieces of a recording too.
         """
         later = START + 9_000_000_000
         raw = trace(100, "int32", 0) + trace(100, "int32", 1, start=later)
-        path = write(tmp_path / "x.mseed", raw)
-        for spool in (
-            dasrust.spool(path, snap=False),
-            dasrust.spool(tmp_path, snap=False),
-        ):
-            for k, patch in enumerate(spool.update(progress=None)):
-                np.testing.assert_array_equal(patch.data, [samples("int32", 100, k)])
-            assert k == 1
+        write(tmp_path / "x.mseed", raw)
+        if how == "snap":
+            spool = dasrust.spool(tmp_path, snap=False).update(progress=None)
+        else:
+            with ThreadPoolExecutor(1) as client:
+                spool = dasrust.spool(tmp_path).update(progress=None, client=client)
+        first, second = spool
+        np.testing.assert_array_equal(first.data, [samples("int32", 100, 0)])
+        np.testing.assert_array_equal(second.data, [samples("int32", 100, 1)])
 
     @pytest.mark.parametrize(
         "written",

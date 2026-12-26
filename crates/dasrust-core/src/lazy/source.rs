@@ -19,9 +19,10 @@ pub struct Stat {
 
 /// Whether records may be added to the file of a patch of this format and
 /// key, which leave the patch there by that key: the MiniSEED kernel's keys
-/// state a sample type after an `@`, and dascore's, which count samples, none.
+/// end in a digest, dascore's in the count of samples.
 pub fn grows(format: &str, key: &str) -> bool {
-    format.eq_ignore_ascii_case("MSEED") && key.contains('@')
+    format.eq_ignore_ascii_case("MSEED")
+        && key.rsplit(':').next().is_some_and(|end| end.len() == 16)
 }
 
 /// Whether such a patch's file, of the stat `then` when it was read, may
@@ -333,11 +334,11 @@ mod tests {
     #[test]
     fn only_a_patch_under_the_kernels_key_outlasts_records_added() {
         let stat = |size| Stat { mtime_ns: 0, size };
-        let ours = "v2:XX..HHZ:0:100:i@10000000/1:5b1c0e";
+        let ours = "v2:XX..HHZ:0:100:i@10000000/1:5b1c0e5b1c0e5b1c";
         let key = |key| grown(("MSEED", key), stat(1), stat(2));
         // dascore's count samples, so another patch may come to have one
         assert_eq!(
-            [ours, "v2:XX..HHZ:0:100:600", ""].map(key),
+            [ours, "v2:XX.@0.HHZ:0:100:600", ""].map(key),
             [true, false, false]
         );
         assert!(!grown(("MSEED", ours), stat(2), stat(1)));

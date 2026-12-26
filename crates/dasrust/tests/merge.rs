@@ -194,6 +194,13 @@ fn a_step_of_one_label_keeps_no_patches_apart() {
     let other = array(&[1i64], &[1], None).unwrap();
     let out = merge(&parts([one(1), twice, other]), "time").unwrap();
     assert_eq!(shapes(&out), [[1, 100], [2, 100], [1, 100]]);
+    // as do labels that a float64 does not tell apart
+    let event = |k: i64| range((1 << 53) + k, 4, 1, None).unwrap();
+    let parts = parts([event(0), event(1), event(2)]);
+    assert_eq!(merge(&parts, "time").unwrap().len(), 3);
+    let joined = Spool::new(parts).unwrap();
+    let joined = joined.concatenate("time", &Concatenate::default()).unwrap();
+    assert_eq!(joined.len().unwrap(), 3);
 }
 
 /// The files of one station join after a selection, whatever other stations

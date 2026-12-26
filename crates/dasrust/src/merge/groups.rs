@@ -117,9 +117,11 @@ pub(super) fn lone_labels(rel: &Arc<Relation>, dim: &str) -> Arc<Relation> {
 }
 
 /// What identifies the one label of a range without the range's step; None
-/// for any other coordinate.
+/// for any other coordinate, and for a number of 2**53 or more, which the
+/// ends, as float64, do not tell from the next.
 fn without_step(col: &CoordCol, i: usize, def: &Def) -> Option<Arc<str>> {
-    let label = (col.lo.get(i)).filter(|lo| col.hi.get(i).as_ref() == Some(lo))?;
+    let told = |lo: &Bound| !matches!(lo, Bound::Num(x) if x.abs() >= 2f64.powi(53));
+    let label = (col.lo.get(i)).filter(|lo| col.hi.get(i).as_ref() == Some(lo) && told(lo))?;
     // (a step of 0 is of several labels alike)
     (col.step.get(i)).filter(|step| ![Bound::Num(0.0), Bound::Ticks(0)].contains(step))?;
     let dtype = DType::named(def.dtype.as_deref()?)?;

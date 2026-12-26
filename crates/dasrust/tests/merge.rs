@@ -93,8 +93,8 @@ fn an_overlap_is_kept_once() {
     assert_eq!(samples(&out[0]), expected);
 }
 
-/// The data ids dascore 1.0.0b1 gives these merges, of patches it holds
-/// with `trace`'s data ids.
+/// The data ids dascore gives these merges after 1.0.0b1
+/// (DASDAE/dascore#1880), of patches it holds with `trace`'s data ids.
 #[test]
 fn a_member_a_tenth_of_a_sample_late_moves_onto_the_grid_and_into_the_id() {
     let id = |parts: &[Patch]| {
@@ -106,7 +106,7 @@ fn a_member_a_tenth_of_a_sample_late_moves_onto_the_grid_and_into_the_id() {
     let on = [trace("A", 0, 100), trace("A", 100, 100)];
     assert_eq!(id(&on), Some("7fe520aa12d1cee73f65005753eaaacb".into()));
     let late = [trace("A", 0, 100), trace_at("A", 100, 100, 1_000_000)];
-    assert_eq!(id(&late), Some("f6dbbdf74a6376eb5169a537b10d75d5".into()));
+    assert_eq!(id(&late), Some("07b704738281db32a7faa9ed0740b6e4".into()));
 }
 
 /// A descending distance whose first label is -0.0 merges from 0.0, as

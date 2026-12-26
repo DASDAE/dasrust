@@ -363,10 +363,24 @@ fn labels_in(coord: &Arc<NumericCoord>, start: usize, stop: usize) -> Result<Col
     Ok(index::slice_runs(coord, span)?.labels()?.clone())
 }
 
-/// The id of labelling `dim` with this grid (`_regridded`), its labels
-/// hashed a block at a time, times as nanoseconds whatever unit they count
-/// (`_normalize_array`).
+/// The id of labelling `dim` with this grid (`_regridded`): by the grid's
+/// own id where its labels are whole steps apart, and by the labels where
+/// they are not, as that id then tells which stretch the grid was cut from.
 fn regrid_operation(dim: &str, grid: &Arc<NumericCoord>, units: Json) -> Result<String> {
+    let labels = match grid.runs() {
+        [Run::Exact(g)] if g.den == 1 => Json::str(grid.id()?),
+        _ => Json::List(label_blocks(grid)?),
+    };
+    Ok(ids::regrid_operation(
+        dim,
+        (&grid.dtype.name(), units),
+        labels,
+    ))
+}
+
+/// A grid's labels, hashed a block at a time, times as nanoseconds whatever
+/// unit they count (`_normalize_array`).
+fn label_blocks(grid: &Arc<NumericCoord>) -> Result<Vec<Json>> {
     let hashed = match grid.num_dtype() {
         DType::Time(ty) => DType::Time(TimeTy::ns(ty.delta)),
         other => other.clone(),
@@ -381,12 +395,7 @@ fn regrid_operation(dim: &str, grid: &Arc<NumericCoord>, units: Json) -> Result<
         let labels = labels.ok().flatten().ok_or_else(past_ns)?;
         Ok(ids::label_block(&descr, stop - start, &labels.to_bytes()))
     });
-    let blocks = blocks.into_iter().collect::<Result<Vec<_>>>()?;
-    Ok(ids::regrid_operation(
-        dim,
-        (&grid.dtype.name(), units),
-        blocks,
-    ))
+    blocks.into_iter().collect()
 }
 
 /// Whether attrs name their data, so an operation derives their id.

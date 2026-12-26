@@ -4,136 +4,103 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ## [Unreleased]
 
+dasrust reads, selects and joins recordings of fibre-optic cables and seismic stations. It is written in Rust and is used from Python in place of dascore, or from Rust programs without Python. In 0.0.2:
+
+- **Seismic files are read as they come.** A continuous recording is one patch, whatever its sampling rate. Archives named by day (SDS), unusual station codes and older encodings work, and a trace keeps its station's name.
+- **Live data:** `dc.stream` takes packets as they arrive, hands out windows and writes files.
+- **The Rust API can process and write:** filters, spectra, correlation, resampling and more, as dascore computes them; miniSEED and SAC files; folders with an index.
+- **Windows of large files** come many times faster.
+- **Before you upgrade:** seismic traces lie along `seed_id`, no longer `channel`, and an index of a folder is built again at its first use.
+
 ### Python package
 
-- DASRust needs numpy 2.5 and pandas 3.1, the lowest versions that it is tested with, and pydantic 2.12. With pandas 3.0 it warned of a `ChainedAssignmentError` where there was none, and DASCore 1.0.0b1 can't be imported with an older pydantic.
-- An error of a division by zero says "division by zero", as Python 3.14 does; for floats it said "float division by zero".
-- `dc.stream(source, keep=3600)`: live data as ordinary spools, from patches or messages in DASCore's Arrow format. `windows(time, overlap)` iterates over complete windows as they pass, `spool()` gives all that is kept, and `save(folder)` writes files that `dc.spool` reads. See `docs/streaming.md`.
-- DASCore's Arrow patches (`DASARROW`, files `.arrow` and `.arrows`) are read natively, without pyarrow. A scan reads their metadata alone, and a window of a compressed file decodes only the batches it reaches.
-- A spool's first read leaves a directory index that exists as it stands: under the settings the index records, it scans and writes nothing, and only `update()` does. A directory with no index still gets one on the first read.
-- A directory index made by an earlier version is built again at its first use, in the user's cache where the directory cannot be written. One made by a later version is refused.
-- An update of a read-only archive with nothing changed succeeds, writing nothing, but for `update(retry_unreadable=True)` where files gave no patch: it reads them again and raises, as in DASCore.
-- An update of an index that cannot be written names it: `InvalidIndexError`, "Cannot write the index …/.dasrust_index.sqlite3: attempt to write a readonly database".
-- Fixed: a patch of no samples is read lazily as the empty array it is; the read of its file raised `ParameterError`.
-- Fixed: `Spool.io.to_xarray` refuses a directory's file of labels off the grid from the index, without reading it and giving its `SnapWarning` first, as dascore does (#20).
-- Fixed: a process whose `scan` or `scan_to_df` raised while its progress bar was showing no longer hangs at exit (#19).
-- Fixed: MiniSEED files of rates such as 1/60, 1/3 and 200/3 Hz are read and indexed, whatever their length (#30). The step is the fraction the file states, by factor and multiplier, as the rate or period in floating point stands for it, or as the decimal of a blockette 100's single precision, where it was the decimal of the double, which a grid has no room to count; one such channel made a whole file unreadable, as it does in dascore. A measured rate of many digits is stepped by to within a nanosecond over the trace.
-- The traces of MiniSEED and SAC files are labelled by their SEED ids, as DASCore labels them after 1.0.0b1 (DASDAE/dascore#1867): the dimensions are `seed_id` and `time`, the labels `NET.STA.LOC.CHA`, so a merge keeps stations and components apart. `channel` is the channel code, which was `seed_channel`; it numbered the traces before. The `tag` is empty, and the attrs `mseed_encoding` and `mseed_record_length` are gone. Select a trace by its place with `select(seed_id=(0, 1), samples=True)`, and correlate every pair of three with `correlate(seed_id=[0, 1, 2], samples=True)`, as `correlate` takes no labels of text, nor `None` for all of them. `select(tag="*HHZ")` finds no trace any more, and a spool selects by no code or label: `select(channel="HHZ")`, `station` and `seed_id` raise there, as in DASCore. Select on each patch, `patch.select(channel="HHZ")` or `patch.select(seed_id="*HHZ")`, which is empty where the patch has no such trace, or the files of a directory by name, `select(source_path="*HHZ*")`. An index made before is built again.
-- Fixed: in a directory of files with several stations each, stations could be missing from a merge without a message. It happened to a merge, a selection and a second merge of one directory spool (`chunk`, `select`, `chunk`), where files hold three or more labels along a dimension of text (DASDAE files along `station`, say): only the first and the last label were kept, and the samples of those between were left out. A channel whose label is NaN (a distance not known, say) was left out of such a merge in the same way. Every one is kept now. DASCore 1.0.0b1 leaves them out too.
-- Fixed: a MiniSEED patch whose samples are not read yet is refused where records of another station were added to its file in the meantime, until the spool is updated (#103), and in the Rust API where another file of its size and time took its place. It gave that station's samples under its own label. The `source_patch_key` names its traces by a digest of their ids.
-- Fixed: `select(time=...)` and then `concatenate` along a dimension of text gives the patch, where it raised `CoordError`, "String coordinates do not support range selection."
-- A coordinate of text refuses a number, which equals none of its labels, and a range, with an error that says what selects there, and takes a range open at both ends for every label.
-- Fixed: `get_contents` states the `data_id` that a patch under a hive folder (`station=ANMO/`) has once it is loaded, and `select(data_id=...)` finds the patch by it. Both had the file's, so a selection by the patch's own id found nothing, as in DASCore 1.0.0b1 (DASDAE/dascore#1839).
-- Fixed: a MiniSEED file with records at 0 Hz, as a digitizer's log beside its waveforms, is read without them, with a warning that names their channels. The whole file was refused.
-- A continuous recording in one MiniSEED file is read as one patch (#45). A record goes on the one before it that ends within half a sample of its start, where dascore starts a patch at a record a nanosecond or more off the grid, so that a version 2 file of 30 or 99.98 Hz was about a patch a record. The patch has the first record's start and the rate the file states; where its clock drifts from that rate by more than a fifth of a sample over the file, the step is taken from the first record's start to the last one's end, so that `chunk` joins the files of a recording as before, no sample lost. The components of one digitizer in a file are given one such step. The patches' `source_patch_key` and ids are no longer dascore's. An index made with dascore's MiniSEED reader is scanned again for the native one, and the reverse.
-- Fixed: the channels of a MiniSEED patch share all that it states once. A channel a file holds twice over the same time, as one of overlapping windows of events does, is read as two patches, which `chunk` joins; it was two rows of one, as in dascore, which joined with no other patch of the channel. Stations of integers and of floats are in patches of their own, not in one of doubles, and one that keeps the rate it states is not given the step fitted to another's clock. The attr `mseed_publication_version` is there only where all the patch's records agree. `source_patch_key` names the sample type, and an index made before is built again.
-- Fixed: a directory spool reads MiniSEED files whose names do not end in `.mseed`, `.msd` or `.miniseed`, as those of SDS archives (`XX.ANMO.00.HHZ.D.2023.318`), as `read` does. They went through DASCore's reader: a continuous file of 30 Hz was 18 patches without samples, and is one patch. The `origin_id` and `data_id` of such patches change, and equal those of `read`.
-- Fixed: a MiniSEED 2 file whose station or network code is blank is read without being told its format, whatever the file is called (#29). Its codes are empty.
-- Fixed: a MiniSEED 2 file whose codes are in lower case is read without being told its format, whatever the file is called. `write_mseed` of the Rust API writes such codes, and nothing read the file again: `read` raised `UnknownFiberFormatError`, and an index left the file out. An index made before takes it at `update(retry_unreadable=True)`.
-- Fixed: a MiniSEED 2 file whose codes hold other printable characters, as a station `B-12`, or whose first record has no samples, is read without being told its format, in the Rust API too (#29).
-- Fixed: on Windows, a directory spool's patches and `get_contents` rows carry the `origin_id` and `data_id` that `read`, `scan` and dascore give the same file. The engine hashed each file's verbatim path (`\\?\C:\data\a.h5`) where dascore hashes the path Python resolves (`C:\data\a.h5`, and `\\server\share\a.h5` on a share or a network drive).
-- Fixed: on Windows, paths are spelled as dascore spells them: the `get_contents` of spools added together states each file's path with `/` (`C:/data/a.h5`), and a warning about a file names it with `\`. A `file:///C:/...` source is checked against its file; its read was refused as changed. `update(paths=...)` takes a path under the spool's folder whatever its case.
-- Fixed: spools added together list a spool of one file by the path it was given, as dascore does, and `select(source_path=...)` finds it by that. The file's folder was put before it (`sub/sub/a.h5` for `sub/a.h5`).
-- Fixed: a MiniSEED channel code of one or two letters, or none, is read as the file holds it, `HZ`, `Z` or empty (#69). `source_id` is as before.
-- Fixed: detecting the format of a damaged HDF5 file whose group holds a name with a slash in it no longer panics. Such a file is left to dascore; the Rust API gives an error.
-- A MiniSEED file's samples are read into the array they are loaded as, not into a buffer first (#111). A day of three stations at 100 Hz, 104 MB as int32, took 229 MB while it loaded and takes 105. Other formats that hold an array whole, as compressed HDF5, gain where a file's array is a patch's.
-- Fixed: a new index of a directory of several formats decodes each file once (#53, #104). A file listed after one of another format could be decoded twice; the index was the same.
-- Fixed: `select` takes an empty array of text on a coordinate of numbers, as dascore does, and selects nothing (#90).
-- Fixed: a spool holds, lists and selects a patch whose time is empty and states its step as a `Fraction` (#61). It raised "hash_array does not support object arrays".
-- Fixed: a window that `Spool.chunk` cuts from single samples down a descending dimension holds each sample under its own label, as the Rust API's does (#88). The samples were in the opposite order to the labels, with nothing said, as they are in dascore 1.0.0b1.
-- Fixed: a MiniSEED file with a channel in an encoding dascore does not read is read all the same (#63). The gain-ranged and 24-bit samples of older networks are read too (encodings 12, 13, 14, 16, 30 and 32), and a channel in an encoding that is not, as Steim-3, is left out with a warning that names it. Three such channels made an event file of 565 unreadable.
-- A MiniSEED file is scanned once, not once for each window: what a scan of its records found is held for the 64 files read last, by their size, time and inode, and shared by `read`, `scan` and the patches of a spool (#108). Of a day in a file of 32 MB, 1,000 samples took 118 ms and read the file twice, and take 0.6 ms and read 2.6 kB. No file is kept open. A file written in the last few seconds is scanned each time, as before, and so is every file on Windows, which does not tell one from another put in its place.
-- A result of zero may have either sign under the dasrust backend, in the largest and smallest of windows and in the approximate `hampel_filter`. Tapered or muted data took dascore's path for its sake: the largest of windows of 50 samples over 20 traces of 200,000, the first 100 muted, took 171 ms and takes 8.
-- A trace of samples below 1e-30 in float32 no longer sends the whole array to dascore's kernels: a detrend of 20 traces with one of 1e-33 took 13.6 ms and takes 1.9. Such samples lose accuracy, as do those below 1e-19 in `correlate`.
-- pint reads the units in the Python package, as in dascore, whatever its release and whatever is defined in dascore's registry. A table of dasrust's own answered before, behind a check of the registry. A `set_units` takes 9 µs instead of 3, a `convert_units` 34 instead of 11, and 1,000 unit strings never seen before 0.39 s instead of 0.013, each no more than in dascore. Indexing and listing 300 files take as long as before, merging them 8.2 ms instead of 6.2.
-- Fixed: a process forked while the engine's threads started, at the first parallel work of its parent, could hang at its own. The engine now waits until they have started, once in a process: 0.1 ms for 24 threads.
-- Removed: `integer_wrapping()` and `set_integer_wrapping()`, which turned numpy's wrong values on again where whole numbers get too large for their type. The error says what to do instead: "add overflows int8; convert the coordinate, with its units, to int64 first".
-- A warning about a file that a native reader reads comes from your own line that reads it, no longer as if from a line of DASCore's source. Its class and text are the same. A warnings filter on a DASCore module (`module="dascore.io.segy.utils"`) no longer catches it: filter by `message` or `category`.
-- An index is built again, with a warning, when it is opened under other reading settings: `native_readers(False)` is now one, as `snap` and `max_shift` are, and so is another dascore than the release dasrust is written against. The scan and its warning come when the spool is first read, not when it is opened; spools already open keep their patches until then. A folder used both ways is scanned whole at each change; `dasrust.spool(folder, index=...)` keeps an index for one of them elsewhere.
-- A single long channel (65,536 samples or more) is filtered, integrated and detrended in the thread that asks, which waited for one of the engine's threads to wake. For 100,000 float64 samples after a pause, in the Rust API, `pass_filter` takes 1.2 ms where it took 1.5, and `integrate` 0.30 where it took 0.43.
-- On `lazy[dasrust]`, the patches of a spool of files, `pass_filter`, `detrend`, `taper`, `decimate`, `normalize` and other common steps on whole numbers, as most miniSEED files hold, wait until the data are asked for, as those on floats do. They read and computed at the call (#72). `docs/deviations.md` says which wait.
-- Files that state units are read as quickly as in 0.0.1 again: pint no longer hashes the same units again for each file. A merge of 400 files took 5.3 ms and takes 2.8 ms.
+What you may have to change:
+
+- The traces of miniSEED and SAC files lie along `seed_id`, with labels `NET.STA.LOC.CHA`, as in DASCore after 1.0.0b1 ([DASDAE/dascore#1867](https://github.com/DASDAE/dascore/pull/1867)). They lay along `channel` and were numbered. `channel` now holds the channel code, which was `seed_channel`.
+- `chunk` keeps the traces of different stations apart. It could join them where they were numbered alike.
+- `spool.select(tag="*HHZ")` finds no trace any more or raises an error, as such patches have no `tag`; the attrs `mseed_encoding` and `mseed_record_length` are gone too. A spool doesn't select by `channel`, `station` or `seed_id` either. Select on the patch, `patch.select(channel="HHZ")`, or the files by name, `spool.select(source_path="*HHZ*")`.
+- `correlate` takes traces along `seed_id` by their places: `patch.correlate(seed_id=[0, 1], samples=True)`.
+- The index of a folder is built again at its first use, in your cache where the folder can't be written. A program that still has 0.0.1 can't use it afterwards.
+- An index is also built again, with a warning, when its spool is first read under `native_readers(False)`, back again, or with another dascore, as it is for another `snap`. `dc.spool(folder, index=...)` keeps a second one elsewhere.
+- numpy 2.5, pandas 3.1 and pydantic 2.12 are the lowest versions.
+- `integer_wrapping()` and `set_integer_wrapping()` are gone. Whole numbers too large for their type are an error, which says how to convert them.
+- A coordinate of text refuses a number, which it ignored. The error says what selects there.
+- A warning about a file points to your line that reads it. A filter by `module="dascore..."` no longer catches it: filter by `message` or `category`.
+- The `source_patch_key`, `origin_id` and `data_id` of patches from miniSEED files change, and on Windows the ids of all files. Don't compare them with those stored under 0.0.1.
+- On the lazy dasrust backend float32 samples below 1e-30 lose accuracy (below 1e-19 in `correlate`), and a result of zero can have either sign.
+
+New:
+
+- `dc.stream(source, keep=3600)` keeps the last hour of live data: `windows(time, overlap)` gives complete windows as they pass, `spool()` all that is kept, and `save(folder)` writes files that `dc.spool` reads. See [`docs/streaming.md`](https://github.com/DASDAE/dasrust/blob/main/docs/streaming.md).
+- DASCore's Arrow files (`.arrow`, `.arrows`) are read without pyarrow.
+- On the lazy backend, filters and other common steps on whole numbers wait until the data are used, as those on floats did ([#72]).
+
+Repaired, in miniSEED files:
+
+- A continuous recording is one patch at any rate ([#45]). One of 30 or 99.98 Hz came in many pieces. Where the clock drifted by more than a fifth of a sample, the step is fitted to the recording, and `sample_rate` keeps the stated rate.
+- Rates such as 1/3, 1/60 and 200/3 Hz are read ([#30]).
+- A folder's files are read whatever their names, as in SDS archives (`XX.ANMO.00.HHZ.D.2023.318`). They needed another package, or came in pieces.
+- Files whose station or network codes are blank, in lower case or hold a hyphen, or whose first record holds no samples, are recognised without being told the format ([#29]). `update(retry_unreadable=True)` takes them into an old index.
+- Channel codes of one or two letters are read as they are ([#69]).
+- One channel in an unknown encoding no longer costs the whole file ([#63]). It is left out with a warning, as are a digitizer's log records at 0 Hz. Encodings 12, 13, 14, 16, 30 and 32 can be read.
+- A channel that a file holds twice over the same time is two patches, which `chunk` joins. Stations of integers and of floats are in patches of their own.
+- Files that had records added since the folder was indexed are refused until `update()`, and no longer give another station's samples ([#103]).
+
+Repaired, elsewhere:
+
+- Stations or channels could be missing after `chunk`, `select` and `chunk` again on files with three or more labels of text, or the merge failed. All are kept, also a channel whose distance is NaN.
+- Where `chunk` joins single samples along a descending dimension, they match their labels ([#88]). They were in the opposite order.
+- `select(time=...)` and then `concatenate` along a dimension of text works. It raised a `CoordError`.
+- `get_contents` states the `data_id` that a patch in a folder such as `station=ANMO/` has, and `select(data_id=...)` finds it.
+- A file's patch without samples can be read. `select` with an empty array of text on numbers gives nothing instead of an error ([#90]), and a spool holds a patch whose time is empty and has a step that is a fraction ([#61]).
+- A program no longer hangs where `scan` fails under a progress bar ([#19]), or where a process is forked while the engine starts.
+- Finding the format of a damaged HDF5 file no longer panics.
+- `Spool.io.to_xarray` refuses unevenly spaced samples of a folder without reading the file first ([#20]).
+- Spools added together list a file by the path you gave. On Windows, paths are spelled as dascore spells them.
+
+Faster, with less memory:
+
+- Windows of a miniSEED file that has not just been written: 0.8 ms in place of 15 for 10 minutes out of a day of three channels at 100 Hz ([#108]). On Windows as before.
+- Loading samples of miniSEED takes little more memory than the samples, a peak of 33 MiB in place of 57 for a channel of that day ([#111]).
 
 ### Rust API
 
-- `Stream`: a buffer of live data, which threads push packets into and which hands out what it holds as a spool, its complete windows (`windows`) and all that comes in, a batch for each file (`batches`).
-- `read`, `read_bytes`, `scan` and `get_format` read DASCore's Arrow patches, one patch in an Arrow IPC stream or file, compressed ones too. `read_bytes` copies no samples of a message that holds numbers in one uncompressed batch.
-- The names of the traces of miniSEED and SAC files are those of the Python package: `seed_id`, with `channel` the code (`seed_channel` before). `write_mseed` and `write_sac` take `(seed_id, time)`.
-- `Patch::write_mseed` and `Spool::write_mseed`: miniSEED 2 or 3, read back as it was given. The labels of a few minutes of a clock that drifted can come back up to a fifth of a sample off.
-- `Patch::write_sac` and `write_sac_files`: SAC 6 or 7, a file a channel.
-- `Merge::length`, with `overlap` and `keep_partial`: `Spool::merge_with` cuts what it joins into windows, as `chunk(time=60, overlap=2)` does.
-- `Merge::group` takes the name of a text coordinate too, as a miniSEED patch's `station`: members merge where they hold the same labels in the same order, so stations that start together merge in one call, no sample lost (#41). The Python package's `chunk(group=...)` takes attrs, as dascore's does.
-- `Merge::max_drift`, off unless set: members join only where one even grid over the whole merged patch moves no label by more than that many steps, where dascore's rule judges each seam alone and joins steps up to 5 % apart, labels any distance off (#75).
-- `Merge::conflict`: `Conflict::Drop` and `Conflict::KeepFirst` merge members whose attrs or coordinates disagree, as dascore's policies do, where 0.0.1 refused them (`Error::NeedsDascore`). Data in several units are still declined.
-- `Error::Unwritable`: samples, times and codes a format does not hold are refused, never dropped or rounded unless asked (`round_times`, `round_samples`), but for times within a hundredth of a step, or a microsecond where that is more. Other coordinates, units and attrs are not written.
-- Directory spools, with the `index` feature (`features = ["index"]`, not a default): `Spool::open(dir)` and `open_with(dir, &Open)` open the Rust API's index of the directory as it stands, or build one where there is none, and `Spool::update()` brings it up to date. An open writes nothing to an index that exists, whatever `Open` asks, save to bring one of an older version up to this one. An update is refused where another has scanned the index again under another decode since the open. Python and the Rust API each keep an index of their own in the folder: a folder used from both is scanned once by each, and each needs its own `update()`: files that the other's found are not seen. They select, merge and load as memory spools do; `skipped()` lists the files that give no member, and why.
-- A directory spool's patch is made from its row of the index: its file is opened when its samples are used, and before that only the first file of each distinct set of text labels (and a second of each kind, where files hold one patch each), also where the directory was moved since it was indexed. The windows cut from one file open it once. A file changed since it was indexed is refused when its samples are used, with an error that names `update()`.
-- `Open`, `Decode`, `Skipped`, `Error::Decode`, `Kind::InvalidSpool` and `INDEX_VERSION`.
-- The members of a directory spool that one file holds, as the windows `merge_with` cuts from it, share one scan of its headers: the 64 files read last are kept open where they had not changed for three seconds, and one that changed is scanned again.
-- Fixed: a miniSEED file rewritten at the same size within a tick of the file system's clock after it was read gave the labels of the old file with the samples of the new one (#124). A file changed in the last three seconds is now scanned again for each read and each load.
-- `Open::index_path`: the file a directory's index is kept in, as `index=` of the Python package's `spool`, for a shared archive that cannot be written. Each library needs a file of its own.
-- Fixed: a program that uses the Rust API alone kept the warnings that the engine holds for the Python package, some hundred bytes each, which no one read. The crate's docs say what is not said, and where to look (#98).
-- `iter` and `load_all` skip a missing member (`Kind::MissingPatch`), as dascore's iteration skips a `MissingPatchError`, but with no warning where dascore warns "Skipping patch at index k (see #583): …": one a selection left with no sample, and one whose file, rewritten since the index was updated, no longer holds its patch. `get` gives `Kind::MissingPatch` for it. A file that is gone (`Error::Io`, naming it), is of another format now, or holds several patches where the index recorded one (`Error::Declined`, saying so) is an error they do not skip.
-- `Query::Labels` selects the labels equal to one of an array, or those where a mask of bools is true, and `Samples::Positions` the samples at any of these positions, as dascore's `select` reads arrays. `Samples` is no longer `Copy`.
-- `Merge::align`, off unless set: windows start at whole multiples of the distance between them, along times counted from 1970-01-01 UTC, so records with gaps, or that start at other times, are cut into the same windows.
-- `Spool::concatenate(dim, &Concatenate)`: the members end to end along a dimension, as dascore's `concatenate(dim=None)`, `count` of them to an output: the traces of many stations over the same times in one patch, along `seed_id`. Data of several dtypes are promoted.
-- `Patch::whiten`: dascore's spectral whitening, over a band and with a smoothed amplitude and a water level. A dead trace, or one with a sample missing, is NaN and changes no other.
-- `Correlate::max_lag`: the lags to a largest one alone are computed and held, in less time and memory than all of them.
-- `Patch::pass_filter`: dascore's Butterworth filter along a dimension, its limits plain numbers or numbers of units, its sections designed in Rust.
-- `Patch::notch_filter`: dascore's notch at a frequency along one or more dimensions.
-- `Patch::detrend`, `demean`, `standardize`, `normalize`, `taper`, `differentiate` and `integrate`: dascore's methods of those names, samples missing (NaN) included.
-- `Patch::decimate`, `interpolate` and `resample`: dascore's methods of those names, `interpolate` linear only, and `resample` with no window. They keep what dascore rounds: the fractions of a nanosecond of a step, the period asked for on long records, times past float64's precision, and float32 samples in the recursive filter (`docs/deviations.md`).
-- `Patch::hilbert`, `envelope`, `stalta`, `dft` and `idft`: dascore's methods of those names, `dft` with dascore's `output="FFT"` only.
-- `Data` and `Patch` hold complex samples, viewed as `Complex<f32>` or `Complex<f64>`, which the crate re-exports. `Element` covers them, so it no longer implies `ArrowNativeType`: name that bound beside it where it is needed.
-- `read`, `scan` and directory spools give a continuous recording in one miniSEED file as one patch, as the Python package does (#45). `Spool::write_mseed` refuses members of one source that touch to less than half a step but more than a hundredth, which would be read back as one patch off their times, unless `round_times` is set.
-- Fixed: a miniSEED 2 file whose station or network code is blank reads, whatever its name; `read` said that no reader claims it (#29).
-- Fixed: a miniSEED channel code of one or two letters, or none, is read as the file holds it, as in the Python package, and written.
-- Fixed: `Error::Declined` reads as a sentence where a native reader declines a file over one of the engine's refusals (#31). The engine's message is filled, as for a miniSEED 3 file whose time grid passes the `datetime64[ns]` range; it showed the message's template and arguments. An AP Sensing file whose positions lie further apart than their integer type holds is declined for `positions whose span wraps`; it showed the refusal's Rust debug form.
-- `Patch::stft` and `istft`: dascore's methods of those names, for real data along one dimension.
-- `Patch::correlate`: dascore's method of that name, with sources among the patch's own traces.
-- `Patch::dispersion_phase_shift`, with `PhaseShift` and `Direction`: dascore's image of phase velocity and frequency of a line of traces, in 0.025 s on one thread where dascore takes 0.33 s (500 traces of 1500 samples, 400 velocities, 98 frequencies). It also images waves that travel the other way, or either, and its attrs `line_length` and `line_spacing` tell which wavelengths the line can hold, `coherence` whether its values are how well the traces agree.
-- Fixed: `whiten` and `correlate` no longer abort where memory runs out as they gather traces: the room they ask for before they begin includes what each thread gathers of the traces and writes back.
-- Fixed: a damaged record in a merged patch raises `Error::Declined`, naming the file and what is wrong in it. The error said that dascore reads a part of the array, where a later read of the same file had succeeded.
-- Fixed: merging, loading and reading the merged patch of a recording of many pieces took time with the square of their number. 100,000 miniSEED records of one channel merge and load in seconds.
-- Fixed: a `Spool` of patches read from files no longer keeps every member's samples once they are used. A spool keeps nothing that a member reads, joins or computes: the patch that `get` or `iter` hands out does. Keep the patch to use it twice, or make a spool of `load_all()`'s patches to keep them all. Members in memory are shared as before.
-- `array`, `times` and `durations`: the coordinate of an array's labels, evenly spaced ones of one dimension held as their grid (#35).
-- `same_coords`: whether two coordinate managers are equal, as dascore's `==` compares them (#35).
-- `set_threads`: the size of the engine's pool, set before it starts (#35).
-- `read_bytes(name, bytes)`: the patches of a file whose bytes are in memory, as in a web page, where there is no file to open. It reads every format `read` does, and its samples are loaded.
-- A miniSEED file's samples are held once while they are loaded, not twice (#111).
-- Fixed: `Spool::new` takes a patch whose time is empty and states its step as a fraction (#61).
-- Changed: `write_mseed` states the rate a patch's recorder stated, its `sample_rate`, where the clock drifted from it by less than 200 parts in a million, rather than the rate fitted to the drift (#102). Recordings of one instrument stay at one rate. Each record starts at its time, and holds no sample more than a fifth of a step off by the rate stated; in version 2 the records are shorter than `record_length` where they would not fill it. The order of a spool's members does not matter. A recording long enough for `read` to fit its step is read back as it was, to a microsecond or so, but where another source of the file starts with it, has as many samples and ends within a fifth of a sample of it: `read` gives the two one step, as in a recorder's own file; the labels of a piece of one can be up to a fifth of a sample off in version 3 too, as in version 2.
-- Fixed: `read`, `scan` and directory spools read a miniSEED file with a channel in an encoding dascore does not read, as the Python package does (#63). `Spool::skipped` names a channel left out, and `read` leaves it out without a word. New: `Spool::read(paths)` makes a spool of the patches `read` gives of these files, whose `skipped()` names what was left out of each. `Skipped::undecoded`, and `undecoded` of `Error::Declined`, tell waveforms missing because of their encoding from a log at 0 Hz.
-- Fixed: `read`, `scan` and directory spools take MiniSEED's exact rates, as the Python package does, and `write_mseed` writes them (#30).
-- `Backend::Lazy`, by `Patch::set_backend` or `Spool::set_backend`: the methods of a patch check their arguments and state their result at the call, and compute when its samples are first used, whatever the dtype. `Backend::Memory`, as before, is the default. `Patch::is_pending` and `Data::is_pending` tell what waits, and `Error::Step` names the step that fails.
-- `Patch::computed`: a processing step of a caller's own, computed when the patch's methods are.
-- `Data::in_place` asks only that nothing writes the samples while they are read: during a call on what is made of them, or while a view lives. It asked that nothing write them for as long as any patch made of them lived, which no holder of another library's array can promise.
-- `pass_filter`, `notch_filter`, `decimate`, `detrend` and `normalize(window=)` are faster and hold less memory beside their result, their samples the same bit for bit. The channels of a patch are spread over every thread, where each eight took one: a day of three channels at 100 Hz filters in 0.12 s where it took 0.37 s, on 8 cores. The Python package gains as much, but for `normalize(window=)`, which is dascore's own there.
-- Fixed: on Windows, `read`, `scan` and directory spools give the ids dascore gives, hashed from the path Python resolves, not the verbatim one (`\\?\C:\data\a.h5`).
-- `Patch::update_coords` adds coordinates, puts new ones in place of old and drops them, as dascore's method of that name does; `CoordChange` says which. A dimension's limits (`time_min`, `time_max`, `time_step`) are refused: give its labels.
-- Fixed: `range` spells its units as `array` does, `"meter"` as `m`. An array of times in a patch's history is printed in its own unit, and one of float32 numbers with a float32's digits, as numpy prints them.
-- `correlate` takes 14 % less time on average, in Python too: it transforms its traces at an even length of factors up to 5, where the one SciPy gives may be odd, which took up to 2.5 times as long. `dasrust_core::kernels::spectral::transform_length` gives such a length.
-- `stalta` is faster and holds less memory, its ratios the same: a day at 100 Hz takes 0.08 s and 69 MB, its result, where it took 0.24 s and 345 MB. A window sum or mean at every sample takes a third of the memory. Transforms (`dft`, `envelope`, `whiten`, `correlate`, `stft`) along a few long channels that lie across memory no longer make room for 64. The Python package gains as much.
-- `detrend` and `demean` in time of a patch laid out time by channel take less than half the time from 24 channels on, their samples the same bit for bit, and `detrend` holds no copy of its channels: 400,000 samples of 100 channels take 0.15 s, where they took 0.74 s. The Python package gains as much.
-- `dasrust_core::kernels`, for Rust programs that hold a lane of samples: `detect::Stalta::of_squares` (STA/LTA of the squares, `of_squares_apart` with windows that end apart, as the delayed STA/LTA's), `filter::Sections::filter_lane` and `level::detrend` (both in place) take slices, with no array around them.
-- Fixed: `interpolate` and `resample` keep the units of a dimension of numbers, such as `distance` in metres (#28). They were lost, so a later limit with units was refused, and the data units of an integral or a derivative along it came out without the metres. Numbers given to `interpolate` for dates are nanoseconds, and have none, as before.
-- Fixed: a definite integral along a dimension of whole numbers, such as channel numbers, is labelled with their mean, 1.5 for the channels 0 to 3, where it was cut to 1 (#34). The label is a float64 there, and stays an integer where the mean is one. Along times in a unit coarser than nanoseconds it is in nanoseconds where the mean lies between two of them: 1.5 s for 0 to 3 s, where it was cut to 1 s.
-- Fixed: along times in a unit coarser than nanoseconds, a definite integral is labelled with the tick that is their mean. It could be a tick early: for 101 labels a microsecond apart in 2024, the 50th and not the 51st.
-- Fixed: `interpolate` to integers given for dates, their nanoseconds, gives the samples there. The integers were rounded first, to within some 100 ns, which gave other samples where labels lie as close as that.
-- Fixed: a spectrum gets the data type of its samples back with the last inverse (#49). Transformed by `dft` along one dimension after another and inverted, a patch stayed `fourier_transform`; with one of several dimensions inverted, it had the data type of its samples though it still was a spectrum.
-- Fixed: `idft` refuses half of the spectrum of complex samples, as those of `hilbert`, where their number is odd too (#50). It took the frequencies from zero up for the spectrum of real samples and gave wrong samples without a word. `dft` notes that the samples were complex in a new attr, `_dft_complex`. Half of the spectrum of real samples is inverted as before.
-- Changed: on the default backend a patch from a file reads its samples once, at first use, and keeps them as long as it lives; each method read the file again. A loop over a spool still holds one patch at a time, but a list of its patches holds the samples too that methods read of them. A window cut from a patch that has been read is a copy, and holds none of the rest. The lazy backend is as before.
-- Changed: along every dimension but `time`, one merge moves no label by more than a fifth of a step (`max_shift`, #75). It joined steps up to 5 % apart on one grid. Sections of a cable with channels 1 m and 1.04 m apart stay two patches with their own distances; the channel at 1,000 m was labelled 1,019.99 m. Integers follow the same rule. `Merge::max_drift(f64::INFINITY)` gives the old one.
-- Changed: along every dimension but `time`, a `tolerance` bridges a gap of a sample or more only with a `Merge::max_drift` as well, as this moves labels by more than that. Alone it leaves the gap.
-- Fixed: under `Merge::max_drift`, a member that starts a patch of its own only because of that bound no longer repeats a sample that the one before it holds too.
-- Changed: where the filter of `decimate` cannot run, and where one window of `stalta` has units and the other none, the error says what to do, "decimate: time has 20 samples and the filter needs more than 27; use a longer record, or no filter." They named scipy, an option of dascore's and pint's classes.
-- A file of a format that the Rust API does not read, as a `notes.txt` or a table beside the data, says so: "notes.txt was not read: no reader of dasrust's Rust API knows its format. DASCore reads more formats." It said that such a file is undecided, as RSF, which nearly any text may be, might claim it. The error is `Error::Unsupported`; `Error::Undecided` is removed, and an HDF5 file that only DASCore can tell gives `Unsupported` with the reason. Every message of `Error::Unsupported` begins with the file's name.
-- Fixed: `integrate` and `differentiate` along uneven whole numbers past 2**53, such as nanoseconds since 1970 held as integers, take the distances between them as they are, where the labels span less than 2**53 (#121). They were rounded, or zero: ones at three labels with distances of 1 and 2 integrated to 4 or to 0, not 3.
-- Fixed: `idft` of padded spectra that `concatenate` joined along another dimension gives the samples there were (#123). It gave the padding too, 14 samples for 13.
-- Changed: `idft` refuses a spectrum whose frequencies run the other way than `dft` gives them, as one reversed by hand, and says to reverse it (#123). It gave the samples in another order without a word.
-- Fixed: `taper` leaves an end given a length of 0 as it is (#114). It was refused, or set the first sample to zero.
-- Changed: `pass_filter` and `notch_filter` say of a record too short for them how many samples it has, how many the filter needs and what to do: "time has 27 samples, and the filter needs at least 28. Use a longer record or fewer corners, or turn zerophase off." (#114). They named `padlen`, which neither has.
-- Changed: errors no longer name what a Rust program does not have, such as `Patch.snap_coords`, `np.array` or a function inside DASCore. They say what is wrong and what to do about it. `Error::kind` is as it was, but for two: `Kind::Value` for `differentiate` of too few samples along uneven labels (`Kind::Index` before), and `Kind::InvalidSpoolQuery` for any list of labels on a spool's coordinate of numbers or times (`Kind::Parameter` before, unless it held two).
+What you may have to change:
+
+- `Error::Undecided` is gone. A file that the Rust API does not read gives `Error::Unsupported`, which names it, and `get_format` gives `None` for one of no known format.
+- The names of seismic traces are those of the Python package: `seed_id`, and `channel` for the code.
+- `Samples` is no longer `Copy`, as it can hold a list of positions. `Element` no longer implies `ArrowNativeType`, as samples can be complex.
+- Along every dimension but time, a merge moves no label by more than a fifth of a step, unless told otherwise ([#75]). It joined channels 1 m and 1.04 m apart on one grid, 20 m off at the end of a kilometre. `Merge::max_drift(f64::INFINITY)` gives the old rule. To bridge a gap there by `tolerance`, set a `max_drift` too.
+- A spool no longer keeps the samples that its patches have read: the patch does, as long as it lives. Keep the patch to use it twice. Patches in memory are shared as before.
+- The messages of errors are other ones, in words of the Rust API: match on `Error` and `kind()`, not on their text. A list of labels for a spool's coordinate of numbers has the kind `InvalidSpoolQuery`, which was `Parameter`.
+- `range` spells `meter` as `m`.
+
+New:
+
+- **Processing,** each method as dascore's of the same name:
+  - filters and tapers: `pass_filter`, `notch_filter`, `taper`, `whiten`;
+  - levels: `detrend`, `demean`, `standardize`, `normalize`;
+  - sampling: `decimate`, `resample`, `interpolate` (linear);
+  - calculus: `integrate`, `differentiate`;
+  - spectra: `dft`, `idft`, `stft`, `istft`, `hilbert`, `envelope`;
+  - detection and arrays: `stalta`, `correlate` (with `max_lag`), `dispersion_phase_shift`.
+- **Writing:** `write_mseed` (versions 2 and 3) of patches and spools, `write_sac` and `write_sac_files`. Samples, times and codes that a format can't hold are refused, `Error::Unwritable`, unless you ask for rounding; other coordinates and attrs are left out.
+- **Folders,** with the feature `index`: `Spool::open`, `open_with` and `update`; `skipped()` lists the files left out, and why. The index is apart from the Python package's, and each needs its own `update()`. `Open::index_path` keeps it elsewhere.
+- **Live data:** `Stream`, with `windows` and `batches`.
+- **Windows and merges:** `Merge::length`, `overlap` and `keep_partial` cut windows; `align` starts them at the same times in every record; `max_drift` limits how far labels move; `group` also takes a text coordinate such as `station` ([#41]); `Conflict::Drop` and `Conflict::KeepFirst` settle attrs and extra coordinates that disagree. `Spool::concatenate` puts many stations into one patch.
+- **Reading:** `Spool::read(paths)`; `read_bytes` for files in memory, as in a web page; DASCore's Arrow files.
+- **Lazy patches:** under `Backend::Lazy` steps are computed when their samples are used. `is_pending` and `pending_steps` tell what waits, `working_bytes` about how much memory it takes, and `Patch::computed` adds a step of your own.
+- **Selections** by lists and masks: `Query::Labels`, `Samples::Positions`.
+- **Building patches:** `array`, `times`, `durations`, `update_coords` and `same_coords` ([#35]); `set_threads`; complex samples. `Data::in_place` asks that nothing writes your samples only while they are read.
+
+Repaired:
+
+- The miniSEED repairs of the Python package. `Spool::skipped` names what is left out; `read` leaves it out without a word.
+- Joining twice as many pieces of a recording could take four times as long. 100,000 records take seconds now.
+- A miniSEED file overwritten before its samples were loaded could give the new samples under the old labels ([#124]).
+- A damaged record in a merged patch, and a file that a reader declines, are named in the error ([#31]).
+- Ids and paths on Windows are dascore's.
+- A program without Python no longer piles up warnings that nobody reads ([#98]).
 
 ## [0.0.1] - 2026-12-19
 
@@ -161,3 +128,23 @@ The crate `dasrust` reads, selects and holds patches with no Python, giving dasc
 
 [Unreleased]: https://github.com/DASDAE/dasrust/compare/v0.0.1...HEAD
 [0.0.1]: https://github.com/DASDAE/dasrust/releases/tag/v0.0.1
+[#19]: https://github.com/DASDAE/dasrust/issues/19
+[#20]: https://github.com/DASDAE/dasrust/issues/20
+[#29]: https://github.com/DASDAE/dasrust/issues/29
+[#30]: https://github.com/DASDAE/dasrust/issues/30
+[#31]: https://github.com/DASDAE/dasrust/issues/31
+[#35]: https://github.com/DASDAE/dasrust/issues/35
+[#41]: https://github.com/DASDAE/dasrust/issues/41
+[#45]: https://github.com/DASDAE/dasrust/issues/45
+[#61]: https://github.com/DASDAE/dasrust/issues/61
+[#63]: https://github.com/DASDAE/dasrust/issues/63
+[#69]: https://github.com/DASDAE/dasrust/issues/69
+[#72]: https://github.com/DASDAE/dasrust/issues/72
+[#75]: https://github.com/DASDAE/dasrust/issues/75
+[#88]: https://github.com/DASDAE/dasrust/issues/88
+[#90]: https://github.com/DASDAE/dasrust/issues/90
+[#98]: https://github.com/DASDAE/dasrust/issues/98
+[#103]: https://github.com/DASDAE/dasrust/issues/103
+[#108]: https://github.com/DASDAE/dasrust/issues/108
+[#111]: https://github.com/DASDAE/dasrust/issues/111
+[#124]: https://github.com/DASDAE/dasrust/issues/124

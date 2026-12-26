@@ -742,7 +742,10 @@ mod tests {
         };
         let (before, after) = (keys(3), keys(4));
         assert_eq!((before.len(), after.len()), (3, 2));
-        let kept: Vec<_> = before.iter().filter(|(key, _)| after.contains_key(*key)).collect();
+        let kept: Vec<_> = before
+            .iter()
+            .filter(|(key, _)| after.contains_key(*key))
+            .collect();
         assert_eq!(kept.len(), 1);
         assert_eq!((*kept[0].1, after[kept[0].0]), (60, 60));
     }

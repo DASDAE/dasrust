@@ -72,9 +72,10 @@ pub fn spool_load_coords<'py>(
     for name in &names {
         let unknown = rows.unknown(name);
         for i in (0..rows.len()).filter(|&i| unknown[i]) {
-            let def = match reads.coord(&rows, i, name, true).raised(py)? {
-                Some(Coord::Numeric(c)) => Def::of_numeric(&c, limit).raised(py)?,
-                Some(Coord::Text(t)) => Def::of_text(&t),
+            let read = reads.coords(&rows, i, name, true).raised(py)?;
+            let def = match read.as_ref().and_then(|m| m.entry(name)).map(|e| &e.coord) {
+                Some(Coord::Numeric(c)) => Def::of_numeric(c, limit).raised(py)?,
+                Some(Coord::Text(t)) => Def::of_text(t),
                 None => continue,
             };
             kept[i] &= def.len != Some(0);

@@ -200,9 +200,29 @@ impl Def {
 
     /// The coordinate's data id, where the key names its values.
     pub fn data_id(&self) -> Option<&str> {
-        self.key.strip_prefix("fp:")
+        let id = self.key.strip_prefix("fp:")?;
+        Some(id.split_once(CUT).map_or(id, |(own, _)| own))
+    }
+
+    /// The definition where a selection left other labels of it, which `left`
+    /// identifies: a load still goes by the labels of its source.
+    pub fn cut_to(&self, left: &str) -> Def {
+        let own = self.key.split_once(CUT).map_or(&*self.key, |(own, _)| own);
+        Def {
+            key: Arc::from(format!("{own}{CUT}{left}")),
+            ..self.clone()
+        }
+    }
+
+    /// What identifies the labels there are: the key, or what `cut_to` said.
+    pub fn identity(&self) -> Arc<str> {
+        let left = self.key.split_once(CUT).map(|(_, left)| Arc::from(left));
+        left.unwrap_or_else(|| self.key.clone())
     }
 }
+
+/// What stands in a key between a source's labels and those left of them.
+const CUT: &str = " cut to ";
 
 /// The definitions, with their codes by key.
 #[derive(Clone, Debug, Default)]
@@ -364,6 +384,7 @@ mod of_coords {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::relation::codec::tests::numeric;
 
     #[test]
     fn bounds_of_two_families_do_not_compare() {
@@ -420,6 +441,23 @@ mod tests {
             step: Some(Bound::Num(0.4)),
         };
         assert!(floats.exact() && !floats.places());
+    }
+
+    #[test]
+    fn a_cut_definition_names_its_source_and_what_is_left() {
+        let run = numeric(&[(1, 0, &[("x", 0.0, 9.0, 1.0, 10)])]);
+        let whole = Def {
+            key: Arc::from("fp:abc"),
+            ..run.defs.get(0).clone()
+        };
+        assert_eq!(
+            (whole.data_id(), &*whole.identity()),
+            (Some("abc"), "fp:abc")
+        );
+        let cut = whole.cut_to("fp:def");
+        assert_eq!((cut.data_id(), &*cut.identity()), (Some("abc"), "fp:def"));
+        // cut again, it is still one of the source's
+        assert_eq!(cut.cut_to("cut:ghi").key, whole.cut_to("cut:ghi").key);
     }
 
     #[test]

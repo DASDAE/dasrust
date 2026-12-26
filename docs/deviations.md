@@ -747,18 +747,6 @@ A fill of a spool holding times of several kinds (a union of patches timed in nu
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_over_kinds`.
 
-### A plan groups cut patches as they were before the cut
-
-A selection waits until a patch loads, so a spool's rows hold each patch's coordinates as its source has them. dasrust plans a chunk, a concatenation or a fill over a selection by those, as dascore 1.0.0b1 does. dascore after 1.0.0b1 first states the coordinates as the selection cuts them (DASDAE/dascore#1866, `dascore/utils/_cut_coords.py`), so the two differ where patches are unequal before the cut and equal after it, or the other way round (#107):
-
-- dascore joins patches that a selection made alike, and dasrust does not. With two files of ten seconds, of 10 and of 13 channels, `select(channel=(4, 8)).chunk(time=4)` gives five windows in dascore and four in dasrust, which leaves out the incomplete window at the end of each file; `keep_partial=True` gives them. Where such patches overlap in time, a merge holds the overlap twice, once in each output.
-- Patches whose labels differ between equal ends (channels 0, 2, 4, 9 and 0, 3, 5, 9, cut to the inner two) raise `CoordMergeError` in dasrust when their merge is merged again, where dascore keeps them apart.
-- The contents of a plan state a dimension of text, and one with no step, by its ends before the cut, or where a range cut it by the range's, though no label may lie there: times 0.4, 1.1 and 1.5 cut to `(None, 1.3)` end at 1.3, and at 1.1 in dascore. They state no step where the cut leaves labels evenly apart, as those two are, and dascore states 0.7. The patches are dascore's.
-
-No sample comes to a wrong label or time, and patches that differ are not joined. The spool chains leave the ends and the step of times out of the comparison only in the rows of patches that a selection cut from one whose times have no step, once a plan along another dimension than time follows, a new one among them (`_cut_times`). Those patches are compared, and so is every other row.
-
-Test: `tests/core/test_deviations.py::TestPlansOfACut`.
-
 ### Explicit windows' pieces are planned once
 
 dascore's `select` with explicit windows plans its pieces whenever they are first asked for after the source catalog changed, and anew for each view of them (a selection, a sort, a position): a spool of a directory updated after the `select` shows pieces of the new files too, and each view's `source_path` names a plan of its own. dasrust plans the pieces as `select` is called, as it plans a fill, keeping any failure until they are first asked for: an update after the `select` is not seen, and views share the pieces' plan. Following dascore would mean a plan source that re-plans on every change of its parent, which dasrust's plans have nowhere else.
@@ -767,7 +755,7 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_pieces_planned_onc
 
 ### Plans over explicit windows' pieces use their rows' runs and sizes
 
-dascore's pieces keep neither the runs nor the private data sizes of the rows they were cut from, so a plan (chunk, concatenate, fill) or a gap or coverage report over them works from what it reads anew: it reads the labels of a coordinate with holes or no step from the pieces' sources (warning, for files, that planning read them), numbers the windows falling in a hole before leaving them out, finds no sampling interval for a chunk by data size where a patch states no step (`ChunkError`, though a chunk of the patches themselves plans), and states no size for an output of one whole piece. dasrust plans over pieces as over any other plan's outputs, from the runs and sizes of the rows they were cut from. The spool chains leave out plans and reports over pieces, or over a plan of them, along a coordinate with holes, or with no step in a directory, and chunks by data size (`_windows_accident`); they compare the rest. `tests/core/test_explicit_windows.py` compares chunks over pieces of gridded patches.
+dascore's pieces keep neither the runs nor the private data sizes of the rows they were cut from, so a plan (chunk, concatenate, fill) or a gap or coverage report over them works from what it reads anew: it reads the labels of a coordinate with holes or no step from the pieces' sources (warning, for files, that planning read them), numbers the windows falling in a hole before leaving them out, finds no sampling interval for a chunk by data size where a patch states no step (`ChunkError`, though a chunk of the patches themselves plans), and states no size for an output of one whole piece. dasrust plans over pieces as over any other plan's outputs, from the runs and sizes of the rows they were cut from. The spool chains leave out plans and reports over pieces, or over a plan of them, along a coordinate with holes, or with no step in a directory, and chunks by data size (`_windows_accident`); they compare the rest. `tests/core/test_explicit_windows.py` compares chunks over pieces of gridded patches. For the same reason dascore's contents of a range on another coordinate of the pieces, one of two runs, end at the range's end where dasrust's end at the last label in it.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_size_chunk_of_pieces`.
 
@@ -805,11 +793,17 @@ Tests: `tests/core/test_xarray_and_indexer.py::TestSpoolToXarray::test_memory` (
 
 Test: `tests/core/test_chunk_plan.py::TestEdges::test_public_columns`.
 
-### A rider a drop removed states no step
+### A rider a drop removed leaves nothing in the contents
 
-Patches merged with `conflict="drop"` whose rider differs (two time halves of the example patch, `lat` on `distance` of other values in each) hold no `lat` in either; dascore's contents of them drop `lat_min` and `lat_max` but keep `lat_step`, the first patch's step, so they describe a coordinate no patch holds. dasrust's contents state no `lat` column.
+Patches merged with `conflict="drop"` whose rider differs (two time halves of the example patch, `lat` on `distance` of other values in each) hold no `lat` in either. dascore's contents of them keep `lat_step`, the first patch's step, or, where the riders differ only between equal ends, `lat_min` and `lat_max`, as attributes: loading such a patch warns that they collide with the contents' columns. So the contents describe a coordinate no patch holds. dasrust's state no `lat` column.
 
-Test: `tests/core/test_deviations.py::TestPlanContents::test_a_dropped_rider_states_no_step`.
+Test: `tests/core/test_deviations.py::TestPlanContents::test_a_dropped_rider_leaves_nothing`.
+
+### Every output of a chunk along float labels keeps its grid
+
+A chunk along a dimension of evenly spaced floats states each output's own part of the grid, which tells labels that differ in their last digits. Where one output has no step, dascore's others lose theirs, and a later plan compares them by their ends and step alone. So whether it joins two patches may depend on a third one: with it `chunk(channel=None).chunk(time=None)` joins them in dascore, and without it not. dasrust's outputs keep their grids, and those two stay apart in both cases. The generated cases of `tests/core/cut_cases.py` make no second plan after such a chunk.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_chunk_beside_an_output_of_no_step`.
 
 ### A duration attr the merged patches keep is in their contents
 

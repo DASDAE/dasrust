@@ -34,7 +34,8 @@ pub fn over<'a, 'py>(
 }
 
 /// The rows without those a selection emptied, which hold nothing for a
-/// plan along `name` to plan.
+/// plan along `name` to plan, the coordinates it cut on other dimensions
+/// stated as they load; no `name`, and the rows are only left out.
 pub fn unemptied<'a, 'py>(
     py: Python<'py>,
     s: &'a Bound<'py, State>,
@@ -45,6 +46,9 @@ pub fn unemptied<'a, 'py>(
     let mut frames = Frames::new(over, &s.residuals, Reads::new(py, s));
     let told = |n: &str| enveloped(py, s, n).map_err(host);
     frames.unemptied(name, told).raised(py)?;
+    if !name.is_empty() {
+        frames.beside(name).raised(py)?;
+    }
     Ok(frames)
 }
 

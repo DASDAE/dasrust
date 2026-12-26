@@ -148,6 +148,24 @@ impl Bounds {
     }
 }
 
+/// The least and greatest label of a coordinate, and the step of a range.
+#[derive(Clone, Debug)]
+pub struct Envelope {
+    pub lo: Option<Bound>,
+    pub hi: Option<Bound>,
+    pub step: Option<Bound>,
+}
+
+impl Envelope {
+    pub fn of(def: &Def) -> Envelope {
+        Envelope {
+            lo: def.min.clone(),
+            hi: def.max.clone(),
+            step: def.step.clone().filter(|_| def.exact),
+        }
+    }
+}
+
 /// One coordinate name in one family.
 #[derive(Clone, Debug)]
 pub struct CoordCol {
@@ -211,17 +229,36 @@ impl CoordCol {
         Terms::stated(num, den, term(&self.phase)?, term(&self.len)?)
     }
 
+    /// One of its columns of bounds, given others in some rows.
+    fn with<'a>(
+        &self,
+        bounds: &Bounds,
+        rows: impl Iterator<Item = (&'a usize, Option<&'a Bound>)>,
+    ) -> Bounds {
+        let mut out: Vec<Option<Bound>> = (0..self.def.len()).map(|i| bounds.get(i)).collect();
+        for (i, bound) in rows {
+            out[*i] = bound.cloned();
+        }
+        Bounds::of(self.family, out)
+    }
+
     /// Give rows other ends.
-    pub fn restate_ends(&mut self, ends: &[(usize, (Bound, Bound))]) {
-        let column = |b: &Bounds, pick: fn(&(Bound, Bound)) -> &Bound| {
-            let mut out: Vec<Option<Bound>> = (0..self.def.len()).map(|i| b.get(i)).collect();
-            for (i, e) in ends {
-                out[*i] = Some(pick(e).clone());
-            }
-            Bounds::of(self.family, out)
-        };
-        let (lo, hi) = (column(&self.lo, |e| &e.0), column(&self.hi, |e| &e.1));
+    pub fn restate_ends(&mut self, rows: &[(usize, (Bound, Bound))]) {
+        let lo = self.with(&self.lo, rows.iter().map(|(i, e)| (i, Some(&e.0))));
+        let hi = self.with(&self.hi, rows.iter().map(|(i, e)| (i, Some(&e.1))));
         (self.lo, self.hi) = (lo, hi);
+    }
+
+    /// Give rows other envelopes, of the labels left of those their
+    /// definitions describe.
+    pub fn restate(&mut self, rows: &[(usize, Envelope)]) {
+        if rows.is_empty() {
+            return;
+        }
+        let lo = self.with(&self.lo, rows.iter().map(|(i, e)| (i, e.lo.as_ref())));
+        let hi = self.with(&self.hi, rows.iter().map(|(i, e)| (i, e.hi.as_ref())));
+        let step = self.with(&self.step, rows.iter().map(|(i, e)| (i, e.step.as_ref())));
+        (self.lo, self.hi, self.step) = (lo, hi, step);
     }
 
     /// Give rows other definitions, whose labels theirs still describe.

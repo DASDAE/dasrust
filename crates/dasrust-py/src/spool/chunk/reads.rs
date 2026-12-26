@@ -9,9 +9,11 @@ use std::sync::Arc;
 use dasrust_core::assemble::frames::Sources;
 use dasrust_core::coords::Coord;
 use dasrust_core::error::{Error, Result as CoreResult};
+use dasrust_core::manager::CoordManager;
 use dasrust_core::plan::output::Mode;
 use dasrust_core::relation::Relation;
 use dasrust_core::relation::defs::Bound as End;
+use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
@@ -35,18 +37,30 @@ type Files = HashSet<(PathBuf, String)>;
 impl Sources for Reads<'_, '_> {
     type Error = Error;
 
-    fn coord(
+    fn coords(
         &mut self,
         rel: &Relation,
         i: usize,
         name: &str,
         told: bool,
-    ) -> CoreResult<Option<Coord>> {
+    ) -> CoreResult<Option<Arc<CoordManager>>> {
         if told {
             self.names.insert(name.to_string());
             files_read(self.s, rel, i, name, &mut self.files);
         }
-        read_coord(self.py, self.s, rel, i, name).map_err(host)
+        let read = read_coords(self.py, self.s, rel, i, name, false);
+        read.and_then(managed).map_err(host)
+    }
+
+    fn at_hand(&mut self, rel: &Relation, i: usize) -> CoreResult<Option<Arc<CoordManager>>> {
+        if opens(self.s, rel, i) {
+            return Ok(None);
+        }
+        let read = read_coords(self.py, self.s, rel, i, "", true);
+        match read.and_then(managed) {
+            Err(e) if e.is_instance_of::<PyException>(self.py) => Ok(None),
+            read => read.map_err(host),
+        }
     }
 
     fn cut_before(&self, rel: &Relation, name: &str) -> CoreResult<Vec<bool>> {
@@ -84,12 +98,17 @@ pub fn read_coord(
     i: usize,
     name: &str,
 ) -> PyResult<Option<Coord>> {
-    let Some(manager) = read_coords(py, s, rel, i, name, false)? else {
+    let read = managed(read_coords(py, s, rel, i, name, false)?)?;
+    Ok(read.and_then(|m| Some(m.entry(name)?.coord.clone())))
+}
+
+/// The coordinates a manager holds, as the core reads them.
+fn managed(read: Option<Bound<'_, PyAny>>) -> PyResult<Option<Arc<CoordManager>>> {
+    let Some(read) = read else {
         return Ok(None);
     };
-    let manager = manager.cast::<crate::manager::Manager>()?;
-    let found = manager.get().inner.entries.iter().find(|e| e.name == name);
-    Ok(found.map(|e| e.coord.clone()))
+    let manager = read.cast::<crate::manager::Manager>()?;
+    Ok(Some(manager.get().inner.clone()))
 }
 
 /// The coordinates of row `i` holding `name` as it loads, selected as the
@@ -225,6 +244,25 @@ fn files_read(s: &State, rel: &Relation, i: usize, name: &str, out: &mut Files) 
             files_read(part.get(), rows, origin.row, name, out);
         }
         _ => {}
+    }
+}
+
+/// Whether making row `i` reads a file: one of its members, for a plan's
+/// output.
+fn opens(s: &State, rel: &Relation, i: usize) -> bool {
+    let at = || (rel.rows.patch_row.value(i) - 1) as usize;
+    match &s.source {
+        Source::Directory(_) => true,
+        Source::Live(_) => false,
+        Source::Plan(p) => {
+            let mut members = p.plan.members.get(at()).into_iter().flatten();
+            members.any(|m| opens(p.parent.get(), &p.plan.rows, m.row))
+        }
+        Source::Union(u) => {
+            let origin = u.origins[at()];
+            let (part, rows) = &u.parts[origin.part];
+            opens(part.get(), rows, origin.row)
+        }
     }
 }
 

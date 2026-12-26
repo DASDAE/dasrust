@@ -1104,22 +1104,24 @@ class TestConflict:
             _assert_options([two, one], conflict=conflict)
 
     def test_dimensions(self, conflict):
-        """Another dimension that differs is refused by every policy: here
-        the channels a selection by a rider leaves are others in each.
+        """Patches are joined where a selection by a rider leaves the same
+        channels in each, and stay apart under every policy where it leaves
+        others.
         """
-        patches = [
-            _beside(_channels(0, 4), lat=[1, 1, 0, 1]),
-            _beside(_channels(0, 4), lat=[1, 0, 1, 1]),
-        ]
-        later = patches[1].get_coord("time").values + np.timedelta64(100, "ms")
-        patches[1] = patches[1].update_coords(time=later)
-        spool = dasrust.spool(patches).select(lat=(1, 2))
-        with pytest.raises(CoordMergeError, match="no conflict policy") as python:
-            spool.chunk(time=None, conflict=conflict)[0]
-        after = [("merge", "time", {"conflict": conflict})]
-        with pytest.raises(CoordMergeError) as rust:
-            RUST.spool(patches, [({"lat": (1, 2)}, False)], after=after)
-        assert str(rust.value) == str(python.value)
+        for second, count in ([1, 1, 0, 0], 1), ([1, 0, 1, 1], 2):
+            patches = [
+                _beside(_channels(0, 4), lat=[1, 1, 0, 2]),
+                _beside(_channels(0, 4), lat=second),
+            ]
+            later = patches[1].get_coord("time").values + np.timedelta64(100, "ms")
+            patches[1] = patches[1].update_coords(time=later)
+            spool = dasrust.spool(patches).select(lat=(1, 1))
+            python = list(spool.chunk(time=None, conflict=conflict))
+            after = [("merge", "time", {"conflict": conflict})]
+            _, rust, _ = RUST.spool(patches, [({"lat": (1, 1)}, False)], after=after)
+            assert len(python) == len(rust) == count
+            for ours, theirs in zip(rust, python, strict=True):
+                _assert_same(ours, theirs)
 
     def test_cell_edges(self, conflict):
         """The edges of a dimension's cells go with its grid, but one edge

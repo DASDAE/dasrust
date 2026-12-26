@@ -1,0 +1,118 @@
+"""
+Plans over patches that a selection cut along another dimension than the
+plan's. Patches the cut leaves alike are planned together, whatever their
+sources held, and patches it leaves different stay apart. Each test compares
+with dascore.
+"""
+
+import warnings
+
+import dascore
+import numpy as np
+import pytest
+
+from boundary import both
+from core.cut_cases import MS, T0, cut_chain, cut_spool, run_cut_chain
+
+SECOND = 1000 * MS
+K = np.arange(12.0)
+
+# The channels of two patches, with what rides them.
+SOURCES = {
+    # another number of channels, the same where they are cut
+    "longer": ({"channel": K}, {"channel": np.arange(15.0)}),
+    "earlier": ({"channel": K}, {"channel": np.arange(-1.0, 12.0)}),
+    "offset": ({"channel": K}, {"channel": K + 0.5}),
+    # one channel elsewhere, inside the cut and outside of it
+    "inside": ({"channel": K}, {"channel": np.where(K == 5, 5.25, K)}),
+    "outside": ({"channel": K}, {"channel": np.where(K == 10, 10.25, K)}),
+    "single": tuple({"channel": np.arange(n, dtype="f4") / 10} for n in (12, 15)),
+    "text": tuple(
+        {"channel": np.array([f"S{x:02d}" for x in range(n)])} for n in (12, 14)
+    ),
+    # a coordinate beside the channels, equal where it is cut or not
+    "rider": (
+        {"channel": K, "depth": K**2},
+        {"channel": K, "depth": np.where(K > 9, 0, K**2)},
+    ),
+    "riders": (
+        {"channel": K, "depth": K**2},
+        {"channel": K, "depth": np.where(K == 5, 26, K**2)},
+    ),
+    "one rider": ({"channel": K, "depth": K**2}, {"channel": K}),
+}
+SELECTIONS = {
+    "range": lambda x: {"channel": (x[3], x[7])},
+    "samples": lambda x: {"channel": (3, 8), "samples": True},
+    "picked": lambda x: {"channel": np.array([1, 3, 4]), "samples": True},
+    "relative": lambda x: {"channel": (3.0, -4.0), "relative": True},
+    "rider": lambda x: {"depth": (9, 49)},
+}
+PLANS = {
+    "merge": lambda s: s.chunk(time=None),
+    "drop": lambda s: s.chunk(time=None, conflict="drop"),
+    "windows": lambda s: s.chunk(time=4 * SECOND),
+    "merged again": lambda s: s.chunk(time=None).chunk(time=None),
+    "concatenate": lambda s: s.concatenate(time=None),
+    "stack": lambda s: s.concatenate(shot=None),
+    "fill": lambda s: s.fill_gaps(time=5 * SECOND),
+}
+REPORTS = {"gaps": lambda s: s.get_gaps(), "coverage": lambda s: s.get_coverage()}
+
+
+def _spool(dc, source, where, root):
+    """The first of a source's patches, the second a sample over it, and
+    the first again after a gap; ten seconds each.
+    """
+    first, second = SOURCES[source]
+    starts = ((first, 0), (second, 9), (first, 21))
+    patches = [{**x, "time": T0 + (n + np.arange(10)) * SECOND} for x, n in starts]
+    return cut_spool(dc, patches, where, root)
+
+
+def _planned(spool):
+    """What each plan gives, or how it is refused."""
+    # dascore's contents keep ends of a rider it dropped, and it warns of them
+    warnings.filterwarnings("ignore", r"Attr\(s\) depth_max")
+    out = {}
+    for name, plan in {**PLANS, **REPORTS}.items():
+        try:
+            made = plan(spool)
+            if name not in REPORTS:
+                rows = len(made) if name == "drop" else made.get_contents()
+                made = (rows, list(made))
+            out[name] = made
+        except dascore.exceptions.DASCoreError as error:
+            out[name] = (type(error).__name__, str(error))
+    return out
+
+
+class TestPlansOfACut:
+    """Plans go by the coordinates a selection leaves on other dimensions."""
+
+    @pytest.mark.parametrize("where", ["memory", "directory", "union"])
+    @pytest.mark.parametrize("selection", SELECTIONS)
+    @pytest.mark.parametrize("source", SOURCES)
+    def test_planned(self, tmp_path, source, selection, where):
+        """Every verb and report over patches the selection cut."""
+
+        def run(dc):
+            spool = _spool(dc, source, where, tmp_path)
+            labels = SOURCES[source][0]["channel"]
+            return _planned(spool.select(**SELECTIONS[selection](labels)))
+
+        both(run)
+
+    def test_made_alike(self, tmp_path):
+        """Files of 12 and of 15 channels cut to the same five are joined."""
+
+        def run(dc):
+            spool = _spool(dc, "longer", "directory", tmp_path)
+            return [p.shape for p in spool.select(channel=(4, 8)).chunk(time=None)]
+
+        assert both(run).value == [(5, 19), (5, 10)]
+
+    @pytest.mark.parametrize("case", range(90))
+    def test_seeded(self, case, tmp_path):
+        """Random channels, riders and selections, then two plans."""
+        both(run_cut_chain, *cut_chain(case), tmp_path)

@@ -9,7 +9,7 @@ use arrow_array::Array;
 
 use super::along::Read;
 use crate::coords::lattice::Label;
-use crate::relation::{AttrValues, Relation, Resolver, Texts};
+use crate::relation::{AttrValues, Relation, Texts};
 
 /// `np.searchsorted(array, key, side="right")` with numpy's own binary
 /// search, which a block of a non-monotonic array answers as numpy does.
@@ -473,15 +473,10 @@ pub fn structure(rel: &Relation, read: &Read, positions: &[usize]) -> Vec<Vec<Ke
         .iter()
         .map(|&i| {
             let mut key = vec![Key::text(r.dims.is_valid(i).then(|| r.dims.value(i)))];
-            // a plan's output states a definition only by a value identity
-            let output = r.resolver.value(i) == Resolver::Plan as u8;
             for d in &others {
-                let def = rel
-                    .coords_named(d)
-                    .find(|c| c.held(i))
-                    .map(|c| rel.defs.get(c.def.value(i)).key.clone())
-                    .filter(|k| !output || k.starts_with("fp:"));
-                key.push(match def {
+                let mut columns = rel.coords.iter();
+                let column = columns.position(|c| *c.name == **d && c.held(i));
+                key.push(match column.and_then(|c| rel.identity(c, i)) {
                     Some(k) => Key::Str(k),
                     None => Key::Missing,
                 });
@@ -524,7 +519,7 @@ pub fn structure_of(rel: &Relation, name: &str, positions: &[usize]) -> Vec<Vec<
                 }
                 let col = rel.coords_named(d).find(|c| c.held(i));
                 key.push(match col {
-                    Some(c) => Key::Str(rel.defs.get(c.def.value(i)).key.clone()),
+                    Some(c) => Key::Str(rel.defs.get(c.def.value(i)).identity()),
                     None => Key::Missing,
                 });
             }

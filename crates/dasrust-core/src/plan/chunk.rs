@@ -401,15 +401,16 @@ fn plan_as<T: Label>(
         deferred = Some(why.error());
     }
     // police the partitions which produced outputs, the earlier first
+    let row_part = &planner.parts.row_part[..n];
     let police_codes = |c: usize| {
-        let v = police::column_values(rel, &policed[c], name, false);
-        super::cells::factorized(positions.iter().map(|&i| &v[i]))
+        let rows = (&positions[..], row_part);
+        super::cells::factorized(&police::partition_values(rel, &policed[c], name, rows))
     };
     let first_rows: Vec<usize> = (0..n_parts)
         .map(|p| planner.parts.order[planner.parts.starts[p]])
         .collect();
     let firsts: Vec<usize> = first_rows.iter().map(|&k| items[k].pos).collect();
-    let parts = (&planner.parts.row_part[..n], &planned.active[..]);
+    let parts = (row_part, &planned.active[..]);
     let keeps = police::carried(
         rel,
         (name, policed),

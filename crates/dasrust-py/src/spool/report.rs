@@ -248,6 +248,7 @@ fn run<'py>(
     let cands = s.get().engine(py, |v| v.ordered())?;
     let rows = over::presented((rel, cands), &s.get().residuals, dim, s.clone().unbind());
     let mut frames = Frames::new(rows, &s.get().residuals, Reads::new(py, s.get()));
+    frames.beside(dim).raised(py)?;
     frames.cut(dim, false).raised(py)?;
     frames.sources.warn()?;
     let over = frames.over;

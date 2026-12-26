@@ -29,6 +29,8 @@ from boundary import assert_same, both, run, take_ledger
 from core.spool_cases import _step, build_spool, spool_chain
 from core.test_spool_positions import _spool
 
+LIBS = (dascore, dasrust)
+
 
 class TestEmpty:
     """empty() of a 0-d coordinate."""
@@ -774,6 +776,29 @@ class TestPlanAccidents:
             )
         )
 
+    @pytest.mark.parametrize("beside", [False, True])
+    def test_a_chunk_beside_an_output_of_no_step(self, beside):
+        """Whether dascore joins two patches depends on a third."""
+        labels = np.arange(9) * 0.1
+        channels = [np.append(labels[:8], 0.82), labels]
+        if beside:
+            channels.append(np.where(np.arange(9) == 5, 0.52, labels))
+
+        def merged(dc):
+            patches = [
+                dc.Patch(
+                    data=np.zeros((9, 4)),
+                    coords={"channel": x, "time": np.arange(4.0) + 4 * k},
+                    dims=("channel", "time"),
+                )
+                for k, x in enumerate(channels)
+            ]
+            spool = dc.spool(patches).select(channel=(0.15, 0.75))
+            return [p.shape for p in spool.chunk(channel=None).chunk(time=None)]
+
+        assert merged(dasrust) == [(6, 4)] * len(channels)
+        assert merged(dascore) == ([(6, 8), (6, 4)] if beside else [(6, 4)] * 2)
+
 
 class TestPlanSamples:
     """A plan row's sample range restated on its untrimmed coordinate."""
@@ -791,125 +816,6 @@ class TestPlanSamples:
         with pytest.raises(dascore.exceptions.CoordError):
             selected(dascore)
         assert selected(dasrust).get_array("x").tolist() == [125, 126]
-
-
-def _cells(channels, start=0.0):
-    """Ten seconds of these channels at 10 Hz, every sample telling its place."""
-    channels, ticks = np.asarray(channels), np.arange(100) + round(start * 10)
-    return dascore.Patch(
-        data=channels[:, None] * 1000.0 + ticks,
-        coords={"channel": channels, "time": ticks / 10},
-        dims=("channel", "time"),
-    )
-
-
-def _spans(patches):
-    """Each patch's first and last time, its samples checked to be its own."""
-    out = []
-    for patch in patches:
-        channel, time = patch.get_array("channel"), patch.get_array("time")
-        assert np.allclose(patch.data, channel[:, None] * 1000 + time * 10)
-        out.append((round(float(time[0]), 6), round(float(time[-1]), 6)))
-    return out
-
-
-class TestPlansOfACut:
-    """Plans over patches a selection cut, by the coordinates they were cut
-    from (#107).
-    """
-
-    @staticmethod
-    def spools(tmp_path, patches):
-        """A directory of these patches as dascore's spool and as dasrust's."""
-        for number, patch in enumerate(patches):
-            dascore.write(patch, tmp_path / f"{number}.h5", "DASDAE")
-        return [lib.spool(tmp_path).update(progress=None) for lib in (dascore, dasrust)]
-
-    def test_made_alike(self, tmp_path):
-        """Patches of 10 and of 13 channels cut to the same five: dascore
-        joins them, dasrust does not, and drops each one's incomplete window.
-        """
-        patches = [_cells(range(10)), _cells(range(13), start=10)]
-        theirs, ours = (
-            x.select(channel=(4, 8)) for x in self.spools(tmp_path, patches)
-        )
-        assert _spans(theirs.chunk(time=None)) == [(0, 19.9)]
-        assert _spans(ours.chunk(time=None)) == [(0, 9.9), (10, 19.9)]
-        windows = [(0, 3.9), (4, 7.9), (8, 11.9), (12, 15.9), (16, 19.9)]
-        assert _spans(theirs.chunk(time=4)) == windows
-        kept = [(0, 3.9), (4, 7.9), (10, 13.9), (14, 17.9)]
-        assert _spans(ours.chunk(time=4)) == kept
-        every = _spans(ours.chunk(time=4, keep_partial=True))
-        assert every == sorted([*kept, (8, 9.9), (18, 19.9)])
-
-    def test_overlap_held_twice(self, tmp_path):
-        """Where such patches overlap in time, each keeps the overlap."""
-        patches = [_cells(range(10)), _cells(range(13), start=5)]
-        theirs, ours = (
-            x.select(channel=(4, 8)).chunk(time=None)
-            for x in self.spools(tmp_path, patches)
-        )
-        assert _spans(theirs) == [(0, 14.9)]
-        assert _spans(ours) == [(0, 9.9), (5, 14.9)]
-
-    def test_refused_when_merged_again(self, tmp_path):
-        """Labels that differ between equal ends: dascore keeps the patches
-        apart, dasrust refuses to join them.
-        """
-        patches = [_cells([0, 2, 4, 9]), _cells([0, 3, 5, 9], start=10)]
-        theirs, ours = (
-            x.select(channel=(1, -1), relative=True).chunk(time=None).chunk(time=None)
-            for x in self.spools(tmp_path, patches)
-        )
-        assert _spans(theirs) == [(0, 9.9), (10, 19.9)]
-        with pytest.raises(dascore.exceptions.CoordMergeError):
-            list(ours)
-
-    def test_contents(self):
-        """The contents of a plan state the labels there were before the cut,
-        of text and of times with no step; the patches are dascore's.
-        """
-        times = np.array([0.4, 1.1, 1.5])
-        patch = dascore.Patch(
-            data=np.ones((3, 3)),
-            coords={"time": times, "station": ["A", "B", "C"], "x": ("time", times)},
-            dims=("station", "time"),
-        )
-        plans = [
-            lib.spool([patch])
-            .select(x=(1, 1.2))
-            .select(station=(1, None), samples=True)
-            .concatenate(shot=None)
-            for lib in (dascore, dasrust)
-        ]
-        names = ["time_min", "time_max", "station_min"]
-        stated = [list(x.get_contents()[names].iloc[0]) for x in plans]
-        assert stated == [[1.1, 1.1, "B"], [0.4, 1.5, "A"]]
-        theirs, ours = (x[0] for x in plans)
-        for name in ("time", "station"):
-            assert list(ours.get_array(name)) == list(theirs.get_array(name))
-
-    def test_contents_of_a_range(self):
-        """Times with no step that a range cuts: the contents of a plan along
-        another dimension state the range's end and no step, where dascore's
-        state the last label in it and the step of the two left; the patches
-        are dascore's.
-        """
-        patch = dascore.Patch(
-            data=np.ones((3, 1)),
-            coords={"time": np.array([0.4, 1.1, 1.5]), "distance": [0]},
-            dims=("time", "distance"),
-        )
-        for plan in ({"shot": None}, {"distance": None}):
-            plans = [
-                lib.spool([patch]).select(time=(None, 1.3)).concatenate(**plan)
-                for lib in (dascore, dasrust)
-            ]
-            theirs, ours = (x.get_contents().iloc[0] for x in plans)
-            assert (theirs["time_max"], ours["time_max"]) == (1.1, 1.3)
-            assert theirs["time_step"] == pytest.approx(0.7)
-            assert np.isnan(ours["time_step"])
-            assert [list(x[0].get_array("time")) for x in plans] == [[0.4, 1.1]] * 2
 
 
 class TestGlobs:
@@ -1322,21 +1228,28 @@ class TestPast64Bits:
 class TestPlanContents:
     """Contents of chunked spools, which their patches agree on."""
 
-    def test_a_dropped_rider_states_no_step(self):
-        """
-        A dropped rider's `lat_step` stays in dascore's contents, none in dasrust's.
-        """
+    @pytest.mark.parametrize(
+        ("other", "kept"),
+        [
+            (lambda x: x + 10, ["lat_step"]),
+            (lambda x: 10 + (x - 10) ** 2, ["lat_min", "lat_max"]),
+        ],
+        ids=["elsewhere", "between equal ends"],
+    )
+    @pytest.mark.filterwarnings("ignore:Attr.s. lat_max")
+    def test_a_dropped_rider_leaves_nothing(self, other, kept):
+        """A rider no patch holds: dascore's contents state some of it."""
 
         def columns(dc):
             first, second = _split(dc, "time")
-            count = first.shape[0]
-            first = first.update_coords(lat=("distance", np.linspace(10, 11, count)))
-            second = second.update_coords(lat=("distance", np.linspace(20, 21, count)))
+            lat = np.linspace(10, 11, first.shape[0])
+            first = first.update_coords(lat=("distance", lat))
+            second = second.update_coords(lat=("distance", other(lat)))
             merged = dc.spool([first, second]).chunk(time=None, conflict="drop")
             assert "lat" not in merged[0].coords.coord_map
             return [x for x in merged.get_contents().columns if x.startswith("lat")]
 
-        assert [columns(dc) for dc in (dascore, dasrust)] == [["lat_step"], []]
+        assert [columns(dc) for dc in LIBS] == [kept, []]
 
     def test_a_shared_duration_attr_is_stated(self):
         """Merged patches keep a duration attr dascore's contents drop."""

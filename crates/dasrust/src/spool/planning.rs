@@ -12,8 +12,9 @@ use dasrust_core::assemble::over::{self, Collapsing, Over};
 use dasrust_core::catalog::frame;
 use dasrust_core::catalog::replay::{Sel, Selection};
 use dasrust_core::catalog::residual::{Given, Residuals, trimmed_by};
-use dasrust_core::coords::Coord;
 use dasrust_core::coords::build::labelled;
+use dasrust_core::manager::CoordManager;
+use dasrust_core::manager::build::of_coords;
 use dasrust_core::plan::output::Mode;
 use dasrust_core::relation::Relation;
 use dasrust_core::values::Column;
@@ -47,6 +48,7 @@ impl Spool {
         };
         let mut frames = Frames::new(over, &residuals, Members(self.clone()));
         frames.unemptied(dim, |name| self.told(name))?;
+        frames.beside(dim)?;
         Ok(Planning { frames, parent })
     }
 
@@ -101,6 +103,13 @@ impl Spool {
         Ok(trimmed_by(log, &*of.realized()?).contains(name) || of.cut_before(name)?)
     }
 
+    /// Whether making a member reads a file.
+    fn reads(&self) -> bool {
+        let source = &self.0.source;
+        let of = (source.merged().map(|m| m.parent())).or(source.restates());
+        of.map_or(source.reads(), Spool::reads)
+    }
+
     /// Whether a merge is among the spools the rows were made of.
     fn merges(&self) -> bool {
         let source = &self.0.source;
@@ -114,16 +123,34 @@ pub(crate) struct Members(Spool);
 impl Sources for Members {
     type Error = Error;
 
-    fn coord(&mut self, rel: &Relation, i: usize, name: &str, _: bool) -> Result<Option<Coord>> {
+    fn coords(
+        &mut self,
+        rel: &Relation,
+        i: usize,
+        name: &str,
+        _: bool,
+    ) -> Result<Option<Arc<CoordManager>>> {
         let member = match self.0.member(rel, i) {
             // one its read cut to nothing holds no label
             Err(e) if read_empty(&e) => {
-                return Ok(Some(labelled(&Column::f64s(vec![]), None, usize::MAX)?));
+                let none = labelled(&Column::f64s(vec![]), None, usize::MAX)?;
+                let coords = of_coords(vec![(name, None, none)], &[name], usize::MAX)?;
+                return Ok(Some(Arc::new(coords)));
             }
             Err(e) if missing(&e) => return Ok(None),
             member => member?,
         };
-        Ok(member.coords().entry(name).map(|e| e.coord.clone()))
+        Ok(Some(Arc::new(member.coords().clone())))
+    }
+
+    fn at_hand(&mut self, rel: &Relation, i: usize) -> Result<Option<Arc<CoordManager>>> {
+        match self.0.reads() {
+            true => Ok(None),
+            false => {
+                let member = self.0.member(rel, i).ok();
+                Ok(member.map(|p| Arc::new(p.coords().clone())))
+            }
+        }
     }
 
     fn cut_before(&self, rel: &Relation, name: &str) -> Result<Vec<bool>> {

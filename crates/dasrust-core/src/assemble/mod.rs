@@ -5,6 +5,7 @@
 //! member and merge them; what to read and in what order is decided here.
 
 pub mod collapse;
+mod cut_coords;
 pub mod frames;
 pub mod over;
 

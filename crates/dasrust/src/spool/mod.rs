@@ -153,6 +153,11 @@ pub(crate) trait Source: Send + Sync {
         None
     }
 
+    /// Whether making a member reads a file.
+    fn reads(&self) -> bool {
+        false
+    }
+
     /// Whether the rows are a root spool's, which `update` may bring up to
     /// date: patches given, or a directory's; not a merge's or a
     /// restatement's.

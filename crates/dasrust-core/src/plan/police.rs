@@ -1,5 +1,7 @@
 //! Conflicts among the attrs a partition carries (`_carried_columns`).
 
+use std::collections::HashMap;
+
 use arrow_array::Array;
 
 use super::cells::{self, Key};
@@ -27,6 +29,48 @@ pub fn policed(rel: &Relation, cands: &Relation, name: &str) -> Vec<String> {
 pub fn column_values(rel: &Relation, column: &str, dim: &str, framed: bool) -> Vec<Key> {
     cells::envelope_values(rel, column, Some(dim), framed)
         .unwrap_or_else(|| cells::values(rel, column, framed))
+}
+
+/// A policed column's values along `dim`, of the rows at `positions`, each in
+/// the partition `row_part` gives it. A rider a row holds unknown states what
+/// the first of its partition to state it does, as loading compares the
+/// labels, and where none does only that it is held
+/// (`_state_unknown_riders`).
+pub fn partition_values(
+    rel: &Relation,
+    column: &str,
+    dim: &str,
+    (positions, row_part): (&[usize], &[usize]),
+) -> Vec<Key> {
+    let values = column_values(rel, column, dim, false);
+    let mut out: Vec<Key> = positions.iter().map(|&i| values[i].clone()).collect();
+    let name = coordinate_of(column).unwrap_or_default();
+    let blank = (0..out.len()).filter(|&k| out[k] == Key::Missing);
+    let unknown: Vec<usize> = blank
+        .filter(|&k| rel.unknown_at(name, positions[k]))
+        .collect();
+    if unknown.is_empty() || unknown.len() == out.len() {
+        return out;
+    }
+    let mut stated: HashMap<usize, Key> = HashMap::new();
+    for (k, key) in out.iter().enumerate() {
+        if *key != Key::Missing {
+            stated.entry(row_part[k]).or_insert_with(|| key.clone());
+        }
+    }
+    // its dimensions tell a rider that is held from one that is not
+    let dims = |i: usize| {
+        let mut held = rel.coords_named(name).filter(|c| c.held(i));
+        Key::text(held.next().map(|c| c.dims.value(i)))
+    };
+    for k in unknown {
+        out[k] = match stated.get(&row_part[k]) {
+            Some(key) => key.clone(),
+            None if column.ends_with("_min") => dims(positions[k]),
+            None => Key::Missing,
+        };
+    }
+    out
 }
 
 /// The coordinate an envelope column belongs to.
@@ -139,4 +183,27 @@ fn police(
         }
     }
     (raising, keeps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relation::codec::tests::numeric;
+    use crate::relation::strings;
+
+    #[test]
+    fn an_unknown_rider_is_held_and_matches_what_the_others_state() {
+        let x: &[_] = &[("x", 0.0, 9.0, 1.0, 10), ("r", 5.0, 6.0, 1.0, 2)];
+        // rows of two partitions: r unknown beside a stated one; unknown
+        // beside a row without it
+        let mut rel = numeric(&[(1, 0, x), (2, 1, x), (3, 2, x), (4, 3, &x[..1])]);
+        rel.coords[1].dims = strings([Some("y"), Some("y"), Some("y"), None]);
+        rel.forget(1, &[0, 2]);
+        let parts = (&[0, 1, 2, 3][..], &[0, 0, 1, 1][..]);
+        let values = |column: &str| partition_values(&rel, column, "x", parts);
+        let least = values("r_min");
+        assert_eq!(least[..2], [Key::num(5.0), Key::num(5.0)]);
+        assert_eq!(least[2..], [Key::text(Some("y")), Key::Missing]);
+        assert_eq!(values("r_max")[2..], [Key::Missing, Key::Missing]);
+    }
 }

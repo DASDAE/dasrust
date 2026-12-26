@@ -30,6 +30,10 @@ impl Source for Indexed {
         Indexed::patch(self, &Held::of(rows, i), Some((rows, i)))
     }
 
+    fn reads(&self) -> bool {
+        true
+    }
+
     /// A directory row's member as dasrust's Python makes it
     /// (`PatchCatalog.resolve_row`): its file read, the hive pairs its path
     /// states over its attrs, cut to the spool's read hints (but a patch

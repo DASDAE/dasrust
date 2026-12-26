@@ -14,6 +14,7 @@ use crate::catalog::residual::Residuals;
 use crate::coords::Coord;
 use crate::coords::numeric::NumericCoord;
 use crate::error::{Error, Kind, Result as CoreResult};
+use crate::manager::CoordManager;
 use crate::plan::emptied;
 use crate::plan::labels::stepless_rows;
 use crate::plan::unseen::unseen;
@@ -26,16 +27,24 @@ use crate::values::text::py_repr;
 pub trait Sources {
     type Error: From<Error>;
 
-    /// Row `i`'s coordinate `name` as it loads, of no labels where the
-    /// selections leave none; None where its source no longer tells.
-    /// `told` where the plan says it read it.
-    fn coord(
+    /// Row `i`'s coordinates as it loads, at least `name`, of no labels
+    /// where the selections leave none; None where its source no longer
+    /// tells. `told` where the plan says it read them.
+    fn coords(
         &mut self,
         rel: &Relation,
         i: usize,
         name: &str,
         told: bool,
-    ) -> Result<Option<Coord>, Self::Error>;
+    ) -> Result<Option<Arc<CoordManager>>, Self::Error>;
+
+    /// Row `i`'s coordinates as it loads, where no file is read for them;
+    /// None where one is, or where loading refuses the selections.
+    fn at_hand(
+        &mut self,
+        rel: &Relation,
+        i: usize,
+    ) -> Result<Option<Arc<CoordManager>>, Self::Error>;
 
     /// Per row, whether it is the output of a plan made after a selection
     /// cut `name`: one of no step states it as that selection left it
@@ -51,9 +60,10 @@ pub trait Sources {
 pub struct Frames<P, S> {
     pub over: Over<P>,
     pub sources: S,
-    residuals: Residuals,
-    /// Each coordinate read, by the row it was read at and its name.
-    held: HashMap<(usize, String), Option<Coord>>,
+    pub(super) residuals: Residuals,
+    /// What was read of each coordinate, by the row it was read at and its
+    /// name.
+    pub(super) held: HashMap<(usize, String), Option<Arc<CoordManager>>>,
     /// Where it was read for rows holding equal ones.
     alike: HashMap<Vec<Arc<str>>, (usize, String)>,
 }
@@ -91,11 +101,11 @@ impl<P, S: Sources> Frames<P, S> {
             };
             let found = match self.held.get(&first) {
                 Some(found) => found.clone(),
-                None => self.sources.coord(index, at, name, true)?,
+                None => self.sources.coords(index, at, name, true)?,
             };
             self.held.insert(place.clone(), found);
         }
-        Ok(self.held[&place].clone())
+        Ok(named(self.held[&place].as_deref(), name))
     }
 
     /// Leave out the rows the selections emptied, which hold nothing to
@@ -152,7 +162,10 @@ impl<P, S: Sources> Frames<P, S> {
         for (i, unseen) in rows {
             let found = match (unseen, self.over.index_rows[i]) {
                 (true, _) => self.read(i, name)?,
-                (false, Some(at)) => self.sources.coord(&self.over.index, at, name, false)?,
+                (false, Some(at)) => {
+                    let found = self.sources.coords(&self.over.index, at, name, false)?;
+                    named(found.as_deref(), name)
+                }
                 (false, None) => None,
             };
             match found {
@@ -221,10 +234,12 @@ impl<P, S: Sources> Frames<P, S> {
 }
 
 /// The definition of a coordinate as a row loads it, listing its runs, be
-/// it one; the order of its labels is what the index says of its source's,
-/// and an exact grid states itself only where a step cannot.
+/// it one, under the identity the row states; the order of its labels is
+/// what the index says of its source's, and an exact grid states itself only
+/// where a step cannot.
 fn loaded(coord: &NumericCoord, own: &Def) -> CoreResult<Def> {
     let mut def = Def::of_numeric(coord, usize::MAX)?;
+    def.key = own.key.clone();
     if def.runs.is_empty() {
         def.runs.push(RunRow {
             count: def.len.unwrap_or(0),
@@ -266,8 +281,13 @@ fn source(rel: &Relation, i: usize, name: &str, residuals: &Residuals) -> Option
     Some(key)
 }
 
+/// A coordinate among those read of a source.
+fn named(coords: Option<&CoordManager>, name: &str) -> Option<Coord> {
+    Some(coords?.entry(name)?.coord.clone())
+}
+
 /// Whether a coordinate holds no labels.
-fn no_labels(coord: &Coord) -> bool {
+pub(super) fn no_labels(coord: &Coord) -> bool {
     coord.shape().contains(&0)
 }
 
@@ -286,6 +306,7 @@ mod tests {
     use crate::assemble::over::presented;
     use crate::catalog::replay::{Sel, Selection};
     use crate::catalog::residual::Given;
+    use crate::manager::build::of_coords;
     use crate::relation::codec::tests::numeric;
     use crate::relation::defs::Bound;
     use crate::values::Store;
@@ -301,20 +322,25 @@ mod tests {
     impl Sources for Told {
         type Error = Error;
 
-        fn coord(
+        fn coords(
             &mut self,
             _: &Relation,
             i: usize,
             _: &str,
             told: bool,
-        ) -> CoreResult<Option<Coord>> {
+        ) -> CoreResult<Option<Arc<CoordManager>>> {
             self.asked.push((i, told));
             let of = |labels: &Vec<f64>| {
                 let store = Store::from_column(&Column::f64s(labels.clone()), vec![labels.len()]);
                 let coord = NumericCoord::from_labels(Arc::new(store), None)?;
-                Ok(Coord::Numeric(Arc::new(coord)))
+                let held = vec![("x", None, Coord::Numeric(Arc::new(coord)))];
+                of_coords(held, &["x"], usize::MAX).map(Arc::new)
             };
             self.labels.as_ref().map(of).transpose()
+        }
+
+        fn at_hand(&mut self, _: &Relation, _: usize) -> CoreResult<Option<Arc<CoordManager>>> {
+            Ok(None)
         }
 
         fn cut_before(&self, rel: &Relation, _: &str) -> CoreResult<Vec<bool>> {

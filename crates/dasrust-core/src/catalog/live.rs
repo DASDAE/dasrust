@@ -189,7 +189,7 @@ fn data_id<'c>(name: &str, coord: &'c Coord) -> Result<&'c str> {
 }
 
 /// A coordinate's definition, as dascore's index records it.
-fn definition(coord: &Coord, limit: usize) -> Result<Def> {
+pub(crate) fn definition(coord: &Coord, limit: usize) -> Result<Def> {
     match coord {
         Coord::Numeric(c) => Def::of_numeric(c, limit),
         Coord::Text(t) => Ok(Def::of_text(t)),

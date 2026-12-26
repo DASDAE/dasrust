@@ -113,6 +113,13 @@ impl Rows {
 }
 
 impl Relation {
+    /// What identifies the labels row `i` holds in a column of coordinates:
+    /// their values, or a cut's mark; a summary of their ends does not.
+    pub fn identity(&self, column: usize, i: usize) -> Option<Arc<str>> {
+        let key = (self.defs.get(self.coords[column].def.value(i))).identity();
+        (key.starts_with("fp:") || key.starts_with("cut:")).then_some(key)
+    }
+
     pub fn len(&self) -> usize {
         self.rows.patch_row.len()
     }

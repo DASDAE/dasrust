@@ -4,10 +4,11 @@
 //! runs while one is open; every step on the index or the walk's listing
 //! runs detached from the caller (`Host::detached`).
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 
 use crate::error::Category;
 use crate::error::{Error, Kind, Result};
@@ -265,12 +266,26 @@ fn scopes(root: &Path, paths: &[(String, String)], stored: &[Stored]) -> Result<
     Ok(out)
 }
 
+/// Whether another update has written a source since this one began, which
+/// found it stored as of `before`, and saw its file at a later time.
+fn overtaken(conn: &Connection, source: &Source, before: Option<(i64, i64)>) -> Result<bool> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT mtime_ns, size_bytes FROM sources WHERE base_uri = '' AND source_path = ?",
+    )?;
+    let now = stmt.query_row([&source.path], |row| Ok((row.get(0)?, row.get(1)?)));
+    let now: Option<(Option<i64>, Option<i64>)> = now.optional()?;
+    let now = now.and_then(|(mtime, size)| mtime.zip(size));
+    Ok(now != before && now.map(|(mtime, _)| mtime) > source.mtime_ns)
+}
+
 /// Write records with their attr units planned, again where another
 /// writer moved the units in between; with `keep_order`, or where the index
-/// is marked done, keep the order too.
+/// is marked done, keep the order too. One another update has `overtaken`
+/// is left as that wrote it; `before` has the stats stored as this began.
 fn write_records(
     dir: &Directory,
     records: &[Source],
+    before: &HashMap<&str, Option<(i64, i64)>>,
     host: &mut dyn Host,
     keep_order: bool,
 ) -> Result<()> {
@@ -282,7 +297,13 @@ fn write_records(
             .flat_map(|p| &p.attrs);
         let plan = plan_units(attrs, &stored, host)?;
         let wrote = written(dir, host, |c| {
-            let wrote = write::write(c, records, &plan)?;
+            let mut ours = Cow::Borrowed(records);
+            for (k, source) in records.iter().enumerate().rev() {
+                if overtaken(c, source, before.get(&*source.path).copied().flatten())? {
+                    ours.to_mut().remove(k);
+                }
+            }
+            let wrote = write::write(c, &ours, &plan)?;
             // another update may have finished the first since this one began
             if wrote == Wrote::Done && (keep_order || write::is_done(c)?) {
                 order::renumber(c)?;
@@ -387,6 +408,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
         })?;
     }
     if !plan.changed.is_empty() {
+        let before = stored.iter().map(|s| (&*s.path, s.stats)).collect();
         // An established index keeps its order with every batch, as reads
         // see it between them, and so does one another process marked done
         // meanwhile. A first update keeps it once, with its mark: one
@@ -431,7 +453,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
                         // the patch met before a failure wrote those waiting
                         if host.met_a_patch() {
                             for records in waiting {
-                                write_records(dir, &records, host, standing.initial_done)?;
+                                write_records(dir, &records, &before, host, standing.initial_done)?;
                             }
                         }
                         return Err(e);
@@ -452,13 +474,13 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
                     // all but the last of the update's own batches
                     let held = usize::from(own && k + 1 == last);
                     for records in waiting.drain(..waiting.len() - held) {
-                        write_records(dir, &records, host, standing.initial_done)?;
+                        write_records(dir, &records, &before, host, standing.initial_done)?;
                     }
                 }
             }
             host.scanned_all(found)?;
             for records in waiting {
-                write_records(dir, &records, host, standing.initial_done)?;
+                write_records(dir, &records, &before, host, standing.initial_done)?;
             }
             host.wrote_all()
         })();
@@ -733,7 +755,13 @@ mod tests {
 
     /// A host whose first scan waits while another connection's update of
     /// the same index runs whole, and which is stopped at its second.
-    struct Meanwhile<'a>(Option<&'a Directory>, usize);
+    struct Meanwhile<'a>(Option<&'a Directory>, usize, &'a dyn Fn());
+
+    impl<'a> Meanwhile<'a> {
+        fn grown(other: &'a Directory, grow: &'a dyn Fn()) -> Meanwhile<'a> {
+            Meanwhile(Some(other), 0, grow)
+        }
+    }
 
     impl Host for Meanwhile<'_> {
         fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
@@ -747,6 +775,7 @@ mod tests {
         }
         fn scan(&mut self, _: &Path, _: &[Scan]) -> Result<Vec<Source>> {
             if let Some(other) = self.0.take() {
+                (self.2)();
                 let mut host = Counting::new(usize::MAX);
                 update_in(other, &Update::default(), &mut host, 2)?;
             }
@@ -767,6 +796,45 @@ mod tests {
         }
     }
 
+    /// A file grows while its update scans it, and another update lists it
+    /// as it is then: the first, which saw less, leaves that.
+    #[test]
+    fn a_file_another_update_listed_later_stays_so() {
+        let (dir, base) = indexed(2);
+        update_in(&base, &Update::default(), &mut Counting::new(usize::MAX), 2).unwrap();
+        let fresh = Fresh {
+            snap: "null",
+            max_shift: 0.0,
+        };
+        let index = dir.path().join(".index.sqlite3");
+        let other = Directory::open(dir.path(), &index, false, &fresh).unwrap();
+        let file = dir.path().join("f0.x");
+        let write = |raw: &[u8], second: u64| {
+            std::fs::write(&file, raw).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(second);
+            let handle = std::fs::File::options().write(true).open(&file).unwrap();
+            handle.set_modified(at).unwrap();
+        };
+        let sizes = || -> Vec<i64> {
+            let rows = base.read(sync::stored).unwrap();
+            rows.iter().map(|row| row.stats.unwrap().1).collect()
+        };
+        write(b"xx", 4_000_000_000);
+        let grow = || write(b"xxx", 4_000_000_001);
+        update_in(
+            &base,
+            &Update::default(),
+            &mut Meanwhile::grown(&other, &grow),
+            2,
+        )
+        .unwrap();
+        assert_eq!(sizes(), [3, 1]);
+        // an older file put in its place is listed, no other update at work
+        write(b"xxxx", 3_000_000_000);
+        update_in(&base, &Update::default(), &mut Counting::new(usize::MAX), 2).unwrap();
+        assert_eq!(sizes(), [4, 1]);
+    }
+
     #[test]
     fn a_first_update_another_finished_meanwhile_keeps_its_order() {
         let (dir, base) = indexed(5);
@@ -779,7 +847,7 @@ mod tests {
         let stopped = update_in(
             &base,
             &Update::default(),
-            &mut Meanwhile(Some(&other), 0),
+            &mut Meanwhile::grown(&other, &|| ()),
             2,
         );
         assert!(stopped.is_err());

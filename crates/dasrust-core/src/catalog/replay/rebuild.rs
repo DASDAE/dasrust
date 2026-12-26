@@ -73,7 +73,7 @@ fn sized(col: &CoordCol, i: usize, def: &Def, falling: bool) -> Option<Arc<Numer
     if let (Some(g), true) = (def.grid(), ticks) {
         let range = Range {
             start: Some(if g.num < 0 { hi } else { lo }),
-            shape: Some(vec![g.count as usize]),
+            shape: Some(vec![usize::try_from(g.count).ok()?]),
             terms: Some((g.num.into(), g.den.into(), g.phase.into())),
             ..Range::default()
         };

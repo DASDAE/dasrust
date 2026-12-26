@@ -38,11 +38,8 @@ pub(crate) fn joined(
         .collect();
     let numbers: Vec<&Arc<NumericCoord>> = parts.iter().filter_map(|c| c.numeric()).collect();
     if texts.len() == parts.len() {
-        let labels: Vec<&Box<[u8]>> = texts.iter().flat_map(|t| t.values()).collect();
-        let joined = order.iter().map(|&k| labels[k].clone()).collect();
-        return Ok(Coord::Text(Arc::new(StringCoord::of_encoded(
-            joined, shape,
-        ))));
+        let joined = StringCoord::taken(&texts, &order, shape);
+        return Ok(Coord::Text(Arc::new(joined)));
     }
     let columns = (numbers.iter())
         .map(|n| Ok(n.labels()?.clone()))

@@ -111,10 +111,17 @@ impl StringCoord {
         })
     }
 
+    /// The labels at `order` among those of `parts` laid end to end, in an
+    /// array of `shape`.
+    pub fn taken(parts: &[&StringCoord], order: &[usize], shape: Vec<usize>) -> StringCoord {
+        let labels: Vec<&Box<[u8]>> = parts.iter().flat_map(|t| &t.values).collect();
+        StringCoord::of_encoded(order.iter().map(|&k| labels[k].clone()).collect(), shape)
+    }
+
     /// Labels, each as `encoded` writes it, in an array of `shape` as wide
     /// as the longest and at least one character, so equal labels have one
     /// id however they were stored.
-    pub fn of_encoded(values: Vec<Box<[u8]>>, shape: Vec<usize>) -> StringCoord {
+    fn of_encoded(values: Vec<Box<[u8]>>, shape: Vec<usize>) -> StringCoord {
         let longest = values.iter().map(|v| points(v).count()).max();
         let width = longest.unwrap_or(0).max(1);
         let mut bytes = Vec::with_capacity(values.len() * width * 4);

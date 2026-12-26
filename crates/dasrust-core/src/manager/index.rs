@@ -199,10 +199,8 @@ pub fn index_coord(coord: &Coord, item: &Item, limit: usize) -> Result<Coord> {
 /// A string coordinate of the labels at these keys.
 fn text_taken(t: &Arc<StringCoord>, keys: &[Key]) -> Result<Coord> {
     let (flat, shape) = flat_positions(t.shape(), keys)?;
-    let labels = flat.iter().map(|&i| t.values()[i].clone()).collect();
-    Ok(Coord::Text(Arc::new(StringCoord::of_encoded(
-        labels, shape,
-    ))))
+    let labels = StringCoord::taken(&[t], &flat, shape);
+    Ok(Coord::Text(Arc::new(labels)))
 }
 
 /// `get_coord(data=labels, units=...)` of labels taken from a coordinate.

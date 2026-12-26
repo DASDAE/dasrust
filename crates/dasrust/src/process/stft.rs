@@ -29,7 +29,7 @@ use super::interpolate::numbers;
 use super::rate::{even, fractional};
 use super::spectrum::{complexes, forward, scaled_by, steps, unheld, whole};
 use super::units::pints;
-use super::window::{held, stride, too_small, window};
+use super::window::{held, stride, window};
 use super::{PLACED, by_float, fits, refused, roomy};
 use crate::attrs::{Attrs, Value};
 use crate::coords::MAX_INDEX_RUNS;
@@ -132,16 +132,13 @@ impl Patch {
         let (given, held) = (size.into(), self.coords());
         let axis = self.one_axis(dim)?;
         even(held, dim, "stft")?;
-        let size = window(held, dim, &given, options.samples, false)?;
+        let size = window(held, dim, &given, options.samples, false, 2)?;
         let stride = match &options.overlap {
             None => size,
             Some(overlap) => stride(held, dim, size, overlap, options.samples)?,
         };
         let nfft = options.nfft.as_ref();
         let nfft = nfft.map_or(Ok(size), |nfft| padded(held, dim, size, nfft))?;
-        if size < 2 {
-            return Err(too_small(dim, size as i128, 2, None));
-        }
         let step = steps(held, &[dim.to_string()])?[0];
         let mut op = windows::Stft {
             axis,

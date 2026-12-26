@@ -112,7 +112,7 @@ OWN_WORDS = {
     "Window size (": "The window holds .* samples, more than",
     "When samples==True": "is a whole number of them",
     "larger than coordinate length": "holds .* samples, more than the",
-    "or use samples=True to give": "or give the window in samples",
+    "Window must have at least": "A window along .* must hold",
     "Cannot compare PlainQuantity": "one window has units and the other has none",
     "A len 2 or 4 sequence": "A band has two or four",
     "need at least one array to stack": "has no samples|needs a trace along",

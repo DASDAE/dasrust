@@ -10,7 +10,7 @@ use super::along::{percent, samples};
 use super::amount::Amount;
 use super::rate::step_shown;
 use super::{fits, refused};
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 /// The samples an amount spans along a dimension, a plain number in samples
 /// where `counted` (`_to_samples`): no more than the dimension has, but of
@@ -56,42 +56,36 @@ fn spanned(
     Ok(count)
 }
 
-/// Why a window of so few samples is none (`_too_small`): its amount in
-/// units of the dimension, whose `step` is shown, or in samples.
-pub(super) fn too_small(dim: &str, count: i128, least: i128, step: Option<String>) -> Error {
-    let hint = match step {
-        None => "Try increasing its value.".to_string(),
-        Some(step) => format!(
-            "The value is in the units of {dim}, which is sampled every {step}; increase it, or \
-             give the window in samples."
-        ),
-    };
-    let message = format!(
-        "Window must have at least {least} samples along each dimension. {dim} has {count} \
-         samples. {hint}"
-    );
-    refused(Kind::Parameter, message)
-}
-
-/// The samples of a window along a dimension (`resolve_window`), a plain
-/// number in samples where `counted`. A `centred` one has an odd number, a
-/// length rounded up to one, and may be longer than the dimension where it
-/// is counted.
+/// The samples of a window along a dimension (`resolve_window`), `least` or
+/// more, a plain number in samples where `counted`. A `centred` one has an odd
+/// number, a length rounded up to one, and may be longer than the dimension
+/// where it is counted.
 pub(super) fn window(
     coords: &CoordManager,
     dim: &str,
     amount: &Amount,
     counted: bool,
     centred: bool,
+    least: i128,
 ) -> Result<usize> {
     let count = spanned(coords, dim, amount, counted, centred)?;
     let counted = counted && amount.parts().1.is_none();
     let coord = coords.coord(dim)?;
-    if count < 1 {
-        let step = (!counted).then(|| step_shown(coord)).transpose()?;
-        return Err(too_small(dim, count, 1, step));
-    }
     let (length, shown) = (coord.length()? as i128, amount.shown());
+    if count < least {
+        let hint = match counted {
+            true => String::new(),
+            false => format!(
+                " {dim} is sampled every {}: ask for a longer one, or give it in samples.",
+                step_shown(coord)?
+            ),
+        };
+        let message = format!(
+            "A window along {dim} must hold {least} or more of its {length} samples, not \
+             {count}.{hint}"
+        );
+        return Err(refused(Kind::Parameter, message));
+    }
     let count = match (centred && count % 2 == 0, counted) {
         (false, _) => count,
         (true, true) => {

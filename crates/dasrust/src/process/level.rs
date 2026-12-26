@@ -134,7 +134,7 @@ impl Patch {
                         a window means nothing. Drop the window, or pick another norm.";
                     return Err(refused(Kind::Parameter, message));
                 }
-                let count = window(self.coords(), dim, held, options.samples, true)?;
+                let count = window(self.coords(), dim, held, options.samples, true, 1)?;
                 let length = self.shape()[axis];
                 if options.norm == Norm::Max && count > length {
                     let message = format!(

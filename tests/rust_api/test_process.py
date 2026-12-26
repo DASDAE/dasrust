@@ -2000,6 +2000,8 @@ LEAVES = (
         *("differentiate needs at least", ValueError, _of("differentiate")),
         [*UNEVEN, "uneven distances", "falling distances"],
     ),
+    # of two faults the window's, where dascore names nfft's
+    ("must hold 2 or more", ParameterError, "stft(time=10 %, nfft=16.0)", ["coarse"]),
     # a period of the other sign than the step
     ("takes a period that is positive", ValueError, "resample(time=-", PATCHES),
     ("takes a period that is positive", ValueError, "resample(time=", ["falling"]),
@@ -2501,6 +2503,16 @@ class TestAsDascore:
         said = f"{name} does not cross the gaps between the 2 segments of time. Select"
         with pytest.raises(CoordError, match=re.escape(said)):
             call(_segments(_patch()), *args, **kwargs)
+
+    @pytest.mark.parametrize("n", [0, 1])
+    def test_a_window_of_too_few_samples(self, n):
+        """The samples it must hold, those there are, and those asked for."""
+        said = f"time must hold 2 or more of its 400 samples, not {n}."
+        with pytest.raises(ParameterError, match=re.escape(said)):
+            RUST.stft(_patch(), time=n, samples=True)
+        said += " time is sampled every 0.01 s: ask for a longer one"
+        with pytest.raises(ParameterError, match=re.escape(said)):
+            RUST.stft(_patch(), time=n / 100)
 
     @pytest.mark.parametrize("name", sorted(EVERY))
     def test_by_definition(self, name):

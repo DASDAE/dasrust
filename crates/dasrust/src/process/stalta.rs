@@ -65,7 +65,7 @@ impl Patch {
         }
         let axis = self.one_axis(dim)?;
         even(self.coords(), dim, "stalta")?;
-        let count = |amount| window(self.coords(), dim, amount, options.samples, false);
+        let count = |amount| window(self.coords(), dim, amount, options.samples, false, 1);
         let mut op = detect::Stalta {
             short: count(&short)?,
             long: count(&long)?,

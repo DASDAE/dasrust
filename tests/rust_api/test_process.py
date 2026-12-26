@@ -548,6 +548,24 @@ class TestCalculus:
             held = patch.update_coords(time=labels.astype(dtype))
             _exact(_called("integrate", "time", definite=True), held)
 
+    @pytest.mark.parametrize(
+        "start, dtype",
+        [(0, "int64"), (2**53, "int64"), (2**62, "int64"), (2**63, "uint64")],
+    )
+    def test_uneven_whole_labels(self, start, dtype):
+        """Lie as far apart as they do, where float64 holds no whole numbers
+        as large (docs/deviations.md, DASDAE/dasrust#121).
+        """
+        labels = np.array([start + k for k in (1, 2, 4)], dtype)
+        patch = _patch((2, 3)).new(data=np.array([[1.0, 1, 1], [2, 4, 8]]))
+        patch = patch.update_coords(time=labels)
+        area = RUST.integrate(patch, "time", definite=False)["data"]
+        np.testing.assert_array_equal(area, [[0, 1, 3], [0, 3, 15]])
+        area = RUST.integrate(patch, "time", definite=True)["data"]
+        np.testing.assert_array_equal(area, [[3], [15]])
+        slope = RUST.differentiate(patch, "time")["data"]
+        np.testing.assert_allclose(slope, [[0] * 3, [2] * 3], atol=1e-15)
+
     def test_fine_labels(self):
         """Uneven times a nanosecond is too coarse for."""
         patch = _patch((2, 4))

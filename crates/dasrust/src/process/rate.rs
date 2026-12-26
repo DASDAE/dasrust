@@ -81,7 +81,8 @@ pub(super) enum Spaced {
     /// One step; whether numpy computes float32 data in float64 with it, as
     /// it does with a duration's.
     Step(f64, bool),
-    /// Labels of their own, times as seconds from the first.
+    /// Labels of their own, whole numbers and times (in seconds) counted from
+    /// the first, as float64 holds neither to the last digit.
     Labels(Vec<f64>),
 }
 
@@ -132,9 +133,10 @@ pub(super) fn spaced(coords: &CoordManager, dim: &str) -> Result<Spaced> {
     }
     let labels = held.labels()?;
     let first = labels.get_or_zero();
-    let offsets = labels.nums().map(|label| match label.is_datetime() {
-        true => seconds((label - first)?),
-        false => seconds(label),
+    let offsets = labels.nums().map(|label| match label.int_value() {
+        Some(at) => Ok((at - first.int_value().unwrap_or(0)) as f64),
+        None if label.is_datetime() => seconds((label - first)?),
+        None => seconds(label),
     });
     Ok(Spaced::Labels(offsets.collect::<Result<_>>()?))
 }

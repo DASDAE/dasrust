@@ -29,6 +29,7 @@ use dasrust_core::kernels::whiten::Whitening;
 use dasrust_core::kernels::window_rows::whole_rows;
 use dasrust_core::kernels::windows::{Tiling, Windows};
 use numpy::{PyArrayDescrMethods, PyArrayMethods};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PySlice, PyType};
 
@@ -1511,7 +1512,11 @@ fn sections_from(sos: &Bound<'_, PyAny>, zerophase: bool) -> PyResult<Option<Sec
         .collect();
     let (start, edge) = match zerophase {
         true => {
-            let zi = python!(py, "scipy.signal", "sosfilt_zi")?.call1((sos,))?;
+            let zi = match python!(py, "scipy.signal", "sosfilt_zi")?.call1((sos,)) {
+                // sections of no start states: the filter refuses them
+                Err(why) if why.is_instance_of::<PyValueError>(py) => return Ok(None),
+                zi => zi?,
+            };
             let start: Vec<[f64; 2]> = zi.call_method0("tolist")?.extract()?;
             (Some(start), extension(&coefficients))
         }
@@ -1668,6 +1673,36 @@ impl Kernel {
         })
     }
 
+    /// Whether the operation makes float64 of whole numbers, and is one of
+    /// those common on recorded samples, planned at little cost.
+    fn widens(
+        &self,
+        processor: &Bound<'_, PyAny>,
+        descr: &Bound<'_, numpy::PyArrayDescr>,
+    ) -> PyResult<bool> {
+        let common = matches!(
+            self.op,
+            Op::Detrend
+                | Op::Demean
+                | Op::Standardize
+                | Op::Normalize
+                | Op::PassFilter
+                | Op::Notch
+                | Op::Decimate
+                | Op::Taper
+                | Op::Differentiate
+                | Op::Integrate
+                | Op::Envelope
+                | Op::Reduce(Reduction::Mean | Reduction::Std)
+        );
+        if !common {
+            return Ok(false);
+        }
+        let made = processor.call_method1("get_dtype", (descr,))?;
+        let made = made.cast::<numpy::PyArrayDescr>().ok();
+        Ok(made.and_then(float_in) == Some(Float::F64))
+    }
+
     /// The step run on an array the engine holds, None where it declines.
     fn computed<'py>(
         &self,
@@ -1679,10 +1714,16 @@ impl Kernel {
         let Ok(array) = data.cast::<Array>() else {
             return Ok(None);
         };
-        let Some(float) = float_of(array) else {
-            return Ok(None);
-        };
         let me = array.get();
+        let pending = me.pending(py);
+        // the engine computes nothing of whole numbers, but where they wait
+        // a step that makes floats of them does too, for numpy's kernel
+        let whole = pending.is_some() && matches!(me.descr(py).kind(), b'i' | b'u');
+        let float = match float_of(array) {
+            Some(float) => float,
+            None if whole && self.widens(processor, me.descr(py))? => Float::F64,
+            None => return Ok(None),
+        };
         // a conversion with nothing to do hands the data back, unread
         if matches!(self.op, Op::Units) && units_of(plan)?.is_some_and(|t| t.is_empty()) {
             return Ok(Some(data.clone()));
@@ -1695,14 +1736,15 @@ impl Kernel {
         }
         // the dtype the step makes: the data's, or the one it makes them
         let descr = match step.float_out(float) {
-            made if made == float => me.descr(py).clone(),
+            made if made == float && !whole => me.descr(py).clone(),
             made => dtype_of(py, made),
         };
         // pending values chain the step, computing nothing
-        if let Some(pending) = me.pending(py) {
+        if let Some(pending) = pending {
             let dims = step.shape(me.dims());
             let chained = Chained {
                 step,
+                from: me.descr(py).clone().unbind(),
                 processor: processor.clone().unbind(),
                 plan: plan.copy()?.unbind(),
                 bridge: self.bridge.clone_ref(py),

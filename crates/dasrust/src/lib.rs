@@ -9,6 +9,21 @@
 //! states what may change. Directory spools (`Spool::open`) need the
 //! `index` feature, which is not a default; the crate's README lists the
 //! features.
+//!
+//! # What is not said
+//!
+//! Where dascore warns, nothing is said here. What a read leaves out of a
+//! file's patches is in `Spool::skipped`, of a directory or of the files
+//! given to `Spool::read`; `read` and `scan` leave it out without a word.
+//! Of a directory, a file read in part is listed only by the spool whose
+//! update scanned it.
+//! `Spool::iter` and `Spool::load_all` pass over a member that is missing,
+//! so they may give fewer than `Spool::len`: `Spool::get` refuses such a
+//! member with why. What a caller asked for is not reported either: gaps
+//! joined under a merge's `tolerance`, coordinates settled by its `conflict`,
+//! and coordinates dropped with the dimension they lie on. A merge keeps the
+//! first member's history where they differ.
+//! Labels on no even grid state no step (`Coordinate::step`).
 
 mod attrs;
 mod coords;

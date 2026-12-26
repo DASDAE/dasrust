@@ -522,6 +522,46 @@ class TestOutputIds:
 
         assert both(run).value == [True, False, True, False]
 
+    @pytest.mark.parametrize("where", ["directory", "union"])
+    @pytest.mark.parametrize(
+        "plan",
+        [
+            lambda s: s.chunk(time=0.25),
+            lambda s: s.chunk(time=None),
+            lambda s: s.cut(time=np.array([[0.1, 0.5], [0.4, 1.0]])),
+        ],
+    )
+    def test_views_of_a_plan_compare_by_its_outputs(self, tmp_path, plan, where):
+        """A plan of files equals itself after a selection of all it holds, a
+        snap that moves nothing and a union, but no part of itself.
+        """
+
+        def run(dc):
+            files = _files(dc, tmp_path)
+            if where == "union":
+                files = files[:1] + files[1:]
+            made = plan(files)
+            return [
+                made.select(time=(-1.0, 9.0)) == made,
+                made.snap_coords("time") == made.snap_coords("time"),
+                (made + made)[: len(made)] == made,
+                made.select(time=(0.2, 0.9)) == made,
+            ]
+
+        both(run)
+
+    def test_emptied_spools_of_text(self):
+        """Two spools a selection between samples left empty are equal, where
+        their patches held text too.
+        """
+
+        def run(dc):
+            coords = {"x": np.arange(3.0), "code": ("x", ["a", "b", "c"])}
+            spool = dc.spool(dc.Patch(data=np.zeros(3), coords=coords, dims=("x",)))
+            return spool.select(x=(1.2, 1.8)) == spool.select(x=(1.2, 1.8))
+
+        assert both(run).value is True
+
     @pytest.mark.parametrize(("max_shift", "merged"), [(None, 2), (0.4, 1)])
     def test_files(self, tmp_path, max_shift, merged):
         """A chunk's windows of files, a merge's layout of them and, where

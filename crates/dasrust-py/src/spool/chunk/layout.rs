@@ -3,30 +3,35 @@
 
 use dasrust_core::assemble::collapse;
 use dasrust_core::plan::output::{Member, Mode};
+use dasrust_core::relation::Resolver;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use super::merge::merged_coord;
-use super::{Planned, Source, spec};
+use super::{Planned, spec};
 use crate::errors::Raised;
 
 /// The data id an output of files loads with, from its members' rows
 /// alone (`PlanResolver.layout_data_id`): each member its file's id, or the
 /// window of it a cut keeps, laid out and put on its stretch's grid as
 /// loading does. None where loading could name it otherwise: a plan other
-/// than a chunk, a fill, members not files or converted to other units,
-/// and selections naming a coordinate beside a member's dimensions.
+/// than a chunk, a fill or a cut, which states attrs, members not files or
+/// converted to other units, and selections naming a coordinate beside a
+/// member's dimensions.
 pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<Option<String>> {
     use dasrust_core::catalog::replay::{row_coord, stored_window};
     use dasrust_core::coords::index::{Slice, sliced};
     let (plan, parent) = (&planned.plan, planned.parent.get());
-    if plan.mode != Mode::Chunk || planned.fills() || !matches!(parent.source, Source::Directory(_))
-    {
+    if plan.mode != Mode::Chunk || planned.fills() || !planned.stamps.is_empty() {
         return Ok(None);
     }
     let order = plan.order_on_grid(output);
     let members: Vec<&Member> = order.iter().map(|&k| &plan.members[output][k]).collect();
     let rows: Vec<usize> = members.iter().map(|m| m.row).collect();
+    let from = &plan.rows.rows.resolver;
+    if rows.iter().any(|&i| from.value(i) != Resolver::File as u8) {
+        return Ok(None);
+    }
     let named: Vec<&str> = parent.residuals(py)?.names().collect();
     let units = |i: usize| -> Option<String> {
         use arrow_array::Array;

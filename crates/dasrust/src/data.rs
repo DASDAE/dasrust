@@ -146,9 +146,10 @@ pub(crate) fn dtype_of(float: Float) -> CoordDType {
     }
 }
 
-/// The native readers a read's data fills through: none without readers.
+/// The files a read's data fills from, by the native readers: none without
+/// readers.
 #[cfg(feature = "readers")]
-type Readers = Arc<dasrust_core::io::kernels::Natives>;
+type Readers = Arc<dasrust_core::io::kernels::Files>;
 #[cfg(not(feature = "readers"))]
 #[derive(Clone)]
 enum Readers {}
@@ -306,8 +307,7 @@ pub struct Data {
     shape: Vec<usize>,
     /// The array in memory, shared by the data's clones.
     loaded: Arc<Cache>,
-    /// The native readers of the files a read's recipe names, shared by
-    /// the patches of one read.
+    /// The files a read's recipe names, shared by the patches of every read.
     readers: Option<Readers>,
     /// The window of the array a read stored these samples still are, set
     /// by a read, narrowed by a slice, lost by a transpose or a take of
@@ -1175,9 +1175,7 @@ impl Data {
                 ran.transpose()
             }
             #[cfg(feature = "readers")]
-            (Origin::Recipe(recipe), Some(natives)) => {
-                Ok(Some(crate::read::fill(recipe, natives)?))
-            }
+            (Origin::Recipe(recipe), Some(files)) => Ok(Some(crate::read::fill(recipe, files)?)),
             #[cfg(not(feature = "readers"))]
             (_, Some(none)) => match *none {},
             (Origin::Recipe(recipe), None) => {

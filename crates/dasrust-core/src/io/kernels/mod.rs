@@ -251,27 +251,82 @@ pub enum Failure {
     Declined(String),
 }
 
-impl Held<Arc<Opened>> {
-    /// The file at a path, held from now on, opened or not.
-    fn opened(&mut self, path: &Path) -> Arc<Opened> {
-        if let Some(found) = self.get(path) {
-            return found.clone();
-        }
-        let made = Arc::new(Opened::default());
-        self.put(path, made.clone());
-        made
+/// The files read last, held open with what their kernels parsed, past the
+/// reads and fills that opened them. One that is not the file at its path as
+/// it is now is not given; nor is one held that was changed so lately that
+/// a write since may not show (`File::settled`).
+#[derive(Default)]
+pub struct Files(Mutex<Held<Arc<File>>>);
+
+impl Files {
+    /// Hold an open file, in place of any held at its path.
+    pub fn hold(&self, file: Arc<File>) {
+        // one let go is closed, and its parse freed, past the lock
+        let _gone = put(&mut locked(&self.0), file);
     }
 
-    /// The file parsed held at a path, where it is the one of this stat and
-    /// identity.
-    fn same(&mut self, path: &Path, there: (Stat, Option<Identity>)) -> Option<Arc<File>> {
-        let file = self.peek(path)?.parsed.get()?.clone();
-        if there != (file.stat, file.identity) {
-            return None;
-        }
-        self.get(path);
-        Some(file)
+    /// The file held at a path, while it is still the file there, unchanged;
+    /// one in memory always is, its name no path.
+    fn held(&self, path: &Path) -> Option<Arc<File>> {
+        let file = locked(&self.0).peek(path)?.clone();
+        let same = file.on_disk().is_none() || told_at(path) == Some((file.stat, file.identity));
+        same.then(|| {
+            locked(&self.0).get(path);
+            file
+        })
     }
+
+    /// The file at a path for one more read of it: the one held there, else
+    /// one `open` opens, held from now on. Those asking at once share one,
+    /// so it is parsed once.
+    pub fn reopened<E>(
+        &self,
+        path: &Path,
+        open: impl FnOnce() -> std::result::Result<File, E>,
+    ) -> std::result::Result<Arc<File>, E> {
+        if let Some(file) = self.held(path) {
+            return Ok(file);
+        }
+        let file = Arc::new(open()?);
+        let mut held = locked(&self.0);
+        // one another thread opened meanwhile
+        let same =
+            |theirs: &&Arc<File>| (theirs.stat, theirs.identity) == (file.stat, file.identity);
+        if let Some(theirs) = held.get(path).filter(same) {
+            return Ok(theirs.clone());
+        }
+        let gone = put(&mut held, file.clone());
+        drop(held);
+        drop(gone);
+        Ok(file)
+    }
+
+    /// Let go of a file that failed to read, which the next read opens
+    /// again, as that may pass.
+    pub fn let_go(&self, file: &Arc<File>) {
+        let mut held = locked(&self.0);
+        if (held.peek(&file.path)).is_some_and(|held| Arc::ptr_eq(held, file)) {
+            // (the caller's own keeps it past the lock)
+            held.remove(&file.path);
+        }
+    }
+}
+
+/// Hold a file where it is settled, in place of any at its path; what is let
+/// go for it.
+fn put(held: &mut Held<Arc<File>>, file: Arc<File>) -> Option<Arc<File>> {
+    let path = file.path.clone();
+    match file.settled {
+        true => held.put(&path, file),
+        false => held.remove(&path),
+    }
+}
+
+/// The stat and identity of the file at a path now.
+fn told_at(path: &Path) -> Option<(Stat, Option<Identity>)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let identity = identity_from(&meta);
+    Some((stat_from(meta)?, identity))
 }
 
 /// The kernels a fill may read stored members with, and the files they
@@ -283,6 +338,8 @@ pub struct Natives {
     held: Mutex<Held<Arc<Opened>>>,
     /// Where the parses of its files are held past it.
     parses: Option<&'static Parses>,
+    /// Where its files are.
+    files: Option<Arc<Files>>,
 }
 
 impl Natives {
@@ -302,66 +359,30 @@ impl Natives {
         }
     }
 
+    /// The kernels of one fill, which takes the files held in `files`, and
+    /// holds there those it opens.
+    pub fn over(formats: Vec<(String, String)>, files: Arc<Files>) -> Natives {
+        Natives {
+            files: Some(files),
+            ..Natives::new(formats)
+        }
+    }
+
     /// Hold an open file, so a read reuses it: in place of any held at its
     /// path, which may be older.
     pub fn hold(&self, file: Arc<File>) {
         locked(&self.held).put(&file.path.clone(), Opened::of(file));
     }
 
-    /// The file at a path for one more read of it: the one held there, with
-    /// what its kernel parsed, while it is still the file there, unchanged;
-    /// else one `open` opens, held from now on. Those asking at once share
-    /// one, so it is parsed once.
-    pub fn reopened<E>(
-        &self,
-        path: &Path,
-        open: impl FnOnce() -> std::result::Result<File, E>,
-    ) -> std::result::Result<Arc<File>, E> {
-        let there = std::fs::metadata(path).ok().and_then(|meta| {
-            let identity = identity_from(&meta);
-            Some((stat_from(meta)?, identity))
-        });
-        if let Some(file) = there.and_then(|there| locked(&self.held).same(path, there)) {
-            return Ok(file);
-        }
-        let file = Arc::new(open()?);
-        let mut held = locked(&self.held);
-        // one another thread opened meanwhile
-        if let Some(theirs) = held.same(path, (file.stat, file.identity)) {
-            return Ok(theirs);
-        }
-        held.put(path, Opened::of(file.clone()));
-        Ok(file)
-    }
-
-    /// Let go of a file that failed to read, which the next read opens
-    /// again, as that may pass.
-    pub fn let_go(&self, file: &Arc<File>) {
-        let mut held = locked(&self.held);
-        let parsed = (held.peek(&file.path)).and_then(|opened| opened.parsed.get());
-        if parsed.is_some_and(|held| Arc::ptr_eq(held, file)) {
-            held.remove(&file.path);
-        }
-    }
-
-    /// Let go of what is held at a path that is not the file whose stat is
-    /// `stat`, the one there now: a file replaced since it was opened. The
-    /// next read of the path opens the file there.
-    pub fn forget_replaced(&self, path: &Path, stat: Stat) {
-        let mut held = locked(&self.held);
-        let Some(opened) = held.peek(path) else {
-            return;
-        };
-        let parsed = opened.parsed.get().map(|file| file.stat);
-        let plain = (opened.plain.get()).and_then(|plain| plain.as_ref().map(|(_, at, _)| *at));
-        if parsed.into_iter().chain(plain).any(|at| at != stat) {
-            held.remove(path);
-        }
-    }
-
     /// The fill's file at a path, opened or not.
     fn opened(&self, path: &Path) -> Arc<Opened> {
-        locked(&self.held).opened(path)
+        let mut held = locked(&self.held);
+        if let Some(found) = held.get(path) {
+            return found.clone();
+        }
+        let made = Arc::new(Opened::default());
+        held.put(path, made.clone());
+        made
     }
 
     /// The file parsed: opened again where it failed to open or parse
@@ -371,19 +392,25 @@ impl Natives {
         if let Some(file) = opened.parsed.get() {
             return Ok(file.clone());
         }
-        let file = match self.parses {
-            Some(parses) => parses.open(path),
-            None => File::open(path),
+        let open = || {
+            let file = match self.parses {
+                Some(parses) => parses.open(path),
+                None => File::open(path),
+            };
+            match file {
+                Ok(Some(file)) => Ok(file),
+                Ok(None) => match std::fs::File::open(path) {
+                    Err(error) => Err(Failure::Io(error)),
+                    Ok(_) => Err(Failure::Declined("dascore's to open".into())),
+                },
+                Err(why) => Err(Failure::Declined(why.0)),
+            }
         };
-        let file = match file {
-            Ok(Some(file)) => file,
-            Ok(None) => match std::fs::File::open(path) {
-                Err(error) => return Err(Failure::Io(error)),
-                Ok(_) => return Err(Failure::Declined("dascore's to open".into())),
-            },
-            Err(why) => return Err(Failure::Declined(why.0)),
+        let file = match &self.files {
+            Some(files) => files.reopened(path, open)?,
+            None => Arc::new(open()?),
         };
-        Ok(opened.parsed.get_or_init(|| Arc::new(file)).clone())
+        Ok(opened.parsed.get_or_init(|| file).clone())
     }
 
     /// Read a window by the byte offsets its source records, or the engine
@@ -459,6 +486,9 @@ impl Natives {
                 if let Some(parses) = self.parses {
                     parses.forget(path);
                 }
+                if let Some(files) = &self.files {
+                    files.let_go(&file);
+                }
                 Failure::Declined(why.0)
             })
         };
@@ -492,6 +522,8 @@ impl Readers for Natives {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, SystemTime};
+
     use super::*;
 
     #[test]
@@ -502,19 +534,37 @@ mod tests {
         assert!(kernel("segy", "2.1 ").is_none());
     }
 
+    /// The file at a path, opened a minute from now: no test sets when a
+    /// file last changed.
+    fn opened_later(path: &Path) -> File {
+        let later = SystemTime::now() + Duration::from_secs(60);
+        File::open_at(path, || later).unwrap().unwrap()
+    }
+
     #[test]
-    fn a_replaced_file_is_let_go() {
-        let dir = crate::tempdir::Dir::new("replaced");
+    fn a_file_just_written_is_held_for_one_fill() {
+        let dir = crate::tempdir::Dir::new("written");
         let path = dir.path().join("rows.bin");
         std::fs::write(&path, [1u8; 8]).unwrap();
-        let readers = Natives::default();
-        let first = readers.file(&path).unwrap();
-        readers.forget_replaced(&path, first.stat);
-        assert!(Arc::ptr_eq(&first, &readers.file(&path).unwrap()));
+        let files = Arc::new(Files::default());
+        let fill = || Natives::over(vec![], files.clone());
+        let (one, next) = (fill(), fill());
+        let first = one.file(&path).unwrap();
+        // a write in the same tick of the clock would not show, so the next
+        // fill opens it again; this one goes on with its own
+        assert!(!Arc::ptr_eq(&first, &next.file(&path).unwrap()));
+        assert!(Arc::ptr_eq(&first, &one.file(&path).unwrap()));
+        // one changed long before is held on, till it is another
+        let settled = Arc::new(opened_later(&path));
+        files.hold(settled.clone());
+        assert!(Arc::ptr_eq(&settled, &fill().file(&path).unwrap()));
         std::fs::write(&path, [2u8; 16]).unwrap();
-        let now = File::open(&path).unwrap().unwrap().stat;
-        readers.forget_replaced(&path, now);
-        assert_eq!(readers.file(&path).unwrap().stat, now);
+        assert_eq!(fill().file(&path).unwrap().stat.size, 16);
+        // nor does one read before take the place of the file there now
+        files.hold(settled);
+        assert_eq!(fill().file(&path).unwrap().stat.size, 16);
+        files.hold(first);
+        assert!(locked(&files.0).peek(&path).is_none());
     }
 
     #[test]
@@ -522,8 +572,8 @@ mod tests {
         let dir = crate::tempdir::Dir::new("reopened");
         let path = dir.path().join("rows.bin");
         std::fs::write(&path, [1u8; 8]).unwrap();
-        let readers = Natives::default();
-        let open = || Ok::<_, ()>(File::open(&path).unwrap().unwrap());
+        let readers = Files::default();
+        let open = || Ok::<_, ()>(opened_later(&path));
         let first = std::thread::scope(|s| {
             let asked: Vec<_> = (0..8)
                 .map(|_| s.spawn(|| readers.reopened(&path, open).unwrap()))

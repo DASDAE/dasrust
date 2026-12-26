@@ -15,7 +15,7 @@ use std::sync::Arc;
 use dasrust_core::io::decline::Decline;
 use dasrust_core::io::file::File;
 use dasrust_core::io::kernels::found::{self, Constant, Ctx, NameSet, Named, Snap, Warned};
-use dasrust_core::io::kernels::{self, Kernel};
+use dasrust_core::io::kernels::{self, Files, Kernel};
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{OnChange, Source, Stat, Stored};
 use dasrust_core::units::{self};
@@ -64,7 +64,8 @@ impl Default for Shift {
 
 /// The patches of a file, their data lazy: read by its kernel when first
 /// viewed or loaded, from the file this holds open, so every patch of it
-/// reuses one parse (`read`).
+/// reuses one parse, but of a file changed in the last three seconds, which
+/// each load opens again (`read`).
 ///
 /// Unsupported where no native reader reads the file (no detector claims
 /// it, only dascore can tell its format, that has no kernel here, or it is a
@@ -206,9 +207,8 @@ impl Read {
 pub(crate) fn file(path: &Path, hold: bool, shift: &Shift) -> Result<Read> {
     let file = Arc::new(open(path)?);
     let read = read_as(path, &file, shift, None)?;
-    match hold {
-        true => load::NATIVES.hold(file),
-        false => load::NATIVES.forget_replaced(&file.path, file.stat),
+    if hold {
+        load::FILES.hold(file);
     }
     Ok(read)
 }
@@ -221,10 +221,10 @@ pub(crate) fn file(path: &Path, hold: bool, shift: &Shift) -> Result<Read> {
 /// once.
 #[cfg(feature = "index")]
 pub(crate) fn member(path: &Path, shift: &Shift, recorded: (&str, &str)) -> Result<Read> {
-    let file = load::NATIVES.reopened(&std::path::absolute(path)?, || open(path))?;
+    let file = load::FILES.reopened(&std::path::absolute(path)?, || open(path))?;
     let read = read_as(path, &file, shift, Some(recorded));
     if read.is_err() {
-        load::NATIVES.let_go(&file);
+        load::FILES.let_go(&file);
     }
     read
 }
@@ -275,7 +275,7 @@ fn read_as(
     let reader = (name, version.as_str());
     let count = found.patches.len();
     // a file in memory is not among the process's, which it finds by path
-    let own = file.on_disk().is_none().then(|| Arc::new(load::natives()));
+    let own = file.on_disk().is_none().then(Arc::<Files>::default);
     if let Some(own) = &own {
         own.hold(file.clone());
     }
@@ -480,7 +480,7 @@ pub(crate) fn array(
 /// `extent` where the array is stored larger than the patch.
 pub(crate) fn data(stored: Stored, shape: &[usize], extent: Option<&[u64]>) -> Result<Data> {
     let recipe = recipe(stored, shape, extent);
-    Data::read_by(recipe, load::NATIVES.clone())
+    Data::read_by(recipe, load::FILES.clone())
 }
 
 fn recipe(stored: Stored, shape: &[usize], extent: Option<&[u64]>) -> Recipe {
@@ -553,7 +553,7 @@ mod tests {
         let patch = &found.patches[0];
         let stored = stored(&file, (name, &version), patch, (0, 1), "").unwrap();
         let recipe = recipe(stored, &patch.coords.shape().unwrap(), None);
-        let dense = fill(&recipe, &load::NATIVES).unwrap();
+        let dense = fill(&recipe, &load::FILES).unwrap();
         assert_eq!(dense.bytes(), Some(&text[..]));
         std::fs::remove_dir_all(&dir).unwrap();
     }

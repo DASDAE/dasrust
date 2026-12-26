@@ -209,6 +209,23 @@ class TestAsPython:
         for other in sorted(others):
             _assert_joined(patches, other, count=count)
 
+    @pytest.mark.parametrize("units", ["m", "s"])
+    def test_private_labels_along_the_dimension(self, units):
+        """Are left out, of the same units or not, as in Python, whose history
+        alone says so (docs/deviations.md).
+        """
+        patches = []
+        for start, held in ((0, "m"), (5, units)):
+            quality = dasrust.get_coord(data=np.arange(5.0) + start, units=held)
+            patch = _along(start, 5, "m")
+            patches.append(patch.update_coords(_quality=("distance", quality)))
+        python = dasrust.spool(patches).concatenate(distance=None)[0]
+        (rust,) = RUST.spool(patches, [], after=[("concatenate", "distance")])[1]
+        assert set(rust["coords"]) == set(python.coords.coord_map) == {"distance"}
+        np.testing.assert_array_equal(rust["data"], python.data)
+        history = [step for step in python.attrs.history if "private" not in step]
+        assert list(rust["attrs"]["history"]) == history
+
 
 class TestDeviations:
     """What the Rust API declines, or does without saying so."""

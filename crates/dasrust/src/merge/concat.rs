@@ -159,9 +159,9 @@ pub(super) fn assembled(
 
 /// The members' coordinates joined along `dim`, those off it carried where
 /// every member that holds one holds it alike; refused where one is held
-/// otherwise, or along `dim` by some alone. A private one, as those the
-/// inverse of a transform needs, is never refused: it is kept where every
-/// member holds it alike.
+/// otherwise, or along `dim` by some alone. A private one is never refused:
+/// off `dim` it is kept where every member holds it alike, as the inverse of
+/// a transform needs it, and else it is left out.
 fn joined_coords(dim: &str, members: &[Patch]) -> Result<CoordManager> {
     let first = members[0].coords();
     let mut names: Vec<&str> = (first.entries.iter())
@@ -181,15 +181,15 @@ fn joined_coords(dim: &str, members: &[Patch]) -> Result<CoordManager> {
         let one = held[0].clone();
         let axis = one.dims.iter().position(|held| held == dim);
         let private = name.starts_with('_');
+        let by_all = held.len() == members.len();
         let alike = held.iter().all(|other| {
             other.dims == one.dims && (axis.is_some() || same(&other.coord, &one.coord))
         });
         let coord = match axis {
             _ if name == dim => along(dim, members, &order)?,
-            _ if !alike || (axis.is_some() || private) && held.len() < members.len() => {
-                if !private {
-                    unlike.push(name);
-                }
+            _ if private && (axis.is_some() || !alike || !by_all) => continue,
+            _ if !alike || axis.is_some() && !by_all => {
+                unlike.push(name);
                 continue;
             }
             Some(axis) => ridden(&one, axis, members, &order)?,

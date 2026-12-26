@@ -41,7 +41,7 @@ filtered = windows.map(lambda patch: patch.pass_filter(time=(1, 5)))   # a list
 dc.write(dc.spool(filtered), "filtered.h5", "DASDAE")
 ```
 
-The API is dascore's, and so is its documentation: the [tutorials](https://dascore.org/tutorial/spool.html), and `help(dascore.Spool.chunk)` for a method's options. What dasrust implements itself is listed for developers in [`docs/mvp_api.md`](https://github.com/DASDAE/dasrust/blob/main/docs/mvp_api.md). It takes the rest from dascore, which it depends on, pinned to one release. Between two releases the tests may run on a later commit of dascore, which [`ci.yml`](https://github.com/DASDAE/dasrust/blob/main/.github/workflows/ci.yml) then names (`DASCORE`). Processing methods from dascore work on its patches.
+The API is dascore's, and so is its documentation: the [tutorials](https://dascore.org/tutorial/spool.html), and for a method's options `import dascore` and `help(dascore.Spool.chunk)`. What dasrust implements itself is listed for developers in [`docs/mvp_api.md`](https://github.com/DASDAE/dasrust/blob/main/docs/mvp_api.md). It takes the rest from dascore, which it depends on, pinned to one release. Between two releases the tests may run on a later commit of dascore, which [`ci.yml`](https://github.com/DASDAE/dasrust/blob/main/.github/workflows/ci.yml) then names (`DASCORE`). Processing methods from dascore work on its patches.
 
 The traces of miniSEED and SAC files are labelled by their SEED ids, `NET.STA.LOC.CHA` along `seed_id`, as in the dascore after 1.0.0b1 (DASDAE/dascore#1867). dascore 1.0.0b1 itself, which DASRust depends on until then, numbers them along `channel`.
 
@@ -49,7 +49,7 @@ Live data, from a network or a cable, come as spools too: `dc.stream` ([`docs/st
 
 Good to know:
 
-- `update()` finds the files that are new, changed or gone since the last time. It keeps an index in the folder, `.dasrust_index.sqlite3`.
+- `update()` finds the files that are new, changed or gone since the last time. It keeps an index in the folder, or in your cache where that can't be written, `.dasrust_index.sqlite3`.
 - `chunk` joins nothing across a gap, and windows start anew after one. A last window that is not full is left out, unless `keep_partial=True`.
 - A patch from files is read again by each method. Call `load()` first if you use it more than once.
 - `chunk` joins patches whose sampling steps differ by less than 5 % on their mean step, and labels can move by many samples. `with dc.config_context(sampling_group_tolerance=0.01):` makes it 1 %, and the Rust API's `max_drift` limits how far labels move.

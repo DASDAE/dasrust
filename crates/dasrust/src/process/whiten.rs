@@ -187,17 +187,19 @@ fn gains(hertz: &NumericCoord, band: &[f64]) -> Result<Vec<f64>> {
     let (low, high) = (hertz.min()?.as_f64(), hertz.max()?.as_f64());
     let mut at = vec![];
     for &corner in band {
-        if !(low <= corner && corner <= high) {
-            let message = format!(
-                "The band of whiten must lie between {} and {}; {} does not.",
-                py_float(low),
-                py_float(high),
-                py_float(corner)
-            );
-            return Err(refused(Kind::Value, message));
-        }
-        let corner = Next::Values(vec![Num::PyFloat(corner)]);
-        at.push(next_index(hertz, corner, false, false)?[0] as usize);
+        let index = next_index(
+            hertz,
+            Next::Values(vec![Num::PyFloat(corner)]),
+            false,
+            false,
+        );
+        let index = index.map_err(|e| {
+            let [low, high, corner] = [low, high, corner].map(py_float);
+            let message =
+                format!("The band of whiten must lie between {low} and {high}; {corner} does not.");
+            refused(e.kind, message)
+        })?;
+        at.push(index[0] as usize);
     }
     let count = hertz.len()?;
     if let [low, high] = at[..] {

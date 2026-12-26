@@ -111,8 +111,8 @@ impl Patch {
     /// arrival than at the source. What rode the dimension correlated along
     /// is left out.
     ///
-    /// A value is the sum of the products of the samples that the two traces
-    /// share at that lag: float32 of float32 samples, else float64.
+    /// A value is, but for `normalize`, the sum of the products of the samples
+    /// that the two traces share at that lag: float32 of float32 samples, else float64.
     ///
     /// ```
     /// # use dasrust::{Attrs, Data, Patch, Ratio, exact_time, manager};
@@ -136,14 +136,10 @@ impl Patch {
         options: &Correlate,
     ) -> Result<Patch> {
         let (sources, held) = (sources.into(), self.coords());
-        if let (Ok(Coord::Text(_)), false) = (held.coord(dim), by_position(&sources, options)) {
-            let message = format!(
-                "The labels of {dim} are text, along which correlate takes its sources by their \
-                 positions: a number or `Labels::Int`, with `samples(true)`."
-            );
-            return Err(refused(Kind::Type, message));
-        }
-        let stated = stated(&sources)?;
+        let stated = stated(&sources).map_err(|e| match held.coord(dim) {
+            Ok(Coord::Text(_)) => unnumbered(dim),
+            _ => e,
+        })?;
         let given = match (&sources, &stated) {
             (Sources::One(amount), _) => amount.clone().into(),
             (_, Some((labels, _))) => Arg::Labels(labels.clone()),
@@ -293,7 +289,7 @@ fn chosen(
             (index, given, units)
         }
         stated => {
-            let coord = numbers(coord, dim)?;
+            let coord = coord.numeric().ok_or_else(|| unnumbered(dim))?;
             let given = stated.map(|(given, _)| given);
             let (index, labels) = labelled_so(coord, dim, sources, given)?;
             (index, labels, coord.units.clone())
@@ -303,9 +299,13 @@ fn chosen(
     Ok((index.into_iter().map(|at| at as usize).collect(), labels))
 }
 
-/// Whether the sources are given by their positions.
-fn by_position(sources: &Sources, options: &Correlate) -> bool {
-    options.samples && !matches!(sources, Sources::All | Sources::Each(Labels::Text(_)))
+/// The refusal of sources by their labels along text.
+fn unnumbered(dim: &str) -> Error {
+    let message = format!(
+        "The labels of {dim} are text, along which correlate takes its sources by their \
+         positions: a number or `Labels::Int`, with `samples(true)`."
+    );
+    refused(Kind::Type, message)
 }
 
 fn stated(sources: &Sources) -> Result<Stated> {

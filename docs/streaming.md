@@ -40,6 +40,8 @@ with dc.stream(iter(socket.recv, None), keep=3600) as stream:
 For messages in another format, write a function that makes a patch of one, and give `dc.stream(map(decode, messages), keep=3600)`:
 
 ```python
+import numpy as np
+
 def decode(message):
     """50 channels at 200 Hz: the time of the first sample, then the samples."""
     start = np.frombuffer(message, "datetime64[ns]", count=1)[0]
@@ -67,7 +69,7 @@ with dc.stream(source, keep=3600) as stream:
 
 Lengths are seconds, timedeltas or quantities of time.
 
-A channel here is all that comes in packets with the same coordinates beside time, so the rows of a cable's patch are one channel. Where a part of the cable can fail by itself, make a patch of each part.
+A channel here is all that comes in packets with the same coordinates beside time and the same `station`, `network` and `tag`, so the rows of a cable's patch are one channel. Where a part of the cable can fail by itself, make a patch of each part.
 
 ## The rules
 

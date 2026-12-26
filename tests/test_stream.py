@@ -360,7 +360,9 @@ if {closed}:
     stream.close()
 """
         for _ in range(3):
-            assert subprocess.run([sys.executable, "-c", code]).returncode == 0
+            assert (
+                subprocess.run([sys.executable, "-c", code], timeout=60).returncode == 0
+            )
 
     def test_a_program_ends_with_packets_not_saved(self, tmp_path):
         """What had come is written as it ends."""
@@ -375,7 +377,7 @@ stream.save({str(tmp_path)!r}, time=60)
 while not len(stream.spool()):
     time.sleep(0.01)
 """
-        assert subprocess.run([sys.executable, "-c", code]).returncode == 0
+        assert subprocess.run([sys.executable, "-c", code], timeout=60).returncode == 0
         (saved,) = dc.spool(tmp_path).update()
         np.testing.assert_array_equal(saved.data, dc.get_example_patch().data)
 

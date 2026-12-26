@@ -148,9 +148,11 @@ fn reader_prepare<'py>(
     }
     let Some(file) = file_of(manager)? else {
         // dascore's miniSEED reader asks for pymseed before it opens the file
-        let mseed = fiber_io.getattr("name")?.extract::<String>()? == "MSEED";
-        return match local_path(&source_of(manager)?)?.filter(|_| mseed) {
-            Some(path) if !path.exists() => {
+        if fiber_io.getattr("name")?.extract::<String>()? != "MSEED" {
+            return Ok(None);
+        }
+        return match local_path(&source_of(manager)?)? {
+            Some(path) if matches!(path.try_exists(), Ok(false)) => {
                 let why = (2, "No such file or directory", path);
                 Err(pyo3::exceptions::PyFileNotFoundError::new_err(why))
             }

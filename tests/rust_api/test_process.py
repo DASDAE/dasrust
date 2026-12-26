@@ -1758,6 +1758,7 @@ GIVEN = dict(
             {"distance": (30 * FT, 200 * FT)},
             *({"tim": (1, 10)}, {"shot": (1 * M, None)}),
             *({"time": band} for band in ((10, 1), (-1, 10), (1.5, 51.0), (0, 10))),
+            *({"time": band} for band in ((50, 5), (0, 0), (50, 50), (5, 0))),
             *({"time": band} for band in ((None, 50.0), (NAN, None), (1, INF))),
             *({"time": band} for band in ((1 * HZ, 10 * q("kHz")), (1 * HZ, 10))),
             *({"time": band} for band in ((NAN, 10 * HZ), (NAN * HZ, 10))),
@@ -3165,6 +3166,11 @@ class TestAsDascore:
         _refused_alike(rust, python)
         assert isinstance(rust.error, UnitError)
 
+    def test_a_band_that_ends_on_the_grid(self):
+        """Is whitened where rounding puts it past the last frequency."""
+        past = RUST.whiten(_patch(), time=(5.0, 50.00000001))["data"]
+        np.testing.assert_array_equal(past, RUST.whiten(_patch(), time=(5, 50))["data"])
+
     @pytest.mark.parametrize(
         "source, samples", [(0, False), (None, False), (None, True)]
     )
@@ -3174,6 +3180,10 @@ class TestAsDascore:
         with pytest.raises(TypeError, match="distance are text, along which"):
             RUST.correlate(patch, distance=source, samples=samples)
         lags = RUST.correlate(patch, distance=1, samples=True)["data"]
+        # what dascore refuses first is refused so here too
+        unsorted = _patch((3, 40)).update_coords(distance=["b", "a", "c"])
+        with pytest.raises(CoordError, match="rising labels"):
+            RUST.correlate(unsorted, distance=source, samples=samples)
         numbered = RUST.correlate(_patch((3, 40)), distance=1, samples=True)["data"]
         np.testing.assert_array_equal(lags, numbered)
 

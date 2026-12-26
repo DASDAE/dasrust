@@ -9,10 +9,10 @@ use crate::values::glob::Glob;
 use crate::values::ids::{Json, h};
 use crate::values::{DType, Store};
 
-/// A coordinate of unicode labels (numpy `<U{n}`), immutable. Each label
-/// is its code points as Python holds them, a lone surrogate among them,
-/// written as UTF-8 writes any code point: valid text is its UTF-8, and
-/// byte order is code point order.
+/// A coordinate of unicode labels (numpy `<U{n}`, as wide as the longest),
+/// immutable. Each label is its code points as Python holds them, a lone
+/// surrogate among them, written as UTF-8 writes any code point: valid text
+/// is its UTF-8, and byte order is code point order.
 ///
 /// Its store is read, not replaced, so the data id hashed of it stays its:
 ///
@@ -21,7 +21,7 @@ use crate::values::{DType, Store};
 /// use dasrust_core::coords::string::StringCoord;
 /// use dasrust_core::values::{DType, Store};
 ///
-/// let mut coord = StringCoord::of_labels(&["A"]).unwrap();
+/// let mut coord = StringCoord::of_labels(&["A"]);
 /// let _ = coord.data_id();
 /// coord.store = Arc::new(Store::new(DType::Str(2), false, vec![1], vec![65, 0, 0, 0, 0, 0, 0, 0]));
 /// ```
@@ -76,35 +76,34 @@ fn points(bytes: &[u8]) -> impl Iterator<Item = u32> + Clone + '_ {
 }
 
 impl StringCoord {
-    /// A string coordinate of a `<U{n}` store.
+    /// A string coordinate of a `<U{n}` store, which it keeps where that is
+    /// native and as wide as its longest label.
     pub fn new(store: Arc<Store>) -> Result<StringCoord> {
         let DType::Str(chars) = store.dtype else {
             return Err(Error::coord("CoordString requires string-like data."));
         };
-        let width = 4 * chars;
-        let values = if width == 0 {
-            vec![Box::default(); store.size()]
-        } else {
-            store
-                .bytes()
-                .chunks_exact(width)
-                .map(|c| {
-                    let points = c.as_chunks::<4>().0.iter().map(|&b| {
-                        if store.big_endian {
-                            u32::from_be_bytes(b)
-                        } else {
-                            u32::from_le_bytes(b)
-                        }
-                    });
-                    let mut label = encoded(points);
-                    // numpy strips trailing NULs from a fixed-width string
-                    while label.last() == Some(&0) {
-                        label.pop();
-                    }
-                    label.into_boxed_slice()
-                })
-                .collect()
+        let point = |b: &[u8; 4]| match store.big_endian {
+            true => u32::from_be_bytes(*b),
+            false => u32::from_le_bytes(*b),
         };
+        let mut longest = 0;
+        let mut values = vec![Box::default(); store.size()];
+        if chars > 0 {
+            let held = store.bytes().chunks_exact(4 * chars);
+            for (value, label) in values.iter_mut().zip(held) {
+                let label = label.as_chunks::<4>().0;
+                // numpy strips trailing NULs from a fixed-width string
+                let used = label
+                    .iter()
+                    .rposition(|b| *b != [0; 4])
+                    .map_or(0, |i| i + 1);
+                longest = longest.max(used);
+                *value = encoded(label[..used].iter().map(point)).into();
+            }
+        }
+        if chars != longest.max(1) || store.big_endian {
+            return Ok(StringCoord::of_encoded(values, store.shape.clone()));
+        }
         Ok(StringCoord {
             store,
             values,
@@ -112,26 +111,28 @@ impl StringCoord {
         })
     }
 
-    /// Text labels as numpy holds a tuple of them: `<U{n}`, as wide as the
-    /// longest label and at least one character.
-    pub fn of_labels<S: AsRef<str>>(labels: &[S]) -> Result<StringCoord> {
-        let width = labels
-            .iter()
-            .map(|l| l.as_ref().chars().count())
-            .max()
-            .unwrap_or(0)
-            .max(1);
-        let mut bytes = Vec::with_capacity(labels.len() * width * 4);
-        for label in labels {
-            let mut count = 0;
-            for c in label.as_ref().chars() {
-                bytes.extend_from_slice(&u32::from(c).to_le_bytes());
-                count += 1;
-            }
-            bytes.extend(std::iter::repeat_n(0u8, (width - count) * 4));
+    /// Labels, each as `encoded` writes it, in an array of `shape` as wide
+    /// as the longest and at least one character, so equal labels have one
+    /// id however they were stored.
+    pub fn of_encoded(values: Vec<Box<[u8]>>, shape: Vec<usize>) -> StringCoord {
+        let longest = values.iter().map(|v| points(v).count()).max();
+        let width = longest.unwrap_or(0).max(1);
+        let mut bytes = Vec::with_capacity(values.len() * width * 4);
+        for (i, value) in values.iter().enumerate() {
+            bytes.extend(points(value).flat_map(u32::to_le_bytes));
+            bytes.resize((i + 1) * width * 4, 0);
         }
-        let store = Store::new(DType::Str(width), false, vec![labels.len()], bytes);
-        StringCoord::new(Arc::new(store))
+        StringCoord {
+            store: Arc::new(Store::new(DType::Str(width), false, shape, bytes)),
+            values,
+            data_id: OnceLock::new(),
+        }
+    }
+
+    /// Text labels as numpy holds a tuple of them.
+    pub fn of_labels<S: AsRef<str>>(labels: &[S]) -> StringCoord {
+        let held = |l: &S| l.as_ref().trim_end_matches('\0').as_bytes().into();
+        StringCoord::of_encoded(labels.iter().map(held).collect(), vec![labels.len()])
     }
 
     pub fn values(&self) -> &[Box<[u8]>] {
@@ -239,6 +240,46 @@ mod tests {
         assert_eq!(c.text(0), "\u{FFFD}");
         let ab = coord(&[&[a], &[u32::from('b')]]);
         assert_eq!((ab.min(), ab.max()), (Some(0), Some(1)));
+    }
+
+    #[test]
+    fn labels_are_one_coordinate_however_stored() {
+        let (a, b) = (u32::from('a'), u32::from('b'));
+        let natural = coord(&[&[a], &[b, a], &[]]);
+        assert_eq!(natural.store().dtype, DType::Str(2));
+        let stored = |width: usize, big: bool| {
+            let mut bytes = vec![];
+            for label in [&[a][..], &[b, a], &[]] {
+                for k in 0..width {
+                    let point = label.get(k).copied().unwrap_or(0);
+                    bytes.extend(match big {
+                        true => point.to_be_bytes(),
+                        false => point.to_le_bytes(),
+                    });
+                }
+            }
+            Arc::new(Store::new(DType::Str(width), big, vec![3], bytes))
+        };
+        for (width, big) in [(2, false), (5, false), (2, true), (5, true)] {
+            let store = stored(width, big);
+            let held = StringCoord::new(store.clone()).unwrap();
+            assert_eq!(held.values(), natural.values());
+            assert_eq!(held.data_id(), natural.data_id());
+            // one stored so already is held as it is
+            assert_eq!(
+                Arc::ptr_eq(held.store(), &store),
+                (width, big) == (2, false)
+            );
+        }
+        assert_eq!(
+            StringCoord::of_labels(&["a", "ba\0", ""]).id(),
+            natural.id()
+        );
+        // no label is longer than none
+        for width in [0, 4] {
+            let none = Arc::new(Store::new(DType::Str(width), false, vec![0], vec![]));
+            assert_eq!(StringCoord::new(none).unwrap().store().dtype, DType::Str(1));
+        }
     }
 
     #[test]

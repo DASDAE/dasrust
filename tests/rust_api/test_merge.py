@@ -366,14 +366,17 @@ class TestMerged:
         patches = [_channels(0, 2).update_coords(channel=["a", "b"])]
         _assert_refused(patches, TypeError, "channel")
 
-    def test_unequal_coordinates_are_refused(self):
-        """Codes held at two widths are unequal, as `==` compares them."""
+    def test_codes(self):
+        """Equal codes join however wide they were stored, and others are
+        refused.
+        """
 
-        def coded(start, width):
-            codes = ("channel", np.array(["a"], dtype=f"<U{width}"))
+        def coded(start, dtype, code="a"):
+            codes = ("channel", np.array([code], dtype=dtype))
             return _trace(start, 10).update_coords(sta=codes)
 
-        _assert_refused([coded(0, 1), coded(10, 3)], CoordMergeError)
+        _assert_merged([coded(0, "<U1"), coded(10, "<U3"), coded(20, "S5")])
+        _assert_refused([coded(0, "<U1"), coded(10, "<U1", "b")], CoordMergeError)
 
     @COLLIDING
     @pytest.mark.parametrize("name", ["channel_units", "distance_units"])

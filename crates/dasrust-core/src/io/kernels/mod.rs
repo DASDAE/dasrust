@@ -125,7 +125,7 @@ pub fn manager(
 
 /// Text labels as numpy holds a tuple of them, as a coordinate.
 pub fn text_coord(labels: &[String]) -> Result<Coord> {
-    Ok(Coord::Text(Arc::new(StringCoord::of_labels(labels)?)))
+    Ok(Coord::Text(Arc::new(StringCoord::of_labels(labels))))
 }
 
 /// Every kernel.

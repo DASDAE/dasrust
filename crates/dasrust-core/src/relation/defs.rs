@@ -295,11 +295,11 @@ mod of_coords {
         }
 
         /// The definition a text coordinate states.
-        pub fn of_text(coord: &StringCoord, dtype: &str) -> Def {
+        pub fn of_text(coord: &StringCoord) -> Def {
             Def {
                 key: Arc::from(format!("fp:{}", coord.data_id())),
                 family: Family::Str,
-                dtype: Some(Arc::from(dtype)),
+                dtype: Some(Arc::from(coord.store().descr())),
                 len: Some(coord.shape().first().copied().unwrap_or(1) as i64),
                 units: None,
                 exact: false,

@@ -967,7 +967,7 @@ Tests: `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
 
 ### An older index that cannot be written is as none
 
-An older index is built again; a newer one is refused, as in dascore (`InvalidIndexError`: "Spool index version 9 was written by a newer dasrust, which this version (index version 8) cannot read. Upgrade dasrust, or give this version its own index."). In a folder that cannot be written, where dascore raises `sqlite3.OperationalError`, an older one is as none: the index is kept where that of a folder without one is, in dascore's index map, until the folder holds one this version reads.
+An older index is built again; a newer one is refused, as in dascore (`InvalidIndexError`: "Spool index version 10 was written by a newer dasrust, which this version (index version 9) cannot read. Upgrade dasrust, or give this version its own index."). In a folder that cannot be written, where dascore raises `sqlite3.OperationalError`, an older one is as none: the index is kept where that of a folder without one is, in dascore's index map, until the folder holds one this version reads.
 
 Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals`.
 

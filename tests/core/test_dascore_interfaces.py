@@ -209,6 +209,18 @@ class TestManagerEquality:
         assert type(built) is dasrust.CoordManager and built == mine
 
 
+# Labels stored wider than they are, in other dtypes, and none.
+STORED_TEXT = {
+    "wider": np.array(["a", "bc"], "<U9"),
+    "byte_swapped": np.array(["a", "bc"], ">U2"),
+    "bytes": np.array([b"a", b"bc"], "S4"),
+    "objects": np.array(["a", "bc"], object),
+    "cut": np.array(["a", "bc", "longer"])[:2],
+    "blank": np.array(["", "a"], "<U3"),
+    "none": np.array([], "<U5"),
+}
+
+
 class TestStringConstruction:
     """CoordString builds and validates as dascore's model does."""
 
@@ -218,6 +230,40 @@ class TestStringConstruction:
     def test_values(self, values):
         """Texts and bytes build one; numbers are refused as pydantic refuses."""
         both(lambda dc: dc.core.coords.CoordString(values=values))
+
+    @pytest.mark.parametrize("stored", STORED_TEXT)
+    def test_labels_are_as_wide_as_the_longest(self, stored):
+        """Equal labels are one coordinate, of one dtype and data id, however
+        they were stored, and so are those a selection leaves.
+        """
+        values = STORED_TEXT[stored]
+
+        def made(dc):
+            coord = dc.get_coord(data=values)
+            assert coord == dc.get_coord(data=values.tolist() or np.array([], "U1"))
+            kept = [coord[:1], coord.select("a")[0], coord.select("b*")[0]]
+            shown = [coord, *kept, coord.sort()[0], coord.reduce_coord("empty")]
+            return [(x, x.dtype.str, x.data_id) for x in shown]
+
+        both(made)
+
+    def test_text_of_two_widths_merges(self):
+        """Patches whose codes were stored at two widths join as one."""
+
+        def merged(dc):
+            patches = []
+            for k, dtype in enumerate(["<U1", "<U4", "S2"]):
+                codes = ("distance", np.array(["a", "b"], dtype))
+                coords = {
+                    "time": np.arange(3) + 3 * k,
+                    "distance": [0, 1],
+                    "sta": codes,
+                }
+                dims = ("distance", "time")
+                patches.append(dc.Patch(np.ones((2, 3)) * k, coords=coords, dims=dims))
+            return list(dc.spool(patches).chunk(time=None))
+
+        assert len(both(merged).value) == 1
 
     @pytest.mark.parametrize("given", ["dump", "array"])
     def test_model_validate(self, given):

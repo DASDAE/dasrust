@@ -299,7 +299,7 @@ fn query_json(query: &Query) -> Json {
         Query::In(labels) if labels.iter().any(|l| is_pattern(l)) => tagged("$glob", texts(labels)),
         Query::In(labels) => texts(labels),
         Query::Labels(Labels::Text(labels)) => {
-            let held = StringCoord::of_labels(labels).expect("labels as wide as the longest");
+            let held = StringCoord::of_labels(labels);
             let (store, n) = (held.store(), labels.len());
             tagged("$array", array_json(&store.descr(), n, store.bytes()))
         }

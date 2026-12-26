@@ -87,7 +87,7 @@ fn patch(found: &Found, ordinal: usize, count: usize) -> Result<Patch> {
     for entry in &coords.entries {
         let def = match &entry.coord {
             Held::Numeric(c) => Def::of_numeric(c, MAX_INDEX_RUNS)?,
-            Held::Text(t) => Def::of_text(t, &t.store().descr()),
+            Held::Text(t) => Def::of_text(t),
         };
         defined.push(Coord {
             name: entry.name.clone(),

@@ -21,7 +21,6 @@ use crate::relation::side::Side;
 use crate::relation::{
     AttrCol, AttrValues, CoordCol, Family, Kind, Relation, Resolver, Rows, ints, strings,
 };
-use crate::values::DType;
 
 /// The scheme of a live patch's path (`_patch_path`).
 pub const SCHEME: &str = "memorypatch://";
@@ -161,17 +160,12 @@ pub fn relation(members: &[Member<'_>], limit: usize) -> Result<Relation> {
     })
 }
 
-/// A text coordinate's labels as its store holds them: their width, byte
-/// order, shape and bytes, which its data id hashes.
-type Labels<'a> = (usize, bool, &'a [usize], &'a [u8]);
+/// A text coordinate's labels as its store holds them: their shape and
+/// bytes, which its data id hashes.
+type Labels<'a> = (&'a [usize], &'a [u8]);
 
 fn labelled(coord: &StringCoord) -> Labels<'_> {
-    let store = &coord.store();
-    let width = match store.dtype {
-        DType::Str(chars) => chars,
-        _ => unreachable!("a string coordinate's store holds text"),
-    };
-    (width, store.big_endian, &store.shape, store.bytes())
+    (coord.shape(), coord.store().bytes())
 }
 
 /// Dimension names joined as a row states them, each join made once.
@@ -198,7 +192,7 @@ fn data_id<'c>(name: &str, coord: &'c Coord) -> Result<&'c str> {
 fn definition(coord: &Coord, limit: usize) -> Result<Def> {
     match coord {
         Coord::Numeric(c) => Def::of_numeric(c, limit),
-        Coord::Text(t) => Ok(Def::of_text(t, &t.store().descr())),
+        Coord::Text(t) => Ok(Def::of_text(t)),
     }
 }
 
@@ -262,7 +256,7 @@ mod tests {
             3,
             None,
         );
-        let station = Coord::Text(Arc::new(StringCoord::of_labels(stations).unwrap()));
+        let station = Coord::Text(Arc::new(StringCoord::of_labels(stations)));
         let entries = vec![
             ("channel", None, channel.unwrap()),
             ("time", None, time.unwrap()),

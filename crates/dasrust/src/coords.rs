@@ -130,7 +130,7 @@ fn stored<T: Element + ArrowNativeType>(
 
 /// Text labels, as numpy holds a tuple of them.
 pub fn labels<S: AsRef<str>>(labels: &[S]) -> Result<Coord> {
-    Ok(Coord::Text(Arc::new(StringCoord::of_labels(labels)?)))
+    Ok(Coord::Text(Arc::new(StringCoord::of_labels(labels))))
 }
 
 /// The coordinates of data of `dims`: each `(name, on, coord)` along the

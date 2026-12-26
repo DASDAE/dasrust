@@ -466,7 +466,7 @@ fn repeated(def: &Def) -> Option<StringCoord> {
     if lo != hi {
         return None;
     }
-    let coord = StringCoord::of_labels(&vec![&**lo; usize::try_from(len).ok()?]).ok()?;
+    let coord = StringCoord::of_labels(&vec![&**lo; usize::try_from(len).ok()?]);
     (def.data_id() == Some(coord.id())).then_some(coord)
 }
 
@@ -507,7 +507,7 @@ mod tests {
         let bytes = numbers.iter().flat_map(|x| x.to_le_bytes()).collect();
         let store = Store::new(DType::I64, false, vec![numbers.len()], bytes);
         let number = from_data(Arc::new(store), None, Snap::Exact, None, None, 256).unwrap();
-        let station = StringCoord::of_labels(stations).unwrap();
+        let station = StringCoord::of_labels(stations);
         let entries = vec![
             ("time", None, time.unwrap()),
             ("channel", None, Coord::Numeric(number)),

@@ -21,8 +21,10 @@
 // version 8 drops the oldest version that reads the index, as an index of
 // any other version is built again or refused, and what the Rust API, which
 // has an index of its own, left to dasrust's Python in a shared one, and
-// records whose readers scanned its files.
-pub const INDEX_VERSION: i64 = 8;
+// records whose readers scanned its files;
+// version 9 drops the rows of text labels held wider than their longest,
+// whose ids are others.
+pub const INDEX_VERSION: i64 = 9;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "dasrust_spool_index";
 /// The name of the index file of dasrust's Python inside a data directory.

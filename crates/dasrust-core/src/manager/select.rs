@@ -9,16 +9,17 @@ use crate::manager::build::{Input, coord_dim_map};
 use crate::manager::index::{Key, apply_indexers};
 use crate::manager::reshape;
 
-/// `_check_multiple_relative`: relative or sample queries refuse two
-/// coordinates of one dimension. The message shows the queries, the call's
-/// first input.
-pub fn check_relative(cm: &CoordManager, names: &[String]) -> Result<()> {
-    let dims: Vec<&Vec<String>> = names
-        .iter()
-        .filter_map(|n| cm.entry(n).map(|e| &e.dims))
-        .collect();
-    let distinct = dims.iter().enumerate().all(|(i, d)| !dims[..i].contains(d));
-    if distinct {
+/// `_check_multiple_relative`: a query counted from the ends of what its
+/// coordinate holds, as `own` tells of a name, is the only one of its
+/// dimension. The message shows the queries, the call's first input.
+pub fn check_relative(
+    cm: &CoordManager,
+    names: &[String],
+    own: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let held: Vec<_> = names.iter().filter_map(|n| cm.entry(n)).collect();
+    let shares = |i: usize| (0..held.len()).any(|j| j != i && held[j].dims == held[i].dims);
+    if !(0..held.len()).any(|i| own(&held[i].name) && shares(i)) {
         return Ok(());
     }
     let template = "Cannot use {} for query; some coords share a dimension.";

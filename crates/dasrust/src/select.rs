@@ -192,7 +192,7 @@ pub fn iselect_indexers(
         .map(|(name, samples)| (*name, Asked::Samples(samples)))
         .collect();
     let names = distinct(&asked);
-    if check_relative(cm, &names).is_err() {
+    if check_relative(cm, &names, |_| true).is_err() {
         let shown: Vec<String> = (names.iter())
             .map(|n| format!("{}: {}", py_repr(n), samples_repr(last(&asked, n))))
             .collect();
@@ -210,22 +210,25 @@ fn selection(
     asked: &[(&str, Asked<'_>)],
 ) -> Result<(CoordManager, Vec<Indexer>)> {
     let names = distinct(asked);
-    let mut out: Vec<Indexer> = (cm.shape()?.iter()).map(|&n| Indexer::Span(0..n)).collect();
+    let given = cm.shape()?;
+    let mut out: Vec<Indexer> = given.iter().map(|&n| Indexer::Span(0..n)).collect();
     let mut cm = cm.clone();
     for group in groups(&cm, &names) {
         let (mut chosen, mut keys) = (vec![], vec![]);
         for name in &group {
             let entry = cm.require(name)?;
             one_dimensional(name, &entry.coord)?;
+            let dim = entry.dims.first();
+            let axis = dim.map(|dim| cm.axis(dim)).transpose()?;
+            let left = axis.map(|axis| (given[axis], &out[axis]));
             let (coord, picked) = match last(asked, name) {
-                Asked::Value(query) => by_value(name, &entry.coord, query)?,
+                Asked::Value(query) => by_value(name, &entry.coord, query, left)?,
                 Asked::Samples(samples) => by_samples(&entry.coord, samples)?,
             };
             chosen.push((name.clone(), coord));
-            let Some(dim) = entry.dims.first() else {
+            let Some((dim, axis)) = dim.zip(axis) else {
                 continue;
             };
-            let axis = cm.axis(dim)?;
             let length = cm.coord(dim)?.length()?;
             let (key, kept) = key_of(picked, length)?;
             // a selection removes no axis, so the manager's axes stay the given's
@@ -280,15 +283,25 @@ fn one_dimensional(name: &str, coord: &Coord) -> Result<()> {
     Err(Error::select(Kind::Coord, message))
 }
 
+/// The length a dimension was given with, and the samples of it that the
+/// queries asked before left.
+type Left<'a> = (usize, &'a Indexer);
+
 /// A coordinate's own selection of a query: the coordinate it keeps, and
-/// what the data takes along its dimension.
-fn by_value(name: &str, coord: &Coord, query: &Query) -> Result<(Coord, Picked)> {
+/// what the data takes along its dimension, of which earlier ones `left`
+/// these samples.
+fn by_value(
+    name: &str,
+    coord: &Coord,
+    query: &Query,
+    left: Option<Left<'_>>,
+) -> Result<(Coord, Picked)> {
     match (coord, query) {
         (_, Query::Value(_)) => Err(Error::select(Kind::Parameter, VALUE)),
         (Coord::Numeric(c), Query::Labels(_)) if c.is_blank() => {
             Err(CoreError::coord(coord_select::BLANK_QUERY).into())
         }
-        (_, Query::Labels(Labels::Bool(mask))) => masked(name, coord, mask),
+        (_, Query::Labels(Labels::Bool(mask))) => masked(name, coord, mask, left),
         (_, Query::Labels(labels)) if labels.is_empty() => at(coord, vec![]),
         (Coord::Numeric(c), Query::Labels(labels)) => among(name, c, labels),
         (Coord::Numeric(c), Query::Range(range)) => in_range(c, *range),
@@ -334,9 +347,15 @@ fn in_range(c: &Arc<NumericCoord>, range: Range) -> Result<(Coord, Picked)> {
     Ok((kept, picked))
 }
 
-/// The labels where a mask is true (`np.flatnonzero`), which is of as many.
-fn masked(name: &str, coord: &Coord, mask: &[bool]) -> Result<(Coord, Picked)> {
-    let length = coord.length()?;
+/// The labels where a mask is true (`np.flatnonzero`), which is as long as
+/// its coordinate was given, whatever of it is `left`.
+fn masked(
+    name: &str,
+    coord: &Coord,
+    mask: &[bool],
+    left: Option<Left<'_>>,
+) -> Result<(Coord, Picked)> {
+    let length = left.map_or_else(|| coord.length(), |(length, _)| Ok(length))?;
     if mask.len() != length {
         let message = format!(
             "The mask has {} values, and {name} has {length} labels.",
@@ -344,7 +363,12 @@ fn masked(name: &str, coord: &Coord, mask: &[bool]) -> Result<(Coord, Picked)> {
         );
         return Err(Error::select(Kind::Index, message));
     }
-    at(coord, picked_positions(mask))
+    let mask: Vec<bool> = match left {
+        None => mask.to_vec(),
+        Some((_, Indexer::Span(kept))) => mask[kept.clone()].to_vec(),
+        Some((_, Indexer::Positions(kept))) => kept.iter().map(|&i| mask[i]).collect(),
+    };
+    at(coord, picked_positions(&mask))
 }
 
 /// The labels of a numeric coordinate equal to one of these.

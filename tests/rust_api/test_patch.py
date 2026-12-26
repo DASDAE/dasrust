@@ -126,7 +126,7 @@ OWN_WORDS = {
     "Only 1 dimensional coordinates": "Only coordinates of one dimension select",
     "Range values must be": "which text does not select",
     "Range indices must be": "which text does not select",
-    "boolean index did not match": "The mask has",
+    "Boolean mask for coordinate": "The mask has",
     "samples=True selections are": "Samples are selected along coordinates alone",
     "Update the root spool and": "Update that one, and make this one of it again",
     "accepts range selectors": "does not select along .* are selected by a range",
@@ -455,6 +455,23 @@ class TestSelectByArray:
             queries = {"station": labels, **other}
             _assert_same(*_both(_selected(queries), patch))
 
+    @pytest.mark.parametrize("case", range(20))
+    def test_masks_beside_others(self, case):
+        """Each is read on the patch as it was given."""
+        patch = _nslc_patch(case)
+        rng = np.random.default_rng(case + 13)
+        size = len(patch.coords.get_array("channel"))
+        mask, other = rng.random((2, size)) < 0.7
+        for queries in (
+            {"channel": (1, None), "station": mask},
+            {"channel": mask, "network": other, "station": "*A*"},
+            {"channel": mask, "station": other[:-1]},
+        ):
+            rust, python = _both(_selected(queries), patch)
+            _assert_same(rust, python)
+            if python.error is not None:
+                _assert_words(rust.error, python.error)
+
     def test_text_is_no_pattern(self):
         """Labels that a patch gives select themselves alone."""
         patch = dasrust.Patch(
@@ -484,7 +501,7 @@ class TestSelectByArray:
         assert isinstance(python.error, TypeError)
 
     def test_a_mask_of_another_length(self):
-        """Refused as numpy refuses it."""
+        """Refused with both lengths."""
         patch = _nslc_patch(0)
         mask = np.ones(len(patch.coords.get_array("channel")) + 1, bool)
         rust, python = _both(_selected({"channel": mask}), patch)

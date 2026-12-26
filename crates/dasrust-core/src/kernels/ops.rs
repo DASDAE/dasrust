@@ -429,14 +429,16 @@ impl Step {
                 sections,
             } => {
                 let x = view::<T>(input)?;
-                let taken = match sections {
-                    Some(sections) => {
-                        let filtered = sections.filtered(&x, *axis)?;
-                        samples::taken(&filtered.view(), *axis, *factor)
-                    }
-                    None => samples::taken(&x, *axis, *factor),
+                let Some(sections) = sections else {
+                    return Some(dense_of(samples::taken(&x, *axis, *factor)));
                 };
-                Some(dense_of(taken))
+                // single data are made float64 before their ends are extended
+                let filtered = match view::<f64>(input) {
+                    Some(x) => sections.filtered(&x, *axis),
+                    None => sections.filtered(&x.mapv(T::wide).view(), *axis),
+                }?;
+                let taken = samples::taken(&filtered.view(), *axis, *factor);
+                Some(narrowed::<T>(taken))
             }
             Step::Map(map) => {
                 let x = view::<T>(input)?;
@@ -520,20 +522,17 @@ impl Step {
 
     /// Whether the engine runs the step on data of `shape` and `float`; a
     /// step it does not is dascore's from the start. A filter runs along
-    /// lanes it fits, float32 sections on float32 data only; a transform on
-    /// the data it takes; any other on real data.
+    /// lanes it fits; a transform on the data it takes; any other on real
+    /// data.
     pub fn accepts(&self, shape: &[usize], float: Float) -> bool {
-        let filters = |axis: usize, sections: &Sections| {
-            sections.fits(shape[axis]) && (!sections.single || float == Float::F32)
-        };
         let real = !float.is_complex();
         match self {
-            Step::Filter { axis, sections } => real && filters(*axis, sections),
-            Step::Decimate {
+            Step::Filter { axis, sections }
+            | Step::Decimate {
                 axis,
                 sections: Some(sections),
                 ..
-            } => real && filters(*axis, sections),
+            } => real && sections.fits(shape[*axis]),
             Step::Spectral { axis, op } => op.accepts(*axis, shape, float),
             // numpy lays a median of more axes out by its path, which
             // switches at 600 samples
@@ -565,7 +564,7 @@ impl Step {
             Step::Describe(d) => {
                 d.fits(shape) && (d.format == Format::Fft) == float.is_complex() && d.quicker(float)
             }
-            Step::Energy { axis, energy } => real && filters(*axis, &energy.sections),
+            Step::Energy { axis, energy } => real && energy.sections.fits(shape[*axis]),
             Step::Stack(stack) => real && stack.fits(shape),
             Step::Kurtosis { axis, kurtosis } => real && kurtosis.fits(shape, *axis),
             Step::Stft(stft) => real && stft.fits(shape),

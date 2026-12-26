@@ -72,8 +72,8 @@ class TestNegativeDecimation:
 
 
 class TestTextDimension:
-    """Planning along text labels raises TypeError, as dascore does, rather
-    than reading them as missing.
+    """Planning along text labels is refused, rather than reading them as
+    missing.
     """
 
     @staticmethod
@@ -93,6 +93,12 @@ class TestTextDimension:
     def test_fill_gaps(self):
         """So does a fill."""
         both(lambda dc: len(self._spool(dc).fill_gaps("x")))
+
+    @pytest.mark.parametrize("report", ["get_gaps", "get_coverage"])
+    def test_reports(self, report):
+        """Text has no distances for a report to measure."""
+        found = both(lambda dc: getattr(self._spool(dc), report)("x"))
+        assert "but the dimension 'x' holds text" in str(found.error)
 
     @pytest.mark.parametrize("first", ["text", "numbers"])
     def test_text_among_other_labels(self, first):

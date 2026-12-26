@@ -65,27 +65,24 @@ def _spool(dc, source, where, root):
     """The first of a source's patches, the second a sample over it, and
     the first again after a gap; ten seconds each.
     """
+    # dascore's contents keep ends of a rider it dropped, and it warns of them
+    warnings.filterwarnings("ignore", r"Attr\(s\) depth_max")
     first, second = SOURCES[source]
     starts = ((first, 0), (second, 9), (first, 21))
     patches = [{**x, "time": T0 + (n + np.arange(10)) * SECOND} for x, n in starts]
     return cut_spool(dc, patches, where, root)
 
 
-def _planned(spool):
-    """What each plan gives, or how it is refused."""
-    # dascore's contents keep ends of a rider it dropped, and it warns of them
-    warnings.filterwarnings("ignore", r"Attr\(s\) depth_max")
-    out = {}
-    for name, plan in {**PLANS, **REPORTS}.items():
-        try:
-            made = plan(spool)
-            if name not in REPORTS:
-                rows = len(made) if name == "drop" else made.get_contents()
-                made = (rows, list(made))
-            out[name] = made
-        except dascore.exceptions.DASCoreError as error:
-            out[name] = (type(error).__name__, str(error))
-    return out
+def _made(name, spool):
+    """What a plan of the spool gives, or how it is refused."""
+    try:
+        if name in REPORTS:
+            return REPORTS[name](spool)
+        made = PLANS[name](spool)
+        rows = len(made) if name == "drop" else made.get_contents()
+        return rows, list(made)
+    except dascore.exceptions.DASCoreError as error:
+        return type(error).__name__, str(error)
 
 
 class TestPlansOfACut:
@@ -100,7 +97,8 @@ class TestPlansOfACut:
         def run(dc):
             spool = _spool(dc, source, where, tmp_path)
             labels = SOURCES[source][0]["channel"]
-            return _planned(spool.select(**SELECTIONS[selection](labels)))
+            spool = spool.select(**SELECTIONS[selection](labels))
+            return {x: _made(x, spool) for x in (*PLANS, *REPORTS)}
 
         both(run)
 
@@ -141,3 +139,35 @@ class TestPlansOfACut:
     def test_seeded(self, case, tmp_path):
         """Random channels, riders and selections, then two plans."""
         both(run_cut_chain, *cut_chain(case), tmp_path)
+
+
+class TestPlansOfAPlan:
+    """A second plan of outputs, some cut by a selection first."""
+
+    @pytest.mark.parametrize("where", ["memory", "directory", "union"])
+    @pytest.mark.parametrize("source", SOURCES)
+    def test_cut(self, tmp_path, source, where):
+        """The members of a plan are cut, so ids and riders are of their files."""
+
+        def run(dc):
+            spool = _spool(dc, source, where, tmp_path)
+            plans = ("windows", "stack", "cut", "fill")
+            return {x: _made("cut", PLANS[x](spool)) for x in plans}
+
+        both(run)
+
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    @pytest.mark.parametrize("selection", SELECTIONS)
+    @pytest.mark.parametrize("source", ["longer", "riders"])
+    def test_selected_between(self, tmp_path, source, selection, where):
+        """The second plan goes by what the selection left of each output."""
+
+        def run(dc):
+            spool, out = _spool(dc, source, where, tmp_path), {}
+            chosen = SELECTIONS[selection](SOURCES[source][0]["channel"])
+            for first in ("drop", "windows", "stack", "cut"):
+                view = PLANS[first](spool).select(**chosen)
+                out |= {(first, x): _made(x, view) for x in ("merge", "cut")}
+            return out
+
+        both(run)

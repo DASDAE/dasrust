@@ -18,7 +18,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
 use super::assembly::output_coord;
-use super::{Planned, Source, State};
+use super::{Over, Planned, Source, State, residuals};
 use crate::errors::host;
 
 /// The coordinates a plan reads from the sources of the rows a spool
@@ -89,17 +89,24 @@ impl Sources for Reads<'_, '_> {
     }
 }
 
-/// Row `i`'s coordinate `name` read from its source and selected as it
-/// loads; None where its source no longer holds it.
+/// The coordinate `name` of row `i` a plan over `s` plans over, read from
+/// its source and selected as it loads; None where that no longer holds it.
 pub fn read_coord(
     py: Python<'_>,
     s: &State,
-    rel: &Relation,
+    over: &Over,
     i: usize,
     name: &str,
 ) -> PyResult<Option<Coord>> {
-    let read = managed(read_coords(py, s, rel, i, name, false)?)?;
-    Ok(read.and_then(|m| Some(m.entry(name)?.coord.clone())))
+    let read = match over.raw {
+        true => {
+            let source = (over.parent.get(), &*over.rel, i);
+            let taken = residuals::as_tuple(py, &over.outer)?;
+            selected(py, source_coords(py, source, name, true)?, &taken)?
+        }
+        false => read_coords(py, s, &over.rel, i, name, false)?,
+    };
+    Ok(managed(read)?.and_then(|m| Some(m.entry(name)?.coord.clone())))
 }
 
 /// The coordinates a manager holds, as the core reads them.
@@ -126,10 +133,32 @@ pub fn read_coords<'py>(
     whole: bool,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let whole = whole || !s.residuals(py)?.only_on(name);
-    let coords = match &s.source {
+    let coords = source_coords(py, (s, rel, i), name, whole)?;
+    selected(py, coords, s.residuals_py(py)?)
+}
+
+/// Coordinates a source tells, with the selections that a load of them makes.
+fn selected<'py>(
+    py: Python<'py>,
+    coords: Option<Bound<'py, PyAny>>,
+    taken: &Bound<'py, PyTuple>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let select = python!(py, "dasrust._borrowed", "_select_manager")?;
+    coords.map(|x| select.call1((x, taken))).transpose()
+}
+
+/// The coordinates of row `i` as `s` loads it before its own selections
+/// (`read_coords`).
+fn source_coords<'py>(
+    py: Python<'py>,
+    (s, rel, i): (&State, &Relation, usize),
+    name: &str,
+    whole: bool,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    match &s.source {
         Source::Plan(planned) => {
             let output = (rel.rows.patch_row.value(i) - 1) as usize;
-            output_coord(py, planned, output, (!whole).then_some(name))?
+            output_coord(py, planned, output, (!whole).then_some(name))
         }
         Source::Union(u) => {
             let origin = u.origins[(rel.rows.patch_row.value(i) - 1) as usize];
@@ -138,21 +167,16 @@ pub fn read_coords<'py>(
             let whole = whole || u.snap.is_some();
             let found = read_coords(py, part.get(), rows, origin.row, name, whole)?;
             match (&u.snap, found) {
-                (Some(snap), Some(coords)) => Some(snapped(py, snap.bind(py), coords)?),
-                (_, found) => found,
+                (Some(snap), Some(coords)) => snapped(py, snap.bind(py), coords).map(Some),
+                (_, found) => Ok(found),
             }
         }
         _ => match super::load::source(py, s, rel, i, None) {
-            Ok(patch) => Some(patch.getattr("coords")?),
-            Err(e) if super::load::missing(py, &e)? => None,
-            Err(e) => return Err(e),
+            Ok(patch) => patch.getattr("coords").map(Some),
+            Err(e) if super::load::missing(py, &e)? => Ok(None),
+            Err(e) => Err(e),
         },
-    };
-    let Some(coords) = coords else {
-        return Ok(None);
-    };
-    let select = python!(py, "dasrust._borrowed", "_select_manager")?;
-    select.call1((coords, s.residuals_py(py)?)).map(Some)
+    }
 }
 
 /// Whether a plan was made after a selection cut `name`, its own or one of

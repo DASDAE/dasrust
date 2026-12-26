@@ -179,9 +179,5 @@ def run_cut_chain(dc, patches, where, steps, plans, root):
         spool = PLANS[name](spool, n)
         if name in ("gaps", "coverage"):
             return [*out, spool]
-        patches = list(spool)
-        if name == "cut" and len(out) > 1:
-            # a cut of a plan's outputs derives its ids from theirs
-            patches = [x.update_attrs(origin_id="", data_id="") for x in patches]
-        out.append((len(spool), _contents(spool), patches))
+        out.append((len(spool), _contents(spool), list(spool)))
     return out

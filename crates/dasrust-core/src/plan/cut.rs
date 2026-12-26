@@ -166,9 +166,9 @@ pub fn parted(mut rel: Relation, whole: &Relation, name: &str) -> Relation {
 }
 
 /// The rows of a cut as its members load and its outputs state them: along
-/// the dimensions `names` as they were `planned`, with the coordinates off
-/// them as the rows had them `before`, but unknown where a row is only a
-/// part along one of `parts`.
+/// the dimensions `names` as they were `planned`, with their places in the
+/// source and the coordinates off those dimensions as the rows had them
+/// `before`, but unknown where a row is only a part along one of `parts`.
 pub fn published(
     planned: &Relation,
     before: &Relation,
@@ -183,7 +183,9 @@ pub fn published(
             false => *col = was.clone(),
         }
     }
-    (parts.keys()).fold(out, |out, x| parted(out, before, x))
+    let mut out = (parts.keys()).fold(out, |out, x| parted(out, before, x));
+    out.rows.patch_row = before.rows.patch_row.clone();
+    out
 }
 
 /// The rows of pieces as the rows they were cut from, those at `of` in

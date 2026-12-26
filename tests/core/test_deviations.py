@@ -804,22 +804,6 @@ class TestPlanAccidents:
         assert patch.get_array("channel").tolist() == [0, 1, 2]
         np.testing.assert_array_equal(whole.data[:3], patch.data)
 
-    def test_a_cut_of_a_chunk(self, tmp_path):
-        """The ids differ, the rest agrees."""
-        for k, patch in enumerate(_split(dascore, "time")):
-            patch.io.write(tmp_path / f"{k}.h5", "DASDAE")
-
-        def cut(dc):
-            spool = dc.spool(tmp_path).update(progress=None)
-            time = spool.get_contents()["time_min"].min().to_datetime64()
-            window = [[time, time + np.timedelta64(7, "s")]]
-            return spool.chunk(time=3).cut(time=window)
-
-        ids = [[(p.attrs.origin_id, p.attrs.data_id) for p in cut(x)] for x in LIBS]
-        assert len(ids[0]) == len(ids[1]) == 1 and ids[0] != ids[1]
-        both(lambda dc: cut(dc).get_contents())
-        both(lambda dc: [(np.asarray(p.data), p.coords) for p in cut(dc)])
-
     @pytest.mark.parametrize("beside", [False, True])
     def test_a_chunk_beside_an_output_of_no_step(self, beside):
         """Whether dascore joins two patches depends on a third."""

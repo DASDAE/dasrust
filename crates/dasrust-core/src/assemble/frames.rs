@@ -148,14 +148,11 @@ impl<P, S: Sources> Frames<P, S> {
         let capped = unread_runs(&rel, name).into_iter();
         let capped = capped.filter(|&i| !whole || rel.rows.modified.value(i));
         let mut rows: BTreeMap<usize, bool> = capped.map(|i| (i, false)).collect();
-        // a collapse's members were planned by their steps, uncut since
-        if !self.over.raw {
-            let planned = self.sources.cut_before(&self.over.index, name)?;
-            let at = &self.over.index_rows;
-            let before = |i: usize| at[i].is_some_and(|k| planned[k]);
-            let cut = unseen(&rel, name, &self.residuals, before);
-            rows.extend(cut.into_iter().map(|i| (i, true)));
-        }
+        let planned = self.sources.cut_before(&self.over.index, name)?;
+        let at = &self.over.index_rows;
+        let before = |i: usize| at[i].is_some_and(|k| planned[k]);
+        let cut = unseen(&rel, name, &self.residuals, before);
+        rows.extend(cut.into_iter().map(|i| (i, true)));
         if rows.is_empty() {
             return Ok(());
         }
@@ -171,7 +168,7 @@ impl<P, S: Sources> Frames<P, S> {
             };
             match found {
                 Some(coord) if no_labels(&coord) => keep[i] = false,
-                Some(Coord::Numeric(coord)) => told.push((i, coord)),
+                Some(Coord::Numeric(coord)) => told.push((i, coord, unseen)),
                 Some(_) => {}
                 None if unseen => return Err(unavailable(name).into()),
                 None => {}
@@ -195,13 +192,14 @@ impl<P, S: Sources> Frames<P, S> {
     }
 
     /// The planned rows defined along `name` by the coordinates read for
-    /// them; a collapse's member, whose coordinate is its whole output's,
-    /// takes only the runs. A row left in one piece is marked trimmed, as
-    /// its segments are where rows are cut into them.
+    /// them, each with whether a selection cut it; a collapse's member none
+    /// cut may be a part of its output, and takes only the runs. A row left
+    /// in one piece is marked trimmed, as its segments are where rows are
+    /// cut into them.
     fn restate(
         &mut self,
         name: &str,
-        told: &[(usize, Arc<NumericCoord>)],
+        told: &[(usize, Arc<NumericCoord>, bool)],
         whole: bool,
     ) -> CoreResult<()> {
         let raw = self.over.raw;
@@ -209,24 +207,22 @@ impl<P, S: Sources> Frames<P, S> {
         let mut defs = rel.defs.clone();
         let mut modified: Vec<bool> = rel.rows.modified.values().iter().collect();
         for col in rel.coords.iter_mut().filter(|c| &*c.name == name) {
-            let mut codes = vec![];
-            for (i, coord) in told.iter().filter(|(i, _)| col.held(*i)) {
+            let (mut parts, mut owned) = (vec![], vec![]);
+            for (i, coord, cut) in told.iter().filter(|t| col.held(t.0)) {
                 let own = defs.get(col.def.value(*i));
                 let read = loaded(coord, own)?;
-                let def = match raw {
-                    true => Def {
-                        runs: read.runs,
-                        ..own.clone()
-                    },
-                    false => read,
+                let (def, to) = match raw && !cut {
+                    true => {
+                        let (runs, own) = (read.runs, own.clone());
+                        (Def { runs, ..own }, &mut parts)
+                    }
+                    false => (read, &mut owned),
                 };
-                codes.push((*i, Arc::make_mut(&mut defs).own(def)));
+                to.push((*i, Arc::make_mut(&mut defs).own(def)));
                 modified[*i] |= whole;
             }
-            match raw {
-                true => col.recode(&codes),
-                false => col.redefine(&codes, &defs),
-            }
+            col.recode(&parts);
+            col.redefine(&owned, &defs);
         }
         rel.defs = defs;
         rel.rows.modified = BooleanArray::from(modified);
@@ -468,15 +464,22 @@ mod tests {
     }
 
     #[test]
-    fn a_collapses_member_takes_the_runs_alone() {
-        let mut raw = frames(Some(&[2.0, 3.0, 4.0, 7.0]), true);
-        raw.over.raw = true;
-        let rel = Arc::make_mut(&mut raw.over.working);
-        Arc::make_mut(&mut rel.defs).items[2].run_count = Some(70);
-        raw.cut("x", false).unwrap();
+    fn a_collapses_member_none_cut_takes_the_runs_alone() {
+        let rows = |cut: bool| {
+            let mut raw = frames(Some(&[2.0, 3.0, 4.0, 7.0]), true);
+            raw.over.raw = true;
+            if !cut {
+                raw.residuals = Residuals::default();
+            }
+            let rel = Arc::make_mut(&mut raw.over.working);
+            Arc::make_mut(&mut rel.defs).items[2].run_count = Some(70);
+            raw.cut("x", false).unwrap();
+            stated(&raw.over.working)
+        };
         let num = |x: f64| Some(Bound::Num(x));
-        let rows = stated(&raw.over.working);
-        assert_eq!(rows[0], (num(1.0), num(8.0), 0));
-        assert_eq!(rows[2], (num(1.0), num(8.0), 1));
+        let whole = |runs| (num(1.0), num(8.0), runs);
+        assert_eq!(rows(false), [whole(0), whole(0), whole(1)]);
+        let left = (num(2.0), num(7.0), 1);
+        assert_eq!(rows(true), [left.clone(), left, whole(1)]);
     }
 }

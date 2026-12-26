@@ -806,12 +806,6 @@ A cut (`Spool.cut`) parts patches where a dimension has a hole, as channels 0 to
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_cut_of_a_first_run`.
 
-### A cut of a plan's outputs derives its ids from theirs
-
-`chunk(time=5).cut(time=...)` cuts the chunk's outputs in dasrust. dascore cuts the patches the chunk was made of, where both are along one dimension. The patches and contents agree, but not the `origin_id` and `data_id` of an output made of several files.
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_cut_of_a_chunk`.
-
 ### Every output of a chunk along float labels keeps its grid
 
 A chunk along a dimension of evenly spaced floats states each output's own part of the grid, which tells labels that differ in their last digits. Where one output has no step, dascore's others lose theirs, and a later plan compares them by their ends and step alone. So whether it joins two patches may depend on a third one: with it `chunk(channel=None).chunk(time=None)` joins them in dascore, and without it not. dasrust's outputs keep their grids, and those two stay apart in both cases. The generated cases of `tests/core/cut_cases.py` make no second plan after such a chunk.

@@ -285,9 +285,9 @@ pub(super) fn pieces(
     let count = dims[0].spans.len();
     let mut cut = windows::pieces(&rel, &dims, count);
     own(&rel, &dims, &mut cut)?;
-    let selected = s.residuals(py)?.trimmed_by(&rel);
-    let files = matches!(s.source, Source::Directory(_));
-    let mut read = |row: usize, name: &str| read_coord(py, s, &rel, row, name).map_err(host);
+    let selected = over.trimmed(s.residuals(py)?);
+    let files = matches!(over.parent.get().source, Source::Directory(_));
+    let mut read = |row: usize, name: &str| read_coord(py, s, &over, row, name).map_err(host);
     let made = pieces::cut(&rel, names, cut, (&selected, files), &mut read);
     let made = made.raised(py)?;
     Ok(Pieces { over, cut: made })
@@ -342,15 +342,15 @@ pub(super) fn layer(
             conflict,
             rows: Arc::new(rel),
             dim: name,
-            raw: false,
+            raw: over.raw,
             ranged,
             origins: rows.iter().map(|&i| over.origins[i].clone()).collect(),
             restated: pick(&over.restated),
             stretches: plan.outputs.iter().map(|o| o.stretch.clone()).collect(),
             members,
         },
-        parent: s.clone().unbind(),
-        outer: Residuals::default(),
+        parent: over.parent.clone_ref(py),
+        outer: over.outer.clone(),
         merge: with.merge,
         windows: Some(trims),
         stamps: with.stamps,

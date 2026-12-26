@@ -284,6 +284,9 @@ impl CoordCol {
     /// Give rows other definitions, with the ends, step and grid those
     /// state of their labels.
     pub fn redefine(&mut self, rows: &[(usize, u32)], defs: &Defs) {
+        if rows.is_empty() {
+            return;
+        }
         self.recode(rows);
         let n = self.def.len();
         let mut told = vec![None; n];

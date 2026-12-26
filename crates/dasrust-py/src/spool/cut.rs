@@ -23,7 +23,7 @@ use dasrust_core::relation::defs::Bound as End;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
-use super::chunk::{self, Frames, Over, merge_plan, presented, unemptied};
+use super::chunk::{self, Frames, Over, merge_plan, presented};
 use super::report::config_kinds;
 use super::windows::{Layer, Pieces, layer, pieces};
 use super::{Source, State, spool_holding, spool_of, state, with_ids};
@@ -370,7 +370,7 @@ impl<'py> Cut<'py> {
             );
             return Err(dascore(py, "ParameterError", msg));
         };
-        let mut frames = unemptied(py, s, presented(py, s, main)?, main)?;
+        let mut frames = chunk::over(py, s, main)?;
         // the labels an earlier cut stated are replaced
         frames.over.working = Arc::new(cut::unstamped((*frames.over.working).clone()));
         // pieces never span a hole: rows are cut between their runs first

@@ -127,16 +127,21 @@ impl<P, S: Sources> Frames<P, S> {
             let told = |c: usize| definition(&Coord::Numeric(known(&rel, c, i)?), usize::MAX).ok();
             out.extend(on.iter().filter_map(|&c| Some((c, told(c)?))));
         }
+        // one a selection cut under a plan, read since, tells what the
+        // others the row states still hold
+        let mut lens = out.values().map(|d: &Def| d.len);
+        let first = lens.next();
+        let agree = lens.all(|n| Some(n) == first);
         let by = |c: usize| named(c) == axis || self.residuals.names().any(|n| n == named(c));
-        let sure = on.iter().all(|&c| !by(c) || out.contains_key(&c));
+        let sure = agree && on.iter().all(|&c| !by(c) || out.contains_key(&c));
         if !sure {
             out.clear();
         }
         if let (true, Some(at)) = (out.len() < on.len(), self.over.index_rows[i]) {
             let read = (!sure).then(|| self.read_of(at)).flatten();
             let read = match read {
-                Some(read) => Some(read),
-                None => self.sources.at_hand(&self.over.index, at)?,
+                None if agree => self.sources.at_hand(&self.over.index, at)?,
+                read => read,
             };
             for &c in on {
                 let held = read.as_ref().and_then(|m| m.entry(named(c)));
@@ -443,6 +448,30 @@ mod tests {
         let mut along = frames(&sources, vec![None; 3]);
         along.beside("d").unwrap();
         assert_eq!(&*ids(&along.over.working, 1)[0], "fp:a");
+    }
+
+    #[test]
+    fn coordinates_of_a_row_that_disagree_tell_nothing() {
+        let stated = |ends: (f64, f64)| {
+            let mut cut = frames(&[(9.0, Some(1.0), "a")], vec![Some(vec![3.0])]);
+            cut.residuals = Residuals::new(vec![range("r", false)]);
+            let rel = Arc::make_mut(&mut cut.over.working);
+            let ten = || Some(Bound::Num(10.0));
+            rel.coords[2].step = Bounds::of(Family::Num, [ten()]);
+            rel.coords[2].restate_ends(&[(0, (Bound::Num(ends.0), Bound::Num(ends.1)))]);
+            let def = &mut Arc::make_mut(&mut rel.defs).items[2];
+            (def.step, def.exact) = (ten(), true);
+            cut.beside("t").unwrap();
+            let planned = &cut.over.working;
+            (ids(planned, 1).remove(0), planned.unknown("r"))
+        };
+        // four labels of each
+        let (id, unknown) = stated((20.0, 50.0));
+        assert!(id.starts_with("fp:") && unknown == [false]);
+        // four of the dimension, two of what rides it
+        let (id, unknown) = stated((20.0, 30.0));
+        assert_eq!(&*id, "cut:fp:a|r=fp:rider of a");
+        assert_eq!(unknown, [true]);
     }
 
     #[test]

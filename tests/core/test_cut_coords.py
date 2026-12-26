@@ -113,6 +113,30 @@ class TestPlansOfACut:
 
         assert both(run).value == [(5, 19), (5, 10)]
 
+    @pytest.mark.parametrize("plan", ["merge", "cut"])
+    def test_two_riders(self, plan):
+        """A rider that one selection cut, then read for the next, tells what
+        its dimension holds no more than the dimension itself does.
+        """
+
+        def run(dc):
+            patches = []
+            for k, start in enumerate((-2, 0)):
+                num = np.arange(start, 11.0)
+                coords = {
+                    "channel": 10 - num * 0.5,
+                    "time": T0 + (np.arange(10) + 10 * k) * SECOND,
+                    "depth": ("channel", 100 - num),
+                    "offset": ("channel", num**2),
+                }
+                data, dims = np.zeros((len(num), 10)), ("channel", "time")
+                patches.append(dc.Patch(data=data, coords=coords, dims=dims))
+            spool = dc.spool(patches).select(offset=(8.5, None))
+            made = PLANS[plan](spool.select(depth=(94.5, 100.0)))
+            return made.get_contents(), [p.shape for p in made]
+
+        assert both(run).error is None
+
     @pytest.mark.parametrize("case", range(90))
     def test_seeded(self, case, tmp_path):
         """Random channels, riders and selections, then two plans."""

@@ -78,8 +78,11 @@ def joined_managers(managers, dim, options, down):
     return _engine.get_coord_manager(merged_coord(dim, managers, options, down))
 
 
-def finished_coords(coords, dim, row, grid, projection):
-    """Place recovered coordinates and drop riders lacking filled labels."""
+def finished_coords(coords, dim, row, grid, name):
+    """Place recovered coordinates and drop riders lacking filled labels.
+
+    None where they do not hold the one asked for by name.
+    """
     coords = on_stretch_grid(coords, dim, row)
     current = coords.coord_map.get(dim)
     if grid is not None and current is not None and not grid == current:
@@ -88,7 +91,7 @@ def finished_coords(coords, dim, row, grid, projection):
         ]
         coords = coords.drop_coords(*riding)[0]
         coords = coords._update_grid(dim, **{dim: grid})
-    return alone(coords, projection)
+    return coords if name is None or name in coords.coord_map else None
 
 
 def snapped(snap, coords):

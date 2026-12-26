@@ -180,10 +180,10 @@ fn loaded<'py>(
 
 /// Output `output`'s coordinates as dascore's planning recovers them
 /// (`_planned_manager`): its members' merged without warning and put on the
-/// stretch's grid, no attrs or data assembled; projected to the plan's
-/// dimension where `projection` names it under selections of it alone, so
-/// riders the members cannot join raise only where the output loads; then
-/// `projection` alone. None where a member or the output holds none.
+/// stretch's grid, no attrs or data assembled; the plan's dimension alone
+/// where `projection` names it under selections of it alone, so riders the
+/// members cannot join raise only where the output loads. None where a
+/// member holds none, or the output not the one `projection` names.
 pub(super) fn output_coord<'py>(
     py: Python<'py>,
     planned: &Planned,

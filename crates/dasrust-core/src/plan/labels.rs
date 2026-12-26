@@ -6,42 +6,28 @@
 
 use std::collections::HashMap;
 
-use arrow_array::Array;
-
-use super::along::Item;
+use super::along::{self, Item, Read, Units};
 use crate::coords::build::labelled;
 use crate::coords::lattice::Label;
 use crate::coords::summary::summary;
+use crate::error::Result;
 use crate::relation::Relation;
-use crate::relation::defs::{Bound, RunRow};
-use crate::values::{Column, DType, Num};
+use crate::relation::defs::Bound;
+use crate::values::{Column, DType, FloatTy, Num};
 
 /// The rows stating no step along `name`, on one of their dimensions,
-/// whose envelopes state their ends: those a plan reads the labels of. A
-/// row of several runs a plan cuts into its runs, each with its own step
-/// (`runs`, read from sources where the index does not hold them).
-pub fn stepless_rows(
-    rel: &Relation,
-    name: &str,
-    cut: bool,
-    runs: &HashMap<usize, Vec<RunRow>>,
-) -> Vec<usize> {
+/// whose envelopes state their ends, and those a run of no step is left
+/// in: the rows a plan reads the labels of.
+pub fn stepless_rows(rel: &Relation, name: &str) -> Vec<usize> {
     let mut out = vec![];
     for col in rel.coords_named(name) {
-        for i in (0..rel.len()).filter(|&i| col.held(i)) {
-            let structural =
-                rel.rows.dims.is_valid(i) && rel.rows.dims.value(i).split(',').any(|d| d == name);
-            let stepless = match col.step.get(i) {
-                None => true,
-                Some(Bound::Num(x)) => x.is_nan(),
-                Some(_) => false,
-            };
+        for i in (0..rel.len()).filter(|&i| col.held(i) && !col.lo.is_null(i)) {
             let def = rel.defs.get(col.def.value(i));
-            let several = def.run_count.unwrap_or(1) > 1
-                || def.runs.len() > 1
-                || runs.get(&i).is_some_and(|r| r.len() > 1);
-            let read = structural && stepless && !(cut && several);
-            if read && col.lo.get(i).is_some() {
+            let stepless = match def.runs.is_empty() {
+                true => col.step.is_blank(i),
+                false => along::segments(col, def, i).any(|(run, _)| run.step.is_none()),
+            };
+            if stepless && rel.has_dim(i, name) {
                 out.push(i);
             }
         }
@@ -72,64 +58,67 @@ fn frame_number<T: Label>(x: Num) -> Option<T> {
     })
 }
 
-/// Labels read for a row, and, where they were converted to the plan's
-/// units, the envelope their ends convert to: chosen in the row's own
-/// units, so none is lost to the conversion's rounding.
-pub struct Read {
-    pub labels: Column,
-    pub converted: Option<(f64, f64)>,
-}
-
-/// The items with each row stating no step holding the labels read for it
-/// (`with_labels`): its envelope narrowed to the ones inside it, a row
-/// holding none left out. Each item's labels, where read, beside it.
+/// The items, each stating no step holding the labels read for its row
+/// inside its envelope (`with_labels`): the envelope narrowed to them, an
+/// item holding none left out. Each item's labels, where read, beside it.
+/// They are chosen in the row's own units, then respelled as the plan
+/// spells them, so none is lost to the rounding.
 pub fn narrowed<T: Label>(
     items: &[Item],
-    labels: &HashMap<usize, Read>,
-) -> (Vec<Item>, Vec<Option<Held<T>>>) {
+    read: &Read,
+    labels: &HashMap<usize, Column>,
+    units: &mut dyn Units,
+) -> Result<(Vec<Item>, Vec<Option<Held<T>>>)> {
     let mut out = (vec![], vec![]);
     for item in items {
-        let stepless = item.env.step.is_nan() && item.env.ticks.is_none_or(|t| t.2.is_none());
-        let found = labels.get(&item.pos).filter(|_| stepless && !item.segment);
-        let Some(read) = found else {
+        let found = labels.get(&item.pos).filter(|_| item.env.step.is_nan());
+        let Some(column) = found else {
             out.0.push(*item);
             out.1.push(None);
             continue;
         };
-        let column = &read.labels;
-        let (lo, hi) = super::along::ends::<T>(&item.env);
-        let stored: Vec<(T, Num)> = column
+        let (lo, hi) = along::ends::<T>(&item.own);
+        let mut stored: Vec<(T, Num)> = column
             .nums()
             .filter_map(|x| Some((frame_number::<T>(x)?, x)))
-            .filter(|(v, _)| read.converted.is_some() || (lo <= *v && *v <= hi))
+            .filter(|(v, _)| lo <= *v && *v <= hi)
             .collect();
-        if stored.is_empty() {
-            continue;
-        }
+        let order = |a: &T, b: &T| a.partial_cmp(b).expect("labels compare");
         let mut sorted: Vec<T> = stored.iter().map(|x| x.0).collect();
-        sorted.sort_by(|a, b| a.partial_cmp(b).expect("labels compare"));
-        let mut item = *item;
-        let (first, last) = match read.converted {
-            Some((a, b)) => (T::from_f64(a), T::from_f64(b)),
-            None => (sorted[0], sorted[sorted.len() - 1]),
+        sorted.sort_by(order);
+        let (Some(&first), Some(&last)) = (sorted.first(), sorted.last()) else {
+            continue;
         };
-        match &mut item.env.ticks {
-            Some(ticks) if T::TICKS => {
-                ticks.0 = first.as_i128() as i64;
-                ticks.1 = last.as_i128() as i64;
-            }
-            _ => {}
+        let (mut ends, mut dtype) = ((first, last), column.dtype());
+        if let (Some((from, _)), Some(to)) = (&read.from[item.pos], &read.units[item.pos]) {
+            // the envelope converts its ends in float64, the labels in the
+            // width they are stored in
+            let converted = units.convert(&[first.f(), last.f()], from, to)?;
+            ends = (T::from_f64(converted[0]), T::from_f64(converted[1]));
+            let values: Vec<f64> = stored.iter().map(|x| x.1.as_f64()).collect();
+            let narrow = |x: f64| match dtype {
+                DType::Float(FloatTy::F32) => f64::from(x as f32),
+                _ => x,
+            };
+            let values = units.convert(&values, from, to)?.into_iter().map(narrow);
+            stored = values.map(|x| (T::from_f64(x), Num::f64(x))).collect();
+            sorted = stored.iter().map(|x| x.0).collect();
+            sorted.sort_by(order);
+            dtype = DType::Float(FloatTy::F64);
         }
-        item.env.lo = first.f();
-        item.env.hi = last.f();
+        let mut item = *item;
+        if let Some(ticks) = item.env.ticks.as_mut().filter(|_| T::TICKS) {
+            (ticks.0, ticks.1) = (ends.0.as_i128() as i64, ends.1.as_i128() as i64);
+        }
+        (item.env.lo, item.env.hi) = (ends.0.f(), ends.1.f());
         out.0.push(item);
         out.1.push(Some(Held {
             sorted,
             stored,
-            dtype: column.dtype(),
+            dtype,
         }));
     }
-    out
+    Ok(out)
 }
 
 /// A member's first and last label in its window `[start, end)`, from its

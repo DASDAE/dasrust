@@ -2,9 +2,14 @@
 //! only their ends, as dascore's planning reads them, and the warning
 //! that it did.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use dasrust_core::assemble::frames::Sources;
+use dasrust_core::coords::Coord;
+use dasrust_core::error::{Error, Result as CoreResult};
+use dasrust_core::plan::output::Mode;
 use dasrust_core::relation::Relation;
 use dasrust_core::relation::defs::Bound as End;
 use pyo3::prelude::*;
@@ -12,62 +17,87 @@ use pyo3::types::PyTuple;
 
 use super::assembly::output_coord;
 use super::{Planned, Source, State};
-use crate::errors::Raised;
+use crate::errors::host;
 
-/// Coordinates a plan read from the rows' sources, as dascore's planning
-/// reads those the index holds only the ends of (`Spool._read_coord`): the
-/// names read, and the files read them from.
-#[derive(Default)]
-pub struct Reads {
-    names: std::collections::BTreeSet<String>,
+/// The coordinates a plan reads from the sources of the rows a spool
+/// presents (`Spool._read_coord`): the names read, and the files they were
+/// read from.
+pub struct Reads<'a, 'py> {
+    py: Python<'py>,
+    s: &'a State,
+    names: BTreeSet<String>,
     files: Files,
 }
 
 /// Files, each by its directory and its path there.
 type Files = HashSet<(PathBuf, String)>;
 
-impl Reads {
-    /// Row `i`'s coordinate `name`, read from its source and selected as
-    /// it loads; an empty patch where the selections leave none, and None
-    /// where it lacks the coordinate.
-    pub fn coord(
+impl Sources for Reads<'_, '_> {
+    type Error = Error;
+
+    fn coord(
         &mut self,
-        py: Python<'_>,
-        s: &State,
         rel: &Relation,
         i: usize,
         name: &str,
-    ) -> PyResult<Option<dasrust_core::coords::Coord>> {
-        self.count(s, rel, i, name);
-        let manager = match read_coords(py, s, rel, i, name, false) {
-            Ok(Some(manager)) => manager,
-            Ok(None) => return Ok(None),
-            Err(e) if super::load::missing(py, &e)? => {
-                let none = dasrust_core::values::Column::f64s(vec![]);
-                let coord =
-                    dasrust_core::coords::build::labelled(&none, None, usize::MAX).raised(py)?;
-                return Ok(Some(coord));
-            }
-            Err(e) => return Err(e),
-        };
-        let manager = manager.cast::<crate::manager::Manager>()?;
-        let found = manager.get().inner.entries.iter().find(|e| e.name == name);
-        Ok(found.map(|e| e.coord.clone()))
+        told: bool,
+    ) -> CoreResult<Option<Coord>> {
+        if told {
+            self.names.insert(name.to_string());
+            files_read(self.s, rel, i, name, &mut self.files);
+        }
+        read_coord(self.py, self.s, rel, i, name).map_err(host)
     }
 
-    /// Count reading row `i`'s coordinate `name` among the reads.
-    pub(super) fn count(&mut self, s: &State, rel: &Relation, i: usize, name: &str) {
-        self.names.insert(name.to_string());
-        files_read(s, rel, i, name, &mut self.files);
+    fn cut_before(&self, rel: &Relation, name: &str) -> CoreResult<Vec<bool>> {
+        Ok(match &self.s.source {
+            Source::Plan(p) => vec![plan_cut(p, name); rel.len()],
+            Source::Union(u) => {
+                let parts = u.parts.iter();
+                let parts: Vec<bool> = parts.map(|x| part_cut(x, name)).collect();
+                let rows = rel.rows.patch_row.values().iter();
+                rows.map(|x| parts[u.origins[(x - 1) as usize].part])
+                    .collect()
+            }
+            _ => vec![false; rel.len()],
+        })
     }
+
+    fn shares(&self) -> bool {
+        fn plans(s: &State) -> bool {
+            match &s.source {
+                Source::Plan(_) => true,
+                Source::Union(u) => u.parts.iter().any(|(part, _)| plans(part.get())),
+                _ => false,
+            }
+        }
+        !plans(self.s)
+    }
+}
+
+/// Row `i`'s coordinate `name` read from its source and selected as it
+/// loads; None where its source no longer holds it.
+pub fn read_coord(
+    py: Python<'_>,
+    s: &State,
+    rel: &Relation,
+    i: usize,
+    name: &str,
+) -> PyResult<Option<Coord>> {
+    let Some(manager) = read_coords(py, s, rel, i, name, false)? else {
+        return Ok(None);
+    };
+    let manager = manager.cast::<crate::manager::Manager>()?;
+    let found = manager.get().inner.entries.iter().find(|e| e.name == name);
+    Ok(found.map(|e| e.coord.clone()))
 }
 
 /// The coordinates of row `i` holding `name` as it loads, selected as the
 /// spool selects it (`_read_coord`). A plan's output is recovered from its
 /// members' coordinates, never assembled (`_planned_manager`): `name` alone
 /// where no selection, the spool's or one `whole` stands for, names another
-/// coordinate; a union's row as its part's. None where the row holds no
-/// `name` read alone.
+/// coordinate; a union's row as its part's. None where the row's source is
+/// gone, or it holds no `name` read alone.
 pub fn read_coords<'py>(
     py: Python<'py>,
     s: &State,
@@ -93,17 +123,49 @@ pub fn read_coords<'py>(
                 (_, found) => found,
             }
         }
-        _ => {
-            return super::load::patch(py, s, rel, i)?
-                .getattr("coords")
-                .map(Some);
-        }
+        _ => match super::load::source(py, s, rel, i, None) {
+            Ok(patch) => Some(patch.getattr("coords")?),
+            Err(e) if super::load::missing(py, &e)? => None,
+            Err(e) => return Err(e),
+        },
     };
     let Some(coords) = coords else {
         return Ok(None);
     };
     let select = python!(py, "dasrust._borrowed", "_select_manager")?;
     select.call1((coords, s.residuals_py(py)?)).map(Some)
+}
+
+/// Whether a plan was made after a selection cut `name`, its own or one of
+/// a plan it was made over; a chunk along `name` read the labels left.
+fn plan_cut(p: &Planned, name: &str) -> bool {
+    if p.plan.mode == Mode::Chunk && p.plan.dim == name {
+        return false;
+    }
+    let parent = p.parent.get();
+    let under = if p.plan.raw {
+        &p.outer
+    } else {
+        &parent.residuals
+    };
+    under.trimmed_by(&p.plan.rows).contains(name)
+        || match &parent.source {
+            Source::Plan(inner) => plan_cut(inner, name),
+            Source::Union(u) => u.parts.iter().any(|x| part_cut(x, name)),
+            _ => false,
+        }
+}
+
+/// Whether a selection cut `name` in a union's part, as `plan_cut` says of
+/// a plan's rows.
+fn part_cut((part, rows): &(Py<State>, Arc<Relation>), name: &str) -> bool {
+    let part = part.get();
+    part.residuals.trimmed_by(rows).contains(name)
+        || match &part.source {
+            Source::Plan(p) => plan_cut(p, name),
+            Source::Union(u) => u.parts.iter().any(|x| part_cut(x, name)),
+            _ => false,
+        }
 }
 
 /// Coordinates snapped as a `snap_coords` view snaps its rows' patches: the
@@ -166,38 +228,20 @@ fn files_read(s: &State, rel: &Relation, i: usize, name: &str, out: &mut Files) 
     }
 }
 
-impl Reads {
-    /// The labels of rows stating no step on `name`, by row (`with_labels`):
-    /// each pair a row and the row of `rel` read for it, read once.
-    pub(super) fn labels(
-        &mut self,
-        py: Python<'_>,
-        s: &State,
-        rel: &Relation,
-        name: &str,
-        rows: &[(usize, usize)],
-    ) -> PyResult<HashMap<usize, dasrust_core::values::Column>> {
-        let mut read = HashMap::new();
-        let mut out = HashMap::new();
-        for &(i, k) in rows {
-            if let std::collections::hash_map::Entry::Vacant(slot) = read.entry(k) {
-                let labels = match self.coord(py, s, rel, k, name)? {
-                    Some(dasrust_core::coords::Coord::Numeric(c)) => {
-                        Some(c.labels().raised(py)?.clone())
-                    }
-                    _ => None,
-                };
-                slot.insert(labels);
-            }
-            if let Some(Some(labels)) = read.get(&k) {
-                out.insert(i, labels.clone());
-            }
+impl Reads<'_, '_> {
+    /// Reads of the rows `s` presents, none made yet.
+    pub fn new<'a, 'py>(py: Python<'py>, s: &'a State) -> Reads<'a, 'py> {
+        Reads {
+            py,
+            s,
+            names: BTreeSet::new(),
+            files: Files::new(),
         }
-        Ok(out)
     }
 
     /// Warn where planning read files (`_plan_frames`).
-    pub fn warn(&self, py: Python<'_>) -> PyResult<()> {
+    pub fn warn(&self) -> PyResult<()> {
+        let py = self.py;
         if self.files.is_empty() {
             return Ok(());
         }

@@ -7,11 +7,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow_array::{Float64Array, StringArray};
+use arrow_array::{Array, Float64Array, StringArray};
 
+use crate::plan::along;
 use crate::plan::cells::{Key, envelope_values};
 use crate::plan::output::{Member, Output, Plan};
-use crate::relation::defs::{Bound, RunRow};
+use crate::plan::windows::{Piece, envelope, narrowed};
+use crate::relation::defs::Bound;
 use crate::relation::{AttrCol, AttrValues, Kind, Relation};
 
 /// The attrs a cut states: a window's row, or an annotation set's feature
@@ -68,53 +70,41 @@ pub fn shared(keys: &[Vec<Key>]) -> Vec<bool> {
     keys.iter().map(|k| count[k.as_slice()] > 1).collect()
 }
 
-/// One run of a row a hole cuts it at: its envelope clipped to the row's,
-/// its step, and its first label, which its samples count from.
+/// One run of a row a hole cuts it at: its first and last labels inside
+/// the row's envelope, its step, and the label its samples count from,
+/// where one is known (`along::first`).
 #[derive(Clone, Debug)]
 pub struct Segment {
     pub lo: Bound,
     pub hi: Bound,
     pub step: Option<Bound>,
-    pub first: Bound,
+    pub first: Option<Bound>,
 }
 
 /// Each row's pieces between the holes of its runs along `name`: per
-/// piece, its row and, where the row has several runs, the run it is
+/// piece, its row and, where the row lists runs, the run it is
 /// (`with_runs`). A row lying in a hole has none.
-pub fn segments(
-    rel: &Relation,
-    name: &str,
-    read: &HashMap<usize, Vec<RunRow>>,
-) -> Vec<(usize, Option<Segment>)> {
+pub fn segments(rel: &Relation, name: &str) -> Vec<(usize, Option<Segment>)> {
     let mut out = vec![];
     for i in 0..rel.len() {
         let col = rel.coords_named(name).find(|c| c.held(i));
-        let runs = read
-            .get(&i)
-            .or_else(|| col.map(|c| &rel.defs.get(c.def.value(i)).runs));
-        let held = col.and_then(|c| Some((c.lo.get(i)?, c.hi.get(i)?)));
-        let (Some((lo, hi)), Some(runs)) = (held, runs.filter(|r| r.len() >= 2)) else {
+        let held = col.map(|c| (c, rel.defs.get(c.def.value(i))));
+        let Some((col, def)) = held.filter(|(c, d)| !d.runs.is_empty() && !c.lo.is_null(i)) else {
             out.push((i, None));
             continue;
         };
-        for run in runs {
-            let (Some(a), Some(b)) = (&run.min, &run.max) else {
-                continue;
-            };
-            let (first, step) = (a.clone(), run.step.clone());
-            let (lo, hi) = (a.clone().max(lo.clone()), b.clone().min(hi.clone()));
-            if lo <= hi {
-                out.push((
-                    i,
-                    Some(Segment {
-                        lo,
-                        hi,
-                        step,
-                        first,
-                    }),
-                ));
-            }
-        }
+        out.extend(along::segments(col, def, i).map(|(run, (lo, hi))| {
+            let (step, first) = (run.step.clone(), along::first(def, run));
+            (
+                i,
+                Some(Segment {
+                    lo,
+                    hi,
+                    step,
+                    first,
+                }),
+            )
+        }));
     }
     out
 }
@@ -126,7 +116,7 @@ pub fn split(rel: Relation, name: &str, runs: &[Option<Segment>]) -> Relation {
         .iter()
         .map(|r| r.as_ref().map(|s| (s.lo.clone(), s.hi.clone())))
         .collect();
-    let mut rel = super::windows::narrowed(rel, name, &cuts);
+    let mut rel = narrowed(rel, name, &cuts);
     for col in rel.coords.iter_mut().filter(|c| &*c.name == name) {
         let step = (0..runs.len()).map(|k| match &runs[k] {
             Some(s) if col.held(k) => s.step.clone(),
@@ -135,6 +125,50 @@ pub fn split(rel: Relation, name: &str, runs: &[Option<Segment>]) -> Relation {
         col.step = crate::relation::Bounds::of(col.family, step);
     }
     rel
+}
+
+/// The rows, the coordinates riding `name` alone unknown where a row is
+/// only a part, along `name`, of the one of `whole` it was cut from.
+pub fn parted(mut rel: Relation, whole: &Relation, name: &str) -> Relation {
+    let parts: Vec<usize> = (0..rel.len())
+        .filter(|&i| envelope(&rel, name, i) != envelope(whole, name, i))
+        .collect();
+    for c in 0..rel.coords.len() {
+        let col = &rel.coords[c];
+        let rides = |i: &usize| {
+            &*col.name != name
+                && col.held(*i)
+                && col.dims.is_valid(*i)
+                && col.dims.value(*i) == name
+        };
+        let on: Vec<usize> = parts.iter().copied().filter(rides).collect();
+        rel.forget(c, &on);
+    }
+    rel
+}
+
+/// Each window's pieces in the order their rows begin in along `name`: at
+/// the greatest label, negated, where a row falls.
+pub fn begun(rel: &Relation, name: &str, pieces: &mut [Piece]) {
+    let begins: Vec<Option<Bound>> = (0..rel.len())
+        .map(|i| {
+            let col = rel.coords_named(name).find(|c| c.held(i))?;
+            match (col.step.get(i), col.hi.get(i)) {
+                (Some(Bound::Num(step)), Some(Bound::Num(hi))) if step < 0.0 => {
+                    Some(Bound::Num(-hi))
+                }
+                (Some(Bound::Ticks(step)), Some(Bound::Ticks(hi))) if step < 0 => {
+                    Some(Bound::Ticks(-hi))
+                }
+                _ => col.lo.get(i),
+            }
+        })
+        .collect();
+    let first = |a: usize, b: usize| begins[a].partial_cmp(&begins[b]);
+    pieces.sort_by(|a, b| {
+        let within = first(a.row, b.row).unwrap_or(std::cmp::Ordering::Equal);
+        a.window.cmp(&b.window).then(within)
+    });
 }
 
 /// Plans of parts of one relation's rows as one plan, each part's outputs
@@ -289,6 +323,8 @@ pub fn ranked(rel: &Relation, rank: &[usize], dims: &[String]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::relation::codec::tests::numeric;
+    use crate::relation::{Bounds, Family, strings};
 
     fn keys(v: &[i64]) -> Vec<Vec<Key>> {
         v.iter().map(|&x| vec![Key::Ticks(x, false)]).collect()
@@ -313,5 +349,49 @@ mod tests {
         assert!(overlapping(ends(&[(0.0, 1.0), (3.0, 5.0), (4.0, 6.0)])));
         // a row nested in an earlier, longer one
         assert!(overlapping(ends(&[(0.0, 10.0), (11.0, 12.0), (2.0, 3.0)])));
+    }
+
+    #[test]
+    fn a_windows_pieces_come_in_the_order_their_rows_begin_in() {
+        let rel = numeric(&[
+            (1, 0, &[("x", 5.0, 9.0, 1.0, 5)]),
+            (2, 1, &[("x", 0.0, 4.0, 1.0, 5)]),
+            (3, 2, &[("x", 0.0, 9.0, 1.0, 10)]),
+        ]);
+        let made = |rel: &Relation| {
+            let piece = |(window, row)| Piece {
+                window,
+                row,
+                cuts: vec![],
+            };
+            let mut pieces: Vec<Piece> = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 2)]
+                .into_iter()
+                .map(piece)
+                .collect();
+            begun(rel, "x", &mut pieces);
+            pieces.iter().map(|p| (p.window, p.row)).collect::<Vec<_>>()
+        };
+        assert_eq!(made(&rel), [(0, 1), (0, 2), (0, 0), (1, 2), (1, 0)]);
+        // falling rows begin at their greatest labels
+        let mut falls = rel.clone();
+        falls.coords[0].step = Bounds::of(Family::Num, [-1.0; 3].map(|x| Some(Bound::Num(x))));
+        assert_eq!(made(&falls), [(0, 0), (0, 2), (0, 1), (1, 0), (1, 2)]);
+    }
+
+    #[test]
+    fn a_part_of_a_row_leaves_its_riders_unknown() {
+        let row = |hi| [("x", 0.0, hi, 1.0, 10), ("y", 0.0, 1.0, 1.0, 2)];
+        let rows = |ends: [f64; 3]| {
+            let mut rel = numeric(&[
+                (1, 0, &row(ends[0])),
+                (2, 1, &row(ends[1])),
+                (3, 2, &row(ends[2])),
+            ]);
+            rel.coords[1].dims = strings([Some("x"), Some("x"), Some("t")]);
+            rel
+        };
+        // the whole row, a part of one, and a part whose y lies elsewhere
+        let out = parted(rows([9.0, 4.0, 4.0]), &rows([9.0; 3]), "x");
+        assert_eq!(out.unknown("y"), [false, true, false]);
     }
 }

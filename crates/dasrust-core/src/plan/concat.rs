@@ -4,7 +4,6 @@
 //! the order of the dimension and bundled by a count. No gap test, no
 //! overlap trimmed, no grid fitted.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::Array;
@@ -27,9 +26,9 @@ pub struct Args<'a> {
     pub conflict: Conflict,
     pub group: Option<&'a [String]>,
     pub kind_names: &'a [String],
-    /// The runs rows hold apart from their definitions, by row: a
-    /// re-plan's members hold their outputs'.
-    pub runs: &'a HashMap<usize, Vec<RunRow>>,
+    /// The relation listing the runs of each row's coordinates, and its
+    /// row there: an output keeps its members' whatever a selection left.
+    pub index: (&'a Relation, &'a [Option<usize>]),
 }
 
 /// Refuse a new dimension whose envelope columns attrs already name on a
@@ -200,7 +199,7 @@ pub fn plan(
         }
         let dtype = data_dtype(rel, rows, args.conflict, &data_units);
         let runs = if has_envelope && !new_dim {
-            segments(rel, &read, rows, args.runs, host)?
+            segments(args.index, &read, rows, host)?
         } else {
             vec![]
         };
@@ -449,43 +448,29 @@ fn data_dtype(rel: &Relation, rows: &[usize], conflict: Conflict, data_units: &[
     dtype
 }
 
-/// A row as a member: loaded whole, unless a selection or an earlier plan
-/// cut it, when it keeps its envelope along the dimension.
+/// A row as a member: with its envelope along the dimension, which a load
+/// takes of it where a selection or an earlier plan cut it.
 fn member(rel: &Relation, read: &along::Read, output: i64, i: usize) -> Member {
-    let cut = read.is_dim[i] && rel.rows.modified.value(i);
-    // text labels keep their first and last, which a load then selects
-    if let Some((lo, hi)) = text_ends(rel, read, i).filter(|_| cut) {
-        return Member {
-            output,
-            row: i,
-            lo: Bound::Str(lo),
-            hi: Bound::Str(hi),
-            step: None,
-            modified: true,
-            units: read.units[i].clone(),
-            segment: None,
-            record: None,
-        };
-    }
-    let env = read.env[i].filter(|_| cut);
-    let (lo, hi, step) = match env.map(|e| (e, e.ticks)) {
-        Some((_, Some((lo, hi, step)))) => {
-            (Bound::Ticks(lo), Bound::Ticks(hi), step.map(Bound::Ticks))
-        }
-        Some((e, None)) => (
-            Bound::Num(e.lo),
-            Bound::Num(e.hi),
-            (!e.step.is_nan()).then_some(Bound::Num(e.step)),
-        ),
-        None => (Bound::Num(0.0), Bound::Num(0.0), None),
+    let ends = match (text_ends(rel, read, i), read.env[i]) {
+        (Some((lo, hi)), _) => Some((Bound::Str(lo), Bound::Str(hi), None)),
+        (None, Some(e)) => Some(match e.ticks {
+            Some((lo, hi, step)) => (Bound::Ticks(lo), Bound::Ticks(hi), step.map(Bound::Ticks)),
+            None => {
+                let step = (!e.step.is_nan()).then_some(Bound::Num(e.step));
+                (Bound::Num(e.lo), Bound::Num(e.hi), step)
+            }
+        }),
+        (None, None) => None,
     };
+    let modified = ends.is_some() && read.is_dim[i] && rel.rows.modified.value(i);
+    let (lo, hi, step) = ends.unwrap_or((Bound::Num(0.0), Bound::Num(0.0), None));
     Member {
         output,
         row: i,
         lo,
         hi,
         step,
-        modified: env.is_some(),
+        modified,
         units: read.units[i].clone(),
         segment: None,
         record: None,
@@ -589,20 +574,18 @@ fn concatenated_step(read: &along::Read, rows: &[usize]) -> Option<Bound> {
 /// continues the run before exactly (`_segment_runs`); none unless there
 /// are several.
 fn segments(
-    rel: &Relation,
+    (index, at): (&Relation, &[Option<usize>]),
     read: &along::Read,
     rows: &[usize],
-    held: &HashMap<usize, Vec<RunRow>>,
     units: &mut dyn Units,
 ) -> Result<Vec<RunRow>> {
     let mut out: Vec<RunRow> = vec![];
     for &i in rows {
-        let col = rel
-            .coords_named(&read.name)
-            .find(|c| c.held(i) && Some(c.family) == read.row_family[i]);
-        let runs = held
-            .get(&i)
-            .or_else(|| col.map(|c| &rel.defs.get(c.def.value(i)).runs));
+        let runs = at[i].and_then(|k| {
+            let mut held = index.coords_named(&read.name).filter(|c| c.held(k));
+            let col = held.find(|c| Some(c.family) == read.row_family[i])?;
+            Some(&index.defs.get(col.def.value(k)).runs)
+        });
         if let Some(runs) = runs.filter(|r| r.len() > 1) {
             match (&read.from[i], &read.units[i]) {
                 (Some((from, _)), Some(to)) => {

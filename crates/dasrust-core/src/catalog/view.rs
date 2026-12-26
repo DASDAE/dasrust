@@ -272,9 +272,7 @@ impl View {
             return Ok(vec![]);
         }
         let rel = self.matched()?;
-        let found = names
-            .into_iter()
-            .map(|n| (n.clone(), unread_runs(&rel, n, false)));
+        let found = names.into_iter().map(|n| (n.clone(), unread_runs(&rel, n)));
         Ok(found.filter(|(_, rows)| !rows.is_empty()).collect())
     }
 

@@ -6,7 +6,6 @@
 
 use super::{Sel, Selection, SourceRuns};
 use crate::relation::Relation;
-use crate::relation::defs::{Bound, RunRow};
 
 /// Clip every row kept to the runs of each coordinate a value range trims.
 pub fn clip(rel: &mut Relation, keep: &mut [bool], log: &[Selection], read: &SourceRuns) {
@@ -38,7 +37,7 @@ pub fn clip(rel: &mut Relation, keep: &mut [bool], log: &[Selection], read: &Sou
                 if runs.len() < 2 {
                     continue;
                 }
-                let reached = runs.iter().filter_map(|run| inside(run, &lo, &hi));
+                let reached = runs.iter().filter_map(|run| run.inside(&lo, &hi));
                 match reached.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) {
                     Some(reached) => ends.push((i, reached)),
                     None => *keep = false,
@@ -49,26 +48,4 @@ pub fn clip(rel: &mut Relation, keep: &mut [bool], log: &[Selection], read: &Sou
             }
         }
     }
-}
-
-/// A run's first and last labels from `lo` to `hi` (`_inside`), None where
-/// it holds none. A bound stands in for a label of a run that does not say
-/// where each of its labels is, to the tick.
-fn inside(run: &RunRow, lo: &Bound, hi: &Bound) -> Option<(Bound, Bound)> {
-    let (min, max) = (run.min.clone()?, run.max.clone()?);
-    let (lo, hi) = (min.clone().max(lo.clone()), max.clone().min(hi.clone()));
-    if let (Bound::Ticks(first), Bound::Ticks(last), Some(Bound::Ticks(step))) =
-        (min, max, &run.step)
-        && let (Bound::Ticks(lo), Bound::Ticks(hi)) = (&lo, &hi)
-        && lo <= hi
-    {
-        let (first, last, step) = (i128::from(first), i128::from(last), i128::from(step.abs()));
-        if step > 0 && last - first == i128::from(run.count - 1) * step {
-            let at = |x: &i64| i128::from(*x) - first;
-            let lo = first + (at(lo) + step - 1).div_euclid(step) * step;
-            let hi = first + at(hi).div_euclid(step) * step;
-            return (lo <= hi).then_some((Bound::Ticks(lo as i64), Bound::Ticks(hi as i64)));
-        }
-    }
-    (lo <= hi).then_some((lo, hi))
 }

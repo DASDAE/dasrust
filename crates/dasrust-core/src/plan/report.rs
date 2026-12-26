@@ -79,9 +79,6 @@ pub struct Args<'a> {
     pub raise_missing: Option<bool>,
     /// The frame keeps the dimension's untrimmed envelopes.
     pub enveloped: bool,
-    /// Runs read from the sources of rows whose definitions the index
-    /// stores without them, by row.
-    pub runs: &'a std::collections::HashMap<usize, Vec<crate::relation::defs::RunRow>>,
 }
 
 /// A report's numbers in a cell: whole ticks, or floats.
@@ -173,6 +170,20 @@ impl Cell {
 }
 
 impl Report {
+    /// Tell of the rows of the relation of `n` rows that `rows` are taken
+    /// from, each at its row there.
+    pub fn at(&mut self, rows: &[Option<usize>], n: usize) {
+        let row = |i: usize| rows[i].expect("a row of that relation");
+        for i in self.cells.iter_mut().flat_map(|c| &mut c.rows) {
+            *i = row(*i);
+        }
+        let mut units = vec![None; n];
+        for (i, u) in std::mem::take(&mut self.units).into_iter().enumerate() {
+            units[row(i)] = u;
+        }
+        self.units = units;
+    }
+
     /// Each gap as the gap frame orders them, by cell then lower edge: its
     /// cell and its place there.
     pub fn gaps(&self) -> Vec<(usize, usize)> {
@@ -336,7 +347,7 @@ pub fn report(
     // a frame keeping its untrimmed envelopes states where each row starts
     let origin = match args.enveloped {
         true => Origin::Source,
-        false => Origin::Unknown,
+        false => Origin::Unplaced,
     };
     let origins = vec![origin; rel.len()];
     let along = (name, &origins[..]);
@@ -409,12 +420,7 @@ fn cells(
     tolerances: &mut dyn Tolerances,
 ) -> Result<Vec<Cell>> {
     let group = at.group;
-    let cutting = along::Cutting {
-        cut: true,
-        modified: false,
-        read: args.runs,
-    };
-    let items = along::items(rel, read, rows, &cutting, units)?;
+    let items = along::items(rel, read, rows, false, units)?;
     if items.is_empty() {
         return Ok(vec![]);
     }

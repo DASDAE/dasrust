@@ -6,12 +6,13 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use arrow_array::{Array, Float64Array, Int64Array};
+use arrow_array::Array;
 
 use super::derived::Stated;
 use super::output::Conflict;
 use crate::catalog::pred::{CoordRange, Span};
-use crate::catalog::replay::{Sel, Selection, replay};
+use crate::catalog::replay::{Sel, windowed};
+use crate::coords::float_grid::FloatTerms;
 use crate::error::{Error, Result};
 use crate::relation::defs::{Bound, Def, Terms};
 use crate::relation::{Bounds, CoordCol, Family, Relation};
@@ -47,6 +48,10 @@ struct Cell {
     key: Option<Arc<str>>,
     units: Option<Arc<str>>,
     grid: Option<Terms>,
+    /// Its source's float grid, and the grid's length.
+    float: Option<(FloatTerms, i64)>,
+    /// The dtype its labels are stored in.
+    dtype: Option<Arc<str>>,
     windowed: bool,
     family: Option<Family>,
     /// The member holds the coordinate as a rider of unknown range.
@@ -106,32 +111,14 @@ fn column<'a>(
         .find(|c| c.held(i) && families.contains(&c.family))
 }
 
-/// How a window on the plan's dimension cuts a member's rider.
-#[derive(Clone, Copy)]
-enum Cut<'a> {
-    /// The rider is not cut, or not placed on the window.
-    No,
-    /// Its samples are cut to the window on this dimension.
-    On(&'a str),
-    /// The parent's selections trimmed the dimension first, so a window
-    /// that moves the member states its riders unknown.
-    Blind(&'a str),
-}
-
-/// What row `i` states of a coordinate, cut to the samples a window on
-/// the plan's dimension keeps where the coordinate rides it: the row
-/// replayed through a selection of the window (`_trim_to_member_windows`).
-/// `lost` is whether the row holds it unknown.
-fn cell(rel: &Relation, families: &[Family], name: &str, fed: &Fed, cut: Cut, lost: bool) -> Cell {
-    let i = fed.row;
-    let Some(c) = column(rel, families, name, i) else {
-        return Cell::default();
-    };
+/// What row `i` states of a coordinate; `lost` is whether it holds it
+/// unknown.
+fn cell(rel: &Relation, c: &CoordCol, i: usize, lost: bool) -> Cell {
     let def = rel.defs.get(c.def.value(i));
     let (lo, hi) = (bound(&c.lo, i), bound(&c.hi, i));
     // a zero step is kept only between equal ends, the one sample they name
     let step = bound(&c.step, i).filter(|s| !matches!(s, Bound::Num(x) if *x == 0.0) || lo == hi);
-    let mut out = Cell {
+    Cell {
         lo,
         hi,
         step,
@@ -140,109 +127,153 @@ fn cell(rel: &Relation, families: &[Family], name: &str, fed: &Fed, cut: Cut, lo
         key: def.data_id().map(|_| def.key.clone()),
         units: c.units.is_valid(i).then(|| Arc::from(c.units.value(i))),
         grid: def.grid(),
+        float: def.float.zip(def.len),
+        dtype: c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i))),
         windowed: false,
         family: Some(c.family),
         unknown: lost,
-    };
-    let alone = |dim: &str| c.dims.is_valid(i) && c.dims.value(i) == dim;
-    if let (Cut::Blind(dim), Some(window)) = (cut, &fed.window) {
-        let moved = rel.coords_named(dim).find(|d| d.held(i)).is_some_and(|d| {
-            (d.lo.get(i).as_ref(), d.hi.get(i).as_ref()) != (Some(&window.0), Some(&window.1))
+    }
+}
+
+impl Cell {
+    /// The rider unknown: no range, step or identity.
+    fn unknown(self) -> Cell {
+        Cell {
+            lo: None,
+            hi: None,
+            step: None,
+            key: None,
+            unknown: true,
+            ..self
+        }
+    }
+
+    /// The rider as a window left it, whose ends these are.
+    fn cut(self, lo: Option<Bound>, hi: Option<Bound>) -> Cell {
+        Cell {
+            windowed: (&lo, &hi) != (&self.lo, &self.hi) && lo.is_some(),
+            lo,
+            hi,
+            ..self
+        }
+    }
+}
+
+/// The windows cutting the members' riders along the plan's dimension.
+struct Windows<'a> {
+    /// Per member, in the outputs' order: its window, where its source
+    /// states the dimension in the window's units, which alone places its
+    /// samples.
+    of: Vec<Option<&'a (Bound, Bound)>>,
+    /// The members' rows cut to them, and whether each holds a sample of
+    /// its own; None where the parent's selections trimmed the dimension
+    /// first, or no rider lies on it.
+    cut: Option<(Relation, Vec<bool>)>,
+}
+
+impl<'a> Windows<'a> {
+    fn new(rel: &Relation, members: &[&'a Fed], dim: &str, trimmed: bool) -> Windows<'a> {
+        let along = |i: usize| rel.coords_named(dim).find(|d| d.held(i));
+        let of: Vec<_> = members
+            .iter()
+            .map(|f| {
+                let own = along(f.row).and_then(|d| rel.defs.get(d.def.value(f.row)).units.clone());
+                let same = f.units.is_none() || own.is_none() || own == f.units;
+                f.window.as_ref().filter(|_| same)
+            })
+            .collect();
+        let rides = |c: &CoordCol| {
+            &*c.name != dim && (0..rel.len()).any(|i| c.held(i) && c.lies_on(i, dim))
+        };
+        let any = of.iter().any(Option::is_some) && rel.coords.iter().any(rides);
+        let cut = (any && !trimmed).then(|| {
+            let rows: Vec<usize> = members.iter().map(|f| f.row).collect();
+            let bare = Relation {
+                attrs: vec![],
+                ..rel.clone()
+            };
+            let mut rows = bare.take(&rows);
+            let ranges: Vec<Option<Sel>> = (0..of.len())
+                .map(|k| {
+                    let (lo, hi) = of[k]?;
+                    Some(Sel::Range(CoordRange {
+                        family: along(members[k].row)?.family,
+                        native: Span {
+                            lo: Some(lo.clone()),
+                            hi: Some(hi.clone()),
+                        },
+                        by_unit: None,
+                        times: None,
+                    }))
+                })
+                .collect();
+            whole(&mut rows, dim, members);
+            windowed(rows, dim, &ranges)
         });
-        if moved && alone(dim) {
-            return unknown(out);
-        }
+        Windows { of, cut }
     }
-    let (Cut::On(dim), Some((lo, hi))) = (cut, &fed.window) else {
-        return out;
-    };
-    let alone = alone(dim);
-    if out.lo.is_none() {
-        return out;
-    }
-    let Some(family) = rel.coords_named(dim).find(|d| d.held(i)).map(|d| d.family) else {
-        return out;
-    };
-    let selection = Selection {
-        coords: vec![(
-            Arc::from(dim),
-            Sel::Range(CoordRange {
-                family,
-                native: Span {
-                    lo: Some(lo.clone()),
-                    hi: Some(hi.clone()),
-                },
-                by_unit: None,
-                times: None,
-            }),
-        )],
-        samples: false,
-        relative: false,
-        bare: vec![true],
-    };
-    let mut one = rel.take(&[i]);
-    if fed.ranged {
-        whole(&mut one, dim);
-    }
-    // a window holding no sample of the row leaves its envelopes as they are
-    // a window holding no sample of the row loses its riders on that
-    // dimension alone, else leaves its envelopes as they are
-    let trimmed = replay(one, &[selection], &Default::default());
-    if trimmed.is_empty() {
-        return if alone { unknown(out) } else { out };
-    }
-    if let Some(t) = trimmed
-        .coords_named(name)
-        .find(|x| x.held(0) && x.family == c.family)
-    {
-        let (lo, hi) = (bound(&t.lo, 0), bound(&t.hi, 0));
-        out.windowed = (lo != out.lo || hi != out.hi) && lo.is_some();
-        out.unknown = trimmed.unknown(name)[0];
-        if out.unknown {
-            (out.step, out.key) = (None, None);
-        }
-        out.lo = lo;
-        out.hi = hi;
-    }
-    out
-}
 
-/// A cell stating its rider unknown: no range, step or identity.
-fn unknown(cell: Cell) -> Cell {
-    Cell {
-        lo: None,
-        hi: None,
-        step: None,
-        key: None,
-        unknown: true,
-        ..cell
+    /// Member `k`'s rider, held by its row `i` in the column `c`, cut to
+    /// the samples its window keeps (`_trim_to_member_windows`).
+    fn trim(
+        &self,
+        cell: Cell,
+        k: usize,
+        (rel, dim): (&Relation, &str),
+        c: &CoordCol,
+        i: usize,
+    ) -> Cell {
+        let Some((lo, hi)) = self.of[k].filter(|_| c.lies_on(i, dim)) else {
+            return cell;
+        };
+        let alone = c.dims.value(i) == dim;
+        let Some((cut, kept)) = &self.cut else {
+            // the parent's selections cut the row first, so the samples of
+            // a window that moves it are none its envelopes place
+            let own = rel.coords_named(dim).find(|d| d.held(i));
+            let ends = own.map(|d| (d.lo.get(i), d.hi.get(i)));
+            let moved = ends.is_some_and(|x| x != (Some(lo.clone()), Some(hi.clone())));
+            return match moved && alone {
+                true => cell.unknown(),
+                false => cell,
+            };
+        };
+        if cell.lo.is_none() {
+            return cell;
+        }
+        // a window holding no sample of the row loses its riders on that
+        // dimension alone, else leaves their envelopes as they are
+        if !kept[k] {
+            return match alone {
+                true => cell.unknown(),
+                false => cell,
+            };
+        }
+        let named = |x: &&CoordCol| x.held(k) && x.family == c.family;
+        match cut.coords_named(&c.name).find(named) {
+            Some(x) if cut.unknown_at(&c.name, k) => {
+                cell.cut(bound(&x.lo, k), bound(&x.hi, k)).unknown()
+            }
+            Some(x) => cell.cut(bound(&x.lo, k), bound(&x.hi, k)),
+            None => cell,
+        }
     }
 }
 
-/// A lone row's envelope along `dim` widened to its source's range, its
-/// definition's, which the window's samples count from.
-fn whole(one: &mut Relation, dim: &str) {
-    for col in one
-        .coords
-        .iter_mut()
-        .filter(|c| &*c.name == dim && c.held(0))
-    {
-        let def = one.defs.get(col.def.value(0));
-        match (&mut col.lo, &mut col.hi, &def.min, &def.max) {
-            (Bounds::Num(lo), Bounds::Num(hi), Some(Bound::Num(a)), Some(Bound::Num(b))) => {
-                *lo = Float64Array::from(vec![*a]);
-                *hi = Float64Array::from(vec![*b]);
-            }
-            (
-                Bounds::Ticks(lo),
-                Bounds::Ticks(hi),
-                Some(Bound::Ticks(a)),
-                Some(Bound::Ticks(b)),
-            ) => {
-                *lo = Int64Array::from(vec![*a]);
-                *hi = Int64Array::from(vec![*b]);
-            }
-            _ => {}
+/// The members' rows an earlier plan cut from their sources, whose samples
+/// count from their sources' ranges, their definitions' own.
+fn whole(rows: &mut Relation, dim: &str, members: &[&Fed]) {
+    let defs = rows.defs.clone();
+    for col in rows.coords.iter_mut().filter(|c| &*c.name == dim) {
+        let ranged = (0..members.len()).filter(|&k| members[k].ranged && col.held(k));
+        let ends: Vec<_> = ranged
+            .filter_map(|k| {
+                let def = defs.get(col.def.value(k));
+                Some((k, (def.min.clone()?, def.max.clone()?)))
+            })
+            .collect();
+        if !ends.is_empty() {
+            col.restate_ends(&ends);
         }
     }
 }
@@ -320,6 +351,8 @@ pub fn aux(
             names.push(c.name.clone());
         }
     }
+    let members: Vec<&Fed> = outputs.iter().flat_map(|(_, fed)| fed).collect();
+    let windows = Windows::new(rel, &members, dim, trimmed.contains(dim));
     for name in names {
         let families = rel.shown(&name);
         // the dims a row states it on, the first row's standing in for an
@@ -336,7 +369,10 @@ pub fn aux(
             continue;
         };
         let lost = rel.unknown(&name);
+        let mut from = 0;
         for (j, (out_dims, fed)) in outputs.iter().enumerate() {
+            let first_member = from;
+            from += fed.len();
             let is_dim = out_dims
                 .as_deref()
                 .is_some_and(|d| d.split(',').any(|x| x == &*name));
@@ -356,27 +392,13 @@ pub fn aux(
             };
             let rides = dims.split(',').any(|d| d == dim);
             let stale = dims.split(',').any(|d| trimmed.contains(d));
-            let cells: Vec<Cell> = fed
-                .iter()
-                .map(|f| {
-                    // the window places a rider's samples only where the
-                    // source states the dimension in the window's units
-                    let same = f.units.is_none() || {
-                        let own = rel
-                            .coords_named(dim)
-                            .find(|d| d.held(f.row))
-                            .and_then(|d| rel.defs.get(d.def.value(f.row)).units.clone());
-                        own.is_none() || own.as_deref() == f.units.as_deref()
+            let cells: Vec<Cell> = (first_member..from)
+                .map(|k| {
+                    let i = members[k].row;
+                    let Some(c) = column(rel, &families, &name, i) else {
+                        return Cell::default();
                     };
-                    // windows cut a member's rider unless the parent's
-                    // selections already cut its row along the dimension
-                    let on = dims_at(f.row).is_some_and(|d| d.split(',').any(|x| x == dim));
-                    let cut = match (on && same, trimmed.contains(dim)) {
-                        (false, _) => Cut::No,
-                        (true, false) => Cut::On(dim),
-                        (true, true) => Cut::Blind(dim),
-                    };
-                    cell(rel, &families, &name, f, cut, lost[f.row])
+                    windows.trim(cell(rel, c, i, lost[i]), k, (rel, dim), c, i)
                 })
                 .collect();
             let held = |c: &Cell| c.lo.is_some() || c.key.is_some() || c.unknown;
@@ -400,7 +422,8 @@ pub fn aux(
             let all_null = lo.is_none() && hi.is_none() && !unknown;
             let keys = distinct(cells.iter().map(|c| c.key.clone()));
             let windowed = cells.iter().any(|c| c.windowed);
-            let mut keep = keys.len() == 1 && !stale && !windowed && !unknown;
+            // windows of the plan's own coordinate hold parts of its source's
+            let mut keep = keys.len() == 1 && !stale && !windowed && !unknown && &*name != dim;
             if rides {
                 keep &= (single && !modified) || all_null;
             }
@@ -488,6 +511,12 @@ pub fn aux(
                 .then(|| cells.iter().find_map(|c| c.key.clone()))
                 .flatten();
             let grid = keep.then(|| cells.iter().find_map(|c| c.grid)).flatten();
+            // members alike state one float grid, though a window cut its
+            // samples
+            let shared = alike && cells.iter().all(|c| c.float == cells[0].float);
+            let float = cells.iter().find_map(|c| c.float);
+            let float = float.filter(|_| keep || shared);
+            let dtypes = distinct(cells.iter().map(|c| c.dtype.clone()));
             // the family the stated values are of, output by output
             let family = cells
                 .iter()
@@ -499,14 +528,14 @@ pub fn aux(
             } else {
                 Stated {
                     family,
-                    dtype: None,
+                    dtype: dtypes.first().filter(|_| dtypes.len() == 1).cloned(),
                     units: unit,
                     lo,
                     hi,
                     step,
                     key,
                     grid,
-                    float: None,
+                    float,
                 }
                 .def_of(!bare)
             };
@@ -523,6 +552,8 @@ pub fn aux(
 
 #[cfg(test)]
 mod tests {
+    use arrow_array::Float64Array;
+
     use super::*;
 
     #[test]

@@ -3,7 +3,7 @@
 //! dtype and exact grid, and its untrimmed first label
 //! (`chunk_plan._prepare_relation`, `_integer_ticks`, `_sample_lattices`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow_array::Array;
@@ -12,7 +12,7 @@ use crate::coords::float_grid::FloatGrid;
 use crate::coords::lattice::{Label, Lattice};
 use crate::error::{Error, Kind, Result};
 use crate::relation::defs::{Bound, RunRow, Terms};
-use crate::relation::{Bounds, CoordCol, Family, Relation, Texts};
+use crate::relation::{Bounds, CoordCol, Def, Family, Relation, Texts};
 use crate::values::DType;
 use crate::values::text::py_repr;
 
@@ -28,10 +28,8 @@ pub trait Units {
 /// (`_{dim}_src_low`, `_{dim}_source_envelope`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Origin {
-    /// Nowhere the planner can count from.
-    Unknown,
-    /// Nowhere either, as the segment a plan cut it from states: its step
-    /// is rounded off its spacing.
+    /// Nowhere the planner can count from, as a segment whose step is
+    /// rounded off its spacing.
     Unplaced,
     /// Its source's first label: its definition's untrimmed minimum.
     Source,
@@ -61,8 +59,8 @@ pub struct Read {
     pub units: Vec<Option<Arc<str>>>,
     pub coord_dtype: Vec<Option<Arc<str>>>,
     pub direction: Vec<Option<i64>>,
-    /// An exact grid's `(num, den, phase, len)`, where the row states one
-    /// its envelope cannot.
+    /// The exact grid `(num, den, phase, len)` its samples count on from
+    /// `source_lo`: its source's, where an envelope cannot state it.
     pub grid: Vec<Option<Terms>>,
     /// The float grid the index records for the row's source, with its
     /// labels' dtype.
@@ -101,11 +99,7 @@ pub fn read(rel: &Relation, name: &str, families: &[Family]) -> Read {
         source_lo: vec![None; n],
         source_units: vec![None; n],
         from: vec![None; n],
-        is_dim: (0..n)
-            .map(|i| {
-                rel.rows.dims.is_valid(i) && rel.rows.dims.value(i).split(',').any(|d| d == name)
-            })
-            .collect(),
+        is_dim: (0..n).map(|i| rel.has_dim(i, name)).collect(),
         row_family: vec![None; n],
     };
     if families.is_empty() {
@@ -129,12 +123,19 @@ pub fn read(rel: &Relation, name: &str, families: &[Family]) -> Read {
             }
             out.row_family[i] = Some(col.family);
             let def = rel.defs.get(col.def.value(i));
-            out.grid[i] = col.grid(i);
+            out.grid[i] = def.grid();
             out.direction[i] = def.direction;
             out.float[i] = def
                 .float_grid()
                 .zip(def.dtype.as_deref().and_then(DType::named));
             out.env[i] = envelope(&col.lo, &col.hi, &col.step, i);
+            if let (Some(env), Some(step)) = (&mut out.env[i], lone_step(def, col, i)) {
+                (env.step, env.ticks) = match (step, env.ticks) {
+                    (Bound::Ticks(s), Some((lo, hi, _))) => (s as f64, Some((lo, hi, Some(s)))),
+                    (Bound::Num(s), ticks) => (s, ticks),
+                    _ => (env.step, env.ticks),
+                };
+            }
             out.source_lo[i] = source(def);
             out.source_units[i] = def.units.clone();
         }
@@ -171,8 +172,19 @@ fn envelope(lo: &Bounds, hi: &Bounds, step: &Bounds, i: usize) -> Option<Env> {
     }
 }
 
+/// The step of the one run of several a row's envelope leaves it.
+fn lone_step(def: &Def, col: &CoordCol, i: usize) -> Option<Bound> {
+    if def.runs.len() < 2 {
+        return None;
+    }
+    let (lo, hi) = (col.lo.get(i)?, col.hi.get(i)?);
+    let mut kept = def.runs.iter().filter(|r| r.inside(&lo, &hi).is_some());
+    let one = kept.next()?;
+    one.step.clone().filter(|_| kept.next().is_none())
+}
+
 /// A definition's untrimmed envelope.
-fn source(def: &crate::relation::Def) -> Option<Env> {
+fn source(def: &Def) -> Option<Env> {
     let step = match &def.step {
         Some(Bound::Num(x)) if def.exact => *x,
         Some(Bound::Ticks(x)) if def.exact => *x as f64,
@@ -304,12 +316,12 @@ pub fn usable(
 pub fn prepared(
     rel: &Relation,
     name: &str,
-    starts: &[Origin],
+    origins: &[Origin],
     units: &mut dyn Units,
     rows: &[usize],
 ) -> Result<Read> {
     let mut read = read(rel, name, &rel.families(name, rows));
-    originate(&mut read, rows, starts, units)?;
+    originate(&mut read, rows, origins, units)?;
     normalize_units(rel, &mut read, rows, units)?;
     Ok(read)
 }
@@ -326,7 +338,7 @@ fn originate(
     let mut restated: BTreeMap<(Arc<str>, Arc<str>), Vec<usize>> = BTreeMap::new();
     for &i in rows {
         match &origins[i] {
-            Origin::Unknown | Origin::Unplaced => read.source_lo[i] = None,
+            Origin::Unplaced => read.source_lo[i] = None,
             Origin::Label(b) => read.source_lo[i] = labelled(b),
             // only numbers are spelled per unit
             Origin::Source if read.family == Some(Family::Num) => {
@@ -622,6 +634,8 @@ pub struct Item {
     /// The relation row.
     pub pos: usize,
     pub env: Env,
+    /// Its envelope in the row's own units, which the plan may respell.
+    pub own: Env,
     /// Where its samples count from, where known.
     pub source: Option<Env>,
     pub modified: bool,
@@ -629,156 +643,126 @@ pub struct Item {
     pub segment: bool,
 }
 
-/// How the rows to plan are cut at their runs.
-pub struct Cutting<'a> {
-    /// Whether rows are cut at all.
-    pub cut: bool,
-    /// Segments load as selections of their patch.
-    pub modified: bool,
-    /// The runs read from the sources of rows whose definitions the
-    /// index stores without them, by row.
-    pub read: &'a HashMap<usize, Vec<RunRow>>,
-}
-
-/// The rows to plan, each cut at the holes between its definition's runs:
-/// a segment is the row with the run's envelope and step, clipped to the
-/// row's own envelope, and a row none of whose segments survive the clip
-/// lies in a hole and goes. Each row's segments stand where the row
-/// stood. A whole row counts its samples from where its frame states
-/// they start (`originate`), a segment from its run's first label.
+/// The rows to plan, each cut at the runs its definition lists: a segment
+/// is the row with the run's step and its first and last labels inside the
+/// row's envelope, and a row none of whose runs has one lies in a hole and
+/// goes. Each row's segments stand where the row stood. A whole row counts
+/// its samples from where its frame states they start (`originate`), a
+/// segment from its run's first label. Segments load as selections of
+/// their patch where `modified`.
 pub fn items(
     rel: &Relation,
     read: &Read,
     rows: &[usize],
-    cutting: &Cutting<'_>,
+    modified: bool,
     units: &mut dyn Units,
 ) -> Result<Vec<Item>> {
     let mut out = vec![];
-    let family = read.family;
     for &i in rows {
         let Some(env) = read.env[i] else { continue };
-        let first_segment = out.len();
-        let modified = rel.rows.modified.value(i);
-        let source = read.source_lo[i];
-        let col = rel
-            .coords_named(&read.name)
-            .find(|c| c.held(i) && Some(c.family) == family);
-        let runs = cutting
-            .read
-            .get(&i)
-            .or_else(|| col.map(|c| &rel.defs.get(c.def.value(i)).runs))
-            .filter(|_| cutting.cut);
-        let Some(runs) = runs.filter(|r| r.len() >= 2) else {
+        let trimmed = rel.rows.modified.value(i);
+        let own = read.from[i].as_ref().map_or(env, |f| f.1);
+        let mut held = rel.coords_named(&read.name).filter(|c| c.held(i));
+        let col = held.find(|c| Some(c.family) == read.family);
+        let def = col.map(|c| rel.defs.get(c.def.value(i)));
+        let Some((col, def)) = col.zip(def).filter(|(_, def)| !def.runs.is_empty()) else {
             out.push(Item {
                 pos: i,
                 env,
-                source,
-                modified,
+                own,
+                source: read.source_lo[i],
+                modified: trimmed,
                 segment: false,
             });
             continue;
         };
-        // runs are cut in the row's own units, then normalized as the row
-        // was (`with_runs` runs before `_normalize_chunk_units`)
-        let env = read.from[i].as_ref().map_or(env, |f| f.1);
-        for run in runs.iter() {
-            let (min, max) = match (&run.min, &run.max) {
-                (Some(a), Some(b)) => (a, b),
-                _ => continue,
-            };
-            let (seg, first) = match (min, max, &run.step) {
-                (Bound::Ticks(a), Bound::Ticks(b), step) => {
-                    let step = match step {
-                        Some(Bound::Ticks(s)) => Some(*s),
-                        _ => None,
-                    };
-                    let (lo, hi) = (
-                        env.ticks.map_or(env.lo as i64, |t| t.0),
-                        env.ticks.map_or(env.hi as i64, |t| t.1),
-                    );
-                    let (low, high) = ((*a).max(lo), (*b).min(hi));
-                    if low > high {
-                        continue;
-                    }
-                    let exact = step
-                        .is_none_or(|s| (run.count - 1) as i128 * s as i128 == (*b - *a) as i128);
-                    let seg = Env {
-                        lo: low as f64,
-                        hi: high as f64,
-                        step: step.map_or(f64::NAN, |s| s as f64),
-                        ticks: Some((low, high, step)),
-                    };
-                    let first = exact.then_some(Env {
-                        lo: *a as f64,
-                        hi: *a as f64,
-                        step: seg.step,
-                        ticks: Some((*a, *a, step)),
-                    });
-                    (seg, first)
-                }
-                (Bound::Num(a), Bound::Num(b), step) => {
-                    let step = match step {
-                        Some(Bound::Num(s)) => *s,
-                        _ => f64::NAN,
-                    };
-                    let (low, high) = (
-                        crate::coords::numbers::np_max(*a, env.lo),
-                        np_min_f(*b, env.hi),
-                    );
-                    if low.is_nan() || high.is_nan() || low > high {
-                        continue;
-                    }
-                    let seg = Env {
-                        lo: low,
-                        hi: high,
-                        step,
-                        ticks: None,
-                    };
-                    let first = Some(Env {
-                        lo: *a,
-                        hi: *a,
-                        step,
-                        ticks: None,
-                    });
-                    (seg, first)
-                }
-                _ => continue,
+        // rows are cut in their own units, then respelled as the row was
+        let from = out.len();
+        for (run, ends) in segments(col, def, i) {
+            let Some(own) = spanning(&ends, &run.step) else {
+                continue;
             };
             out.push(Item {
                 pos: i,
-                env: seg,
-                source: first,
-                modified: modified || cutting.modified,
+                env: own,
+                own,
+                source: first(def, run).as_ref().and_then(labelled),
+                modified: trimmed || modified,
                 segment: true,
             });
         }
-        if let (Some((from, _)), Some(to)) = (&read.from[i], &read.units[i]) {
-            let cut = &mut out[first_segment..];
-            let lows: Vec<f64> = cut.iter().map(|x| x.env.lo).collect();
-            let highs: Vec<f64> = cut.iter().map(|x| x.env.hi).collect();
-            let ups: Vec<f64> = cut.iter().map(|x| x.env.lo + x.env.step).collect();
-            let firsts: Vec<f64> = cut
-                .iter()
-                .map(|x| x.source.map_or(f64::NAN, |e| e.lo))
-                .collect();
-            let lo = units.convert(&lows, from, to)?;
-            let hi = units.convert(&highs, from, to)?;
-            let up = units.convert(&ups, from, to)?;
-            let first = units.convert(&firsts, from, to)?;
-            for (k, x) in cut.iter_mut().enumerate() {
-                x.env.lo = lo[k];
-                x.env.hi = hi[k];
-                x.env.step = up[k] - lo[k];
-                if let Some(e) = x.source.as_mut() {
-                    e.lo = first[k];
-                }
-            }
+        if let (Some((unit, _)), Some(to)) = (&read.from[i], &read.units[i]) {
+            respelled(&mut out[from..], (unit, to), units)?;
         }
     }
     Ok(out)
 }
 
-/// Python's `min` of two floats: the first unless the second is smaller.
-fn np_min_f(a: f64, b: f64) -> f64 {
-    if b < a { b } else { a }
+/// Row `i`'s runs holding labels inside its envelope, each with its first
+/// and last there.
+pub fn segments<'a>(
+    col: &CoordCol,
+    def: &'a Def,
+    i: usize,
+) -> impl Iterator<Item = (&'a RunRow, (Bound, Bound))> + use<'a> {
+    let ends = col.lo.get(i).zip(col.hi.get(i));
+    let inside = move |run: &'a RunRow| {
+        let (lo, hi) = ends.as_ref()?;
+        Some((run, run.inside(lo, hi)?))
+    };
+    def.runs.iter().filter_map(inside)
+}
+
+/// The label a segment's samples count from, its run's first: none where
+/// the run's step is rounded off its spacing, unless the run is the whole
+/// coordinate, whose grid its definition states.
+pub fn first(def: &Def, run: &RunRow) -> Option<Bound> {
+    let stated = def.runs.len() == 1 && def.grid().is_some_and(|g| g.den > 1);
+    run.min.clone().filter(|_| stated || run.exact())
+}
+
+/// The envelope of labels from one bound to another, `step` apart.
+fn spanning((lo, hi): &(Bound, Bound), step: &Option<Bound>) -> Option<Env> {
+    match (lo, hi, step) {
+        (Bound::Ticks(lo), Bound::Ticks(hi), step) => {
+            let step = match step {
+                Some(Bound::Ticks(s)) => Some(*s),
+                _ => None,
+            };
+            Some(Env {
+                lo: *lo as f64,
+                hi: *hi as f64,
+                step: step.map_or(f64::NAN, |s| s as f64),
+                ticks: Some((*lo, *hi, step)),
+            })
+        }
+        (Bound::Num(lo), Bound::Num(hi), step) => Some(Env {
+            lo: *lo,
+            hi: *hi,
+            step: match step {
+                Some(Bound::Num(s)) => *s,
+                _ => f64::NAN,
+            },
+            ticks: None,
+        }),
+        _ => None,
+    }
+}
+
+/// Segments in the units the plan respelled their row in.
+fn respelled(cut: &mut [Item], (from, to): (&str, &str), units: &mut dyn Units) -> Result<()> {
+    let mut convert = |of: &dyn Fn(&Item) -> f64| {
+        let values: Vec<f64> = cut.iter().map(of).collect();
+        units.convert(&values, from, to)
+    };
+    let (lo, hi) = (convert(&|x| x.own.lo)?, convert(&|x| x.own.hi)?);
+    let up = convert(&|x| x.own.lo + x.own.step)?;
+    let first = convert(&|x| x.source.map_or(f64::NAN, |e| e.lo))?;
+    for (k, x) in cut.iter_mut().enumerate() {
+        (x.env.lo, x.env.hi, x.env.step) = (lo[k], hi[k], up[k] - lo[k]);
+        if let Some(e) = x.source.as_mut() {
+            e.lo = first[k];
+        }
+    }
+    Ok(())
 }

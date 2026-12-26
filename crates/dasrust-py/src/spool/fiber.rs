@@ -44,8 +44,9 @@ impl<'py> Placed<'py> {
         let py = spool.py();
         let s = state(spool)?;
         s.get().check(py)?;
-        let (over, reads) = unemptied(py, &s, presented(py, &s, dim)?)?;
-        reads.warn(py)?;
+        let frames = unemptied(py, &s, presented(py, &s, dim)?, "")?;
+        frames.sources.warn()?;
+        let over = frames.over;
         let contexts = match resolved {
             true => resolution::contexts(spool, s.get(), &over.rel)?,
             false => Answers::default(),
@@ -56,7 +57,7 @@ impl<'py> Placed<'py> {
     /// The rows planned along `dim`, as they were placed.
     fn along(mut self, spool: &Bound<'py, PyAny>, dim: &str) -> PyResult<Placed<'py>> {
         let py = spool.py();
-        (self.over, _) = unemptied(py, &self.s, presented(py, &self.s, dim)?)?;
+        self.over = unemptied(py, &self.s, presented(py, &self.s, dim)?, "")?.over;
         Ok(self)
     }
 
@@ -149,7 +150,8 @@ impl<'py> Placed<'py> {
             stamps.push(name.to_string());
         }
         let policed = dasrust_core::plan::police::policed(&rel, &self.over.cands, dim);
-        let plan = core_windows::plan(&rel, dim, &cuts, policed);
+        let origins: Vec<_> = rows.iter().map(|&i| self.over.origins[i].clone()).collect();
+        let plan = core_windows::plan(&rel, (dim, &origins), &cuts, policed);
         let trimmed: HashSet<String> = cuts
             .iter()
             .any(Option::is_some)

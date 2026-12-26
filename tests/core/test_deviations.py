@@ -1353,9 +1353,8 @@ class TestPlanContents:
 
     def test_windows_after_an_uneven_run(self):
         """
-        Windows of a patch whose second run is uneven end, in dasrust's contents,
-        a tick short of the next window with no step, where dascore's end at
-        the last label with the grid's step; the patches agree.
+        Windows of a patch whose second run is uneven state the last label
+        each holds, and the grid's step past the run.
         """
 
         def holed(dc):
@@ -1366,19 +1365,10 @@ class TestPlanContents:
             labels[1] = labels[0] + (labels[1] - labels[0]) / 3
             second = second.update_coords(time=labels)
             joined = dc.spool([first, second]).concatenate(time=None)[0]
-            return dc.spool([joined]).chunk(time=0.1)
+            spool = dc.spool([joined]).chunk(time=0.1)
+            return spool.get_contents(), list(spool)
 
-        start = dascore.get_example_patch().get_coord("time").min()
-        ends, steps = {}, {}
-        for dc in (dascore, dasrust):
-            rows = holed(dc).get_contents()
-            ends[dc] = [(x - start) / np.timedelta64(1, "ns") for x in rows["time_max"]]
-            steps[dc] = [None if pd.isna(x) else x for x in rows["time_step"]][4:]
-        assert ends[dascore][4:7] == [896e6, 996e6, 1096e6]
-        assert ends[dasrust][4:7] == [900e6 - 1, 1000e6 - 1, 1100e6 - 1]
-        ms = pd.Timedelta(4, "ms")
-        assert steps == {dascore: [None, ms, ms, ms], dasrust: [None] * 4}
-        both(lambda dc: list(holed(dc)))
+        both(holed)
 
 
 class TestIndexWrites:

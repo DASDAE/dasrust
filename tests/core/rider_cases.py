@@ -9,8 +9,9 @@ times counted in microseconds, and sometimes `z` running down; and sometimes
 a second dimension `time` on a fractional or a nanosecond grid. A chain
 selects 1-3 times, by value (one coordinate or `x` and `y` together), by
 samples or relative to each patch's ends; a range chain selects up to six
-times by value. The spool holds the patches in memory, or as DASDAE files
-dascore writes and indexes, each library reading its own copy.
+times by value; a plan chain selects up to twice, then plans or reports. The
+spool holds the patches in memory, or as DASDAE files dascore writes and
+indexes, each library reading its own copy.
 """
 
 import shutil
@@ -179,5 +180,61 @@ def run_rider_chain(dc, patches, steps, paths=None):
     out = [seen(spool)]
     for selectors, kwargs in steps:
         spool = spool.select(**selectors, **kwargs)
+        out.append(seen(spool))
+    return out
+
+
+def plan_chain(seed: int):
+    """A seeded spool's specs, up to two selections, and 1-2 plans on it."""
+    patches, steps = rider_chain(seed)
+    values = _values(patches)
+    rng = np.random.default_rng([seed, 10])
+    plans = []
+    for _ in range(int(rng.integers(1, 3))):
+        dim = _pick(rng, [x for x in ("x", "x", "time") if x in values])
+        labels = np.sort(_pick(rng, values[dim]))
+        length = (labels[1] - labels[0]) * _pick(rng, [1, 2, 3])
+        window = labels[len(labels) // 3], labels[-1 - len(labels) // 4]
+        plan = _pick(rng, [*PLANS, "chunk", *REPORTS])
+        plans.append((plan, dim, length, window))
+        if plan in REPORTS:
+            break
+    return patches, steps[:2], plans
+
+
+# each of a spool, a dimension, a length along it and a window of it
+PLANS = {
+    "chunk": lambda s, dim, length, _: s.chunk(**{dim: length}, **DROP),
+    "partial": lambda s, dim, length, _: s.chunk(
+        **{dim: length}, keep_partial=True, **DROP
+    ),
+    "overlap": lambda s, dim, length, _: s.chunk(
+        **{dim: 2 * length}, overlap=length, **DROP
+    ),
+    "merge": lambda s, dim, length, _: s.chunk(**{dim: None}, **DROP),
+    "concatenate": lambda s, dim, length, _: s.concatenate(**{dim: None}),
+    "cut": lambda s, dim, _, window: s.cut(**{dim: np.array([window])}),
+}
+REPORTS = {
+    "gaps": lambda s, dim, *_: s.get_gaps(dim=dim, **DROP),
+    "coverage": lambda s, dim, *_: s.get_coverage(dim=dim, **DROP),
+}
+DROP = {"on_missing_dim": "drop"}
+
+
+def run_plan_chain(dc, patches, steps, plans, paths=None):
+    """Select along the chain, then plan; what each plan gives."""
+    if paths is None:
+        spool = dc.spool([build_patch(dc, spec) for spec in patches])
+    else:
+        spool = dc.spool(paths[dc.__name__])
+    for selectors, kwargs in steps:
+        spool = spool.select(**selectors, **kwargs)
+    out = []
+    for plan, *of in plans:
+        if plan in REPORTS:
+            out.append(REPORTS[plan](spool, *of))
+            break
+        spool = PLANS[plan](spool, *of)
         out.append(seen(spool))
     return out

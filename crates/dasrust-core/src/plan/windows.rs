@@ -5,13 +5,15 @@
 //! one output of a chunk plan, its row's other dimensions narrowed in the
 //! piece's own row.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::{Array, BooleanArray};
 
 use crate::coords::numeric::NumericCoord;
+use crate::plan::along::Origin;
 use crate::plan::output::{Member, Output, Plan};
-use crate::plan::planner::{Members, Sources, carry_grids};
+use crate::plan::planner::{Members, OnGrid, carry_grids};
 use crate::relation::defs::{Bound, Terms};
 use crate::relation::{Bounds, Family, Relation};
 use crate::values::tolerance::GRID_SNAP_RTOL;
@@ -148,10 +150,11 @@ pub fn narrowed(mut rel: Relation, name: &str, cuts: &[Option<(Bound, Bound)>]) 
 
 /// A plan of one output per row of `rel`, each a piece cut to `cuts` on
 /// `name` where given, else its row's, and holding whatever its row holds
-/// besides (`_pieces_plan`).
+/// besides (`_pieces_plan`); `origins` says where each row's samples count
+/// from.
 pub fn plan(
     rel: &Relation,
-    name: &str,
+    (name, origins): (&str, &[Origin]),
     cuts: &[Option<(Bound, Bound)>],
     policed: Vec<String>,
 ) -> Plan {
@@ -201,34 +204,38 @@ pub fn plan(
             record: None,
         });
     }
-    let grids = sliced_grids(rel, name, &out.members);
+    let grids = sliced_grids(rel, (name, origins), &out.members);
     for (o, grid) in out.outputs.iter_mut().zip(grids) {
         o.grid = grid;
     }
     out
 }
 
-/// Each piece's slice of its row's exact grid on `name`, where the grid
-/// ends on the row's envelope (`_carry_grids`); only times state one.
-fn sliced_grids(rel: &Relation, name: &str, members: &[Member]) -> Vec<Option<Terms>> {
+/// Each piece's slice of its row's exact grid on `name`, where the row says
+/// where its samples start (`_carry_grids`); only times state one.
+fn sliced_grids(
+    rel: &Relation,
+    (name, origins): (&str, &[Origin]),
+    members: &[Member],
+) -> Vec<Option<Terms>> {
     let ticks = |(lo, hi): (Bound, Bound)| match (lo, hi) {
         (Bound::Ticks(a), Bound::Ticks(b)) => Some((a as i128, b as i128)),
         _ => None,
     };
-    let mut sources = Sources {
-        pid: vec![],
-        grid: vec![],
-        low: vec![],
-        high: vec![],
-    };
-    for k in 0..rel.len() {
-        let col = rel.coords_named(name).find(|c| c.held(k));
-        let grid = col.and_then(|c| rel.defs.get(c.def.value(k)).grid());
-        if let (Some(grid), Some((lo, hi))) = (grid, envelope(rel, name, k).and_then(ticks)) {
-            sources.pid.push(rel.rows.patch_row.value(k));
-            sources.grid.push(Some(grid));
-            sources.low.push(lo);
-            sources.high.push(hi);
+    let mut rows = HashMap::new();
+    for (k, origin) in origins.iter().enumerate() {
+        let Some(col) = rel.coords_named(name).find(|c| c.held(k)) else {
+            continue;
+        };
+        let def = rel.defs.get(col.def.value(k));
+        let least = match origin {
+            _ if !rel.rows.modified.value(k) => col.lo.get(k),
+            Origin::Source => def.min.clone(),
+            Origin::Label(b) => Some(b.clone()),
+            Origin::Unplaced => None,
+        };
+        if let (Some(grid), Some(Bound::Ticks(least))) = (def.grid(), least) {
+            rows.insert(rel.rows.patch_row.value(k), OnGrid::of(&grid, least));
         }
     }
     // each piece is its one member's output
@@ -247,7 +254,7 @@ fn sliced_grids(rel: &Relation, name: &str, members: &[Member]) -> Vec<Option<Te
         hi: on.iter().map(|&(_, (_, hi))| hi).collect(),
     };
     let mut out = vec![None; members.len()];
-    let grids = carry_grids(&sources, &picked, &picked.out, &picked.lo, &picked.hi);
+    let grids = carry_grids(&rows, &picked, &picked.out, &picked.lo, &picked.hi);
     for (&(k, _), grid) in on.iter().zip(grids) {
         out[k] = grid;
     }

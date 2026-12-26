@@ -23,10 +23,9 @@ use crate::error::{Arg, Category, Error, Kind, Result, Warning, escape};
 use crate::relation::defs::Bound;
 use crate::relation::defs::Terms;
 use crate::relation::{Family, Relation};
-use crate::values::Num;
 use crate::values::exact::rint;
 use crate::values::text::{py_float, py_repr};
-use crate::values::{DType, Frac};
+use crate::values::{Column, DType, Frac, Num};
 
 /// What `chunk` was asked, past what the bindings resolved.
 pub struct Args<'a> {
@@ -50,19 +49,11 @@ pub struct Args<'a> {
     pub max_drift: Option<f64>,
     pub sampling_tolerance: f64,
     pub raise_missing: bool,
-    /// Per relation row, where the frame states its samples count from:
-    /// its untrimmed envelope, a plan member's source range
-    /// (`_with_source_range`) or the segment it was cut from.
-    pub starts: &'a [Origin],
-    /// Runs read from the sources of rows whose definitions the index
-    /// stores without them, by row.
-    pub runs: &'a HashMap<usize, Vec<crate::relation::defs::RunRow>>,
+    /// Per relation row, where its samples count from.
+    pub origins: &'a [Origin],
     /// The labels read from the sources of rows stating no step on the
     /// dimension, as each loads, by row (`with_labels`).
-    pub labels: &'a HashMap<usize, crate::values::Column>,
-    /// Rows are cut at their runs: not under a sample or relative
-    /// selection, which resolves against the whole patch.
-    pub cut: bool,
+    pub labels: &'a HashMap<usize, Column>,
     /// The length or overlap is a quantity, resolved per partition.
     pub per_partition: bool,
     /// The length is a data size.
@@ -161,7 +152,7 @@ pub fn plan(
     let group = framing::group_names(args.group, args.kind_names, &columns)?;
     let present = framing::present(rel);
     let policed = police::policed(rel, cands, name);
-    let along = (name, args.starts);
+    let along = (name, args.origins);
     let usable = (args.raise_missing, "chunk dimension", "chunking");
     let (read, parts) = framing::by_kind(rel, &present, along, host, usable)?;
     let mut at = Planning {
@@ -238,12 +229,7 @@ fn plan_rows(
         fill: args.fill,
         ..Default::default()
     };
-    let cutting = along::Cutting {
-        cut: args.cut,
-        modified: true,
-        read: args.runs,
-    };
-    let items = along::items(rel, read, rows, &cutting, host)?;
+    let items = along::items(rel, read, rows, true, host)?;
     if items.is_empty() {
         let _ = Tolerances::begin(host)?;
         return Ok(out);
@@ -273,8 +259,7 @@ fn plan_as<T: Label>(
     let name = args.name;
     let family = read.family.expect("rows hold the dimension");
     let time = matches!(family, Family::Time | Family::Dur);
-    let labels = source_labels(read, items, args.labels, host)?;
-    let (items, held) = super::labels::narrowed::<T>(items, &labels);
+    let (items, held) = super::labels::narrowed::<T>(items, read, args.labels, host)?;
     if items.is_empty() {
         let _ = Tolerances::begin(host)?;
         return Ok(out);
@@ -539,57 +524,6 @@ fn plan_as<T: Label>(
     inferred_steps(&mut out, (&planner, &planned), time);
     whole_sizes(&mut out, rel);
     out.warnings.extend(clamped(&out.sizes, name));
-    Ok(out)
-}
-
-/// The labels read from the sources of rows stating no step, by row;
-/// those converted to the plan's units are chosen in their own
-/// (`with_labels` before `_normalize_chunk_units`), converting in their own
-/// float width while the envelope converts their ends in float64.
-fn source_labels(
-    read: &Read,
-    items: &[Item],
-    labels: &HashMap<usize, crate::values::Column>,
-    host: &mut dyn Host,
-) -> Result<HashMap<usize, super::labels::Read>> {
-    let mut out = HashMap::new();
-    for item in items {
-        let Some(column) = labels.get(&item.pos) else {
-            continue;
-        };
-        let read = match (&read.from[item.pos], &read.units[item.pos]) {
-            (Some((from, env)), Some(to)) if !item.segment => {
-                let inside: Vec<f64> = column
-                    .nums()
-                    .map(|x| x.as_f64())
-                    .filter(|x| env.lo <= *x && *x <= env.hi)
-                    .collect();
-                if inside.is_empty() {
-                    continue;
-                }
-                let ends = [inside.iter().copied().fold(f64::INFINITY, f64::min)]
-                    .into_iter()
-                    .chain([inside.iter().copied().fold(f64::NEG_INFINITY, f64::max)])
-                    .collect::<Vec<_>>();
-                let ends = host.convert(&ends, from, to)?;
-                let narrow = column.dtype() == DType::Float(crate::values::FloatTy::F32);
-                let values: Vec<f64> = host
-                    .convert(&inside, from, to)?
-                    .into_iter()
-                    .map(|x| if narrow { x as f32 as f64 } else { x })
-                    .collect();
-                super::labels::Read {
-                    labels: crate::values::Column::f64s(values),
-                    converted: Some((ends[0], ends[1])),
-                }
-            }
-            _ => super::labels::Read {
-                labels: column.clone(),
-                converted: None,
-            },
-        };
-        out.insert(item.pos, read);
-    }
     Ok(out)
 }
 

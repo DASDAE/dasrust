@@ -8,23 +8,29 @@ use std::collections::HashSet;
 use arrow_array::Array;
 
 use crate::coords::lattice::tick_label;
+use crate::plan::along::Origin;
 use crate::relation::defs::Bound;
 use crate::relation::{Bounds, CoordCol, Relation};
 use crate::values::tolerance::GRID_SNAP_RTOL;
 
-/// Per row, whether a plan keeps it. `known` names the selected
-/// coordinates whose untrimmed first label the frame keeps, which place a
-/// trimmed row's lattice.
-pub fn kept(rel: &Relation, known: &[&str]) -> Vec<bool> {
+/// Per row, whether a plan keeps it. What places a trimmed row's lattice:
+/// where its samples count from `along` the plan's dimension, where that is
+/// selected; and the source's first label on each of the `known` names,
+/// selected ones whose untrimmed envelopes the frame keeps.
+pub fn kept(rel: &Relation, along: Option<(&str, &[Origin])>, known: &[&str]) -> Vec<bool> {
     let rows = &rel.rows;
     let mut keep: Vec<bool> = (0..rel.len()).map(|i| !rows.emptied.value(i)).collect();
-    for &name in known {
+    let named = known.iter().map(|&name| (name, None));
+    for (name, origins) in along
+        .map(|(name, o)| (name, Some(o)))
+        .into_iter()
+        .chain(named)
+    {
         for col in rel.coords_named(name) {
             for (i, k) in keep.iter_mut().enumerate() {
-                let on_dim =
-                    rows.dims.is_valid(i) && rows.dims.value(i).split(',').any(|d| d == name);
-                if *k && col.held(i) && rows.modified.value(i) && on_dim && holds_none(rel, col, i)
-                {
+                let trimmed = col.held(i) && rows.modified.value(i) && rel.has_dim(i, name);
+                let origin = origins.map_or(&Origin::Source, |o| &o[i]);
+                if *k && trimmed && holds_none(rel, col, i, origin) {
                     *k = false;
                 }
             }
@@ -41,13 +47,8 @@ pub fn stepless<'a>(rel: &Relation, names: &[&'a str]) -> Vec<(usize, &'a str)> 
     for &name in names {
         for col in rel.coords_named(name) {
             for i in (0..rel.len()).filter(|&i| col.held(i) && rel.rows.modified.value(i)) {
-                let stepless = match col.step.get(i) {
-                    None => true,
-                    Some(Bound::Num(x)) => x.is_nan(),
-                    Some(_) => false,
-                };
                 let placed = col.dims.is_valid(i) && !col.dims.value(i).is_empty();
-                if stepless && placed && met.insert((i, name)) {
+                if col.step.is_blank(i) && placed && met.insert((i, name)) {
                     out.push((i, name));
                 }
             }
@@ -57,11 +58,15 @@ pub fn stepless<'a>(rel: &Relation, names: &[&'a str]) -> Vec<(usize, &'a str)> 
 }
 
 /// Whether a trimmed row's envelope, narrower than two steps, holds no
-/// label of the lattice its source's first label and step lay
-/// (`_holds_no_sample`).
-fn holds_none(rel: &Relation, col: &CoordCol, i: usize) -> bool {
+/// label of the lattice its step lays from `origin` (`_holds_no_sample`).
+fn holds_none(rel: &Relation, col: &CoordCol, i: usize, origin: &Origin) -> bool {
     let def = rel.defs.get(col.def.value(i));
-    match (&col.lo, &col.hi, &col.step, &def.min) {
+    let base = match origin {
+        Origin::Source => &def.min,
+        Origin::Label(first) => &Some(first.clone()),
+        Origin::Unplaced => &None,
+    };
+    match (&col.lo, &col.hi, &col.step, base) {
         (Bounds::Ticks(lo), Bounds::Ticks(hi), Bounds::Ticks(step), Some(Bound::Ticks(base))) => {
             if !(lo.is_valid(i) && hi.is_valid(i) && step.is_valid(i)) {
                 return false;

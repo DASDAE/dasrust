@@ -140,20 +140,21 @@ fn loaded<'py>(
             }
             _ => None,
         };
-        let mut patch = match held {
-            Some(held) if plan.raw => held,
-            Some(held) => super::load::exact(py, held, parent.residuals_py(py)?.as_any())?,
-            None if plan.raw => super::load::source(py, parent, &plan.rows, m.row, Some(&trims))?,
-            // another plan's output (or a union's part) loads the part its
-            // member asks for, unless a selection resolves against the whole
-            None if matches!(parent.source, Source::Plan(_) | Source::Union(_)) && !local => {
-                let held = super::load::source(py, parent, &plan.rows, m.row, Some(&trims))?;
-                super::load::exact(py, held, parent.residuals_py(py)?.as_any())?
+        let mut patch = match learned.next() {
+            Some(read) => read,
+            None => {
+                // the source loads the part its member asks for, unless a
+                // selection resolves against the whole
+                let told = (!local).then_some(&trims);
+                let held = match held {
+                    Some(held) => held,
+                    None => super::load::source(py, parent, &plan.rows, m.row, told)?,
+                };
+                match plan.raw {
+                    true => held,
+                    false => super::load::exact(py, held, parent.residuals_py(py)?.as_any())?,
+                }
             }
-            None => match learned.next() {
-                Some(read) => read,
-                None => super::load::patch(py, parent, &plan.rows, m.row)?,
-            },
         };
         patch = super::load::exact(py, patch, planned.outer_py(py)?.as_any())?;
         patch = python!(py, "dasrust.core._members", "trimmed")?.call1((

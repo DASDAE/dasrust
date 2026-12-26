@@ -2,6 +2,7 @@
 //! dascore's frames, each column built once in the dtype dascore's frames
 //! give it.
 
+use dasrust_core::assemble::over;
 use dasrust_core::error::Result as PlanResult;
 use dasrust_core::plan::along::Units;
 use dasrust_core::plan::report::{self, Args, Cell, LabelKind, Labels, Report, Tolerances};
@@ -11,6 +12,7 @@ use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
 use pyo3::types::{PyDict, PyList, PyString};
 
+use super::chunk::{Frames, Reads};
 use super::{State, frame, state};
 use crate::convert::numpy;
 use crate::errors::{Raised, host, to_py_with};
@@ -208,19 +210,6 @@ pub fn enveloped(py: Python<'_>, s: &State, name: &str) -> PyResult<bool> {
     Ok(named && s.engine(py, |v| v.tells_envelopes())?)
 }
 
-/// The runs of the rows whose definitions the index stores without them,
-/// read from each row's source as it loads (`Spool._with_runs`); a row
-/// whose source is gone keeps its envelope.
-pub fn source_runs(
-    py: Python<'_>,
-    s: &State,
-    rel: &dasrust_core::relation::Relation,
-    name: &str,
-) -> PyResult<std::collections::HashMap<usize, Vec<dasrust_core::relation::defs::RunRow>>> {
-    let rows = dasrust_core::relation::unread_runs(rel, name, s.local());
-    runs_of(py, rows, name, |i| super::load::patch(py, s, rel, i))
-}
-
 /// The runs of `name` in the patch `load` gives each of `rows`; a row
 /// whose source is gone states none.
 pub fn runs_of<'py>(
@@ -266,6 +255,11 @@ fn run<'py>(
     s.get().check(py)?;
     let rel = s.get().engine(py, |v| v.realized())?;
     let cands = s.get().engine(py, |v| v.ordered())?;
+    let rows = over::presented((rel, cands), &s.get().residuals, dim, s.clone().unbind());
+    let mut frames = Frames::new(rows, &s.get().residuals, Reads::new(py, s.get()));
+    frames.cut(dim, false).raised(py)?;
+    frames.sources.warn()?;
+    let over = frames.over;
     let (kinds, sampling) = config_kinds(py)?;
     let group = group_of(group.as_ref())?;
     let missing = on_missing_dim.extract::<String>().ok();
@@ -280,12 +274,19 @@ fn run<'py>(
             _ => None,
         },
         enveloped: enveloped(py, s.get(), dim)?,
-        runs: &source_runs(py, s.get(), &rel, dim)?,
     };
     let mut units = PyUnits { py };
     let mut tolerances = PyTolerances::new(py, dim, tolerance, max_shift);
-    let out = report::report(&rel, &cands, &args, &mut units, &mut tolerances)
-        .map_err(|e| to_py_with(py, e, None, std::slice::from_ref(on_missing_dim)))?;
+    let mut out = report::report(
+        &over.working,
+        &over.cands,
+        &args,
+        &mut units,
+        &mut tolerances,
+    )
+    .map_err(|e| to_py_with(py, e, None, std::slice::from_ref(on_missing_dim)))?;
+    // told by the rows presented, of which the plan may have left some out
+    out.at(&over.index_rows, over.index.len());
     Ok((s, out))
 }
 
@@ -344,18 +345,17 @@ fn column<'py>(py: Python<'py>, values: &[Value]) -> PyResult<Bound<'py, PyAny>>
 }
 
 /// A coverage column as dascore's frame holds it, from each kind's arrays:
-/// steps as numpy's scalars typed as pandas types them (a missing duration
-/// in the unit `nat` gives its cell); gap totals of one dtype where their
-/// cells share one, else numbers as numpy's and durations as pandas', the
-/// numbers at `spanned` as Python's, a span less itself (a cell without
-/// gaps) of pandas' minimum and maximum.
+/// `steps` as numpy's scalars typed as pandas types them; gap totals of one
+/// dtype where their cells share one, else numbers as numpy's and durations
+/// as pandas', the numbers at `spanned` as Python's, a span less itself (a
+/// cell without gaps) of pandas' minimum and maximum.
 fn arrayed<'py>(
     py: Python<'py>,
     values: &[Value],
-    nat: Option<&[&str]>,
+    steps: bool,
     spanned: &[bool],
 ) -> PyResult<Bound<'py, PyAny>> {
-    if nat.is_none() {
+    if !steps {
         let one = column(py, values)?;
         if !one.getattr("dtype")?.getattr("kind")?.eq("O")? {
             return Ok(one);
@@ -365,49 +365,20 @@ fn arrayed<'py>(
     let items = values
         .iter()
         .zip(spanned.iter().chain(std::iter::repeat(&false)))
-        .enumerate()
-        .map(|(k, (v, &spanned))| match (v, nat) {
+        .map(|(v, &spanned)| match (v, steps) {
             (Value::Float(x), _) if spanned => Ok(x.into_pyobject(py)?.into_any()),
-            (Value::Duration(Some(t)), Some(_)) => np.getattr("timedelta64")?.call1((*t, "ns")),
-            (Value::Duration(None), Some(units)) => {
-                np.getattr("timedelta64")?.call1(("NaT", units[k]))
-            }
-            (Value::Duration(Some(t)), None) => python!(py, "pandas", "Timedelta")?.call1((*t,)),
+            (Value::Duration(Some(t)), true) => np.getattr("timedelta64")?.call1((*t, "ns")),
+            (Value::Duration(None), true) => np.getattr("timedelta64")?.call1(("NaT", "ns")),
+            (Value::Duration(Some(t)), false) => python!(py, "pandas", "Timedelta")?.call1((*t,)),
             (Value::Float(x), _) => np.getattr("float64")?.call1((*x,)),
             (Value::Int(x), _) => np.getattr("int64")?.call1((*x,)),
             _ => python!(py, "pandas", "NaT").cloned(),
         })
         .collect::<PyResult<Vec<_>>>()?;
-    match nat {
-        Some(_) => python!(py, "pandas", "Series")?.call1((PyList::new(py, items)?,)),
-        None => frame::objects(py, items),
+    match steps {
+        true => python!(py, "pandas", "Series")?.call1((PyList::new(py, items)?,)),
+        false => frame::objects(py, items),
     }
-}
-
-/// The unit of each cell's missing step: dascore holds each kind's steps
-/// in its own dtype (`_as_kind`), and steps the frame holds as objects,
-/// missing throughout a kind's rows and the segments cut from them, coerce
-/// to seconds.
-fn nat_units(frame: &Bound<'_, PyAny>, rep: &Report, column: &str) -> PyResult<Vec<&'static str>> {
-    let steps = frame.get_item(column)?;
-    let objects = steps.getattr("dtype")?.getattr("kind")?.eq("O")?;
-    let stated: Vec<bool> = steps
-        .call_method0("notna")?
-        .call_method0("tolist")?
-        .extract()?;
-    let mut stepped = vec![];
-    for cell in rep
-        .cells
-        .iter()
-        .filter(|c| !c.step.is_nan() || c.rows.iter().any(|&i| stated[i]))
-    {
-        stepped.push(cell.family);
-    }
-    let unit = |c: &Cell| match objects && !stepped.contains(&c.family) {
-        true => "s",
-        false => "ns",
-    };
-    Ok(rep.cells.iter().map(unit).collect())
 }
 
 /// A label of a cell as the frame holds it; integers counted in ticks are
@@ -724,7 +695,7 @@ pub fn get_coverage<'py>(
     }
     let [lo, hi, steps, span, total] = columns;
     let span = column(py, &span)?;
-    let total = arrayed(py, &total, None, &gapless)?;
+    let total = arrayed(py, &total, false, &gapless)?;
     let covered = span.sub(&total)?;
     let to_float = python!(py, "dascore.utils.time", "to_float")?;
     // seconds of durations, the floats as they are
@@ -751,10 +722,7 @@ pub fn get_coverage<'py>(
     let mut out = vec![
         (names[0].clone(), column(py, &lo)?),
         (names[1].clone(), column(py, &hi)?),
-        (
-            names[2].clone(),
-            arrayed(py, &steps, Some(&nat_units(&frame, &rep, &names[2])?), &[])?,
-        ),
+        (names[2].clone(), arrayed(py, &steps, true, &[])?),
         ("span".into(), span),
         ("gap_total".into(), total),
         ("covered".into(), covered),

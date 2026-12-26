@@ -5,6 +5,7 @@
 //! member and merge them; what to read and in what order is decided here.
 
 pub mod collapse;
+pub mod frames;
 pub mod over;
 
 use std::sync::Arc;
@@ -39,11 +40,9 @@ pub struct Planned {
     /// as dascore's member rows do (`_with_source_range`); None where
     /// the plan's selections withhold it from every row.
     pub ranged: Option<Vec<bool>>,
-    /// Per row: where the row states its samples along the dimension
-    /// count from (`_{dim}_source_envelope`): its source's first label,
-    /// where the frame kept its untrimmed envelope, a selection left the
-    /// dimension whole, or the plan's selections withhold its range but
-    /// not its start; or the first label of a segment a plan cut it from.
+    /// Per row: where its samples along the dimension count from
+    /// (`_{dim}_source_envelope`): its source's first label, or that of a
+    /// segment a plan cut it from.
     pub origins: Vec<Origin>,
     /// Per row: its envelope along the dimension is in the units a plan
     /// restated it in, not its source's (`_{dim}_units_source`).
@@ -166,6 +165,11 @@ impl Planned {
         out
     }
 
+    /// Whether a member states no step along the dimension.
+    pub fn unstepped(&self) -> bool {
+        self.members.iter().flatten().any(|m| m.step.is_none())
+    }
+
     /// Whether the grid an output's labels are a slice of steps down, which
     /// members of one sample, stating no step, do not tell.
     pub fn descends(&self, output: usize) -> bool {
@@ -262,13 +266,12 @@ impl Planned {
 fn put_origin(w: &mut W, o: Option<&Origin>) {
     match o {
         None => w.u8(0),
-        Some(Origin::Unknown) => w.u8(1),
+        Some(Origin::Unplaced) => w.u8(1),
         Some(Origin::Source) => w.u8(2),
         Some(Origin::Label(b)) => {
             w.u8(3);
             w.bound(&Some(b.clone()));
         }
-        Some(Origin::Unplaced) => w.u8(4),
     }
 }
 
@@ -276,10 +279,9 @@ fn put_origin(w: &mut W, o: Option<&Origin>) {
 fn origin(r: &mut R<'_>) -> Read<Option<Origin>> {
     Ok(match r.u8()? {
         0 => None,
-        1 => Some(Origin::Unknown),
+        1 => Some(Origin::Unplaced),
         2 => Some(Origin::Source),
         3 => Some(Origin::Label(r.bound()?.ok_or(Malformed)?)),
-        4 => Some(Origin::Unplaced),
         _ => return Err(Malformed),
     })
 }
@@ -596,7 +598,7 @@ mod tests {
         let mut plan = planned();
         plan.mode = Mode::Concat;
         plan.ranged = None;
-        plan.origins = vec![Origin::Unknown, Origin::Source];
+        plan.origins = vec![Origin::Unplaced, Origin::Source];
         for conflict in [Conflict::Raise, Conflict::Drop] {
             plan.conflict = conflict;
             let back = Planned::decode(&plan.encode()).expect("decodes");

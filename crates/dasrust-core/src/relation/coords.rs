@@ -193,6 +193,11 @@ impl CoordCol {
         }
     }
 
+    /// Whether it lies on `dim` in row `i`, alone or with others.
+    pub fn lies_on(&self, i: usize, dim: &str) -> bool {
+        super::listed(&self.dims, i, dim)
+    }
+
     /// Whether row `i` holds this coordinate in this family.
     pub fn held(&self, i: usize) -> bool {
         self.def.is_valid(i)
@@ -217,6 +222,59 @@ impl CoordCol {
         };
         let (lo, hi) = (column(&self.lo, |e| &e.0), column(&self.hi, |e| &e.1));
         (self.lo, self.hi) = (lo, hi);
+    }
+
+    /// Give rows other definitions, whose labels theirs still describe.
+    pub fn recode(&mut self, rows: &[(usize, u32)]) {
+        if rows.is_empty() {
+            return;
+        }
+        let mut codes: Vec<Option<u32>> = self.def.iter().collect();
+        for &(i, code) in rows {
+            codes[i] = Some(code);
+        }
+        self.def = UInt32Array::from(codes);
+    }
+
+    /// Give rows other definitions, with the ends, step and grid those
+    /// state of their labels.
+    pub fn redefine(&mut self, rows: &[(usize, u32)], defs: &Defs) {
+        self.recode(rows);
+        let n = self.def.len();
+        let mut told = vec![None; n];
+        for &(i, code) in rows {
+            told[i] = Some(code);
+        }
+        let (name, blank) = (self.name.clone(), vec![None; n]);
+        let new = CoordCol::of_defs(name, self.family, told.clone(), blank.clone(), blank, defs);
+        let ints = |new: &Int64Array, old: &Int64Array| -> Int64Array {
+            let of = |i: usize| if told[i].is_some() { new } else { old };
+            let value = |i: usize| of(i).is_valid(i).then(|| of(i).value(i));
+            (0..n).map(value).collect()
+        };
+        let bounds = |new: &Bounds, old: &Bounds| {
+            let value = |i: usize| if told[i].is_some() { new } else { old }.get(i);
+            Bounds::of(self.family, (0..n).map(value))
+        };
+        let of = |i: usize| {
+            if told[i].is_some() {
+                &new.exact
+            } else {
+                &self.exact
+            }
+        };
+        let exact = |i: usize| of(i).is_valid(i).then(|| of(i).value(i));
+        *self = CoordCol {
+            len: ints(&new.len, &self.len),
+            exact: (0..n).map(exact).collect(),
+            lo: bounds(&new.lo, &self.lo),
+            hi: bounds(&new.hi, &self.hi),
+            step: bounds(&new.step, &self.step),
+            num: ints(&new.num, &self.num),
+            den: ints(&new.den, &self.den),
+            phase: ints(&new.phase, &self.phase),
+            ..self.clone()
+        };
     }
 
     /// Give rows the exact grids of the samples they keep.

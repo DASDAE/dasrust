@@ -114,7 +114,7 @@ impl Source for Merged {
 pub(crate) fn merged(spool: &Spool, dim: &str, options: &Merge) -> Result<(Merged, Relation)> {
     let resolved = options.resolved()?;
     let planning = spool.planning(dim)?;
-    let made_by = (planning.parent.clone(), planning.over.outer.clone());
+    let made_by = (planning.parent.clone(), planning.frames.over.outer.clone());
     let (plan, rows) = plan::planned(planning, dim, (&resolved, options))?;
     Ok((made(plan, made_by), rows))
 }
@@ -127,7 +127,7 @@ pub(crate) fn concatenated(
     options: &Concatenate,
 ) -> Result<(Merged, Relation)> {
     let planning = spool.planning(dim)?;
-    let made_by = (planning.parent.clone(), planning.over.outer.clone());
+    let made_by = (planning.parent.clone(), planning.frames.over.outer.clone());
     let (plan, rows) = concat::planned(planning, dim, options)?;
     Ok((made(plan, made_by), rows))
 }

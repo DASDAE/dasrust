@@ -74,6 +74,45 @@ pub struct RunRow {
     pub step: Option<Bound>,
 }
 
+impl RunRow {
+    /// Whether its step, if it states one, is its labels' true spacing, not
+    /// a rounded one (`_exact`).
+    pub fn exact(&self) -> bool {
+        match (&self.min, &self.max, &self.step) {
+            (Some(Bound::Ticks(min)), Some(Bound::Ticks(max)), Some(Bound::Ticks(step))) => {
+                let span = i128::from(*max) - i128::from(*min);
+                i128::from(self.count - 1) * i128::from(*step).abs() == span
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether it says where each of its labels is, to the tick (`_places`).
+    pub fn places(&self) -> bool {
+        matches!(self.step, Some(Bound::Ticks(_))) && self.exact()
+    }
+
+    /// Its first and last labels from `lo` to `hi` (`_inside`), None where
+    /// it holds none. A bound stands in for a label it does not place.
+    pub fn inside(&self, lo: &Bound, hi: &Bound) -> Option<(Bound, Bound)> {
+        let (min, max) = (self.min.clone()?, self.max.clone()?);
+        let (lo, hi) = (min.clone().max(lo.clone()), max.min(hi.clone()));
+        if let (Bound::Ticks(first), Some(Bound::Ticks(step))) = (min, &self.step)
+            && let (Bound::Ticks(lo), Bound::Ticks(hi)) = (&lo, &hi)
+            && lo <= hi
+            && *step != 0
+            && self.exact()
+        {
+            let (first, step) = (i128::from(first), i128::from(*step).abs());
+            let at = |x: &i64| i128::from(*x) - first;
+            let lo = first + (at(lo) + step - 1).div_euclid(step) * step;
+            let hi = first + at(hi).div_euclid(step) * step;
+            return (lo <= hi).then_some((Bound::Ticks(lo as i64), Bound::Ticks(hi as i64)));
+        }
+        (lo <= hi).then_some((lo, hi))
+    }
+}
+
 /// One coordinate definition.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Def {
@@ -186,6 +225,12 @@ impl Defs {
 
     pub fn get(&self, code: u32) -> &Def {
         &self.items[code as usize]
+    }
+
+    /// The code of a definition of its own, whatever others its key names.
+    pub fn own(&mut self, def: Def) -> u32 {
+        self.items.push(def);
+        self.items.len() as u32 - 1
     }
 
     /// Whether any definition holds several runs.
@@ -334,6 +379,47 @@ mod tests {
                 .is_none()
         );
         assert!(ticks.number(Family::Num, None, false).is_none());
+    }
+
+    #[test]
+    fn a_run_places_its_labels_only_by_a_step_of_whole_ticks() {
+        let run = |count, (min, max), step| RunRow {
+            count,
+            min: Some(Bound::Ticks(min)),
+            max: Some(Bound::Ticks(max)),
+            step,
+        };
+        let ends = |a, b| Some((Bound::Ticks(a), Bound::Ticks(b)));
+        for step in [10, -10] {
+            let even = run(4, (0, 30), Some(Bound::Ticks(step)));
+            assert!(even.exact() && even.places());
+            assert_eq!(
+                even.inside(&Bound::Ticks(1), &Bound::Ticks(29)),
+                ends(10, 20)
+            );
+            assert_eq!(
+                even.inside(&Bound::Ticks(-5), &Bound::Ticks(99)),
+                ends(0, 30)
+            );
+            assert_eq!(even.inside(&Bound::Ticks(11), &Bound::Ticks(19)), None);
+        }
+        // a third of ten ticks, rounded: a bound stands in for a label
+        let rounded = run(4, (0, 10), Some(Bound::Ticks(3)));
+        assert!(!rounded.exact() && !rounded.places());
+        assert_eq!(
+            rounded.inside(&Bound::Ticks(1), &Bound::Ticks(9)),
+            ends(1, 9)
+        );
+        let stepless = run(4, (0, 10), None);
+        assert!(stepless.exact() && !stepless.places());
+        assert_eq!(stepless.inside(&Bound::Ticks(11), &Bound::Ticks(12)), None);
+        let floats = RunRow {
+            count: 3,
+            min: Some(Bound::Num(0.0)),
+            max: Some(Bound::Num(1.0)),
+            step: Some(Bound::Num(0.4)),
+        };
+        assert!(floats.exact() && !floats.places());
     }
 
     #[test]

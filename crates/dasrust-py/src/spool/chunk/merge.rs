@@ -1,14 +1,12 @@
 //! Members merged or concatenated along the plan's dimension, as
 //! dascore's assembler joins them, and the `concatenate` verb.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use dasrust_core::assemble::{self, collapse};
+use dasrust_core::assemble;
 use dasrust_core::catalog::residual::Residuals;
 use dasrust_core::catalog::view::{Memory, Spec, View};
-use dasrust_core::plan::derived;
-use dasrust_core::plan::output::{Conflict, Mode};
+use dasrust_core::plan::output::Conflict;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
@@ -162,67 +160,30 @@ pub fn spool_concatenate<'py>(
     let (kinds, _) = config_kinds(py)?;
     let group = group_of(group.as_ref())?;
     let conflict_kind = Conflict::named(&conflict.extract::<String>()?);
-    let (over, reads) = over(py, &s, &name)?;
-    reads.warn(py)?;
-    let collapsing = over.raw;
-    let rel = over.rel.clone();
-    let cands = over.cands.clone();
-    // a collapse's members join as segments of their outputs' runs
-    let runs = match collapsing {
-        true => over.index_runs(&name),
-        false => HashMap::new(),
-    };
+    let mut frames = over(py, &s, &name)?;
+    frames.cut(&name, true).raised(py)?;
+    frames.sources.warn()?;
+    let stale = frames.stale();
+    let over = frames.over;
     let args = concat::Args {
+        index: (&over.index, &over.index_rows),
         name: &name,
         count,
         conflict: conflict_kind,
         group: group.as_deref(),
         kind_names: &kinds,
-        runs: &runs,
     };
-    let mut units = PyUnits { py };
-    let planned = if collapsing {
-        concat::plan(
-            &collapse::numbered(&rel),
-            &collapse::numbered(&cands),
-            &args,
-            &mut units,
-        )
-    } else {
-        concat::plan(&rel, &cands, &args, &mut units)
-    };
+    let planned = concat::plan(&over.working, &over.cands, &args, &mut PyUnits { py });
     let plan = planned.raised(py)?;
     for w in &plan.warnings {
         warn_with(py, w, &[])?;
     }
-    let stale = over.trimmed(&s.get().residuals);
-    let token = token();
-    let parents = over.parents();
-    let outputs_rel = derived::outputs(
-        (&rel, &parents),
-        &plan,
-        &name,
-        &stale,
-        over.ranged.as_deref(),
-        &token,
-        conflict_kind,
-    )
-    .raised(py)?;
-    let members = plan.members_by_output();
+    let policy = (count, conflict_kind);
+    let (made, outputs) = over
+        .planned(&plan, (&name, &stale), policy, &token())
+        .raised(py)?;
     let source = Planned {
-        plan: assemble::Planned {
-            mode: Mode::Concat,
-            count,
-            conflict: conflict_kind,
-            rows: rel,
-            dim: name,
-            raw: collapsing,
-            ranged: over.ranged,
-            origins: over.origins,
-            restated: over.restated,
-            stretches: vec![None; plan.outputs.len()],
-            members,
-        },
+        plan: made,
         parent: over.parent,
         outer: over.outer,
         merge: None,
@@ -230,7 +191,7 @@ pub fn spool_concatenate<'py>(
         stamps: vec![],
         held: Default::default(),
     };
-    let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
+    let view = View::new(Arc::new(Memory::of(outputs)), Spec::default());
     let out = State::new(
         view,
         Source::Plan(super::Held::new(py, source)?),

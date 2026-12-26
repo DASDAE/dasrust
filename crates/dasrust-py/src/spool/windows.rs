@@ -13,6 +13,7 @@ use dasrust_core::catalog::view::{Memory, Spec, View};
 use dasrust_core::coords::Coord;
 use dasrust_core::error::Result as CoreResult;
 use dasrust_core::manager::CoordManager;
+use dasrust_core::plan::along::Origin;
 use dasrust_core::plan::derived;
 use dasrust_core::plan::output::{Conflict, Mode};
 use dasrust_core::plan::pieces::{self, PiecesHost};
@@ -22,7 +23,8 @@ use dasrust_core::relation::defs::Bound as End;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use super::chunk::{Over, Planned, presented, unemptied, value_of};
+use super::chunk::{Over, Planned, presented, value_of};
+use super::report::enveloped;
 use super::union::token;
 use super::{Source, State, spool_of, state};
 use crate::errors::{Raised, dascore, host};
@@ -219,13 +221,25 @@ pub(super) type Dims = HashSet<String>;
 /// The pieces' plan over the rows `s` presents (`window_plan`).
 fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> PyResult<State> {
     let names: Vec<String> = found.keys().extract()?;
-    let (over, mut reads) = unemptied(py, s, presented(py, s, &names[0])?)?;
-    let made = pieces(py, s.get(), over, &mut reads, &names, found, |_, _, _| {
-        Ok(())
-    })?;
+    let mut over = presented(py, s, &names[0])?;
+    let kept: Vec<bool> = over
+        .rel
+        .rows
+        .emptied
+        .iter()
+        .map(|x| x != Some(true))
+        .collect();
+    over.keep(&kept);
+    let made = pieces(py, s.get(), over, &names, found, |_, _, _| Ok(()))?;
     let (over, made) = (made.over, made.cut);
     let policed = dasrust_core::plan::police::policed(&made.rel, &over.cands, &names[0]);
-    let plan = windows::plan(&made.rel, &names[0], &made.first, policed);
+    // a trimmed row's samples are placed only where its frame says from what
+    let origin = match enveloped(py, s.get(), &names[0])? {
+        true => Origin::Source,
+        false => Origin::Unplaced,
+    };
+    let origins = vec![origin; made.rows.len()];
+    let plan = windows::plan(&made.rel, (&names[0], &origins), &made.first, policed);
     let at = (&over, made.rows.as_slice());
     let trims = (names[0].as_str(), made.later(), &made.trimmed);
     layer(py, s, at, trims, made.rel, plan, Layer::default())
@@ -246,7 +260,6 @@ pub(super) fn pieces(
     py: Python<'_>,
     s: &State,
     over: Over,
-    reads: &mut super::chunk::Reads,
     names: &[String],
     found: &Bound<'_, PyDict>,
     own: impl FnOnce(
@@ -271,12 +284,7 @@ pub(super) fn pieces(
     own(&rel, &dims, &mut cut)?;
     let selected: Vec<&str> = s.residuals.names().collect();
     let files = matches!(s.source, Source::Directory(_));
-    let mut sources = Sources {
-        py,
-        s,
-        rel: &rel,
-        reads,
-    };
+    let mut sources = Sources { py, s, rel: &rel };
     let made = pieces::cut(&rel, names, cut, (&selected, files), &mut sources);
     let made = made.raised(py)?;
     Ok(Pieces { over, cut: made })
@@ -288,14 +296,11 @@ struct Sources<'a, 'py> {
     py: Python<'py>,
     s: &'a State,
     rel: &'a dasrust_core::relation::Relation,
-    reads: &'a mut super::chunk::Reads,
 }
 
 impl PiecesHost for Sources<'_, '_> {
     fn coord(&mut self, row: usize, name: &str) -> CoreResult<Option<Coord>> {
-        self.reads
-            .coord(self.py, self.s, self.rel, row, name)
-            .map_err(host)
+        super::chunk::read_coord(self.py, self.s, self.rel, row, name).map_err(host)
     }
 
     fn riders(

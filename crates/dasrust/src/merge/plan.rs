@@ -5,24 +5,19 @@
 //! and a member whose labels would be converted is declined where its
 //! output is assembled.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use dasrust_core::assemble;
 use dasrust_core::assemble::over::Over;
-use dasrust_core::assemble::{self, collapse};
 use dasrust_core::error::{Error as CoreError, Kind, Result as CoreResult};
 use dasrust_core::plan::along::Units;
 use dasrust_core::plan::cells::frame_columns;
 use dasrust_core::plan::chunk::{self, Args, Host, Length, PartInfo};
-use dasrust_core::plan::derived;
-use dasrust_core::plan::labels::stepless_rows;
-use dasrust_core::plan::output::Mode;
 use dasrust_core::plan::report::{LabelKind, Tolerances};
 use dasrust_core::plan::seams::Tolerance;
-use dasrust_core::relation::defs::RunRow;
 use dasrust_core::relation::{CoordCol, Family, Relation};
 use dasrust_core::units::{self};
-use dasrust_core::values::Column;
 use dasrust_core::values::text::py_repr;
 
 use super::Merge;
@@ -48,9 +43,7 @@ pub const SAMPLING_TOLERANCE: f64 = 0.05;
 /// The plan merging a spool's rows along `dim`, as the bindings plan `chunk`
 /// over theirs: its outputs, each one's members (rows of
 /// the planning's relation) and its slice of its stretch's grid; and the
-/// outputs' rows, as a spool of them presents them (`_output_records`). A
-/// selection by samples resolves against each whole patch, so its rows are
-/// not cut where planning joins them.
+/// outputs' rows, as a spool of them presents them (`_output_records`).
 pub(crate) fn planned(
     planning: Planning,
     dim: &str,
@@ -59,21 +52,20 @@ pub(crate) fn planned(
     // (the tolerances are refused before the windows, as dascore reads them)
     options.checked(dim)?;
     let windows = Windows::of(merge, dim)?;
-    let Planning {
-        over,
-        residuals,
-        runs,
-        parent,
-    } = planning;
+    let Planning { mut frames, parent } = planning;
+    frames.cut(dim, false)?;
+    // windows cut a row with no step by its labels
     let labels = match windows {
-        Some(_) => unstepped(&over, &parent, dim, (!residuals.local(), &runs))?,
+        Some(_) => frames.labels(dim)?,
         None => HashMap::new(),
     };
-    let stale: Vec<String> = over.trimmed(&residuals).into_iter().collect();
+    let stale = frames.stale();
+    let over = frames.over;
+    let trimmed: Vec<String> = stale.iter().cloned().collect();
     let (group, texts) = grouped(options.group.as_deref(), &over);
     let apart = match texts.is_empty() {
         true => vec![],
-        false => told_apart(&over, &parent, (dim, &texts), &stale)?,
+        false => told_apart(&over, &parent, (dim, &texts), &trimmed)?,
     };
     let kinds: Vec<String> = KINDS.iter().map(|k| k.to_string()).collect();
     let args = Args {
@@ -88,13 +80,11 @@ pub(crate) fn planned(
         max_drift: options.drift(dim),
         sampling_tolerance: SAMPLING_TOLERANCE,
         raise_missing: options.raise_missing,
-        starts: &over.starts,
-        runs: &runs,
+        origins: &over.origins,
         labels: &labels,
-        cut: !residuals.local(),
         per_partition: windows.as_ref().is_some_and(|w| w.in_units),
         data_size: windows.as_ref().is_some_and(|w| w.data_size),
-        trimmed: &stale,
+        trimmed: &trimmed,
         fill: false,
     };
     let mut host = Plain {
@@ -104,71 +94,13 @@ pub(crate) fn planned(
         tolerance: None,
         units: Table::default(),
     };
-    // a collapse's members are planned by position, as a frame of members
-    // carries no row ids of its own
-    let planned = match over.raw {
-        true => {
-            let (rel, cands) = (
-                collapse::numbered(&over.rel),
-                collapse::numbered(&over.cands),
-            );
-            chunk::plan(&rel, &cands, &args, &mut host, &mut false)
-        }
-        false => chunk::plan(&over.rel, &over.cands, &args, &mut host, &mut false),
-    };
+    let planned = chunk::plan(&over.working, &over.cands, &args, &mut host, &mut false);
     if let Some(why) = host.units.declined {
         return Err(Error::unmerged(why));
     }
     let named = |e| windows.iter().fold(e, |e, w| w.named(e));
-    let plan = planned.map_err(named)?;
-    let plan = plan.coalesced();
-    let stale: HashSet<String> = stale.into_iter().collect();
-    let ranged = over.ranged.as_deref();
-    let parents = over.parents();
-    let rows = derived::outputs(
-        (&over.rel, &parents),
-        &plan,
-        dim,
-        &stale,
-        ranged,
-        &token(),
-        options.conflict,
-    )?;
-    let planned = assemble::Planned {
-        mode: Mode::Chunk,
-        count: None,
-        conflict: options.conflict,
-        rows: over.rel,
-        dim: dim.to_string(),
-        raw: over.raw,
-        ranged: over.ranged,
-        origins: over.origins,
-        restated: over.restated,
-        stretches: plan.outputs.iter().map(|o| o.stretch.clone()).collect(),
-        members: plan.members_by_output(),
-    };
-    Ok((planned, rows))
-}
-
-/// The labels of the rows that state no step along `dim`, which a window is
-/// cut by: of each member, as it is read. Text has none, and the planner
-/// refuses it.
-fn unstepped(
-    over: &Over<()>,
-    parent: &Spool,
-    dim: &str,
-    (cut, runs): (bool, &HashMap<usize, Vec<RunRow>>),
-) -> Result<HashMap<usize, Column>> {
-    let rows = stepless_rows(&over.rel, dim, cut, runs);
-    let read = |row| {
-        let member = parent.member(&over.rel, row)?;
-        let held = member.coords().coord(dim)?.numeric();
-        held.map(|held| Ok((row, held.labels()?.clone())))
-            .transpose()
-    };
-    rows.into_iter()
-        .filter_map(|row| read(row).transpose())
-        .collect()
+    let plan = planned.map_err(named)?.coalesced();
+    Ok(over.planned(&plan, (dim, &stale), (None, options.conflict), &token())?)
 }
 
 /// The names a merge groups by: those the planner takes (the frame's

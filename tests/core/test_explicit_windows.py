@@ -99,7 +99,11 @@ WINDOWS = {
 
 def window_case(seed: int):
     """A seeded rider spool's specs and explicit windows on it."""
-    patches = rider_case(seed)
+    # the runs of windows' pieces are planned otherwise (a deviation)
+    patches = [
+        {**p, "x": ("float", p["x"][1])} if p["x"][0] == "runs" else p
+        for p in rider_case(seed)
+    ]
     values = _values(patches)
     rng = np.random.default_rng([seed, 9])
     names = _pick(rng, [["x"], ["time"], ["x", "time"], ["time", "x"], ["y"]])

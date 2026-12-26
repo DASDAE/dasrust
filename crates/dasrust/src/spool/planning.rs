@@ -3,66 +3,51 @@
 //! contents frame holds them, under the view's selections, or, where it
 //! merges a merge's outputs again along its dimension, that merge's
 //! members (`collapse_working_df`); the rows a selection emptied left out;
-//! and the runs it cuts each row at.
+//! and what the plan reads of the members its rows stand for.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
+use dasrust_core::assemble::frames::{Frames, Sources};
 use dasrust_core::assemble::over::{self, Collapsing, Over};
 use dasrust_core::catalog::frame;
-use dasrust_core::catalog::replay::Selection;
-use dasrust_core::catalog::residual::{Given, Residuals};
+use dasrust_core::catalog::replay::{Sel, Selection};
+use dasrust_core::catalog::residual::{Given, Residuals, trimmed_by};
 use dasrust_core::coords::Coord;
-use dasrust_core::relation::defs::{Def, RunRow};
-use dasrust_core::relation::{Relation, unread_runs};
+use dasrust_core::coords::build::labelled;
+use dasrust_core::plan::output::Mode;
+use dasrust_core::relation::Relation;
+use dasrust_core::values::Column;
 
-use super::{Spool, read_empty};
+use super::{Spool, missing, read_empty};
 use crate::error::{Error, Result};
-use crate::patch::Patch;
 
-/// The rows a plan along a dimension plans over, the selections they load
-/// under, and the runs it cuts them at.
+/// The rows a plan along a dimension plans over.
 pub(crate) struct Planning {
-    pub over: Over<()>,
-    pub residuals: Residuals,
+    pub frames: Frames<(), Members>,
     /// The spool whose members the rows are, each made with every selection
     /// it takes.
     pub parent: Spool,
-    /// Per row of `over.rel`, the runs of the dimension where the relation
-    /// holds more than it keeps; none under a selection by samples, which
-    /// resolves against each whole patch, so its runs are not planned apart.
-    pub runs: HashMap<usize, Vec<RunRow>>,
 }
 
 impl Spool {
-    /// What a plan along `dim` plans over (`collapse::over`, `presented`
-    /// and `unemptied` of the bindings): the view's realized rows, its log
-    /// their residuals.
+    /// What a plan along `dim` plans over (`collapse::over` of the
+    /// bindings): the view's realized rows, its log their residuals.
     pub(crate) fn planning(&self, dim: &str) -> Result<Planning> {
         let view = &self.0.view;
         let residuals = residuals(&view.spec.log);
-        if let Some(collapsed) = self.collapsed(dim, &residuals)? {
-            return Ok(collapsed);
-        }
-        let realized = self.realized()?;
-        let cands = view.ordered()?;
-        let rel = frame::framed(&realized, &cands).map_or(realized, Arc::new);
-        let enveloped = over::enveloped(view, &residuals, dim)?;
-        let presented = over::presented((rel, cands), &residuals, (dim, enveloped), ());
-        let rows = presented.rel.clone();
-        let over = over::unemptied(presented, view, &residuals, |i, name| {
-            emptied(self.member(&rows, i), name)
-        })?;
-        let runs = match residuals.local() {
-            true => HashMap::new(),
-            false => self.runs_along(&over.rel, dim)?,
+        let (over, parent) = match self.collapsed(dim, &residuals)? {
+            Some(collapsed) => collapsed,
+            None => {
+                let realized = self.realized()?;
+                let cands = view.ordered()?;
+                let rel = frame::framed(&realized, &cands).map_or(realized, Arc::new);
+                let over = over::presented((rel, cands), &residuals, dim, ());
+                (over, self.clone())
+            }
         };
-        Ok(Planning {
-            over,
-            residuals,
-            parent: self.clone(),
-            runs,
-        })
+        let mut frames = Frames::new(over, &residuals, Members(self.clone()));
+        frames.unemptied(dim, |name| Ok(over::enveloped(view, &residuals, name)?))?;
+        Ok(Planning { frames, parent })
     }
 
     /// What a merge along `dim` of a merge's outputs, selected by this
@@ -70,9 +55,9 @@ impl Spool {
     /// merge's members (`Collapsing`, as the bindings' `collapse`): each
     /// cut to its window and the view's selections replayed onto it, made
     /// by the first merge's parent and then taking this spool's selections.
-    /// None where the rows are no merge's, or where the selections forbid
-    /// it: one by samples, or one on a coordinate riding `dim`.
-    fn collapsed(&self, dim: &str, residuals: &Residuals) -> Result<Option<Planning>> {
+    /// None where the rows are no merge's, or where the plan and the
+    /// selections forbid it.
+    fn collapsed(&self, dim: &str, residuals: &Residuals) -> Result<Option<(Over<()>, Spool)>> {
         let Some(merged) = self.0.source.merged() else {
             return Ok(None);
         };
@@ -89,61 +74,64 @@ impl Spool {
         if !collapsing.eligible(dim) {
             return Ok(None);
         }
-        let Some(over) = collapsing.collapsed(dim, self.realized()?)? else {
-            return Ok(None);
-        };
-        let parent = merged.parent().taking(self);
-        let rows = over.rel.clone();
-        let over = over::unemptied(over, &self.0.view, residuals, |i, name| {
-            emptied(parent.member(&rows, i), name)
-        })?;
-        let runs = over.index_runs(dim);
-        Ok(Some(Planning {
-            over,
-            residuals: residuals.clone(),
-            parent,
-            runs,
-        }))
+        let over = collapsing.collapsed(dim, self.realized()?, self.cut_before(dim)?)?;
+        Ok(over.map(|over| (over, merged.parent().taking(self))))
     }
 
-    /// The runs along `dim` of the rows whose definitions the relation
-    /// holds without them, read from each row's member (`source_runs`).
-    fn runs_along(&self, rel: &Relation, dim: &str) -> Result<HashMap<usize, Vec<RunRow>>> {
-        let mut out = HashMap::new();
-        for i in unread_runs(rel, dim, false) {
-            // a row whose source is gone states none
-            let member = match self.member(rel, i) {
-                Err(e) if gone(&e) => continue,
-                member => member?,
-            };
-            if let Some(Coord::Numeric(c)) = member.coords().entry(dim).map(|e| &e.coord) {
-                out.insert(i, Def::of_numeric(c, usize::MAX)?.runs);
+    /// Whether the rows are of a merge or a restatement made after a
+    /// selection cut `name`, its own or one of a merge it was made over; a
+    /// chunk along `name` read the labels left (`cut_before_plans`).
+    fn cut_before(&self, name: &str) -> Result<bool> {
+        let source = &self.0.source;
+        if let Some(merged) = source.merged() {
+            let (plan, parent) = (merged.plan(), merged.parent());
+            if plan.mode == Mode::Chunk && plan.dim == name {
+                return Ok(false);
             }
+            let log = match plan.raw {
+                true => merged.outer().log(),
+                false => &parent.0.view.spec.log,
+            };
+            return Ok(trimmed_by(log, &plan.rows).contains(name) || parent.cut_before(name)?);
         }
-        Ok(out)
+        let Some(of) = source.restates() else {
+            return Ok(false);
+        };
+        let log = &of.0.view.spec.log;
+        Ok(trimmed_by(log, &*of.realized()?).contains(name) || of.cut_before(name)?)
+    }
+
+    /// Whether a merge is among the spools the rows were made of.
+    fn merges(&self) -> bool {
+        let source = &self.0.source;
+        source.merged().is_some() || source.restates().is_some_and(Spool::merges)
     }
 }
 
-/// Whether a member holds no label of `name`; one its read cut to nothing
-/// holds none, as the bindings judge it (`Reads::coord`).
-fn emptied(member: Result<Patch>, name: &str) -> Result<bool> {
-    let member = match member {
-        Err(e) if read_empty(&e) => return Ok(true),
-        member => member?,
-    };
-    let held = member
-        .coords()
-        .entry(name)
-        .map(|e| e.coord.shape().iter().product());
-    Ok(held == Some(0))
-}
+/// A spool's members, as a plan of its rows reads them.
+pub(crate) struct Members(Spool);
 
-/// Whether a member's source is gone or its read cut to nothing
-/// (`runs_of`).
-fn gone(e: &Error) -> bool {
-    match e {
-        Error::Io(io) => io.kind() == std::io::ErrorKind::NotFound,
-        e => read_empty(e),
+impl Sources for Members {
+    type Error = Error;
+
+    fn coord(&mut self, rel: &Relation, i: usize, name: &str, _: bool) -> Result<Option<Coord>> {
+        let member = match self.0.member(rel, i) {
+            // one its read cut to nothing holds no label
+            Err(e) if read_empty(&e) => {
+                return Ok(Some(labelled(&Column::f64s(vec![]), None, usize::MAX)?));
+            }
+            Err(e) if missing(&e) => return Ok(None),
+            member => member?,
+        };
+        Ok(member.coords().entry(name).map(|e| e.coord.clone()))
+    }
+
+    fn cut_before(&self, rel: &Relation, name: &str) -> Result<Vec<bool>> {
+        Ok(vec![self.0.cut_before(name)?; rel.len()])
+    }
+
+    fn shares(&self) -> bool {
+        !self.0.merges()
     }
 }
 
@@ -151,11 +139,12 @@ fn gone(e: &Error) -> bool {
 /// bare bounds, plain unless it counts samples.
 fn residuals(log: &[Selection]) -> Residuals {
     let given = |s: &Selection| {
-        let each = || Given {
+        let each = |sel: &Sel| Given {
             plain: !s.samples,
+            all: matches!(sel, Sel::Samples(Some(0), None)),
             value: Arc::new(()),
         };
-        s.coords.iter().map(|_| each()).collect()
+        s.coords.iter().map(|(_, sel)| each(sel)).collect()
     };
     Residuals::new(log.iter().map(|s| (s.clone(), given(s))).collect())
 }

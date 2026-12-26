@@ -401,7 +401,7 @@ class TestMerged:
 
         patches = [
             tagged(range(20, 28), "a"),
-            tagged([20, 21, 22, 23, 26, 27, 28, 29], "b"),
+            tagged([20, 20.75, 22, 23, 26, 27, 28, 29], "b"),
         ]
         outs = _assert_merged(patches, time=(20.5, None))
         assert [x["attrs"]["tag"] for x in outs] == ["b", "a"]

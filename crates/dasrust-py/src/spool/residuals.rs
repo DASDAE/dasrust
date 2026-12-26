@@ -14,7 +14,7 @@ use pyo3::PyTraverseError;
 use pyo3::exceptions::PyAttributeError;
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyString, PyTuple};
+use pyo3::types::{PyDict, PyFloat, PyInt, PyString, PyTuple};
 
 use super::select::{bare, sample_sel};
 
@@ -60,10 +60,21 @@ pub fn residual(
         sel.bare.push(hintable);
         given.push(Given {
             plain,
+            all: keeps_all(&v)?,
             value: erased(&v),
         });
     }
     Ok((sel, given))
+}
+
+/// Whether a selector is `(0, None)`, by which a sample or relative
+/// selection keeps every label.
+fn keeps_all(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let Ok((low, high)) = value.extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>)>() else {
+        return Ok(false);
+    };
+    let number = low.is_exact_instance_of::<PyInt>() || low.is_exact_instance_of::<PyFloat>();
+    Ok(high.is_none() && number && !low.is_truthy()?)
 }
 
 /// The values the core holds for the bindings, shown to the collector: a

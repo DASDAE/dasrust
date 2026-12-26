@@ -773,7 +773,7 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_size_chunk_of_piec
 
 ### Windows on a coordinate off the dimensions state its units and step
 
-Windows on a rider (`select(lat=[[3, 5]])`, a coordinate riding `distance`) cut the dimension it rides, in both. dascore's contents of the pieces then leave out the rider's `_units` column, and its `_step` column where no piece states a step, and place its envelope after every other column; dasrust's state both, in the coordinate's place, as its other views do. Later views differ the same way: a selection cutting the dimension keeps the rider's envelope in dascore's contents, where dasrust states it unknown, and a chunk refusing to join pieces names the rider's `_min` where dasrust may name its `_step`. The pieces, their data and coordinates agree.
+Windows on a rider (`select(lat=[[3, 5]])`, a coordinate riding `distance`) cut the dimension it rides, in both. dascore's contents of the pieces then leave out the rider's `_units` column, and its `_step` column where no piece states a step, and place its envelope after every other column; dasrust's state both, in the coordinate's place, as its other views do. Later views differ the same way: a selection cutting the dimension keeps the rider's envelope in dascore's contents, where dasrust states it unknown, and a chunk refusing to join pieces names the rider's `_min` where dasrust may name its `_step`. Where the dimension has no step, dasrust's contents give the ends the windows on the rider leave of it, and dascore's its ends before them. The pieces, their data and coordinates agree.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_windows_on_a_rider`.
 
@@ -816,12 +816,6 @@ Test: `tests/core/test_deviations.py::TestPlanContents::test_a_dropped_rider_sta
 Patches sharing an attr of a duration (`span=np.timedelta64(1, "s")`) merge with it in both, and a spool of them states it in its contents; dascore's contents of the chunked spool leave its column out, so a `select(span=...)` there is refused as naming no attribute. dasrust's contents state it, as they do before the chunk.
 
 Test: `tests/core/test_deviations.py::TestPlanContents::test_a_shared_duration_attr_is_stated`.
-
-### Windows past an uneven run end a tick short of the next window
-
-Windows of a patch whose time holds a hole and an uneven run after it (samples 0 to 100 and 200 to 300 of the example patch, the second piece's second label a third of a step on, concatenated, then `chunk(time=0.1)`) agree as patches. Their contents do not: from the window holding the moved label on, dasrust's state no step for any window and end the next three a nanosecond before the next window's start (0.899999999 s, 0.999999999 s and 1.099999999 s past the start), where dascore's state no step for the window holding the moved label alone, 4 ms for the windows after it, and end each at its last label (0.896 s, 0.996 s and 1.096 s).
-
-Test: `tests/core/test_deviations.py::TestPlanContents::test_windows_after_an_uneven_run`.
 
 ### A member made from its index row does not repeat a dropped value's warning
 

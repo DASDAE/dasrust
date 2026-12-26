@@ -118,30 +118,64 @@ pub fn unclipped(rel: Relation, log: &[Selection]) -> Relation {
     replayed(rel, log, None)
 }
 
-fn replayed(mut rel: Relation, log: &[Selection], clip: Option<&SourceRuns>) -> Relation {
+/// The rows, each cut to a range of its own along `dim` where it has one,
+/// and whether each holds a sample of it.
+pub fn windowed(mut rel: Relation, dim: &str, ranges: &[Option<Sel>]) -> (Relation, Vec<bool>) {
     let n = rel.len();
-    let (mut keep, cuts) = met(&rel, log);
-    let (mut trimmed, mut emptied) = (vec![false; n], vec![false; n]);
-    // a row that positions alone leave empty is presented, and marked
-    let marks = log.iter().any(|s| s.samples);
-    let mut left = Left::of(rel.coords.len());
-    let cut: Vec<usize> = (0..n).filter(|&i| keep[i] && !cuts[i].is_empty()).collect();
-    for i in cut {
-        for (axis, on) in dimensions(&rel, i, &cuts[i]) {
-            let here = cuts[i].iter().filter(|x| on.contains(&x.column));
-            let kept = kept::kept(&rel, i, axis, &on, &here.copied().collect::<Vec<_>>());
-            trimmed[i] |= kept.trimmed;
-            emptied[i] |= kept.empty;
-            keep[i] &= !(kept.gone || (kept.empty && !marks));
-            left.take(&rel, i, (axis, &on), kept);
+    let (mut keep, mut cuts) = (vec![true; n], vec![vec![]; n]);
+    let named = rel.coords.iter().enumerate();
+    for (column, col) in named.filter(|(_, c)| &*c.name == dim) {
+        for i in (0..n).filter(|&i| col.held(i)) {
+            let Some(sel @ Sel::Range(range)) = &ranges[i] else {
+                continue;
+            };
+            match reached(col, i, range) {
+                Some(true) => cuts[i].push(Cut {
+                    column,
+                    sel,
+                    samples: false,
+                }),
+                Some(false) => {}
+                None => keep[i] = false,
+            }
         }
     }
-    left.state(&mut rel);
+    apply(&mut rel, &mut keep, &cuts);
+    (rel, keep)
+}
+
+fn replayed(mut rel: Relation, log: &[Selection], clip: Option<&SourceRuns>) -> Relation {
+    let (mut keep, cuts) = met(&rel, log);
+    let (trimmed, emptied) = apply(&mut rel, &mut keep, &cuts);
     mark(&mut rel, log, trimmed, emptied);
     if let Some(read) = clip {
         runs::clip(&mut rel, &mut keep, log, read);
     }
     rel.filter(&keep)
+}
+
+/// Make each kept row's cuts, and tell the rows a range trimmed, and those
+/// left no label. One a range left none is not kept; positions alone leave
+/// it presented.
+fn apply(rel: &mut Relation, keep: &mut [bool], cuts: &[Vec<Cut<'_>>]) -> (Vec<bool>, Vec<bool>) {
+    let n = rel.len();
+    let (mut trimmed, mut emptied) = (vec![false; n], vec![false; n]);
+    let mut left = Left::of(rel.coords.len());
+    for i in 0..n {
+        if !keep[i] || cuts[i].is_empty() {
+            continue;
+        }
+        for (axis, on) in dimensions(rel, i, &cuts[i]) {
+            let here = cuts[i].iter().filter(|x| on.contains(&x.column));
+            let kept = kept::kept(rel, i, axis, &on, &here.copied().collect::<Vec<_>>());
+            trimmed[i] |= kept.trimmed;
+            emptied[i] |= kept.empty;
+            keep[i] &= !kept.gone;
+            left.take(rel, i, (axis, &on), kept);
+        }
+    }
+    left.state(rel);
+    (trimmed, emptied)
 }
 
 /// The rows the selections keep by their envelopes, and each one's cuts in
@@ -174,11 +208,10 @@ fn met<'a>(rel: &Relation, log: &'a [Selection]) -> (Vec<bool>, Vec<Vec<Cut<'a>>
                 }
                 let Sel::Range(range) = sel else { continue };
                 for i in (0..n).filter(|&i| col.held(i)) {
-                    let units = col.units.is_valid(i).then(|| col.units.value(i));
-                    let span = range.span_for(col.family, units);
-                    let span = span.filter(|span| overlaps(col, i, span));
-                    keep[i] &= span.is_some();
-                    cut[i] |= span.is_some_and(|span| cuts_into(col, i, span));
+                    match reached(col, i, range) {
+                        Some(inside) => cut[i] |= inside,
+                        None => keep[i] = false,
+                    }
                 }
             }
         }
@@ -195,6 +228,13 @@ fn met<'a>(rel: &Relation, log: &'a [Selection]) -> (Vec<bool>, Vec<Vec<Cut<'a>>
         placed |= samples;
     }
     (keep, cuts)
+}
+
+/// Whether a range cuts into a row, None where the row holds nothing of it.
+fn reached(col: &CoordCol, i: usize, range: &CoordRange) -> Option<bool> {
+    let units = col.units.is_valid(i).then(|| col.units.value(i));
+    let span = range.span_for(col.family, units)?;
+    overlaps(col, i, span).then(|| cuts_into(col, i, span))
 }
 
 /// Whether a range's bound lies strictly inside a row's envelope.

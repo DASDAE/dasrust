@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use dasrust_core::assemble::frames::Sources;
 use dasrust_core::coords::Coord;
 use dasrust_core::index::union::Origin;
 use dasrust_core::plan::derived::identity;
@@ -65,13 +66,13 @@ pub fn spool_load_coords<'py>(
         false => names.iter().map(|n| Arc::from(n.as_str())).collect(),
     };
     let limit = crate::py::max_index_runs(py)?;
-    let mut reads = Reads::default();
+    let mut reads = Reads::new(py, s.get());
     let mut snapped: HashMap<(usize, Arc<str>), Def> = HashMap::new();
     let mut kept = vec![true; rows.len()];
     for name in &names {
         let unknown = rows.unknown(name);
         for i in (0..rows.len()).filter(|&i| unknown[i]) {
-            let def = match reads.coord(py, s.get(), &rows, i, name)? {
+            let def = match reads.coord(&rows, i, name, true).raised(py)? {
                 Some(Coord::Numeric(c)) => Def::of_numeric(&c, limit).raised(py)?,
                 Some(Coord::Text(t)) => Def::of_text(&t),
                 None => continue,
@@ -83,7 +84,7 @@ pub fn spool_load_coords<'py>(
     if snapped.is_empty() {
         return Ok(spool.clone());
     }
-    reads.warn(py)?;
+    reads.warn()?;
     let dims = s.get().residuals.trimmed_by(&rows);
     let cands = s.get().engine(py, |v| v.ordered())?;
     let rel = identity(&rows, &cands, &dims, &token(), &snapped);

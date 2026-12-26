@@ -762,6 +762,16 @@ def _labels(spec, dim):
     return np.arange(spec["counts"][dim])
 
 
+def _emptied_durations(ran, spool) -> bool:
+    """
+    Whether the steps run hold a range of durations and leave no patch, whose
+    contents dascore fails to show (docs/deviations.md).
+    """
+    ranges = [s[1].get("time") for s in ran if s[0] == "select"]
+    ends = [x for r in ranges if isinstance(r, tuple) for x in r]
+    return any(isinstance(x, np.timedelta64) for x in ends) and len(spool) == 0
+
+
 def run_spool_chain(dc, case, steps, root=None):
     """Build the case's spool with dc and run the chain; every step's result."""
     spool = build_spool(dc, case, root)
@@ -780,11 +790,15 @@ def run_spool_chain(dc, case, steps, root=None):
         ):
             out.append(_seen(spool, stated))
             continue
+        after, report = _step(dc, spool, step, rng, root)
+        if report is None and _emptied_durations([*ran, step], after):
+            out.append(0)
+            continue
         ran.append(step)
         if (along := _along(step)) is not None:
             stated |= cut if along != "time" else set()
             cut = set()
-        spool, report = _step(dc, spool, step, rng, root)
+        spool = after
         out.append(_seen(spool, stated) if report is None else report)
         if isinstance(spool, dascore.Patch):
             break
@@ -887,8 +901,9 @@ def run_update_chain(dc, case, steps, root):
     path = working_copy(case, root, dc.__name__)
     base = spool = dc.spool(path)
     out = [_read_now(spool)]
-    rng = np.random.default_rng(len(steps))
-    for name, args, kwargs in steps:
+    rng, ran = np.random.default_rng(len(steps)), []
+    for step in steps:
+        name, args, kwargs = step
         if name == "update":
             folder = edit(path, args, kwargs["seed"], case)
             if kwargs["how"] == "scoped":
@@ -896,14 +911,19 @@ def run_update_chain(dc, case, steps, root):
             else:
                 retry = kwargs["how"] == "retry"
                 base = base.update(retry_unreadable=retry, progress=None)
-            spool = base
+            spool, ran = base, []
         elif name == "select":
-            spool = spool.select(**args, **kwargs)
+            after = spool.select(**args, **kwargs)
+            if _emptied_durations([*ran, step], after):
+                out.append(0)
+                continue
+            spool = after
+            ran.append(step)
         elif name == "sort":
             spool = spool.sort(args)
         else:
             spool = _index(spool, args, rng)
         out.append(_read_now(spool))
         if isinstance(spool, dascore.Patch):
-            spool = base
+            spool, ran = base, []
     return out

@@ -15,6 +15,8 @@ pub struct Given {
     /// Whether it is one plain value range: a `(start, stop)` tuple
     /// (`is_range`) whose bounds bear no units.
     pub plain: bool,
+    /// Whether by samples or relative it keeps every label: `(0, None)`.
+    pub all: bool,
     /// The value itself.
     pub value: Erased,
 }
@@ -173,6 +175,7 @@ mod tests {
             .iter()
             .map(|&(_, plain, _)| Given {
                 plain,
+                all: false,
                 value: Arc::new(()),
             })
             .collect();

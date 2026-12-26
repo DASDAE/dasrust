@@ -95,18 +95,19 @@ impl Relation {
     /// another coordinate's dimension, with no range and no value identity
     /// (a rider whose labels are all NaN keeps its identity).
     pub fn unknown(&self, name: &str) -> Vec<bool> {
-        (0..self.len())
-            .map(|i| {
-                self.coords_named(name).any(|c| {
-                    c.held(i)
-                        && c.dims.is_valid(i)
-                        && c.dims.value(i) != name
-                        && self.defs.get(c.def.value(i)).data_id().is_none()
-                        && c.lo.is_blank(i)
-                        && c.hi.is_blank(i)
-                })
-            })
-            .collect()
+        (0..self.len()).map(|i| self.unknown_at(name, i)).collect()
+    }
+
+    /// Whether row `i` does.
+    pub fn unknown_at(&self, name: &str, i: usize) -> bool {
+        self.coords_named(name).any(|c| {
+            c.held(i)
+                && c.dims.is_valid(i)
+                && c.dims.value(i) != name
+                && self.defs.get(c.def.value(i)).data_id().is_none()
+                && c.lo.is_blank(i)
+                && c.hi.is_blank(i)
+        })
     }
 }
 

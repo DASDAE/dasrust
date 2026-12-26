@@ -146,11 +146,11 @@ pub(crate) trait Source: Send + Sync {
         None
     }
 
-    /// Whether the rows restate others', whose riders a cut left of
+    /// The spool whose rows these restate, whose riders a cut left of
     /// unknown range though no selection is left to apply, as dascore's
     /// plan rows are.
-    fn restated(&self) -> bool {
-        false
+    fn restates(&self) -> Option<&Spool> {
+        None
     }
 
     /// Whether the rows are a root spool's, which `update` may bring up to
@@ -206,8 +206,8 @@ impl Source for Restated {
         }
     }
 
-    fn restated(&self) -> bool {
-        true
+    fn restates(&self) -> Option<&Spool> {
+        Some(&self.spool)
     }
 }
 
@@ -586,7 +586,7 @@ impl Spool {
     /// from the members (`_resolving`, `load_coords`): a spool of the
     /// members as they are, with no selection left to apply.
     fn resolving(&self, bounded: &[&str]) -> Result<Spool> {
-        let cut = !self.0.steps.is_empty() || self.0.source.restated();
+        let cut = !self.0.steps.is_empty() || self.0.source.restates().is_some();
         if !cut || bounded.is_empty() {
             return Ok(self.clone());
         }

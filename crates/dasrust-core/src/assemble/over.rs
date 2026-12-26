@@ -2,42 +2,41 @@
 //! or, where it re-plans a plan's own dimension, that plan's members
 //! (`collapse_working_df`); and, per row, where its samples count from.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use arrow_array::Array;
-
 use super::Planned;
-use super::collapse::members;
+use super::collapse::{members, numbered, with_output_runs};
 use crate::catalog::replay::Selection;
 use crate::catalog::residual::Residuals;
 use crate::catalog::view::View;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::plan::along::Origin;
-use crate::plan::output::Conflict;
-use crate::plan::output::Mode;
-use crate::plan::{derived, emptied};
+use crate::plan::derived;
+use crate::plan::output::{Conflict, Mode, Plan};
 use crate::relation::Relation;
-use crate::relation::defs::RunRow;
 
 /// What a plan along a dimension plans over and its members load through:
 /// `parent` is the spool they load from, the bindings' own.
 pub struct Over<P> {
+    /// The rows as they are kept, which members load by and outputs state.
     pub rel: Arc<Relation>,
+    /// The same rows as they are planned: cut to what only their sources
+    /// tell (`Frames`), a collapse's members listing their outputs' runs.
+    pub working: Arc<Relation>,
     pub cands: Arc<Relation>,
     pub parent: P,
     /// The selections members take after their parent loads them.
     pub outer: Residuals,
     /// The rows are a collapsed plan's members.
     pub raw: bool,
-    /// Per row of `rel`: where planning counts its samples from.
-    pub starts: Vec<Origin>,
+    /// Per row: it keeps its source's own range (`Planned::ranged`).
     pub ranged: Option<Vec<bool>>,
-    /// Per row of `rel`: as a member, where it states its samples count
-    /// from.
+    /// Per row: where its samples count from.
     pub origins: Vec<Origin>,
+    /// Per row: its envelope is in units a plan restated.
     pub restated: Vec<bool>,
-    /// The relation holding each row's runs, and its row there
+    /// The relation each row's coordinates are read from, and its row there
     /// (`_index_row`): a collapse's members' are their outputs'.
     pub index: Arc<Relation>,
     pub index_rows: Vec<Option<usize>>,
@@ -48,11 +47,11 @@ impl<P> Over<P> {
     pub fn through<Q>(self, parent: Q) -> Over<Q> {
         Over {
             rel: self.rel,
+            working: self.working,
             cands: self.cands,
             parent,
             outer: self.outer,
             raw: self.raw,
-            starts: self.starts,
             ranged: self.ranged,
             origins: self.origins,
             restated: self.restated,
@@ -61,29 +60,27 @@ impl<P> Over<P> {
         }
     }
 
-    /// The rows a mask keeps.
-    pub fn keeping(self, keep: &[bool]) -> Over<P> {
-        if keep.iter().all(|k| *k) {
-            return self;
+    /// Leave out the rows a mask does not keep.
+    pub fn keep(&mut self, keep: &[bool]) {
+        if keep.contains(&false) {
+            let positions: Vec<usize> = (0..keep.len()).filter(|&i| keep[i]).collect();
+            self.take(&positions);
         }
-        let positions: Vec<usize> = (0..keep.len()).filter(|&i| keep[i]).collect();
-        self.taking(&positions)
     }
 
-    /// The rows at these positions, a row as often as it is named.
-    pub fn taking(self, positions: &[usize]) -> Over<P> {
-        fn pick<T: Clone>(v: &[T], at: &[usize]) -> Vec<T> {
-            at.iter().map(|&i| v[i].clone()).collect()
+    /// Take the rows at these positions, a row as often as it is named.
+    pub fn take(&mut self, positions: &[usize]) {
+        fn pick<T: Clone>(v: &mut Vec<T>, at: &[usize]) {
+            *v = at.iter().map(|&i| v[i].clone()).collect();
         }
-        Over {
-            rel: Arc::new(self.rel.take(positions)),
-            starts: pick(&self.starts, positions),
-            ranged: self.ranged.as_deref().map(|r| pick(r, positions)),
-            origins: pick(&self.origins, positions),
-            restated: pick(&self.restated, positions),
-            index_rows: pick(&self.index_rows, positions),
-            ..self
+        self.rel = Arc::new(self.rel.take(positions));
+        self.working = Arc::new(self.working.take(positions));
+        if let Some(ranged) = &mut self.ranged {
+            pick(ranged, positions);
         }
+        pick(&mut self.origins, positions);
+        pick(&mut self.restated, positions);
+        pick(&mut self.index_rows, positions);
     }
 
     /// The dimensions the selections the rows load under trim: a
@@ -96,96 +93,59 @@ impl<P> Over<P> {
         }
     }
 
-    /// The relation a row's coordinates load from, and its row there, for
-    /// each of `rows`: a collapse's member reads the output holding it
-    /// (`_read_coord` by `_index_row`), any other row itself.
-    pub fn read_at(&self, rows: &[usize]) -> (&Relation, Vec<(usize, usize)>) {
-        if !self.raw {
-            return (&self.rel, rows.iter().map(|&i| (i, i)).collect());
-        }
-        let at = rows.iter().filter_map(|&i| Some((i, self.index_rows[i]?)));
-        (&self.index, at.collect())
-    }
-
-    /// Where the rows find their coordinates' runs.
-    pub fn parents(&self) -> derived::Parents<'_> {
-        derived::Parents {
+    /// A plan of these rows along `dim` as a spool of its outputs keeps it,
+    /// and the outputs' rows, `stale` naming the dimensions whose
+    /// identities no longer describe what loads; `count` is a
+    /// concatenation's.
+    pub fn planned(
+        &self,
+        plan: &Plan,
+        (dim, stale): (&str, &HashSet<String>),
+        (count, conflict): (Option<usize>, Conflict),
+        token: &str,
+    ) -> Result<(Planned, Relation)> {
+        let parents = derived::Parents {
             rel: &self.index,
             rows: self.index_rows.clone(),
-        }
-    }
-
-    /// The runs of `name` each row is cut at, as its index row holds them;
-    /// none where it holds fewer than two.
-    pub fn index_runs(&self, name: &str) -> HashMap<usize, Vec<RunRow>> {
-        let index = &self.index;
-        (0..self.rel.len())
-            .map(|j| {
-                let held = self.index_rows[j].and_then(|k| {
-                    let c = index.coords_named(name).find(|c| c.held(k))?;
-                    Some(index.defs.get(c.def.value(k)).runs.clone())
-                });
-                (j, held.unwrap_or_default())
-            })
-            .collect()
-    }
-}
-
-/// Per row, whether its first label on `name` still places its samples: a
-/// selection on other dimensions marks the rows it cuts trimmed but leaves
-/// their labels on `name` their source's own; a plan's output counts too,
-/// as a selection's envelope ends on the samples it keeps
-/// (`with_untrimmed_origins`).
-fn untrimmed(residuals: &Residuals, rel: &Relation, name: &str) -> Vec<bool> {
-    let whole = !residuals.is_empty() && !residuals.trimmed_by(rel).contains(name);
-    vec![whole; rel.len()]
-}
-
-/// The rows' origins as a plan's members state them: their own, and,
-/// where the plan's selections withhold every row's range, the start of
-/// each row that keeps it and states none, not even an unplaced one
-/// (`_with_grid_origins`).
-fn member_origins(origins: Vec<Origin>, ranged: &Option<Vec<bool>>, kept: &[bool]) -> Vec<Origin> {
-    match ranged {
-        Some(_) => origins,
-        None => origins
-            .into_iter()
-            .zip(kept)
-            .map(|(o, &k)| match o {
-                Origin::Unknown if k => Origin::Source,
-                o => o,
-            })
-            .collect(),
+        };
+        let (rows, ranged) = ((&*self.rel, &parents), self.ranged.as_deref());
+        let outputs = derived::outputs(rows, plan, dim, stale, ranged, token, conflict)?;
+        let planned = Planned {
+            mode: plan.mode,
+            count,
+            conflict,
+            rows: self.rel.clone(),
+            dim: dim.to_string(),
+            raw: self.raw,
+            ranged: self.ranged.clone(),
+            origins: self.origins.clone(),
+            restated: self.restated.clone(),
+            stretches: plan.outputs.iter().map(|o| o.stretch.clone()).collect(),
+            members: plan.members_by_output(),
+        };
+        Ok((planned, outputs))
     }
 }
 
 /// The presented rows a plan along `name` plans over, `rel` as their view
-/// frames them and `cands` its candidates, under the view's `residuals`;
-/// `enveloped` where the frame keeps `name`'s untrimmed envelopes.
+/// frames them and `cands` its candidates, under the view's `residuals`:
+/// the samples of each count from its source's first label, whatever a
+/// selection left of them (`with_untrimmed_origins`).
 pub fn presented<P>(
     (rel, cands): (Arc<Relation>, Arc<Relation>),
     residuals: &Residuals,
-    (name, enveloped): (&str, bool),
+    name: &str,
     parent: P,
 ) -> Over<P> {
-    let whole: Vec<bool> = (0..rel.len())
-        .map(|i| !rel.rows.modified.value(i))
-        .collect();
-    let ranged = residuals.value_ranges_on(name).then(|| whole.clone());
-    let starts: Vec<Origin> = untrimmed(residuals, &rel, name)
-        .into_iter()
-        .map(|u| match enveloped || u {
-            true => Origin::Source,
-            false => Origin::Unknown,
-        })
-        .collect();
+    let n = rel.len();
+    let whole = || (0..n).map(|i| !rel.rows.modified.value(i)).collect();
     Over {
-        origins: member_origins(starts.clone(), &ranged, &whole),
-        starts,
-        restated: vec![false; rel.len()],
-        ranged,
+        ranged: residuals.value_ranges_on(name).then(whole),
+        origins: vec![Origin::Source; n],
+        restated: vec![false; n],
         index: rel.clone(),
-        index_rows: (0..rel.len()).map(Some).collect(),
+        index_rows: (0..n).map(Some).collect(),
+        working: rel.clone(),
         rel,
         cands,
         parent,
@@ -194,44 +154,13 @@ pub fn presented<P>(
     }
 }
 
-/// Whether a plan along `name` places a trimmed row by its untrimmed
-/// envelope (`_source_envelopes`): a selection a reader may be told of, or
-/// a relative one, names it, and `view` tells its reads their envelopes.
+/// Whether a view's rows keep their untrimmed envelopes along `name`
+/// (`_source_envelopes`): a selection a reader may be told of, or a
+/// relative one, names it, and `view` tells its reads their envelopes.
 pub fn enveloped(view: &View, residuals: &Residuals, name: &str) -> Result<bool> {
     let relative = |s: &Selection| s.relative && s.coords.iter().any(|(n, _)| &**n == name);
     let named = residuals.hintable_names().contains(&name) || residuals.log().iter().any(relative);
     Ok(named && view.tells_envelopes()?)
-}
-
-/// The rows without those `view`'s selections emptied, which hold nothing
-/// to plan (`_drop_emptied`): those `emptied::kept` drops, and each row a
-/// selection trimmed on a coordinate stating no step that `empty(row,
-/// name)` finds holding no labels as it loads, `row` one of `over.rel`'s.
-pub fn unemptied<P, E: From<Error>>(
-    over: Over<P>,
-    view: &View,
-    residuals: &Residuals,
-    mut empty: impl FnMut(usize, &str) -> std::result::Result<bool, E>,
-) -> std::result::Result<Over<P>, E> {
-    let mut selected: Vec<&str> = vec![];
-    for name in residuals.names() {
-        if !selected.contains(&name) {
-            selected.push(name);
-        }
-    }
-    let mut known = vec![];
-    for &name in &selected {
-        if enveloped(view, residuals, name)? {
-            known.push(name);
-        }
-    }
-    let mut keep = emptied::kept(&over.rel, &known);
-    for (i, name) in emptied::stepless(&over.rel, &selected) {
-        if keep[i] && empty(i, name)? {
-            keep[i] = false;
-        }
-    }
-    Ok(over.keeping(&keep))
 }
 
 /// A view of a plan's outputs, as a re-chunk along the plan's own
@@ -270,22 +199,30 @@ impl Collapsing<'_> {
     /// members, each its source row trimmed to its window, restricted to
     /// the outputs presented, the view's selections replayed onto them
     /// (`collapse_working_df`); with the selections each member then
-    /// takes. None where a selection on a coordinate riding the dimension
-    /// trims the outputs as they load, which their members' envelopes do
-    /// not say, so the plan is made over the outputs.
-    pub fn collapsed(&self, name: &str, presented: Arc<Relation>) -> Result<Option<Over<()>>> {
+    /// takes. None where the plan is made over the outputs instead: a
+    /// selection on a coordinate riding the dimension trims them as they
+    /// load, which their members' envelopes do not say; and members of no
+    /// step were joined where they overlapped, which their trims no longer
+    /// do, unless a concatenation trimmed none and no selection along the
+    /// dimension, the view's or one `before` an output's plan, cuts them.
+    pub fn collapsed(
+        &self,
+        name: &str,
+        presented: Arc<Relation>,
+        before: bool,
+    ) -> Result<Option<Over<()>>> {
         let plan = self.plan;
         let rides_in = |rel: &Relation, n: &str| {
-            rel.coords_named(n).any(|c| {
-                (0..rel.len()).any(|i| {
-                    c.held(i) && c.dims.is_valid(i) && c.dims.value(i).split(',').any(|d| d == name)
-                })
-            })
+            rel.coords_named(n)
+                .any(|c| (0..rel.len()).any(|i| c.held(i) && c.lies_on(i, name)))
         };
-        for n in self.view.names() {
-            if n != name && (rides_in(&presented, n) || rides_in(&plan.rows, n)) {
-                return Ok(None);
-            }
+        let riders = || self.view.names().filter(|n| *n != name);
+        if riders().any(|n| rides_in(&presented, n) || rides_in(&plan.rows, n)) {
+            return Ok(None);
+        }
+        let cut = before || self.view.names().any(|n| n == name);
+        if plan.unstepped() && (plan.mode != Mode::Concat || cut) {
+            return Ok(None);
         }
         let m = members(plan, &presented, self.log)?;
         // members load from their sources under the selections the plan's
@@ -296,29 +233,30 @@ impl Collapsing<'_> {
             false => self.parent,
         };
         let under = taken.then(self.view);
-        let whole: Vec<bool> = (0..m.rel.len())
-            .map(|j| !m.rel.rows.modified.value(j))
-            .collect();
-        let kept = m.ranged.clone().unwrap_or_else(|| whole.clone());
-        let ranged = under.value_ranges_on(name).then_some(kept.clone());
-        // each member's runs are its output's
+        let whole = || {
+            (0..m.rel.len())
+                .map(|j| !m.rel.rows.modified.value(j))
+                .collect()
+        };
+        let kept: Vec<bool> = m.ranged.unwrap_or_else(whole);
         let at = presented.positions();
-        let index_rows = m
+        let index_rows: Vec<Option<usize>> = m
             .outputs
             .iter()
             .map(|&o| at.get(&(o as i64 + 1)).copied())
             .collect();
+        let working = with_output_runs(numbered(&m.rel), name, (&presented, &index_rows));
         Ok(Some(Over {
             index: presented,
             index_rows,
+            working: Arc::new(working),
             rel: m.rel,
             cands: m.cands,
             parent: (),
+            ranged: under.value_ranges_on(name).then_some(kept),
             outer: under,
             raw: true,
-            starts: m.starts,
-            origins: member_origins(m.origins, &ranged, &kept),
-            ranged,
+            origins: m.origins,
             restated: m.restated,
         }))
     }
@@ -331,7 +269,7 @@ mod tests {
     use crate::catalog::residual::Given;
     use crate::plan::output::Member;
     use crate::relation::codec::tests::numeric;
-    use crate::relation::defs::Bound;
+    use crate::relation::defs::{Bound, RunRow};
     use crate::relation::strings;
 
     /// One value selection on each of `names`, plain or bearing units.
@@ -346,6 +284,7 @@ mod tests {
             .iter()
             .map(|_| Given {
                 plain,
+                all: false,
                 value: Arc::new(()),
             })
             .collect();
@@ -391,42 +330,36 @@ mod tests {
     }
 
     #[test]
-    fn presented_rows_start_where_their_selections_leave_them() {
-        let over = |r: &Residuals, enveloped| presented((rows(), rows()), r, ("x", enveloped), ());
-        // a plain range on the dimension: each row keeps its range, unplaced
-        let plain = over(&on(&["x"], true, false), false);
-        assert_eq!(plain.ranged, Some(vec![true, false]));
-        assert_eq!(plain.starts, [Origin::Unknown, Origin::Unknown]);
-        assert_eq!(plain.origins, plain.starts);
-        // a selection elsewhere leaves the dimension's labels the sources'
-        let elsewhere = over(&on(&["y"], true, false), false);
-        assert_eq!(elsewhere.ranged, None);
-        assert_eq!(elsewhere.starts, [Origin::Source, Origin::Source]);
-        // none at all: unplaced, but a row its trim leaves whole states its start
-        let none = over(&Residuals::default(), false);
-        assert_eq!(none.starts, [Origin::Unknown, Origin::Unknown]);
-        assert_eq!(none.ranged, Some(vec![true, false]));
-        let units = over(&on(&["x"], false, false), false);
-        assert_eq!(units.origins, [Origin::Source, Origin::Unknown]);
-        // envelopes the frame keeps place every row
-        let kept = over(&on(&["x"], true, false), true);
-        assert_eq!(kept.starts, [Origin::Source, Origin::Source]);
-        assert!(!kept.raw && kept.outer.is_empty());
-        assert_eq!(kept.index_rows, [Some(0), Some(1)]);
+    fn presented_rows_count_from_their_sources_first_labels() {
+        let over = |r: &Residuals| presented((rows(), rows()), r, "x", ());
+        // plain ranges on the dimension alone leave each untrimmed row its range
+        for (under, ranged) in [
+            (on(&["x"], true, false), Some(vec![true, false])),
+            (Residuals::default(), Some(vec![true, false])),
+            (on(&["x"], false, false), None),
+            (on(&["y"], true, false), None),
+        ] {
+            let over = over(&under);
+            assert_eq!(over.ranged, ranged);
+            assert_eq!(over.origins, [Origin::Source, Origin::Source]);
+            assert!(!over.raw && over.outer.is_empty());
+            assert_eq!(over.index_rows, [Some(0), Some(1)]);
+        }
     }
 
     #[test]
     fn rows_taken_keep_what_is_known_of_each() {
-        let over = presented((rows(), rows()), &Residuals::default(), ("x", false), ());
-        let taken = over.taking(&[1, 1, 0]);
-        assert_eq!(taken.rel.rows.patch_row.values(), &[2, 2, 1]);
-        assert_eq!(taken.ranged, Some(vec![false, false, true]));
-        assert_eq!(taken.index_rows, [Some(1), Some(1), Some(0)]);
-        let kept = taken.keeping(&[true, false, true]);
-        assert_eq!(kept.rel.rows.patch_row.values(), &[2, 1]);
-        assert_eq!(kept.read_at(&[1]).1, [(1, 1)]);
-        assert!(kept.index_runs("x").values().all(Vec::is_empty));
-        let trimmed = kept.trimmed(&on(&["x", "y"], true, false));
+        let mut over = presented((rows(), rows()), &Residuals::default(), "x", ());
+        over.take(&[1, 1, 0]);
+        for rel in [&over.rel, &over.working] {
+            assert_eq!(rel.rows.patch_row.values(), &[2, 2, 1]);
+        }
+        assert_eq!(over.ranged, Some(vec![false, false, true]));
+        assert_eq!(over.index_rows, [Some(1), Some(1), Some(0)]);
+        over.keep(&[true, false, true]);
+        assert_eq!(over.working.rows.patch_row.values(), &[2, 1]);
+        assert_eq!(over.origins.len(), 2);
+        let trimmed = over.trimmed(&on(&["x", "y"], true, false));
         assert_eq!(trimmed, HashSet::from(["x".to_string(), "y".to_string()]));
     }
 
@@ -478,7 +411,8 @@ mod tests {
         let none = Residuals::default();
         let c = of(&plan, (&none, &parent, &view), (false, false));
         let presented = numeric(&[(2, 0, &[("x", 5.0, 9.0, 1.0, 5)])]);
-        let over = c.collapsed("x", Arc::new(presented)).unwrap().unwrap();
+        let presented = Arc::new(presented);
+        let over = c.collapsed("x", presented, false).unwrap().unwrap();
         // the second output's one member, its runs at the output's row
         assert_eq!(over.rel.len(), 1);
         assert!(over.raw);
@@ -492,7 +426,25 @@ mod tests {
         y.dims = strings([Some("x")]);
         let on_y = on(&["y"], true, false);
         let c = Collapsing { view: &on_y, ..c };
-        assert!(c.collapsed("x", Arc::new(riding)).unwrap().is_none());
+        assert!(c.collapsed("x", Arc::new(riding), false).unwrap().is_none());
+    }
+
+    #[test]
+    fn members_of_no_step_are_planned_over_only_where_nothing_cut_them() {
+        let (none, ranged) = (Residuals::default(), on(&["x"], true, false));
+        let mut chunk = plan(Mode::Chunk, Conflict::Raise);
+        let mut concat = plan(Mode::Concat, Conflict::Raise);
+        let given = |p: &Planned, view: &Residuals, before| {
+            let c = of(p, (&none, &none, view), (false, false));
+            c.collapsed("x", rows(), before).unwrap().is_some()
+        };
+        assert!(given(&chunk, &ranged, true));
+        chunk.members[0][0].step = None;
+        assert!(!given(&chunk, &none, false));
+        assert!(given(&concat, &ranged, true));
+        concat.members[0][0].step = None;
+        assert!(given(&concat, &none, false));
+        assert!(!given(&concat, &none, true) && !given(&concat, &ranged, false));
     }
 
     #[test]
@@ -519,22 +471,25 @@ mod tests {
         let defs = Arc::make_mut(&mut presented.defs);
         for (k, def) in defs.items.iter_mut().enumerate() {
             def.runs = vec![run(k as i64 + 2), run(1)];
+            def.run_count = Some(2);
         }
-        let over = c.collapsed("x", Arc::new(presented)).unwrap().unwrap();
+        let presented = Arc::new(presented);
+        let over = c.collapsed("x", presented, false).unwrap().unwrap();
         // the carried selections, not the parent's, then the view's: plain
         // ranges on the dimension, so the members keep theirs
         assert_eq!(over.outer.names().collect::<Vec<_>>(), ["x", "x"]);
         assert_eq!(over.ranged, Some(vec![true, false]));
         assert_eq!(over.rel.rows.patch_row.values(), &[1, 2]);
         assert_eq!(over.index_rows, [Some(1), Some(0)]);
-        // they read their coordinates and runs at their outputs' rows
-        let (at, rows) = over.read_at(&[0, 1]);
-        assert_eq!(at.rows.patch_row.values(), &[2, 1]);
-        assert_eq!(rows, [(0, 1), (1, 0)]);
-        assert_eq!(over.parents().rows, over.index_rows);
-        let runs = over.index_runs("x");
-        assert_eq!(runs[&0].iter().map(|r| r.count).collect::<Vec<_>>(), [3, 1]);
-        assert_eq!(runs[&1].iter().map(|r| r.count).collect::<Vec<_>>(), [2, 1]);
+        // they are planned by their outputs' runs, and kept by their own
+        let runs = |rel: &Relation, i: usize| -> Vec<i64> {
+            let col = rel.coords_named("x").next().unwrap();
+            let def = rel.defs.get(col.def.value(i));
+            def.runs.iter().map(|r| r.count).collect()
+        };
+        assert_eq!(runs(&over.working, 0), [3, 1]);
+        assert_eq!(runs(&over.working, 1), [2, 1]);
+        assert!(runs(&over.rel, 0).is_empty());
         // the dimensions they trim are their own selections', whatever the
         // view's
         let none = Residuals::default();

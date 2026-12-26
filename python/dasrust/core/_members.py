@@ -152,10 +152,11 @@ def _convert_coord(patch, dim, units):
     """Convert a stated coordinate unit using the undecorated operation."""
     if units is None:
         return patch
-    current = _coord_units(patch, dim)
-    if current is not None and not get_quantity(current) == get_quantity(units):
-        return _borrowed.convert_units_raw_function(patch, **{dim: units})
-    return patch
+    current, wanted = _coord_units(patch, dim), get_quantity(units)
+    # one quantity stands for each spelling, and pint compares slowly
+    if current is None or current is wanted or get_quantity(current) == wanted:
+        return patch
+    return _borrowed.convert_units_raw_function(patch, **{dim: units})
 
 
 def _cut_window(patch, dim, window, units, numeric, file):

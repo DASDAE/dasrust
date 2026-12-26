@@ -41,7 +41,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: planning over joined patches took memory that grew with the square of their number: `concatenate(time=None)` and then `chunk(time=None)` of 3,200 patches with gaps between them took 790 MB and takes 13.
 - `select` and `cut` with windows find the samples of a long record at once: 1,440 windows of 20 million samples took two minutes and take 0.02 s. Each window read every label of the record.
 - `select` and `cut` with windows of a union, or of the outputs of a chunk or a merge, open no file where the index tells their labels (whole numbers and times): over 400 merged files they took 0.11 s and take 0.002.
-- The patches of a chunk or a cut along a dimension with units load in half the time: windows of a `distance` in metres in 0.15 ms each, not 0.32.
+- The patches of a chunk or a cut along a dimension with units load in half the time: windows of a `distance` in metres in 0.14 ms each, not 0.32.
 - Fixed: a cut of overlapping chunks along labels in floating point (`chunk(distance=0.6, overlap=0.1).cut(distance=...)`) keeps the sample on which a window ends, which was left out where its label is rounded.
 - Fixed: a selection of a chunk along labels in floating point (`chunk(distance=0.5)`, then `select(distance=(0.4, 0.7))`) states the labels that are left to their last digit, and a range between two samples leaves no patch, where in single precision it left one of no samples.
 - Fixed: a range with its ends crossed (`select(time=(4, 1))`) is refused also where another selection follows it and then `load_coords`, `cut` or a range on a second coordinate of the dimension. These left the first range out without a word.

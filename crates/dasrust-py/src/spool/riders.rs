@@ -10,6 +10,7 @@ use dasrust_core::coords::Coord;
 use dasrust_core::index::union::Origin;
 use dasrust_core::plan::derived::identity;
 use dasrust_core::relation::{Def, Relation};
+use numpy::PyArray1;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
@@ -66,6 +67,7 @@ pub fn spool_load_coords<'py>(
     let limit = crate::py::max_index_runs(py)?;
     let mut reads = Reads::default();
     let mut snapped: HashMap<(usize, Arc<str>), Def> = HashMap::new();
+    let mut kept = vec![true; rows.len()];
     for name in &names {
         let unknown = rows.unknown(name);
         for i in (0..rows.len()).filter(|&i| unknown[i]) {
@@ -74,6 +76,7 @@ pub fn spool_load_coords<'py>(
                 Some(Coord::Text(t)) => Def::of_text(&t),
                 None => continue,
             };
+            kept[i] &= def.len != Some(0);
             snapped.insert((i, name.clone()), def);
         }
     }
@@ -94,7 +97,12 @@ pub fn spool_load_coords<'py>(
         true,
         PyDict::new(py),
     )?;
-    super::keep(spool, out)
+    let out = super::keep(spool, out)?;
+    // a patch a selection left without samples goes
+    match kept.contains(&false) {
+        true => out.get_item(PyArray1::from_vec(py, kept)),
+        false => Ok(out),
+    }
 }
 
 /// The spool stating exactly the riders a selection bounds (`_resolving`):

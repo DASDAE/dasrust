@@ -139,6 +139,26 @@ class TestUnknownRiders:
 
         both(run_it)
 
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    def test_patches_found_empty(self, tmp_path, where):
+        """A patch whose uneven labels a range falls between is one of the
+        spool's until its labels are read, and gone from it then.
+        """
+
+        def run_it(dc):
+            views = []
+            for last in (9, 7):
+                x = np.array([0, 1, 3, 4, last, 10])
+                coords = {"x": x, "lat": ("x", np.cumsum(x) / 7)}
+                patch = dc.Patch(data=np.zeros(6), coords=coords, dims=("x",))
+                views.append(_spool(dc, patch, where, tmp_path))
+            view = (views[0] + views[1]).select(x=(5, 8))
+            known = view.load_coords()
+            return len(view), len(known), known.get_contents(), list(known)
+
+        out = both(run_it)
+        assert out.value[:2] == (2, 1)
+
     def test_names_not_in_the_spool(self):
         """Names the spool holds no coordinate of are refused."""
 

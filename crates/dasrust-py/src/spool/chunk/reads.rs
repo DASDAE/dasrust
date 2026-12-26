@@ -2,7 +2,8 @@
 //! only their ends, as dascore's planning reads them, and the warning
 //! that it did.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use dasrust_core::relation::Relation;
 use dasrust_core::relation::defs::Bound as End;
@@ -19,8 +20,11 @@ use crate::errors::Raised;
 #[derive(Default)]
 pub struct Reads {
     names: std::collections::BTreeSet<String>,
-    files: std::collections::HashSet<String>,
+    files: Files,
 }
+
+/// Files, each by its directory and its path there.
+type Files = HashSet<(PathBuf, String)>;
 
 impl Reads {
     /// Row `i`'s coordinate `name`, read from its source and selected as
@@ -125,17 +129,12 @@ pub(super) fn projected(planned: &Planned, projection: Option<&str>) -> bool {
 /// a file row's own; a plan output's, those of the members their rows
 /// cannot state the labels of (no step, or floats, which the index holds
 /// only to their rounding); a union row's, its part's; none in memory.
-fn files_read(
-    s: &State,
-    rel: &Relation,
-    i: usize,
-    name: &str,
-    out: &mut std::collections::HashSet<String>,
-) {
+fn files_read(s: &State, rel: &Relation, i: usize, name: &str, out: &mut Files) {
     use arrow_array::Array;
     match &s.source {
-        Source::Directory(_) if rel.rows.source_path.is_valid(i) => {
-            out.insert(rel.rows.source_path.value(i).to_string());
+        Source::Directory(dir) if rel.rows.source_path.is_valid(i) => {
+            let path = rel.rows.source_path.value(i).to_string();
+            out.insert((dir.root.clone(), path));
         }
         Source::Plan(planned) => {
             let output = (rel.rows.patch_row.value(i) - 1) as usize;

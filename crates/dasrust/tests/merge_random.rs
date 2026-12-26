@@ -327,13 +327,15 @@ fn every_sample_comes_out_once() {
     }
 }
 
-/// Dates under a bound on how far a clock's drift moves them.
+/// Dates under a bound on how far a clock's drift moves them. Within 0.2 steps
+/// a second merge too loses none of sections that start a step after the end
+/// of the one before.
 #[test]
 fn every_date_comes_out_once_within_a_max_drift() {
     for most in [0.05, 0.2, 1.0, 3.0] {
         let how = Merge::default().max_drift(most);
         let (mut faults, _) = search(&how, true, most + 0.001, sets());
-        faults.retain(|fault, _| !known(*fault));
+        faults.retain(|fault, _| !known(*fault) || (most <= 0.2 && fault.1 != Lie::Near));
         assert!(faults.is_empty(), "{most}: {faults:#?}");
     }
 }

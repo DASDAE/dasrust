@@ -359,7 +359,7 @@ Along every other dimension the bound is `max_shift` by default, a fifth of a st
 As in dascore, with a bound and without:
 
 - A joined member drops its first sample if that lies 0.2 to 0.28 steps past the end before it and its steps are some per cents smaller; under a wider `tolerance`, also if it lies further.
-- A second merge can drop a sample where steps differ by per cents, as it goes by the labels that the first one moved. Merge all pieces in one call.
+- A second merge can drop a sample where steps differ, in long records also by a few parts in a million, as it goes by the labels that the first one moved (#122). Merge all pieces in one call. Under a `max_drift` of 0.2 or less a second merge drops none if each patch starts a step after the end of the one before.
 
 Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch`, `::a_max_drift_holds_for_any_members`, `::sections_of_other_spacings_stay_apart`, `::merging_again_keeps_every_channel_once`, `::channels_held_twice_are_kept_once_where_spacings_differ`, `::a_bound_loses_no_sample` and `::a_tolerance_needs_a_max_drift_along_a_cable`; `crates/dasrust/tests/merge_random.rs`.
 

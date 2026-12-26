@@ -45,6 +45,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: a cut of overlapping chunks along labels in floating point (`chunk(distance=0.6, overlap=0.1).cut(distance=...)`) keeps the sample on which a window ends, which was left out where its label is rounded.
 - Fixed: a selection of a chunk along labels in floating point (`chunk(distance=0.5)`, then `select(distance=(0.4, 0.7))`) states the labels that are left to their last digit, and a range between two samples leaves no patch, where in single precision it left one of no samples.
 - Fixed: a range with its ends crossed (`select(time=(4, 1))`) is refused also where another selection follows it and then `load_coords`, `cut` or a range on a second coordinate of the dimension. These left the first range out without a word.
+- Fixed: a spool refuses a range of `time` by text that tells no time, `select(time=("2024-13-01", None))` say, with the `ValueError` of `Patch.select`, as DASCore does. It gave an empty spool without a word.
 - Fixed: False and True as the ends of a sample range are the positions 0 and 1 for a spool too, as for a patch. Its contents stated the whole patch.
 - Fixed: `select` with several windows on a coordinate without a step (`select(depth=[[3, 9], [10, 17]])`) states each window's own ends in `get_contents`, not those of the first for all.
 - Fixed: `chunk` left out a patch with labels in single precision of which a selection kept only the last sample.

@@ -196,6 +196,17 @@ class TestCounterpart:
 
         assert isinstance(both(run).error, InvalidSpoolQueryError)
 
+    @pytest.mark.parametrize("ends", [("2024-13-01", None), (None, "noon")])
+    @pytest.mark.parametrize("kind", ["M8[ns]", "m8[ns]", "f8"])
+    def test_text_that_tells_no_time(self, kind, ends):
+        """Text that cannot be read as one is refused as a range of `time`."""
+
+        def run(dc):
+            spool = _spool(dc, {"time": np.arange(6).astype(kind)}, dims=("time",))
+            return seen(spool.select(time=ends))
+
+        assert both(run).error is not None
+
     @pytest.mark.parametrize("then", [None, (0, 2)])
     def test_negative_percents_count_from_the_end(self, then):
         """A negative percent of a row's extent counts back from its end."""

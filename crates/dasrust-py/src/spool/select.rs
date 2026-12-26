@@ -332,6 +332,16 @@ fn coord_range(
         false => value.clone(),
     };
     let bounds = range_bounds(&value, &kinds, Target::Own)?;
+    if name == "time" && bounds.kind == Kind::Str && !durations && !kinds.contains(&Kind::Str) {
+        // text that tells no time, which dascore refuses on `time` alone
+        let read = python!(py, "dascore", "to_datetime64")?;
+        let ends: (Bound<'_, PyAny>, Bound<'_, PyAny>) = value.extract()?;
+        for end in [ends.0, ends.1] {
+            if end.is_instance_of::<PyString>() {
+                read.call1((end,))?;
+            }
+        }
+    }
     let family = match bounds.kind {
         // dascore's clause builder has no column for booleans
         Kind::Bool => return Err(pyo3::exceptions::PyKeyError::new_err("bool")),

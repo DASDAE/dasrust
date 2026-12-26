@@ -648,6 +648,52 @@ class TestReaders:
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
+class TestLeftToDascore:
+    """Steps of a spool that dasrust refuses, naming the way through dascore."""
+
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    def test_shared_grid_and_outer_join(self, tmp_path, where):
+        """The line each refusal gives does what dascore does alone."""
+        start, step = np.datetime64("2024-01-02", "ns"), np.timedelta64(10, "ms")
+        patches = []
+        for name, late, count in (("a", 0, 20), ("b", 3, 18), ("c", 41, 15)):
+            time = start + np.timedelta64(late, "ms") + np.arange(count) * step
+            coords = {"node": np.array([name]), "time": time}
+            data = np.arange(float(count))[None]
+            patches.append(dascore.Patch(data=data, coords=coords, dims=tuple(coords)))
+            patches[-1].io.write(tmp_path / f"{name}.h5", "DASDAE")
+
+        def spool(dc):
+            if where == "memory":
+                return dc.spool(patches)
+            return dc.spool(tmp_path).update(progress=None)
+
+        def through(refused, spool):
+            """What the line in a refusal's message makes of a spool."""
+            with pytest.raises(NotImplementedError) as error:
+                refused(spool)
+            line = re.search(r"dasrust\.spool\(.+\)(?=\.$)", str(error.value))[0]
+            return eval(line, {"dasrust": dasrust, "dascore": dascore, "spool": spool})
+
+        shared = lambda x: x.snap_coords("time", shared=True)  # noqa: E731
+        outer = lambda x: x.concatenate(node=None, join="outer")  # noqa: E731
+        (want,) = outer(shared(spool(dascore)))
+        (made,) = through(outer, through(shared, spool(dasrust)))
+        assert isinstance(made, dasrust.Patch)
+        assert made.coords == want.coords and made.shape == (3, 20)
+        np.testing.assert_array_equal(made.data, want.data)
+
+    def test_other_joins(self):
+        """`exact` is what a concatenation is; any other word is refused alike."""
+
+        def run(join):
+            spool = lambda dc: dc.get_example_spool("random_das", length=2)  # noqa: E731
+            return both(lambda dc: spool(dc).concatenate(wave=None, join=join))
+
+        assert run("exact").error is None
+        assert "join must be 'exact'" in str(run("inner").error)
+
+
 class TestPlanAccidents:
     """Re-planned members load as the plain path loads them."""
 

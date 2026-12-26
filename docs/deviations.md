@@ -730,6 +730,12 @@ Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_a_range_in_units
 
 ## Spools
 
+### A shared grid and an outer join are left to dascore
+
+dascore after 1.0.0b1 puts patches on one grid with `Spool.snap_coords("time", shared=True)` (DASDAE/dascore#1880), and joins patches of different ranges, padded, with `Spool.concatenate(node=None, join="outer")` (DASDAE/dascore#1891). dasrust 0.0.2 has neither, and refuses both with a NotImplementedError that gives the way through dascore: `dasrust.spool(list(dascore.spool(list(spool)).snap_coords("time", shared=True)))`. The Rust API has neither.
+
+Test: `tests/core/test_deviations.py::TestLeftToDascore::test_shared_grid_and_outer_join`.
+
 ### Re-planned members load as the plain path loads them
 
 A member window on a duration coordinate with units selects as a quantity in seconds in dascore's plans, which shows in the ids of a re-plan along durations (a chunk of a concatenation); dasrust selects it as a duration, so the outputs' data ids differ while their contents and data agree. The spool chains leave out re-plans along durations of a plan stating its units, a concatenation or a chunk by a quantity (`_plan_accident`).

@@ -17,6 +17,7 @@ use super::{Planned, Source, State, spool_of, state};
 use crate::convert::numpy;
 use crate::errors::{Raised, dascore, warn_with};
 use crate::py::{Maybe, none};
+use crate::spool::snap::left_to_dascore;
 
 /// Merge member patches with Python's coordinate and attribute helpers,
 /// from the top label where the output's grid runs `down`.
@@ -96,19 +97,26 @@ pub fn merged_coord<'py>(
         .call_method1("flip", (dim,))
 }
 
-/// Concatenate patches in order along a dimension.
+/// Concatenate patches in order along a dimension. `join="outer"`, which
+/// `fill_value` is for, is left to dascore.
 ///
 /// See <https://dascore.org/api/dascore/core/spool/Spool.html#concatenate>.
 #[pyfunction]
-#[pyo3(signature = (spool, check_behavior = None, *, conflict = Maybe::Omitted, group = None, **kwargs))]
+#[pyo3(signature = (
+    spool, check_behavior = None, *, conflict = Maybe::Omitted, group = None,
+    join = Maybe::Omitted, fill_value = Maybe::Omitted, **kwargs
+))]
 pub fn spool_concatenate<'py>(
     spool: &Bound<'py, PyAny>,
     check_behavior: Option<Bound<'py, PyAny>>,
     conflict: Maybe<'py>,
     group: Option<Bound<'py, PyAny>>,
+    join: Maybe<'py>,
+    fill_value: Maybe<'py>,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     use dasrust_core::plan::concat;
+    let _ = fill_value;
     let py = spool.py();
     if check_behavior.is_some_and(|x| !x.is_none()) {
         let msg = "check_behavior is deprecated and ignored by Spool.concatenate: patches which \
@@ -121,6 +129,16 @@ pub fn spool_concatenate<'py>(
     s.get().check(py)?;
     let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
     let param = |m: String| dascore(py, "ParameterError", m);
+    let join = join.or(PyString::new(py, "exact").into_any());
+    if join.eq("outer")? {
+        let step = "concatenate(node=None, join=\"outer\")";
+        return Err(left_to_dascore("pad patches to one range", step));
+    }
+    if !join.eq("exact")? {
+        let msg = "join must be 'exact', or 'outer' with every patch in one output, eg \
+                   concatenate(node=None, join=\"outer\").";
+        return Err(param(msg.into()));
+    }
     if kwargs.len() != 1 {
         let keys = python!(py, "builtins", "sorted")?.call1((&kwargs,))?;
         return Err(param(format!(

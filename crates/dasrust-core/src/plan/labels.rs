@@ -37,27 +37,25 @@ pub fn stepless_rows(rel: &Relation, name: &str) -> Vec<usize> {
     out
 }
 
-/// One row's labels inside its envelope: ascending in the frame's numbers,
-/// and as stored, in the order they load, which may be the same.
+/// A label in the frame's numbers, with its place in the order its row's
+/// load, and as it is stored.
+pub type Stored<T> = (T, usize, Num);
+
+/// One row's labels inside its envelope, ascending.
 #[derive(Clone, Debug)]
 pub struct Held<T> {
-    pub sorted: Vec<T>,
-    pub stored: Vec<(T, Num)>,
-    pub ascending: bool,
+    pub sorted: Vec<Stored<T>>,
     pub dtype: DType,
 }
 
 impl<T: Label> Held<T> {
-    /// The labels from `lo` to `hi`, in the order they load.
+    /// The labels from `lo` to `hi`, in the order they load: found by their
+    /// two ends, with no look at the labels outside.
     fn within(&self, lo: T, hi: T) -> impl Iterator<Item = Num> {
-        let mut near = &self.stored[..];
-        if self.ascending {
-            // their two ends are found, with no look at the labels outside
-            near = &near[near.partition_point(|x| x.0 < lo)..];
-            near = &near[..near.partition_point(|x| x.0 <= hi)];
-        }
-        let inside = near.iter().filter(move |(v, _)| lo <= *v && *v <= hi);
-        inside.map(|(_, x)| *x)
+        let near = &self.sorted[self.sorted.partition_point(|x| x.0 < lo)..];
+        let mut inside = near[..near.partition_point(|x| x.0 <= hi)].to_vec();
+        inside.sort_unstable_by_key(|x| x.1);
+        inside.into_iter().map(|x| x.2)
     }
 }
 
@@ -96,15 +94,13 @@ pub fn narrowed<T: Label>(
             continue;
         };
         let (lo, hi) = along::ends::<T>(&item.own);
-        let mut stored: Vec<(T, Num)> = column
-            .nums()
-            .filter_map(|x| Some((frame_number::<T>(x)?, x)))
-            .filter(|(v, _)| lo <= *v && *v <= hi)
+        let order = |a: &Stored<T>, b: &Stored<T>| a.0.partial_cmp(&b.0).expect("labels compare");
+        let mut sorted: Vec<Stored<T>> = (column.nums().enumerate())
+            .filter_map(|(k, x)| Some((frame_number::<T>(x)?, k, x)))
+            .filter(|(v, ..)| lo <= *v && *v <= hi)
             .collect();
-        let order = |a: &T, b: &T| a.partial_cmp(b).expect("labels compare");
-        let mut sorted: Vec<T> = stored.iter().map(|x| x.0).collect();
         sorted.sort_by(order);
-        let (Some(&first), Some(&last)) = (sorted.first(), sorted.last()) else {
+        let (Some(&(first, ..)), Some(&(last, ..))) = (sorted.first(), sorted.last()) else {
             continue;
         };
         let (mut ends, mut dtype) = ((first, last), column.dtype());
@@ -113,14 +109,15 @@ pub fn narrowed<T: Label>(
             // width they are stored in
             let converted = units.convert(&[first.f(), last.f()], from, to)?;
             ends = (T::from_f64(converted[0]), T::from_f64(converted[1]));
-            let values: Vec<f64> = stored.iter().map(|x| x.1.as_f64()).collect();
+            let values: Vec<f64> = sorted.iter().map(|x| x.2.as_f64()).collect();
             let narrow = |x: f64| match dtype {
                 DType::Float(FloatTy::F32) => f64::from(x as f32),
                 _ => x,
             };
             let values = units.convert(&values, from, to)?.into_iter().map(narrow);
-            stored = values.map(|x| (T::from_f64(x), Num::f64(x))).collect();
-            sorted = stored.iter().map(|x| x.0).collect();
+            for (held, x) in sorted.iter_mut().zip(values) {
+                (held.0, held.2) = (T::from_f64(x), Num::f64(x));
+            }
             sorted.sort_by(order);
             dtype = DType::Float(FloatTy::F64);
         }
@@ -130,13 +127,7 @@ pub fn narrowed<T: Label>(
         }
         (item.env.lo, item.env.hi) = (ends.0.f(), ends.1.f());
         out.0.push(item);
-        let ascending = stored.is_sorted_by(|a, b| a.0 <= b.0);
-        out.1.push(Some(Held {
-            sorted,
-            stored,
-            ascending,
-            dtype,
-        }));
+        out.1.push(Some(Held { sorted, dtype }));
     }
     Ok(out)
 }
@@ -145,9 +136,9 @@ pub fn narrowed<T: Label>(
 /// row's `first` (`_labelled`); None where it holds none.
 pub fn placed<T: Label>(held: &Held<T>, first: T, start: T, end: T) -> Option<(T, T)> {
     let from = if first > start { first } else { start };
-    let a = held.sorted.partition_point(|x| *x < from);
-    let b = held.sorted.partition_point(|x| *x < end);
-    (a < b).then(|| (held.sorted[a], held.sorted[b - 1]))
+    let a = held.sorted.partition_point(|x| x.0 < from);
+    let b = held.sorted.partition_point(|x| x.0 < end);
+    (a < b).then(|| (held.sorted[a].0, held.sorted[b - 1].0))
 }
 
 /// The step an output's members' labels infer, as the index states the

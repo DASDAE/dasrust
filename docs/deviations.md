@@ -623,7 +623,7 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_rates_of_no_whole_na
 
 A spectrum whose number of frequencies is not that of its samples' transform is refused by its own message (`Kind::CoordData`): dascore transforms it and then refuses the result's shape or, where the labels left begin at zero, takes the frequencies missing at the end as zeros. A transform that would name a dimension as another is named is refused too, such as `dft` and `stft` along `time`, and `idft` along `ft_time`, of the patch with both that dascore's `stft` gives: dascore gives a patch with two dimensions of one name. So is a dimension named twice (`Kind::Parameter`), where dascore refuses the result's coordinates.
 
-A spectrum reversed, or the half below zero reversed so that it begins at zero, is refused (`Kind::CoordData`): its frequencies run the other way than `dft` gives them. dascore gives the samples in another order: 0, 6, 5, 4, 3, 2, 1 for those from 0 to 6.
+A spectrum reversed is refused (`Kind::CoordData`), the whole one, a one-sided one, or the half below zero, which then begins at zero: its frequencies run the other way than `dft` gives them. Of the whole spectrum of an odd number of samples dascore gives the samples in another order: 0, 6, 5, 4, 3, 2, 1 for those from 0 to 6.
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestAsDascore::test_a_dimension_named_twice`; `tests/rust_api/test_process.py::TestAsDascore::test_a_reversed_spectrum`.
 

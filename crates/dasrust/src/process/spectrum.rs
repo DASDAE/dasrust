@@ -219,8 +219,8 @@ impl Patch {
     /// those `dft` gave. Samples once real are no more so while another
     /// dimension is transformed, so a one-sided transform is the last to be
     /// inverted, or inverted with the others. A transformed dimension is known
-    /// by its name, as `ft_time`: in a patch you make that names it otherwise,
-    /// or drops it, the samples come out wrong, with no error.
+    /// by its name, as `ft_time`: of a patch you make that names it otherwise,
+    /// or drops it, `idft` can give wrong samples, with no error.
     pub fn idft(&self, dims: impl Into<Dims>) -> Result<Patch> {
         let (given, held) = (dims.into(), self.coords());
         let call = Call::new("idft", "1.1").option("dim", given.arg(), Arg::Null);
@@ -251,6 +251,15 @@ impl Patch {
         for dim in &dims {
             unheld(held, &inverse(dim))?;
             even(held, dim, "idft")?;
+            if let Some(samples) = held.entry(&inverse(dim))
+                && samples.coord.reverse_sorted()? != held.coord(dim)?.reverse_sorted()?
+            {
+                let message = format!(
+                    "{dim} runs the other way than the frequencies dft gives. Reverse it before \
+                     idft."
+                );
+                return Err(refused(Kind::CoordData, message));
+            }
             if one_sided(held.coord(dim)?)?
                 && let Some(other) = real.replace(dim.clone())
             {
@@ -282,13 +291,6 @@ impl Patch {
         for ((dim, new), size) in dims.iter().zip(&news).zip(&sizes) {
             let own = steps(&coords, std::slice::from_ref(new))?[0].as_f64();
             let own = match spaced(held, dim)? {
-                Spaced::Step(apart, _) if apart * own < 0.0 => {
-                    let message = format!(
-                        "{dim} runs the other way than the frequencies dft gives. Reverse it \
-                         before idft."
-                    );
-                    return Err(refused(Kind::CoordData, message));
-                }
                 Spaced::Step(apart, _) => scaled_by(coords.coord(new)?, own, apart, *size)?,
                 Spaced::Labels(_) => own,
             };

@@ -2766,14 +2766,23 @@ class TestAsDascore:
         assert RUST.idft(joined)["data"].shape == (6, 14)
 
     @pytest.mark.parametrize("n", [7, 8])
-    def test_a_reversed_spectrum(self, n):
-        """Is refused, the whole one and the half below zero: the inverse would
-        give the samples in another order.
+    @pytest.mark.parametrize("falling", [False, True])
+    def test_a_reversed_spectrum(self, n, falling):
+        """Is refused, and gives the samples once it is reversed again: the
+        whole one, and a one-sided one. So is the half below zero.
         """
-        spectrum = _taken_up(RUST.dft(_patch((3, n)), "time", pad=False))
-        for held in (spectrum, spectrum.select(ft_time=(None, 0))):
+        patch = _patch((3, n))
+        patch = patch.flip("time") if falling else patch
+        whole, half = (
+            _taken_up(RUST.dft(patch, "time", real=real, pad=False))
+            for real in (None, True)
+        )
+        for held in (whole, half, whole.select(ft_time=(None, 0))):
             with pytest.raises(CoordDataError, match="Reverse it before idft"):
                 RUST.idft(held.flip("ft_time"))
+        for held in (whole, half):
+            back = RUST.idft(held.flip("ft_time").flip("ft_time"))["data"]
+            _same_transform(back, np.asarray(patch.data).astype(back.dtype))
 
     @pytest.mark.parametrize("made_of", ["real", "complex", "both", "two calls"])
     def test_spectra_joined_end_to_end(self, made_of):

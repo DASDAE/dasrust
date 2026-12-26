@@ -419,6 +419,9 @@ impl Spool {
 
     /// The spool of the members merged along `dim` under dascore's defaults:
     /// `merge_with(dim, &Merge::default())`.
+    ///
+    /// Where patches overlap, the samples of the one that starts later are
+    /// left out, also where they lie between the first one's labels.
     pub fn merge(&self, dim: &str) -> Result<Spool> {
         self.merge_with(dim, &Merge::default())
     }

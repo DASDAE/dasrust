@@ -1994,8 +1994,10 @@ LEAVES = (
         for dim in BOTH
     ),
     *(
-        (f"along {dim}, which has ", IndexError, f"resample({dim}", _short(dim))
+        (f"which has {len(held)}.", IndexError, f"resample({dim}", [name])
         for dim in BOTH
+        for name in _short(dim)
+        for held in [PATCHES[name].get_array(dim)]
     ),
     # of two faults the window's, where dascore names nfft's
     ("must hold 2 or more", ParameterError, "stft(time=10 %, nfft=16.0)", ["coarse"]),
@@ -2432,6 +2434,7 @@ class TestAsDascore:
                 return
         if name == "differentiate" and "out of bounds for axis" in str(python.error):
             # too few samples along uneven labels (docs/deviations.md)
+            assert type(python.error) is IndexError
             assert type(rust.error) is ValueError
             assert "differentiate needs at least" in str(rust.error)
             return

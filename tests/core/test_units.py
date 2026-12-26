@@ -493,6 +493,74 @@ class TestHeld:
         assert isinstance(ours.get_coord("x"), dasrust.core.coords.NumericCoord)
         assert repr(ours.get_coord("x").units) == repr(theirs.get_coord("x").units)
 
+    @pytest.mark.parametrize(
+        "units",
+        [
+            ("nmile", "nmi"),
+            ("nmi", "nmile", "nmi"),
+            ("m", "m", "km", "m"),
+            ("m", "m", None),
+            (None, None, "m"),
+            ("m", "meter", "metre"),
+        ],
+    )
+    def test_coordinates_joined(self, units):
+        """Joined coordinates have one units where the quantities are one,
+        however they are spelled and in whatever order they come.
+        """
+
+        def joined(dc):
+            coords = [
+                dc.get_coord(data=np.arange(2.0) + 2 * i, units=u)
+                for i, u in enumerate(units)
+            ]
+            return dc.core.coords.concat_coords(*coords)
+
+        both(joined)
+
+    def test_one_quantity_is_hashed_once(self):
+        """A quantity is slow to hash: a string's is hashed when it is first
+        read, and once where coordinates are joined.
+        """
+
+        def hashed(call):
+            """How often pint hashed a quantity in a call."""
+            calls = []
+
+            def seen(frame, event, _):
+                code = frame.f_code
+                if (event, code.co_name) == ("call", "__hash__"):
+                    calls.append("quantity" in code.co_filename)
+
+            before = sys.getprofile()
+            sys.setprofile(seen)
+            try:
+                call()
+            finally:
+                sys.setprofile(before)
+            return sum(calls)
+
+        def made(i=0):
+            data = np.arange(2.0) + 2 * i
+            return dasrust.get_coord(data=data, units="microfurlong")
+
+        made()
+        assert hashed(made) == 0
+        coords = [made(i) for i in range(5)]
+        assert hashed(lambda: dasrust.concat_coords(*coords)) == 1
+
+    def test_a_string_read_anew(self):
+        """A string that dascore reads as other units, once its cache is
+        cleared, is read so.
+        """
+        change = """
+ureg.define("@alias meter = nmile")
+du._str_to_quant.cache_clear()
+"""
+        use = f"repr({coord_of('cm')}.convert_units('nmile').units)"
+        ours, theirs = apart(coord_of("nmile"), change, use)
+        assert ours == theirs
+
 
 class TestKept:
     """A coordinate's units keep what they were made as, through a change

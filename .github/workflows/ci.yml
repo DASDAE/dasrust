@@ -25,10 +25,11 @@ env:
   UV_PYTHON: "3.13"
   # The Rust of every job, moved on purpose: a new version brings new lints.
   RUSTUP_TOOLCHAIN: "1.101.0"
-  # dascore between releases, for the names of DASDAE/dascore#1867, under the
-  # version pyproject.toml pins. It goes when the pin is 1.0.0b2.
-  DASCORE: 05b03dba44263d689b3e6a358d889d580634bf4c
-  SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DASCORE: 1.0.0b1+g05b03db
+  # dascore between releases, for the names of DASDAE/dascore#1867 and what a
+  # spool selects since DASDAE/dascore#1893, under the version pyproject.toml
+  # pins. It goes when the pin is 1.0.0b2.
+  DASCORE: 8ab788cbbd62d8660162f7d2acb48e0e10f529ed
+  SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DASCORE: 1.0.0b1+g8ab788c
 
 jobs:
   rust:

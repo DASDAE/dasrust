@@ -171,8 +171,10 @@ fn what_a_file_is_read_without_is_listed() {
     let waves = fs::read(MSEED).unwrap();
     fs::write(dir.join("small.mseed"), [raw, waves].concat()).unwrap();
     let listed = |spool: &Spool| -> Vec<(PathBuf, bool)> {
-        let of_logs = (spool.skipped().unwrap().into_iter())
-            .filter(|s| s.why.ends_with("times, are left out: XX.01.00.LOG"));
+        let of_logs = (spool.skipped().unwrap().into_iter()).filter(|s| {
+            s.why
+                .ends_with("0 Hz have no times and are left out: FDSN:XX_01_00_L_O_G")
+        });
         of_logs.map(|s| (s.path, s.partly)).collect()
     };
     let spool = Spool::open(&dir).unwrap();

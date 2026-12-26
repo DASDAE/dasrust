@@ -9,7 +9,7 @@
 
 use chrono::{NaiveDate, NaiveTime};
 
-use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
+use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payload, Warned};
 use super::{Kernel, manager};
 use crate::coords::build;
 use crate::io::bytes::{self, Header, Order, py_space};
@@ -506,7 +506,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let (start, relative) = match header_start(first)? {
         Ok(at) => (text_start(&text, at)?, false),
         Err(warning) => {
-            ctx.warned.push((warning, false));
+            ctx.warned.push(Warned::Said(warning));
             (0, true)
         }
     };

@@ -43,9 +43,16 @@ impl Snap {
     }
 }
 
-/// `UserWarning`s a reader gives, each with whether it tells what dasrust
-/// leaves out of a file dascore refuses, the file not named.
-pub type Warned = Vec<(String, bool)>;
+/// What a read warns of.
+#[derive(Clone, Debug)]
+pub enum Warned {
+    /// A `UserWarning` of dascore's reader.
+    Said(String),
+    /// Samples at 0 Hz left out, as dascore's `DASCoreWarning` says it.
+    Unrated(String),
+    /// Samples left out of a file dascore refuses, the file not named.
+    Undecoded(String),
+}
 
 /// What a kernel reads a file under.
 pub struct Ctx<'a> {
@@ -59,8 +66,8 @@ pub struct Ctx<'a> {
     pub sets: &'a mut SetOrder<'a>,
     /// Each snap warning, in order: the coordinate and why its labels stay.
     pub kept: Vec<(String, String)>,
-    /// Each `UserWarning` the reader gives, in order.
-    pub warned: Warned,
+    /// What the reader warns of, in order.
+    pub warned: Vec<Warned>,
     /// Whether samples were left out because their encoding is not read,
     /// told also of a file the kernel declines as it holds no others.
     pub undecoded: bool,

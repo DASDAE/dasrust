@@ -11,7 +11,7 @@ pub mod write;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
+use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload, Warned};
 use super::{Kernel, SWAPPED, manager, text_coord};
 use crate::coords::Coord;
 use crate::coords::build::{self, Step};
@@ -145,17 +145,19 @@ fn patch(parsed: &Parsed, group: &Group, key: String, limit: usize) -> Result<Pa
 }
 
 /// `_metadata_from_summaries`: each group's patch, in order of their first
-/// rows. Records at 0 Hz, as a log's, and those in an encoding that is not
-/// read are left out; dascore raises on them, as this does on a file of
-/// nothing but the latter.
+/// rows. Records at 0 Hz, as a log's, are left out, and those in an encoding
+/// that is not read, on which dascore raises, as this does on a file of
+/// nothing else.
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let parsed = Parsed::of(file)?;
-    let told = parsed.left_out.told();
-    ctx.undecoded = parsed.left_out.encoded();
+    let (unrated, undecoded) = (parsed.left_out.unrated(), parsed.left_out.undecoded());
+    ctx.undecoded = undecoded.is_some();
     if parsed.segments.is_empty() && ctx.undecoded {
+        let told: Vec<String> = unrated.into_iter().chain(undecoded).collect();
         return declined(told.join("; "));
     }
-    ctx.warned.extend(told.into_iter().map(|msg| (msg, true)));
+    ctx.warned.extend(unrated.map(Warned::Unrated));
+    ctx.warned.extend(undecoded.map(Warned::Undecoded));
     let mut groups: Vec<&Group> = parsed.groups.iter().collect();
     groups.sort_by_key(|g| traces::place(&parsed.segments[g.rows[0]]));
     let made = |group: &&Group| patch(&parsed, group, group.key(&parsed.segments), ctx.limit);

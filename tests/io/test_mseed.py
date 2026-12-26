@@ -34,6 +34,7 @@ from dascore.exceptions import (
 )
 from dascore.extensions import ArraySource, Recipe
 from dascore.utils.downloader import fetch
+from dascore.warnings import DASCoreWarning
 from pymseed import DataEncoding
 
 import dasrust
@@ -629,27 +630,17 @@ class TestWritten:
     @pytest.mark.parametrize("encoding", ["text", "int32", "float32"])
     def test_records_at_0_hz(self, tmp_path, encoding, version):
         """Samples at no rate, as a digitizer's log beside its channels, are
-        left out with a warning, and the rest is read. dascore raises on the
-        file, as it says where an update leaves it one of nothing else.
+        left out with a warning, and the rest is read.
         """
         kwargs = {"encoding": encoding, "version": version, "count": 100}
-        log = trace(sid="FDSN:XX_A_00_L_O_G", rate=0.0, **kwargs)
+        logs = [trace(sid=f"FDSN:XX_{s}_00_L_O_G", rate=0.0, **kwargs) for s in "BA"]
         waves = station("A") + station("A", start=START + ms(9000))
-        rest = dasrust.read(write(tmp_path / "rest.mseed", waves))
-        root = tmp_path / "day"
-        root.mkdir()
-        said = r"x.mseed: (ValueError: .*zero|.* 0 Hz.* left out: XX\.A\.00\.LOG$)"
-        for raw, wanted in ((log + waves + log, list(rest)), (log, [])):
-            path = write(root / "x.mseed", raw)
-            with pytest.raises(ValueError, match="sample rate cannot be zero"):
-                dascore.read(path)
-            for read in (dasrust.read, lambda p: dasrust.spool(p.parent).update()):
-                with pytest.warns(UserWarning, match=said):
-                    found = list(read(path))
-                assert [p.shape for p in found] == [p.shape for p in wanted]
-                for ours, alone in zip(found, wanted, strict=True):
-                    np.testing.assert_array_equal(ours.data, alone.data)
-                    assert ours.get_coord("time") == alone.get_coord("time")
+        for raw, count in ((logs[0] + waves + logs[1], 2), (logs[0], 0)):
+            path = write(tmp_path / f"{count}.mseed", raw)
+            read = both(lambda dc, path=path: list(dc.read(path)))
+            assert len(read.value) == count
+            assert [category for category, _ in read.warnings] == [DASCoreWarning]
+        directory(tmp_path, tmp_path.glob("*.mseed"))
 
     @pytest.mark.parametrize("version", [2, 3])
     @pytest.mark.parametrize("encoding", [12, 13, 14, 16, 30, 32])

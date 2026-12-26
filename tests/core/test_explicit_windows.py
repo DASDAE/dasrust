@@ -175,6 +175,18 @@ class TestExplicitWindows:
 
         both(run)
 
+    def test_outputs_read_no_file(self, tmp_path):
+        """Windows of a chunk's outputs are cut to the samples the index tells."""
+
+        def pieces(dc):
+            chunked = _gappy(dc, "directory", tmp_path).chunk(time=5)
+            assert len(chunked) == 4
+            for path in (tmp_path / "gappy_work").glob("*.hdf5"):
+                path.unlink()
+            return chunked.select(time=TIMES).get_contents()
+
+        assert len(both(pieces).value) == 4
+
     def test_riders(self):
         """A coordinate riding a cut dimension is cut with it."""
 

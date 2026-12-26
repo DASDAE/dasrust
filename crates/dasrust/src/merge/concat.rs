@@ -83,7 +83,8 @@ pub(super) fn planned(
         name: dim,
         count: options.count,
         conflict,
-        group: options.group.as_deref(),
+        // (no rows hold no names to judge the group's by)
+        group: (options.group.as_deref()).filter(|_| !over.working.is_empty()),
         kind_names: &kinds,
     };
     let mut units = Table::default();

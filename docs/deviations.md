@@ -253,6 +253,12 @@ Tests: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_select`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
+### An empty spool selects as an empty spool
+
+dascore judges the names of a selection by those that the spool's patches hold, so a spool of no patches refuses every name, with the message for a misspelt one (DASDAE/dascore#1862). A loop over days or stations then stops at the first one for which an earlier step left nothing. In the Rust API an empty spool gives an empty spool, whatever is asked of it, and so do a merge and a concatenation of an empty spool, whatever names they group by. A spool with patches refuses a name that none of them holds. The Python package does as dascore does.
+
+Tests: `tests/rust_api/test_spool.py::TestDeviations::test_an_empty_spool_selects_as_an_empty_spool`, and `crates/dasrust/tests/spool.rs::an_empty_spool_selects_and_merges_as_an_empty_spool`.
+
 ### A spool takes labels on a coordinate of no text as a list
 
 dascore reads a list on a spool's coordinate as a range's ends: one of other than two items is a `ParameterError` (`Coordinate range for 'channel' must be a length 2 sequence.`), which the Rust spool gives too, for `Query::In` and a list value alike. A list of two, which dascore selects by, as `[0, 1]` selects as `(0, 1)`, is refused here as membership (`InvalidSpoolQueryError`): a range is a `Range`. A set, which dascore refuses as membership, is the Rust API's `Query::In` as a list is, so one of other than two labels is the `ParameterError`.

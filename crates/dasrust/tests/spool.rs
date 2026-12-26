@@ -5,8 +5,8 @@
 
 use dasrust::Coord;
 use dasrust::{
-    Attrs, Data, End, Kind, Labels, Patch, Query, Range, Ratio, Samples, Spool, Value, exact_time,
-    labels, manager, range,
+    Attrs, Concatenate, Data, End, Kind, Labels, Merge, Patch, Query, Range, Ratio, Samples, Spool,
+    Value, exact_time, labels, manager, range,
 };
 use dasrust_core::coords::build;
 use dasrust_core::coords::concat::concat;
@@ -524,6 +524,40 @@ fn selectors_are_refused_at_select_as_dascore_refuses_them() {
     );
     let (kind, _) = refusal(spool.iselect(&[("time", Samples::At(3))]));
     assert_eq!(kind, Kind::InvalidSpoolQuery);
+}
+
+/// An empty spool, made of no patches or left by a selection, gives an empty
+/// spool, whatever names are asked of it; one with patches refuses a name.
+#[test]
+fn an_empty_spool_selects_and_merges_as_an_empty_spool() {
+    let full = Spool::new(traces()).unwrap();
+    let left = full
+        .select(&[("station", Query::Equal("NONE".into()))])
+        .unwrap();
+    let merged = left.merge("time").unwrap();
+    let since = Range::new(End::Time(T0), End::Open);
+    let grouped = Merge::default().group(["station", "nope"]);
+    let joined = Concatenate::default().group(["station", "nope"]);
+    for empty in [Spool::new([]).unwrap(), left, merged] {
+        let outs = [
+            empty.select(&[("time", since.into())]),
+            empty.select(&[("nope", Query::Equal("x".into()))]),
+            empty.iselect(&[("time", Samples::Range(Some(0), Some(5)))]),
+            empty.merge_with("time", &grouped),
+            empty.concatenate("time", &joined),
+        ];
+        for out in outs {
+            assert!(out.unwrap().is_empty().unwrap());
+        }
+    }
+    for out in [
+        full.select(&[("nope", Query::Equal("x".into()))]),
+        full.iselect(&[("nope", Samples::Range(Some(0), Some(5)))]),
+        full.merge_with("time", &grouped),
+        full.concatenate("time", &joined),
+    ] {
+        assert_eq!(refusal(out).0, Kind::InvalidSpoolQuery);
+    }
 }
 
 /// One patch along `x`, from 12 by 1, with `y` riding it unevenly.

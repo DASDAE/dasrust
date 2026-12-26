@@ -205,6 +205,13 @@ def _python(patches, steps, realize=False, members="iter"):
     return run(call)
 
 
+def _of_none(patches, steps):
+    """Whether the first step that dasrust refuses is of an empty spool."""
+    made = [_python(patches, steps[:k]) for k in range(len(steps) + 1)]
+    refused = next(k for k, spool in enumerate(made) if spool.error is not None)
+    return refused > 0 and made[refused - 1].value[0] == 0
+
+
 def _assert_spool(
     patches, *steps, message=True, realize=False, members="iter", path=None
 ):
@@ -213,10 +220,15 @@ def _assert_spool(
     `message`, the same message. The Rust spool reads `path` where given,
     whose patches dasrust's read gave as `patches`; its members are made by
     `members`, and each spool's members are read after it where `realize`.
+    What dasrust refuses of an empty spool gives an empty one in Rust.
     """
     steps = _stepped(steps)
     rust = run(RUST.spool, patches, steps, realize, members, path)
     python = _python(patches, steps, realize, members)
+    if python.error is not None and _of_none(patches, steps):
+        assert rust.error is None, f"Rust raises {rust.error!r}"
+        assert rust.value[:2] == (0, [])
+        return
     if python.error is not None:
         assert rust.error is not None, (
             f"Rust selects where dasrust raises {python.error!r}"
@@ -770,6 +782,31 @@ class TestDeviations:
         """How many members dasrust's spool and the Rust one hold."""
         python = len(dasrust.spool(patches).select(**queries))
         return python, RUST.spool(patches, [(queries, False)])[0]
+
+    @pytest.mark.parametrize("patches", [[], [dasrust.get_example_patch()]])
+    def test_an_empty_spool_selects_as_an_empty_spool(self, patches):
+        """A spool of no patches, or a merge of what a selection left none
+        of, holds no names, and dascore refuses each asked of it
+        (DASDAE/dascore#1862); the Rust API gives an empty spool.
+        """
+        none = [({"tag": "none"}, False)] if patches else []
+        python = dasrust.spool(patches)
+        python = (python.select(tag="none") if patches else python).chunk(time=None)
+        refused = dasrust.exceptions.InvalidSpoolQueryError
+        asked = {"time": (START, None)}
+        with pytest.raises(refused):
+            python.select(**asked)
+        with pytest.raises(refused):
+            python.select(time=(0, 2), samples=True)
+        with pytest.raises(refused):
+            python.chunk(time=None, group="tag")
+        for step in [
+            ("select", asked),
+            ("iselect", {"time": (0, 2)}),
+            ("merge", "time", {"group": ["tag"]}),
+            ("concatenate", "time", {"group": ["tag"]}),
+        ]:
+            assert RUST.spool(patches, none, after=[("merge", "time"), step])[0] == 0
 
     def test_numbers_do_not_select_times(self):
         """A number on a datetime is seconds since 1970 to dascore; the Rust

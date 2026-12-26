@@ -475,8 +475,32 @@ impl Spool {
     /// (equal, one of, a glob), a value of any kind, or a range of numbers
     /// or times; coordinates take a range, which trims each member to it,
     /// and text coordinates text, which keeps the members holding a label
-    /// it matches, each trimmed to those labels (dascore#1833).
+    /// it matches, each trimmed to those labels (dascore#1833). A name that
+    /// no patch holds is refused, but an empty spool gives an empty spool,
+    /// whatever is asked.
     pub fn select(&self, queries: &[(&str, Query)]) -> Result<Spool> {
+        self.unless_empty(self.by_labels(queries))
+    }
+
+    /// The spool of the samples these select of each member
+    /// (`Spool.select(samples=True)`), counted in each member as
+    /// `Patch::iselect` counts them; a coordinate's names only. Refused as
+    /// `select` refuses, and of an empty spool an empty spool.
+    pub fn iselect(&self, queries: &[(&str, Samples)]) -> Result<Spool> {
+        self.unless_empty(self.by_samples(queries))
+    }
+
+    /// What was selected of this spool, or where that was refused of an
+    /// empty one, which holds no names to judge a query by, the spool as it
+    /// is.
+    fn unless_empty(&self, selected: Result<Spool>) -> Result<Spool> {
+        match selected {
+            Err(_) if self.is_empty().unwrap_or(false) => Ok(self.clone()),
+            selected => selected,
+        }
+    }
+
+    fn by_labels(&self, queries: &[(&str, Query)]) -> Result<Spool> {
         let meta = self.0.view.base.meta()?;
         let spool = self.resolving(&query::bounded(&meta, queries, query::bounds))?;
         let meta = spool.0.view.base.meta()?;
@@ -576,10 +600,7 @@ impl Spool {
         Ok(Some(meta_of(&*self.realized()?)))
     }
 
-    /// The spool of the samples these select of each member
-    /// (`Spool.select(samples=True)`), counted in each member as
-    /// `Patch::iselect` counts them; a coordinate's names only.
-    pub fn iselect(&self, queries: &[(&str, Samples)]) -> Result<Spool> {
+    fn by_samples(&self, queries: &[(&str, Samples)]) -> Result<Spool> {
         let meta = self.0.view.base.meta()?;
         let bounded = query::bounded(&meta, queries, |s| *s != Samples::Range(None, None));
         let spool = self.resolving(&bounded)?;

@@ -28,7 +28,8 @@ use crate::spool::{Held, Spool, Texts};
 /// of their first rows: a group's are alike in what `names` part members by,
 /// in their dimensions, and in the labels of each dimension but `dim`. Those
 /// that lack the dimension, which `on_missing_dim` refuses or leaves out,
-/// come first, as one. `stale` names the dimensions a selection cuts.
+/// come first, as one. `stale` names the dimensions a selection cuts. No rows
+/// hold no names to judge `names` by, and have no groups.
 pub(super) fn groups(
     over: &Over<()>,
     parent: &Spool,
@@ -36,6 +37,9 @@ pub(super) fn groups(
     stale: &[String],
 ) -> Result<Vec<Vec<usize>>> {
     let rel = &over.working;
+    if rel.is_empty() {
+        return Ok(vec![]);
+    }
     let columns = frame_columns(rel, &over.cands);
     let texts: Vec<String> = (names.iter().copied().flatten())
         .filter(|name| of_text(&over.rel, name))

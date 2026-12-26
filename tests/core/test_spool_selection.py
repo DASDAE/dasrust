@@ -4,6 +4,7 @@ import re
 
 import numpy as np
 import pytest
+from dascore.exceptions import InvalidSpoolQueryError
 from dascore.units import get_quantity, get_unit
 
 from boundary import both
@@ -21,6 +22,20 @@ def _spool(dc, coords, dims=("x",), **attrs):
     shape = tuple(len(coords[d]) for d in dims)
     patch = dc.Patch(data=np.zeros(shape), coords=coords, dims=dims)
     return dc.spool([patch.update_attrs(**attrs) if attrs else patch])
+
+
+# What reads the rows of a spool that a selection was made of.
+FOLLOWS = {
+    "len": len,
+    "contents": lambda s: s.get_contents(),
+    "load_coords": lambda s: s.load_coords(),
+    "a rider's range": lambda s: s.select(y=(0, 8)),
+    "snap_coords": lambda s: s.snap_coords(),
+    "chunk": lambda s: s.chunk(x=2),
+    "cut": lambda s: s.cut(x=[[1, 2]]),
+    "union": lambda s: s + s,
+    "gaps": lambda s: s.get_gaps("x"),
+}
 
 
 class TestReview:
@@ -152,6 +167,19 @@ class TestCounterpart:
 
         both(lambda dc: (len(spool(dc)), spool(dc).get_contents()))
         both(lambda dc: list(spool(dc)))
+
+    @pytest.mark.parametrize("use", FOLLOWS)
+    def test_a_refusal_comes_first(self, use):
+        """A range with its ends crossed is refused by whatever reads the
+        rows next, though another selection came between.
+        """
+
+        def run(dc):
+            coords = {"x": np.arange(6), "y": ("x", np.array([0, 2, 7, 5, 4, 9]))}
+            refused = _spool(dc, coords).select(x=(4, 1))
+            return FOLLOWS[use](refused.select(x=(1, 3)))
+
+        assert isinstance(both(run).error, InvalidSpoolQueryError)
 
     @pytest.mark.parametrize("then", [None, (0, 2)])
     def test_negative_percents_count_from_the_end(self, then):

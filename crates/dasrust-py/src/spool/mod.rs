@@ -527,6 +527,7 @@ impl State {
     /// The presented rows as dascore's frame holds them: the attrs named
     /// as its columns left out, with the warning building it gives.
     pub fn framed_rows(&self, py: Python<'_>) -> PyResult<Arc<dasrust_core::relation::Relation>> {
+        self.check(py)?;
         let rel = self.engine(py, |v| v.realized())?;
         let cands = self.engine(py, |v| v.ordered())?;
         let collided = frame::collisions(&rel, &cands);

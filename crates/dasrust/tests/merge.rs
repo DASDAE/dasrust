@@ -776,6 +776,33 @@ fn labels_and_attrs_group_together() {
     }
 }
 
+/// A patch without the merged dimension is refused for that, or left out,
+/// though a coordinate it holds by the group's name is no text.
+#[test]
+fn a_patch_without_the_dimension_is_asked_for_no_station() {
+    let numbers = || array(&[0.0, 1.0], &[2], None).unwrap();
+    let coords = vec![
+        ("x", None, numbers()),
+        ("time", Some("x"), numbers()),
+        ("station", Some("x"), numbers()),
+    ];
+    let other = Patch::new(
+        Data::from_vec(vec![0f32; 2], vec![2]).unwrap(),
+        manager(&["x"], coords).unwrap(),
+        Attrs::new(),
+    );
+    let parts = [
+        network(&["A"], 0, 100, 0),
+        network(&["A"], 100, 100, 0),
+        other.unwrap(),
+    ];
+    let by = Merge::default().group(["station"]);
+    let refused = merge_by(&parts, &by).unwrap_err().to_string();
+    assert!(refused.contains("lack this dimension"), "{refused}");
+    let out = merge_by(&parts, &by.on_missing_dim(Missing::Drop)).unwrap();
+    assert_eq!(shapes(&out), [[1, 200]]);
+}
+
 /// A merge by stations of a merge by stations, after a selection by
 /// samples, whose outputs' rows do not state the stations it keeps.
 #[test]

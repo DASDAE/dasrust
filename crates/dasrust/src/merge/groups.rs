@@ -53,8 +53,11 @@ pub(super) fn groups(
     for name in group_names(attrs.as_deref(), &KINDS.map(String::from), &over.columns)? {
         keys.push(values(rel, &name, false));
     }
+    let stated = |c: &CoordCol, i| c.held(i) && !c.lo.is_blank(i) && !c.hi.is_blank(i);
+    let along = |i| rel.has_dim(i, dim) && rel.coords_named(dim).any(|c| stated(c, i));
+    let along: Vec<bool> = (0..rel.len()).map(along).collect();
     if !texts.is_empty() {
-        keys.push(told_apart(over, parent, (dim, &texts), stale)?);
+        keys.push(told_apart(over, parent, (dim, &texts), (stale, &along))?);
     }
     for (c, col) in rel
         .coords
@@ -71,9 +74,7 @@ pub(super) fn groups(
     }
     let mut out: BTreeMap<Option<usize>, Vec<usize>> = BTreeMap::new();
     for (i, code) in distinct(&keys, rel.len()).1.into_iter().enumerate() {
-        let stated = |c: &CoordCol| c.held(i) && !c.lo.is_blank(i) && !c.hi.is_blank(i);
-        let along = rel.has_dim(i, dim) && rel.coords_named(dim).any(stated);
-        out.entry(along.then_some(code)).or_default().push(i);
+        out.entry(along[i].then_some(code)).or_default().push(i);
     }
     Ok(out.into_values().collect())
 }
@@ -177,20 +178,21 @@ pub(super) fn together(over: &Over<()>, dim: &str, plans: Vec<(Vec<usize>, Plan)
 type Labels = Option<Arc<[Box<[u8]>]>>;
 
 /// The rows of a merge along `dim` told apart by the labels of these text
-/// coordinates, all of a row's as one, those holding none together.
+/// coordinates, all of a row's as one, those holding none together. Those not
+/// `along` it, which are refused or left out for that, are not looked at.
 fn told_apart(
     over: &Over<()>,
     parent: &Spool,
     (dim, names): (&str, &[String]),
-    stale: &[String],
+    (stale, along): (&[String], &[bool]),
 ) -> Result<Vec<Key>> {
     let rel = &over.rel;
-    let along =
+    let rides =
         |col: &CoordCol, i: usize| col.held(i) && col.dims.value(i).split(',').any(|d| d == dim);
     let mut coords: Vec<(&str, Vec<&CoordCol>)> = vec![];
     for name in names {
         let cols: Vec<&CoordCol> = rel.coords_named(name).collect();
-        if (cols.iter()).any(|c| (0..rel.len()).any(|i| along(c, i))) {
+        if (cols.iter()).any(|c| (0..rel.len()).any(|i| rides(c, i))) {
             return Err(ungrouped(name, &format!("lies along {}", py_repr(dim))));
         }
         coords.push((name, cols));
@@ -201,11 +203,9 @@ fn told_apart(
     let mut texts = Texts::of(parent, rel, apart);
     let mut codes = HashMap::new();
     let mut out = vec![];
-    for i in 0..rel.len() {
+    for (i, along) in along.iter().enumerate() {
         let mut key: Vec<Labels> = vec![];
-        // (one without the dimension is refused or left out, by its policy)
-        let merged = rel.coords_named(dim).any(|c| c.held(i));
-        for (name, cols) in coords.iter().filter(|_| merged) {
+        for (name, cols) in coords.iter().filter(|_| *along) {
             key.push(match texts.get((name, cols), i)? {
                 Held::None => None,
                 Held::One(label) => Some([label.as_bytes().into()].into()),

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arrow_array::Array;
 
 use super::{Amount, Rel, Sel};
-use crate::coords::build::{self, Range, Step};
+use crate::coords::build::{self, Range, Snap, Step};
 use crate::coords::float_grid::FloatGrid;
 use crate::coords::index::{self, Span};
 use crate::coords::numeric::NumericCoord;
@@ -306,7 +306,8 @@ pub fn between(
     let (lo, hi) = (number(lo)?, number(hi)?);
     let labels = Column::from_nums(&lo.dtype(), [lo, hi])?;
     let store = index::stored(&labels, &CoordDType::native(labels.dtype()));
-    let ends = NumericCoord::from_labels(Arc::new(store), units).ok()?;
+    // the grid of the two, which in floats may end beside the upper one
+    let ends = build::from_data(Arc::new(store), None, Snap::Exact, units, None, 2).ok()?;
     let placed = |end| {
         Some(
             select::compatible(&ends, end, relative)

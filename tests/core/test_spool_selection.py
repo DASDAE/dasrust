@@ -108,6 +108,15 @@ class TestCounterpart:
 
         both(run)
 
+    @pytest.mark.parametrize("first", [-1.9, 0.0])
+    def test_float32_ends_without_a_step(self, first):
+        """An end relative to labels without a step counts from the grid of
+        the two ends, which single precision may place beside the upper one.
+        """
+        x = np.array([first, 1.1, 2.2, 3.0, 4.1, 5.2, 6.0, 7.1], np.float32)
+        bounds = (np.float32(0), np.float32(-1.1))
+        both(lambda dc: seen(_spool(dc, {"x": x}).select(x=bounds, relative=True)))
+
     def test_sample_counts_in_seconds(self):
         """A time envelope's samples are counted in seconds, as dascore counts."""
         start = np.datetime64("2024-01-01", "ns")

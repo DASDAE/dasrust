@@ -92,6 +92,11 @@ impl RunRow {
         matches!(self.step, Some(Bound::Ticks(_))) && self.exact()
     }
 
+    /// Whether its ends leave room for a label from `lo` to `hi`.
+    pub fn reaches(&self, lo: &Bound, hi: &Bound) -> bool {
+        self.max.as_ref() >= Some(lo) && self.min.as_ref() <= Some(hi)
+    }
+
     /// Its first and last labels from `lo` to `hi` (`_inside`), None where
     /// it holds none. A bound stands in for a label it does not place.
     pub fn inside(&self, lo: &Bound, hi: &Bound) -> Option<(Bound, Bound)> {
@@ -133,6 +138,8 @@ pub struct Def {
     pub run_count: Option<i64>,
     /// Ordering of labels without a grid step: -1, 0, or 1.
     pub direction: Option<i64>,
+    /// The runs, of a member of a joined output those of the output it
+    /// reaches, `run_count` counting all of them.
     pub runs: Vec<RunRow>,
 }
 

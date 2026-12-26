@@ -213,8 +213,9 @@ impl<P, S: Sources> Frames<P, S> {
                 let read = loaded(coord, own)?;
                 let (def, to) = match raw && !cut {
                     true => {
-                        let (runs, own) = (read.runs, own.clone());
-                        (Def { runs, ..own }, &mut parts)
+                        let mut def = own.clone();
+                        (def.runs, def.run_count) = (read.runs, read.run_count);
+                        (def, &mut parts)
                     }
                     false => (read, &mut owned),
                 };

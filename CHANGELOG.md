@@ -38,6 +38,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `Spool.cut` cuts patches that have a dimension of text, as stations, along the others, as in DASCore after 1.0.0b1 (DASDAE/dascore#1876). It raised `ParameterError`, "Windows on 'station' need it to hold numbers, datetimes or timedeltas."
 - A cut of a chunk's outputs along one dimension (`chunk(time=5).cut(time=...)`) cuts the patches the chunk was made of, as in DASCore: the `origin_id` and `data_id` of its outputs are DASCore's too.
 - Fixed: planning took a time that grew with the square of the number of patches where they have a second coordinate along the chunked dimension: `chunk(time=5)` of 8,000 patches took 16 s and takes 0.16.
+- Fixed: planning over joined patches took memory that grew with the square of their number: `concatenate(time=None)` and then `chunk(time=None)` of 3,200 patches with gaps between them took 790 MB and takes 13.
 - `select` and `cut` with windows find the samples of a long record at once: 1,440 windows of 20 million samples took two minutes and take 0.02 s. Each window read every label of the record.
 - The patches of a chunk or a cut along a dimension with units load in half the time: windows of a `distance` in metres in 0.15 ms each, not 0.32.
 - Fixed: a cut of overlapping chunks along labels in floating point (`chunk(distance=0.6, overlap=0.1).cut(distance=...)`) keeps the sample on which a window ends, which was left out where its label is rounded.

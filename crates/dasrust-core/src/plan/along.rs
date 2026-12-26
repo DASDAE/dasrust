@@ -184,7 +184,7 @@ fn envelope(lo: &Bounds, hi: &Bounds, step: &Bounds, i: usize) -> Option<Env> {
 
 /// The step of the one run of several a row's envelope leaves it.
 fn lone_step(def: &Def, col: &CoordCol, i: usize) -> Option<Bound> {
-    if def.runs.len() < 2 {
+    if def.run_count.unwrap_or(1) < 2 {
         return None;
     }
     let (lo, hi) = (col.lo.get(i)?, col.hi.get(i)?);
@@ -727,7 +727,8 @@ pub fn segments<'a>(
 /// the run's step is rounded off its spacing, unless the run is the whole
 /// coordinate, whose grid its definition states.
 pub fn first(def: &Def, run: &RunRow) -> Option<Bound> {
-    let stated = def.runs.len() == 1 && def.grid().is_some_and(|g| g.den > 1);
+    let whole = def.run_count.unwrap_or(1) == 1;
+    let stated = whole && def.grid().is_some_and(|g| g.den > 1);
     run.min.clone().filter(|_| stated || run.exact())
 }
 

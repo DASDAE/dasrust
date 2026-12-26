@@ -472,16 +472,17 @@ mod tests {
             (2, 0, &[("x", 5.0, 9.0, 1.0, 5)]),
             (1, 1, &[("x", 0.0, 4.0, 1.0, 5)]),
         ]);
-        let run = |count| RunRow {
+        let run = |count, lo, hi| RunRow {
             count,
-            min: None,
-            max: None,
+            min: Some(Bound::Num(lo)),
+            max: Some(Bound::Num(hi)),
             step: None,
         };
         let defs = Arc::make_mut(&mut presented.defs);
         for (k, def) in defs.items.iter_mut().enumerate() {
-            def.runs = vec![run(k as i64 + 2), run(1)];
-            def.run_count = Some(2);
+            let k = k as i64;
+            def.runs = vec![run(k + 2, 0.0, 6.0), run(1, 7.0, 7.0), run(3, 8.0, 9.0)];
+            def.run_count = Some(3);
         }
         let presented = Arc::new(presented);
         let over = c.collapsed("x", presented, false).unwrap().unwrap();
@@ -491,14 +492,15 @@ mod tests {
         assert_eq!(over.ranged, Some(vec![true, false]));
         assert_eq!(over.rel.rows.patch_row.values(), &[1, 2]);
         assert_eq!(over.index_rows, [Some(1), Some(0)]);
-        // they are planned by their outputs' runs, and kept by their own
+        // they are planned by the runs they reach of their outputs', and
+        // kept by their own
         let runs = |rel: &Relation, i: usize| -> Vec<i64> {
             let col = rel.coords_named("x").next().unwrap();
             let def = rel.defs.get(col.def.value(i));
             def.runs.iter().map(|r| r.count).collect()
         };
-        assert_eq!(runs(&over.working, 0), [3, 1]);
-        assert_eq!(runs(&over.working, 1), [2, 1]);
+        assert_eq!(runs(&over.working, 0), [3]);
+        assert_eq!(runs(&over.working, 1), [2, 1, 3]);
         assert!(runs(&over.rel, 0).is_empty());
         // the dimensions they trim are their own selections', whatever the
         // view's

@@ -14,8 +14,8 @@ use crate::catalog::view::{Memory, Spec, View};
 use crate::error::Result;
 use crate::plan::along::Origin;
 use crate::plan::output::Member;
-use crate::relation::defs::Bound;
-use crate::relation::{Bounds, Def, Relation};
+use crate::relation::defs::{Bound, RunRow};
+use crate::relation::{Bounds, Relation};
 
 /// The rows a re-plan of a plan's dimension plans over, and what is known
 /// of each: per row, where its samples count from; whether its envelope is
@@ -172,10 +172,10 @@ pub fn numbered(rel: &Relation) -> Relation {
     out
 }
 
-/// The rows listing along `name` the runs of the outputs holding them, each
-/// at its row of `index` (None where it is gone): a re-plan cuts a member
-/// where its output's seams are, a concatenation's segments say, or a
-/// chunk's not at all.
+/// The rows listing along `name` the runs they reach of the outputs holding
+/// them, each at its row of `index` (None where it is gone): a re-plan cuts
+/// a member where its output's seams are, a concatenation's segments say, or
+/// a chunk's not at all.
 pub fn with_output_runs(
     mut rel: Relation,
     name: &str,
@@ -190,13 +190,14 @@ pub fn with_output_runs(
                 let c = index.coords_named(name).find(|c| c.held(k))?;
                 Some(index.defs.get(c.def.value(k)))
             });
-            let (runs, count) = output.map_or((&[][..], None), |d| (&d.runs[..], d.run_count));
-            if own.runs != runs || own.run_count.unwrap_or(1) != count.unwrap_or(1) {
-                let def = Def {
-                    runs: runs.to_vec(),
-                    run_count: count,
-                    ..own.clone()
-                };
+            let ends = col.lo.get(j).zip(col.hi.get(j));
+            let reached = |r: &&RunRow| ends.as_ref().is_some_and(|(lo, hi)| r.reaches(lo, hi));
+            let all = output.map_or(&[][..], |d| &d.runs);
+            let runs: Vec<RunRow> = all.iter().filter(reached).cloned().collect();
+            let run_count = output.and_then(|d| d.run_count);
+            if own.runs != runs || own.run_count.unwrap_or(1) != run_count.unwrap_or(1) {
+                let mut def = own.clone();
+                (def.runs, def.run_count) = (runs, run_count);
                 told.push((j, Arc::make_mut(&mut defs).own(def)));
             }
         }

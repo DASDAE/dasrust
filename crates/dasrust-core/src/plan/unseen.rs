@@ -73,8 +73,7 @@ fn cut(
 /// Whether a row's runs say which labels a range from `lo` to `hi` keeps:
 /// each it cuts places its labels, and one left alone states its step true.
 fn placed(runs: &[RunRow], lo: &Bound, hi: &Bound) -> bool {
-    let reaches = |r: &&RunRow| r.max.as_ref() >= Some(lo) && r.min.as_ref() <= Some(hi);
-    let kept: Vec<&RunRow> = runs.iter().filter(reaches).collect();
+    let kept: Vec<&RunRow> = runs.iter().filter(|r| r.reaches(lo, hi)).collect();
     let whole = |r: &RunRow| r.min.as_ref() >= Some(lo) && r.max.as_ref() <= Some(hi);
     let alone = matches!(kept[..], [one] if !one.exact());
     !runs.is_empty() && !alone && kept.iter().all(|r| whole(r) || r.places())

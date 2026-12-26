@@ -230,6 +230,44 @@ class TestReviewMv2:
 
         both(run)
 
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    @pytest.mark.parametrize("selected", [False, True])
+    @pytest.mark.parametrize("pickled", [False, True])
+    @pytest.mark.parametrize("size", [None, 3, 7.5])
+    def test_a_chunk_reads_what_the_fill_read(
+        self, size, pickled, selected, where, tmp_path
+    ):
+        """Labels of no step are read once, with one warning, as a fill of
+        them is chunked.
+        """
+        uneven = np.array([0, 1.2, 2.4, 3, 4.2, 5.4, 6, 7.2, 8.4, 9])
+
+        def patches(dc):
+            return [
+                dc.Patch(
+                    data=np.arange(10.0)[None] + start,
+                    coords={"distance": [0], "time": start + uneven},
+                    dims=DIMS,
+                )
+                for start in (0, 13)
+            ]
+
+        if where == "directory":
+            for num, patch in enumerate(patches(dascore)):
+                patch.io.write(tmp_path / f"{num}.h5", "DASDAE")
+
+        def run(dc):
+            files = where == "directory"
+            spool = dc.spool(tmp_path if files else patches(dc))
+            spool = spool.update(progress=None) if files else spool
+            if selected:
+                spool = spool.select(time=(3.5, 19))
+            filled = spool.fill_gaps(time=4)
+            filled = pickle.loads(pickle.dumps(filled)) if pickled else filled
+            return _seen(filled.chunk(time=size, keep_partial=size is not None))
+
+        both(run)
+
     def test_integers_past_a_double(self):
         """Integer labels past 2**53 fill."""
 

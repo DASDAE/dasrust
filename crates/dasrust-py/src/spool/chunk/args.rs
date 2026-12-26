@@ -2,6 +2,7 @@
 //! `build_chunk_plan` does, and the plan the engine makes of them; the
 //! merge plan `cut` makes the same way.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dasrust_core::assemble::Merge;
@@ -14,11 +15,11 @@ use dasrust_core::plan::output::{self, Conflict};
 use dasrust_core::plan::report::{LabelKind, Tolerances};
 use dasrust_core::plan::seams::Tolerance;
 use dasrust_core::relation::Relation;
-use dasrust_core::values::{Num, TimeTy};
+use dasrust_core::values::{Column, Num, TimeTy};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyString, PyTuple};
 
-use super::collapse::over;
+use super::collapse::{Over, over};
 use super::report::{PyTolerances, PyUnits, config_kinds, group_of};
 use super::residuals::{erased, held};
 use super::union::token;
@@ -351,12 +352,9 @@ fn chunked<'py>(
     let given = |x: &Option<Bound<'py, PyAny>>| x.as_ref().is_some_and(|x| !x.is_none());
     if !given(&tolerance)
         && !given(&max_shift)
-        && let Some((origin, merge)) = fill_of(py, s.get(), &name)
+        && let Some(fill) = fill_of(s.get(), &name)
     {
-        let fill = Fill {
-            value: held(py, merge.fill.as_ref().expect("a fill's value")),
-            pending: None,
-        };
+        let merge = &fill.merge;
         let tolerance = merge.tolerance.as_ref().map(|t| held(py, t));
         let max_shift = merge.max_shift.into_pyobject(py)?.into_any();
         let keep_partial = keep_partial.map(|k| k.is_truthy()).transpose()?;
@@ -368,10 +366,14 @@ fn chunked<'py>(
             max_shift: Some(max_shift),
             group,
             on_missing_dim,
-            fill: Some(fill),
+            fill: Some(Fill {
+                value: held(py, merge.fill.as_ref().expect("a fill's value")),
+                rows: fill.rows(py)?,
+                pending: None,
+            }),
             diagnose,
         };
-        return plan_chunk(spool, &state(&origin)?, (name, value), options);
+        return plan_chunk(spool, &s, (name, value), options);
     }
     s.get().check(py)?;
     let keep_partial = keep_partial
@@ -408,20 +410,49 @@ pub struct Options<'py> {
     pub diagnose: bool,
 }
 
-/// A fill's options, which its plan's outputs load with: its value, and
-/// for `fill_gaps` itself, what a chunk of it plans over again.
+/// A fill's options, which its plan's outputs load with: its value, the
+/// rows it plans over, and for `fill_gaps` itself, what a chunk of it
+/// takes on.
 pub struct Fill<'py> {
     pub value: Bound<'py, PyAny>,
+    pub rows: Arc<Rows>,
     pub pending: Option<super::Held<super::fill::Pending>>,
 }
 
-/// The spool a chunk of `s` along `name` plans over, and the fill's
-/// options, where `s` is a fill along `name` whose attrs no conflict other
-/// than "raise" settled over its whole stretches.
-fn fill_of<'py>(py: Python<'py>, s: &State, name: &str) -> Option<(Bound<'py, PyAny>, Merge)> {
-    let p = s.pending.as_ref().filter(|p| p.dim == name)?;
-    let raise = p.merge.conflict == Conflict::Raise;
-    raise.then(|| (p.origin.bind(py).clone(), p.merge.clone()))
+/// The fill a chunk of `s` along `name` takes on, where `s` is a fill along
+/// `name` whose attrs no conflict other than "raise" settled over its whole
+/// stretches.
+fn fill_of<'a>(s: &'a State, name: &str) -> Option<&'a super::fill::Pending> {
+    let fill = s.pending.as_deref()?;
+    (fill.dim == name && fill.merge.conflict == Conflict::Raise).then_some(fill)
+}
+
+/// The rows a chunk or a fill plans over (`_plan_frames`), the dimensions
+/// whose identities no longer describe what loads, and the labels of the
+/// rows of no step, which `windows` cut.
+pub struct Rows {
+    pub over: Over,
+    stale: HashSet<String>,
+    labels: HashMap<usize, Column>,
+}
+
+impl Rows {
+    pub fn read(s: &Bound<'_, State>, name: &str, windows: bool) -> PyResult<Arc<Rows>> {
+        let py = s.py();
+        // re-chunking the plan's own dimension plans over its members
+        let mut frames = over(py, s, name)?;
+        frames.cut(name, false).raised(py)?;
+        let labels = match windows {
+            true => frames.labels(name).raised(py)?,
+            false => HashMap::new(),
+        };
+        frames.sources.warn()?;
+        Ok(Arc::new(Rows {
+            stale: frames.stale(),
+            over: frames.over,
+            labels,
+        }))
+    }
 }
 
 /// The plan of a chunk along `name`, its options resolved as dascore's
@@ -497,17 +528,15 @@ pub fn plan_chunk<'py>(
     };
     let group = group_of(group.as_ref())?;
     let conflict_kind = Conflict::named(&conflict.extract::<String>()?);
-    // re-chunking the plan's own dimension plans over its members
-    let mut frames = over(py, s, &name)?;
-    frames.cut(&name, false).raised(py)?;
-    // windows cut a row with no step by its labels
-    let labels = match merge {
-        true => Default::default(),
-        false => frames.labels(&name).raised(py)?,
+    let rows = match &fill {
+        Some(fill) => fill.rows.clone(),
+        None => Rows::read(s, &name, !merge)?,
     };
-    frames.sources.warn()?;
-    let stale = frames.stale();
-    let over = frames.over;
+    let Rows {
+        over,
+        stale,
+        labels,
+    } = &*rows;
     let trimmed: Vec<String> = stale.iter().cloned().collect();
     let args = Args {
         name: &name,
@@ -522,7 +551,7 @@ pub fn plan_chunk<'py>(
         sampling_tolerance: sampling,
         raise_missing: on_missing_dim.extract::<String>()? == "raise",
         origins: &over.origins,
-        labels: &labels,
+        labels,
         per_partition,
         data_size: value.is_instance(quantity)?
             && python!(py, "dascore.units", "is_data_size")?
@@ -556,7 +585,7 @@ pub fn plan_chunk<'py>(
     let plan = settled(py, planned, (spread, &host), shown)?;
     let policy = (None, conflict_kind);
     let (made, outputs) = over
-        .planned(&plan, (&name, &stale), policy, &token())
+        .planned(&plan, (&name, stale), policy, &token())
         .raised(py)?;
     let mut merge = merge_options(conflict_kind, &host);
     merge.fill = fill.as_ref().map(|f| erased(&f.value));
@@ -573,8 +602,8 @@ pub fn plan_chunk<'py>(
     let (rel, collapsing) = (made.rows.clone(), made.raw);
     let source = Planned {
         plan: made,
-        parent: over.parent,
-        outer: over.outer,
+        parent: over.parent.clone_ref(py),
+        outer: over.outer.clone(),
         merge: Some(merge),
         windows: None,
         stamps: vec![],

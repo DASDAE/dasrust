@@ -10,6 +10,7 @@ use super::amount::Amount;
 use super::call::Call;
 use super::window::window;
 use super::{PLACED, by_float, refused};
+use crate::attrs::{Attrs, Value};
 use crate::data::{Data, dtype_of};
 use crate::error::Result;
 use crate::patch::Patch;
@@ -107,18 +108,19 @@ impl Patch {
 
     /// The patch with each trace along a dimension less its mean, over its
     /// standard deviation (`Patch.standardize`), NaN left out of both. The
-    /// attrs no longer name a `data_type`.
+    /// attrs no longer name a `data_type`, and units that they state for the
+    /// data become `dimensionless`.
     pub fn standardize(&self, dim: &str) -> Result<Patch> {
         let axis = self.coords().axis(dim)?;
-        let call = Call::new("standardize", "1.0").given("dim", dim);
-        let attrs = self.attrs().restated("data_type", "".into());
-        self.along(&attrs, &call, axis, Along::Standardize)
+        let call = Call::new("standardize", "1.1").given("dim", dim);
+        self.along(&self.ratio(), &call, axis, Along::Standardize)
     }
 
     /// The patch with each trace along a dimension over its norm, or each
     /// sample over the norm of a window centred on it, NaN left out of
     /// either (`Patch.normalize`); what has a norm of zero is left as it is.
-    /// The attrs no longer name a `data_type`.
+    /// The attrs no longer name a `data_type`, and units that they state for
+    /// the data become `dimensionless`.
     pub fn normalize(&self, dim: &str, options: &Normalize) -> Result<Patch> {
         let axis = self.coords().axis(dim)?;
         let norm = options.norm;
@@ -145,12 +147,12 @@ impl Patch {
                 Some(count)
             }
         };
-        let call = Call::new("normalize", "1.0")
+        let call = Call::new("normalize", "1.1")
             .given("dim", dim)
             .option("norm", options.norm.name(), "l2")
             .option("window", options.window.as_ref(), None)
             .option("samples", options.samples, false);
-        let attrs = self.attrs().restated("data_type", "".into());
+        let attrs = self.ratio();
         let Some(count) = count else {
             return self.along(&attrs, &call, axis, Along::Normalize(norm));
         };
@@ -158,6 +160,18 @@ impl Patch {
         self.processed(&attrs, coords, &call, made, move |data| {
             gained(data, axis, norm, count)
         })
+    }
+
+    /// The attrs of samples over others of their kind: units cancel, where
+    /// any are stated (`_ratio_metadata`).
+    fn ratio(&self) -> Attrs {
+        let attrs = self.attrs().restated("data_type", "".into());
+        match attrs.get("data_units") {
+            Some(Value::Str(held)) if !held.is_empty() => {
+                attrs.restated("data_units", "dimensionless".into())
+            }
+            _ => attrs,
+        }
     }
 }
 

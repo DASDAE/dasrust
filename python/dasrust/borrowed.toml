@@ -323,6 +323,7 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_dim_units" = "dascore"
 "_dims_text" = "dascore"
 "_discontinuity_frame" = "dascore"
+"_end" = "dasrust"
 "_engine" = "dasrust"
 "_enrich_kwargs" = "dascore"
 "_extents" = "dascore"

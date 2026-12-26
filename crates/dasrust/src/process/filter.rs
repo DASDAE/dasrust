@@ -143,16 +143,17 @@ fn designed(rate: Rate, limits: [Option<Num>; 2], options: &PassFilter) -> Resul
     let nyquist = 0.5 * rate.hertz;
     let fraction = |limit: Num| round(round(limit.float()) / nyquist);
     let [low, high] = limits;
-    for limit in [low, high].into_iter().flatten() {
-        let within = fraction(limit);
-        if 0.0 > within || within > 1.0 {
-            let (top, limit) = (py_float(nyquist), limit.repr());
-            let message = format!(
-                "The limits of a filter must lie between 0 and {top}, half the sampling rate, \
-                 both left out; {limit} does not."
-            );
-            return Err(refused(Kind::FilterValue, message));
-        }
+    let limits = || [low, high].into_iter().flatten();
+    let outside = |kind, limit: Num| {
+        let (top, limit) = (py_float(nyquist), limit.repr());
+        let message = format!(
+            "The limits of a filter must lie between 0 and {top}, half the sampling rate, \
+             both left out; {limit} does not."
+        );
+        Err(refused(kind, message))
+    };
+    if let Some(limit) = limits().find(|x| 0.0 > fraction(*x) || fraction(*x) > 1.0) {
+        return outside(Kind::FilterValue, limit);
     }
     let band = match (low, high) {
         (Some(low), Some(high)) if fraction(high) <= fraction(low) => {
@@ -166,6 +167,10 @@ fn designed(rate: Rate, limits: [Option<Num>; 2], options: &PassFilter) -> Resul
         (None, Some(high)) => design::Band::Below(fraction(high)),
         (None, None) => unreachable!("a band has a limit"),
     };
+    // dascore leaves a limit at either end to scipy
+    if let Some(limit) = limits().find(|x| [0.0, 1.0].contains(&fraction(*x))) {
+        return outside(Kind::Value, limit);
+    }
     let sections = butterworth(options.corners, band)?;
     Sections::new(sections, options.zerophase).ok_or_else(unstable)
 }

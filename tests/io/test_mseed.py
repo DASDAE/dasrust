@@ -1980,3 +1980,13 @@ class TestSwitch:
                 ]
             )
         assert (decoded, read) == (0, 0)
+
+
+def test_a_file_gone_since_the_index(tmp_path, monkeypatch):
+    """Named as missing, also where pymseed is not installed."""
+    path = write(tmp_path / "a.mseed", station("AAA"))
+    spool = dasrust.spool(tmp_path).update(progress=None)
+    path.unlink()
+    monkeypatch.setitem(sys.modules, "pymseed", None)
+    with pytest.raises(FileNotFoundError, match=r"a\.mseed"):
+        spool[0].load()

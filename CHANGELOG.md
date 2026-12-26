@@ -36,6 +36,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: spools added together list a spool of one file by the path it was given, as dascore does, and `select(source_path=...)` finds it by that. The file's folder was put before it (`sub/sub/a.h5` for `sub/a.h5`).
 - Fixed: a MiniSEED channel code of one or two letters, or none, is read as the file holds it, `HZ`, `Z` or empty (#69). `source_id` is as before.
 - Fixed: detecting the format of a damaged HDF5 file whose group holds a name with a slash in it no longer panics. Such a file is left to dascore; the Rust API gives an error.
+- Fixed: a damaged HDF5 file that states more values than it has room for is refused when it is opened. They were read first, into up to a thousand times the file's size of memory.
 - A MiniSEED file's samples are read into the array they are loaded as, not into a buffer first (#111). A day of three stations at 100 Hz, 104 MB as int32, took 229 MB while it loaded and takes 105. Other formats that hold an array whole, as compressed HDF5, gain where a file's array is a patch's.
 - Fixed: a new index of a directory of several formats decodes each file once (#53, #104). A file listed after one of another format could be decoded twice; the index was the same.
 - Fixed: `select` takes an empty array of text on a coordinate of numbers, as dascore does, and selects nothing (#90).
@@ -52,7 +53,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - An index is built again, with a warning, when it is opened under other reading settings: `native_readers(False)` is now one, as `snap` and `max_shift` are, and so is another dascore than the release dasrust is written against. The scan and its warning come when the spool is first read, not when it is opened; spools already open keep their patches until then. A folder used both ways is scanned whole at each change; `dasrust.spool(folder, index=...)` keeps an index for one of them elsewhere.
 - A single long channel (65,536 samples or more) is filtered, integrated and detrended in the thread that asks, which waited for one of the engine's threads to wake. For 100,000 float64 samples after a pause, in the Rust API, `pass_filter` takes 1.2 ms where it took 1.5, and `integrate` 0.30 where it took 0.43.
 - On `lazy[dasrust]`, the patches of a spool of files, `pass_filter`, `detrend`, `taper`, `decimate`, `normalize` and other common steps on whole numbers, as most miniSEED files hold, wait until the data are asked for, as those on floats do. They read and computed at the call (#72). `docs/deviations.md` says which wait.
-- Files that state units are read as quickly as in 0.0.1 again: pint no longer hashes the same units again for each file. A merge of 400 files took 5.3 ms and takes 2.8 ms.
+- A MiniSEED file that is gone since its folder was indexed raises `FileNotFoundError` with its path.
 
 ### Rust API
 
@@ -134,6 +135,8 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: `taper` leaves an end given a length of 0 as it is (#114). It was refused, or set the first sample to zero.
 - Changed: `pass_filter` and `notch_filter` say of a record too short for them how many samples it has, how many the filter needs and what to do: "time has 27 samples, and the filter needs at least 28. Use a longer record or fewer corners, or turn zerophase off." (#114). They named `padlen`, which neither has.
 - Changed: errors no longer name what a Rust program does not have, such as `Patch.snap_coords`, `np.array` or a function inside DASCore. They say what is wrong and what to do about it. `Error::kind` is as it was, but for two: `Kind::Value` for `differentiate` of too few samples along uneven labels (`Kind::Index` before), and `Kind::InvalidSpoolQuery` for any list of labels on a spool's coordinate of numbers or times (`Kind::Parameter` before, unless it held two).
+- The messages of a filter's limits, of `whiten`'s band and of a source that `correlate` does not find say what is allowed.
+- `Patch::correlate` along text, such as `seed_id`, says that its sources are positions there; it said that the coordinate "holds no numbers".
 
 ## [0.0.1] - 2026-12-19
 

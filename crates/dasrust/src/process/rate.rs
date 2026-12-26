@@ -174,6 +174,11 @@ pub(super) fn seconds(step: Num) -> Result<f64> {
 
 /// Why a coordinate is not evenly sampled, and what to do about it.
 fn uneven(dim: &str, coord: &Coord, caller: &str) -> String {
+    if coord.numeric().is_none() {
+        return format!(
+            "Coordinate {dim} is not evenly sampled as required by {caller}: its labels are text."
+        );
+    }
     let (why, fix) = match segments(coord) {
         1 => ("no step".to_string(), "Put"),
         count => (format!("{count} segments"), "Select one of them, or put"),

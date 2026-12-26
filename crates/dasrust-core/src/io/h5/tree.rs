@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use hdf5_reader::group::Group;
 use hdf5_reader::messages::HdfMessage;
+use hdf5_reader::messages::layout::DataLayout;
 use hdf5_reader::messages::link::LinkTarget;
 use hdf5_reader::{Dataset, Datatype};
 
@@ -264,6 +265,15 @@ impl File {
             .chunks()
             .map(|c| c.iter().take(shape.len()).map(|x| *x as u64).collect());
         let stored = layout::stored(self, address);
+        // values that are not compressed take no more bytes than the file has
+        let whole = match stored.as_ref().filter(|s| !s.external).map(|s| &s.layout) {
+            Some(DataLayout::Contiguous { address, .. }) => *address != self.undefined(),
+            Some(DataLayout::Compact { .. }) => true,
+            _ => false,
+        };
+        if whole && ds.raw_byte_len().is_ok_and(|n| n as u64 > self.stat.size) {
+            return Err(Decline::new("more values than the file could hold"));
+        }
         let null = shape.is_empty() && ds.num_elements()? == 0;
         let mut info = DsInfo {
             shape,
@@ -312,6 +322,26 @@ mod tests {
         assert_eq!(info.elem, Elem::Other);
         assert!(info.layout.is_none());
         assert!(read::window(&file, ds, info, &[(0, 4)], &mut [0u8; 16]).is_err());
+    }
+
+    #[test]
+    fn values_without_room_in_the_file_decline() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/data/fuzz/h5simple_channels.h5"
+        );
+        // whose headers have no checksums: the 30 times, and at most 30
+        let mut bytes = std::fs::read(path).unwrap();
+        let stated = [30u64.to_le_bytes(); 2].concat();
+        let at = bytes.windows(16).position(|b| b == stated).unwrap();
+        let more = (bytes.len() as u64 / 8 + 1).to_le_bytes();
+        bytes[at..at + 16].copy_from_slice(&[more; 2].concat());
+        let file = File::of_bytes("damaged", bytes).unwrap().unwrap();
+        let refused = file.obj("/time").err().map(|e| e.0);
+        assert_eq!(
+            refused.as_deref(),
+            Some("more values than the file could hold")
+        );
     }
 
     #[test]

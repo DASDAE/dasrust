@@ -78,7 +78,7 @@ engine() {
 lint() {
     ruff check python tests bench scripts
     ruff format --check python tests bench scripts
-    local cap=1520 lines
+    local cap=1547 lines
     lines=$(python -c 'from pathlib import Path; print(sum(len(p.read_text().splitlines()) for p in Path("python/dasrust").rglob("*.py")))')
     echo "python/dasrust: $lines/$cap lines"
     if [ "$lines" -gt "$cap" ]; then

@@ -111,7 +111,7 @@ impl Patch {
     }
 
     /// Write each of the patch's traces to a SAC file of its own in a
-    /// folder, as `write_sac` writes one, named by its codes:
+    /// folder that exists, as `write_sac` writes one, named by its codes:
     /// `NET.STA.LOC.CHA.sac`. Every file is written before any is moved to
     /// its place, over one that is there; their paths are given in the
     /// traces' order.

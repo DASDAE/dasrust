@@ -148,8 +148,8 @@ fn designed(rate: Rate, limits: [Option<Num>; 2], options: &PassFilter) -> Resul
         if 0.0 > within || within > 1.0 {
             let (top, limit) = (py_float(nyquist), limit.repr());
             let message = format!(
-                "The limits of a filter must lie above 0 and below {top}, half the sampling \
-                 rate; {limit} does not."
+                "The limits of a filter must lie between 0 and {top}, half the sampling rate, \
+                 both left out; {limit} does not."
             );
             return Err(refused(Kind::FilterValue, message));
         }

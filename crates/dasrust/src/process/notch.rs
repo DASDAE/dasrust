@@ -103,7 +103,7 @@ impl Patch {
         if rate.round(hertz) > nyquist {
             let (top, hertz) = (py_float(nyquist), py_float(hertz));
             let message = format!(
-                "The frequency of a notch must lie above 0 and no higher than {top}, half the \
+                "The frequency of a notch must lie between 0, left out, and {top}, half the \
                  sampling rate; {hertz} does not."
             );
             return Err(refused(Kind::FilterValue, message));

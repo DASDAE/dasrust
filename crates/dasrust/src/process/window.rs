@@ -8,7 +8,6 @@ use dasrust_core::values::text::py_repr;
 
 use super::along::{percent, samples};
 use super::amount::Amount;
-use super::rate::step_shown;
 use super::{fits, refused};
 use crate::error::Result;
 
@@ -70,19 +69,10 @@ pub(super) fn window(
 ) -> Result<usize> {
     let count = spanned(coords, dim, amount, counted, centred)?;
     let counted = counted && amount.parts().1.is_none();
-    let coord = coords.coord(dim)?;
-    let (length, shown) = (coord.length()? as i128, amount.shown());
+    let length = coords.coord(dim)?.length()? as i128;
     if count < least {
-        let hint = match counted {
-            true => String::new(),
-            false => format!(
-                " {dim} is sampled every {}: ask for a longer one, or give it in samples.",
-                step_shown(coord)?
-            ),
-        };
         let message = format!(
-            "A window along {dim} must hold {least} or more of its {length} samples, not \
-             {count}.{hint}"
+            "A window along {dim} must hold {least} or more of its {length} samples, not {count}."
         );
         return Err(refused(Kind::Parameter, message));
     }
@@ -97,8 +87,9 @@ pub(super) fn window(
         }
         (true, false) if count + 1 > length => {
             let message = format!(
-                "A window of {shown} along {dim} rounds up to {} samples to be centered, which \
-                 is longer than the {length} samples {dim} has.",
+                "A window of {} along {dim} rounds up to {} samples to be centered, which is \
+                 longer than the {length} samples {dim} has.",
+                amount.shown(),
                 count + 1
             );
             return Err(refused(Kind::Parameter, message));

@@ -7,7 +7,7 @@ use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::run::Run;
 use dasrust_core::error::Kind;
 use dasrust_core::manager::CoordManager;
-use dasrust_core::values::text::{py_float, py_list};
+use dasrust_core::values::text::py_list;
 use dasrust_core::values::{FloatTy, Frac, Num};
 
 use super::interpolate::numbers;
@@ -65,17 +65,6 @@ pub(super) fn fractional(coord: &NumericCoord) -> Option<&ExactGrid> {
     (shown != Some(grid.step_ticks())).then_some(grid)
 }
 
-/// A step as a message shows it.
-pub(super) fn step_shown(coord: &Coord) -> Result<String> {
-    let step = coord.numeric().and_then(|c| c.step);
-    Ok(match step {
-        Some(step) if step.is_time() => format!("{} s", py_float(seconds(step)?)),
-        Some(step) if step.is_int() => (step.int_value().unwrap_or(0)).to_string(),
-        Some(step) => py_float(step.as_f64()),
-        None => "None".into(),
-    })
-}
-
 /// What lies between the samples along a dimension, or their labels.
 pub(super) enum Spaced {
     /// One step; whether numpy computes float32 data in float64 with it, as
@@ -109,14 +98,14 @@ pub(super) fn even(coords: &CoordManager, dim: &str, caller: &str) -> Result<()>
     }
 }
 
-/// `_refuse_segments`: a dimension of several segments has gaps `caller`
-/// would compute across.
+/// `_refuse_segments`: `caller` would compute across the segments of a
+/// dimension that has several.
 pub(super) fn unsegmented(coords: &CoordManager, dim: &str, caller: &str) -> Result<()> {
     let count = segments(coord(coords, dim)?);
     if count > 1 {
         let message = format!(
-            "{caller} does not cross the gaps between the {count} segments of {dim}. Select one \
-             of them, or put the samples on an even grid with interpolate."
+            "{caller} does not cross from one of the {count} segments of {dim} to the next. \
+             Select one of them, or put the samples on an even grid with interpolate."
         );
         return Err(refused(Kind::Coord, message));
     }

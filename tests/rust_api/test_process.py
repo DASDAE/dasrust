@@ -2502,7 +2502,7 @@ class TestAsDascore:
         """Uneven labels will do, and segments will not."""
         call = getattr(RUST, name)
         assert call(_uneven(_patch()), *args, **kwargs)["data"].shape == (3, 400)
-        said = f"{name} does not cross the gaps between the 2 segments of time. Select"
+        said = f"{name} does not cross from one of the 2 segments of time to the next. "
         with pytest.raises(CoordError, match=re.escape(said)):
             call(_segments(_patch()), *args, **kwargs)
 
@@ -2510,18 +2510,16 @@ class TestAsDascore:
     def test_a_window_of_too_few_samples(self, n):
         """The samples it must hold, those there are, and those asked for."""
         said = f"time must hold 2 or more of its 400 samples, not {n}."
-        with pytest.raises(ParameterError, match=re.escape(said)):
-            RUST.stft(_patch(), time=n, samples=True)
-        said += " time is sampled every 0.01 s: ask for a longer one"
-        with pytest.raises(ParameterError, match=re.escape(said)):
-            RUST.stft(_patch(), time=n / 100)
+        for window in ({"time": n, "samples": True}, {"time": n / 100}):
+            with pytest.raises(ParameterError, match=re.escape(said)):
+                RUST.stft(_patch(), **window)
 
     @pytest.mark.parametrize(
         "name, kwargs, said",
         [
             ("pass_filter", {"time": (1, 50)}, "above 0 and below half the sampling"),
-            ("pass_filter", {"time": (1, 51)}, "above 0 and below 50.0, half the"),
-            ("notch_filter", {"time": 51, "q": 2.0}, "above 0 and no higher than 50.0"),
+            ("pass_filter", {"time": (1, 51)}, "between 0 and 50.0, half the"),
+            ("notch_filter", {"time": 51, "q": 2.0}, "between 0, left out, and 50.0"),
             ("decimate", {"distance": 2}, "distance has 3 samples and the filter"),
         ],
     )

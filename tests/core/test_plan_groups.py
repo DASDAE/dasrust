@@ -356,3 +356,29 @@ class TestSnaps:
             return _seen(dc.spool(patches).snap_coords("x", reverse=True))
 
         assert both(snapped).value[1][1].data.tolist() == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        lambda s: s.concatenate(y=None),
+        lambda s: s.chunk(y=None),
+        lambda s: s.get_gaps("y"),
+        lambda s: s.get_coverage("y"),
+    ],
+)
+def test_labels_joined_in_other_pieces(plan):
+    """Joined patches of one range go together, whatever was joined."""
+
+    def planned(dc):
+        pieces = [[0.0, 1.0], [4.0, 5.0]], [[0.0, 1.0, 4.0, 5.0]]
+        patches = [
+            _line(dc, np.array(x), dims=("y", "x"), y=np.arange(2.0) + 2 * k)
+            for k, parts in enumerate(pieces)
+            for x in parts
+        ]
+        joined = dc.spool(patches).concatenate(x=None)
+        assert len(joined) == 2
+        return _seen(plan(joined))
+
+    both(planned)

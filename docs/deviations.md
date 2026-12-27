@@ -345,7 +345,7 @@ Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `:
 
 ### Each group merges in its own units
 
-The Rust API merges each group of a spool's patches as a spool of that group alone: those alike in the attrs that part them (or in what `Merge::group` names), in their dimensions, and in the labels of each dimension but the merged one. dascore does too, but for the units along the merged dimension: patches in kilometres are labelled in the metres of another group's.
+The Rust API merges each group of a spool's patches as a spool of that group alone: those alike in the attrs that part them (or in what `Merge::group` names), in their dimensions, and in the labels of each dimension but the merged one. dascore does too, but for the units along the merged dimension: patches in kilometres are labelled in the metres of another group's. The type of the labels is decided over all groups in both: where one patch holds them as floats, whole numbers of another group are merged as floats too, onto one grid where they alone would keep each label.
 
 What a spool's contents leave out is left out for every group: an attr named like a column of another patch's coordinate, `aux_min` beside a coordinate `aux`, keeps no patches apart.
 

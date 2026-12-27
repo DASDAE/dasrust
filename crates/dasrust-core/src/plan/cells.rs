@@ -442,22 +442,25 @@ fn structure(rel: &Relation, name: &str, positions: &[usize]) -> Vec<Vec<Key>> {
         }
     }
     others.sort();
+    let ends: Vec<_> = (others.iter())
+        .map(|d| ["_min", "_max", "_step"].map(|end| values(rel, &format!("{d}{end}"), true)))
+        .collect();
     positions
         .iter()
         .map(|&i| {
             let dims = r.dims.is_valid(i).then(|| r.dims.value(i));
             let mut key = vec![Key::text(dims)];
-            for d in &others {
+            for (d, ends) in others.iter().zip(&ends) {
                 let is_dim = dims.is_some_and(|x| x.split(',').any(|y| y == d));
                 if !is_dim {
                     key.push(Key::Str(Arc::from("")));
                     continue;
                 }
-                let col = rel.coords_named(d).find(|c| c.held(i));
-                key.push(match col {
-                    Some(c) => Key::Str(rel.defs.get(c.def.value(i)).identity()),
-                    None => Key::Missing,
-                });
+                let column = rel.coords.iter().position(|c| *c.name == **d && c.held(i));
+                match column.and_then(|c| rel.identity(c, i)) {
+                    Some(id) => key.push(Key::Str(id)),
+                    None => key.extend(ends.iter().map(|x| x[i].clone())),
+                }
             }
             key
         })

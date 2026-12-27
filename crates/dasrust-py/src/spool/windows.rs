@@ -286,7 +286,19 @@ pub(super) fn pieces(
     let mut cut = windows::pieces(&rel, &dims, count);
     own(&rel, &dims, &mut cut)?;
     let selected = over.trimmed(s.residuals(py)?);
-    let mut read = |row: usize, name: &str| read_coord(py, s, &over, row, name).map_err(host);
+    // the segments of a row stand together, and load the same labels
+    let mut last = None;
+    let mut read = |row: usize, name: &str| {
+        let at = (rel.rows.patch_row.value(row), name.to_string());
+        match &last {
+            Some((held, found)) if at == *held => Ok(Option::clone(found)),
+            _ => {
+                let found = read_coord(py, s, &over, row, name).map_err(host)?;
+                last = Some((at, found.clone()));
+                Ok(found)
+            }
+        }
+    };
     let host = (&mut read as pieces::Read<'_>, &mut PyUnits { py } as _);
     let made = pieces::cut(&rel, names, cut, &selected, host);
     let made = made.raised(py)?;

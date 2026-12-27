@@ -88,6 +88,8 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - On `lazy[dasrust]`, the patches of a spool of files, `pass_filter`, `detrend`, `taper`, `decimate`, `normalize` and other common steps on whole numbers, as most miniSEED files hold, wait until the data are asked for, as those on floats do. They read and computed at the call (#72). `docs/deviations.md` says which wait.
 - A MiniSEED file that is gone since its folder was indexed raises `FileNotFoundError` with its path.
 - The coordinate of an uneven clock is made faster, in the Rust API too: the check for an even step ends where the times leave it, mostly at the first ones. A million uneven times take 2 ms where they took 30 to 42. With them in a DASDAE file, along the time or as a second clock, a short window is read in 5 to 10 ms where it took 64 to 89, and `update_coords` with them takes 14 ms where it took 127. A million even times take 12 ms where they took 29.
+- Patterns in a list select, as in DASCore after 1.0.0b1 (DASDAE/dascore#1950): `select(station=["A*", "C"])` keeps every label that an item equals or matches, on patches and on spools, of coordinates and of attrs. It took the items for labels, so `["A*"]` found nothing. A set of labels selects as a list does, where it was refused.
+- A spool refuses a range of numbers on a coordinate that every patch holds as text, `select(station=(0, 5))`, when it selects, as in DASCore (DASDAE/dascore#1950). It gave a spool without patches.
 
 ### Rust API
 
@@ -180,6 +182,8 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - The refusals of `Spool::merge` and `concatenate` name the options of `Merge` and `Concatenate`, where they named arguments that only Python has, as `keep_partial=True`. Where patches disagree, the refusal also lists what to group by to merge them apart. Where they hold data in several units, it names the units: the option it advised was no help there.
 - Fixed: labels in the millions held as float32, as northings in metres, merge as they do in float64 (#120). A sample that two patches held came out twice, and a gap of a sample or two was closed, its labels moved by as much. The Python package does as dascore's.
 - Fixed: `Merge::length` plans windows over times given one by one in a time that grows with the samples alone, as in the Python package (#89).
+- An array of labels, `Query::Labels(Labels::Text(...))`, selects what its items match as patterns too, as `Query::In` does and as in DASCore after 1.0.0b1 (DASDAE/dascore#1950). An item of either that holds `*`, `?` or `[` selects the label it equals besides.
+- The `data_id` of a selection is another than before, the one that DASCore gives after 1.0.0b1 (DASDAE/dascore#1950), for a list of patterns too.
 
 ## [0.0.1] - 2026-12-19
 

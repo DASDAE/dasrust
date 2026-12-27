@@ -277,21 +277,15 @@ dascore reads a list on a spool's coordinate as a range's ends: `[0, 1]` selects
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_items_on_a_coordinate_are_no_range`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
-### Text follows one glob rule
+### `[!...]` is one character outside a set
 
-Where the Rust API matches text, a string is a Unix-style glob pattern, one without `*`, `?` or `[` matching its own text, and a set or list of strings matches where any of its patterns does (DASDAE/dascore#1833). An array's items are text in both, so the labels a patch gives select themselves. dascore reads text otherwise, as does dasrust's Python:
+Where the Rust API matches text, a pattern is Unix-style: `[!...]` is one character outside the set, as `[^...]` is in both, where dascore and dasrust's Python read it as a set holding `!`, as SQLite does. `AB0[!1]` matches `AB01` there and `AB02` here. A selection by text that holds `[!` derives an id of its own, its text under a tag that dascore's ids do not hold (`{"$glob": ...}`); a selection by any other text derives dascore's.
 
-- A set is refused on a text coordinate, of a patch ("String coordinates do not support selection by number.") and of a spool, where `["AB01"]` selects. The Rust API takes both.
-- A set's or a list's items are text, not patterns: `station=["AB*"]` keeps no channel of a patch there, and `["AB01", "CD*"]` keeps only `AB01`'s; on a spool's attrs, `station={"AB01", "CD*"}` selects only `AB01`.
-- `[!...]` is a set holding `!`, where the Rust API reads it as one character outside the set, as `[^...]` reads in both: `AB0[!1]` matches `AB01` there and `AB02` here.
-
-A list of text with no `*`, `?` or `[` means the same in both, and a selection by it derives dascore's id. A list holding a pattern does not, so its id is derived from its items under a tag of its own (`{"$glob": [...]}`, a key dascore's ids give no value): `["A*"]` and the literal `Query::Equal("A*")`, which dascore's `["A*"]` is, take different labels and derive different ids.
-
-Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`, and `crates/dasrust/src/patch.rs::tests::a_literal_and_a_pattern_derive_their_own_ids`.
+Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`, and `crates/dasrust/src/ids.rs::tests::text_is_spelled_as_dascore_reads_it_alike`.
 
 ### A member that holds none of the labels asked for is left out
 
-Text on a spool's text coordinate keeps the members that hold a label it matches, each trimmed to those labels as `Patch::select` trims it, so a spool of miniSEED traces selects by `station="AB*"` (DASDAE/dascore#1833). The Rust API reads the labels of a member that holds several, and leaves it out where none matches, by the rule above. dascore, after 1.0.0b1 (DASDAE/dascore#1877), and dasrust's Python read nothing to select: a member stays where its first and last labels leave room for a match, and loads as a patch of no samples where it holds none, until `load_coords` leaves it out. Text on a coordinate that no row holds as text is refused in both.
+Text on a spool's text coordinate keeps the members that hold a label it matches, each trimmed to those labels as `Patch::select` trims it, so a spool of miniSEED traces selects by `station="AB*"` (DASDAE/dascore#1833). The Rust API reads the labels of a member that holds several, and leaves it out where none matches. dascore, after 1.0.0b1 (DASDAE/dascore#1877), and dasrust's Python read nothing to select: a member stays where its first and last labels leave room for a match, and loads as a patch of no samples where it holds none, until `load_coords` leaves it out. Text on a coordinate that no row holds as text is refused in both.
 
 Tests: `tests/rust_api/test_spool.py::TestDeviations::test_text_selects_a_spools_text_coordinates`, `tests/rust_api/test_spool.py::TestDeviations::test_rows_of_several_labels_are_trimmed`, `tests/rust_api/test_spool.py::TestDeviations::test_read_traces_select_by_their_codes`, and `crates/dasrust/tests/spool.rs::text_selects_text_coordinates_by_one_glob_rule`, `crates/dasrust/tests/spool.rs::rows_of_several_labels_are_trimmed_to_those_matching`.
 

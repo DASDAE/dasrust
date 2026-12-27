@@ -22,6 +22,7 @@ use super::answers::{fiber_names, restricted};
 use super::chunk::{Over, presented, unemptied};
 use super::frame::objects;
 use super::resolution::{self, Answers, framed};
+use super::select::{Names, number_range};
 use super::windows::{Layer, layer};
 use super::{State, spool_of, state};
 use crate::errors::dascore;
@@ -335,6 +336,12 @@ pub fn partly_selected<'py>(
     if lacking.iter().all(|x| *x) {
         return channels(spool, &one, false, None);
     }
+    let ids = rel.rows.patch_row.values();
+    if Names::of(py, s.get())?.is_text(&key) && number_range(value)? {
+        // text holds no number, so only the inventory can answer
+        let held = restricted(spool, ids, &lacking)?;
+        return channels(&held, &one, false, None);
+    }
     let picked = super::select::plain(spool, None, Some(one.as_any()), false, false, None)?;
     let picked = state(&picked)?;
     picked.get().check(py)?;
@@ -343,7 +350,6 @@ pub fn partly_selected<'py>(
         .engine(py, |v| v.ordered_ids())?
         .into_iter()
         .collect();
-    let ids = rel.rows.patch_row.values();
     let keep: Vec<bool> = (0..rel.len())
         .map(|i| lacking[i] || matched.contains(&ids[i]))
         .collect();

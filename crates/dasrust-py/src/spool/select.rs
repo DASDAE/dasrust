@@ -80,6 +80,14 @@ impl Names {
         PySet::new(py, text.map(|c| &*c.name))
     }
 
+    /// Whether every patch that holds a coordinate holds it as text.
+    pub(super) fn is_text(&self, name: &str) -> bool {
+        let mut held = (self.meta.coords.iter())
+            .filter(|c| &*c.name == name)
+            .peekable();
+        held.peek().is_some() && held.all(|c| &*c.kind == "str")
+    }
+
     /// The names, with the attrs an inventory could state besides.
     pub(super) fn widened(&self, selectable: &Bound<'_, PyAny>) -> PyResult<Names> {
         let mut attrs = self.attrs.clone();
@@ -95,6 +103,25 @@ impl Names {
             meta: self.meta.clone(),
         })
     }
+}
+
+/// The refusal of an operation text has no values for (`_reject_string_coords`).
+fn no_offsets(py: Python<'_>, name: &str, operation: &str) -> PyErr {
+    let msg = format!(
+        "String coordinate '{name}' does not support {operation} selection. Pass a label, a \
+         pattern such as 'HH*', or an array of labels; samples=True selects by position."
+    );
+    dascore(py, "InvalidSpoolQueryError", msg)
+}
+
+/// Whether a selector is a range of anything but text (`number_ranges`); one
+/// of text filters rows, and is refused as they load.
+pub(super) fn number_range(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    if !is_range(value)? {
+        return Ok(false);
+    }
+    let mut ends = value.try_iter()?;
+    Ok(!ends.any(|x| x.is_ok_and(|x| x.is_instance_of::<PyString>())))
 }
 
 fn value_of(v: Coerced) -> Value {
@@ -148,6 +175,11 @@ fn attr_pred(
         v.cast::<PyString>()
             .is_ok_and(|v| v.to_str().is_ok_and(|t| t.contains(['*', '?', '['])))
     };
+    let as_glob = |v: &Bound<'_, PyAny>| -> PyResult<AttrTest> {
+        let pattern: String = v.extract()?;
+        let glob = Glob::parse(&pattern);
+        Ok(AttrTest::Glob(pattern.into(), glob))
+    };
     let test = if value.is_instance(python!(py, "re", "Pattern")?)? {
         AttrTest::Pattern(super::labels::attr_pattern(s, name, value)?)
     } else if is_range(value)? {
@@ -175,10 +207,7 @@ fn attr_pred(
         }
     } else if glob(value) {
         match kinds.contains(&Kind::Str) {
-            true => {
-                let pattern: String = value.extract()?;
-                AttrTest::Glob(Arc::from(pattern.as_str()), Glob::parse(&pattern))
-            }
+            true => as_glob(value)?,
             false => AttrTest::Nothing,
         }
     } else {
@@ -187,8 +216,11 @@ fn attr_pred(
             true => value.try_iter()?.collect::<PyResult<Vec<_>>>()?,
             false => vec![value.clone()],
         };
-        let mut items = vec![];
+        let (mut items, mut globs) = (vec![], vec![]);
         for v in &values {
+            if listed && glob(v) && kinds.contains(&Kind::Str) {
+                globs.push(as_glob(v)?);
+            }
             let typed = coerce_scalar(v, &kinds)?;
             if kinds.contains(&typed.kind) {
                 let v = to_target_unit(py, &typed, unit_of(typed.kind), name)?;
@@ -201,7 +233,11 @@ fn attr_pred(
         match (listed, items.is_empty()) {
             (_, true) => AttrTest::Nothing,
             (false, false) => AttrTest::Eq(items.remove(0)),
-            (true, false) => AttrTest::In(items),
+            (true, false) if globs.is_empty() => AttrTest::In(items),
+            (true, false) => {
+                globs.push(AttrTest::In(items));
+                AttrTest::Any(globs)
+            }
         }
     };
     Ok(AttrPred {
@@ -562,6 +598,14 @@ fn selected<'py>(
             return Err(dascore(py, "InvalidSpoolQueryError", msg));
         }
     }
+    if !(samples || relative) {
+        for (k, v) in coords.iter() {
+            let name: String = k.extract()?;
+            if names.is_text(&name) && number_range(&v)? {
+                return Err(no_offsets(py, &name, "range"));
+            }
+        }
+    }
     let mut spec = s.view.spec.clone();
     if samples {
         if !attrs.is_empty() {
@@ -603,10 +647,8 @@ fn selected<'py>(
                 .filter(|c| *c.name == *name)
                 .map(|c| &*c.kind)
                 .collect();
-            if !kinds.is_empty() && kinds.iter().all(|k| *k == "str") {
-                let msg =
-                    format!("String coordinate '{name}' does not support relative selection.");
-                return Err(dascore(py, "InvalidSpoolQueryError", msg));
+            if names.is_text(&name) {
+                return Err(no_offsets(py, &name, "relative"));
             }
             let not_str = kinds.contains(&"str");
             let units = relative_units(py, &names, &name, &v)?;

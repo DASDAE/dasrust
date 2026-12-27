@@ -12,7 +12,7 @@ use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyAttributeError, PyIndexError, PyNotImplementedError};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PySlice, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyFrozenSet, PyList, PySet, PySlice, PyString, PyTuple};
 
 use crate::convert::{dtype_out, flat_out, numpy, store_array, store_copy, store_dtype};
 use crate::coord::{
@@ -84,39 +84,38 @@ impl StringCoord {
         )
     }
 
-    /// The labels a value, glob or compiled regex selects.
-    fn matching<'py>(
-        slf: &Bound<'py, Self>,
-        args: &Bound<'py, PyAny>,
-    ) -> PyResult<Bound<'py, PyAny>> {
+    /// Which labels a glob or a compiled regex matches, whatever their shape;
+    /// None for any other selector.
+    fn matching(slf: &Bound<'_, Self>, args: &Bound<'_, PyAny>) -> PyResult<Option<Vec<bool>>> {
         let py = slf.py();
-        let np = numpy(py)?;
-        // patterns match labels, whatever the shape
-        let labels = slf.get().values(py)?.call_method0("ravel")?;
-        let mask = |found: Vec<bool>| np.getattr("array")?.call1((found, py.get_type::<PyBool>()));
         if args.is_instance(python!(py, "re", "Pattern")?)? {
+            let labels = slf.get().values(py)?.call_method0("ravel")?;
             let found = labels
                 .try_iter()?
-                .map(|v| args.call_method1("search", (v?,))?.is_truthy())
-                .collect::<PyResult<Vec<bool>>>()?;
-            return labels.get_item(mask(found)?);
+                .map(|v| args.call_method1("search", (v?,))?.is_truthy());
+            return found.collect::<PyResult<_>>().map(Some);
         }
-        let pattern = match args.cast::<PyString>() {
-            Ok(text) => points(text)?,
-            Err(_) => vec![],
-        };
-        if pattern
-            .iter()
-            .any(|&c| (*b"*?[").map(u32::from).contains(&c))
-        {
-            let glob = Glob::of(&pattern);
-            let found = slf.get().run(py, |c| c.glob(&glob))?;
-            return labels.get_item(mask(found)?);
+        match args.cast::<PyString>() {
+            Ok(text) => glob(text)?
+                .map(|glob| slf.get().run(py, |c| c.glob(&glob)))
+                .transpose(),
+            Err(_) => Ok(None),
         }
-        np.getattr("asarray")?.call1(([args],))
     }
 
-    /// The labels equal to one of these, and the mask of them.
+    /// The labels where `mask` is true, and it in their shape.
+    fn kept<'py>(
+        slf: &Bound<'py, Self>,
+        mask: Vec<bool>,
+    ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
+        let py = slf.py();
+        let mask = flat_out(py, &Column::bools(mask))?;
+        let mask = mask.call_method1("reshape", (PyTuple::new(py, slf.get().inner.shape())?,))?;
+        Ok((StringCoord::__getitem__(slf, &mask)?, mask))
+    }
+
+    /// The labels equal to one of these, or matched by one that is a glob,
+    /// and the mask of them.
     fn by_values<'py>(
         slf: &Bound<'py, Self>,
         array: &Bound<'py, PyAny>,
@@ -141,17 +140,24 @@ impl StringCoord {
             return Ok((StringCoord::__getitem__(slf, &mask)?, mask));
         }
         // text alone equals a label, as numpy compares them
-        let mut probes: Vec<Vec<u8>> = vec![];
+        let (mut probes, mut globs): (Vec<Vec<u8>>, _) = (vec![], vec![]);
         for x in flat.try_iter()? {
             if let Ok(text) = x?.cast_into::<PyString>() {
                 probes.push(label(&text)?);
+                globs.extend(glob(&text)?);
             }
         }
-        let mask = slf.get().run(py, |c| c.isin(&probes))?;
-        let mask = flat_out(py, &Column::bools(mask))?;
-        let mask = mask.call_method1("reshape", (PyTuple::new(py, slf.get().inner.shape())?,))?;
-        Ok((StringCoord::__getitem__(slf, &mask)?, mask))
+        let mask = slf.get().run(py, |c| c.among(&probes, &globs))?;
+        StringCoord::kept(slf, mask)
     }
+}
+
+/// The glob a string spells, None where it holds none of a glob's
+/// characters.
+fn glob(text: &Bound<'_, PyString>) -> PyResult<Option<Glob>> {
+    let points = points(text)?;
+    let special = |c: &u32| (*b"*?[").map(u32::from).contains(c);
+    Ok(points.iter().any(special).then(|| Glob::of(&points)))
 }
 
 /// A Python string's code points, a lone surrogate among them.
@@ -241,7 +247,7 @@ macro_rules! doc_url {
 
 /// The methods dascore's generic `_CoordModel` implementation serves on a
 /// string coordinate, reading only its public surface.
-const GENERIC: [&str; 19] = [
+const GENERIC: [&str; 18] = [
     "order",
     "_get_slice_tuple",
     "_get_index_values",
@@ -253,7 +259,6 @@ const GENERIC: [&str; 19] = [
     "_select_by_samples",
     "_select_by_sample_array",
     "get_sample_count",
-    "get_next_index",
     "get_discontinuities",
     "_gap_tolerance",
     "approx_equal",
@@ -452,7 +457,19 @@ impl StringCoord {
             if open_range(args)? {
                 return Ok((slf.clone().into_any().unbind(), slice_all(py)?));
             }
-            return StringCoord::by_values(slf, &StringCoord::matching(slf, args)?);
+            if let Some(mask) = StringCoord::matching(slf, args)? {
+                return StringCoord::kept(slf, mask);
+            }
+            let set = args.is_instance_of::<PySet>() || args.is_instance_of::<PyFrozenSet>();
+            let items = match set {
+                // objects, so a number among text stays one
+                true => {
+                    let items = args.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+                    numpy(py)?.call_method1("array", (items, "O"))?
+                }
+                false => PyList::new(py, [args])?.into_any(),
+            };
+            return StringCoord::by_values(slf, &items);
         }
         let given = PyTuple::new(py, [args])?;
         let out = if array {
@@ -532,11 +549,27 @@ impl StringCoord {
     #[pyo3(signature = (value, forward=Truth(true)))]
     fn _get_index(&self, py: Python<'_>, value: &Bound<'_, PyAny>, forward: Truth) -> PyResult<()> {
         let _ = (value, forward);
-        Err(to_py(
-            py,
-            Error::coord("CoordString does not support indexing by value."),
-            None,
-        ))
+        let msg = "CoordString does not support indexing by value. Pass positions with \
+                   samples=True, along sorted labels.";
+        Err(to_py(py, Error::coord(msg), None))
+    }
+
+    /// The index of positions; text has no next label.
+    #[doc = doc_url!("get_next_index")]
+    #[pyo3(signature = (value, samples=Truth(false), allow_out_of_bounds=Truth(false), relative=Truth(false)))]
+    fn get_next_index<'py>(
+        slf: &Bound<'py, Self>,
+        value: &Bound<'py, PyAny>,
+        samples: Truth,
+        allow_out_of_bounds: Truth,
+        relative: Truth,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        if !samples.0 {
+            slf.get()._get_index(py, value, Truth(true))?;
+        }
+        let args = (value, true, allow_out_of_bounds.0, relative.0).into_pyobject(py)?;
+        StringCoord::base(slf, "get_next_index", &args, None)
     }
 
     /// The labels sorted, and the indexer that sorts them.

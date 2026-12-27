@@ -207,6 +207,19 @@ class TestPartlyHeld:
         )
         both(lambda dc: seen(_held(dc, root).select(y=y)))
 
+    @pytest.mark.parametrize("y", [(39, 41), ("n", "p"), ["n*"], {"n?r*"}])
+    def test_held_as_text(self, y):
+        """Numbers leave out a patch of text, and ask the fiber of the rest."""
+
+        def run(dc):
+            patch, out = dc.examples.inventory_patch_pair()
+            size = patch.coords.shape[patch.dims.index("distance")]
+            text = patch.update_coords(y=("distance", ["north"] * size))
+            s = dc.spool([text.update_attrs(tag="text"), patch])
+            return seen(s.attach_inventory(out).select(y=y))
+
+        both(run)
+
     def test_after_a_cut(self):
         """A rider a cut left unknown is read before the rows are judged."""
         both(

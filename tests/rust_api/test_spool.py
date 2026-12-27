@@ -881,9 +881,9 @@ class TestDeviations:
             ({"source_id": "FDSN:*_S01*"}, True),
             ({"component": "BHZ"}, True),
             ({"component": ["BHZ", "HHZ"]}, True),
-            ({"component": {"BHZ", "HH*"}}, False),
-            ({"location": ["0?", "1*"]}, False),
-            ({"location": ["00", "1?", "x"]}, False),
+            ({"component": {"BHZ", "HH*"}}, True),
+            ({"location": ["0?", "1*"]}, True),
+            ({"location": ["00", "1?", "x"]}, True),
             ({"source_id": "FDSN:*_S0[!1]*"}, False),
             ({"location": ""}, True),
             ({"source_id": "FDSN:??_S0[^1]*", "component": "?HZ"}, True),
@@ -894,8 +894,7 @@ class TestDeviations:
         """Text on a text coordinate keeps the members holding a label it
         matches (dascore#1833), as `fnmatch` reads it, and a later
         selection narrows them. dascore keeps the same but for its other
-        reading of patterns: it refuses a set, and takes the items of a
-        list as they are. The traces' network and station are attrs too,
+        reading of `[!...]`. The traces' network and station are attrs too,
         which a name selects first.
         """
         patches = _traces(0, count=40)
@@ -973,9 +972,10 @@ class TestDeviations:
     @pytest.mark.parametrize(
         ("query", "kept"),
         [
-            ({"AB01", "CD*"}, ["AB01"]),
-            (["AB01", "CD*"], ["AB01"]),
-            (["A?0[!1]", 7], []),
+            ({"AB01", "CD*"}, ["AB01", "CD01"]),
+            (["AB01", "CD*"], ["AB01", "CD01"]),
+            (np.array(["AB0?", "x"]), ["AB01", "AB02"]),
+            (["A?0[!1]", 7], ["AB01"]),
             ("AB0[!1]", ["AB01"]),
             ("AB0[^1]", ["AB02"]),
         ],
@@ -983,8 +983,7 @@ class TestDeviations:
     def test_attr_text_follows_one_glob_rule(self, query, kept):
         """A string is a Unix-style pattern and a set or list matches where
         any of its patterns does (dascore#1833), as `fnmatch` reads them;
-        dascore keeps `kept`, a list's items as text and `[!...]` as a set
-        holding `!`.
+        dascore keeps `kept`, `[!...]` being a set holding `!`.
         """
         stations = ["AB01", "AB02", "CD01"]
         patches = [

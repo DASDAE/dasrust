@@ -22,9 +22,10 @@ pub struct Skipped {
     /// Whether the file gave patches all the same, `why` saying what was
     /// left out of it.
     pub partly: bool,
-    /// Whether waveforms are missing because their encoding is not read, a
-    /// log left out beside them or not. False where that is all that was
-    /// left out: records at 0 Hz, whose samples have no times.
+    /// Whether waveforms are missing, as their encoding is not read or the
+    /// file ends within a record, a log left out beside them or not. False
+    /// where that is all that was left out: records at 0 Hz, whose samples
+    /// have no times.
     pub undecoded: bool,
 }
 

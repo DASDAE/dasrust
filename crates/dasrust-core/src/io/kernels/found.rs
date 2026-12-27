@@ -68,8 +68,9 @@ pub struct Ctx<'a> {
     pub kept: Vec<(String, String)>,
     /// What the reader warns of, in order.
     pub warned: Vec<Warned>,
-    /// Whether samples were left out because their encoding is not read,
-    /// told also of a file the kernel declines as it holds no others.
+    /// Whether samples were left out, as their encoding is not read or their
+    /// record is cut short, told also of a file the kernel declines as it
+    /// holds no others.
     pub undecoded: bool,
     /// Whether the shared attrs pass through `drop_unheld_attrs`, which
     /// warns of each it skips, before `then`.

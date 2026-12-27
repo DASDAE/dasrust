@@ -144,9 +144,10 @@ fn patch(parsed: &Parsed, group: &Group, limit: usize) -> Result<Patch> {
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let parsed = Parsed::of(file)?;
     let left_out = &parsed.left_out;
-    let (unrated, undecoded) = (left_out.unrated(), left_out.undecoded());
-    ctx.undecoded = undecoded.is_some();
-    let refused: Vec<String> = undecoded.into_iter().chain(left_out.unfinished()).collect();
+    let unrated = left_out.unrated();
+    let refused = left_out.undecoded().into_iter();
+    let refused: Vec<String> = refused.chain(left_out.unfinished()).collect();
+    ctx.undecoded = !refused.is_empty();
     if parsed.segments.is_empty() && !refused.is_empty() {
         let told: Vec<String> = unrated.into_iter().chain(refused).collect();
         return declined(told.join("; "));

@@ -173,8 +173,8 @@ fn unsupported(path: &Path, why: String) -> Error {
 }
 
 /// What a read finds in a file: the format and version it was read as,
-/// its patches, what of the file no patch holds and whether waveforms in an
-/// encoding that is not read are among it.
+/// its patches, what of the file no patch holds and whether waveforms are
+/// among it.
 #[cfg_attr(not(feature = "index"), allow(dead_code))]
 pub(crate) struct Read {
     pub format: &'static str,
@@ -363,9 +363,8 @@ fn reader_snap(snap: Snapped) -> SnapNames {
 /// dascore's default `max_index_runs`, unit text spelled as dascore spells it
 /// (`get_quantity_str`) and TDMS's names in the order dascore states them.
 /// Text the units core leaves to pint is kept as stated; `undecoded` is set
-/// where the file, read or declined, holds waveforms in an encoding that is
-/// not read. Beside it the warnings dascore's reader or dasrust's Python
-/// gives.
+/// where the file, read or declined, holds waveforms that no patch has.
+/// Beside it the warnings dascore's reader or dasrust's Python gives.
 fn found_in(
     kernel: &dyn Kernel,
     file: &File,

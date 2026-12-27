@@ -196,7 +196,8 @@ fn a_file_being_written_is_read_without_its_last_record() {
     assert_eq!(read(&path).unwrap()[0].shape()[0], 1);
     let skipped = spool.skipped().unwrap();
     let told = skipped.iter().find(|s| s.path == path).unwrap();
-    assert!(told.partly && told.why.starts_with("the last 100 bytes are left out"));
+    assert!(told.partly && told.undecoded);
+    assert!(told.why.starts_with("the last 100 bytes are left out"));
     fs::write(&path, raw).unwrap();
     let whole = spool.update().unwrap();
     assert_eq!(read(&path).unwrap()[0].shape()[0], 2);

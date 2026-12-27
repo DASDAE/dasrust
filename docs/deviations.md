@@ -1141,7 +1141,7 @@ Tests: `tests/io/test_mseed.py::TestWritten::test_gain_ranged`, `::TestWritten::
 
 ### A MiniSEED file whose last record is cut short is read without it
 
-A network's file of today often ends in a part of a record, as writers flush blocks of bytes. dascore's reader raises on the whole file, so an update leaves the station out of the folder until the next one. dasrust reads the records before it, with a `UserWarning` naming the file and the bytes left out; in the Rust API, which has no warnings, `Spool::skipped` lists it, marked `partly`. The part left out is no longer than the file's longest record: a longer end is a damaged file's, which is refused. The next update reads the file again, as its size has changed. A file of nothing but a part of a record is refused.
+A network's file of today often ends in a part of a record, as writers flush blocks of bytes. dascore's reader raises on the whole file, so an update leaves the station out of the folder until the next one. dasrust reads the records before it, with a `UserWarning` naming the file and the bytes left out; in the Rust API, which has no warnings, `Spool::skipped` lists it, marked `partly` and `undecoded`. The part left out is no longer than the file's longest record: a longer end is a damaged file's, which is refused. The next update reads the file again, as its size has changed. A file of nothing but a part of a record is refused.
 
 Tests: `tests/io/test_mseed.py::TestWritten::test_last_record_cut_short`, `crates/dasrust/tests/index.rs::a_file_being_written_is_read_without_its_last_record`.
 

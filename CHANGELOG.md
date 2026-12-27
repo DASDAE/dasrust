@@ -52,6 +52,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Where `chunk` joins single samples below falling labels, `conflict="keep_first"` keeps the attributes and coordinates of the topmost, as in DASCore after 1.0.0b1 (DASDAE/dascore#1994).
 - `Spool.snap_coords` takes a spool in which some patches lack the dimension, and leaves those as they are, as in DASCore after 1.0.0b1 (DASDAE/dascore#1982). Loading one raised `KeyError`, and one with a coordinate of that name along another dimension was turned round.
 - `chunk` and `fill_gaps` along a dimension of text raise `ParameterError`, as in DASCore after 1.0.0b1. It was `TypeError`.
+- `get_gaps` and `get_coverage` after a selection on another coordinate of the dimension, as one station of patches that hold several, read the labels that are left where only a file tells them, and leave out the patches that hold none, as in DASCore after 1.0.0b1 (DASDAE/dascore#2003).
 - Fixed: planning took a time that grew with the square of the number of patches where they have a second coordinate along the chunked dimension: `chunk(time=5)` of 8,000 patches took 16 s and takes 0.16.
 - Fixed: planning over joined patches took memory that grew with the square of their number: `concatenate(time=None)` and then `chunk(time=None)` of 3,200 patches with gaps between them took 790 MB and takes 13.
 - `select` and `cut` with windows find the samples of a long record at once: 1,440 windows of 20 million samples took two minutes and take 0.02 s. Each window read every label of the record.

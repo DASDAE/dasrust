@@ -110,11 +110,13 @@ impl<P, S: Sources> Frames<P, S> {
 
     /// Leave out the rows the selections emptied, which hold nothing to
     /// plan along `planned` (`_drop_emptied`): one holding a selected
-    /// coordinate of no step is judged by its labels. `enveloped` tells the
-    /// names whose untrimmed first labels the rows keep besides.
+    /// coordinate of no step is judged by its labels, but along `planned`
+    /// where `cut` is to tell it, as in a report. `enveloped` tells the names
+    /// whose untrimmed first labels the rows keep besides.
     pub fn unemptied(
         &mut self,
         planned: &str,
+        cut: bool,
         mut enveloped: impl FnMut(&str) -> Result<bool, S::Error>,
     ) -> Result<(), S::Error> {
         let (mut selected, mut known) = (vec![], vec![]);
@@ -130,7 +132,8 @@ impl<P, S: Sources> Frames<P, S> {
         let mut keep = emptied::kept(&self.over.working, along, &known);
         let marked = self.over.working.rows.emptied.clone();
         for (i, name) in emptied::stepless(&self.over.working, &selected) {
-            if !marked.value(i) && self.read(i, name)?.is_some_and(|c| no_labels(&c)) {
+            let told = cut && name == planned;
+            if !told && !marked.value(i) && self.read(i, name)?.is_some_and(|c| no_labels(&c)) {
                 keep[i] = false;
             }
         }
@@ -410,17 +413,17 @@ mod tests {
     #[test]
     fn rows_of_no_step_are_judged_by_their_labels() {
         let mut empty = frames(Some(&[]), true);
-        empty.unemptied("x", |_| Ok(false)).unwrap();
+        empty.unemptied("x", false, |_| Ok(false)).unwrap();
         assert_eq!(empty.over.working.rows.patch_row.values(), &[3]);
         // one read tells two rows holding equal coordinates
         assert_eq!(empty.sources.asked, [(0, true)]);
         let mut apart = frames(Some(&[2.0, 5.0]), false);
-        apart.unemptied("x", |_| Ok(false)).unwrap();
+        apart.unemptied("x", false, |_| Ok(false)).unwrap();
         assert_eq!(apart.over.working.len(), 3);
         assert_eq!(apart.sources.asked, [(0, true), (1, true)]);
         // a source which no longer tells leaves its row
         let mut gone = frames(None, true);
-        gone.unemptied("x", |_| Ok(false)).unwrap();
+        gone.unemptied("x", false, |_| Ok(false)).unwrap();
         assert_eq!(gone.over.working.len(), 3);
     }
 

@@ -2,7 +2,7 @@
 Where dasrust is slower than dascore, and where time or memory grows faster
 than the data.
 
-    .venv/bin/python bench/growth.py run WORK [-k TEXT] [--jobs 3]
+    .venv/bin/python bench/growth.py run WORK [-k TEXT]
     .venv/bin/python bench/growth.py report
 
 Every line of growth_calls.txt is a row: a call as a user types it, on one of
@@ -281,7 +281,12 @@ def main() -> None:
     parser.add_argument("command", choices=("run", "report", "worker"))
     parser.add_argument("target", nargs="?", default="", help="WORK, for the files")
     parser.add_argument("-k", default="", help="only rows whose call holds this")
-    parser.add_argument("--jobs", type=int, default=3, help="rows at a time")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        help="rows at a time; more than one only for a first look",
+    )
     args = parser.parse_args()
     if args.command == "worker":
         lib, kind, call, n, work = json.loads(args.target)

@@ -285,7 +285,7 @@ Test: `tests/rust_api/test_spool.py::TestDeviations::test_items_on_a_coordinate_
 
 ### `[!...]` is one character outside a set
 
-Where the Rust API matches text, a pattern is Unix-style: `[!...]` is one character outside the set, as `[^...]` is in both, where dascore and dasrust's Python read it as a set holding `!`, as SQLite does. `AB0[!1]` matches `AB01` there and `AB02` here. A selection by text that holds `[!` derives an id of its own, its text under a tag that dascore's ids do not hold (`{"$glob": ...}`). A selection by any other label, pattern or list of them derives the id of dascore's selection by the same label, pattern or list. An array derives the id of dascore's `Patch.select` by that array, on a spool too, where dascore's spool reads it as a list.
+Where the Rust API matches text, a pattern is Unix-style: `[!...]` is one character outside the set, as `[^...]` is in both, where dascore and dasrust's Python read it as a set holding `!`, as SQLite does. `AB0[!1]` matches `AB01` there and `AB02` here. A selection by text that holds `[!` derives an id of its own, its text under a tag that dascore's ids do not hold (`{"$glob": ...}`). A selection by any other label, pattern or list of them derives the id of dascore's selection by the same label, pattern or list. An array (`Labels::Text`) derives the id of dascore's `Patch.select` by that array, on a spool too, where dascore's and the Python package's read it as a list.
 
 Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`, and `crates/dasrust/src/ids.rs::tests::text_is_spelled_as_dascore_reads_it_alike`.
 

@@ -187,7 +187,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: labels in the millions held as float32, as northings in metres, merge as they do in float64 (#120). A sample that two patches held came out twice, and a gap of a sample or two was closed, its labels moved by as much. The Python package does as dascore's.
 - Fixed: `Merge::length` plans windows over times given one by one in a time that grows with the samples alone, as in the Python package (#89).
 - An array of labels, `Query::Labels(Labels::Text(...))`, selects what its items match as patterns too, as `Query::In` does and as in DASCore after 1.0.0b1 (DASDAE/dascore#1950). An item of either that holds `*`, `?` or `[` selects the label it equals besides.
-- The `data_id` of a selection is another than before. A selection by a label, a pattern without `[!`, or a list of these has the one that DASCore gives after 1.0.0b1 for the same list (DASDAE/dascore#1950); an array on a spool has another than in DASCore, which reads it as a list there.
+- The `data_id` of a selection is another than before. A selection by a label, a pattern without `[!`, or a list of these has the one that DASCore gives after 1.0.0b1 for the same list (DASDAE/dascore#1950); an array on a spool has another than in Python, where a spool reads it as a list.
 - `Spool::select` refuses a range of numbers on a coordinate that every patch holds as text, as the Python package does. It gave an empty spool.
 - `same_coords` tells labels far from zero apart, as in DASCore after 1.0.0b1 (DASDAE/dascore#1985): floats are equal within less than half a step, whole numbers only exactly.
 

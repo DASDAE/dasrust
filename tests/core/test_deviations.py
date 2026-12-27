@@ -1410,6 +1410,28 @@ class TestPlanContents:
 
         assert [stated(dc) for dc in (dascore, dasrust)] == [None, [span]]
 
+    @pytest.mark.parametrize("patches", [1, 2])
+    def test_a_cut_of_thinned_samples(self, patches):
+        """
+        A cut of every third sample: dascore's contents state the window, and
+        the labels of patches it joins are spread between its ends.
+        """
+
+        def cut(dc):
+            parts = [
+                dc.Patch(x, coords={"x": x, "flag": ("x", x % 3)}, dims=("x",))
+                for x in np.split(np.arange(30.0), patches)
+            ]
+            merged = dc.spool(parts).select(flag=(0, 0)).chunk(x=None)
+            out = merged.cut(x=[[5, 19]])
+            ends = out.get_contents()[["x_min", "x_max"]].values.tolist()
+            return ends, out[0].get_array("x").tolist(), out[0].data.tolist()
+
+        held = [6, 9, 12, 15, 18]
+        spread = [5, 8.5, 12, 15.5, 19]
+        assert cut(dasrust) == ([[6, 18]], held, held)
+        assert cut(dascore) == ([[5, 19]], held if patches == 1 else spread, held)
+
     def test_windows_after_an_uneven_run(self):
         """
         Windows of a patch whose second run is uneven state the last label

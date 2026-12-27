@@ -24,7 +24,7 @@ use arrow_array::{Array, BooleanArray};
 use crate::catalog::pred::{CoordRange, Span, overlaps};
 use crate::relation::defs::{Bound, RunRow, Terms};
 use crate::relation::{CoordCol, Relation, text_at};
-use kept::{Cut, Kept};
+use kept::{Cut, Kept, Shared};
 
 pub use rebuild::{Window, indexed_coord, known, row_coord, stored_coord, stored_window};
 
@@ -199,28 +199,14 @@ fn apply(rel: &mut Relation, keep: &mut [bool], cuts: &[Vec<Cut<'_>>]) -> (Vec<b
     let n = rel.len();
     let (mut trimmed, mut emptied) = (vec![false; n], vec![false; n]);
     let mut left = Left::of(rel.coords.len());
-    // rows stating the same coordinates, as those of an archive mostly do of
-    // all but the time, keep the same of them
-    let mut seen: HashMap<_, (usize, Kept)> = HashMap::new();
+    let mut shared = Shared::of(rel);
     for i in 0..n {
         if !keep[i] || cuts[i].is_empty() {
             continue;
         }
         for (axis, on) in dimensions(rel, i, &cuts[i]) {
             let here = cuts[i].iter().filter(|x| on.contains(&x.column));
-            let here: Vec<Cut<'_>> = here.copied().collect();
-            let held = on.iter().map(|&c| (c, rel.coords[c].def.value(i)));
-            let by = here.iter().map(|x| (x.column, std::ptr::from_ref(x.sel)));
-            let key = (axis, held.collect::<Vec<_>>(), by.collect::<Vec<_>>());
-            let same = |(j, _): &&(usize, Kept)| on.iter().all(|&c| rel.coords[c].alike(i, *j));
-            let kept = match seen.get(&key).filter(same) {
-                Some((_, kept)) => kept.clone(),
-                None => {
-                    let kept = kept::kept(rel, i, axis, &on, &here);
-                    seen.insert(key, (i, kept.clone()));
-                    kept
-                }
-            };
+            let kept = shared.kept(i, axis, &on, &here.copied().collect::<Vec<_>>());
             trimmed[i] |= kept.trimmed;
             emptied[i] |= kept.empty;
             keep[i] &= !kept.gone;

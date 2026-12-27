@@ -6,6 +6,7 @@
 //! coordinate known by its ends alone cuts samples nothing here can name:
 //! it narrows those ends, and nothing after it counts from either end.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::Sel;
@@ -41,6 +42,54 @@ pub struct Kept {
     /// None stays, and whether a range left none or met none.
     pub empty: bool,
     pub gone: bool,
+}
+
+/// What rows keep along a dimension, made once for those that share the
+/// definitions of all their coordinates on it, as the files of an archive
+/// mostly do but along the time.
+pub struct Shared<'a> {
+    rel: &'a Relation,
+    /// How many rows hold each definition.
+    holders: Vec<usize>,
+    /// What the first of them keeps, by the dimension, the columns with their
+    /// definitions, and the parts of the selections.
+    first: HashMap<Alike<'a>, (usize, Kept)>,
+}
+
+type Alike<'a> = (&'a str, Vec<(usize, u32)>, Vec<(usize, *const Sel)>);
+
+impl<'a> Shared<'a> {
+    pub fn of(rel: &'a Relation) -> Shared<'a> {
+        let mut holders = vec![0; rel.defs.items.len()];
+        for code in rel.coords.iter().flat_map(|c| c.def.iter().flatten()) {
+            holders[code as usize] += 1;
+        }
+        Shared {
+            rel,
+            holders,
+            first: HashMap::new(),
+        }
+    }
+
+    /// `kept` of row `i`.
+    pub fn kept(&mut self, i: usize, axis: &'a str, on: &[usize], cuts: &[Cut<'_>]) -> Kept {
+        let rel = self.rel;
+        let held = on.iter().map(|&c| (c, rel.coords[c].def.value(i)));
+        if held
+            .clone()
+            .any(|(_, code)| self.holders[code as usize] == 1)
+        {
+            return kept(rel, i, axis, on, cuts);
+        }
+        let by = cuts.iter().map(|x| (x.column, std::ptr::from_ref(x.sel)));
+        let first = self.first.entry((axis, held.collect(), by.collect()));
+        let (j, one) = first.or_insert_with(|| (i, kept(rel, i, axis, on, cuts)));
+        // a row may state a part of what its definition tells
+        match on.iter().all(|&c| rel.coords[c].alike(i, *j)) {
+            true => one.clone(),
+            false => kept(rel, i, axis, on, cuts),
+        }
+    }
 }
 
 /// A coordinate's samples from `start` to `stop`: itself, where those are

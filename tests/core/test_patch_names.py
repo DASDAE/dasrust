@@ -18,7 +18,7 @@ def _files(dc, folder):
     """The spool of three files of 4 s, the first two abutting."""
     folder.mkdir(parents=True)
     for k, start in enumerate([0, 4, 60]):
-        time = T0 + start * SECOND + np.arange(40) * SECOND / 10
+        time = T0 + start * SECOND + np.arange(40) * np.timedelta64(100, "ms")
         coords = {"distance": np.arange(6.0), "time": time}
         data = np.arange(240.0).reshape(6, 40) + k
         patch = dc.Patch(data=data, coords=coords, dims=("distance", "time"))

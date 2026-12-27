@@ -234,7 +234,17 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
     let threshold: Vec<f64> = (0..n)
         .map(|i| behind[i] + nan_to_num((1.0 - max_shift) * seam_step[i] - prec[i]))
         .collect();
-    let labelled = lat.own_label_at(&threshold, &order, &forward, &first, &own_o, true, true)?;
+    // each row's first own label at or past an offset from its first; the
+    // last one, computed, may round to past the one recorded
+    let label_past = |offset: &[f64]| -> Result<Vec<T>> {
+        let labels = lat.own_label_at(offset, &order, &forward, &first, &own_o, true, true)?;
+        let near = |i: usize, x: T| x.minus(last[i]).f().abs() < own_o[i] / 2.0;
+        let held = labels.into_iter().enumerate();
+        Ok(held
+            .map(|(i, x)| if near(i, x) { last[i] } else { x })
+            .collect())
+    };
+    let labelled = label_past(&threshold)?;
     let eff: Vec<T> = (0..n)
         .map(|i| {
             if threshold[i] <= 0.0 {
@@ -247,13 +257,13 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
     let past: Vec<f64> = (0..n)
         .map(|i| behind[i] + if ticks { 1.0 } else { prec[i] })
         .collect();
-    let beyond = lat.own_label_at(&past, &order, &forward, &first, &own_o, true, true)?;
+    let beyond = label_past(&past)?;
     // where a row that `max_drift` alone parts starts
     let twice: Vec<f64> = (0..n)
         .map(|i| behind[i] + nan_to_num(max_shift * seam_step[i] + prec[i]))
         .collect();
     let apart = match max_drift {
-        Some(_) => lat.own_label_at(&twice, &order, &forward, &first, &own_o, true, true)?,
+        Some(_) => label_past(&twice)?,
         None => vec![],
     };
     let mut out_stretch = vec![0i64; n];
@@ -312,7 +322,8 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
             fresh
         };
         lo.push(low);
-        keep[i] = low <= last[i];
+        // a row only reaching the furthest label again adds nothing to it
+        keep[i] = low <= last[i] && (head[i] || last[i] > reach[i]);
         let opens = head[i] || (!joins && keep[i]);
         if opens {
             stretch += 1;

@@ -1406,15 +1406,14 @@ fn windows_of_single_samples_run_down_their_grid() {
     let windows = joined.clone().length(2.0).overlap(1.0);
     let cut = [[5.0, 4.0], [4.0, 3.0], [3.0, 2.0], [2.0, 1.0]].map(|x| down(&x));
     assert_eq!(held(&windows), cut);
-    // the first member, whose attrs are kept, is the top one where none
-    // states a step; where some do, the lowest one, as dascore's
+    // the first member, whose attrs are kept, is the topmost
     let first = |options: &Merge| -> Vec<Value> {
         let merged = spool.merge_with("distance", options).unwrap();
         let top = |p: Result<Patch>| p.unwrap().attrs().get("top").unwrap().clone();
         merged.iter().map(top).collect()
     };
-    assert_eq!(first(&joined), ["M1"].map(Value::from));
-    assert_eq!(first(&windows), ["M5", "M5", "M2", "M2"].map(Value::from));
+    assert_eq!(first(&joined), ["M5"].map(Value::from));
+    assert_eq!(first(&windows), ["M5", "M5", "M5", "M2"].map(Value::from));
 }
 
 /// Text is refused as the planner refuses it, not cut by its labels.

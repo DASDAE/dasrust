@@ -190,7 +190,11 @@ fn trimmed_to_windows(
         ..rel.clone()
     };
     let mut rows = bare.take(&members.iter().map(|f| f.row).collect::<Vec<_>>());
-    whole(&mut rows, dim, members);
+    // a selection that cut the dimension first cut its riders with it: they
+    // are what the row's own ends hold, not the source's
+    if !trimmed.contains(dim) {
+        whole(&mut rows, dim, members);
+    }
     Some(windowed(rows, dim, &windows, trimmed))
 }
 

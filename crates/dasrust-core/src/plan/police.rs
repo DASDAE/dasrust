@@ -8,7 +8,7 @@ use super::cells::{self, Key, factorized};
 use super::output::Conflict;
 use crate::err;
 use crate::error::Result;
-use crate::relation::{Bounds, Relation};
+use crate::relation::Relation;
 
 /// The refusal of a conflict, by the dimension and the column in conflict.
 pub const CONFLICT: &str = "Cannot merge on dim {} because {} holds conflicting values. \
@@ -64,14 +64,9 @@ pub fn partition_codes(
     if unknown.is_empty() || unknown.len() == keys.len() {
         return factorized(keys);
     }
-    // an empty text is stated, though it groups with a missing one
-    let empty = |k: usize| {
-        let mut ends = rel.coords_named(name).map(|c| &c.lo);
-        ends.any(|lo| matches!(lo, Bounds::Str(a) if a.is_valid(positions[k])))
-    };
     let mut stated: HashMap<usize, &Key> = HashMap::new();
     for (k, key) in keys.iter().enumerate() {
-        if **key != Key::Missing || empty(k) {
+        if **key != Key::Missing {
             stated.entry(row_part[k]).or_insert(key);
         }
     }

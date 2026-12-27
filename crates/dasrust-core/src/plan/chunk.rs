@@ -151,8 +151,9 @@ pub fn plan(
     let present = framing::present(rel);
     let policed = police::policed(columns, name);
     let along = (name, args.origins);
-    let usable = (args.raise_missing, "chunk dimension", "chunking");
-    let (read, parts) = framing::by_kind(rel, &present, along, host, usable)?;
+    let what = "Patches are chunked along";
+    let usable = (args.raise_missing, "chunk dimension", "chunking", what);
+    let (read, parts) = framing::by_kind(rel, &present, along, &group, host, usable)?;
     let mut at = Planning {
         group: &group,
         policed: &policed,
@@ -452,11 +453,10 @@ fn plan_as<T: Label>(
         };
         let members: Vec<usize> = own.iter().map(|&m| planned.m_row[m]).collect();
         let float = float_of(stretch.as_ref(), &members, &planner.rows.recorded);
-        // a descending output loads its members from the top down
-        let descending = !members.is_empty()
-            && members
-                .iter()
-                .all(|&k| !adopted[k] && planner.rows.step[k].is_some_and(|s| s.as_f64() < 0.0));
+        // a descending output loads its members from the top down, single
+        // samples by the step they adopt
+        let falls = |&k: &usize| planner.rows.step[k].is_some_and(|s| s.as_f64() < 0.0);
+        let descending = !members.is_empty() && members.iter().all(falls);
         let head = if descending {
             members.last()
         } else {
@@ -527,6 +527,9 @@ fn plan_as<T: Label>(
     }
     whole_sizes(&mut out, rel);
     out.warnings.extend(clamped(&out.sizes, name));
+    if !out.tolerance_spread {
+        out.warnings.extend(moved(&out.members));
+    }
     Ok(out)
 }
 
@@ -775,6 +778,21 @@ fn clamped(sizes: &[Size], name: &str) -> Option<Warning> {
             clamped
         ),
         args: vec![Arg::Input(0)],
+    })
+}
+
+/// The warning that a stretch's grid moved a member's labels by more than a
+/// step, stating the largest move.
+fn moved(members: &[Member]) -> Option<Warning> {
+    let shifts = members.iter().filter_map(|m| m.record.as_ref());
+    let most = shifts.map(|r| r.shift).fold(0.0, f64::max);
+    (most > 1.0).then(|| Warning {
+        category: Category::User,
+        template: "Joining moved labels by up to {:.3g} steps; each stretch of patches is \
+                   spread over one grid. Use dc.config_context(sampling_group_tolerance=...) \
+                   to keep patches of other rates apart."
+            .into(),
+        args: vec![most.into()],
     })
 }
 

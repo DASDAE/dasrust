@@ -154,6 +154,12 @@ fn exact_dtype(range: &Range) -> Result<Option<DType>> {
         Some(Step::Num(n)) if integer(n) => n,
         Some(Step::Num(_)) => return Ok(None),
     };
+    // labels keep the dtype of a numpy integer, which need not hold the step
+    let tick = match (anchor, tick) {
+        (Num::Int(..), Num::Int(_, kind)) => Num::Int(0, kind),
+        (Num::Int(..), Num::PyInt(_)) => Num::PyInt(0),
+        _ => tick,
+    };
     Ok(Some((anchor + tick)?.dtype()))
 }
 
@@ -196,6 +202,12 @@ fn exact_run(range: &Range, dtype: &DType) -> Result<ExactGrid> {
     };
     if den < 1 {
         return Err(Error::coord("step_denominator must be positive."));
+    }
+    // it has no opposite, which the arithmetic of steps takes
+    if num == i128::MIN {
+        let origin = start_tick.or(stop_tick).unwrap_or(0);
+        let refused = past_range(count.unwrap_or(1), num, den, origin, &dtype.to_string());
+        return Err(refused.validated());
     }
     if 0 < num.abs() && num.abs() < den {
         return Err(Error::coord(
@@ -1330,6 +1342,22 @@ mod tests {
         );
         assert_eq!(decimal_product(7, 3), "21");
     }
+
+    #[test]
+    fn a_step_of_the_least_i128_is_refused() {
+        let made = |step, stop, shape: Option<usize>| {
+            let start = Some(Num::Int(1, IntTy::I8));
+            let shape = shape.map(|n| vec![n]);
+            exact_run(&Range::new(start, stop, Some(step), shape), &DType::I64)
+        };
+        let least = || Step::Num(Num::PyInt(i128::MIN));
+        let stop = || Some(Num::PyInt(0));
+        let next = Step::Num(Num::PyInt(i128::MIN + 1));
+        assert!(made(next, None, Some(1)).is_ok());
+        assert!(made(least(), None, Some(1)).is_err());
+        assert!(made(least(), None, Some(2)).is_err());
+        assert!(made(least(), stop(), None).is_err());
+    }
     use crate::values::exact::floor_div;
 
     fn store(column: Column) -> Arc<Store> {
@@ -1472,6 +1500,13 @@ mod tests {
         let range = Range::new(int(i64::MAX.into()), None, one, Some(vec![1]));
         let unsigned = DType::Int(IntTy::U64);
         assert_eq!(exact_dtype(&range).unwrap(), Some(unsigned));
+        // a numpy integer's own dtype, which need not hold the step
+        for (start, step) in [(19, -1), (255, -5), (0, 300)] {
+            let step = Some(Step::Num(Num::PyInt(step)));
+            let start = Some(Num::Int(start, IntTy::U8));
+            let range = Range::new(start, None, step, Some(vec![2]));
+            assert_eq!(exact_dtype(&range).unwrap(), Some(DType::Int(IntTy::U8)));
+        }
         // an int span the count does not divide is a float range
         let range = Range::new(int(0), int(10), None, Some(vec![3]));
         assert!(matches!(

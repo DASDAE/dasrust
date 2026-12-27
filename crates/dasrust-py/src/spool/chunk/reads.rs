@@ -221,15 +221,17 @@ fn part_cut(
     Ok(cut || made_cut(py, part, name)?)
 }
 
-/// Coordinates snapped as a `snap_coords` view snaps its rows' patches: the
-/// names it gives (every dimension where none) the coordinates hold, its
+/// Coordinates snapped as a `snap_coords` view snaps its rows' patches, its
 /// warnings left to the load.
 fn snapped<'py>(
     py: Python<'py>,
     snap: &Bound<'py, PyTuple>,
     coords: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    python!(py, "dasrust.core._members", "snapped")?.call1((snap, coords))
+    let Some(names) = super::super::snap::names(snap, &coords.getattr("dims")?)? else {
+        return Ok(coords);
+    };
+    python!(py, "dasrust.core._members", "snapped")?.call1((coords, names, snap.get_item(1)?))
 }
 
 /// Whether a plan's outputs are recovered projected to `projection`: its

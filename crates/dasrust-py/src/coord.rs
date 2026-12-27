@@ -1205,12 +1205,7 @@ impl Coord {
             return Coord::generic(slf, "approx_equal", other);
         };
         let other = &other.get().inner;
-        let (out, numpy) = Coord::call(slf, |c| query::approx_equal(c, other))?;
-        if numpy {
-            num_out(py, Num::Bool(out))
-        } else {
-            obj(py, out)
-        }
+        obj(py, Coord::call(slf, |c| query::approx_equal(c, other))?)
     }
 
     /// A frame of the coordinate's discontinuities.

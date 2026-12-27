@@ -99,6 +99,12 @@ Cell edges moved with their labels past uint64 (`x = [0, 5]`, edges `x - 1` and 
 
 Tests: `tests/core/test_deviations.py::TestPast64Bits`.
 
+### Dates do not align with whole numbers or durations
+
+`align_to` between a coordinate of dates and one of integers, booleans or durations, and an operator on two patches with such dimensions, raises `TypeError` at any length. dascore finds the shared labels with `np.isin`, which refuses these dtypes for long coordinates but compares them for short ones: 1,000 dates and 100 integers raise numpy's `TypeError`, two of each share no label, so an operator raises `PatchCoordinateError`.
+
+Tests: `tests/core/test_matched_labels.py::TestAlign::test_dates_and_whole_numbers`.
+
 ## Units
 
 ### A rounded exponent is spelled in the units' own order

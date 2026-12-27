@@ -11,7 +11,7 @@ use dasrust_core::plan::output::Conflict;
 use dasrust_core::values::ids::folded;
 use dasrust_core::values::text::py_list;
 
-use crate::attrs::{Attrs, COMPLEX, Value, base_attrs};
+use crate::attrs::{Attrs, REAL_AFTER, Value, base_attrs};
 use crate::error::Result;
 use crate::ids;
 use crate::patch::{Patch, null, values_equal};
@@ -90,8 +90,8 @@ pub(crate) fn settled(
             kept.push((name, v.clone()));
         }
     }
-    if members.iter().any(|a| a.get(COMPLEX).is_some()) {
-        kept.push((COMPLEX, Value::from(true)));
+    if (members.iter()).any(|a| a.get(REAL_AFTER) == Some(&Value::Null)) {
+        kept.push((REAL_AFTER, Value::Null));
     }
     kept.push(("origin_id", Value::from(origin(members))));
     kept.push(("data_id", Value::from(data(members, id))));

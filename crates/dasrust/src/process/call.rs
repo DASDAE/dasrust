@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn a_default_is_shown_and_not_identified() {
         let call = |zerophase| {
-            Call::new("pass_filter", "1.2")
+            Call::new("pass_filter", "1.3")
                 .given("time", Arg::Tuple(vec![Arg::Null, Arg::Int(10)]))
                 .option("zerophase", zerophase, true)
         };
@@ -190,7 +190,7 @@ mod tests {
             call(true).line(),
             "pass_filter(time='(None,10)',zerophase='True')"
         );
-        let plain = Call::new("pass_filter", "1.2")
+        let plain = Call::new("pass_filter", "1.3")
             .given("time", Arg::Tuple(vec![Arg::Null, Arg::Int(10)]));
         assert_eq!(call(true).operation(), plain.operation());
         assert_ne!(call(false).operation(), plain.operation());

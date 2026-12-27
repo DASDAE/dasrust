@@ -111,7 +111,7 @@ impl Patch {
             coords = regridded(coords, dim)?;
         }
         let filter = |of: &Decimate| of.filter.map_or(Arg::Null, |f| f.name().into());
-        let call = Call::new("decimate", "1.0")
+        let call = Call::new("decimate", "1.1")
             .given(dim, Arg::Int(step))
             .option("filter_type", filter(options), filter(&Decimate::default()))
             .option("copy", true, true);

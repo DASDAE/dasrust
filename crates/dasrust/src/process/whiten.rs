@@ -16,7 +16,7 @@ use super::call::{Arg, Call};
 use super::grown::extended;
 use super::interpolate::numbers;
 use super::rate::even;
-use super::spectrum::{forward, frequencies, restored, spectral, steps};
+use super::spectrum::{forward, frequencies, real_again, restored, spectral, steps, unused};
 use super::units::with_units;
 use super::{PLACED, by_float, refused, roomy, working};
 use crate::data::{Data, dtype_of};
@@ -97,6 +97,7 @@ impl Patch {
             let message = format!("whiten cannot transform {dim}; the dimension is empty.");
             return Err(refused(Kind::Coord, message));
         }
+        unused(held, dim, &made)?;
         even(held, dim, "whiten")?;
         // the coordinates and units dascore's transform and its inverse leave
         let (size, dims) = (fast_length(n), [dim.to_string()]);
@@ -107,6 +108,7 @@ impl Patch {
         let spectrum = spectral(held, &dims, &[labels], &step, Some(&dims[0]), true)?;
         let coords = restored(&spectrum, std::slice::from_ref(&made), Some(&made))?.0;
         let mut attrs = self.attrs_along(dims.iter(), false)?;
+        attrs = real_again(attrs, self);
         if let Some(units) = &hertz.units {
             attrs = with_units(&attrs, false, &[units])?;
         }
@@ -126,7 +128,7 @@ impl Patch {
         roomy(self.shape(), 1, working(traces, n, size))?;
         let shown = |x: Option<f64>| x.map_or(Arg::Null, |x| Arg::Amount(x.into()));
         let corners = |band: &Vec<f64>| Arg::Tuple(band.iter().map(|&x| shown(Some(x))).collect());
-        let call = Call::new("whiten", "1.2")
+        let call = Call::new("whiten", "1.3")
             .given(dim, options.band.as_ref().map_or(Arg::Null, corners))
             .option("smooth_size", shown(options.smooth_size), Arg::Null)
             .option("water_level", shown(options.water_level), Arg::Null);

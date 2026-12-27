@@ -180,6 +180,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - The refusals of `Spool::merge` and `concatenate` name the options of `Merge` and `Concatenate`, where they named arguments that only Python has, as `keep_partial=True`. Where patches disagree, the refusal also lists what to group by to merge them apart. Where they hold data in several units, it names the units: the option it advised was no help there.
 - Fixed: labels in the millions held as float32, as northings in metres, merge as they do in float64 (#120). A sample that two patches held came out twice, and a gap of a sample or two was closed, its labels moved by as much. The Python package does as dascore's.
 - Fixed: `Merge::length` plans windows over times given one by one in a time that grows with the samples alone, as in the Python package (#89).
+- Fixed: a directory opened by several threads at once is never taken for one that cannot be written. Two that probed it in the same nanosecond got in each other's way, and one put its index in the user's cache.
 
 ## [0.0.1] - 2026-12-19
 

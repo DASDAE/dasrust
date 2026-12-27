@@ -98,6 +98,7 @@ pub fn source<'py>(
             let d = &rel.rows.dtype;
             let dtype = d.is_valid(i).then(|| d.value(i));
             let patch = super::chunk::load_output(py, planned, output, dtype, hints)?;
+            let patch = as_planned(patch)?;
             // a cut's outputs, and a plan's over them, state what their rows do
             let stamped = planned.stamped(py);
             if stamped.is_empty() {
@@ -130,6 +131,20 @@ pub fn source<'py>(
             read(py, s, dir, rel, i, hints.unwrap_or(&none))
         }
     }
+}
+
+/// A plan's output, whose source says that a plan made it: its file's name
+/// is not its own (`PlanResolver.resolve`).
+fn as_planned(patch: Bound<'_, PyAny>) -> PyResult<Bound<'_, PyAny>> {
+    let py = patch.py();
+    let source = patch.getattr("_source")?;
+    if source.is_none() || source.getattr("planned")?.is_truthy()? {
+        return Ok(patch);
+    }
+    let marked = [("planned", true)].into_py_dict(py)?;
+    let source = python!(py, "dataclasses", "replace")?.call((source,), Some(&marked))?;
+    let kwargs = [("source", source)].into_py_dict(py)?;
+    patch.call_method("update", (), Some(&kwargs))
 }
 
 /// The value of a stamped attr row `i` states: a cut's number as an

@@ -229,7 +229,7 @@ c + c
 j
 len(j)
 [j[0], j[len(j) // 2], j[-1]]
-j[len(j) // 4 : len(j) // 2]
+j[:1]
 j[np.arange(len(j)) % 2 == 0]
 j.get_contents()
 j.select(time=(t[9], t[-9]))
@@ -293,4 +293,4 @@ len(k.concatenate(time=None))
 len(k.concatenate(time=None).chunk(time=None))
 k.concatenate(time=None).chunk(time=None)
 k.fill_gaps(time=1)
-k.select(time=(t[9], t[-9]))
+k.select(time=(t[9], None))

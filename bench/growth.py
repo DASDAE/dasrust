@@ -184,14 +184,15 @@ def measured(row: tuple, lib: str, n: int, work: Path) -> dict:
     command += ["-p", "MemorySwapMax=0", sys.executable, __file__, "worker"]
     spec = json.dumps([lib, *row, n, str(work)])
     errors = tempfile.TemporaryFile("w+")  # a pipe would fill up with warnings
-    out = subprocess.PIPE
-    run = subprocess.Popen([*command, spec], stdout=out, stderr=errors, text=True)
-    line, limit = "", 10 * LIMIT_S
+    # unbuffered, as `select` sees only what is not read yet
+    out = {"stdout": subprocess.PIPE, "stderr": errors, "bufsize": 0}
+    run = subprocess.Popen([*command, spec], **out)
+    line, limit = b"", 10 * LIMIT_S
     while select.select([run.stdout], [], [], limit)[0]:
         if not (read := run.stdout.readline()):
             break
         # a call has the limit, making its input ten times that
-        line, limit = read, LIMIT_S * (1 if read == "start\n" else 10)
+        line, limit = read, LIMIT_S * (1 if read == b"start\n" else 10)
     else:
         run.kill()
         run.wait()
@@ -222,14 +223,15 @@ def run(work: Path, text: str, jobs: int) -> None:
             RESULTS.write_text(json.dumps(found, indent=1))
         print(kind, call, json.dumps(by), flush=True)
 
+    chosen = [x for x in ROWS if text in x[1]]
+    names = {(kind, x) for kind, c in chosen for x in compile(c, "", "eval").co_names}
     # the folders are made by one worker each, before several read them
-    for kind in {kind for kind, call in ROWS if text in call and kind != "PATCH"}:
+    for kind in {kind for kind, name in names if name in ("f", "folder")}:
         for lib in LIBRARIES:
             for n in SIZES[kind]:
                 made = measured((kind, "len(f)"), lib, n, work)
                 if "error" in made:
                     sys.exit(f"no folder of {n} for {lib}: {made['error']}")
-    chosen = [x for x in ROWS if text in x[1]]
     with ThreadPoolExecutor(jobs) as pool:
         list(pool.map(lambda x: row(*x), chosen))
 
@@ -237,7 +239,9 @@ def run(work: Path, text: str, jobs: int) -> None:
 def report() -> None:
     """Print the rows that are slower, that grow too fast, and that stopped."""
     slower, growing, stopped, bad = [], [], [], set()
-    found = json.loads(RESULTS.read_text())
+    kept = json.loads(RESULTS.read_text())
+    names = [f"{kind} | {call}" for kind, call in ROWS]
+    found = {name: kept[name] for name in names if name in kept}
     for name, by in found.items():
         sizes = SIZES[name.split(" | ")[0]]
         runs = {x: [by.get(f"{x} {n}", {}) for n in sizes] for x in LIBRARIES}

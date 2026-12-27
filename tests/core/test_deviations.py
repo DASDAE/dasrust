@@ -1284,6 +1284,23 @@ class TestPlanContents:
         assert lows(dasrust) == [riders(3)]
         assert pd.isnull(lows(dascore)).all()
 
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    def test_a_cut_of_float32_labels(self, dtype):
+        """Dascore leaves out a sample whose label single precision rounds."""
+        x = (np.arange(18) * 0.35).astype(dtype)
+        held = {}
+        for dc in (dascore, dasrust):
+            patches = [
+                dc.Patch(np.zeros(len(part)), coords={"x": part}, dims=("x",))
+                for part in (x[:8], x[7:])
+            ]
+            spool = dc.spool(patches)
+            (whole,) = spool.chunk(x=None).select(x=(1.2, 4.4))
+            assert whole.shape == (9,)
+            held[dc] = [p.shape[0] for p in spool.cut(x=[[1.2, 4.4]])]
+        assert held[dasrust] == [9]
+        assert held[dascore] == ([4, 4] if dtype == "float32" else [9])
+
 
 class TestIndexWrites:
     """An update of an index that cannot be written."""

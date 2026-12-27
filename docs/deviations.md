@@ -789,6 +789,12 @@ dascore's contents of a filled spool count no sample of a patch that holds one, 
 
 Test: `tests/core/test_deviations.py::TestPlanContents::test_a_patch_of_one_sample_of_a_fill`.
 
+### A cut keeps a sample whose single-precision label is rounded
+
+Labels of 0.35 times whole numbers, held as float32 in two patches that share a sample, are joined by dascore's `chunk` with every sample, but its `cut(x=[[1.2, 4.4]])` splits the piece where they meet and leaves out the sample at 2.8. dasrust gives one piece of nine samples, as both do for float64 and for a selection of the joined patch.
+
+Test: `tests/core/test_deviations.py::TestPlanContents::test_a_cut_of_float32_labels`.
+
 ### Explicit windows' pieces are planned once
 
 dascore's `select` with explicit windows plans its pieces whenever they are first asked for after the source catalog changed, and anew for each view of them (a selection, a sort, a position): a spool of a directory updated after the `select` shows pieces of the new files too, and each view's `source_path` names a plan of its own. dasrust plans the pieces as `select` is called, as it plans a fill, keeping any failure until they are first asked for: an update after the `select` is not seen, and views share the pieces' plan. Following dascore would mean a plan source that re-plans on every change of its parent, which dasrust's plans have nowhere else.

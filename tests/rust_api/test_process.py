@@ -3035,6 +3035,16 @@ class TestAsDascore:
             theirs = python.value.attrs.model_dump().keys()
             assert DFT_NOTES & rust.value["attrs"].keys() == DFT_NOTES & theirs
 
+    def test_the_slope_of_one_sample(self):
+        """Is refused in words, where dascore passes on NumPy's IndexError
+        (docs/deviations.md).
+        """
+        patch = _patch((3, 1)).update_coords(time=np.array([5.0]))
+        with pytest.raises(ValueError, match="time has 1 samples"):
+            RUST.differentiate(patch, "time")
+        with pytest.raises(IndexError):
+            patch.differentiate("time")
+
     def test_lags_along_falling_times(self):
         """Are those along rising ones."""
         falling = PATCHES["falling"]

@@ -575,6 +575,12 @@ Test: `tests/rust_api/test_process.py::TestResample::test_coordinates`.
 
 Test: `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
+### `differentiate` says that one sample is too few
+
+Along a single sample without a step the Rust API raises a `ValueError` that names the dimension and the samples needed. dascore passes on NumPy's `IndexError`; where the sample states a step it raises a `ValueError` too.
+
+Test: `tests/rust_api/test_process.py::TestAsDascore::test_the_slope_of_one_sample`.
+
 ### A lag of zero is labelled zero
 
 The frequencies of a two-sided spectrum, and the lags of `correlate`, are whole numbers of spacings from zero in the Rust API. dascore counts them up from the lowest. Its frequencies and its lags of times have their zero all the same; its lags along numbers may miss it by a rounding error, as those of 36 in 200 steps tried do. The labels are within 3e-10 of a spacing of dascore's, and their ids are others. The lags of float32 labels are a float64 step apart, where dascore's step is in float32, which puts its labels off by up to 1e-6 of a step.

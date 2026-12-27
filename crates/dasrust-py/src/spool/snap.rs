@@ -95,8 +95,11 @@ pub fn spool_snap_coords<'py>(
         // the steps are read as floats, which refuses a column of objects
         // holding times
         let stating = snapping::stating(&rows, dim);
-        let steps = frame.get_item(&column)?.getattr("iloc")?;
-        let steps = (steps.get_item(stating.clone())?).call_method0("infer_objects")?;
+        let mut steps = frame.get_item(&column)?;
+        if stating.len() < rows.len() {
+            steps = steps.getattr("iloc")?.get_item(stating.clone())?;
+            steps = steps.call_method0("infer_objects")?;
+        }
         if steps.getattr("dtype")?.str()?.to_str()? == "object" {
             python!(py, "dascore.utils.time", "to_float")?
                 .call1((steps.call_method0("to_numpy")?,))?;

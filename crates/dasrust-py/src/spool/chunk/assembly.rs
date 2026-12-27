@@ -212,7 +212,8 @@ pub(super) fn output_coord<'py>(
         };
         managers.push(coords);
     }
-    if planned.plan.descends(output) {
+    // a concatenation keeps its members as they come
+    if planned.plan.mode == Mode::Chunk && planned.plan.descends(output) {
         let order = planned.plan.order(output);
         managers = order.iter().map(|&k| managers[k].clone()).collect();
     }

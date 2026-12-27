@@ -273,6 +273,16 @@ class TestText:
         both(made)
 
 
+KINDS = {
+    "integers": np.array([0, 1, 3]),
+    "falling int32": np.array([9, 8, 6], "int32"),
+    "floats": np.array([0, 1.1, 2, 3]),
+    "times": T0 + np.array([0, 1, 3, 4]) * SECOND,
+    "microseconds": (T0 + np.array([0, 1, 3]) * SECOND).astype("M8[us]"),
+    "durations": np.array([0, 1, 3]) * SECOND,
+}
+
+
 class TestSnaps:
     """`snap_coords` of a spool whose patches hold several dimensions."""
 
@@ -294,14 +304,45 @@ class TestSnaps:
 
         both(snapped)
 
-    def test_numbers_and_times(self):
-        """A dimension held as numbers and as times is snapped in each kind."""
+    @pytest.mark.parametrize("second", KINDS)
+    @pytest.mark.parametrize("first", KINDS)
+    def test_kinds_of_labels(self, first, second):
+        """Patches of two kinds of labels are each snapped in their own."""
+
+        def snapped(dc):
+            patches = [_line(dc, KINDS[first]), _line(dc, KINDS[second])]
+            return _seen(dc.spool(patches).snap_coords("x", reverse=True))
+
+        found = both(snapped)
+        assert found.error is None
+        for patch, kind in zip(found.value[1], (first, second), strict=True):
+            step = np.diff(patch.get_array("x").astype(float))
+            assert len(step) == len(KINDS[kind]) - 1 and (step < 0).all()
+
+    def test_steps_of_two_kinds(self):
+        """Steps of numbers beside steps of times are refused."""
 
         def snapped(dc):
             patches = [_line(dc, FIVE), _line(dc, T0 + np.arange(4) * SECOND)]
             return len(dc.spool(patches).snap_coords("x", reverse=True))
 
-        both(snapped)
+        assert isinstance(both(snapped).error, TypeError)
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize("second", [(4, 3), (3, 4), (9, 7, 6)])
+    def test_a_concatenation_keeps_its_order(self, second, reverse):
+        """One of patches that run both ways states what a selection leaves of
+        it, and the next selection keeps it.
+        """
+
+        def snapped(dc):
+            labels = [1.0, 2.0], second, [12.0, 10.5, 10.0]
+            spool = dc.spool([_line(dc, np.array(x, float)) for x in labels])
+            joined = spool.concatenate(x=None).select(x=(0, 2), samples=True)
+            joined = joined.snap_coords("x", reverse=reverse)
+            return _seen(joined), _seen(joined.select(x=(1, 2)))
+
+        assert len(both(snapped).value[1][1]) == 1
 
     def test_a_coordinate_of_that_name(self):
         """One along another dimension is left as it is, its samples too."""

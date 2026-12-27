@@ -222,6 +222,18 @@ class TestPartlyHeld:
 
         both(run)
 
+    @pytest.mark.parametrize("y", [[True, False], [False, True]])
+    def test_a_mask(self, y):
+        """Two bools are a mask of samples, no range, and refused."""
+
+        def run(dc):
+            patch, out = dc.examples.inventory_patch_pair()
+            size = patch.coords.shape[patch.dims.index("distance")]
+            text = patch.update_coords(y=("distance", ["north"] * size))
+            return seen(dc.spool([text, patch]).attach_inventory(out).select(y=y))
+
+        assert both(run).error is not None
+
     def test_after_a_cut(self):
         """A rider a cut left unknown is read before the rows are judged."""
         both(

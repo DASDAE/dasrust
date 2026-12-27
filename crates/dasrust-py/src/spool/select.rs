@@ -18,7 +18,7 @@ use dasrust_core::relation::{Family, Kind};
 use dasrust_core::values::glob::Glob;
 use dasrust_core::values::text::py_list;
 use pyo3::prelude::*;
-use pyo3::types::{PyCFunction, PyDict, PyFloat, PyList, PySet, PyString, PyTuple};
+use pyo3::types::{PyCFunction, PyDict, PyFloat, PySet, PyString, PyTuple};
 
 use super::labels::names_labels;
 use super::report::{convert, convertible};
@@ -102,6 +102,24 @@ impl Names {
     fn texts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
         let text = self.meta.coords.iter().filter(|c| &*c.kind == "str");
         PySet::new(py, text.map(|c| &*c.name))
+    }
+
+    /// A text coordinate's selector as `select` reads it, a list of two
+    /// numbers as a range; refused where `select` refuses it.
+    pub(super) fn coord_query<'py>(
+        name: &Bound<'py, PyAny>,
+        value: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = name.py();
+        let (one, asked) = (PyDict::new(py), PyDict::new(py));
+        one.set_item(name, value)?;
+        asked.set_item("_coords", one)?;
+        let labels = PyCFunction::new_closure(py, None, None, |_, _| true)?;
+        let known = (PySet::empty(py)?, PySet::new(py, [name])?, labels);
+        python!(py, "dasrust._borrowed", "resolve_query")?
+            .call(known, Some(&asked))?
+            .getattr("coords")?
+            .get_item(name)
     }
 
     /// Whether every patch that holds a coordinate holds it as text.
@@ -193,11 +211,9 @@ fn no_offsets(py: Python<'_>, name: &str, operation: &str) -> PyErr {
 }
 
 /// Whether a selector is a range of anything but text (`number_ranges`); one
-/// of text filters rows, and is refused as they load. A list of two is one
-/// too, as `resolve_query` reads it.
+/// of text filters rows, and is refused as they load.
 pub(super) fn number_range(value: &Bound<'_, PyAny>) -> PyResult<bool> {
-    let listed = value.is_instance_of::<PyList>() && value.len()? == 2;
-    if !(listed || is_range(value)?) {
+    if !is_range(value)? {
         return Ok(false);
     }
     let mut ends = value.try_iter()?;

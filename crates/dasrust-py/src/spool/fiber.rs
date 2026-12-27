@@ -337,7 +337,7 @@ pub fn partly_selected<'py>(
         return channels(spool, &one, false, None);
     }
     let ids = rel.rows.patch_row.values();
-    if Names::of(py, s.get())?.is_text(&key) && number_range(value)? {
+    if Names::of(py, s.get())?.is_text(&key) && number_range(&Names::coord_query(name, value)?)? {
         // text holds no number, so only the inventory can answer
         let held = restricted(spool, ids, &lacking)?;
         return channels(&held, &one, false, None);

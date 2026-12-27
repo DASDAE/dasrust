@@ -1276,24 +1276,6 @@ def _resampled_to(patch, made):
     return functools.partial(_same_resampled, bound=3e-4, single=3e-4)
 
 
-def _turned(patch, made):
-    """Whether dascore turns the sign of what it made of a patch: the spectrum
-    along an odd number of falling dimensions, or its inverse.
-    """
-    turned = False
-    for name in {*patch.dims} ^ {*made.dims}:
-        if name.startswith("ft_"):
-            samples = made if name in patch.dims else patch
-            labels = samples.get_array(name.removeprefix("ft_"))
-            turned ^= len(labels) > 1 and labels[-1] < labels[0]
-    return turned
-
-
-def _negated(same):
-    """The comparison with the answer dascore gives turned."""
-    return lambda got, expected: same(got, -expected)
-
-
 def _transform_met(held, coords, before=None):
     """What a transform holds is dascore's but for what docs/deviations.md
     gives: frequencies and lags about zero hold it, what rode a padded
@@ -1329,30 +1311,10 @@ def _transform_met(held, coords, before=None):
         got |= {"values": values, "data_id": coord.data_id, "step": coord.step}
 
 
-DFT_NOTES = {"_pre_dft_data_type", "_dft_output", "_dft_padded", "_dft_complex"}
-
-
-def _note_met(attrs, patch, made):
-    """What `dft` notes at the first transform stays until none is left: the
-    data type of the samples and that they were complex, where dascore notes
-    the type of a spectrum, gives it back with any inverse, and does not say
-    what they were (docs/deviations.md, DASDAE/dasrust#49 and #50).
-    """
-    if made.dims == patch.dims:
-        return  # nothing was left to transform
-    expected, held = made.attrs.model_dump(), patch.attrs.model_dump()
-    spectrum = any(dim.startswith("ft_") for dim in patch.dims)
-    first = patch.dtype.kind == "c" and not spectrum
-    assert attrs.pop("_dft_complex", False) == first
-    if spectrum and any(dim.startswith("ft_") for dim in made.dims):
-        for name in DFT_NOTES - {"_dft_output"}:
-            assert attrs.pop(name, None) == held.get(name)
-        assert attrs.pop("data_type") == "fourier_transform"
-        assert attrs.pop("_dft_output") == "FFT"
-        got = {name: attrs.get(name, value) for name, value in expected.items()}
-        assert not attrs.keys() - got.keys()
-        attrs.clear()
-        attrs.update(got)
+DFT_NOTES = {
+    *("_pre_dft_data_type", "_pre_dft_dims", "_dft_output", "_dft_padded"),
+    "_dft_real_after",
+}
 
 
 def _taken_up(answer):
@@ -1912,7 +1874,13 @@ LEAVES = (
             ("istft", ["tiles"]),
         )
     ),
-    ("already has a dimension", CoordDataError, _of("dft", "idft", "stft"), WINDOWS),
+    # of two faults the nearer one
+    ("half of what its samples have", ParameterError, _of("idft"), WINDOWS),
+    (
+        *("finds no source", ValueError, "correlate(time=0.01"),
+        ["tiles", "float32 windows"],
+    ),
+    ("already has a dimension", ParameterError, _of("dft", "idft", "stft"), WINDOWS),
     *(
         ("needs two or more labels", ParameterError, f"interpolate({dim}", _short(dim))
         for dim in BOTH
@@ -1953,10 +1921,8 @@ REWORDED = {
 # length of zero, where dascore fails in these words (docs/deviations.md)
 GIVES = (
     ("correlate", ["taken"], "cannot be kept for the inverse"),
-    ("correlate", ["falling"], "doesnt match the coordinate"),
     ("correlate", ["(1, 97)", "(2, 1, 97)"], "Sign of step must match sign of"),
-    ("correlate", ["magnitudes of windows"], "Incorrect dim"),
-    ("whiten", ["magnitudes", "amplitudes", *WINDOWS], "only one real axis allowed"),
+    ("correlate", ["magnitudes of windows"], "time would become ft_time"),
     ("whiten", ["(0, 97)", "(3, 0)"], "zero-size array to reduction operation"),
     ("taper(time=0.0)", PATCHES, "Total taper lengths exceed"),
     ("differentiate", PATCHES, "tuple index out of range"),
@@ -2335,7 +2301,7 @@ class TestAsDascore:
         """One call on one patch."""
         shown, name, (call, same) = call, call.split("(")[0], (CALLS | GIVEN)[call]
         rust, python = _both(call, PATCHES[patch])
-        if (name, patch) == ("whiten", "falling"):
+        if (name, patch) == ("whiten", "falling") and "None" not in shown.split("=")[1]:
             # as along rising labels, where dascore fails (docs/deviations.md)
             python = run(call, None, PATCHES[patch].update_coords(time=_time(17)))
             _refused_alike(rust, python)
@@ -2380,10 +2346,11 @@ class TestAsDascore:
         if name in TRANSFORMS and not python.error and not rust.error:
             before = PATCHES[patch].coords.coord_map if name == "whiten" else None
             _transform_met(rust.value["coords"], python.value.coords.coord_map, before)
-            if name in ("dft", "idft"):
-                _note_met(rust.value["attrs"], PATCHES[patch], python.value)
-            if name != "correlate" and _turned(PATCHES[patch], python.value):
-                same = _negated(same)
+        if (name, patch) == ("whiten", "amplitudes") and not python.error:
+            # which are no spectrum to invert still (docs/deviations.md)
+            for note in DFT_NOTES - {"_dft_real_after"}:
+                assert note not in python.value.attrs.model_dump()
+                rust.value["attrs"].pop(note, None)
         if (shown, patch) in BY_ONE:
             same = _where_both(same)
         _assert_same(rust, python, same)
@@ -2652,8 +2619,8 @@ class TestAsDascore:
     def test_one_sided_windows_are_inverted_last(self):
         """As one-sided spectra are (docs/deviations.md)."""
         windows = NOISE.stft(time=16, samples=True).dft("distance")
-        words = "Invert distance before it, or with it"
-        with pytest.raises(dasrust.exceptions.ParameterError, match=words):
+        words = "Invert distance before it"
+        with pytest.raises(dasrust.exceptions.PatchError, match=words):
             RUST.istft(windows)
         back = RUST.istft(_taken_up(RUST.idft(windows, "distance")))["data"]
         _same_transform(back, np.asarray(NOISE.data))
@@ -2685,7 +2652,7 @@ class TestAsDascore:
         patch = _patch((4, n)).hilbert("time")
         spectrum = _taken_up(RUST.dft(patch, dims, pad=False))
         half = spectrum.select(ft_time=(0, None))
-        with pytest.raises(CoordDataError, match="as dft gave it"):
+        with pytest.raises(ParameterError, match="as dft gave it"):
             RUST.idft(half)
         whole = RUST.idft(spectrum)
         _same_transform(whole["data"], np.asarray(patch.data))
@@ -2709,7 +2676,7 @@ class TestAsDascore:
         merged = RUST.spool(members, [], after=[("merge", "distance")])[1]
         (merged,) = map(_taken_up, merged)
         assert merged.shape == (8, 75)
-        with pytest.raises(CoordDataError, match="as dft gave it"):
+        with pytest.raises(ParameterError, match="as dft gave it"):
             RUST.idft(merged.select(ft_time=(0, None)))
 
     @pytest.mark.parametrize("join", ["merge", "concatenate"])
@@ -2776,10 +2743,10 @@ class TestAsDascore:
         back = RUST.idft(joined)
         _same_transform(back["data"], np.concatenate(parts))
         assert q(back["attrs"]["data_units"]) == q("m/s")
-        assert "_dft_complex" not in back["attrs"]
+        assert not DFT_NOTES & back["attrs"].keys()
         half = joined.select(ft_time=(0, None))
         if made_of in ("complex", "both"):
-            with pytest.raises(CoordDataError, match="as dft gave it"):
+            with pytest.raises(ParameterError, match="as dft gave it"):
                 RUST.idft(half)
         else:
             _same_transform(RUST.idft(half)["data"], np.concatenate(parts).real)
@@ -2881,7 +2848,7 @@ class TestAsDascore:
             for half in dims:
                 held = spectrum.select(**{f"ft_{half}": (0, None)})
                 if complex_samples:
-                    with pytest.raises(CoordDataError, match="as dft gave it"):
+                    with pytest.raises(ParameterError, match="as dft gave it"):
                         RUST.idft(held)
                 else:
                     _same_transform(RUST.idft(held)["data"], np.asarray(patch.data))
@@ -2947,7 +2914,7 @@ class TestAsDascore:
                     else p.dft("c", pad=False)
                 )
             ).select(ft_c=(0, None))
-            with pytest.raises(CoordDataError, match="as dft gave it"):
+            with pytest.raises(ParameterError, match="as dft gave it"):
                 RUST.idft(half)
 
     def test_a_spectrum_transformed_again(self):
@@ -2958,29 +2925,68 @@ class TestAsDascore:
         third = _taken_up(RUST.idft(second, "ft_ft_time"))
         _same_transform(np.asarray(third.data), np.asarray(first.data))
         assert third.attrs.data_type == "fourier_transform"
-        with pytest.raises(CoordDataError, match="as dft gave it"):
+        with pytest.raises(ParameterError, match="as dft gave it"):
             RUST.idft(third.select(ft_time=(0, None)))
         back = RUST.idft(third)
         _same_transform(back["data"], np.asarray(patch.data))
         assert back["attrs"]["data_type"] == "velocity"
 
-    @pytest.mark.parametrize("stale", ["one frequency", "inverted by dascore"])
-    def test_notes_are_of_the_samples_transformed(self, stale):
+    def test_notes_are_of_the_samples_transformed(self):
         """Not of an earlier spectrum, of which nothing is transformed yet:
         neither that the samples were complex nor their data type.
         """
         patch = _patch((8, 16)).update_attrs(data_type="velocity").hilbert("time")
         spectrum = _taken_up(RUST.dft(patch, "time"))
-        if stale == "one frequency":
-            left = spectrum.abs().select(ft_time=(0, 0)).squeeze("ft_time")
-        else:
-            left = spectrum.idft().real()
+        left = spectrum.abs().select(ft_time=(0, 0)).squeeze("ft_time")
         left = left.update_attrs(data_type="strain")
-        assert left.attrs.model_dump()["_dft_complex"]
+        assert left.attrs.model_dump()["_dft_real_after"] is None
         back = RUST.idft(_taken_up(RUST.dft(left, "distance", real=True)))
         _same_transform(back["data"], np.asarray(left.data))
         assert back["attrs"]["data_type"] == "strain"
         assert not DFT_NOTES & back["attrs"].keys()
+
+    @pytest.mark.parametrize("whitened", [False, True])
+    def test_real_samples_of_a_spectrum(self, whitened):
+        """Its magnitudes, whitened or not, transformed one-sided along the
+        other dimension come back before the first is inverted, and by
+        themselves; what is transformed after them is inverted before.
+        """
+        patch = _patch((9, 16)).update_attrs(data_type="velocity")
+        real = _taken_up(RUST.dft(patch, "time", pad=False)).abs()
+        if whitened:
+            real = _taken_up(RUST.whiten(real, distance=None))
+        half = _taken_up(RUST.dft(real, "distance", real=True, pad=False))
+        back = RUST.idft(half, "distance")
+        assert back["data"].dtype == "float64"
+        _same_transform(back["data"], np.asarray(real.data))
+        assert back["attrs"]["data_type"] == "fourier_transform"
+        both = _taken_up(RUST.dft(patch, "distance", real=True, pad=False))
+        both = _taken_up(RUST.dft(both, "time", pad=False))
+        with pytest.raises(ParameterError, match="Invert time before it"):
+            RUST.idft(both, "distance")
+
+    def test_a_data_type_set_since(self):
+        """Stays with the inverse, as in dascore."""
+        spectrum = _taken_up(RUST.dft(NOISE, "time")).update_attrs(data_type="own")
+        assert RUST.idft(spectrum)["attrs"]["data_type"] == "own"
+
+    @pytest.mark.parametrize("along", BOTH)
+    def test_a_name_that_is_taken(self, along):
+        """No coordinate is lost to a dimension that would have its name."""
+        labels = np.arange(NOISE.shape[NOISE.dims.index(along)])
+        patch = NOISE.update_coords(ft_time=(along, labels))
+        spectrum = _taken_up(RUST.dft(NOISE, "time"))
+        places = np.arange(NOISE.shape[NOISE.dims.index("distance")])
+        for call, held in (
+            (_called("dft", "time"), patch),
+            (_called("whiten", time=None), patch),
+            (_called("idft"), spectrum.update_coords(time=("distance", places))),
+        ):
+            rust, python = _both(call, held)
+            assert type(rust.error) is type(python.error) is ParameterError
+            assert "Rename that" in str(rust.error)
+        free = NOISE.update_coords(ft_time=(None, np.arange(4)))
+        assert RUST.dft(free, "time")["dims"] == ("distance", "ft_time")
 
     def test_half_the_spectrum_of_real_samples(self):
         """Holds them all, whether `dft` or a selection left the rest out."""
@@ -3049,7 +3055,6 @@ class TestAsDascore:
         for held in (_called("dft", "distance"), _called("dft", None)):
             rust, python = _both(held, patch)
             _transform_met(rust.value["coords"], python.value.coords.coord_map)
-            _note_met(rust.value["attrs"], patch, python.value)
             _assert_same(rust, python, _same_transform)
             rust, python = _both(_called("idft"), python.value)
             _assert_same(rust, python, _same_transform)

@@ -26,7 +26,7 @@ use super::call::{Arg, Call};
 use super::grown::about_zero;
 use super::interpolate::numbers;
 use super::rate::{even, fractional};
-use super::spectrum::{steps, unheld};
+use super::spectrum::{real_again, steps, unheld};
 use super::units::{pints, with_units};
 use super::{PLACED, by_float, refused, roomy, working};
 use crate::attrs::{Attrs, Value};
@@ -183,7 +183,7 @@ impl Patch {
         let (index, labels) = chosen(held, dim, &sources, stated, options.samples)?;
         let kept = most.map_or(length, |most| length.min(2 * most + 1));
         let coords = lagged(held, dim, lag, kept, labels)?;
-        let attrs = self.lagged_attrs(lag, options.normalize)?;
+        let attrs = real_again(self.lagged_attrs(lag, options.normalize)?, self);
         let op = Lags {
             axis,
             source_axis,
@@ -209,7 +209,7 @@ impl Patch {
         )?;
         let lag_dim = options.lag_dim.as_deref().map_or(Arg::Null, Arg::from);
         let max_lag = Arg::from(options.max_lag.as_ref());
-        let call = Call::new("correlate", "1.3")
+        let call = Call::new("correlate", "1.4")
             .given(dim, given)
             .option("samples", options.samples, false)
             .option("lag_dim", lag_dim, Arg::Null)
@@ -423,8 +423,8 @@ fn lagged(
         .map(Input::of)
         .collect();
     let (source, name) = (format!("source_{dim}"), format!("lag_{lag}"));
-    unheld(coords, &source)?;
-    unheld(coords, &name)?;
+    unheld(coords, &source, Kind::CoordData)?;
+    unheld(coords, &name, Kind::CoordData)?;
     put(&mut inputs, nested(&source, vec![source.clone()], sources));
     let lags = lags(numbers(coords.coord(lag)?, lag)?, length)?;
     put(&mut inputs, nested(&name, vec![name.clone()], lags));

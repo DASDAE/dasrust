@@ -3,9 +3,10 @@
 
 use std::sync::Arc;
 
-/// `dft`'s note that the samples of a spectrum were complex. Private, but of
-/// the samples, so a merge keeps it where one member has it.
-pub(crate) const COMPLEX: &str = "_dft_complex";
+/// `dft`'s note of the dimensions transformed when the samples were last real,
+/// null where they never were. Private, but of the samples, so a merge keeps
+/// the null one member has.
+pub(crate) const REAL_AFTER: &str = "_dft_real_after";
 
 /// One attribute's value.
 #[derive(Clone, Debug, PartialEq)]

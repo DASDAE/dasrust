@@ -13,8 +13,8 @@ three inputs, each of three sizes ten times apart:
 - WINDOWS: n windows `w` (n by 2) of `s`, a spool of one patch of a million
   times, and of `f`, the same from a folder;
 - SPOOL: `s`, n patches of 1,000 samples end to end in memory, and the same from
-  a folder (`f`), chunked (`c`), concatenated (`j`) and with channels named by
-  text (`x`), with n / 10 windows `w`.
+  a folder (`f`), chunked (`c`), concatenated (`j`), with a gap after each (`k`)
+  and with channels named by text (`x`), with n / 10 windows `w`.
 
 A row runs in a process of its own: the call once on the smallest input, for
 its imports and compilation, then timed on fresh input, every patch of the
@@ -32,9 +32,11 @@ import itertools
 import json
 import os
 import select
+import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -112,6 +114,8 @@ def spools(dc, kind: str, n: int, work: Path, wanted) -> dict:
         out["f"] = dc.spool(out["folder"])
     if {"s", "c", "j"} & set(wanted):
         out["s"] = dc.spool(list(patches()))
+    if "k" in wanted:
+        out["k"] = dc.spool([patch(dc, times, 2 * i * times) for i in range(count)])
     if "c" in wanted:
         out["c"] = out["s"].chunk(time=0.25)
     if "j" in wanted:
@@ -133,8 +137,8 @@ def inputs(dc, kind: str, n: int, work: Path, wanted) -> dict:
 
 def used(result) -> None:
     """Load every patch of a result, as its user does."""
-    if hasattr(result, "dims") and hasattr(result, "data"):
-        np.asarray(result.data)
+    if hasattr(result, "dims") and (data := getattr(result, "data", None)) is not None:
+        np.asarray(data)
     elif isinstance(result, list) or any(
         hasattr(result, x) for x in ("get_contents", "__next__")
     ):
@@ -152,20 +156,26 @@ def worker(lib: str, kind: str, call: str, n: int, work: Path) -> dict:
     """Time a call, and find the memory it takes."""
     dc = __import__(lib)
     code = compile(call, "row", "eval")
-    wanted = code.co_names
-    used(eval(code, inputs(dc, kind, SIZES[kind][0], work, wanted)))
     times, peak = [], 0
-    while not times or (sum(times) < 0.2 and len(times) < 3):
-        given = inputs(dc, kind, n, work, wanted)
+
+    def once(size: int) -> tuple:
+        given = inputs(dc, kind, size, work, code.co_names)
         gc.collect()
-        print("ready", flush=True)
+        print("start", flush=True)
         Path("/proc/self/clear_refs").write_text("5")
         before, start = rss("VmRSS"), time.perf_counter()
         used(eval(code, given))
-        times.append(time.perf_counter() - start)
-        peak = max(peak, rss("VmHWM") - before)
+        took = time.perf_counter() - start
+        print("end", flush=True)
         given["file"].unlink(missing_ok=True)
-    return {"s": min(times), "bytes": peak}
+        return took, rss("VmHWM") - before
+
+    once(SIZES[kind][0])
+    while not times or (times[0] < 1 and len(times) < 3):
+        took, more = once(n)
+        times.append(took)
+        peak = max(peak, more)
+    return {"s": statistics.median(times), "bytes": peak}
 
 
 def measured(row: tuple, lib: str, n: int, work: Path) -> dict:
@@ -180,7 +190,8 @@ def measured(row: tuple, lib: str, n: int, work: Path) -> dict:
     while select.select([run.stdout], [], [], limit)[0]:
         if not (read := run.stdout.readline()):
             break
-        line, limit = read, LIMIT_S
+        # a call has the limit, making its input ten times that
+        line, limit = read, LIMIT_S * (1 if read == "start\n" else 10)
     else:
         run.kill()
         run.wait()
@@ -197,6 +208,7 @@ def run(work: Path, text: str, jobs: int) -> None:
     work.mkdir(parents=True, exist_ok=True)
     found = json.loads(RESULTS.read_text()) if RESULTS.exists() else {}
     RESULTS.parent.mkdir(exist_ok=True)
+    lock = threading.Lock()
 
     def row(kind: str, call: str) -> None:
         by = {}
@@ -205,57 +217,58 @@ def run(work: Path, text: str, jobs: int) -> None:
                 by[f"{lib} {n}"] = one = measured((kind, call), lib, n, work)
                 if "error" in one:
                     break
-        found[f"{kind} | {call}"] = by
-        RESULTS.write_text(json.dumps(found, indent=1))
+        with lock:
+            found[f"{kind} | {call}"] = by
+            RESULTS.write_text(json.dumps(found, indent=1))
         print(kind, call, json.dumps(by), flush=True)
 
     # the folders are made by one worker each, before several read them
     for kind in {kind for kind, call in ROWS if text in call and kind != "PATCH"}:
         for lib in LIBRARIES:
             for n in SIZES[kind]:
-                measured((kind, "len(f)"), lib, n, work)
+                made = measured((kind, "len(f)"), lib, n, work)
+                if "error" in made:
+                    sys.exit(f"no folder of {n} for {lib}: {made['error']}")
     chosen = [x for x in ROWS if text in x[1]]
     with ThreadPoolExecutor(jobs) as pool:
         list(pool.map(lambda x: row(*x), chosen))
 
 
 def report() -> None:
-    """Print the rows that are slower or grow faster than they should."""
-    slower, growing, bad = [], [], set()
+    """Print the rows that are slower, that grow too fast, and that stopped."""
+    slower, growing, stopped, bad = [], [], [], set()
     found = json.loads(RESULTS.read_text())
     for name, by in found.items():
         sizes = SIZES[name.split(" | ")[0]]
         runs = {x: [by.get(f"{x} {n}", {}) for n in sizes] for x in LIBRARIES}
+        for run, one in by.items():
+            if "error" in one:
+                stopped.append((0, f"{name} | {run} | {one['error']}"))
+                bad.add(name)
         for field, (n, a, b) in itertools.product(
             FLOORS, zip(sizes, *runs.values(), strict=True)
         ):
-            if field not in a or not b or (field == "bytes" and "error" in b):
-                continue
-            took = b.get(field, LIMIT_S)
-            if took > max(1.5 * a[field], FLOORS[field]):
-                said = b.get("error", f"{took:.3g}")
-                ratio = took / max(a[field], FLOORS[field] / 100)
-                row = f"{name} | {field} | {n} | {a[field]:.3g} | {said} | {ratio:.1f}x"
-                slower.append((ratio, row))
+            if (
+                field in a
+                and field in b
+                and b[field] > max(1.5 * a[field], FLOORS[field])
+            ):
+                ratio = b[field] / max(a[field], FLOORS[field] / 100)
+                row = f"{name} | {field} | {n} | {a[field]:.3g} | {b[field]:.3g}"
+                slower.append((ratio, f"{row} | {ratio:.1f}x"))
                 bad.add(name)
         for lib, field in itertools.product(LIBRARIES, FLOORS):
             values = [x.get(field) for x in runs[lib]]
             for n, a, b in zip(sizes[1:], values, values[1:], strict=False):
-                if None in (a, b) or b < 15 * max(a, FLOORS[field] / 10):
-                    continue
-                row = f"{name} | {lib} | {field} | {n} | {a:.3g} | {b:.3g}"
-                growing.append((b / max(a, 1e-9), row))
-                bad |= {name} if lib == "dasrust" else set()
-    for title, rows in (
-        ("over dascore", slower),
-        ("growing", growing),
-    ):
+                if None not in (a, b) and b > max(15 * a, FLOORS[field]):
+                    row = f"{name} | {lib} | {field} | {n} | {a:.3g} | {b:.3g}"
+                    growing.append((b / max(a, 1e-9), row))
+                    bad.add(name)
+    lists = {"over dascore": slower, "growing": growing, "stopped": stopped}
+    for title, rows in lists.items():
         print(f"\n{title}: {len(rows)}")
         print("\n".join(row for _, row in sorted(rows, reverse=True)))
-    failed = [name for name, by in found.items() if "s" not in next(iter(by.values()))]
-    print(
-        f"\nfine: {len(found) - len(bad)} of {len(found)} rows; dascore fails: {failed}"
-    )
+    print(f"\nfine: {len(found) - len(bad)} of {len(found)} rows")
 
 
 def main() -> None:

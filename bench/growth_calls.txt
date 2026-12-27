@@ -44,20 +44,20 @@ p.equals(p.new(), close=True)
 p.pin_id()
 p.update_coords(time=ut)
 p.update_coords(quality=("time", np.arange(len(t))))
-p.update_coords(time_min=START)
-p.update_attrs(tag="a")
+p.update_coords(time_min=START + MS)
+p.update_attrs(tag="b")
 p.transpose("time", "distance")
 p.flip("time")
 p.pad(time=10, samples=True)
 p.roll(time=5, samples=True)
 p.append_dims(face=[1, 2])
 p.set_units("m/s", distance="ft")
-p.convert_units(distance="ft")
+p.set_units(distance="m").convert_units(distance="ft")
 p.apply_ufunc(np.multiply, 10)
 p + p
-p.where(p.data > 0)
-p.fillna(0)
-p.dropna("time")
+p.where(p.data > 0.5)
+p.where(p.data > 0.5).fillna(0)
+p.where(p.data > 0.001).dropna("time")
 p.aggregate("time", method=np.nanmean)
 p.mean("time")
 p.median("time")
@@ -130,7 +130,7 @@ SPOOL
 s
 len(s)
 [s[0], s[len(s) // 2], s[-1]]
-s[n // 4 : n // 2]
+s[len(s) // 4 : len(s) // 2]
 s[np.arange(len(s)) % 2 == 0]
 s.get_contents()
 s.select(time=(t[9], t[-9]))
@@ -155,15 +155,15 @@ s.snap_coords("time")
 s.get_gaps()
 s.get_coverage()
 s.get_patch_names()
-s.load_coords("gps")
-s.map(lambda p: p.shape, progress=None)
+s.select(time=(t[9], t[-9])).load_coords("gps")
+s.map(lambda p: np.asarray(p.data).shape, progress=None)
 s.split(size=10)
 s.stack(dim_vary="time")
 s + s
 f
 len(f)
 [f[0], f[len(f) // 2], f[-1]]
-f[n // 4 : n // 2]
+f[len(f) // 4 : len(f) // 2]
 f[np.arange(len(f)) % 2 == 0]
 f.get_contents()
 f.select(time=(t[9], t[-9]))
@@ -188,15 +188,15 @@ f.snap_coords("time")
 f.get_gaps()
 f.get_coverage()
 f.get_patch_names()
-f.load_coords("gps")
-f.map(lambda p: p.shape, progress=None)
+f.select(time=(t[9], t[-9])).load_coords("gps")
+f.map(lambda p: np.asarray(p.data).shape, progress=None)
 f.split(size=10)
 f.stack(dim_vary="time")
 f + f
 c
 len(c)
 [c[0], c[len(c) // 2], c[-1]]
-c[n // 4 : n // 2]
+c[len(c) // 4 : len(c) // 2]
 c[np.arange(len(c)) % 2 == 0]
 c.get_contents()
 c.select(time=(t[9], t[-9]))
@@ -221,15 +221,15 @@ c.snap_coords("time")
 c.get_gaps()
 c.get_coverage()
 c.get_patch_names()
-c.load_coords("gps")
-c.map(lambda p: p.shape, progress=None)
+c.select(time=(t[9], t[-9])).load_coords("gps")
+c.map(lambda p: np.asarray(p.data).shape, progress=None)
 c.split(size=10)
 c.stack(dim_vary="time")
 c + c
 j
 len(j)
 [j[0], j[len(j) // 2], j[-1]]
-j[n // 4 : n // 2]
+j[len(j) // 4 : len(j) // 2]
 j[np.arange(len(j)) % 2 == 0]
 j.get_contents()
 j.select(time=(t[9], t[-9]))
@@ -254,8 +254,8 @@ j.snap_coords("time")
 j.get_gaps()
 j.get_coverage()
 j.get_patch_names()
-j.load_coords("gps")
-j.map(lambda p: p.shape, progress=None)
+j.select(time=(t[9], t[-9])).load_coords("gps")
+j.map(lambda p: np.asarray(p.data).shape, progress=None)
 j.split(size=10)
 j.stack(dim_vary="time")
 j + j
@@ -265,10 +265,10 @@ x.chunk(time=None)
 x.chunk(time=0.25)
 x.concatenate(time=None)
 x.sort("time")
-dc.spool(folder).update(progress=None)
+len(dc.spool(folder).update(progress=None))
 dc.scan(folder)
 dc.scan_to_df(folder)
-dc.read(folder / "00000.h5")
+(dc.read(x)[0] for x in folder.glob("*.h5"))
 len(s.select(time=w))
 len(s.chunk(time=None))
 len(s.chunk(time=0.25))
@@ -289,3 +289,8 @@ len(j.chunk(time=None))
 len(j.chunk(time=0.25))
 len(j.concatenate(time=None))
 len(j.concatenate(time=None).chunk(time=None))
+len(k.concatenate(time=None))
+len(k.concatenate(time=None).chunk(time=None))
+k.concatenate(time=None).chunk(time=None)
+k.fill_gaps(time=1)
+k.select(time=(t[9], t[-9]))

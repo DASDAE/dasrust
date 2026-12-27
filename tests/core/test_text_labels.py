@@ -101,6 +101,26 @@ class TestStations:
         else:
             assert isinstance(out.error, kept)
 
+    @pytest.mark.parametrize("location", ["", "00"])
+    def test_one_that_shares_a_patch(self, tmp_path, location):
+        """A station lies beside another in one file, and alone in the next."""
+        header = {"network": "XX", "location": location, "channel": "HHZ"}
+        header["sampling_rate"] = 100.0
+        for day, sizes in enumerate([(600, 600), (600, 500)]):
+            header["starttime"] = obspy.UTCDateTime(2024, 1, 1) + 6 * day
+            traces = [
+                obspy.Trace(np.arange(n, dtype="i4"), header | {"station": station})
+                for station, n in zip(STATIONS, sizes, strict=False)
+            ]
+            obspy.Stream(traces).write(str(tmp_path / f"{day}.mseed"), format="MSEED")
+
+        def run(dc):
+            one = dc.spool(tmp_path).update(progress=None).select(station=STATIONS[0])
+            merged, windows = one.chunk(time=None), one.chunk(time=2)
+            return list(merged.chunk(time=2)), list(windows.chunk(time=None))
+
+        assert [len(x) for x in both(run).value] == [6, 1]
+
 
 class TestSelected:
     """What a selection by label says of the patches it may cut."""

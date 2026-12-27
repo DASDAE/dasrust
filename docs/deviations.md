@@ -352,6 +352,8 @@ The Rust API merges each group of a spool's patches as a spool of that group alo
 - One whose coordinate `aux` is text, where others hold numbers, changes the order of the others' outputs, and can hide a conflict that they are refused for without it.
 - One in kilometres is labelled in the metres of another group's.
 
+What a spool's contents leave out is left out for every group: an attr named like a column of another patch's coordinate, `aux_min` beside a coordinate `aux`, keeps no patches apart.
+
 Whole stretches come in the order of their first labels, then of their patches in the spool, each with all of its windows. dascore puts all outputs that hold a coordinate as numbers before or after those that hold it as text, also where all patches are of one group.
 
 Tests: `tests/rust_api/test_merge.py::TestDeviations::test_a_group_merges_as_it_does_alone` and `::test_a_conflict_is_refused_beside_another_group`, `tests/rust_api/test_merge.py::TestSeeded::test_spool_cases`, `tests/rust_api/test_merge.py::TestWindows::test_seeded` and `::test_the_windows_of_a_stretch_stay_together`, `crates/dasrust/tests/merge_random.rs::each_group_merges_as_it_does_alone`.
@@ -1117,7 +1119,7 @@ Tests: `tests/io/test_mseed.py::TestRecordings` (against ObsPy's traces, and aga
 
 ### Records added to a MiniSEED file change nothing listed of it
 
-A network's file of today grows as it is read. dascore's key counts a patch's samples, so a piece that has grown is not found by it: dascore's iteration skips the member of a file of several ("No patch remained after applying load filters; …"), also a window of hours ago. dasrust's key has no count, and its index states it also for a file's one patch, which dascore's leaves out: what an index or a patch made before lists of a file is read from the file as it has grown, in Python and in the Rust API, to the last time listed and no further. A file dascore scans, as under another `snap` or for a client, keeps dascore's keys and is read as dascore reads it. The records added are there after `update()`.
+A network's file of today grows as it is read. dascore's key counts a patch's samples, so a piece that has grown is not found by it: dascore's iteration skips the member of a file of several ("No patch remained after applying load filters; …"), also a window of hours ago. dasrust's key has no count, and its index states it also for a file's one patch, which dascore's leaves out: what an index or a patch made before lists of a file is read from the file as it has grown, in Python and in the Rust API, to the last time listed and no further. A file dascore scans, as under another `snap` or for a client, keeps dascore's keys and is read as dascore reads it. The records added are there after `update()`. The patch's `origin_id` and `data_id` are then others than those listed, as they are made from the file as it is when it is read, by its time of change; so are dascore's.
 
 Two programs may update one index at the same time. One that looked at a file earlier and writes later leaves what the other has listed of it, told by the file's own later time of change, or its size where the time is the same, never by the computers' clocks (one replaced in between by an older file is listed at the next update); dascore's writes its older rows over them, until the next update.
 

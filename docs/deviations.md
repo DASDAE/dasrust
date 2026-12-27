@@ -481,12 +481,6 @@ dascore filters with sections scipy designs. The Rust API designs the same Butte
 
 Tests: `tests/rust_api/test_process.py::TestDesign`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestPassFilter::test_corners_near_zero`; `tests/rust_api/test_process.py::TestPassFilter::test_a_band_below_the_floats`; `tests/rust_api/test_process.py::TestNotchFilter::test_scipys_section`.
 
-### Filters take integers as float64 throughout
-
-dascore hands integers to scipy, which, in `pass_filter`, `notch_filter` and `decimate`'s recursive filter, extends each lane at its ends in their own dtype, where the extension wraps once the data use more than half of its range (#24). The Rust API converts integers to float64 first, so its result is that of the same samples as float64.
-
-Tests: `tests/rust_api/test_process.py::TestPassFilter::test_integers_are_filtered_as_float64`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
-
 ### `pass_filter` refuses an order float64 cannot hold
 
 With several hundred corners, or fewer on a narrow band, the gain of the sections is below the least float64, and dascore gives NaN or zeros. The Rust API refuses the call (`Kind::Value`), and any order above 1,000.
@@ -517,13 +511,11 @@ Tests: `tests/rust_api/test_process.py::TestCalculus::test_text_labels`; `tests/
 
 Test: `tests/rust_api/test_process.py::TestCalculus::test_uneven_whole_labels`.
 
-### A definite integral's label is the mean of whole numbers and coarse times too
+### A definite integral's label is the mean of coarse times too
 
-A definite integral of `Patch::integrate` leaves its dimension one label, the mean of those it had. Along a dimension of integers dascore casts the mean to their dtype, which cuts it to an integer towards zero: 0 to 3 give 1, not 1.5 (#34). The Rust API takes the mean exactly. A whole number stays of the dimension's dtype, as in dascore, and any other is a float64. A whole mean past 2**53 is exact too, where numpy's sum in float64 is rounded; any other is the float64 nearest to it. The labels before, in `pre_integrate_{dim}_min` and `_max`, are of the dimension's dtype in both.
+A definite integral of `Patch::integrate` leaves its dimension one label, the mean of those it had. Along times in a unit coarser than nanoseconds dascore cuts the mean to that unit: 0 to 3 s give 1 s. The Rust API gives it in nanoseconds (1.5 s) where it lies between two ticks and nanoseconds hold it, and in the times' own unit where it is a tick. The mean of times in nanoseconds is taken in float64 in both, so for dates of today it can be some 100 ns off.
 
-Along times in a unit coarser than nanoseconds dascore cuts the mean to that unit: 0 to 3 s give 1 s. The Rust API gives it in nanoseconds (1.5 s) where it lies between two ticks and nanoseconds hold it, and in the times' own unit where it is a tick. The mean of times in nanoseconds is taken in float64 in both, so for dates of today it can be some 100 ns off.
-
-Tests: `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_whole_labels`; `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_coarse_times`; `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_many_coarse_times`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
+Tests: `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_coarse_times`; `tests/rust_api/test_process.py::TestCalculus::test_the_mean_of_many_coarse_times`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
 ### A taper of no length changes nothing
 
@@ -557,26 +549,17 @@ Tests: `tests/rust_api/test_process.py::TestInterpolate::test_refusals`; `tests/
 
 Test: `tests/rust_api/test_process.py::TestUnitsOfNewLabels::test_numbers_given_for_times`.
 
-### `resample` keeps the fractions of a nanosecond
+### A period of `resample` is the simplest fraction its float stands for
 
-`Patch::resample` along times reckons with the exact step (976562.5 ns at 1024 Hz) and the exact period (1/30 s for 30 Hz), and its labels are the exact grid's, each cut down to its nanosecond as any exact time coordinate's is. dascore cuts the step and the new step to whole nanoseconds and multiplies the cut, so its labels drift off the samples under them:
+The period `Patch::resample` takes as a plain float is the simplest fraction within two units in its last place: `1 / 6_000_000` s is 500/3 ns. dascore looks for a fraction of terms up to a million and rounds any other period to whole nanoseconds, here 167.
 
-| An hour at | To | dascore's last label is off by | Largest error of a 10 Hz sinusoid of amplitude 1 |
-|---|---|---|---|
-| 1024 Hz | 512 Hz, and a sample fewer | 1.95 ms, a sample | 0.12 |
-| 1024 Hz | 100 Hz | 2.16 ms, 0.2 samples | 0.13 |
-| 300 Hz | 100 Hz | 0.36 ms, 0.04 samples | 0.02 |
-| 100 Hz | 200 Hz | 0 | 2e-11 |
-
-The labels are in nanoseconds whatever the unit of the dimension's, where dascore cuts them to a coarser unit too: of times in whole seconds it leaves no sample at a period of 13 ms. The period of a plain float is the simplest fraction within two units in its last place.
-
-Tests: `tests/rust_api/test_process.py::TestResample::test_long_records`; `tests/rust_api/test_process.py::TestResample::test_times`; `tests/rust_api/test_process.py::TestResample::test_coarse_times`.
+Test: `tests/rust_api/test_process.py::TestResample::test_a_fine_period`.
 
 ### `resample` transforms float32 along any axis in float32
 
 The bindings leave float32 data along any axis but the last to scipy (below, "Transforms are rustfft's, within a bound of scipy's"). The Rust API has no scipy to leave them to, and runs the engine's transform: a float32 sample is within 2e-6 of dascore's, as a fraction of the data's largest (measured at most 9e-7), and a float64 one within 1e-12. A lane holding NaN or an infinity comes out NaN throughout, where scipy makes some samples of an infinity infinite.
 
-A dimension of one sample has no period, and is refused as `Kind::Index` in other words than dascore's.
+One sample along a dimension of floats has no period, and is refused as `Kind::Index` in other words than dascore's.
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `tests/rust_api/test_process.py::TestResample::test_not_finite`.
 
@@ -592,9 +575,9 @@ Test: `tests/rust_api/test_process.py::TestResample::test_coordinates`.
 
 Test: `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
-### The zero frequency is labelled zero
+### A lag of zero is labelled zero
 
-The frequencies of a two-sided spectrum, and the lags of `correlate`, are whole numbers of spacings from zero in the Rust API. dascore counts them up from the lowest, which leaves a rounding error at zero: 1.1e-13 Hz for 999 samples at 1024 Hz, and no label equal to zero in 727 of the 3000 padded spectra of 300 to 3299 samples at 300 Hz. Lags of times have their zero in both; those of 17 in 200 dimensions of numbers tried have none in dascore. The labels are within 3e-10 of a spacing of dascore's, and their ids are others. The lags of float32 labels are a float64 step apart, where dascore's step is in float32, which puts its labels off by up to 1e-6 of a step.
+The frequencies of a two-sided spectrum, and the lags of `correlate`, are whole numbers of spacings from zero in the Rust API. dascore counts them up from the lowest. Its frequencies and its lags of times have their zero all the same; its lags along numbers may miss it by a rounding error, as those of 36 in 200 steps tried do. The labels are within 3e-10 of a spacing of dascore's, and their ids are others. The lags of float32 labels are a float64 step apart, where dascore's step is in float32, which puts its labels off by up to 1e-6 of a step.
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_zero_frequency`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
@@ -606,7 +589,7 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_riders_keep_their_ty
 
 ### Joined spectra tell that their samples were complex
 
-The frequencies from zero up of the two-sided spectrum of an odd number of samples are those of a one-sided one. Of real samples they hold all there is; of complex ones they do not, and `idft` refuses them (`Kind::Parameter`), as dascore's does. `dft` notes at the first transform that the samples were complex, in the attr `_dft_real_after`, null then. A merge or a concatenation drops the note in dascore, so half of joined spectra comes back as real samples there, without the imaginary part and wrong in the real one too; in the Rust API joined spectra have the note where one of them does (#50). The Python package runs dascore's `idft`, on the attrs of dasrust's merge.
+The frequencies from zero up of the two-sided spectrum of an odd number of samples are those of a one-sided one. Of real samples they hold all there is; of complex ones they do not, and `idft` refuses them (`Kind::Parameter`), as dascore's does. `dft` notes at the first transform that the samples were complex, in the attr `_dft_real_after`, null then. A merge or a concatenation drops the note in dascore, so half of joined spectra comes back as real samples there, without the imaginary part and wrong in the real one too; in the Rust API joined spectra have the note where one of them does (#50). The Python package gives what dascore gives.
 
 A dimension transformed is known by its name, `ft_` and the rest: one renamed, or cut to a single frequency and removed, is not seen, and the inverse of a one-sided spectrum beside it is then wrong, as in dascore.
 
@@ -614,7 +597,7 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_half_a_merged_spectr
 
 ### Steps and rates keep the fractions of a nanosecond
 
-The Rust API's methods reckon with the exact step of a dimension of times, 976562.5 ns at 1024 Hz. dascore takes the step its coordinate shows, rounded to whole nanoseconds: a relative error of 5e-7 at 1024 Hz and 4e-5 at 204.8 kHz. `dft`'s frequencies are off by as much in dascore, the highest of an hour at 1024 Hz by one of its bins, and so are its scale, the derivatives and integrals of `differentiate` and `integrate`, and the corners of `pass_filter` and `notch_filter`. A filtered sample of noise differs by at most 3e-7 of the largest at 300 Hz, 1.4e-6 at 1024 Hz and 1e-4 at 204.8 kHz. `correlate` multiplies the cut step by a lag's number, so its lags are 1.8 ms off at the end of an hour at 1024 Hz; the Rust API's are the exact grid's. So are the edges of `stft`'s windows, and those that meet share theirs. Steps of whole nanoseconds give dascore's answers.
+The Rust API's methods reckon with the exact step of a dimension of times, 976562.5 ns at 1024 Hz. dascore's `differentiate`, `integrate` and `resample` do too; its other methods take the step the coordinate shows, rounded to whole nanoseconds: a relative error of 5e-7 at 1024 Hz and 4e-5 at 204.8 kHz. `dft`'s frequencies are off by as much in dascore, the highest of an hour at 1024 Hz by one of its bins, and so are its scale and the corners of `pass_filter` and `notch_filter`. A filtered sample of noise differs by at most 3e-7 of the largest at 300 Hz, 1.4e-6 at 1024 Hz and 1e-4 at 204.8 kHz. `correlate` multiplies the cut step by a lag's number, so its lags are 1.8 ms off at the end of an hour at 1024 Hz; the Rust API's are the exact grid's. So are the edges of `stft`'s windows, and those that meet share theirs. Steps of whole nanoseconds give dascore's answers.
 
 `idft` and `istft` invert a spectrum by the step its frequencies tell, so one dascore made along such times comes back as exactly as one of the Rust API's. dascore's inverses take the cut step for both: of samples of deviation 1 the Rust API's spectra come back from its `idft` off by up to 2.1e-6 at 1024 Hz and 1.5e-4 at 204.8 kHz, and its windows of 64 from `istft` by 1.2e-4 and 9.3e-3.
 
@@ -622,7 +605,7 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_rates_of_no_whole_na
 
 ### `idft` says what is wrong with a spectrum it cannot invert
 
-A spectrum whose number of frequencies is not that of its samples' transform is refused by its own message (`Kind::CoordData`): dascore transforms it and then refuses the result's shape or, where the labels left begin at zero, takes the frequencies missing at the end as zeros. A transform that would name a dimension as another is named is refused too, such as `dft` and `stft` along `time`, and `idft` along `ft_time`, of the patch with both that dascore's `stft` gives: dascore gives a patch with two dimensions of one name. So is a dimension named twice (`Kind::Parameter`), where dascore refuses the result's coordinates.
+A spectrum whose number of frequencies is not that of its samples' transform is refused by its own message (`Kind::CoordData`): dascore transforms it and then refuses the result's shape or, where the labels left begin at zero, takes the frequencies missing at the end as zeros. A transform that would name a dimension as another is named is refused too, such as `dft` and `stft` along `time`, and `idft` along `ft_time`, of the patch with both that dascore's `stft` gives, as by dascore. So is a dimension named twice (`Kind::Parameter`), where dascore refuses the result's coordinates.
 
 A spectrum reversed is refused (`Kind::CoordData`), the whole one, a one-sided one, or the half below zero, which then begins at zero: its frequencies run the other way than `dft` gives them. Of the whole spectrum of an odd number of samples dascore gives the samples in another order: 0, 6, 5, 4, 3, 2, 1 for those from 0 to 6.
 
@@ -1099,7 +1082,7 @@ Of 87,000 recordings in files of seismic networks, 21 had the second kind. A rec
 
 The rows of a patch share all it states once. Recordings of two steps or sample types are in patches of their own: a station that keeps the rate it states is not given a step fitted to another's clock, and one of integers stays so beside one of floats, where dascore makes doubles of both. The attr `mseed_publication_version` is there where every record agrees, where dascore has the first one's.
 
-Nor does a patch have a channel twice. Where a file holds a channel twice over the same time, as one made of overlapping windows of events does, the second recording is in a patch of its own, and `chunk` joins the two as it joins any overlap, where their patches hold the same channels; in a file of several stations, select the station first. So does dascore after 1.0.0b1 (DASDAE/dascore#1885), whose keys end in `:1` and `:2` there.
+Nor does a patch have a channel twice. Where a file holds a channel twice over the same time, as one made of overlapping windows of events does, the second recording is in a patch of its own, and `chunk` joins the two as it joins any overlap, where their patches hold the same channels; in a file of several stations, select the station first. So does dascore after 1.0.0b1 (DASDAE/dascore#1885), whose keys tell the two.
 
 Files are never joined by a read: that is `chunk`'s, within its tolerance. It joins the files of a drifting recording as it joins dascore's patches of them, with no sample lost, and labels within 0.4 of a sample where the files drift alike. Two files that drift in opposite directions by 0.6 of a sample each were the worst measured, 0.59 of a sample off at their seam.
 

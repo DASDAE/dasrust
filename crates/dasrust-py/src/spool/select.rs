@@ -18,7 +18,7 @@ use dasrust_core::relation::{Family, Kind};
 use dasrust_core::values::glob::Glob;
 use dasrust_core::values::text::py_list;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFloat, PySet, PyString, PyTuple};
+use pyo3::types::{PyCFunction, PyDict, PyFloat, PySet, PyString, PyTuple};
 
 use super::labels::names_labels;
 use super::report::{convert, convertible};
@@ -535,13 +535,18 @@ fn selected<'py>(
             found,
         );
     }
-    let known = (names.attr_set(py)?, names.coord_set(py)?, names.texts(py)?);
-    let q = python!(py, "dasrust.core._selection", "resolved")?.call1((
-        spool,
-        known,
-        (_attrs, _coords),
-        &kwargs,
-    ))?;
+    let (texts, asked) = (names.texts(py)?.unbind(), spool.clone().unbind());
+    // an empty spool states no kind, so any coordinate takes labels
+    let takes_labels = PyCFunction::new_closure(py, None, None, move |args, _| {
+        let name = args.get_item(0)?;
+        let py = args.py();
+        PyResult::Ok(texts.bind(py).contains(name)? || asked.bind(py).is_empty()?)
+    })?;
+    let selectors = kwargs.copy()?;
+    selectors.set_item("_attrs", _attrs)?;
+    selectors.set_item("_coords", _coords)?;
+    let known = (names.attr_set(py)?, names.coord_set(py)?, takes_labels);
+    let q = python!(py, "dasrust._borrowed", "resolve_query")?.call(known, Some(&selectors))?;
     let attrs = q.getattr("attrs")?.cast_into::<PyDict>()?;
     let coords = q.getattr("coords")?.cast_into::<PyDict>()?;
     if samples || relative {

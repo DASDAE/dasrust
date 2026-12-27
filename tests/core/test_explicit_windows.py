@@ -99,7 +99,11 @@ WINDOWS = {
 
 def window_case(seed: int):
     """A seeded rider spool's specs and explicit windows on it."""
-    patches = rider_case(seed)
+    # the runs of windows' pieces are planned otherwise (a deviation)
+    patches = [
+        {**p, "x": ("float", p["x"][1])} if p["x"][0] == "runs" else p
+        for p in rider_case(seed)
+    ]
     values = _values(patches)
     rng = np.random.default_rng([seed, 9])
     names = _pick(rng, [["x"], ["time"], ["x", "time"], ["time", "x"], ["y"]])
@@ -171,6 +175,18 @@ class TestExplicitWindows:
 
         both(run)
 
+    def test_outputs_read_no_file(self, tmp_path):
+        """Windows of a chunk's outputs are cut to the samples the index tells."""
+
+        def pieces(dc):
+            chunked = _gappy(dc, "directory", tmp_path).chunk(time=5)
+            assert len(chunked) == 4
+            for path in (tmp_path / "gappy_work").glob("*.hdf5"):
+                path.unlink()
+            return chunked.select(time=TIMES).get_contents()
+
+        assert len(both(pieces).value) == 4
+
     def test_riders(self):
         """A coordinate riding a cut dimension is cut with it."""
 
@@ -209,6 +225,49 @@ class TestExplicitWindows:
             return _seen(dc.spool([patch]).select(distance=[[5, 40], [41.5, 41.9]]))
 
         both(run)
+
+    def test_several_on_an_irregular_rider(self):
+        """Each piece states the ends its own window leaves of the rider."""
+
+        def run(dc):
+            x = np.arange(12)
+            coords = {"x": x, "lat": ("x", np.cumsum(1 + x % 3) * 1.0)}
+            patch = dc.Patch(np.arange(12.0), coords=coords, dims=("x",))
+            pieces = dc.spool([patch]).select(lat=[[3, 9], [10, 17], [0, 30]])
+            ends = pieces.get_contents()[["lat_min", "lat_max", "x_min", "x_max"]]
+            return ends, list(pieces)
+
+        both(run)
+
+    @pytest.mark.parametrize("windows", [OPEN[:1], [[4, 9]]], ids=["open", "closed"])
+    def test_over_a_patch_left_empty(self, windows):
+        """A range between two labels of the first patch, then windows."""
+
+        def run(dc):
+            patches = [
+                dc.Patch(np.arange(4.0), coords={"x": x}, dims=("x",))
+                for x in ([0.0, 1, 5, 9], [2.0, 3, 4, 7])
+            ]
+            return _seen(dc.spool(patches).select(x=(2, 4)).select(x=windows))
+
+        both(run)
+
+    @pytest.mark.parametrize("verb", ["select", "cut"])
+    @pytest.mark.parametrize("start, step", [(0, 1), (T0, np.timedelta64(1, "ms"))])
+    def test_long_record(self, start, step, verb):
+        """Windows find their samples in a record of more labels than memory
+        has room for.
+        """
+        count = 10**12
+        windows = [[10, 20], [count // 2, count // 2 + 3], [count - 5, count + 5]]
+
+        def run(dc):
+            x = dc.get_coord(start=start, step=step, shape=(count,))
+            data = np.broadcast_to(np.float32(0), (count,))
+            spool = dc.spool([dc.Patch(data, coords={"x": x}, dims=("x",))])
+            return _seen(getattr(spool, verb)(x=start + np.array(windows) * step))
+
+        assert both(run).error is None
 
     def test_non_dimensional(self):
         """A coordinate off the dimensions windows alone."""

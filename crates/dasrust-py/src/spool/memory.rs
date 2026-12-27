@@ -294,10 +294,7 @@ pub(crate) fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
                     let family = def.family;
                     (def, family)
                 }
-                Coord::Text(t) => {
-                    let dtype = t.store().descr();
-                    (Def::of_text(t, &dtype), Family::Str)
-                }
+                Coord::Text(t) => (Def::of_text(t), Family::Str),
             };
             let dtype = def.dtype.clone();
             let code = defs.code(def);

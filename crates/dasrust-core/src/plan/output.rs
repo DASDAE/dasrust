@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::along::Origin;
 use super::seams;
 use crate::coords::exact_grid::ExactGrid;
-use crate::coords::float_grid::Linspace;
+use crate::coords::float_grid::{FloatTerms, Linspace};
 use crate::error::Warning;
 use crate::relation::Family;
 use crate::relation::defs::{Bound, RunRow, Terms};
@@ -87,6 +87,8 @@ pub struct Output {
     pub step: Option<Bound>,
     /// An exact grid's `(num, den, phase, len)` the envelope cannot state.
     pub grid: Option<Terms>,
+    /// A float grid of which its samples are a part, and its length.
+    pub float: Option<(FloatTerms, i64)>,
     pub stretch: Option<Stretch>,
     pub dtype: Arc<str>,
     /// The stated numeric dtype of the dimension, where every row states one.
@@ -194,6 +196,9 @@ pub struct Plan {
     /// The group attrs it partitions by.
     pub group: Vec<String>,
     pub outputs: Vec<Output>,
+    /// Per output of a chunk's plan, the first label and the least patch
+    /// row of its stretch, which put the stretches in order.
+    pub places: Vec<(Bound, i64)>,
     /// Where the outputs of each kind but the first begin, where kinds
     /// plan apart.
     pub kinds: Vec<usize>,
@@ -274,6 +279,7 @@ pub(crate) mod tests {
             hi: None,
             step: None,
             grid: None,
+            float: None,
             stretch: None,
             dtype: Arc::from("float64"),
             coord_dtype: None,

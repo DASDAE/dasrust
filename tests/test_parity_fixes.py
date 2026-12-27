@@ -72,8 +72,8 @@ class TestNegativeDecimation:
 
 
 class TestTextDimension:
-    """Planning along text labels raises TypeError, as dascore does, rather
-    than reading them as missing.
+    """Planning along text labels is refused, rather than reading them as
+    missing.
     """
 
     @staticmethod
@@ -93,6 +93,36 @@ class TestTextDimension:
     def test_fill_gaps(self):
         """So does a fill."""
         both(lambda dc: len(self._spool(dc).fill_gaps("x")))
+
+    @pytest.mark.parametrize("report", ["get_gaps", "get_coverage"])
+    def test_reports(self, report):
+        """Text has no distances for a report to measure."""
+        found = both(lambda dc: getattr(self._spool(dc), report)("x"))
+        assert "but the dimension 'x' holds text" in str(found.error)
+
+    @pytest.mark.parametrize(
+        "run",
+        [
+            lambda spool: spool.get_gaps("x"),
+            lambda spool: spool.get_coverage("x"),
+            lambda spool: spool.cut(x=[[1, 6]]).get_contents(),
+        ],
+    )
+    def test_text_beside_the_dimension(self, run):
+        """A patch without the dimension may hold text under its name."""
+
+        def reported(dc):
+            text = {"y": np.arange(3), "x": ("y", ["A", "B", "C"])}
+            spool = dc.spool(
+                [
+                    dc.Patch(np.arange(3), coords={"x": np.arange(3)}, dims=("x",)),
+                    dc.Patch(np.arange(3), coords=text, dims=("y",)),
+                    dc.Patch(np.arange(3), coords={"x": np.arange(5, 8)}, dims=("x",)),
+                ]
+            )
+            return run(spool)
+
+        assert both(reported).error is None
 
     @pytest.mark.parametrize("first", ["text", "numbers"])
     def test_text_among_other_labels(self, first):

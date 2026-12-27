@@ -171,21 +171,18 @@ def _data_units(patches, attrs):
     return attrs
 
 
-def _new_axis(patches, dim, dims):
-    _refuse_mixed([p._data for p in patches], "Joining patches")
+def _data_join(patches, dim, dims):
+    """The call which joins the patches' data, along a new last axis if need be."""
+    if dim in dims:
+        return _engine.assembly_join, (patches, dims.index(dim), False)
     arrays = [p.data for p in patches]
-    dims = (*dims, dim)
-    axis = len(dims) - 1
     if any(isinstance(array, LazyArray) for array in arrays):
-        data = yield join, (arrays, axis, True)
-    else:
-        data = yield np.stack, (arrays, axis)
-    coords = patches[0].coords.update(**{dim: (dim, len(patches))})
-    return data, coords, dims
+        return join, (arrays, len(dims), True)
+    return np.stack, (arrays, len(dims))
 
 
-def _dimension_members(patches, dim):
-    members = [p.get_coord(dim) for p in patches]
+def _dimension_members(coords, dim):
+    members = [x.coord_map[dim] for x in coords]
     units = _lowest_units(members)
     if units is None:
         stated = (m.units for m in members)
@@ -222,8 +219,8 @@ def _joined_coord(members, dim, units):
     return joined
 
 
-def _rider(patches, name, dims, dim):
-    members = [p.get_coord(name) for p in patches]
+def _rider(coords, name, dims, dim):
+    members = [x.coord_map[name] for x in coords]
     unjoinable = None
     try:
         units = _lowest_units(members)
@@ -243,23 +240,21 @@ def _rider(patches, name, dims, dim):
     return dims, coord
 
 
-def _riders(patches, dim):
+def _riders(coords, dim):
     out = {}
-    for name, dims in patches[0].coords.dim_map.items():
+    for name, dims in coords[0].dim_map.items():
         if name != dim and dim in dims:
-            out[name] = _rider(patches, name, dims, dim)
+            out[name] = _rider(coords, name, dims, dim)
     return out
 
 
-def _existing_axis(patches, dim, dims):
-    members, units = _dimension_members(patches, dim)
-    update = {dim: _joined_coord(members, dim, units)}
-    update.update(_riders(patches, dim))
-    coords = patches[0].coords.update(**update)
-    axis = dims.index(dim)
-    _refuse_mixed([p._data for p in patches], "Joining patches")
-    data = yield _engine.assembly_join, (patches, axis, False)
-    return data, coords, dims
+def concatenated_coords(coords, dim):
+    """Join patches' coordinates along a dimension, in the order given."""
+    if dim not in coords[0].dims:
+        return coords[0].update(**{dim: (dim, len(coords))})
+    members, units = _dimension_members(coords, dim)
+    joined = _joined_coord(members, dim, units)
+    return coords[0].update(**{dim: joined, **_riders(coords, dim)})
 
 
 def prepare_concatenated(patches, dim, count, conflict):
@@ -271,16 +266,15 @@ def prepare_concatenated(patches, dim, count, conflict):
         "Concatenate", {"arguments": ((dim, count),), "conflict": conflict}
     )
     first = patches[0]
-    if dim not in dims:
-        data, coords, dims = yield from _new_axis(patches, dim, dims)
-    else:
-        data, coords, dims = yield from _existing_axis(patches, dim, dims)
+    coords = concatenated_coords([p.coords for p in patches], dim)
+    _refuse_mixed([p._data for p in patches], "Joining patches")
+    data = yield _data_join(patches, dim, dims)
     members = [p.attrs for p in patches]
     yield SimpleNamespace(
         first=first,
         data=data,
         coords=coords,
-        dims=dims,
+        dims=dims if dim in dims else (*dims, dim),
         attrs=attrs,
         members=members,
         operation=operation,

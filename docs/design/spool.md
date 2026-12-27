@@ -50,7 +50,7 @@ One row per patch, in presentation order, held as Arrow record batches in `dasru
 | `dtype`, `units`, `dims` | dict utf8 | `_c_coord_dtype`, `_c_units`, `_c_dims` | as written; units never converted |
 | `len` | uint64 | `length` | |
 | `lo`, `hi`, `step` | int64 ticks (int, datetime, timedelta: ns, or the integer itself); float64 (float); utf8 `lo` and `hi` (str); none (opaque) | `c_min`, `c_max`, `c_step` | the row's envelope; float32 bounds are exact in float64, and `dtype` keeps the width |
-| `exact` | bool | `is_exact` | the row rebuilds every value |
+| `complete` | bool | none | the row holds every label its definition has between `lo` and `hi`; false after a cut by samples that the row can't name, as by a second coordinate whose labels the index doesn't hold |
 | `num`, `den`, `phase` | int64, tick families only | `_c_grid` | exact tick grid (coordinates.md §1.2) |
 | `def` | uint32 | `_c_def_key`, through the defs table | the row's definition |
 
@@ -95,7 +95,12 @@ A spool is a view over a base: `View { base, preds, log, order, ids, cache }`.
 
 Realization: candidates (SQL for a directory, else the whole base) → exact predicate evaluation in Rust → order → membership → the patterns' matches → the log applied to each row. The presented frame's dtypes are decided on the candidates before the patterns, as dascore pivots its frame before applying a regex.
 
-**Applying the log classifies first** (`catalog/replay/`, dascore's `patch_local_adjusted_envelopes`). Each value selection is judged on the envelope columns, with bounds resolved for the row (`samples` selections keep their own rule, §3.1): a row wholly inside passes untouched (no trim, `_modified` unchanged), a row wholly outside drops, and a row a bound cuts keeps the part of its envelope inside, marked modified, with no coordinate built. The coordinate core is reached only where a row's samples matter: a relative selection after an earlier selection of the same coordinate rebuilds the coordinate each row's untrimmed envelope states and replays the earlier selections on it to recover the row's ends (`_relative_endpoints`), and a coordinate sharing a selected one's dimension, lying across several or on an exact grid is followed by sample position, each coordinate on the dimension taking its ends from the positions kept (`_SampleTracker`). After the log, the rows a value range cut are narrowed to the runs of their definition they still reach, and a row reaching none drops (`clip_to_runs`). A day of one-minute files over 100 stations gives 144,000 candidates, of which at most 200 straddle a bound.
+**Applying the log takes two passes** (`catalog/replay/`, dascore's `patch_local_adjusted_envelopes`). The first judges each selection on the envelope columns. A value range drops the rows it holds none of, and cuts those where one of its bounds lies inside the row's envelope; the envelope is the one the row had before any selection, since a bound of an earlier range can lie just past a label it keeps. A relative or sample selection may cut every row. A day of one-minute files over 100 stations gives 144,000 candidates, of which a range cuts at most 200. The second pass takes each cut row, and on it each dimension with every coordinate lying on it, and applies the row's cuts one after another as `Patch.select` does (`replay/kept.rs`):
+
+- Where the row tells a coordinate's labels (`rebuild::known`: ticks on a grid; floats on the grid the index records, or on one needing no rounding), the coordinate core says which samples a selection of it keeps, and every other coordinate of the dimension whose labels are known takes its ends and its exact grid from those samples. Explicit windows take the samples of their pieces from the same labels where the row is `complete` and its ends are labels among them, and from the source otherwise (`plan/pieces.rs`).
+- Of a coordinate known only by its ends, a value range narrows the ends. Which samples it cuts is unknown, so the dimension's own coordinate keeps its range, and every other coordinate on it is held with no range, step or identity.
+
+A row cut by a value or relative range is marked modified. A row that positions alone leave empty stays, marked empty; any other row left empty drops. After the log, the rows a value range names are narrowed to the runs of their definition they still reach, on the runs' own labels where those are whole ticks, and a row reaching none drops (`clip_to_runs`).
 
 **Batches.** A realization is a sequence of batches keyed by `(ordinal, patch_row)`, filled on demand and cached per base revision, as dascore's `_RevisionCache` does. A directory fetches them by keyset paging: each batch starts after the last key of the one before, never at an `OFFSET`. `spool[i]` fetches the batch holding `i`, iteration streams, and only whole-row operations (`chunk`, a non-default `sort`, `get_contents`) fill every batch. A `split` member realizes and pickles only its own rows.
 
@@ -119,7 +124,7 @@ Presenters run as dascore's `PRESENTERS` (`utils/pd.py` 104): `_{c}_units` → `
 
 ### 2.1 Decision: own the index
 
-dasrust owns `.dasrust_index.sqlite3`, identified by `dasrust_spool_index` in `meta_data`, at schema version 9: version 2 records the direction of coordinates stating no step (PB1 decision 1, 2026-12-04), and version 3 drops the Febus A1 rows of power spectral density earlier versions indexed as time series (dascore 1.0.0b1 skips those zones, #1814); version 4 adds what a host of native readers alone records, and version 5 drops the rows of MiniSEED files, a recording now one patch, since the kernel's keys are its own; version 6 drops them again, their patches and keys having changed before a release, and version 7 those of MiniSEED and SAC files, whose traces were numbered along `channel`, which now holds their codes; version 8 drops what version 4 added, and records whose readers scanned the files (`readers`), and version 9 the MiniSEED keys that count samples. An older index is built again; a newer one is refused. Its schema and triggers live in `index/schema.rs` and no longer track dascore's statements or version. Python and the Rust API each keep an index of their own in the folder; the Rust API's is `.dasrust_index_rust.sqlite3`, of the same schema. Archives already indexed by dascore are scanned again on first use; each library leaves the other's index and legacy files alone. Hidden indexes are skipped by both walks.
+dasrust owns `.dasrust_index.sqlite3`, identified by `dasrust_spool_index` in `meta_data`, at schema version 10: version 2 records the direction of coordinates stating no step (PB1 decision 1, 2026-12-04), and version 3 drops the Febus A1 rows of power spectral density earlier versions indexed as time series (dascore 1.0.0b1 skips those zones, #1814); version 4 adds what a host of native readers alone records, and version 5 drops the rows of MiniSEED files, a recording now one patch, since the kernel's keys are its own; version 6 drops them again, their patches and keys having changed before a release, and version 7 those of MiniSEED and SAC files, whose traces were numbered along `channel`, which now holds their codes; version 8 drops what version 4 added, and records whose readers scanned the files (`readers`); version 9 drops the rows of text labels held wider than their longest, whose ids are others, and the MiniSEED keys that count samples; version 10 replaces those of version 9 that dropped one of the two only. An older index is built again; a newer one is refused. Its schema and triggers live in `index/schema.rs` and no longer track dascore's statements or version. Python and the Rust API each keep an index of their own in the folder; the Rust API's is `.dasrust_index_rust.sqlite3`, of the same schema. Archives already indexed by dascore are scanned again on first use; each library leaves the other's index and legacy files alone. Hidden indexes are skipped by both walks.
 
 The public `dascore.get_config().directory_index_map_dir` setting controls where external index locations are cached. dasrust uses its own hidden `.dasrust` child: `.dasrust_index_map.sqlite3` maps fsencoded root paths to explicit index paths, and `.dasrust_index_<BLAKE2b of fsencoded path>.sqlite3` holds indexes for read-only roots and directory formats. No dascore map helper is called. Dascore's non-hidden map artifacts are excluded from scans at the configured map location.
 
@@ -171,10 +176,11 @@ Each operation keeps dascore's semantics, exception classes and messages. Messag
 | attr range | inclusive; bounds of one kind; unit-bearing bounds converted to the column's canonical unit | `Pred::Range` |
 | attr regex (`re.Pattern`) | `pattern.search` on str values, applied after the frame is pivoted | candidates: the rows holding text under the name (`IS NOT NULL` in SQL); the edge evaluates Python's `re` over the distinct texts, and the matches are kept after the frame's dtypes are decided on the candidates (§1.5) |
 | `source_path` | selects like a str attr on the presented path | |
-| coord range | a `(start, stop)` 2-sequence or slice, None/`...` open, both ends inclusive; the bounds' kind picks the family (a time range never matches float time); quantities convert per stored unit, NULL-unit rows stay candidates | candidates by envelope overlap, then classified on the envelope columns (§1.5): wholly inside passes, wholly outside drops, a single exact grid a bound cuts is cut on its columns, and any other cut row goes to the coordinate core's `select` on its coordinate rebuilt from its envelope and definition (`CoordSummary.to_coord` rules, coordinates.md §2.8), or on its two-label extremes when inexact (`_extremes_coord`) |
-| result of a trim | trimmed envelopes, `_modified`, `_data_size` and `data_id` blanked (`origin_id` kept), rows a selection empties dropped; riders along the dim trimmed as `to_df` trims them; rows a range leaves in a hole between runs dropped | `catalog/replay/` |
-| `relative=True` | candidates: coordinate exists, with unit compatibility; bounds resolved per row (`min + v`, or `max + v` for negative), a quantity in each row's units (seconds for times); the row's ends recovered first where an earlier selection of the coordinate cut them; crossed bounds select nothing, and a row an earlier sample range emptied drops | same replay |
-| `samples=True` | coordinate-only; never excludes patches; applied at load; envelopes adjusted only where the row is exact; `data_size` blanked on every row | same replay |
+| coord range | a `(start, stop)` 2-sequence or slice, None/`...` open, both ends inclusive; the bounds' kind picks the family (a time range never matches float time); quantities convert per stored unit, NULL-unit rows stay candidates | candidates by envelope overlap; a row a bound cuts keeps the samples the coordinate core selects of the labels its definition rebuilds, or its ends inside the bounds where it rebuilds none (§1.5) |
+| coord labels | on a coordinate of text: a string, which is a glob where it holds `*?[`, a list or an array of strings, each exact, or an `re.Pattern`; not with `samples=True` or `relative=True` | candidates: the rows whose ends leave room for one of the labels, judged in Rust on the index's definitions, of which there are few; a row of one label exactly. No label is read, but of a plan's outputs whose rows do not tell the ends of their text: a row of several is cut as its patch loads, to none at times, and until then states the range its dimension had, no step, and nothing of what else lies along it (`catalog/replay/labels.rs`). `load_coords` reads those rows and leaves out the empty ones; a later selection by samples or relative bounds along such a dimension is refused |
+| result of a trim | trimmed envelopes, `_modified`, `_data_size` and `data_id` blanked (`origin_id` kept), rows a selection empties dropped; the other coordinates along the dim state the samples kept, or no range where nobody can tell which are; rows a range leaves in a hole between runs dropped | `catalog/replay/` |
+| `relative=True` | candidates: coordinate exists, with unit compatibility; bounds resolved per row (`min + v`, or `max + v` for negative), a quantity in each row's units (seconds for times), and from the samples the selections before it left; crossed bounds select nothing, and a row an earlier sample range emptied drops | same replay |
+| `samples=True` | coordinate-only; never excludes patches; applied at load; envelopes adjusted only where the row tells its labels; `data_size` blanked on every row | same replay |
 | `(n, 2)` arrays | explicit windows: one piece per window per source, window order, duplicates kept | deferred with `cut` (decisions) |
 
 Errors, as dascore: `"{name!r} is not an attribute of any patch in this spool."`, `"Cannot use {value!r} as a spool query value."`, `"Range {value!r} has no usable bounds."`, `"Range bounds {value!r} have mixed kinds ({kind}, {knd})."`, `"Range {value!r} has lo > hi after coercion."` (all `InvalidSpoolQueryError`); `"Coordinate range for {name!r} must be a length 2 sequence."` (`ParameterError`); the boolean-mask and scalar refusals (`InvalidSpoolQueryError`, `dascore.io._index.query.resolve_query`); `"samples=True selections are coordinate-only; got attrs {sorted(...)}."`; `UnitError` `"Cannot query unitless {name!r} with units {units!r}."` and `"Coordinate {name!r} has no units compatible with {first!r}."`.
@@ -193,16 +199,16 @@ Planner semantics are `spool_chunking.qmd` and coordinate rules 5, 6, 8 and 9, u
 
 | piece | rule |
 |---|---|
-| cells | kind (`group=`, default `patch_kind_attrs`; explicit names must exist somewhere); structure (dims, every other dim's coordinate identity, the chunked dim's units normalized per dimensionality, family); sampling (steps within `sampling_group_tolerance` of the group's smallest, same direction; step-less rows by the direction their labels run, one running neither way taking its nearest directed neighbour's, `_split_directions`) |
+| cells | kind (`group=`, default `patch_kind_attrs`; explicit names must exist somewhere); structure (dims, every other dim's coordinate identity, the chunked dim's units normalized per dimensionality, family; a coordinate that a selection cut goes by the labels left of it, or, where nothing at hand tells them, by its source's identity and what cut it, so that patches of equal coordinates join after equal selections, `assemble/cut_coords.rs`); sampling (steps within `sampling_group_tolerance` of the group's smallest, same direction; step-less rows by the direction their labels run, one running neither way taking its nearest directed neighbour's, `_split_directions`) |
 | seams | furthest label so far; join within `max_shift` of one step on the earlier patch's step, at label precision; overlaps trimmed, earlier patch wins; `tolerance` as steps, a width (quantity, timedelta) or a `GapTolerance`; a seam wider than 1.5 steps joined by `tolerance` warns |
-| holes | rows cut at their stored runs along the dim, or at runs read from the source past `max_index_runs` (`with_runs`) |
+| rows | a row whose samples only its source tells (a selection cut it on a coordinate without a step, or its runs are past `max_index_runs`) is read first as it loads, once for rows of equal coordinates, with one warning that counts the files; a row that a selection leaves no sample of is left out; the others are cut at the runs their definitions list (`assemble/frames.rs`, `plan/unseen.rs`, `plan/emptied.rs`) |
 | grid | one per stretch: the roundest stated step that keeps every patch's ends within `max_shift` of their numbered positions, else spread evenly; exact tick fractions; no grid for a stretch holding a stepless piece or needing a fractional step under 100 ticks |
 | windows | half-open `[start, start + length)` from the stretch's first label, every `length − overlap`; a window holds the samples whose labels on the stretch's grid fall inside, and members map back onto each source's own lattice (source-lattice snapping), so no sample is lost or doubled at an edge; `get_intervals` uses numpy's `arange` arithmetic per kind |
 | partials | complete when it ends ≤ one sample past the group's last; dropped unless `keep_partial` |
 | sizes | a data size per partition: `n = floor(bytes / (itemsize · other dims' samples)) / packing`; packing is the highest local sample density; a one-sample output that exceeds the request warns |
 | dtype | per output: the members' upcast |
 | conflicts | other attrs equal within a partition (null and `""` are values); `raise`, `drop`, `keep_first`; history, SEG-Y text header and ids never policed; differing histories warn at load |
-| re-chunk | the same dim collapses to the members unless the plan is lossy, a fill, or carries sample or relative residuals; another dim plans over the outputs |
+| re-chunk | the same dim collapses to the members, unless their rows do not say what they load: the plan is a fill or the pieces of windows, a concatenation that dropped or picked among conflicting attrs, or one of members without a step (but for a concatenation that no selection cuts); or a sample or relative selection, or one on a coordinate riding the dim, trims them (`assemble/over.rs`). Another dim plans over the outputs, and so does a chunk of a fill, over the rows that the fill read |
 
 Kernels: the earlier `plan.rs` (seams, cells, grids, lattice labels) and `chunk.rs` (partitions, windows, members, pieces, carried grids, police), with their pyo3 glue removed and their inputs read straight from the relation's columns. The edge resolves only pint quantities, data sizes (`get_byte_count`), `GapTolerance` per distinct (dtype, units), and config values.
 
@@ -210,7 +216,7 @@ Errors, as dascore (chunk_plan.py line): `ParameterError` "Chunking only support
 
 ### 3.5 `get_gaps` and `get_coverage`
 
-Same cells and seams as `chunk` (rules 1–4), over the rows the spool presents (a chunked spool reports its outputs; never collapsed), cut at holes. `on_missing_dim` defaults to `"drop"`.
+Same cells and seams as `chunk` (rules 1–4), over the rows the spool presents (a chunked spool reports its outputs; never collapsed), read and cut as those of `chunk` are. A dimension of text has no holes and is refused. `on_missing_dim` defaults to `"drop"`.
 
 - Gap rows: `{d}_min` (the last sample before), `{d}_max` (the first after), `{d}_step`, `gap_size = max − min`, `missing` (samples missing on the earlier step, NaN without one), `group_id`, then the carried group attrs. Sorted by `(group_id, {d}_min)`.
 - Coverage rows: min, max, step (`get_middle_value`), `span`, `gap_total`, `covered`, `coverage` (1.0 for a zero span), `missing` (summed, NaN if any is unknown), `group_id`, carried attrs.
@@ -228,6 +234,7 @@ Union: the operands' realized relations are concatenated. Attr and coordinate co
 - Partitions as `chunk`, conflicts as `chunk`.
 - Rows are ordered along the dim, or by spool order where nothing orders them, and bundled by `count` (None means the whole partition).
 - A dim no patch has concatenates along a new axis.
+- A row is one member, whatever holes it has, and an output lists the runs of its members.
 - Assembly keeps every label, each member its own segment unless it continues the one before exactly; overlapping labels give an unordered coordinate and a warning.
 - Errors (`dascore.utils._chunk_plan.build_concat_plan`): exactly one keyword; a whole number of at least 1; envelope attrs colliding with a new dim. Warnings: the all-missing new dim (`DASCoreWarning`), and the `check_behavior` deprecation.
 
@@ -239,7 +246,7 @@ A plan is `Plan { token, mode: chunk | concat | identity, dim, members, outputs,
 - `outputs` is a relation in §1's schema, with its own defs table and `_resolver = plan`, so select, sort, chunk, gaps and union on a chunked spool are the ordinary operations.
 - The plan holds a reference to its parent base and the parent view's log. Nested plans are rows whose resolver is another plan.
 - Collapse (re-chunking the same dim) reads `members` restricted to the presented outputs, in plan order, with `_modified` carried (dascore's #832 fix). A collapsed plan's members load from their sources without the selections made before the first plan, a file read with the row's ranges as hints (`PlanResolver._load_member`); a row whose source spells the dimension in other units takes the plan's (`assemble/collapse.rs`).
-- Outputs state the coordinates they hold off their dimensions from their members (`plan/auxiliary.rs`, `_aux_coord_info`): envelopes joined, a rider's cut to each member's window, an identity only where the values survive assembly.
+- Outputs state the coordinates they hold off their dimensions from their members (`plan/auxiliary.rs`, `_aux_coord_info`): envelopes joined, a rider's cut to each member's window by the rule of selections (`catalog/replay/`) and unknown where the row can't tell the samples, an identity only where the values survive assembly.
 
 Planned catalogs, computed at first use, cover `fill_gaps` (`_PendingFill`). They are outside the MVP; the `Plan` type leaves room for one.
 
@@ -271,7 +278,7 @@ These are bound from dascore unchanged (`dascore.utils.misc._spool_map`, `dascor
 ### 3.12 Construction and equality
 
 - `spool(obj)` dispatches as dascore (spool.py 3917–4090): path (directory, file, remote single file through dascore), patch, sequence of patches or paths (one union), spool. dascore's messages are kept: "spool needs a data source, an index, or both.", "Could not get spool from: {obj}", "could not get spool from argument: ...".
-- `==` compares semantic rows as dascore's `_eq_state`: identity, provenance, def keys, grids, sizes and stats are dropped, columns sorted, and trims folded in. There is a fast path for views over one base with equal specs.
+- `==` compares semantic rows as dascore's `_eq_state`: identity, provenance, def keys, grids, sizes and stats are dropped, columns sorted, and trims folded in.
 
 ## 4. Patch assembly from plan rows
 
@@ -297,11 +304,11 @@ Identity mode loads one member and applies the parent log by selecting on its co
 
 ```
 relation/   schema.rs (columns, families, kinds), defs.rs (the defs table), side.rs (load-only columns), batch.rs (builders), unify.rs (union of schemas and defs), present.rs (edge column plan), ipc.rs
-catalog/    view.rs (batches, keyset paging), names.rs, pred.rs (evaluation), replay.rs (classify, cut exact grids on columns, the rest through coords::select), order.rs (sort keys), resolve.rs (row and side table → load request)
+catalog/    view.rs (batches, keyset paging), names.rs, pred.rs (evaluation), replay/ (which rows a selection cuts, the samples each keeps, its runs, the hints a reader gets), order.rs (sort keys), resolve.rs (row and side table → load request)
 index/      conn.rs, raw.rs, schema.rs (DDL and triggers), meta.rs, query.rs (candidate SQL, exact or superset per predicate), fetch.rs (rows → batches, defs, side table), records.rs, ingest.rs, write.rs, order.rs, walk.rs, sync.rs, hive.rs
 coords/     intervals.rs (windows of a range, which resample uses too)
-plan/       seams.rs, cells.rs, grids.rs, chunk.rs, concat.rs, police.rs, report.rs, derived.rs
-assemble/   mod.rs (the plan a spool keeps: members' windows, trims and order, its pickle), collapse.rs (the members a re-plan plans over)
+plan/       seams.rs, cells.rs, grids.rs, chunk.rs, concat.rs, pieces.rs (explicit windows), cut.rs, unseen.rs (which rows to read), emptied.rs, auxiliary.rs (riders), police.rs, report.rs, derived.rs
+assemble/   mod.rs (the plan a spool keeps: members' windows, trims and order, its pickle), over.rs (the rows a plan is made over), frames.rs (those rows read and cut), cut_coords.rs (coordinates cut on other dimensions), collapse.rs (the members a re-plan plans over)
 error.rs    kinds with message text; warnings collected per call
 ```
 
@@ -378,7 +385,7 @@ Literal tests pin each oddity in §8 and every deviation in `docs/deviations.md`
 - order: consecutive ordinals after random edits (`stress_order.py`'s cases, as a Rust property test);
 - planner: windows partition a stretch's samples, members cover outputs exactly;
 - predicates: the SQL candidates are a superset of the Rust evaluation on generated rows in an in-memory SQLite, and equal to it wherever `query.rs` marks every predicate exact;
-- selection: classifying on the envelope columns and cutting exact grids on columns (§1.5) agrees with replaying every row through the coordinate core, on generated rows;
+- selection: a row states the samples its selections leave (`catalog/replay/mod.rs`; against dascore, on generated spools, `tests/core/test_spool_selection.py::TestRiders`);
 - the presentation dtype table.
 
 Coexistence tests build and read each library's own index in the same directory in both orders, checking that the other file is unchanged. Native indexing tests compare public contents and read-ahead behavior.

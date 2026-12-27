@@ -85,8 +85,7 @@ fn flat_positions(shape: &[usize], keys: &[Key]) -> Result<(Vec<usize>, Vec<usiz
 }
 
 /// A store's items at these positions, in its own dtype and byte order;
-/// one item alone is the numpy scalar numpy gives: native, and text only
-/// as wide as itself.
+/// one item alone is the numpy scalar numpy gives, which is native.
 fn store_taken(store: &Store, flat: &[usize], shape: Vec<usize>) -> Store {
     let width = store.dtype.itemsize();
     let bytes = store.bytes();
@@ -98,24 +97,12 @@ fn store_taken(store: &Store, flat: &[usize], shape: Vec<usize>) -> Store {
         return Store::new(store.dtype.clone(), store.big_endian, shape, out);
     }
     if store.big_endian && width > 1 {
-        // text swaps by characters, a complex number by its two parts
+        // a complex number swaps by its two parts
         let unit = match &store.dtype {
-            DType::Str(_) => 4,
             DType::Opaque(o) if o.kind == 'c' => width / 2,
             _ => width,
         };
         out.chunks_exact_mut(unit).for_each(<[u8]>::reverse);
-    }
-    if let DType::Str(_) = store.dtype {
-        let used = out
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .rposition(|c| *c != [0; 4])
-            .map_or(1, |i| i + 1);
-        out.truncate(4 * used);
-        out.resize(4 * used, 0);
-        return Store::new(DType::Str(used), false, shape, out);
     }
     // an opaque dtype states its byte order in its own descr
     let dtype = match &store.dtype {
@@ -212,18 +199,17 @@ pub fn index_coord(coord: &Coord, item: &Item, limit: usize) -> Result<Coord> {
 /// A string coordinate of the labels at these keys.
 fn text_taken(t: &Arc<StringCoord>, keys: &[Key]) -> Result<Coord> {
     let (flat, shape) = flat_positions(t.shape(), keys)?;
-    let store = store_taken(t.store(), &flat, shape);
-    Ok(Coord::Text(Arc::new(StringCoord::new(Arc::new(store))?)))
+    let labels = StringCoord::taken(&[t], &flat, shape);
+    Ok(Coord::Text(Arc::new(labels)))
 }
 
 /// `get_coord(data=labels, units=...)` of labels taken from a coordinate.
-fn read_again(coord: &Coord, store: Store, limit: usize) -> Result<Coord> {
+fn read_again(c: &NumericCoord, store: Store, limit: usize) -> Result<Coord> {
     let store = Arc::new(store);
-    // text, and a lone object taken that numpy reads as text
-    let c = match coord {
-        Coord::Numeric(c) if !matches!(store.dtype, DType::Str(_)) => c,
-        _ => return Ok(Coord::Text(Arc::new(StringCoord::new(store)?))),
-    };
+    // a lone object taken that numpy reads as text
+    if matches!(store.dtype, DType::Str(_)) {
+        return Ok(Coord::Text(Arc::new(StringCoord::new(store)?)));
+    }
     let out = build::from_data(
         store.clone(),
         None,
@@ -274,9 +260,12 @@ fn rider(
     if (drop || coord.partial()) && !entry.dims.is_empty() && kept.is_empty() {
         return Ok(None);
     }
+    let c = match coord {
+        Coord::Text(t) => return text_taken(t, keys).map(Some),
+        Coord::Numeric(c) => c,
+    };
     let first = &keys[0];
-    if let Coord::Numeric(c) = coord
-        && c.ndim() == 1
+    if c.ndim() == 1
         && !c.is_blank()
         && let Some(out) = ordered(c, first, limit)?
     {
@@ -292,29 +281,24 @@ fn rider(
         let empty = NumericCoord::from_labels(Arc::new(store), c.units.clone())?;
         return Ok(Some(Coord::Numeric(Arc::new(empty))));
     }
-    if let (Coord::Numeric(c), true) = (coord, coord.partial()) {
+    if coord.partial() {
         let shape = blank_shape(c, &Item::Tuple(keys.to_vec()))?;
         let range = Range::new(None, None, None, None);
         let out = build::from_shape(shape, range, c.units.clone(), Some(c.dtype.clone()))?;
         return Ok(Some(Coord::Numeric(Arc::new(out))));
     }
-    let store = match coord {
-        Coord::Numeric(c) if c.evenly_sampled() => {
-            let (positions, shape) = match first {
-                Key::Int(i) => (vec![*i], vec![]),
-                Key::Positions(p) => (p.clone(), vec![p.len()]),
-                Key::Slice(_) => unreachable!("a slice of a grid keeps its runs"),
-            };
-            // a grid's labels come in its own dtype, byte order kept
-            stored_shaped(&c.index_values(&positions)?, &c.dtype, shape)
-        }
-        Coord::Numeric(c) => numeric_taken(c, keys)?,
-        Coord::Text(t) => {
-            let (flat, shape) = flat_positions(t.shape(), keys)?;
-            store_taken(t.store(), &flat, shape)
-        }
+    let store = if c.evenly_sampled() {
+        let (positions, shape) = match first {
+            Key::Int(i) => (vec![*i], vec![]),
+            Key::Positions(p) => (p.clone(), vec![p.len()]),
+            Key::Slice(_) => unreachable!("a slice of a grid keeps its runs"),
+        };
+        // a grid's labels come in its own dtype, byte order kept
+        stored_shaped(&c.index_values(&positions)?, &c.dtype, shape)
+    } else {
+        numeric_taken(c, keys)?
     };
-    read_again(coord, store, limit).map(Some)
+    read_again(c, store, limit).map(Some)
 }
 
 /// `_apply_indexers`: each dimension's key applied to every coordinate

@@ -11,11 +11,13 @@
 mod attrs;
 mod concat;
 mod grid;
+mod groups;
 mod labels;
 mod options;
 mod output;
 mod plan;
 mod windows;
+mod words;
 
 pub use concat::Concatenate;
 pub use options::{Conflict, Merge, Missing, Tolerance};
@@ -92,9 +94,12 @@ impl Source for Merged {
         let output = self.output(rows, i)?;
         // a collapsed plan's member is read cut to its trims
         // (`PlanResolver._load_member`)
-        let member = |m: &Member| match self.plan.raw {
-            true => (self.parent).member_cut(&self.plan.rows, m.row, &self.plan.trims(m)),
-            false => (self.parent).member(&self.plan.rows, m.row),
+        let member = |m: &Member| {
+            let (plan, parent) = (&self.plan, &self.parent);
+            match plan.raw {
+                true => parent.member_cut(&plan.rows, m.row, &plan.trims(m, |x| parent.told(x))?),
+                false => parent.member(&plan.rows, m.row),
+            }
         };
         match self.plan.mode {
             Mode::Concat => concat::assembled(&self.plan, output, member),
@@ -109,12 +114,12 @@ impl Source for Merged {
 
 /// The spool's members merged along `dim` by these options: the outputs,
 /// an output a stretch of members that touch or overlap, or a window of
-/// one, and their rows, in the planner's order. Planning refuses what dascore's planning
-/// refuses.
+/// one, and their rows, in the order of the stretches' first labels.
+/// Planning refuses what dascore's planning refuses.
 pub(crate) fn merged(spool: &Spool, dim: &str, options: &Merge) -> Result<(Merged, Relation)> {
     let resolved = options.resolved()?;
     let planning = spool.planning(dim)?;
-    let made_by = (planning.parent.clone(), planning.over.outer.clone());
+    let made_by = (planning.parent.clone(), planning.frames.over.outer.clone());
     let (plan, rows) = plan::planned(planning, dim, (&resolved, options))?;
     Ok((made(plan, made_by), rows))
 }
@@ -127,7 +132,7 @@ pub(crate) fn concatenated(
     options: &Concatenate,
 ) -> Result<(Merged, Relation)> {
     let planning = spool.planning(dim)?;
-    let made_by = (planning.parent.clone(), planning.over.outer.clone());
+    let made_by = (planning.parent.clone(), planning.frames.over.outer.clone());
     let (plan, rows) = concat::planned(planning, dim, options)?;
     Ok((made(plan, made_by), rows))
 }

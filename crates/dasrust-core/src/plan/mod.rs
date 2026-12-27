@@ -25,4 +25,5 @@ pub mod police;
 pub mod report;
 pub mod seams;
 pub mod snapping;
+pub mod unseen;
 pub mod windows;

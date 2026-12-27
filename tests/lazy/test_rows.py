@@ -16,7 +16,7 @@ from dascore.exceptions import PatchError
 from dascore.extensions import LazyBackend, Recipe, reading_onto
 
 import dasrust
-from boundary import assert_same, run
+from boundary import assert_same, both, run
 from dasrust.lazy.array import LazyArray
 
 STEP = np.timedelta64(10, "ms")
@@ -104,6 +104,29 @@ class TestRowsKept:
         assert np.array_equal(
             ours, np.concatenate([ones, _expected()[:, 5:300], ones], 1)
         )
+
+
+class TestPieces:
+    """A piece of one file's patch on dascore's lazy backend."""
+
+    @pytest.mark.parametrize(
+        "piece",
+        [
+            lambda s: s.chunk(time=0.05)[1],
+            lambda s: s.cut(distance=[[0, 1]])[0],
+            lambda s: s.select(time=(3, None), samples=True).chunk(time=0.05)[1],
+        ],
+    )
+    def test_steps_pending(self, tmp_path, piece):
+        """It has the steps pending that dascore's has, and its samples."""
+        _write(tmp_path, 0)
+
+        def made(dc):
+            spool = dc.spool(tmp_path).update(progress=None).set_backend("lazy")
+            patch = piece(spool)
+            return len(patch.data.chain), patch.load()
+
+        both(made)
 
 
 class TestRowsChanged:

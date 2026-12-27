@@ -2,6 +2,8 @@
 //! given are filled, planned as chunk plans (each stretch on its first
 //! row's grid); its outputs load as dascore's `fill_on_grid` fills them.
 
+use std::sync::{Arc, OnceLock};
+
 use dasrust_core::assemble::Merge;
 use dasrust_core::plan::output::{Conflict, Stretch};
 use pyo3::PyTraverseError;
@@ -9,7 +11,7 @@ use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use super::chunk::{Fill, Options, Planned, assembled, plan_chunk, spec, value_of};
+use super::chunk::{Fill, Options, Planned, Rows, assembled, plan_chunk, spec, value_of};
 use super::residuals::{erased, merge_dict, merge_of};
 use super::{spool_of, state};
 use crate::errors::dascore;
@@ -73,6 +75,9 @@ pub fn spool_fill_gaps<'py>(
     let policy = python!(py, "dasrust._borrowed", "validate_conflict")?
         .call1((&conflict,))
         .is_ok();
+    let s = state(spool)?;
+    s.get().check(py)?;
+    let rows = Rows::read(&s, &dim, false)?;
     let pending = match policy {
         false => None,
         true => Some(super::Held::new(
@@ -86,28 +91,25 @@ pub fn spool_fill_gaps<'py>(
                     max_shift,
                     fill: Some(erased(&value)),
                 },
+                rows: OnceLock::from(rows.clone()),
             },
         )?),
     };
-    let s = state(spool)?;
-    let fill = Fill {
-        value,
-        pending: pending.as_ref().map(|p| p.clone_ref(py)),
-    };
     let max_shift = max_shift.into_pyobject(py)?.into_any();
-    let planned = s.get().check(py).and_then(|()| {
-        let options = Options {
-            conflict: Maybe::Given(conflict),
-            tolerance: Some(tolerance),
-            max_shift: Some(max_shift),
-            fill: Some(fill),
-            ..Options::default()
-        };
-        plan_chunk(spool, &s, (dim, none(py)), options)
-    });
+    let options = Options {
+        conflict: Maybe::Given(conflict),
+        tolerance: Some(tolerance),
+        max_shift: Some(max_shift),
+        fill: Some(Fill {
+            value,
+            rows,
+            pending: pending.as_ref().map(|p| p.clone_ref(py)),
+        }),
+        ..Options::default()
+    };
     // the fill is built when first asked for, so its failure is raised
-    // then; a chunk of it plans the fill's files all the same
-    planned.or_else(|e| {
+    // then; a chunk of it plans the fill's rows all the same
+    plan_chunk(spool, &s, (dim, none(py)), options).or_else(|e| {
         let mut out = s.get().derive(py, s.get().view.spec.clone(), None);
         out.failed = Some(e.value(py).clone().into_any().unbind());
         out.pending = pending;
@@ -122,17 +124,34 @@ pub struct Pending {
     pub origin: Py<PyAny>,
     pub dim: String,
     pub merge: Merge,
+    /// The rows it plans over; an unpickled fill's are read again.
+    rows: OnceLock<Arc<Rows>>,
 }
 
 #[pymethods]
 impl Pending {
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
         visit.call(&self.origin)?;
+        if let Some(rows) = self.rows.get() {
+            visit.call(&rows.over.parent)?;
+            super::residuals::visit(&visit, rows.over.outer.sole_values())?;
+        }
         super::residuals::visit(&visit, self.merge.sole_values())
     }
 }
 
 impl Pending {
+    /// The rows the fill plans over, which a chunk of it plans over too.
+    pub fn rows(&self, py: Python<'_>) -> PyResult<Arc<Rows>> {
+        if let Some(rows) = self.rows.get() {
+            return Ok(rows.clone());
+        }
+        let origin = state(self.origin.bind(py))?;
+        origin.get().check(py)?;
+        let rows = Rows::read(&origin, &self.dim, false)?;
+        Ok(self.rows.get_or_init(|| rows).clone())
+    }
+
     /// As a pickle holds it.
     pub fn as_tuple<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let merge = merge_dict(py, Some(&self.merge))?;
@@ -154,6 +173,7 @@ impl Pending {
             dim: given.get_item(1)?.extract()?,
             merge: merge_of(&given.get_item(2)?.cast_into::<PyDict>()?)?
                 .expect("a fill's merge options"),
+            rows: OnceLock::new(),
         }))
     }
 }

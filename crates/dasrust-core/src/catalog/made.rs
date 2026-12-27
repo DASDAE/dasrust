@@ -29,9 +29,8 @@ use std::sync::{Arc, Mutex};
 use arrow_array::{Array, StringArray};
 
 use super::names;
-use super::replay::row_coord;
+use super::replay::stored_coord;
 use crate::coords::Coord;
-use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::coords::string::StringCoord;
 use crate::lazy::source::{Stat, grows};
@@ -169,10 +168,14 @@ impl<'a> Row<'a> {
             side.data_offsets.is_some(),
         );
         for c in rel.coords.iter().filter(|c| c.held(i)) {
-            let exact = c.exact.is_valid(i) && c.exact.value(i);
+            let def = rel.defs.get(c.def.value(i));
             let (dims, units) = (text_at(&c.dims, i), text_at(&c.units, i));
-            let _ = write!(run, "\0{}|{dims}|{:?}|{units}|{exact}", c.name, c.family);
-            let step = &rel.defs.get(c.def.value(i)).step;
+            let _ = write!(
+                run,
+                "\0{}|{dims}|{:?}|{units}|{}",
+                c.name, c.family, def.exact
+            );
+            let step = &def.step;
             let _ = match c.family {
                 // its dtype is as wide as its longest label
                 Family::Str => Ok(()),
@@ -356,47 +359,29 @@ impl<T> Runs<T> {
     }
 
     /// The row's coordinates in its read's order, opening nothing; None
-    /// where one neither rebuilds from its definition nor is held. `counted`
-    /// gives a coordinate, its definition's in nanoseconds, in the unit its
-    /// column's dtype names.
-    pub fn coords<E>(
-        &self,
-        row: &Row<'_>,
-        laid: &Laid,
-        counted: impl Fn(&CoordCol, Arc<NumericCoord>) -> Result<Option<Arc<NumericCoord>>, E>,
-    ) -> Result<Option<CoordManager>, E> {
+    /// where one neither rebuilds from its definition nor is held.
+    pub fn coords(&self, row: &Row<'_>, laid: &Laid) -> Option<CoordManager> {
         let (rel, i) = (row.rel, row.i);
         if rel.coords.iter().filter(|c| c.held(i)).count() != laid.0.len() {
-            return Ok(None);
+            return None;
         }
         let mut entries = vec![];
         for (name, dim, step) in &laid.0 {
-            let Some(col) = rel.coords_named(name).find(|c| c.held(i)) else {
-                return Ok(None);
-            };
+            let col = rel.coords_named(name).find(|c| c.held(i))?;
             if text_at(&col.dims, i) != dim {
-                return Ok(None);
+                return None;
             }
             let def = rel.defs.get(col.def.value(i));
-            let coord = match rebuilt(col, i, def, &counted)? {
-                Some(coord) => Some(coord),
-                None => def.data_id().and_then(|id| self.held(id)),
-            };
-            let Some(coord) = coord.and_then(|c| stepped(c, *step)) else {
-                return Ok(None);
-            };
+            let coord = rebuilt(col, i, def).or_else(|| self.held(def.data_id()?))?;
             entries.push(Entry {
                 name: name.clone(),
                 dims: vec![dim.clone()],
-                coord,
+                coord: stepped(coord, *step)?,
             });
         }
-        let r = &rel.rows;
-        if !r.dims.is_valid(i) {
-            return Ok(None);
-        }
-        let dims: Vec<String> = r.dims.value(i).split(',').map(String::from).collect();
-        Ok(CoordManager::new(dims, entries, false).ok())
+        let dims = rel.rows.dims.is_valid(i).then(|| rel.rows.dims.value(i))?;
+        let dims: Vec<String> = dims.split(',').map(String::from).collect();
+        CoordManager::new(dims, entries, false).ok()
     }
 
     /// The other rows of the file of `rel`'s row `i`: those of every file
@@ -452,27 +437,17 @@ impl<T> Runs<T> {
 
 /// A coordinate its definition rebuilds, which has the identity it states: a
 /// grid's, or text of one label.
-fn rebuilt<E>(
-    col: &CoordCol,
-    i: usize,
-    def: &Def,
-    counted: impl Fn(&CoordCol, Arc<NumericCoord>) -> Result<Option<Arc<NumericCoord>>, E>,
-) -> Result<Option<Coord>, E> {
+fn rebuilt(col: &CoordCol, i: usize, def: &Def) -> Option<Coord> {
     if col.family == Family::Str {
-        return Ok(repeated(def).map(|c| Coord::Text(Arc::new(c))));
+        return repeated(def).map(|c| Coord::Text(Arc::new(c)));
     }
-    let Some(coord) = row_coord(col, i, def) else {
-        return Ok(None);
-    };
-    let Some(coord) = counted(col, coord)? else {
-        return Ok(None);
-    };
+    let coord = stored_coord(col, i, def)?;
     // a float's labels rebuild only from its grid's own terms
     let float = coord.num_dtype().is_float();
     let own = matches!((def.float_grid(), coord.runs()), (Some(g), [Run::Float(r)]) if g.same(r));
     // (a row's bounds are floats, which hold integers up to 2^53)
     let same = (!float || own) && coord.id().is_ok_and(|id| def.data_id() == Some(id));
-    Ok(same.then_some(Coord::Numeric(coord)))
+    same.then_some(Coord::Numeric(coord))
 }
 
 /// Text all of one label, where its definition's identity is its.
@@ -484,7 +459,7 @@ fn repeated(def: &Def) -> Option<StringCoord> {
     if lo != hi {
         return None;
     }
-    let coord = StringCoord::of_labels(&vec![&**lo; usize::try_from(len).ok()?]).ok()?;
+    let coord = StringCoord::of_labels(&vec![&**lo; usize::try_from(len).ok()?]);
     (def.data_id() == Some(coord.id())).then_some(coord)
 }
 
@@ -508,7 +483,6 @@ mod tests {
     use crate::catalog::live::{Member, relation};
     use crate::catalog::pred::{Typed, Value};
     use crate::coords::build::{Snap, Step, from_data, sampled};
-    use crate::error::Error;
     use crate::manager::build::of_coords;
     use crate::relation::{Kind, ints, strings};
     use crate::values::{DType, Store};
@@ -525,7 +499,7 @@ mod tests {
         let bytes = numbers.iter().flat_map(|x| x.to_le_bytes()).collect();
         let store = Store::new(DType::I64, false, vec![numbers.len()], bytes);
         let number = from_data(Arc::new(store), None, Snap::Exact, None, None, 256).unwrap();
-        let station = StringCoord::of_labels(stations).unwrap();
+        let station = StringCoord::of_labels(stations);
         let entries = vec![
             ("time", None, time.unwrap()),
             ("channel", None, Coord::Numeric(number)),
@@ -561,9 +535,7 @@ mod tests {
 
     /// A row's coordinates as made, its run's reads laid as `like`.
     fn made(runs: &Runs<()>, row: &Row<'_>, like: &CoordManager) -> Option<CoordManager> {
-        let counted = |_: &CoordCol, c| Ok::<_, Error>(Some(c));
-        let laid = Laid::of(like).unwrap();
-        runs.coords(row, &laid, counted).unwrap()
+        runs.coords(row, &Laid::of(like).unwrap())
     }
 
     fn assert_same(made: Option<CoordManager>, read: &CoordManager) {

@@ -46,3 +46,12 @@ class TestBaseUri:
         """A selection by it keeps its patch."""
         out = both(lambda dc: spooled(dc, held).select(base_uri="s3://a"))
         assert len(out.value) == 1
+
+
+@pytest.mark.parametrize("name", ["data_id", "origin_id"])
+def test_a_dimension_named_as_an_id(tmp_path, name):
+    """A chunk along it reads its piece of the file."""
+    patch = dascore.get_example_patch(shape=(20, 100)).rename_coords(distance=name)
+    dascore.write(patch, tmp_path / "a.h5", "DASDAE")
+    out = both(lambda dc: dc.spool(tmp_path).update().chunk(**{name: 5})[1])
+    assert out.value.shape == (5, 100)

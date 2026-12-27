@@ -173,8 +173,8 @@ fn unsupported(path: &Path, why: String) -> Error {
 }
 
 /// What a read finds in a file: the format and version it was read as,
-/// its patches, what of the file no patch holds and whether waveforms in an
-/// encoding that is not read are among it.
+/// its patches, what of the file no patch holds and whether waveforms are
+/// among it.
 #[cfg_attr(not(feature = "index"), allow(dead_code))]
 pub(crate) struct Read {
     pub format: &'static str,
@@ -270,7 +270,10 @@ fn read_as(
             undecoded: undecoded.get(),
         })?;
     let left_out: Vec<_> = (warned.into_iter())
-        .filter_map(|(why, left_out)| left_out.then_some(why))
+        .filter_map(|warned| match warned {
+            Warned::Unrated(why) | Warned::Undecoded(why) => Some(why),
+            Warned::Said(_) => None,
+        })
         .collect();
     let reader = (name, version.as_str());
     let count = found.patches.len();
@@ -360,16 +363,15 @@ fn reader_snap(snap: Snapped) -> SnapNames {
 /// dascore's default `max_index_runs`, unit text spelled as dascore spells it
 /// (`get_quantity_str`) and TDMS's names in the order dascore states them.
 /// Text the units core leaves to pint is kept as stated; `undecoded` is set
-/// where the file, read or declined, holds waveforms in an encoding that is
-/// not read. Beside it the warnings dascore's reader or dasrust's Python
-/// gives.
+/// where the file, read or declined, holds waveforms that no patch has.
+/// Beside it the warnings dascore's reader or dasrust's Python gives.
 fn found_in(
     kernel: &dyn Kernel,
     file: &File,
     snap: Snapped,
     shift: &Shift,
     undecoded: &Cell<bool>,
-) -> std::result::Result<(found::Found, Warned), Decline> {
+) -> std::result::Result<(found::Found, Vec<Warned>), Decline> {
     let mut units = |text: &str| {
         let spelled = match units::spelled(text) {
             Some(found) => found.map(Arc::from),

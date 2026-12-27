@@ -16,6 +16,7 @@ use std::sync::Arc;
 use dasrust_core::io::h5::{Decline, File, Value};
 use dasrust_core::io::kernels::found::{
     self, Ctx, Field, Fields, Make, NameSet, Named, STORED_ORIGIN_ID, SetOrder, Snap, Then, Units,
+    Warned,
 };
 use dasrust_core::io::kernels::hdf5::dasdae::{self, DASDAE};
 use dasrust_core::io::kernels::{self, Kernel};
@@ -240,7 +241,7 @@ pub enum Parsed {
     Groups(Vec<dasdae::Group>),
     /// The patches, the snap warnings, the `UserWarning`s and whether the
     /// shared attrs drop those no class holds.
-    Found(found::Found, Vec<(String, String)>, found::Warned, bool),
+    Found(found::Found, Vec<(String, String)>, Vec<Warned>, bool),
 }
 
 /// A file's metadata as its kernel parses it under `under`, of `keys` only
@@ -505,7 +506,7 @@ fn kernel_made<'py>(
     cache: &mut Cache,
     place: &str,
     found: found::Found,
-    (kept, warned): (Vec<(String, String)>, found::Warned),
+    (kept, warned): (Vec<(String, String)>, Vec<Warned>),
     drops_unheld: bool,
 ) -> PyResult<Option<(Vec<Found<'py>>, Warnings)>> {
     let mut held: Warnings = vec![];
@@ -524,13 +525,18 @@ fn kernel_made<'py>(
         for then in &found.then {
             cache.convert(&shared, then, &mut held)?;
         }
-        for (msg, left_out) in &warned {
-            let category = python!(py, "builtins", "UserWarning")?;
-            let msg = match left_out {
-                true => PyString::new(py, &format!("{place}: {msg}")),
-                false => PyString::new(py, msg),
+        for warned in &warned {
+            let user = python!(py, "builtins", "UserWarning")?;
+            let (category, msg) = match warned {
+                Warned::Said(msg) => (user, msg.clone()),
+                Warned::Unrated(msg) => {
+                    let category = python!(py, "dascore.warnings", "DASCoreWarning")?;
+                    (category, msg.clone())
+                }
+                Warned::Undecoded(msg) => (user, format!("{place}: {msg}")),
             };
-            held.push((category.clone().unbind(), msg.into_any().unbind()));
+            let msg = PyString::new(py, &msg).into_any().unbind();
+            held.push((category.clone().unbind(), msg));
         }
         if !kept.is_empty() {
             let category = python!(py, "dascore.warnings", "SnapWarning")?;

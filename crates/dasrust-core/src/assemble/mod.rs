@@ -5,6 +5,8 @@
 //! member and merge them; what to read and in what order is decided here.
 
 pub mod collapse;
+mod cut_coords;
+pub mod frames;
 pub mod over;
 
 use std::sync::Arc;
@@ -16,7 +18,7 @@ use crate::coords::float_grid::Linspace;
 use crate::plan::along::Origin;
 use crate::plan::output::{Conflict, Member, Mode, Stretch};
 use crate::relation::codec::{self, Malformed, R, Read, W};
-use crate::relation::defs::Bound;
+use crate::relation::defs::{Bound, Terms};
 use crate::relation::{Family, Relation};
 use crate::values::Erased;
 use crate::values::exact::gcd;
@@ -39,11 +41,9 @@ pub struct Planned {
     /// as dascore's member rows do (`_with_source_range`); None where
     /// the plan's selections withhold it from every row.
     pub ranged: Option<Vec<bool>>,
-    /// Per row: where the row states its samples along the dimension
-    /// count from (`_{dim}_source_envelope`): its source's first label,
-    /// where the frame kept its untrimmed envelope, a selection left the
-    /// dimension whole, or the plan's selections withhold its range but
-    /// not its start; or the first label of a segment a plan cut it from.
+    /// Per row: where its samples along the dimension count from
+    /// (`_{dim}_source_envelope`): its source's first label, or that of a
+    /// segment a plan cut it from.
     pub origins: Vec<Origin>,
     /// Per row: its envelope along the dimension is in the units a plan
     /// restated it in, not its source's (`_{dim}_units_source`).
@@ -120,12 +120,18 @@ impl Planned {
     /// was cut, the plan's own its window unless the source spells its units
     /// otherwise (`PlanResolver._load_member`): a collapsed plan's member is
     /// read with them as hints, and one loaded under a sample or relative
-    /// selection is trimmed to them after.
-    pub fn trims(&self, m: &Member) -> Vec<Trim> {
+    /// selection is trimmed to them after. Of the other dimensions only those
+    /// `told` holds for: one that no selection names was cut by what rides
+    /// it, which no range says.
+    pub fn trims<E>(
+        &self,
+        m: &Member,
+        mut told: impl FnMut(&str) -> Result<bool, E>,
+    ) -> Result<Vec<Trim>, E> {
         let (rel, i) = (&self.rows, m.row);
         let cut = m.modified || (self.mode == Mode::Concat && rel.rows.modified.value(i));
         if !cut || !rel.rows.dims.is_valid(i) {
-            return vec![];
+            return Ok(vec![]);
         }
         let mut out = vec![];
         for dim in rel.rows.dims.value(i).split(',').filter(|d| !d.is_empty()) {
@@ -153,7 +159,7 @@ impl Planned {
                 continue;
             };
             let (lo, hi, def) = (c.lo.get(i), c.hi.get(i), rel.defs.get(c.def.value(i)));
-            if (&lo, &hi) == (&def.min, &def.max) {
+            if (&lo, &hi) == (&def.min, &def.max) || !told(dim)? {
                 continue;
             }
             out.push(Trim {
@@ -163,7 +169,12 @@ impl Planned {
                 time: Some(c.family == Family::Time),
             });
         }
-        out
+        Ok(out)
+    }
+
+    /// Whether a member states no step along the dimension.
+    pub fn unstepped(&self) -> bool {
+        self.members.iter().flatten().any(|m| m.step.is_none())
     }
 
     /// Whether the grid an output's labels are a slice of steps down, which
@@ -262,13 +273,15 @@ impl Planned {
 fn put_origin(w: &mut W, o: Option<&Origin>) {
     match o {
         None => w.u8(0),
-        Some(Origin::Unknown) => w.u8(1),
+        Some(Origin::Unplaced) => w.u8(1),
         Some(Origin::Source) => w.u8(2),
-        Some(Origin::Label(b)) => {
+        Some(Origin::Label(first, grid)) => {
             w.u8(3);
-            w.bound(&Some(b.clone()));
+            w.bound(&Some(first.clone()));
+            // none as terms that state none
+            let terms = grid.map_or([0, 1, 0, 0], |g| [g.num, g.den, g.phase, g.count]);
+            terms.into_iter().for_each(|x| w.i64(x));
         }
-        Some(Origin::Unplaced) => w.u8(4),
     }
 }
 
@@ -276,10 +289,16 @@ fn put_origin(w: &mut W, o: Option<&Origin>) {
 fn origin(r: &mut R<'_>) -> Read<Option<Origin>> {
     Ok(match r.u8()? {
         0 => None,
-        1 => Some(Origin::Unknown),
+        1 => Some(Origin::Unplaced),
         2 => Some(Origin::Source),
-        3 => Some(Origin::Label(r.bound()?.ok_or(Malformed)?)),
-        4 => Some(Origin::Unplaced),
+        3 => {
+            let first = r.bound()?.ok_or(Malformed)?;
+            let (num, den, phase, count) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?);
+            if den < 1 {
+                return Err(Malformed);
+            }
+            Some(Origin::Label(first, Terms::stated(num, den, phase, count)))
+        }
         _ => return Err(Malformed),
     })
 }
@@ -504,7 +523,7 @@ mod tests {
             step: Some(Bound::Num(1.0)),
             modified,
             units: Some(Arc::from("m")),
-            segment: modified.then_some(Origin::Label(Bound::Num(lo))),
+            segment: modified.then_some(Origin::Label(Bound::Num(lo), None)),
             record: None,
         }
     }
@@ -518,7 +537,10 @@ mod tests {
             dim: "distance".into(),
             raw: false,
             ranged: Some(vec![true, false]),
-            origins: vec![Origin::Unplaced, Origin::Label(Bound::Num(0.5))],
+            origins: vec![
+                Origin::Unplaced,
+                Origin::Label(Bound::Num(0.5), Terms::stated(10, 3, 1, 26)),
+            ],
             restated: vec![false, false],
             stretches: vec![
                 Some(Stretch::Exact {
@@ -542,13 +564,19 @@ mod tests {
         }
     }
 
+    /// A member's ranges, `told` those along any dimension.
+    fn trims(plan: &Planned, m: &Member) -> Vec<Trim> {
+        let told = |_: &str| Ok::<_, Malformed>(true);
+        plan.trims(m, told).ok().unwrap()
+    }
+
     #[test]
     fn a_cut_member_reads_its_padded_window() {
         let plan = planned();
         let cut = &plan.members[0][0];
         assert_eq!(plan.window(cut), Some((Bound::Num(1.9), Bound::Num(1.1))));
         assert_eq!(plan.window(&plan.members[0][1]), None);
-        let trims = plan.trims(cut);
+        let trims = trims(&plan, cut);
         assert_eq!(trims.len(), 1);
         assert_eq!((trims[0].dim.as_str(), trims[0].time), ("distance", None));
         assert_eq!(plan.order(0), vec![1, 0]);
@@ -564,18 +592,19 @@ mod tests {
         plan.rows = Arc::new(rows.clone());
         // an uncut member of a cut row has no window along the plan's
         // dimension, and a dimension of no coordinate no range
-        let trims = plan.trims(&plan.members[0][1]);
-        assert!(trims.is_empty());
+        assert!(trims(&plan, &plan.members[0][1]).is_empty());
         plan.dim = "time".into();
-        let trims = plan.trims(&plan.members[0][1]);
-        assert_eq!(trims.len(), 0);
+        assert!(trims(&plan, &plan.members[0][1]).is_empty());
         // the whole of a dimension is no cut, and a part of it is
-        assert!(plan.trims(&plan.members[0][0]).is_empty());
+        assert!(trims(&plan, &plan.members[0][0]).is_empty());
         rows.coords[0].lo = Bounds::Num(vec![Some(1.0), None].into());
         plan.rows = Arc::new(rows);
-        let cut = plan.trims(&plan.members[0][0]);
+        let cut = trims(&plan, &plan.members[0][0]);
         let dims: Vec<_> = cut.iter().map(|t| (t.dim.as_str(), t.lo.clone())).collect();
         assert_eq!(dims, [("distance", Some(Bound::Num(1.0)))]);
+        // but none a read is told of, where no selection names it
+        let untold = plan.trims(&plan.members[0][0], |_| Ok::<_, Malformed>(false));
+        assert!(untold.is_ok_and(|t| t.is_empty()));
     }
 
     #[test]
@@ -596,7 +625,7 @@ mod tests {
         let mut plan = planned();
         plan.mode = Mode::Concat;
         plan.ranged = None;
-        plan.origins = vec![Origin::Unknown, Origin::Source];
+        plan.origins = vec![Origin::Unplaced, Origin::Source];
         for conflict in [Conflict::Raise, Conflict::Drop] {
             plan.conflict = conflict;
             let back = Planned::decode(&plan.encode()).expect("decodes");
@@ -677,8 +706,13 @@ mod tests {
         };
         assert_eq!(segments(&back), segments(&plan));
         assert!(Planned::decode(&plan.encode()[..20]).is_err());
-        let broken: [fn(&mut Planned); 5] = [
+        let broken: [fn(&mut Planned); 6] = [
             |p| p.origins.truncate(1),
+            |p| {
+                if let Origin::Label(_, Some(grid)) = &mut p.origins[1] {
+                    grid.den = 0;
+                }
+            },
             |p| p.members[0][0].row = 2,
             |p| p.stretches.truncate(1),
             |p| {

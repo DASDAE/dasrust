@@ -30,6 +30,10 @@ impl Source for Indexed {
         Indexed::patch(self, &Held::of(rows, i), Some((rows, i)))
     }
 
+    fn reads(&self) -> bool {
+        true
+    }
+
     /// A directory row's member as dasrust's Python makes it
     /// (`PatchCatalog.resolve_row`): its file read, the hive pairs its path
     /// states over its attrs, cut to the spool's read hints (but a patch
@@ -50,7 +54,10 @@ impl Source for Indexed {
         let read = Indexed::stated(self, &held, Indexed::patch(self, &held, row)?)?.on(backend);
         let found = match cut {
             Some(_) => Hints::default(),
-            None => hints::hints(&view.spec.log, rows, i, view.tells_envelopes()?),
+            None => {
+                let log = &view.spec.log;
+                hints::hints(log, rows, i, view.tells_envelopes(log)?)
+            }
         };
         let hinted: Vec<(&str, Range)> = match cut {
             Some(cut) => (cut.iter()).map(|t| (t.dim.as_str(), trimmed(t))).collect(),

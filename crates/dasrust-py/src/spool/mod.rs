@@ -17,6 +17,7 @@ mod indexed;
 mod indexer;
 mod inventory;
 mod iterate;
+mod labels;
 mod load;
 pub mod made;
 pub(crate) mod memory;
@@ -36,7 +37,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use dasrust_core::catalog::order::Order;
-use dasrust_core::catalog::pred::{AttrTest, Matches, Pred};
 use dasrust_core::catalog::residual::Residuals;
 use dasrust_core::catalog::view::{Spec, View};
 use dasrust_core::index::base::Directory;
@@ -122,9 +122,11 @@ pub struct State {
     pub view: Arc<View>,
     pub source: Source,
     /// The selections a load applies to each patch, as the caller gave
-    /// them (dascore's residuals).
-    pub residuals: Residuals,
-    /// The selections as dascore takes them, made once.
+    /// them.
+    pub given: Residuals,
+    /// Those not by label, where the rows show that no label cuts a patch.
+    unlabelled: OnceLock<Option<Residuals>>,
+    /// The selections given, as dascore takes them, made once.
     residuals_py: OnceLock<Py<PyTuple>>,
     frame: OnceLock<Py<PyAny>>,
     /// dascore's reader of the directory's files, made once per base.
@@ -168,7 +170,7 @@ impl State {
     /// tuple of its own, so nothing done to it reaches the state.
     #[getter(residuals)]
     fn residuals_tuple<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        residuals::as_tuple(py, &self.residuals)
+        residuals::as_tuple(py, self.residuals(py)?)
     }
 
     /// What the state holds by a reference of its own, its source among
@@ -176,7 +178,7 @@ impl State {
     /// (the resolver) the collector would count once for each of them, so
     /// it is left out.
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        residuals::visit(&visit, self.residuals.sole_values())?;
+        residuals::visit(&visit, self.given.sole_values())?;
         visit.call(self.residuals_py.get())?;
         visit.call(self.frame.get())?;
         self.source.traverse(&visit)?;
@@ -196,12 +198,13 @@ fn revision_of(source: &Source) -> u64 {
 }
 
 impl State {
-    pub fn new(view: View, source: Source, residuals: Residuals) -> State {
+    pub fn new(view: View, source: Source, given: Residuals) -> State {
         State {
             revision: AtomicU64::new(revision_of(&source)),
             view: Arc::new(view),
             source,
-            residuals,
+            given,
+            unlabelled: OnceLock::new(),
             residuals_py: OnceLock::new(),
             frame: OnceLock::new(),
             resolver: Arc::new(OnceLock::new()),
@@ -220,14 +223,14 @@ impl State {
     /// Whether a selection is by samples or relative, which resolves
     /// against each whole patch.
     pub fn local(&self) -> bool {
-        self.residuals.local()
+        self.given.local()
     }
 
     /// The selections as dascore takes them: `(coords, samples, relative)`
     /// per selection, made once and only given to dascore's reads.
     pub fn residuals_py<'a, 'py>(&'a self, py: Python<'py>) -> PyResult<&'a Bound<'py, PyTuple>> {
         if self.residuals_py.get().is_none() {
-            let made = residuals::as_tuple(py, &self.residuals)?.unbind();
+            let made = residuals::as_tuple(py, &self.given)?.unbind();
             let _ = self.residuals_py.set(made);
         }
         Ok(self.residuals_py.get().expect("the tuple made").bind(py))
@@ -277,18 +280,19 @@ impl State {
     }
 
     /// A state over the same base and source, composing another spec.
-    pub fn derive(&self, py: Python<'_>, spec: Spec, residuals: Option<Residuals>) -> State {
+    pub fn derive(&self, py: Python<'_>, spec: Spec, given: Option<Residuals>) -> State {
         self.viewed.store(true, Ordering::Relaxed);
         State {
             revision: AtomicU64::new(revision_of(&self.source)),
             view: Arc::new(self.view.with(spec)),
             source: self.source.clone_ref(py),
             // the same selections keep the tuple made of them
-            residuals_py: match (&residuals, self.residuals_py.get()) {
+            residuals_py: match (&given, self.residuals_py.get()) {
                 (None, Some(t)) => OnceLock::from(t.clone_ref(py)),
                 _ => OnceLock::new(),
             },
-            residuals: residuals.unwrap_or_else(|| self.residuals.clone()),
+            given: given.unwrap_or_else(|| self.given.clone()),
+            unlabelled: OnceLock::new(),
             frame: OnceLock::new(),
             resolver: self.resolver.clone(),
             indexer: self.indexer.clone(),
@@ -305,10 +309,10 @@ impl State {
 
     /// A state narrowing this one by a selection: as `derive` gives, its
     /// view starting from this one's rows where they are realized.
-    pub fn narrowed(&self, py: Python<'_>, spec: Spec, residuals: Residuals) -> State {
+    pub fn narrowed(&self, py: Python<'_>, spec: Spec, given: Residuals) -> State {
         State {
             view: Arc::new(self.view.narrowed(spec)),
-            ..self.derive(py, Spec::default(), Some(residuals))
+            ..self.derive(py, Spec::default(), Some(given))
         }
     }
 
@@ -316,16 +320,7 @@ impl State {
     /// its patterns search the texts the base holds now.
     fn refreshed(&self, py: Python<'_>) -> PyResult<State> {
         let mut spec = self.view.spec.clone();
-        for pred in &mut spec.preds {
-            if let Pred::Attr(p) = pred
-                && let AttrTest::Pattern(m) = &p.test
-            {
-                let regex = m.finder.downcast_ref::<Py<PyAny>>().expect("a regex");
-                let texts = select::matched(py, self, &p.name, regex.bind(py))?;
-                let finder = m.finder.clone();
-                p.test = AttrTest::Pattern(Arc::new(Matches { texts, finder }));
-            }
-        }
+        labels::searched_again(py, self, &mut spec.preds)?;
         let mut out = self.derive(py, spec, None);
         out.is_view = self.is_view;
         Ok(out)
@@ -394,36 +389,6 @@ impl State {
         revision_of(&self.source) != self.revision.load(Ordering::Relaxed)
     }
 
-    /// The distinct texts an attr holds, for a pattern to search.
-    fn distinct_texts(&self, py: Python<'_>, name: &str) -> PyResult<Vec<String>> {
-        self.ensure(py)?;
-        match &self.source {
-            Source::Directory(dir) => {
-                let dir = dir.clone();
-                let name = name.to_string();
-                py.detach(move || dir.distinct_texts(&name)).raised(py)
-            }
-            Source::Live(_) | Source::Union(_) | Source::Plan(_) => {
-                let rel = self.engine(py, |v| v.base.candidates(&[], None))?;
-                let paths = (name == "source_path").then_some(&rel.rows.source_path);
-                let attrs = rel.attrs_named(name).filter_map(|a| match &a.values {
-                    dasrust_core::relation::AttrValues::Str(v) => Some(v),
-                    _ => None,
-                });
-                // each text once, where it is first seen
-                let mut seen = std::collections::HashSet::new();
-                let texts = paths
-                    .into_iter()
-                    .chain(attrs)
-                    .flat_map(|a| a.iter().flatten());
-                Ok(texts
-                    .filter(|x| seen.insert(*x))
-                    .map(String::from)
-                    .collect())
-            }
-        }
-    }
-
     /// The live patches whose arrays are not in memory yet, by path.
     pub fn lazy_live(&self, py: Python<'_>) -> PyResult<std::collections::HashSet<String>> {
         let mut out = std::collections::HashSet::new();
@@ -462,7 +427,7 @@ impl State {
             rel: &rel,
             cands: &cands,
             matched: &matched,
-            replayed: !self.residuals.is_empty(),
+            replayed: !self.given.unlabelled().is_empty(),
         };
         let (frame, clobbered) = frame::frame(py, &rels)?;
         self.warn_collided(py, clobbered)?;
@@ -527,6 +492,7 @@ impl State {
     /// The presented rows as dascore's frame holds them: the attrs named
     /// as its columns left out, with the warning building it gives.
     pub fn framed_rows(&self, py: Python<'_>) -> PyResult<Arc<dasrust_core::relation::Relation>> {
+        self.check(py)?;
         let rel = self.engine(py, |v| v.realized())?;
         let cands = self.engine(py, |v| v.ordered())?;
         let collided = frame::collisions(&rel, &cands);

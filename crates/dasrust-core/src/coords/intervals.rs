@@ -33,15 +33,15 @@ impl From<NumError> for Refusal {
     }
 }
 
+/// The refusal of windows that each reach a whole length into the one before.
+pub const OVERLAP: &str = "Cant chunk when overlap is greater than or equal to chunk size";
+
 impl Refusal {
     /// The error dascore or numpy raises for it.
     pub fn error(self) -> Error {
         let (kind, message) = match self {
             Refusal::Num(e) => return e.into(),
-            Refusal::Overlap => (
-                Kind::Parameter,
-                "Cant chunk when overlap is greater than or equal to chunk size".to_string(),
-            ),
+            Refusal::Overlap => (Kind::Parameter, OVERLAP.to_string()),
             Refusal::Arange => (Kind::Value, "arange: cannot compute length".to_string()),
             Refusal::TooLong => (Kind::Value, "Maximum allowed size exceeded".to_string()),
             Refusal::Negative => (
@@ -88,10 +88,10 @@ fn arange_length(value: f64, float: bool) -> Result<usize, Refusal> {
         return Err(Refusal::TooBig);
     }
     // numpy allocates the whole range before any window is kept
-    Vec::<u64>::new()
-        .try_reserve_exact(length as usize)
-        .map_err(|_| Refusal::Memory(length, float))?;
-    Ok(length as usize)
+    usize::try_from(length)
+        .ok()
+        .filter(|&count| Vec::<u64>::new().try_reserve_exact(count).is_ok())
+        .ok_or(Refusal::Memory(length, float))
 }
 
 /// `np.arange(start, stop, step)` of numbers, rising or falling.

@@ -276,7 +276,7 @@ fn a_spool_of_files_names_what_it_was_read_without() {
     .map(|(k, partly, undecoded)| (files[k].clone(), partly, undecoded));
     assert_eq!(told(&spool), left_out);
     let why = &spool.skipped().unwrap()[2].why;
-    assert!(why.contains("XX.01.00.LOG") && why.contains("XX.STA2.00.HHZ (encoding 19"));
+    assert!(why.contains("XX_01_00_L_O_G") && why.contains("XX.STA2.00.HHZ (encoding 19"));
     // the patches are those `read` gives of each file in turn
     let ids = |patches: Vec<Patch>| -> Vec<Value> {
         let id = |p: &Patch| p.attrs().get("data_id").unwrap().clone();

@@ -84,6 +84,8 @@ pub struct Partitions<T> {
     pub row_part: Vec<usize>,
     pub low: Vec<T>,
     pub high: Vec<T>,
+    /// The least patch row of each.
+    pub patch_row: Vec<i64>,
     /// The row whose step is the partition's (the middle one).
     pub step_row: Vec<usize>,
     pub step: Vec<Option<Num>>,
@@ -220,6 +222,7 @@ fn order_rows<T: Label>(rows: &Rows<T>) -> Partitions<T> {
         row_part,
         low: ranked.iter().map(|&g| low[g]).collect(),
         high: ranked.iter().map(|&g| high[g]).collect(),
+        patch_row: ranked.iter().map(|&g| pids[g]).collect(),
         step_row,
         step,
     }
@@ -1164,13 +1167,15 @@ impl<T: Label> Planner<T> {
             // only time labels state a grid `grid_fits` reads
             return Ok(out);
         }
-        let order = &self.parts.order;
-        let sources = Sources {
-            pid: order.iter().map(|&r| self.rows.patch_row[r]).collect(),
-            grid: order.iter().map(|&r| grids[r]).collect(),
-            low: order.iter().map(|&r| self.rows.low[r].as_i128()).collect(),
-            high: order.iter().map(|&r| self.rows.high[r].as_i128()).collect(),
-        };
+        let (kept, mut on) = (&self.kept, HashMap::new());
+        for (&row, (&first, &stride)) in
+            (kept.rows.iter()).zip(kept.lat.base_i.iter().zip(&kept.lat.stride_i))
+        {
+            // (no stride where nothing says where a row's samples start)
+            if let Some(grid) = grids[row].filter(|_| stride != 0) {
+                on.insert(self.rows.patch_row[row], OnGrid::of(&grid, first));
+            }
+        }
         let members = Members {
             out: plan.m_out.clone(),
             pid: plan.m_row.iter().map(|&r| self.rows.patch_row[r]).collect(),
@@ -1179,7 +1184,7 @@ impl<T: Label> Planner<T> {
         };
         let starts: Vec<i128> = plan.out_start.iter().map(|x| x.as_i128()).collect();
         let stops: Vec<i128> = plan.out_stop.iter().map(|x| x.as_i128()).collect();
-        let carried = carry_grids(&sources, &members, &plan.out_id, &starts, &stops);
+        let carried = carry_grids(&on, &members, &plan.out_id, &starts, &stops);
         Ok(out
             .into_iter()
             .zip(carried)
@@ -1189,12 +1194,41 @@ impl<T: Label> Planner<T> {
     }
 }
 
-/// The relation's rows a carried grid is read from, in the order read.
-pub struct Sources {
-    pub pid: Vec<i64>,
-    pub grid: Vec<Option<Terms>>,
-    pub low: Vec<i128>,
-    pub high: Vec<i128>,
+/// The exact grid a row's samples lie on: its labels are
+/// `(ideal + k * num) // den` ticks.
+pub struct OnGrid {
+    num: i128,
+    den: i128,
+    ideal: i128,
+}
+
+impl OnGrid {
+    /// A grid, by the least label of the coordinate it counts.
+    pub fn of(grid: &Terms, least: i64) -> OnGrid {
+        let den = i128::from(grid.den);
+        OnGrid {
+            num: i128::from(grid.num),
+            den,
+            ideal: i128::from(least) * den + i128::from(grid.first_phase()),
+        }
+    }
+
+    /// What rows on one lattice share.
+    fn kind(&self) -> (i128, i128, i128) {
+        (self.num, self.den, self.ideal.rem_euclid(self.num.abs()))
+    }
+
+    /// The first and last sample labelled from `low` to `high`
+    /// (`_lattice_span`).
+    fn span(&self, low: i128, high: i128) -> (i128, i128) {
+        let OnGrid { num, den, ideal } = *self;
+        let (top, bottom) = ((high + 1) * den - ideal, low * den - ideal);
+        let fl = |a: i128, b: i128| checked_floor_div(a, b).unwrap_or(0);
+        match num > 0 {
+            true => (-fl(-bottom, num), -fl(-top, num) - 1),
+            false => (fl(top, num) + 1, fl(bottom, num)),
+        }
+    }
 }
 
 /// A plan's members: each one's output, source and trim, in ticks.
@@ -1210,53 +1244,17 @@ pub struct Members {
 /// A whole-tick envelope cannot restate a fractional step, so a later plan
 /// over the output would cut on a drifting lattice. A grid's labels are
 /// `(ideal + k * num) // den` ticks; members on one lattice share num,
-/// den and ideal origin modulo num. A grid counts only where its labels
-/// end on the row's bounds (a trimmed row's do not) and its members hold
-/// every sample.
+/// den and ideal origin modulo num. A grid counts only where the output's
+/// members hold every sample; `rows` gives each source's, the row saying
+/// where its samples start.
 pub fn carry_grids(
-    sources: &Sources,
+    rows: &HashMap<i64, OnGrid>,
     members: &Members,
     out_id: &[i64],
     starts: &[i128],
     stops: &[i128],
 ) -> Vec<Option<Terms>> {
     let n = out_id.len();
-    // source -> (num, den, ideal % |num|, ideal), the last row stating it
-    let mut lattice: HashMap<i64, (i128, i128, i128, i128)> = HashMap::new();
-    for row in 0..sources.pid.len() {
-        let Some(Terms {
-            num,
-            den,
-            phase,
-            count,
-        }) = sources.grid[row]
-        else {
-            continue;
-        };
-        let (num, den, phase) = (num as i128, den as i128, phase as i128);
-        let (lo, hi) = (sources.low[row], sources.high[row]);
-        let (start, end) = if num < 0 { (hi, lo) } else { (lo, hi) };
-        let Some(step) = checked_floor_div(phase + (count as i128 - 1) * num, den) else {
-            continue;
-        };
-        if start + step == end {
-            let ideal = (if num < 0 { hi } else { lo }) * den + phase;
-            lattice.insert(
-                sources.pid[row],
-                (num, den, ideal.rem_euclid(num.abs()), ideal),
-            );
-        }
-    }
-    let span = |l: &(i128, i128, i128, i128), low: i128, high: i128| -> (i128, i128) {
-        let (num, den, _, ideal) = *l;
-        let (top, bottom) = ((high + 1) * den - ideal, low * den - ideal);
-        let fl = |a: i128, b: i128| checked_floor_div(a, b).unwrap_or(0);
-        if num > 0 {
-            (-fl(-bottom, num), -fl(-top, num) - 1)
-        } else {
-            (fl(top, num) + 1, fl(bottom, num))
-        }
-    };
     let index: HashMap<i64, usize> = out_id.iter().enumerate().map(|(i, &x)| (x, i)).collect();
     let mut first: Vec<Option<i64>> = vec![None; n];
     let mut kinds: Vec<Vec<Option<(i128, i128, i128)>>> = vec![vec![]; n];
@@ -1267,22 +1265,20 @@ pub fn carry_grids(
         };
         let pid = members.pid[i];
         first[o].get_or_insert(pid);
-        let kind = lattice.get(&pid).map(|x| (x.0, x.1, x.2));
+        let kind = rows.get(&pid).map(OnGrid::kind);
         if !kinds[o].contains(&kind) {
             kinds[o].push(kind);
         }
-        if let Some(l) = lattice.get(&pid) {
-            let (k0, k1) = span(l, members.lo[i], members.hi[i]);
+        if let Some(on) = rows.get(&pid) {
+            let (k0, k1) = on.span(members.lo[i], members.hi[i]);
             held[o] += k1 - k0 + 1;
         }
     }
     (0..n)
         .map(|o| {
-            let l = first[o]
-                .and_then(|pid| lattice.get(&pid))
-                .filter(|_| kinds[o].len() == 1)?;
-            let (num, den, _, ideal) = *l;
-            let (k0, k1) = span(l, starts[o], stops[o]);
+            let on = (first[o].and_then(|pid| rows.get(&pid))).filter(|_| kinds[o].len() == 1)?;
+            let OnGrid { num, den, ideal } = *on;
+            let (k0, k1) = on.span(starts[o], stops[o]);
             let count = k1 - k0 + 1;
             // a fill the members do not hold is padded on whole ticks, off the grid
             (count == held[o]).then(|| Terms {

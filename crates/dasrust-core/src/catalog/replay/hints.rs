@@ -7,10 +7,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow_array::Array;
-
-use super::rebuild::{row_coord, select};
+use super::rebuild::{row_coord, sampled};
 use super::{Sel, Selection};
+use crate::coords::index::slice_runs;
 use crate::coords::numeric::NumericCoord;
 use crate::relation::Relation;
 
@@ -54,17 +53,12 @@ pub fn hints(log: &[Selection], rel: &Relation, i: usize, envelopes: bool) -> Hi
         let mut restated = vec![];
         if sel.samples {
             for (name, range) in &sel.coords {
-                if !named.contains(&&**name) || !matches!(range, Sel::Samples(..)) {
-                    continue;
-                }
-                let Some(c) = coord(name) else { continue };
-                let col = rel.coords_named(name).find(|c| c.held(i));
-                let units = col.and_then(|c| c.units.is_valid(i).then(|| c.units.value(i)));
-                let family = col.map(|c| c.family).expect("a held coordinate");
-                if let Some(picked) = select(&c, range, family, units)
-                    && picked.len().is_ok_and(|n| n > 0)
+                if let (true, Sel::Samples(lo, hi)) = (named.contains(&&**name), range)
+                    && let Some(c) = coord(name)
+                    && let Some(span) = sampled(&c, (*lo, *hi)).filter(|s| !s.is_empty())
+                    && let Ok(kept) = slice_runs(&c, span)
                 {
-                    restated.push((name.clone(), picked));
+                    restated.push((name.clone(), kept));
                 }
             }
         }

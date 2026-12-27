@@ -25,9 +25,6 @@ pub struct Sections {
     pub start: Option<Vec<[f64; 2]>>,
     /// The samples of odd extension at each end, forward and back.
     pub edge: usize,
-    /// Whether the sections are float32, for float32 data only; float64
-    /// sections run on either.
-    pub single: bool,
 }
 
 /// The samples of odd extension at each end `sosfiltfilt` runs sections
@@ -51,7 +48,6 @@ impl Sections {
             coefficients,
             start,
             edge,
-            single: false,
         })
     }
 
@@ -59,12 +55,6 @@ impl Sections {
     /// and back, longer than its extension (scipy refuses others).
     pub fn fits(&self, n: usize) -> bool {
         n > 0 && (self.start.is_none() || n > self.edge && self.edge > 0)
-    }
-
-    /// Whether the sections run on data of `T`: float32 sections on
-    /// float32 data only.
-    pub fn runs_on<T: Sample>(&self) -> bool {
-        !self.single || size_of::<T>() == 4
     }
 
     /// The lanes of `x` along `axis` filtered, laid out as scipy lays its
@@ -101,60 +91,42 @@ impl Sections {
         self.run(None, &mut [lane], true)
     }
 
-    /// `recursive::filtered` in the sections' float; false too where a lane
-    /// does not fit, or the sections do not run on the data.
+    /// `recursive::filtered`; false too where a lane does not fit.
     fn run<T: Sample>(
         &self,
         ins: Option<&[ArrayView1<'_, T>]>,
         outs: &mut [ArrayViewMut1<'_, T>],
         any: bool,
     ) -> bool {
-        if !self.runs_on::<T>() || outs.first().is_some_and(|lane| !self.fits(lane.len())) {
+        if outs.first().is_some_and(|lane| !self.fits(lane.len())) {
             return false;
         }
         let back = self.start.as_ref().map(|_| self.edge);
-        match self.single {
-            true => recursive::filtered(&self.cascade::<T>(), back, ins, outs, any),
-            false => recursive::filtered(&self.cascade::<f64>(), back, ins, outs, any),
-        }
-    }
-
-    fn cascade<C: Sample>(&self) -> Cascade<C> {
-        Cascade {
-            sections: (self.coefficients.iter())
-                .map(|c| c.map(C::narrow))
-                .collect(),
-            start: match &self.start {
-                Some(start) => start.iter().map(|z| z.map(C::narrow)).collect(),
-                None => vec![[C::zero(); 2]; self.coefficients.len()],
-            },
-        }
+        recursive::filtered(self, back, ins, outs, any)
     }
 }
 
-/// Sections in the float they run in, and the start state of each.
-struct Cascade<C> {
-    sections: Vec<[C; 5]>,
-    start: Vec<[C; 2]>,
-}
-
-impl<C: Sample> Recurrence<C> for Cascade<C> {
+impl Recurrence for Sections {
     /// Each section's two states, a lane's beside each other lane's.
-    type State<const W: usize> = Vec<[[C; W]; 2]>;
+    type State<const W: usize> = Vec<[[f64; W]; 2]>;
 
-    fn state<const W: usize>(&self, first: [C; W]) -> Self::State<W> {
-        let of = |z: &[C; 2]| z.map(|z| first.map(|v| z * v));
-        self.start.iter().map(of).collect()
+    fn state<const W: usize>(&self, first: [f64; W]) -> Self::State<W> {
+        match &self.start {
+            Some(start) => (start.iter())
+                .map(|z| z.map(|z| first.map(|v| z * v)))
+                .collect(),
+            None => vec![[[0.0; W]; 2]; self.coefficients.len()],
+        }
     }
 
     /// A sample of each lane through every section in turn (transposed
     /// direct form II), each operation in scipy's order.
     #[inline(always)]
-    fn step<const W: usize>(&self, state: &mut Self::State<W>, row: &mut [C; W]) {
+    fn step<const W: usize>(&self, state: &mut Self::State<W>, row: &mut [f64; W]) {
         let mut current = *row;
         // coefficients by value: no write to a state can change them
-        for (&c, [z0, z1]) in self.sections.iter().zip(state) {
-            let mut made = [C::zero(); W];
+        for (&c, [z0, z1]) in self.coefficients.iter().zip(state) {
+            let mut made = [0.0; W];
             for g in 0..W {
                 made[g] = c[0] * current[g] + z0[g];
                 z0[g] = c[1] * current[g] - c[3] * made[g] + z1[g];
@@ -189,7 +161,6 @@ mod tests {
             coefficients: vec![[0.5, 0.0, 0.0, -0.25, 0.0]],
             start: None,
             edge: 0,
-            single: false,
         };
         let out = filtered(&sections, vec![vec![1.0, 0.0, 0.0]; LANES + 3]);
         assert!(out.iter().all(|r| r == &[0.5, 0.125, 0.03125]));
@@ -232,7 +203,6 @@ mod tests {
             coefficients: vec![[2.0, 0.0, 0.0, 0.0, 0.0]],
             start: None,
             edge: 0,
-            single: false,
         };
         let out = filtered(&sections, vec![vec![1.0, f64::MAX]]);
         assert_eq!(out, [[2.0, f64::INFINITY]]);
@@ -256,7 +226,6 @@ mod tests {
             coefficients: vec![[0.5, 0.0, 0.0, -0.5, 0.0]],
             start: Some(vec![[0.5, 0.0]]),
             edge: 3,
-            single: false,
         };
         assert!(!sections.fits(3) && sections.fits(4));
         assert_eq!(filtered(&sections, vec![vec![2.0; 5]]), [[2.0; 5]]);

@@ -16,23 +16,23 @@ pub(super) const LANES: usize = 8;
 /// Rows, a sample of each lane, filtered at a time.
 const ROWS: usize = 64;
 
-/// A recursive filter computed in `C`.
-pub(super) trait Recurrence<C>: Sync {
+/// A recursive filter, computed in float64.
+pub(super) trait Recurrence: Sync {
     /// What the next row's results need of the rows before it.
     type State<const W: usize>;
 
     /// The state before a row of the samples `first`.
-    fn state<const W: usize>(&self, first: [C; W]) -> Self::State<W>;
+    fn state<const W: usize>(&self, first: [f64; W]) -> Self::State<W>;
 
     /// The results of a row, in its place.
-    fn step<const W: usize>(&self, state: &mut Self::State<W>, row: &mut [C; W]);
+    fn step<const W: usize>(&self, state: &mut Self::State<W>, row: &mut [f64; W]);
 }
 
 /// Each lane of `outs` filtered into it, from the lane of `ins` beside it
 /// or, where there are none, from itself: once, or with the samples of odd
 /// extension at each end that `back` gives forward and back. False where a
 /// sample is not finite, unless `any` may be, the lanes then part written.
-pub(super) fn filtered<I, C, O, F>(
+pub(super) fn filtered<I, O, F>(
     filter: &F,
     back: Option<usize>,
     ins: Option<&[ArrayView1<'_, I>]>,
@@ -41,9 +41,8 @@ pub(super) fn filtered<I, C, O, F>(
 ) -> bool
 where
     I: Sample,
-    C: Sample,
     O: Sample,
-    F: Recurrence<C>,
+    F: Recurrence,
 {
     let samples = outs.first().map_or(0, |out| out.len()) * outs.len();
     in_blocks(outs, LANES, samples, |at, outs| {
@@ -54,7 +53,7 @@ where
 
 /// `filtered` of one block of lanes, in the processor's wider vectors where
 /// it has them.
-fn block<I: Sample, C: Sample, O: Sample, F: Recurrence<C>>(
+fn block<I: Sample, O: Sample, F: Recurrence>(
     filter: &F,
     back: Option<usize>,
     ins: Option<&[ArrayView1<'_, I>]>,
@@ -65,7 +64,7 @@ fn block<I: Sample, C: Sample, O: Sample, F: Recurrence<C>>(
     if std::arch::is_x86_feature_detected!("avx2") {
         /// `run` compiled for AVX2.
         #[target_feature(enable = "avx2")]
-        fn avx2<I: Sample, C: Sample, O: Sample, F: Recurrence<C>>(
+        fn avx2<I: Sample, O: Sample, F: Recurrence>(
             filter: &F,
             back: Option<usize>,
             ins: Option<&[ArrayView1<'_, I>]>,
@@ -78,7 +77,7 @@ fn block<I: Sample, C: Sample, O: Sample, F: Recurrence<C>>(
         return unsafe { avx2(filter, back, ins, outs, any) };
     }
     #[inline(always)]
-    fn run<I: Sample, C: Sample, O: Sample, F: Recurrence<C>>(
+    fn run<I: Sample, O: Sample, F: Recurrence>(
         filter: &F,
         back: Option<usize>,
         ins: Option<&[ArrayView1<'_, I>]>,
@@ -86,10 +85,10 @@ fn block<I: Sample, C: Sample, O: Sample, F: Recurrence<C>>(
         any: bool,
     ) -> bool {
         match width(outs.len()) {
-            1 => passes::<I, C, O, F, 1>(filter, back, ins, outs, any),
-            2 => passes::<I, C, O, F, 2>(filter, back, ins, outs, any),
-            4 => passes::<I, C, O, F, 4>(filter, back, ins, outs, any),
-            _ => passes::<I, C, O, F, LANES>(filter, back, ins, outs, any),
+            1 => passes::<I, O, F, 1>(filter, back, ins, outs, any),
+            2 => passes::<I, O, F, 2>(filter, back, ins, outs, any),
+            4 => passes::<I, O, F, 4>(filter, back, ins, outs, any),
+            _ => passes::<I, O, F, LANES>(filter, back, ins, outs, any),
         }
     }
     run(filter, back, ins, outs, any)
@@ -97,7 +96,7 @@ fn block<I: Sample, C: Sample, O: Sample, F: Recurrence<C>>(
 
 /// `block` over rows of `W` lanes.
 #[inline(always)]
-fn passes<I: Sample, C: Sample, O: Sample, F: Recurrence<C>, const W: usize>(
+fn passes<I: Sample, O: Sample, F: Recurrence, const W: usize>(
     filter: &F,
     back: Option<usize>,
     ins: Option<&[ArrayView1<'_, I>]>,
@@ -108,22 +107,22 @@ fn passes<I: Sample, C: Sample, O: Sample, F: Recurrence<C>, const W: usize>(
     let chunks = || (0..n).step_by(ROWS);
     let (mut head, mut tail) = match (ins, back) {
         (_, None) => (vec![], vec![]),
-        (Some(ins), Some(edge)) => extension::<_, C, W>(ins, edge),
+        (Some(ins), Some(edge)) => extension(ins, edge),
         (None, Some(edge)) => extension(outs, edge),
     };
     // whether the results' place holds the first pass's, or `line` all
-    let held = back.is_none() || n > ROWS && size_of::<C>() == size_of::<O>();
-    let mut line = vec![[C::zero(); W]; if held { n.min(ROWS) } else { n }];
+    let held = back.is_none() || n > ROWS && size_of::<O>() == size_of::<f64>();
+    let mut line = vec![[0.0; W]; if held { n.min(ROWS) } else { n }];
     let rows = |at: usize| {
         let len = (n - at).min(ROWS);
         if held { 0..len } else { at..at + len }
     };
-    let finite = |rows: &[[C; W]]| {
-        let all = |all: bool, v: &C| all & v.is_finite();
+    let finite = |rows: &[[f64; W]]| {
+        let all = |all: bool, v: &f64| all & v.is_finite();
         any || rows.as_flattened().iter().fold(true, all)
     };
 
-    let mut state = filter.state(head.first().copied().unwrap_or([C::zero(); W]));
+    let mut state = filter.state(head.first().copied().unwrap_or([0.0; W]));
     for row in &mut head {
         filter.step(&mut state, row);
     }
@@ -168,15 +167,15 @@ fn passes<I: Sample, C: Sample, O: Sample, F: Recurrence<C>, const W: usize>(
 
 /// The rows of the lanes' odd extension at their starts and at their ends,
 /// made in the lanes' own float.
-fn extension<S, C: Sample, const W: usize>(
+fn extension<S, const W: usize>(
     lanes: &[ArrayBase<S, Ix1>],
     edge: usize,
-) -> (Vec<[C; W]>, Vec<[C; W]>)
+) -> (Vec<[f64; W]>, Vec<[f64; W]>)
 where
     S: Data<Elem: Sample>,
 {
-    let mut ends = (vec![[C::zero(); W]; edge], vec![[C::zero(); W]; edge]);
-    let turned = |end: S::Elem, v: S::Elem| C::narrow((end + end - v).wide());
+    let mut ends = (vec![[0.0; W]; edge], vec![[0.0; W]; edge]);
+    let turned = |end: S::Elem, v: S::Elem| (end + end - v).wide();
     for (g, x) in lanes.iter().enumerate() {
         let last = x.len() - 1;
         for k in 0..edge {
@@ -189,7 +188,7 @@ where
 
 /// The lanes' samples from `at` on, a row of them in turn.
 #[inline(always)]
-fn gather<S, C: Sample, const W: usize>(lanes: &[ArrayBase<S, Ix1>], at: usize, rows: &mut [[C; W]])
+fn gather<S, const W: usize>(lanes: &[ArrayBase<S, Ix1>], at: usize, rows: &mut [[f64; W]])
 where
     S: Data<Elem: Sample>,
 {
@@ -197,7 +196,7 @@ where
         for (g, lane) in lanes.iter().enumerate() {
             let lane = &lane.as_slice().expect("a contiguous lane")[at..];
             for (row, v) in rows.iter_mut().zip(lane) {
-                row[g] = C::narrow(v.wide());
+                row[g] = v.wide();
             }
         }
         return;
@@ -205,15 +204,15 @@ where
     // lanes beside each other in memory, as those across the first axis
     for (k, row) in rows.iter_mut().enumerate() {
         for (v, lane) in row.iter_mut().zip(lanes) {
-            *v = C::narrow(lane[at + k].wide());
+            *v = lane[at + k].wide();
         }
     }
 }
 
 /// Rows written to the lanes from `at` on, in the lanes' float.
 #[inline(always)]
-fn scatter<C: Sample, O: Sample, const W: usize>(
-    rows: &[[C; W]],
+fn scatter<O: Sample, const W: usize>(
+    rows: &[[f64; W]],
     lanes: &mut [ArrayViewMut1<'_, O>],
     at: usize,
 ) {
@@ -221,12 +220,12 @@ fn scatter<C: Sample, O: Sample, const W: usize>(
         match lane.as_slice_mut() {
             Some(lane) => {
                 for (row, v) in rows.iter().zip(&mut lane[at..]) {
-                    *v = O::narrow(row[g].wide());
+                    *v = O::narrow(row[g]);
                 }
             }
             None => {
                 for (k, row) in rows.iter().enumerate() {
-                    lane[at + k] = O::narrow(row[g].wide());
+                    lane[at + k] = O::narrow(row[g]);
                 }
             }
         }

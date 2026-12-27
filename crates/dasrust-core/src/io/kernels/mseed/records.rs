@@ -152,42 +152,43 @@ pub struct LeftOut {
 }
 
 impl LeftOut {
-    /// Whether the file ends in a record that is not whole.
-    pub fn unfinished(&self) -> bool {
-        self.unfinished > 0
+    /// The sentence naming the sources of records at 0 Hz, dascore's; None
+    /// where there are none.
+    pub fn unrated(&self) -> Option<String> {
+        let ids: Vec<&str> = self.unrated.iter().map(String::as_str).collect();
+        (!ids.is_empty()).then(|| {
+            let what = "MiniSEED records at 0 Hz have no times";
+            format!("{what} and are left out: {}", ids.join(", "))
+        })
     }
 
-    /// Whether samples were left out for their encoding.
-    pub fn encoded(&self) -> bool {
-        !self.unread.is_empty()
-    }
-
-    /// What was left out, and why, naming the traces: a sentence for each
-    /// cause.
-    pub fn told(&self) -> Vec<String> {
-        let named = |id: &String| label(id, codes(id).each_ref().map(String::as_str));
-        let unrated: Vec<_> = self.unrated.iter().map(named).collect();
-        let unread = self.unread.iter().map(|(id, encoding)| {
-            let (id, number) = (named(id), encoding.0);
-            match encoding.description() {
-                "Unknown" => format!("{id} (encoding {number})"),
-                known => format!("{id} (encoding {number}, {known})"),
+    /// The sentence naming the traces in an encoding that is not read; None
+    /// where there are none.
+    pub fn undecoded(&self) -> Option<String> {
+        let traces = self.unread.iter().map(|(id, encoding)| {
+            let named = label(id, codes(id).each_ref().map(String::as_str));
+            match (encoding.0, encoding.description()) {
+                (number, "Unknown") => format!("{named} (encoding {number})"),
+                (number, known) => format!("{named} (encoding {number}, {known})"),
             }
         });
-        let causes = [
-            ("records at 0 Hz, whose samples have no times,", unrated),
-            ("samples in an encoding that is not read", unread.collect()),
-        ];
-        (causes.into_iter().filter(|(_, traces)| !traces.is_empty()))
-            .map(|(what, traces)| format!("{what} are left out: {}", traces.join(", ")))
-            .chain(self.unfinished().then(|| {
-                format!(
-                    "the last {} bytes are left out: they are not a whole record, as where a \
-                     file is being written",
-                    self.unfinished
-                )
-            }))
-            .collect()
+        let traces: Vec<String> = traces.collect();
+        (!traces.is_empty()).then(|| {
+            let what = "samples in an encoding that is not read";
+            format!("{what} are left out: {}", traces.join(", "))
+        })
+    }
+
+    /// The sentence on a last record that is not whole; None where every
+    /// record is.
+    pub fn unfinished(&self) -> Option<String> {
+        (self.unfinished > 0).then(|| {
+            format!(
+                "the last {} bytes are left out: they are not a whole record, as where a file \
+                 is being written",
+                self.unfinished
+            )
+        })
     }
 }
 

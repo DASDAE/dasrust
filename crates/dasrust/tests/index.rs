@@ -171,8 +171,10 @@ fn what_a_file_is_read_without_is_listed() {
     let waves = fs::read(MSEED).unwrap();
     fs::write(dir.join("small.mseed"), [raw, waves].concat()).unwrap();
     let listed = |spool: &Spool| -> Vec<(PathBuf, bool)> {
-        let of_logs = (spool.skipped().unwrap().into_iter())
-            .filter(|s| s.why.ends_with("times, are left out: XX.01.00.LOG"));
+        let of_logs = (spool.skipped().unwrap().into_iter()).filter(|s| {
+            s.why
+                .ends_with("0 Hz have no times and are left out: FDSN:XX_01_00_L_O_G")
+        });
         of_logs.map(|s| (s.path, s.partly)).collect()
     };
     let spool = Spool::open(&dir).unwrap();
@@ -194,7 +196,8 @@ fn a_file_being_written_is_read_without_its_last_record() {
     assert_eq!(read(&path).unwrap()[0].shape()[0], 1);
     let skipped = spool.skipped().unwrap();
     let told = skipped.iter().find(|s| s.path == path).unwrap();
-    assert!(told.partly && told.why.starts_with("the last 100 bytes are left out"));
+    assert!(told.partly && told.undecoded);
+    assert!(told.why.starts_with("the last 100 bytes are left out"));
     fs::write(&path, raw).unwrap();
     let whole = spool.update().unwrap();
     assert_eq!(read(&path).unwrap()[0].shape()[0], 2);
@@ -832,7 +835,7 @@ fn a_directory_merges_as_a_spool_of_its_members_does() {
 
 #[test]
 fn the_index_version_is_the_one_dasrusts_python_writes() {
-    assert_eq!(dasrust::INDEX_VERSION, 9);
+    assert_eq!(dasrust::INDEX_VERSION, 10);
 }
 
 #[test]

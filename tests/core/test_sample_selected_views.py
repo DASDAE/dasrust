@@ -25,9 +25,9 @@ def _halves(dc, step, count, where, root):
     if where == "memory":
         return spool
     folder = root / f"halves_{dc.__name__}"
-    dascore.examples.spool_to_directory(
-        _halves(dascore, step, count, "memory", root), folder
-    )
+    folder.mkdir()
+    for k, patch in enumerate(_halves(dascore, step, count, "memory", root)):
+        patch.io.write(folder / f"{k}.h5", "dasdae")
     return dc.spool(folder).update(progress=None)
 
 
@@ -64,7 +64,19 @@ class TestSampleSelectedViews:
             assert out[0] == out[1], "the view and its load differ"
             return out[0]
 
-        both(chunk)
+        assert both(chunk).error is None
+
+    def test_pieces_of_a_view_chunk_again(self):
+        """Explicit windows' pieces keep the grid of the samples left."""
+
+        def chunk(dc):
+            view = _halves(dc, (1, 7), 60, "memory", None)
+            view = view.select(x=(3, None), samples=True)
+            ends = _T0 + np.arange(1, 5)[:, None] * to_timedelta64(np.array([1, 3]))
+            out = view.select(x=ends).chunk(x=to_timedelta64(1.1), keep_partial=True)
+            return [p.get_coord("x").values for p in out], out.get_contents()
+
+        assert both(chunk).error is None
 
     def test_rider_selected_after_the_samples(self):
         """A selection by a rider restates the grid of the samples it keeps."""

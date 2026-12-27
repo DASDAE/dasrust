@@ -18,21 +18,39 @@ use super::chunk::read_coords;
 use super::state;
 use super::union::{of_parts, token};
 use crate::errors::{Raised, dascore};
-use crate::py::none;
+use crate::py::{Maybe, none};
+
+/// The refusal of a step of a spool that only dascore takes, with how to
+/// take it there.
+pub(super) fn left_to_dascore(what: &str, step: &str) -> PyErr {
+    pyo3::exceptions::PyNotImplementedError::new_err(format!(
+        "dasrust does not {what}. Take this step with dascore: \
+         dasrust.spool(list(dascore.spool(list(spool)).{step}))."
+    ))
+}
 
 /// Lazily snap each patch alone, as `Patch.snap_coords` does as it loads.
+/// `shared` is left to dascore.
 ///
 /// See <https://dascore.org/api/dascore/core/spool/Spool.html#snap_coords>.
 #[pyfunction]
-#[pyo3(signature = (spool, *coords, reverse = false, step = None, max_shift = None))]
+#[pyo3(signature = (
+    spool, *coords, reverse = false, step = None, max_shift = None, shared = Maybe::Omitted
+))]
 pub fn spool_snap_coords<'py>(
     spool: &Bound<'py, PyAny>,
     coords: Vec<String>,
     reverse: bool,
     step: Option<Bound<'py, PyAny>>,
     max_shift: Option<Bound<'py, PyAny>>,
+    shared: Maybe<'py>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
+    if matches!(shared, Maybe::Given(x) if !x.is(false.into_pyobject(py)?)) {
+        let step = "snap_coords(\"time\", shared=True)";
+        return Err(left_to_dascore("snap patches onto one shared grid", step));
+    }
+    let spool = &super::labels::cut(spool)?;
     let s = state(spool)?;
     let rows = s.get().framed_rows(py)?;
     let kwargs = PyDict::new(py);
@@ -80,12 +98,12 @@ pub fn spool_snap_coords<'py>(
             };
             let def = match &entry.coord {
                 Coord::Numeric(c) => Def::of_numeric(c, limit).raised(py)?,
-                Coord::Text(t) => Def::of_text(t, &t.store().descr()),
+                Coord::Text(t) => Def::of_text(t),
             };
             snapped.insert((i, Arc::from(dim.as_str())), def);
         }
     }
-    let dims = s.get().residuals.trimmed_by(&rows);
+    let dims = s.get().residuals(py)?.trimmed_by(&rows);
     let cands = s.get().engine(py, |v| v.ordered())?;
     let rel = identity(&rows, &cands, &dims, &token(), &snapped);
     let origins = (0..rows.len()).map(|row| Origin { part: 0, row }).collect();

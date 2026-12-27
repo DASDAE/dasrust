@@ -15,7 +15,8 @@ TypeError, OverflowError, ZeroDivisionError or MemoryError, numpy's ufunc
 refusals and allocation failures among them), which still matches by that
 builtin class; numpy's RuntimeWarnings and deprecations, and the warnings
 pandas issues about its own next versions, from inside dascore's frames;
-and the input a pydantic ValidationError shows. So is an integer overflow
+the unit pandas gives a missing duration among objects; and the input a
+pydantic ValidationError shows. So is an integer overflow
 that dasrust refuses, beside which dascore's wrapped value says nothing.
 
 A spool's contents and reports type a column by its kind where dascore's
@@ -451,6 +452,9 @@ class _Comparer:
                 self._array(_alike(x), _alike(y), f"{col}.iloc", name)
                 continue
             if x.dtype != y.dtype:
+                if {x.dtype.kind, y.dtype.kind} == {"m"} and _missing(x, y):
+                    self.incidental["a missing duration's unit"] += 1
+                    continue
                 _fail(f"{col}.dtype", f"{x.dtype} != {y.dtype}")
             # Extension values go as objects, since numpy's form can be lossy.
             dtype = None if isinstance(x.dtype, np.dtype) else object
@@ -518,6 +522,10 @@ class _Comparer:
 
     def _scalar(self, a, b, path):
         if isinstance(a, np.generic) and a.dtype != b.dtype:
+            durations = isinstance(a, np.timedelta64) and isinstance(b, np.timedelta64)
+            if durations and np.isnat(a) and np.isnat(b):
+                self.incidental["a missing duration's unit"] += 1
+                return
             _fail(path, f"dtype {a.dtype} != {b.dtype}")
         if isinstance(a, complex | np.complexfloating):
             self._scalar(a.real, b.real, f"{path}.real")
@@ -529,6 +537,11 @@ class _Comparer:
             raise TypeError(msg) from exc
         if not equal:
             _fail(path, f"{_short(a)} != {_short(b)}")
+
+
+def _missing(*columns: pd.Series) -> bool:
+    """Whether columns hold no value."""
+    return all(x.isna().all() for x in columns)
 
 
 def _alike(column: pd.Series) -> np.ndarray:

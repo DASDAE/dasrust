@@ -348,8 +348,8 @@ pub fn unselect<'py>(
         let shown: Vec<String> = keys.iter().map(|k| format!("'{k}'")).collect();
         let msg = format!(
             "[{}] name coordinates of the patches themselves, which unselect cannot take: \
-             removing a range means cutting every patch into the pieces outside it rather \
-             than choosing between patches. Select the ranges to keep instead, or use \
+             removing a range or labels means cutting every patch into the pieces left \
+             rather than choosing between patches. Select what to keep instead, or use \
              Patch.unselect on each patch. The coordinates an inventory defines along the \
              fiber are different -- removing one of those chooses channels.",
             shown.join(", ")

@@ -25,11 +25,11 @@ pub fn present(rel: &Relation) -> Vec<usize> {
 pub fn by_kind(
     rel: &Relation,
     present: &[usize],
-    (name, starts): (&str, &[Origin]),
+    (name, origins): (&str, &[Origin]),
     units: &mut dyn Units,
     (raise, label, operation): (bool, &str, &str),
 ) -> Result<(Read, Vec<Vec<usize>>)> {
-    let read = along::prepared(rel, name, starts, units, present)?;
+    let read = along::prepared(rel, name, origins, units, present)?;
     let rows = along::usable(rel, &read, present, raise, label, operation)?;
     Ok((read, kinds::parts(rel, &rows)))
 }
@@ -38,13 +38,13 @@ pub fn by_kind(
 /// family undecided, as rows of several kinds do.
 pub fn kind_read<'a>(
     rel: &Relation,
-    (name, starts): (&str, &[Origin]),
+    (name, origins): (&str, &[Origin]),
     units: &mut dyn Units,
     whole: &'a Read,
     part: &[usize],
 ) -> Result<Cow<'a, Read>> {
     Ok(match whole.family {
-        None if !part.is_empty() => Cow::Owned(along::prepared(rel, name, starts, units, part)?),
+        None if !part.is_empty() => Cow::Owned(along::prepared(rel, name, origins, units, part)?),
         _ => Cow::Borrowed(whole),
     })
 }

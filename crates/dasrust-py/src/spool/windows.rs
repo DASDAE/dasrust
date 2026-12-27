@@ -10,19 +10,18 @@ use arrow_array::Array;
 use dasrust_core::assemble::{self, Merge};
 use dasrust_core::catalog::residual::Residuals;
 use dasrust_core::catalog::view::{Memory, Spec, View};
-use dasrust_core::coords::Coord;
-use dasrust_core::error::Result as CoreResult;
-use dasrust_core::manager::CoordManager;
+use dasrust_core::plan::along::Origin;
 use dasrust_core::plan::derived;
 use dasrust_core::plan::output::{Conflict, Mode};
-use dasrust_core::plan::pieces::{self, PiecesHost};
+use dasrust_core::plan::pieces;
 use dasrust_core::plan::windows::{self, Dim};
 use dasrust_core::relation::Family;
 use dasrust_core::relation::defs::Bound as End;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use super::chunk::{Over, Planned, presented, unemptied, value_of};
+use super::chunk::{Over, Planned, presented, read_coord};
+use super::report::{PyUnits, enveloped};
 use super::union::token;
 use super::{Source, State, spool_of, state};
 use crate::errors::{Raised, dascore, host};
@@ -68,8 +67,14 @@ pub fn of<'py>(
     call.set_item("kwargs", kwargs)?;
     let resolved = python!(py, "dascore.extensions", "resolve_selector_namespaces")?
         .call((names.attr_set(py)?, names.coord_set(py)?), Some(&call))?;
+    let ranges = PyDict::new(py);
+    for (k, v) in resolved.get_item(1)?.cast_into::<PyDict>()?.iter() {
+        if !super::labels::names_labels(&v)? {
+            ranges.set_item(k, v)?;
+        }
+    }
     let found = python!(py, "dasrust._borrowed", "explicit_windows")?
-        .call1((resolved.get_item(1)?,))?
+        .call1((ranges,))?
         .cast_into::<PyDict>()?;
     Ok((!found.is_empty()).then_some(found))
 }
@@ -99,7 +104,7 @@ pub fn select<'py>(
     }
     rest.set_item("_attrs", attrs)?;
     rest.set_item("_coords", others)?;
-    let base = spool.call_method("select", (), Some(&rest))?;
+    let base = super::labels::cut(&spool.call_method("select", (), Some(&rest))?)?;
     let s = state(&base)?;
     match s.get().check(py).and_then(|()| planned(py, &s, &found)) {
         Ok(out) => spool_of(&base, out),
@@ -219,13 +224,25 @@ pub(super) type Dims = HashSet<String>;
 /// The pieces' plan over the rows `s` presents (`window_plan`).
 fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> PyResult<State> {
     let names: Vec<String> = found.keys().extract()?;
-    let (over, mut reads) = unemptied(py, s, presented(py, s, &names[0])?)?;
-    let made = pieces(py, s.get(), over, &mut reads, &names, found, |_, _, _| {
-        Ok(())
-    })?;
+    let mut over = presented(py, s, &names[0])?;
+    let kept: Vec<bool> = over
+        .rel
+        .rows
+        .emptied
+        .iter()
+        .map(|x| x != Some(true))
+        .collect();
+    over.keep(&kept);
+    let made = pieces(py, s.get(), over, &names, found, |_, _, _| Ok(()))?;
     let (over, made) = (made.over, made.cut);
-    let policed = dasrust_core::plan::police::policed(&made.rel, &over.cands, &names[0]);
-    let plan = windows::plan(&made.rel, &names[0], &made.first, policed);
+    let policed = dasrust_core::plan::police::policed(&over.columns, &names[0]);
+    // a trimmed row's samples are placed only where its frame says from what
+    let origin = match enveloped(py, s.get(), &names[0])? {
+        true => Origin::Source,
+        false => Origin::Unplaced,
+    };
+    let origins = vec![origin; made.rows.len()];
+    let plan = windows::plan(&made.rel, (&names[0], &origins), &made.first, policed);
     let at = (&over, made.rows.as_slice());
     let trims = (names[0].as_str(), made.later(), &made.trimmed);
     layer(py, s, at, trims, made.rel, plan, Layer::default())
@@ -246,7 +263,6 @@ pub(super) fn pieces(
     py: Python<'_>,
     s: &State,
     over: Over,
-    reads: &mut super::chunk::Reads,
     names: &[String],
     found: &Bound<'_, PyDict>,
     own: impl FnOnce(
@@ -269,73 +285,24 @@ pub(super) fn pieces(
     let count = dims[0].spans.len();
     let mut cut = windows::pieces(&rel, &dims, count);
     own(&rel, &dims, &mut cut)?;
-    let selected: Vec<&str> = s.residuals.names().collect();
-    let files = matches!(s.source, Source::Directory(_));
-    let mut sources = Sources {
-        py,
-        s,
-        rel: &rel,
-        reads,
+    let selected = over.trimmed(s.residuals(py)?);
+    // the segments of a row stand together, and load the same labels
+    let mut last = None;
+    let mut read = |row: usize, name: &str| {
+        let at = (rel.rows.patch_row.value(row), name.to_string());
+        match &last {
+            Some((held, found)) if at == *held => Ok(Option::clone(found)),
+            _ => {
+                let found = read_coord(py, s, &over, row, name).map_err(host)?;
+                last = Some((at, found.clone()));
+                Ok(found)
+            }
+        }
     };
-    let made = pieces::cut(&rel, names, cut, (&selected, files), &mut sources);
+    let host = (&mut read as pieces::Read<'_>, &mut PyUnits { py } as _);
+    let made = pieces::cut(&rel, names, cut, &selected, host);
     let made = made.raised(py)?;
     Ok(Pieces { over, cut: made })
-}
-
-/// The sources a cut reads labels from where the index holds no grid of
-/// them, through the spool the rows load from.
-struct Sources<'a, 'py> {
-    py: Python<'py>,
-    s: &'a State,
-    rel: &'a dasrust_core::relation::Relation,
-    reads: &'a mut super::chunk::Reads,
-}
-
-impl PiecesHost for Sources<'_, '_> {
-    fn coord(&mut self, row: usize, name: &str) -> CoreResult<Option<Coord>> {
-        self.reads
-            .coord(self.py, self.s, self.rel, row, name)
-            .map_err(host)
-    }
-
-    fn riders(
-        &mut self,
-        row: usize,
-        name: &str,
-        ends: (&End, &End),
-    ) -> CoreResult<Option<Arc<CoordManager>>> {
-        self.selected(row, name, ends).map_err(host)
-    }
-}
-
-impl Sources<'_, '_> {
-    /// Row `row`'s coordinates as it loads, selected on `name` to the ends
-    /// given; None where it holds no `name`.
-    fn selected(
-        &self,
-        row: usize,
-        name: &str,
-        (lo, hi): (&End, &End),
-    ) -> PyResult<Option<Arc<CoordManager>>> {
-        let py = self.py;
-        let Some(manager) = super::chunk::read_coords(py, self.s, self.rel, row, name, true)?
-        else {
-            return Ok(None);
-        };
-        let time = matches!(lo, End::Ticks(_)).then(|| {
-            self.rel
-                .coords_named(name)
-                .any(|c| c.held(row) && c.family == Family::Time)
-        });
-        let ranges = PyDict::new(py);
-        let ends = [value_of(py, lo, time)?, value_of(py, hi, time)?];
-        ranges.set_item(name, PyTuple::new(py, ends)?)?;
-        let selected = manager
-            .call_method("select", (), Some(&ranges))?
-            .get_item(0)?;
-        let selected = selected.cast::<crate::manager::Manager>()?;
-        Ok(Some(selected.get().inner.clone()))
-    }
 }
 
 /// What a layer of pieces' plan holds beyond its plan: how its members
@@ -368,7 +335,7 @@ pub(super) fn layer(
         rows: rows.iter().map(|&i| over.index_rows[i]).collect(),
     };
     let mut stale: HashSet<String> = stale.clone();
-    stale.extend(over.trimmed(&s.get().residuals));
+    stale.extend(over.trimmed(s.get().residuals(py)?));
     let outputs = derived::outputs(
         (&rel, &parents),
         &plan,
@@ -387,15 +354,15 @@ pub(super) fn layer(
             conflict,
             rows: Arc::new(rel),
             dim: name,
-            raw: false,
+            raw: over.raw,
             ranged,
             origins: rows.iter().map(|&i| over.origins[i].clone()).collect(),
             restated: pick(&over.restated),
             stretches: plan.outputs.iter().map(|o| o.stretch.clone()).collect(),
             members,
         },
-        parent: s.clone().unbind(),
-        outer: Residuals::default(),
+        parent: over.parent.clone_ref(py),
+        outer: over.outer.clone(),
         merge: with.merge,
         windows: Some(trims),
         stamps: with.stamps,

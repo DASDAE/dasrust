@@ -12,6 +12,7 @@ use pyo3::types::{PyDict, PyList, PyTuple};
 
 use super::merge::{concatenated, merge};
 use super::reads::projected;
+use super::report::enveloped;
 use super::{Planned, Source, spec, value_of};
 use crate::py::none;
 
@@ -113,7 +114,11 @@ fn loaded<'py>(
     let dim = &plan.dim;
     let parent = planned.parent.get();
     let local = !plan.raw && parent.local();
-    let windows = PyList::new(py, planned.windows.as_deref().unwrap_or(&[]))?;
+    let windows = planned.windows.as_deref().unwrap_or(&[]);
+    let told = |x: &str| match windows.iter().any(|w| w == x) {
+        true => Ok(true),
+        false => enveloped(py, parent, x),
+    };
     let mut patches = vec![];
     let mut learned = learned.into_iter();
     for (k, m) in plan.members[output].iter().enumerate() {
@@ -126,7 +131,7 @@ fn loaded<'py>(
             None => None,
         };
         let trims = PyDict::new(py);
-        for t in plan.trims(m) {
+        for t in plan.trims(m, told)? {
             let end = |b: Option<End>| match b {
                 Some(b) => value_of(py, &b, t.time),
                 None => Ok(none(py)),
@@ -140,27 +145,28 @@ fn loaded<'py>(
             }
             _ => None,
         };
-        let mut patch = match held {
-            Some(held) if plan.raw => held,
-            Some(held) => super::load::exact(py, held, parent.residuals_py(py)?.as_any())?,
-            None if plan.raw => super::load::source(py, parent, &plan.rows, m.row, Some(&trims))?,
-            // another plan's output (or a union's part) loads the part its
-            // member asks for, unless a selection resolves against the whole
-            None if matches!(parent.source, Source::Plan(_) | Source::Union(_)) && !local => {
-                let held = super::load::source(py, parent, &plan.rows, m.row, Some(&trims))?;
-                super::load::exact(py, held, parent.residuals_py(py)?.as_any())?
+        let mut patch = match learned.next() {
+            Some(read) => read,
+            None => {
+                // the source loads the part its member asks for, unless a
+                // selection resolves against the whole
+                let told = (!local).then_some(&trims);
+                let held = match held {
+                    Some(held) => held,
+                    None => super::load::source(py, parent, &plan.rows, m.row, told)?,
+                };
+                match plan.raw {
+                    true => held,
+                    false => super::load::exact(py, held, parent.residuals_py(py)?.as_any())?,
+                }
             }
-            None => match learned.next() {
-                Some(read) => read,
-                None => super::load::patch(py, parent, &plan.rows, m.row)?,
-            },
         };
         patch = super::load::exact(py, patch, planned.outer_py(py)?.as_any())?;
         patch = python!(py, "dasrust.core._members", "trimmed")?.call1((
             patch,
             dim,
             &trims,
-            &windows,
+            windows.to_vec(),
             local,
             m.units.as_deref(),
             window,
@@ -174,10 +180,10 @@ fn loaded<'py>(
 
 /// Output `output`'s coordinates as dascore's planning recovers them
 /// (`_planned_manager`): its members' merged without warning and put on the
-/// stretch's grid, no attrs or data assembled; projected to the plan's
-/// dimension where `projection` names it under selections of it alone, so
-/// riders the members cannot join raise only where the output loads; then
-/// `projection` alone. None where a member or the output holds none.
+/// stretch's grid, no attrs or data assembled; the plan's dimension alone
+/// where `projection` names it under selections of it alone, so riders the
+/// members cannot join raise only where the output loads. None where a
+/// member holds none, or the output not the one `projection` names.
 pub(super) fn output_coord<'py>(
     py: Python<'py>,
     planned: &Planned,
@@ -185,7 +191,7 @@ pub(super) fn output_coord<'py>(
     projection: Option<&str>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let dim = planned.plan.dim.as_str();
-    let projected = projected(planned, projection);
+    let projected = projected(py, planned, projection)?;
     // a filled output takes its grid from the output, not its members
     let filled = match planned.fills() {
         true => super::fill::grid(py, planned, output)?,
@@ -215,9 +221,9 @@ pub(super) fn output_coord<'py>(
         let order = planned.plan.order_on_grid(output);
         managers = order.iter().map(|&k| managers[k].clone()).collect();
     }
-    let options = match managers.len() {
-        1 => None,
-        _ => Some(planned.merge_py(py)?),
+    let options = match planned.plan.mode {
+        Mode::Chunk => Some(planned.merge_py(py)?),
+        Mode::Concat => None,
     };
     let coords = python!(py, "dasrust.core._members", "joined_managers")?.call1((
         PyList::new(py, managers)?,

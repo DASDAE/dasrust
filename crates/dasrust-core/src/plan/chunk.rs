@@ -9,7 +9,6 @@ use std::sync::Arc;
 use arrow_array::Array;
 
 use super::along::{self, Item, Origin, Read, Units};
-use super::cells::frame_columns;
 use super::framing;
 use super::grids::Grid;
 use super::output::{Conflict, Member, Output, Plan, Reason, Record, Size, Stretch};
@@ -18,15 +17,16 @@ use super::planner::{Cut, Kinds, Piece, Planner, Rows};
 use super::police;
 use super::report::{LabelKind, Tolerances, adopt, cell_labels};
 use super::seams::{self, SeamInput};
+use crate::coords::float_grid::{FloatGrid, FloatTerms};
 use crate::coords::lattice::Label;
+use crate::err;
 use crate::error::{Arg, Category, Error, Kind, Result, Warning, escape};
 use crate::relation::defs::Bound;
 use crate::relation::defs::Terms;
 use crate::relation::{Family, Relation};
-use crate::values::Num;
 use crate::values::exact::rint;
 use crate::values::text::{py_float, py_repr};
-use crate::values::{DType, Frac};
+use crate::values::{Column, DType, Frac, Num};
 
 /// What `chunk` was asked, past what the bindings resolved.
 pub struct Args<'a> {
@@ -41,28 +41,18 @@ pub struct Args<'a> {
     pub conflict: Conflict,
     pub group: Option<&'a [String]>,
     pub kind_names: &'a [String],
-    /// Codes of the rows the host parts beside `group`'s attrs, by row; none
-    /// where empty.
-    pub apart: &'a [i64],
     /// The most steps a stretch's grid may move a label of its rows, over
-    /// the whole of it; None, as dascore plans, for any number. A fill
-    /// moves by its first row's grid, whatever it says.
+    /// the whole of it; None, as dascore plans, for any number, and for
+    /// labels known as dascore knows them (`precision_of`). A fill moves by
+    /// its first row's grid, whatever it says.
     pub max_drift: Option<f64>,
     pub sampling_tolerance: f64,
     pub raise_missing: bool,
-    /// Per relation row, where the frame states its samples count from:
-    /// its untrimmed envelope, a plan member's source range
-    /// (`_with_source_range`) or the segment it was cut from.
-    pub starts: &'a [Origin],
-    /// Runs read from the sources of rows whose definitions the index
-    /// stores without them, by row.
-    pub runs: &'a HashMap<usize, Vec<crate::relation::defs::RunRow>>,
+    /// Per relation row, where its samples count from.
+    pub origins: &'a [Origin],
     /// The labels read from the sources of rows stating no step on the
     /// dimension, as each loads, by row (`with_labels`).
-    pub labels: &'a HashMap<usize, crate::values::Column>,
-    /// Rows are cut at their runs: not under a sample or relative
-    /// selection, which resolves against the whole patch.
-    pub cut: bool,
+    pub labels: &'a HashMap<usize, Column>,
     /// The length or overlap is a quantity, resolved per partition.
     pub per_partition: bool,
     /// The length is a data size.
@@ -140,28 +130,27 @@ fn shown(x: Num, time: bool) -> String {
     }
 }
 
-/// The plan `chunk` makes of a relation.
+/// The plan `chunk` makes of a relation, whose frame has these `columns`.
 /// `spread` is set where only `tolerance` joins a seam wider than 1.5
 /// steps, which warns whether or not planning goes on to fail.
 pub fn plan(
     rel: &Relation,
-    cands: &Relation,
+    columns: &[String],
     args: &Args<'_>,
     host: &mut dyn Host,
     spread: &mut bool,
 ) -> Result<Plan> {
     let name = args.name;
-    let columns = frame_columns(rel, cands);
     if !columns.contains(&format!("{name}_min")) && !rel.is_empty() {
         return Err(Error::chunk(format!(
             "No patch in the spool has a {} dimension to chunk.",
             py_repr(name)
         )));
     }
-    let group = framing::group_names(args.group, args.kind_names, &columns)?;
+    let group = framing::group_names(args.group, args.kind_names, columns)?;
     let present = framing::present(rel);
-    let policed = police::policed(rel, cands, name);
-    let along = (name, args.starts);
+    let policed = police::policed(columns, name);
+    let along = (name, args.origins);
     let usable = (args.raise_missing, "chunk dimension", "chunking");
     let (read, parts) = framing::by_kind(rel, &present, along, host, usable)?;
     let mut at = Planning {
@@ -203,6 +192,7 @@ pub fn plan(
             id: o.id + offset,
             ..o
         }));
+        out.places.extend(plan.places);
         out.members.extend(plan.members.into_iter().map(|m| Member {
             output: m.output + offset,
             ..m
@@ -238,12 +228,7 @@ fn plan_rows(
         fill: args.fill,
         ..Default::default()
     };
-    let cutting = along::Cutting {
-        cut: args.cut,
-        modified: true,
-        read: args.runs,
-    };
-    let items = along::items(rel, read, rows, &cutting, host)?;
+    let items = along::items(rel, read, rows, true, host)?;
     if items.is_empty() {
         let _ = Tolerances::begin(host)?;
         return Ok(out);
@@ -273,21 +258,14 @@ fn plan_as<T: Label>(
     let name = args.name;
     let family = read.family.expect("rows hold the dimension");
     let time = matches!(family, Family::Time | Family::Dur);
-    let labels = source_labels(read, items, args.labels, host)?;
-    let (items, held) = super::labels::narrowed::<T>(items, &labels);
+    let (items, held) = super::labels::narrowed::<T>(items, read, args.labels, host)?;
     if items.is_empty() {
         let _ = Tolerances::begin(host)?;
         return Ok(out);
     }
     let items = &items[..];
     let n = items.len();
-    let codes = cell_labels::<T>(
-        rel,
-        read,
-        items,
-        (group, args.apart),
-        args.sampling_tolerance,
-    );
+    let codes = cell_labels::<T>(rel, read, items, group, args.sampling_tolerance);
     let (steps, adopted) = adopt(items, &codes);
     let max_shift = Tolerances::begin(host)?;
     let kind = LabelKind::of(family, T::TICKS);
@@ -415,15 +393,16 @@ fn plan_as<T: Label>(
         deferred = Some(why.error());
     }
     // police the partitions which produced outputs, the earlier first
+    let row_part = &planner.parts.row_part[..n];
     let police_codes = |c: usize| {
-        let v = police::column_values(rel, &policed[c], name, false);
-        super::cells::factorized(positions.iter().map(|&i| &v[i]))
+        let rows = (&positions[..], row_part);
+        police::partition_codes(rel, &policed[c], name, rows)
     };
     let first_rows: Vec<usize> = (0..n_parts)
         .map(|p| planner.parts.order[planner.parts.starts[p]])
         .collect();
     let firsts: Vec<usize> = first_rows.iter().map(|&k| items[k].pos).collect();
-    let parts = (&planner.parts.row_part[..n], &planned.active[..]);
+    let parts = (row_part, &planned.active[..]);
     let keeps = police::carried(
         rel,
         (name, policed),
@@ -447,8 +426,8 @@ fn plan_as<T: Label>(
     // are its own members', and it is read from the one it loads first
     let mut attributes = Attributes::new(rel, name, policed, &keeps, args.conflict);
     let mut by_output: HashMap<i64, Vec<usize>> = HashMap::new();
-    for (&id, &k) in planned.m_out.iter().zip(&planned.m_row) {
-        by_output.entry(id).or_default().push(k);
+    for (m, &id) in planned.m_out.iter().enumerate() {
+        by_output.entry(id).or_default().push(m);
     }
     let units_of = |p: usize| read.units[items[first_rows[p]].pos].clone();
     for (j, &id) in planned.out_id.iter().enumerate() {
@@ -466,7 +445,13 @@ fn plan_as<T: Label>(
             .iter()
             .map(|&c| dtype_codes[c as usize].clone())
             .collect();
-        let members = by_output.get(&id).map_or(&[][..], Vec::as_slice);
+        let own = by_output.get(&id).map_or(&[][..], Vec::as_slice);
+        let step = match stretch {
+            Some(Stretch::Labels) => inferred(&planner, &planned, own, time),
+            _ => step,
+        };
+        let members: Vec<usize> = own.iter().map(|&m| planned.m_row[m]).collect();
+        let float = float_of(stretch.as_ref(), &members, &planner.rows.recorded);
         // a descending output loads its members from the top down
         let descending = !members.is_empty()
             && members
@@ -479,6 +464,8 @@ fn plan_as<T: Label>(
         };
         let rows: Vec<usize> = members.iter().map(|&k| items[k].pos).collect();
         let dtype = attributes.dtype(rel, &rows, descending, &names, host)?;
+        let place = bound(planner.parts.low[p], time);
+        out.places.push((place, planner.parts.patch_row[p]));
         out.outputs.push(Output {
             id,
             family,
@@ -487,6 +474,7 @@ fn plan_as<T: Label>(
             hi: Some(bound(planned.out_stop[j], time)),
             step,
             grid: exact,
+            float,
             stretch,
             dtype,
             coord_dtype: stated.clone(),
@@ -523,10 +511,11 @@ fn plan_as<T: Label>(
             modified: planned.m_modified[m],
             units: units_of(planned.m_part[m]),
             segment: items[k].segment.then(|| match items[k].source {
-                Some(e) => Origin::Label(match e.ticks {
-                    Some((lo, _, _)) => Bound::Ticks(lo),
-                    None => Bound::Num(e.lo),
-                }),
+                Some(e) => {
+                    let ticks = e.ticks.map(|(lo, _, _)| Bound::Ticks(lo));
+                    let first = ticks.unwrap_or(Bound::Num(e.lo));
+                    Origin::Label(first, read.grid[items[k].pos])
+                }
                 None => Origin::Unplaced,
             }),
             record: Some(Record {
@@ -536,60 +525,8 @@ fn plan_as<T: Label>(
             }),
         });
     }
-    inferred_steps(&mut out, (&planner, &planned), time);
     whole_sizes(&mut out, rel);
     out.warnings.extend(clamped(&out.sizes, name));
-    Ok(out)
-}
-
-/// The labels read from the sources of rows stating no step, by row;
-/// those converted to the plan's units are chosen in their own
-/// (`with_labels` before `_normalize_chunk_units`), converting in their own
-/// float width while the envelope converts their ends in float64.
-fn source_labels(
-    read: &Read,
-    items: &[Item],
-    labels: &HashMap<usize, crate::values::Column>,
-    host: &mut dyn Host,
-) -> Result<HashMap<usize, super::labels::Read>> {
-    let mut out = HashMap::new();
-    for item in items {
-        let Some(column) = labels.get(&item.pos) else {
-            continue;
-        };
-        let read = match (&read.from[item.pos], &read.units[item.pos]) {
-            (Some((from, env)), Some(to)) if !item.segment => {
-                let inside: Vec<f64> = column
-                    .nums()
-                    .map(|x| x.as_f64())
-                    .filter(|x| env.lo <= *x && *x <= env.hi)
-                    .collect();
-                if inside.is_empty() {
-                    continue;
-                }
-                let ends = [inside.iter().copied().fold(f64::INFINITY, f64::min)]
-                    .into_iter()
-                    .chain([inside.iter().copied().fold(f64::NEG_INFINITY, f64::max)])
-                    .collect::<Vec<_>>();
-                let ends = host.convert(&ends, from, to)?;
-                let narrow = column.dtype() == DType::Float(crate::values::FloatTy::F32);
-                let values: Vec<f64> = host
-                    .convert(&inside, from, to)?
-                    .into_iter()
-                    .map(|x| if narrow { x as f32 as f64 } else { x })
-                    .collect();
-                super::labels::Read {
-                    labels: crate::values::Column::f64s(values),
-                    converted: Some((ends[0], ends[1])),
-                }
-            }
-            _ => super::labels::Read {
-                labels: column.clone(),
-                converted: None,
-            },
-        };
-        out.insert(item.pos, read);
-    }
     Ok(out)
 }
 
@@ -711,6 +648,34 @@ fn cuts<T: Label>(
     Ok((Some(cuts), sizes, deferred))
 }
 
+/// The float grid labelling an output (`_float_slices`): its slice of its
+/// stretch's, or of the grid the index records for its one member, whose
+/// labels it keeps.
+fn float_of(
+    stretch: Option<&Stretch>,
+    members: &[usize],
+    recorded: &[Option<(FloatGrid, DType)>],
+) -> Option<(FloatTerms, i64)> {
+    if let Some(Stretch::Float {
+        grid,
+        first,
+        size,
+        dtype,
+    }) = stretch
+    {
+        let terms = FloatTerms {
+            grid: *grid,
+            first: *first,
+            stride: 1,
+        };
+        // spaced in float64, which places no other labels
+        return (&**dtype == "float64").then_some((terms, *size));
+    }
+    let &[one] = members else { return None };
+    let (grid, dtype) = recorded[one].as_ref().filter(|_| stretch.is_none())?;
+    Some((FloatTerms::of(grid, dtype)?, grid.count))
+}
+
 /// An output's slice of its stretch's grid, and the step and exact terms
 /// it then states: a slice of an exact grid its whole-tick step and, where
 /// both are fractional, its own terms; of a float grid its step; an
@@ -764,29 +729,19 @@ fn stretch_of(
     })
 }
 
-/// Each output whose members hold labels read from their sources, with
-/// the step they infer.
-fn inferred_steps<T: Label>(
-    out: &mut Plan,
-    (planner, planned): (&Planner<T>, &super::planner::Plan<T>),
+/// The step that an output's `members` infer by the labels read from their
+/// sources; None where not each holds some.
+fn inferred<T: Label>(
+    planner: &Planner<T>,
+    planned: &super::planner::Plan<T>,
+    members: &[usize],
     time: bool,
-) {
-    for (j, o) in out.outputs.iter_mut().enumerate() {
-        if o.stretch != Some(Stretch::Labels) {
-            continue;
-        }
-        let fed: Vec<_> = (0..planned.m_out.len())
-            .filter(|&m| planned.m_out[m] == planned.out_id[j])
-            .map(|m| {
-                let rows = &planner.rows.labels[planned.m_row[m]];
-                rows.as_ref().map(|h| (h, planned.m_lo[m], planned.m_hi[m]))
-            })
-            .collect::<Option<_>>()
-            .unwrap_or_default();
-        if !fed.is_empty() {
-            o.step = super::labels::inferred_step(&fed, time);
-        }
-    }
+) -> Option<Bound> {
+    let held = members.iter().map(|&m| {
+        let labels = planner.rows.labels[planned.m_row[m]].as_ref()?;
+        Some((labels, planned.m_lo[m], planned.m_hi[m]))
+    });
+    super::labels::inferred_step(&held.collect::<Option<Vec<_>>>()?, time)
 }
 
 /// Each output of one whole member, with that member's size.
@@ -848,6 +803,18 @@ pub fn combined(names: &[Arc<str>]) -> Arc<str> {
     }
 }
 
+/// The refusal of windows that no stretch fills, by the dimension, the
+/// longest stretch, the length asked for and its unit.
+pub const TOO_SHORT: &str = "Could not chunk. The longest contiguous segment along {} is {}, \
+    shorter than the requested chunk value of {}{}. Use a smaller chunk value, a larger \
+    tolerance to join segments separated by gaps, or keep_partial=True to keep the short segments.";
+
+/// That of aligned windows, by the dimension, the length and its unit.
+pub const UNALIGNED: &str = "Could not chunk. No contiguous segment along {} holds a whole \
+    window of {}{} that starts at a multiple of the windows' distance (align). Use a smaller \
+    chunk value, a larger tolerance to join segments separated by gaps, or keep_partial=True to \
+    keep parts of windows.";
+
 /// The refusal when no window holds enough samples.
 fn no_segments<T: Label>(
     planner: &Planner<T>,
@@ -904,25 +871,12 @@ fn no_segments<T: Label>(
         format!("{text} {unit}").trim().to_string()
     };
     // the request as the caller gave it, or in seconds along time
-    let (requested, given) = if time { ("{} s", 1) } else { ("{}", 0) };
-    if args.align {
-        let template = format!(
-            "Could not chunk. No contiguous segment along {} holds a whole window of {requested} \
-             that starts at a multiple of the windows' distance (align). Use a smaller chunk \
-             value, a larger tolerance to join segments separated by gaps, or keep_partial=True \
-             to keep parts of windows.",
-            escape(&py_repr(name)),
-        );
-        return Error::new(Kind::NoOutput, template, vec![Arg::Input(given)]);
+    let (given, unit) = if time { (1, " s") } else { (0, "") };
+    let (name, requested) = (py_repr(name), Arg::Input(given));
+    match args.align {
+        true => err!(NoOutput, UNALIGNED, name, requested, unit),
+        false => err!(NoOutput, TOO_SHORT, name, longest, requested, unit),
     }
-    let template = format!(
-        "Could not chunk. The longest contiguous segment along {} is {}, shorter than the \
-         requested chunk value of {requested}. Use a smaller chunk value, a larger tolerance to \
-         join segments separated by gaps, or keep_partial=True to keep the short segments.",
-        escape(&py_repr(name)),
-        escape(&longest)
-    );
-    Error::new(Kind::NoOutput, template, vec![Arg::Input(given)])
 }
 
 /// One partition's length and overlap, sizes made lengths, and the size

@@ -12,7 +12,7 @@ use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyAttributeError, PyIndexError, PyNotImplementedError};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::types::{IntoPyDict, PyBool, PyBytes, PyDict, PyList, PySlice, PyString, PyTuple};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PySlice, PyString, PyTuple};
 
 use crate::convert::{dtype_out, flat_out, numpy, store_array, store_copy, store_dtype};
 use crate::coord::{
@@ -498,22 +498,12 @@ impl StringCoord {
     fn reduce_coord(slf: &Bound<'_, Self>, dim_reduce: Maybe<'_>) -> PyResult<Option<Py<PyAny>>> {
         let py = slf.py();
         let how = reduce_in(slf.as_any(), dim_reduce)?;
-        let aggregated = matches!(how, request::Reduce::Values(_));
         let limit = max_index_runs(py)?;
         let inner = &slf.get().inner;
         let made = engine(py, None, inner.store().size(), || {
             request::reduce_text(inner, how, limit)
         })?;
-        let made = made.map(|m| coord_out(py, m)).transpose()?;
-        match made {
-            // an aggregate updates the labels, which keeps their dtype at
-            // their own shape
-            Some(out) if aggregated => {
-                let values = [("values", out.bind(py).getattr("values")?)].into_py_dict(py)?;
-                Ok(Some(slf.call_method("update", (), Some(&values))?.unbind()))
-            }
-            other => Ok(other),
-        }
+        made.map(|m| coord_out(py, m)).transpose()
     }
 
     /// The coordinate's summary.

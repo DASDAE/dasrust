@@ -2,8 +2,7 @@
 //! `merge_coord_managers` joins those riding the merged dimension, and the
 //! dimension's own where `concat_coords` cannot join it: along the
 //! dimension's axis, in the members' data order, numbers in the dtype
-//! they promote to and text as wide as the widest, read as a coordinate
-//! again.
+//! they promote to, read as a coordinate again.
 
 use std::sync::Arc;
 
@@ -39,7 +38,8 @@ pub(crate) fn joined(
         .collect();
     let numbers: Vec<&Arc<NumericCoord>> = parts.iter().filter_map(|c| c.numeric()).collect();
     if texts.len() == parts.len() {
-        return Ok(Coord::Text(Arc::new(text(&texts, &order, shape)?)));
+        let joined = StringCoord::taken(&texts, &order, shape);
+        return Ok(Coord::Text(Arc::new(joined)));
     }
     let columns = (numbers.iter())
         .map(|n| Ok(n.labels()?.clone()))
@@ -75,37 +75,6 @@ fn positions(shapes: &[&[usize]], axis: usize) -> Vec<usize> {
         }
     }
     out
-}
-
-/// Text labels joined in `order`, as wide as the widest part's.
-fn text(parts: &[&StringCoord], order: &[usize], shape: Vec<usize>) -> Result<StringCoord> {
-    let width = |t: &StringCoord| match t.store().dtype {
-        DType::Str(n) => n,
-        _ => unreachable!("a text coordinate holds strings"),
-    };
-    let wide = parts.iter().map(|t| width(t)).max().unwrap_or(0);
-    let mut points: Vec<[u8; 4]> = vec![];
-    for t in parts {
-        let (n, big) = (width(t), t.store().big_endian);
-        let held = t.store().bytes().as_chunks::<4>().0;
-        for e in 0..t.store().size() {
-            for point in &held[e * n..(e + 1) * n] {
-                let point = if big {
-                    u32::from_be_bytes(*point)
-                } else {
-                    u32::from_le_bytes(*point)
-                };
-                points.push(point.to_le_bytes());
-            }
-            points.extend(std::iter::repeat_n([0; 4], wide - n));
-        }
-    }
-    let mut bytes = Vec::with_capacity(order.len() * wide * 4);
-    for &k in order {
-        bytes.extend(points[k * wide..(k + 1) * wide].iter().flatten());
-    }
-    let store = Store::new(DType::Str(wide), false, shape, bytes);
-    Ok(StringCoord::new(Arc::new(store))?)
 }
 
 /// The refusal of labels no one dtype holds, text beside numbers or

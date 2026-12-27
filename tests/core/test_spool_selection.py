@@ -4,6 +4,7 @@ import re
 
 import numpy as np
 import pytest
+from dascore.exceptions import InvalidSpoolQueryError
 from dascore.units import get_quantity, get_unit
 
 from boundary import both
@@ -21,6 +22,20 @@ def _spool(dc, coords, dims=("x",), **attrs):
     shape = tuple(len(coords[d]) for d in dims)
     patch = dc.Patch(data=np.zeros(shape), coords=coords, dims=dims)
     return dc.spool([patch.update_attrs(**attrs) if attrs else patch])
+
+
+# What reads the rows of a spool that a selection was made of.
+FOLLOWS = {
+    "len": len,
+    "contents": lambda s: s.get_contents(),
+    "load_coords": lambda s: s.load_coords(),
+    "a rider's range": lambda s: s.select(y=(0, 8)),
+    "snap_coords": lambda s: s.snap_coords(),
+    "chunk": lambda s: s.chunk(x=2),
+    "cut": lambda s: s.cut(x=[[1, 2]]),
+    "union": lambda s: s + s,
+    "gaps": lambda s: s.get_gaps("x"),
+}
 
 
 class TestReview:
@@ -104,12 +119,18 @@ class TestCounterpart:
         def run(dc):
             x = np.arange(5, dtype=np.float32) * np.float32(0.1)
             spool = dc.spool([p.set_units(x="m") for p in _spool(dc, {"x": x})])
-            out = spool.select(x=(-0.3 * m, 0.1 * m), relative=True)
-            # dascore presents these columns as float32 (a deviation)
-            ends = out.get_contents()[["x_min", "x_max"]].astype("float64")
-            return len(out), ends, list(out)
+            return seen(spool.select(x=(-0.3 * m, 0.1 * m), relative=True))
 
         both(run)
+
+    @pytest.mark.parametrize("first", [-1.9, 0.0])
+    def test_float32_ends_without_a_step(self, first):
+        """An end relative to labels without a step counts from the grid of
+        the two ends, which single precision may place beside the upper one.
+        """
+        x = np.array([first, 1.1, 2.2, 3.0, 4.1, 5.2, 6.0, 7.1], np.float32)
+        bounds = (np.float32(0), np.float32(-1.1))
+        both(lambda dc: seen(_spool(dc, {"x": x}).select(x=bounds, relative=True)))
 
     def test_sample_counts_in_seconds(self):
         """A time envelope's samples are counted in seconds, as dascore counts."""
@@ -124,22 +145,67 @@ class TestCounterpart:
             )
         )
 
-    @pytest.mark.parametrize("name", ["time", "distance"])
-    def test_candidates_decide_shown_families(self, name):
+    def test_candidates_decide_shown_families(self):
         """A family the candidates' frame hides stays hidden after a pattern."""
-        start = np.datetime64("2024-01-01", "ns")
-        times = start + np.arange(5) * np.timedelta64(1, "s")
-        # the hot family, which hides the other where any candidate holds it
-        shown, hidden = (times, np.arange(5.0))[:: 1 if name == "time" else -1]
-        offset = 10 if name == "time" else np.timedelta64(10, "ns")
+        seconds = np.arange(5) * np.timedelta64(1, "s")
+        times = np.datetime64("2024-01-01", "ns") + seconds
 
         def run(dc):
-            drop = _spool(dc, {name: shown}, (name,), tag="drop")
-            keep = _spool(dc, {name: hidden}, (name,), tag="keep")
+            drop = _spool(dc, {"time": times}, ("time",), tag="drop")
+            keep = _spool(dc, {"time": np.arange(5.0)}, ("time",), tag="keep")
             spool = dc.spool([*drop, *keep]).select(tag=re.compile("keep"))
-            return seen(spool.select(**{name: (offset, None)}, relative=True))
+            return seen(spool.select(time=(10, None), relative=True))
 
         both(run)
+
+    def test_positions_that_are_no_integers(self):
+        """A sample range of a fraction is refused as a patch loads, not
+        before, though the range after it counts from its samples.
+        """
+
+        def spool(dc):
+            whole = _spool(dc, {"x": np.arange(5)})
+            whole = whole.select(x=(0.5, 2), samples=True)
+            return whole.select(x=(0, None), relative=True)
+
+        assert both(lambda dc: len(spool(dc))).value == 1
+        both(lambda dc: spool(dc).get_contents())
+        assert "integers" in str(both(lambda dc: list(spool(dc))).error)
+
+    @pytest.mark.parametrize("then", [None, (3, None), (0, 1)])
+    def test_bools_are_positions(self, then):
+        """False and True as the ends of a sample range are 0 and 1."""
+
+        def run(dc):
+            spool = _spool(dc, {"x": np.arange(6)})
+            spool = spool.select(x=(False, True), samples=True)
+            return seen(spool if then is None else spool.select(x=then))
+
+        both(run)
+
+    @pytest.mark.parametrize("use", FOLLOWS)
+    def test_a_refusal_comes_first(self, use):
+        """A range with its ends crossed is refused by whatever reads the
+        rows next, though another selection came between.
+        """
+
+        def run(dc):
+            coords = {"x": np.arange(6), "y": ("x", np.array([0, 2, 7, 5, 4, 9]))}
+            refused = _spool(dc, coords).select(x=(4, 1))
+            return FOLLOWS[use](refused.select(x=(1, 3)))
+
+        assert isinstance(both(run).error, InvalidSpoolQueryError)
+
+    @pytest.mark.parametrize("ends", [("2024-13-01", None), (None, "noon")])
+    @pytest.mark.parametrize("kind", ["M8[ns]", "m8[ns]", "f8"])
+    def test_text_that_tells_no_time(self, kind, ends):
+        """Text that cannot be read as one is refused as a range of `time`."""
+
+        def run(dc):
+            spool = _spool(dc, {"time": np.arange(6).astype(kind)}, dims=("time",))
+            return seen(spool.select(time=ends))
+
+        assert both(run).error is not None
 
     @pytest.mark.parametrize("then", [None, (0, 2)])
     def test_negative_percents_count_from_the_end(self, then):

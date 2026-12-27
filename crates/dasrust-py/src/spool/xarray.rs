@@ -10,6 +10,7 @@ use dasrust_core::relation::CoordCol;
 use dasrust_core::values::text::py_list;
 use pyo3::prelude::*;
 
+use super::chunk::Planned;
 use super::indexed::changed;
 use super::{Source, state};
 use crate::errors::{Raised, dascore};
@@ -25,7 +26,7 @@ pub fn refuse_pending(spool: &Bound<'_, PyAny>, dims: HashSet<String>) -> PyResu
         return Err(dascore(py, "PatchConversionError", msg));
     }
     let s = state(spool)?;
-    for sel in s.get().residuals.log() {
+    for sel in s.get().residuals(py)?.log() {
         let (samples, relative) = (sel.samples, sel.relative);
         let names: HashSet<String> = sel.coords.iter().map(|(n, _)| n.to_string()).collect();
         if names.is_empty() || (samples && names.is_subset(&dims)) {
@@ -85,18 +86,35 @@ fn file_of_no_step(chunked: &Bound<'_, PyAny>, i: usize, dims: &HashSet<String>)
     let Source::Plan(planned) = &s.get().source else {
         return Ok(false);
     };
-    let parent = planned.parent.get();
-    let Source::Directory(dir) = &parent.source else {
-        return Ok(false);
-    };
-    if !parent.residuals.is_empty() || !planned.outer.is_empty() || planned.windows.is_some() {
-        return Ok(false);
-    }
     let outputs = s.get().engine(py, |v| v.realized())?;
     let output = (outputs.rows.patch_row.value(i) - 1) as usize;
+    holds_file_of_no_step(py, planned, output, dims)
+}
+
+/// `file_of_no_step` of output `output` of a plan, or of the one output of
+/// the plan below that it holds.
+fn holds_file_of_no_step(
+    py: Python<'_>,
+    planned: &Planned,
+    output: usize,
+    dims: &HashSet<String>,
+) -> PyResult<bool> {
+    let parent = planned.parent.get();
     let (rows, members) = (&planned.plan.rows, &planned.plan.members[output]);
+    let whole = parent.residuals(py)?.is_empty() && planned.outer.is_empty();
     let [member] = &members[..] else {
         return Ok(false);
+    };
+    if !whole || member.modified || planned.windows.is_some() || planned.fills() {
+        return Ok(false);
+    }
+    let dir = match &parent.source {
+        Source::Directory(dir) => dir,
+        Source::Plan(below) => {
+            let output = (rows.rows.patch_row.value(member.row) - 1) as usize;
+            return holds_file_of_no_step(py, below, output, dims);
+        }
+        _ => return Ok(false),
     };
     // a name may ride another dimension in this file
     let of_no_step = |c: &CoordCol| {
@@ -104,11 +122,8 @@ fn file_of_no_step(chunked: &Bound<'_, PyAny>, i: usize, dims: &HashSet<String>)
             && c.dims.value(member.row) == &*c.name
             && rows.defs.get(c.def.value(member.row)).one_run_of_no_step()
     };
-    if member.modified
-        || !dims
-            .iter()
-            .any(|name| rows.coords_named(name).any(of_no_step))
-    {
+    let stated = |name: &String| rows.coords_named(name).any(of_no_step);
+    if !dims.iter().any(stated) {
         return Ok(false);
     }
     Ok(same_decode(dir, &dir.metadata().raised(py)?) && !changed(py, planned, output)?)

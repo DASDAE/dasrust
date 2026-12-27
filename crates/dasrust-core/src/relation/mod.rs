@@ -113,6 +113,13 @@ impl Rows {
 }
 
 impl Relation {
+    /// What identifies the labels row `i` holds in a column of coordinates:
+    /// their values, or a cut's mark; a summary of their ends does not.
+    pub fn identity(&self, column: usize, i: usize) -> Option<Arc<str>> {
+        let key = (self.defs.get(self.coords[column].def.value(i))).identity();
+        (key.starts_with("fp:") || key.starts_with("cut:")).then_some(key)
+    }
+
     pub fn len(&self) -> usize {
         self.rows.patch_row.len()
     }
@@ -146,6 +153,11 @@ impl Relation {
     /// The coordinate columns of a name, in family order.
     pub fn coords_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a CoordCol> + 'a {
         self.coords.iter().filter(move |c| &*c.name == name)
+    }
+
+    /// Whether `name` is one of row `i`'s dimensions.
+    pub fn has_dim(&self, i: usize, name: &str) -> bool {
+        listed(&self.rows.dims, i, name)
     }
 
     /// The attr columns of a name, in kind order as the index states them.
@@ -232,16 +244,19 @@ impl Relation {
     }
 }
 
-/// The rows whose coordinate `name` holds runs the planner must read from
-/// the source: more than the index stores, or, under a sample or
-/// relative selection, any several (`Spool._with_runs`).
-pub fn unread_runs(rel: &Relation, name: &str, local: bool) -> Vec<usize> {
+/// Whether row `i`'s dims, comma joined, name `dim`.
+fn listed(dims: &StringArray, i: usize, dim: &str) -> bool {
+    dims.is_valid(i) && dims.value(i).split(',').any(|d| d == dim)
+}
+
+/// The rows whose coordinate `name` holds more runs than the index stores,
+/// which only their sources tell.
+pub fn unread_runs(rel: &Relation, name: &str) -> Vec<usize> {
     (0..rel.len())
         .filter(|&i| {
             rel.coords_named(name).find(|c| c.held(i)).is_some_and(|c| {
                 let def = rel.defs.get(c.def.value(i));
-                let unstored = def.run_count.unwrap_or(1) > 1 && def.runs.is_empty();
-                unstored || (local && def.runs.len() > 1)
+                def.run_count.unwrap_or(1) > 1 && def.runs.is_empty()
             })
         })
         .collect()

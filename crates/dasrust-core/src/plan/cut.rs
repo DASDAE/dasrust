@@ -4,15 +4,17 @@
 //! dimension joins the pieces of one window alike on the others, as chunk
 //! merges; the outputs state their window and come in window order.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use arrow_array::{Float64Array, StringArray};
+use arrow_array::{Array, Float64Array, StringArray};
 
+use crate::plan::along::{self, Origin};
 use crate::plan::cells::{Key, envelope_values};
 use crate::plan::output::{Member, Output, Plan};
-use crate::relation::defs::{Bound, RunRow};
-use crate::relation::{AttrCol, AttrValues, Kind, Relation};
+use crate::plan::windows::{Piece, envelope, narrowed};
+use crate::relation::defs::Bound;
+use crate::relation::{AttrCol, AttrValues, CoordCol, Family, Kind, Relation};
 
 /// The attrs a cut states: a window's row, or an annotation set's feature
 /// and lone row. A cut states its own kind's and blanks the other's.
@@ -34,10 +36,16 @@ pub fn main_dim(rel: &Relation, have: &[String], bounded: &[usize]) -> usize {
     best
 }
 
+/// Whether some row has a dimension `name` of text.
+pub fn holds_text(rel: &Relation, name: &str) -> bool {
+    let mut texts = rel.coords_named(name).filter(|c| c.family == Family::Str);
+    texts.any(|c| (0..rel.len()).any(|i| c.held(i) && rel.has_dim(i, name)))
+}
+
 /// How many distinct least labels rows state along `name` (`nunique`).
 pub fn distinct_starts(rel: &Relation, name: &str) -> usize {
     let keys = envelope_values(rel, &format!("{name}_min"), None, true).unwrap_or_default();
-    let mut seen: std::collections::HashSet<Key> = keys.into_iter().collect();
+    let mut seen: HashSet<Key> = keys.into_iter().collect();
     seen.remove(&Key::Missing);
     seen.len()
 }
@@ -68,53 +76,40 @@ pub fn shared(keys: &[Vec<Key>]) -> Vec<bool> {
     keys.iter().map(|k| count[k.as_slice()] > 1).collect()
 }
 
-/// One run of a row a hole cuts it at: its envelope clipped to the row's,
-/// its step, and its first label, which its samples count from.
+/// One run of a row a hole cuts it at: its first and last labels inside
+/// the row's envelope, its step, and where its samples count from.
 #[derive(Clone, Debug)]
 pub struct Segment {
     pub lo: Bound,
     pub hi: Bound,
     pub step: Option<Bound>,
-    pub first: Bound,
+    pub origin: Origin,
 }
 
 /// Each row's pieces between the holes of its runs along `name`: per
-/// piece, its row and, where the row has several runs, the run it is
+/// piece, its row and, where the row lists runs, the run it is
 /// (`with_runs`). A row lying in a hole has none.
-pub fn segments(
-    rel: &Relation,
-    name: &str,
-    read: &HashMap<usize, Vec<RunRow>>,
-) -> Vec<(usize, Option<Segment>)> {
+pub fn segments(rel: &Relation, name: &str) -> Vec<(usize, Option<Segment>)> {
     let mut out = vec![];
     for i in 0..rel.len() {
         let col = rel.coords_named(name).find(|c| c.held(i));
-        let runs = read
-            .get(&i)
-            .or_else(|| col.map(|c| &rel.defs.get(c.def.value(i)).runs));
-        let held = col.and_then(|c| Some((c.lo.get(i)?, c.hi.get(i)?)));
-        let (Some((lo, hi)), Some(runs)) = (held, runs.filter(|r| r.len() >= 2)) else {
+        let held = col.map(|c| (c, rel.defs.get(c.def.value(i))));
+        let Some((col, def)) = held.filter(|(c, d)| !d.runs.is_empty() && !c.lo.is_null(i)) else {
             out.push((i, None));
             continue;
         };
-        for run in runs {
-            let (Some(a), Some(b)) = (&run.min, &run.max) else {
-                continue;
-            };
-            let (first, step) = (a.clone(), run.step.clone());
-            let (lo, hi) = (a.clone().max(lo.clone()), b.clone().min(hi.clone()));
-            if lo <= hi {
-                out.push((
-                    i,
-                    Some(Segment {
-                        lo,
-                        hi,
-                        step,
-                        first,
-                    }),
-                ));
-            }
-        }
+        out.extend(along::segments(col, def, i).map(|(run, (lo, hi))| {
+            let (step, origin) = (run.step.clone(), along::origin(def, run));
+            (
+                i,
+                Some(Segment {
+                    lo,
+                    hi,
+                    step,
+                    origin,
+                }),
+            )
+        }));
     }
     out
 }
@@ -126,7 +121,7 @@ pub fn split(rel: Relation, name: &str, runs: &[Option<Segment>]) -> Relation {
         .iter()
         .map(|r| r.as_ref().map(|s| (s.lo.clone(), s.hi.clone())))
         .collect();
-    let mut rel = super::windows::narrowed(rel, name, &cuts);
+    let mut rel = narrowed(rel, name, &cuts);
     for col in rel.coords.iter_mut().filter(|c| &*c.name == name) {
         let step = (0..runs.len()).map(|k| match &runs[k] {
             Some(s) if col.held(k) => s.step.clone(),
@@ -135,6 +130,124 @@ pub fn split(rel: Relation, name: &str, runs: &[Option<Segment>]) -> Relation {
         col.step = crate::relation::Bounds::of(col.family, step);
     }
     rel
+}
+
+/// By dimension, the patches (`patch_row`) a cut trims there.
+pub type Parts = HashMap<String, HashSet<i64>>;
+
+/// The patches of which a row begins elsewhere along `name` than the one of
+/// `whole` it was cut from, as a hole, or the labels its source holds, cut
+/// it there.
+pub fn parts(rel: &Relation, whole: &Relation, name: &str) -> HashSet<i64> {
+    let begins = |rel: &Relation, i: usize| envelope(rel, name, i).map(|(lo, _)| lo);
+    let moved = (0..rel.len()).filter(|&i| begins(rel, i) != begins(whole, i));
+    moved.map(|i| rel.rows.patch_row.value(i)).collect()
+}
+
+/// The rows, the coordinates riding `name` alone unknown where a row is
+/// only a part, along `name`, of the one of `whole` it was cut from.
+fn parted(mut rel: Relation, whole: &Relation, name: &str) -> Relation {
+    let parts: Vec<usize> = (0..rel.len())
+        .filter(|&i| envelope(&rel, name, i) != envelope(whole, name, i))
+        .collect();
+    for c in 0..rel.coords.len() {
+        let col = &rel.coords[c];
+        let rides = |i: &usize| {
+            &*col.name != name
+                && col.held(*i)
+                && col.dims.is_valid(*i)
+                && col.dims.value(*i) == name
+        };
+        let on: Vec<usize> = parts.iter().copied().filter(rides).collect();
+        rel.forget(c, &on);
+    }
+    rel
+}
+
+/// The rows of a cut as its members load and its outputs state them: along
+/// the dimensions `names` as they were `planned`, with their places in the
+/// source and the coordinates off those dimensions as the rows had them
+/// `before`, but unknown where a row is only a part along one of `parts`.
+pub fn published(
+    planned: &Relation,
+    before: &Relation,
+    names: &[String],
+    parts: &Parts,
+) -> Relation {
+    let mut out = planned.clone();
+    out.defs = before.defs.clone();
+    for (col, was) in out.coords.iter_mut().zip(&before.coords) {
+        match names.iter().any(|n| **n == *col.name) {
+            true => (col.def, col.complete) = (was.def.clone(), was.complete.clone()),
+            false => *col = was.clone(),
+        }
+    }
+    let mut out = (parts.keys()).fold(out, |out, x| parted(out, before, x));
+    out.rows.patch_row = before.rows.patch_row.clone();
+    out
+}
+
+/// The rows of pieces as the rows they were cut from, those at `of` in
+/// `rows`, were planned: the coordinates off the dimensions `names`, and
+/// the definitions of those the pieces leave whole. The first is the one
+/// they are planned along, and `trimmed` those they are cut on.
+pub fn riding(
+    pieces: &Relation,
+    (rows, of): (&Relation, &[usize]),
+    (names, trimmed): (&[String], &HashSet<String>),
+) -> Relation {
+    let dimension = |c: &CoordCol| names.iter().position(|n| **n == *c.name);
+    let mut out = pieces.clone();
+    out.coords.retain(|c| dimension(c).is_some());
+    let defs = Arc::make_mut(&mut out.defs);
+    let mut codes: HashMap<u32, u32> = HashMap::new();
+    for mut col in rows.take(of).coords {
+        let at = dimension(&col);
+        if at == Some(0) || trimmed.contains(&*col.name) {
+            continue;
+        }
+        let mut moved = |code: u32| {
+            *(codes.entry(code)).or_insert_with(|| defs.own(rows.defs.get(code).clone()))
+        };
+        col.def = col.def.iter().map(|code| code.map(&mut moved)).collect();
+        let same = |c: &&mut CoordCol| c.name == col.name && c.family == col.family;
+        match at {
+            None => out.coords.push(col),
+            Some(_) => {
+                if let Some(piece) = out.coords.iter_mut().find(same) {
+                    piece.def = col.def;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Each window's pieces in the order their rows begin in along `name`: at
+/// the greatest label, negated, where a row falls; those beginning together
+/// in the order of their sources.
+pub fn begun(rel: &Relation, name: &str, pieces: &mut [Piece]) {
+    let begins: Vec<Option<Bound>> = (0..rel.len())
+        .map(|i| {
+            let col = rel.coords_named(name).find(|c| c.held(i))?;
+            match (col.step.get(i), col.hi.get(i)) {
+                (Some(Bound::Num(step)), Some(Bound::Num(hi))) if step < 0.0 => {
+                    Some(Bound::Num(-hi))
+                }
+                (Some(Bound::Ticks(step)), Some(Bound::Ticks(hi))) if step < 0 => {
+                    Some(Bound::Ticks(-hi))
+                }
+                _ => col.lo.get(i),
+            }
+        })
+        .collect();
+    let source = |i: usize| rel.rows.patch_row.value(i);
+    let within = |a: usize, b: usize| {
+        let first = begins[a].partial_cmp(&begins[b]);
+        let first = first.unwrap_or(std::cmp::Ordering::Equal);
+        first.then(source(a).cmp(&source(b)))
+    };
+    pieces.sort_by(|a, b| a.window.cmp(&b.window).then(within(a.row, b.row)));
 }
 
 /// Plans of parts of one relation's rows as one plan, each part's outputs
@@ -160,7 +273,7 @@ pub fn stacked(parts: Vec<Plan>) -> Plan {
 /// The plan with only the outputs fed by rows `keep` marks, numbered
 /// afresh in order.
 pub fn only(mut plan: Plan, keep: &[bool]) -> Plan {
-    let kept: std::collections::HashSet<i64> = plan
+    let kept: HashSet<i64> = plan
         .members
         .iter()
         .filter(|m| keep[m.row])
@@ -289,6 +402,8 @@ pub fn ranked(rel: &Relation, rank: &[usize], dims: &[String]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::relation::codec::tests::numeric;
+    use crate::relation::{Bounds, strings};
 
     fn keys(v: &[i64]) -> Vec<Vec<Key>> {
         v.iter().map(|&x| vec![Key::Ticks(x, false)]).collect()
@@ -313,5 +428,111 @@ mod tests {
         assert!(overlapping(ends(&[(0.0, 1.0), (3.0, 5.0), (4.0, 6.0)])));
         // a row nested in an earlier, longer one
         assert!(overlapping(ends(&[(0.0, 10.0), (11.0, 12.0), (2.0, 3.0)])));
+    }
+
+    #[test]
+    fn a_windows_pieces_come_in_the_order_their_rows_begin_in() {
+        let rel = numeric(&[
+            (1, 0, &[("x", 5.0, 9.0, 1.0, 5)]),
+            (3, 1, &[("x", 0.0, 4.0, 1.0, 5)]),
+            (2, 2, &[("x", 0.0, 9.0, 1.0, 10)]),
+        ]);
+        let made = |rel: &Relation| {
+            let piece = |(window, row)| Piece {
+                window,
+                row,
+                cuts: vec![],
+            };
+            let mut pieces: Vec<Piece> = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 2)]
+                .into_iter()
+                .map(piece)
+                .collect();
+            begun(rel, "x", &mut pieces);
+            pieces.iter().map(|p| (p.window, p.row)).collect::<Vec<_>>()
+        };
+        // the second and the third begin together, as their sources come
+        assert_eq!(made(&rel), [(0, 2), (0, 1), (0, 0), (1, 2), (1, 0)]);
+        // falling rows begin at their greatest labels
+        let mut falls = rel.clone();
+        falls.coords[0].step = Bounds::of(Family::Num, [-1.0; 3].map(|x| Some(Bound::Num(x))));
+        assert_eq!(made(&falls), [(0, 0), (0, 2), (0, 1), (1, 0), (1, 2)]);
+    }
+
+    /// Rows of `x` from 0 to each of `ends`, with `y`, which lies on the
+    /// dimension `on` names for each row.
+    fn ridden(ends: &[(f64, f64)], on: &[&str]) -> Relation {
+        let held: Vec<_> = ends
+            .iter()
+            .map(|&(lo, hi)| [("x", lo, hi, 1.0, 10), ("y", 0.0, 1.0, 1.0, 2)])
+            .collect();
+        let rows: Vec<_> = (0..held.len())
+            .map(|i| (i as i64 + 1, i as i64, &held[i][..]))
+            .collect();
+        let mut rel = numeric(&rows);
+        rel.coords[1].dims = strings(on.iter().map(|x| Some(*x)));
+        rel
+    }
+
+    #[test]
+    fn a_part_of_a_row_leaves_its_riders_unknown() {
+        // the whole row, a part of one, and a part whose y lies elsewhere
+        let on = ["x", "x", "t"];
+        let whole = ridden(&[(0.0, 9.0); 3], &on);
+        let out = parted(
+            ridden(&[(0.0, 9.0), (0.0, 4.0), (0.0, 4.0)], &on),
+            &whole,
+            "x",
+        );
+        assert_eq!(out.unknown("y"), [false, true, false]);
+    }
+
+    #[test]
+    fn a_cut_trims_the_patches_a_row_of_which_begins_elsewhere() {
+        let whole = ridden(&[(0.0, 9.0); 3], &["x"; 3]);
+        // the last ends sooner than its source says, but begins with it
+        let cut = ridden(&[(0.0, 9.0), (5.0, 9.0), (0.0, 7.0)], &["x"; 3]);
+        assert_eq!(parts(&cut, &whole, "x"), HashSet::from([2]));
+    }
+
+    #[test]
+    fn a_cut_states_riders_as_before_but_of_parts() {
+        let names = ["x".to_string()];
+        let (cut, mut whole) = (ridden(&[(0.0, 4.0)], &["x"]), ridden(&[(0.0, 9.0)], &["x"]));
+        whole.coords[0].incomplete(&[0]);
+        let cut_on = Parts::from([("x".to_string(), HashSet::new())]);
+        for (trims, unknown) in [(Parts::new(), false), (cut_on, true)] {
+            let out = published(&cut, &whole, &names, &trims);
+            assert_eq!(envelope(&out, "x", 0), envelope(&cut, "x", 0));
+            assert_eq!(out.unknown("y"), [unknown]);
+            // what the row may miss it may miss still
+            assert!(!out.coords[0].complete.value(0));
+        }
+    }
+
+    #[test]
+    fn pieces_ride_as_their_rows_were_planned() {
+        let named = |rel: &Relation, name: &str| -> Vec<Arc<str>> {
+            let col = rel.coords_named(name).next().unwrap();
+            let codes = col.def.iter().flatten();
+            codes.map(|code| rel.defs.get(code).key.clone()).collect()
+        };
+        let rows = ridden(&[(0.0, 9.0), (10.0, 19.0)], &["t"; 2]);
+        // the second row's piece and the first's, by definitions of their own
+        let pieces = ridden(&[(10.0, 19.0), (0.0, 9.0)], &["t"; 2]);
+        let names = ["t".to_string(), "x".to_string()];
+        let cut = HashSet::from(["x".to_string()]);
+        for (trimmed, x) in [(HashSet::new(), ["1", "0"]), (cut, ["0", "1"])] {
+            let out = riding(&pieces, (&rows, &[1, 0]), (&names, &trimmed));
+            assert_eq!(named(&out, "y"), ["sum:y1".into(), "sum:y0".into()]);
+            assert_eq!(named(&out, "x"), x.map(|k| format!("sum:x{k}").into()));
+        }
+    }
+
+    #[test]
+    fn text_is_held_by_any_row() {
+        let mut rel = ridden(&[(0.0, 9.0)], &["x"]);
+        assert!(!holds_text(&rel, "x"));
+        rel.coords[0].family = Family::Str;
+        assert!(holds_text(&rel, "x") && !holds_text(&rel, "y"));
     }
 }

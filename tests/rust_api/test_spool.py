@@ -206,6 +206,13 @@ def _python(patches, steps, realize=False, members="iter"):
     return run(call)
 
 
+def _of_none(patches, steps):
+    """Whether the first step that dasrust refuses is of an empty spool."""
+    made = [_python(patches, steps[:k]) for k in range(len(steps) + 1)]
+    refused = next(k for k, spool in enumerate(made) if spool.error is not None)
+    return refused > 0 and made[refused - 1].value[0] == 0
+
+
 def _assert_spool(
     patches, *steps, message=True, realize=False, members="iter", path=None
 ):
@@ -214,10 +221,15 @@ def _assert_spool(
     `message`, the same message. The Rust spool reads `path` where given,
     whose patches dasrust's read gave as `patches`; its members are made by
     `members`, and each spool's members are read after it where `realize`.
+    What dasrust refuses of an empty spool gives an empty one in Rust.
     """
     steps = _stepped(steps)
     rust = run(RUST.spool, patches, steps, realize, members, path)
     python = _python(patches, steps, realize, members)
+    if python.error is not None and _of_none(patches, steps):
+        assert rust.error is None, f"Rust raises {rust.error!r}"
+        assert rust.value[:2] == (0, [])
+        return
     if python.error is not None:
         assert rust.error is not None, (
             f"Rust selects where dasrust raises {python.error!r}"
@@ -768,6 +780,31 @@ class TestDeviations:
         python = len(dasrust.spool(patches).select(**queries))
         return python, RUST.spool(patches, [(queries, False)])[0]
 
+    @pytest.mark.parametrize("patches", [[], [dasrust.get_example_patch()]])
+    def test_an_empty_spool_selects_as_an_empty_spool(self, patches):
+        """A spool of no patches, or a merge of what a selection left none
+        of, holds no names, and dascore refuses each asked of it
+        (DASDAE/dascore#1862); the Rust API gives an empty spool.
+        """
+        none = [({"tag": "none"}, False)] if patches else []
+        python = dasrust.spool(patches)
+        python = (python.select(tag="none") if patches else python).chunk(time=None)
+        refused = dasrust.exceptions.InvalidSpoolQueryError
+        asked = {"time": (START, None)}
+        with pytest.raises(refused):
+            python.select(**asked)
+        with pytest.raises(refused):
+            python.select(time=(0, 2), samples=True)
+        with pytest.raises(refused):
+            python.chunk(time=None, group="tag")
+        for step in [
+            ("select", asked),
+            ("iselect", {"time": (0, 2)}),
+            ("merge", "time", {"group": ["tag"]}),
+            ("concatenate", "time", {"group": ["tag"]}),
+        ]:
+            assert RUST.spool(patches, none, after=[("merge", "time"), step])[0] == 0
+
     def test_numbers_do_not_select_times(self):
         """A number on a datetime is seconds since 1970 to dascore; the Rust
         spool refuses it, as the Rust patch does.
@@ -839,31 +876,33 @@ class TestDeviations:
         assert self._held(patches, {"shot": START}) == (1, 1)
 
     @pytest.mark.parametrize(
-        "queries",
+        ("queries", "alike"),
         [
-            {"source_id": "FDSN:*_S01*"},
-            {"component": "BHZ"},
-            {"component": {"BHZ", "HH*"}},
-            {"location": ["0?", "1*"]},
-            {"location": ["00", "1?", "x"]},
-            {"source_id": "FDSN:*_S0[!1]*"},
-            {"location": ""},
-            {"source_id": "FDSN:??_S0[^1]*", "component": "?HZ"},
-            {"component": "nope"},
+            ({"source_id": "FDSN:*_S01*"}, True),
+            ({"component": "BHZ"}, True),
+            ({"component": ["BHZ", "HHZ"]}, True),
+            ({"component": {"BHZ", "HH*"}}, False),
+            ({"location": ["0?", "1*"]}, False),
+            ({"location": ["00", "1?", "x"]}, False),
+            ({"source_id": "FDSN:*_S0[!1]*"}, False),
+            ({"location": ""}, True),
+            ({"source_id": "FDSN:??_S0[^1]*", "component": "?HZ"}, True),
+            ({"component": "nope"}, True),
         ],
     )
-    def test_text_selects_a_spools_text_coordinates(self, queries):
+    def test_text_selects_a_spools_text_coordinates(self, queries, alike):
         """Text on a text coordinate keeps the members holding a label it
         matches (dascore#1833), as `fnmatch` reads it, and a later
-        selection narrows them. dascore refuses text there, and reads a
-        list as a range, which keeps none of these. The traces' network
-        and station are attrs too, which a name selects first.
+        selection narrows them. dascore keeps the same but for its other
+        reading of patterns: it refuses a set, and takes the items of a
+        list as they are. The traces' network and station are attrs too,
+        which a name selects first.
         """
         patches = _traces(0, count=40)
         names = queries.items()
         kept = [p for p in patches if all(_matched(p, n, q) for n, q in names)]
         python = run(lambda: list(dasrust.spool(patches).select(**queries)))
-        assert python.error is not None or (python.value == [] != kept)
+        assert (python.value == kept) == alike
         _same_members(RUST.spool(patches, [(queries, False)]), kept)
         later = {"time": (START + np.timedelta64(300, "s"), None)}
         steps = [(queries, False), (later, False)]
@@ -877,6 +916,8 @@ class TestDeviations:
     def test_rows_of_several_labels_are_trimmed(self, query, members):
         """A text keeps the members holding a label it matches, each
         trimmed to those labels as its own select trims it (dascore#1833).
+        dascore keeps others too, whose ends leave room for one, and loads
+        them without samples.
         """
         stations = [
             ["AB01", "AB02", "CD01"],
@@ -889,6 +930,8 @@ class TestDeviations:
         trimmed = [p.select(station=query) for p in held]
         steps = [({"station": query}, False)]
         _same_members(RUST.spool(patches, steps, False, members), trimmed)
+        python = list(dasrust.spool(patches).select(station=query))
+        assert [p for p in python if p.size] == trimmed
         later = {"time": (START + np.timedelta64(61, "s"), None)}
         rust = RUST.spool(patches, [*steps, (later, False)], True, members)
         _same_members(rust, list(dasrust.spool(trimmed).select(**later)))

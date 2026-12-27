@@ -6,9 +6,9 @@
 #![cfg(feature = "spool")]
 
 use dasrust::{
-    Attrs, Concatenate, Conflict, Data, End, Error, Kind, Label, Labels, MAX_SHIFT, Merge, Missing,
-    Patch, Query, Range, Ratio, Result, Samples, Spool, Tolerance, Value, array, coordinate,
-    exact_time, labels, manager, range,
+    Attrs, Concatenate, Conflict, Coord, Data, End, Error, Kind, Label, Labels, MAX_SHIFT, Merge,
+    Missing, Patch, Query, Range, Ratio, Result, Samples, Spool, Tolerance, Value, array,
+    coordinate, exact_time, labels, manager, range,
 };
 
 const T0: i64 = 1_700_000_000_000_000_000;
@@ -93,8 +93,8 @@ fn an_overlap_is_kept_once() {
     assert_eq!(samples(&out[0]), expected);
 }
 
-/// The data ids dascore 1.0.0b1 gives these merges, of patches it holds
-/// with `trace`'s data ids.
+/// The data ids dascore gives these merges after 1.0.0b1
+/// (DASDAE/dascore#1880), of patches it holds with `trace`'s data ids.
 #[test]
 fn a_member_a_tenth_of_a_sample_late_moves_onto_the_grid_and_into_the_id() {
     let id = |parts: &[Patch]| {
@@ -106,7 +106,7 @@ fn a_member_a_tenth_of_a_sample_late_moves_onto_the_grid_and_into_the_id() {
     let on = [trace("A", 0, 100), trace("A", 100, 100)];
     assert_eq!(id(&on), Some("7fe520aa12d1cee73f65005753eaaacb".into()));
     let late = [trace("A", 0, 100), trace_at("A", 100, 100, 1_000_000)];
-    assert_eq!(id(&late), Some("f6dbbdf74a6376eb5169a537b10d75d5".into()));
+    assert_eq!(id(&late), Some("07b704738281db32a7faa9ed0740b6e4".into()));
 }
 
 /// A descending distance whose first label is -0.0 merges from 0.0, as
@@ -148,6 +148,89 @@ fn each_kind_merges_apart() {
     assert_eq!(shapes(&out), [[1, 20], [1, 15]]);
     let stations: Vec<_> = out.iter().map(|p| p.attrs().get("tag").cloned()).collect();
     assert_eq!(stations, [Some("A".into()), Some("B".into())]);
+}
+
+/// A range of one channel states a step, which says nothing of it: patches of
+/// that channel join with a step, with another one and without.
+#[test]
+fn a_step_of_one_label_keeps_no_patches_apart() {
+    let one = |step: i64| range(0i64, step, 1, None).unwrap();
+    let alone = || array(&[0i64], &[1], None).unwrap();
+    let parts = |channels: [Coord; 3]| {
+        let part = |(k, channel): (usize, Coord)| {
+            let (first, rows) = (100 * k as i64, channel.size());
+            let time = exact_time(T0 + first * STEP, Ratio::from(STEP as i128), 100).unwrap();
+            let coords = vec![("channel", None, channel), ("time", None, time)];
+            let values = (0..rows * 100).map(|j| (first + j as i64) as f32).collect();
+            Patch::new(
+                Data::from_vec(values, vec![rows, 100]).unwrap(),
+                manager(&["channel", "time"], coords).unwrap(),
+                Attrs::new(),
+            )
+            .unwrap()
+        };
+        channels
+            .into_iter()
+            .enumerate()
+            .map(part)
+            .collect::<Vec<_>>()
+    };
+    for channels in [
+        [one(1), alone(), one(2)],
+        [alone(), one(1), alone()],
+        [one(3), one(2), one(1)],
+    ] {
+        let parts = parts(channels);
+        let out = merge(&parts, "time").unwrap();
+        assert_eq!(shapes(&out), [[1, 300]]);
+        let expected: Vec<f32> = (0..300).map(|k| k as f32).collect();
+        assert_eq!(samples(&out[0]), expected);
+        let joined = Spool::new(parts).unwrap();
+        let joined = joined.concatenate("time", &Concatenate::default()).unwrap();
+        assert_eq!(joined.len().unwrap(), 1);
+    }
+    // another label, and the label twice, stay apart
+    let twice = array(&[0i64, 0], &[2], None).unwrap();
+    let other = array(&[1i64], &[1], None).unwrap();
+    let out = merge(&parts([one(1), twice, other]), "time").unwrap();
+    assert_eq!(shapes(&out), [[1, 100], [2, 100], [1, 100]]);
+    // as do labels that a float64 does not tell apart
+    let event = |k: i64| range((1 << 53) + k, 4, 1, None).unwrap();
+    let parts = parts([event(0), event(1), event(2)]);
+    assert_eq!(merge(&parts, "time").unwrap().len(), 3);
+    let joined = Spool::new(parts).unwrap();
+    let joined = joined.concatenate("time", &Concatenate::default()).unwrap();
+    assert_eq!(joined.len().unwrap(), 3);
+}
+
+/// The files of one station join after a selection, whatever other stations
+/// each of them holds, numbered evenly or not.
+#[test]
+fn a_station_selected_merges_whatever_was_beside_it() {
+    let numbered = |stations: &[&str], start: i64, numbers: &[i64]| {
+        let patch = network(stations, start, 100, 0);
+        let channel = array(numbers, &[numbers.len()], None).unwrap();
+        let time = patch.coords().coord("time").unwrap().clone();
+        let coords = vec![
+            ("channel", None, channel),
+            ("time", None, time),
+            ("station", Some("channel"), labels(stations).unwrap()),
+        ];
+        let coords = manager(&["channel", "time"], coords).unwrap();
+        Patch::new(patch.data().clone(), coords, Attrs::new()).unwrap()
+    };
+    let spool = Spool::new([
+        numbered(&["A", "B"], 0, &[0, 1]),
+        numbered(&["A"], 100, &[0]),
+        numbered(&["A", "C", "D"], 200, &[0, 3, 7]),
+    ]);
+    let kept = spool
+        .and_then(|spool| spool.select(&[("station", Query::Equal("A".into()))]))
+        .unwrap();
+    let out: Vec<Patch> = (kept.merge("time").unwrap().iter())
+        .collect::<Result<_>>()
+        .unwrap();
+    assert_eq!(held(&out), [("A".to_string(), 300, 65_000.0, 65_299.0)]);
 }
 
 #[test]
@@ -700,6 +783,33 @@ fn labels_and_attrs_group_together() {
     }
 }
 
+/// A patch without the merged dimension is refused for that, or left out,
+/// though a coordinate it holds by the group's name is no text.
+#[test]
+fn a_patch_without_the_dimension_is_asked_for_no_station() {
+    let numbers = || array(&[0.0, 1.0], &[2], None).unwrap();
+    let coords = vec![
+        ("x", None, numbers()),
+        ("time", Some("x"), numbers()),
+        ("station", Some("x"), numbers()),
+    ];
+    let other = Patch::new(
+        Data::from_vec(vec![0f32; 2], vec![2]).unwrap(),
+        manager(&["x"], coords).unwrap(),
+        Attrs::new(),
+    );
+    let parts = [
+        network(&["A"], 0, 100, 0),
+        network(&["A"], 100, 100, 0),
+        other.unwrap(),
+    ];
+    let by = Merge::default().group(["station"]);
+    let refused = merge_by(&parts, &by).unwrap_err().to_string();
+    assert!(refused.contains("lack this dimension"), "{refused}");
+    let out = merge_by(&parts, &by.on_missing_dim(Missing::Drop)).unwrap();
+    assert_eq!(shapes(&out), [[1, 200]]);
+}
+
 /// A merge by stations of a merge by stations, after a selection by
 /// samples, whose outputs' rows do not state the stations it keeps.
 #[test]
@@ -1069,6 +1179,30 @@ fn a_bound_loses_no_sample() {
     let (merged, off) = drifted(&days, Some(1.0));
     let sizes: Vec<_> = merged.iter().map(|p| p.unwrap().shape()[0]).collect();
     assert_eq!((sizes, off), (vec![100, 100], vec![0, 0]));
+}
+
+/// Northings a metre apart, which float32 holds to half a metre in the
+/// millions, merge as they are: no label passes for the next.
+#[test]
+fn float32_labels_in_the_millions_merge_as_they_are() {
+    let line = |dim: &str, start: usize| {
+        let labels: Vec<f32> = (start..start + 10).map(|k| k as f32).collect();
+        let coords = vec![(dim, None, array(&labels, &[10], None).unwrap())];
+        let data = (start..start + 10).map(|k| k as f64).collect();
+        let data = Data::from_vec(data, vec![10]).unwrap();
+        Patch::new(data, manager(&[dim], coords).unwrap(), Attrs::new()).unwrap()
+    };
+    for (dim, start) in [("y", 10_000), ("y", 5_000_000), ("time", 5_000_000)] {
+        for (second, sizes) in [(8, vec![[18]]), (10, vec![[20]]), (12, vec![[10], [10]])] {
+            let out = merge(&[line(dim, start), line(dim, start + second)], dim).unwrap();
+            assert_eq!(shapes(&out), sizes, "{dim} from {start}, then {second} on");
+            for patch in &out {
+                let labels = coordinate(patch.coords(), dim).unwrap().labels().unwrap();
+                let held: Vec<f64> = patch.view::<f64>().unwrap().iter().copied().collect();
+                assert_eq!(labels, Some(Labels::Float(held)));
+            }
+        }
+    }
 }
 
 /// Along a cable a tolerance joins no other spacing, and bridges a gap only

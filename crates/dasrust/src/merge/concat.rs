@@ -5,22 +5,24 @@
 //! and no grid fitted. The core plans it; each output is assembled here when
 //! a read of the spool reaches it, its data joined lazily.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
-use dasrust_core::assemble::{Planned, collapse};
+use dasrust_core::assemble::Planned;
 use dasrust_core::coords::Coord;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::build::{Input, get_coord_manager};
 use dasrust_core::manager::{CoordManager, Entry};
-use dasrust_core::plan::output::{Member, Mode};
-use dasrust_core::plan::{concat, derived};
+use dasrust_core::plan::concat;
+use dasrust_core::plan::output::Member;
 use dasrust_core::relation::Relation;
 use dasrust_core::values::Num;
 use dasrust_core::values::text::{py_list, py_repr};
 
+use super::groups::lone_labels;
 use super::options::Conflict;
 use super::output::{alike_units, ridden, same, trimmed};
 use super::plan::{KINDS, Table};
+use super::words::own;
 use super::{attrs, grid};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
@@ -66,72 +68,40 @@ pub(super) fn planned(
     dim: &str,
     options: &Concatenate,
 ) -> Result<(Planned, Relation)> {
-    let Planning {
-        over, residuals, ..
-    } = planning;
     if options.count == Some(0) {
         let message = "The number of patches per concatenated output must be at least 1.";
         return Err(CoreError::text(Kind::Parameter, message).into());
     }
     let conflict = options.conflict.policy();
     let kinds: Vec<String> = KINDS.iter().map(|kind| kind.to_string()).collect();
-    // a collapse's members join as segments of their outputs' runs
-    let runs = match over.raw {
-        true => over.index_runs(dim),
-        false => HashMap::new(),
-    };
+    let mut frames = planning.frames;
+    frames.cut(dim, true)?;
+    let stale = frames.stale();
+    let mut over = frames.over;
+    over.working = lone_labels(&over.working, dim);
     let args = concat::Args {
+        index: (&over.index, &over.index_rows),
         name: dim,
         count: options.count,
         conflict,
-        group: options.group.as_deref(),
+        // (no rows hold no names to judge the group's by)
+        group: (options.group.as_deref()).filter(|_| !over.working.is_empty()),
         kind_names: &kinds,
-        runs: &runs,
     };
     let mut units = Table::default();
-    let plan = match over.raw {
-        true => {
-            let (rel, cands) = (
-                collapse::numbered(&over.rel),
-                collapse::numbered(&over.cands),
-            );
-            concat::plan(&rel, &cands, &args, &mut units)
-        }
-        false => concat::plan(&over.rel, &over.cands, &args, &mut units),
-    };
+    let frame = (&*over.cands, over.columns.as_slice());
+    let plan = concat::plan(&over.working, frame, &args, &mut units);
     if let Some(why) = units.declined {
         return Err(Error::unmerged(why));
     }
-    let plan = plan?;
+    let named = (options.group.as_deref(), over.columns.as_slice());
+    let plan = plan.map_err(|e| own(e, &over.working, named))?;
     if plan.outputs.iter().any(|output| output.new_dim) {
         return Err(Error::NeedsDascore {
             why: "a concatenation along a new dimension is made only by dascore".into(),
         });
     }
-    let stale = over.trimmed(&residuals);
-    let rows = derived::outputs(
-        (&over.rel, &over.parents()),
-        &plan,
-        dim,
-        &stale,
-        over.ranged.as_deref(),
-        &token(),
-        conflict,
-    )?;
-    let planned = Planned {
-        mode: Mode::Concat,
-        count: options.count,
-        conflict,
-        rows: over.rel,
-        dim: dim.into(),
-        raw: over.raw,
-        ranged: over.ranged,
-        origins: over.origins,
-        restated: over.restated,
-        stretches: vec![None; plan.outputs.len()],
-        members: plan.members_by_output(),
-    };
-    Ok((planned, rows))
+    Ok(over.planned(&plan, (dim, &stale), (options.count, conflict), &token())?)
 }
 
 /// Output `output` of the plan, `member` making each member of a row of the

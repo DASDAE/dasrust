@@ -104,6 +104,14 @@ impl Bounds {
         })
     }
 
+    /// Row `i`'s text, None where null or of another family.
+    pub fn text(&self, i: usize) -> Option<&str> {
+        match self {
+            Bounds::Str(a) if a.is_valid(i) => Some(a.value(i)),
+            _ => None,
+        }
+    }
+
     /// A family's column of values, null where a value is of another.
     pub fn of(family: Family, values: impl IntoIterator<Item = Option<Bound>>) -> Bounds {
         let values = values.into_iter();
@@ -148,6 +156,24 @@ impl Bounds {
     }
 }
 
+/// The least and greatest label of a coordinate, and the step of a range.
+#[derive(Clone, Debug)]
+pub struct Envelope {
+    pub lo: Option<Bound>,
+    pub hi: Option<Bound>,
+    pub step: Option<Bound>,
+}
+
+impl Envelope {
+    pub fn of(def: &Def) -> Envelope {
+        Envelope {
+            lo: def.min.clone(),
+            hi: def.max.clone(),
+            step: def.step.clone().filter(|_| def.exact),
+        }
+    }
+}
+
 /// One coordinate name in one family.
 #[derive(Clone, Debug)]
 pub struct CoordCol {
@@ -161,8 +187,8 @@ pub struct CoordCol {
     pub dtype: StringArray,
     pub units: StringArray,
     pub len: Int64Array,
-    /// The row rebuilds every value.
-    pub exact: BooleanArray,
+    /// The row holds every label its definition has between `lo` and `hi`.
+    pub complete: BooleanArray,
     pub lo: Bounds,
     pub hi: Bounds,
     /// One grid's step; null for anything else.
@@ -183,7 +209,7 @@ impl CoordCol {
             dtype: take(&self.dtype, i),
             units: take(&self.units, i),
             len: take(&self.len, i),
-            exact: take(&self.exact, i),
+            complete: take(&self.complete, i),
             lo: self.lo.take(i),
             hi: self.hi.take(i),
             step: self.step.take(i),
@@ -193,9 +219,24 @@ impl CoordCol {
         }
     }
 
+    /// Whether it lies on `dim` in row `i`, alone or with others.
+    pub fn lies_on(&self, i: usize, dim: &str) -> bool {
+        super::listed(&self.dims, i, dim)
+    }
+
     /// Whether row `i` holds this coordinate in this family.
     pub fn held(&self, i: usize) -> bool {
         self.def.is_valid(i)
+    }
+
+    /// Whether rows `i` and `j` state the same of it.
+    pub fn alike(&self, i: usize, j: usize) -> bool {
+        let text = |a: &StringArray| super::text_at(a, i) == super::text_at(a, j);
+        let ends = [&self.lo, &self.hi, &self.step];
+        self.def.value(i) == self.def.value(j)
+            && text(&self.dtype)
+            && text(&self.units)
+            && ends.iter().all(|b| b.get(i) == b.get(j))
     }
 
     /// Row `i`'s exact grid (`_{name}_grid`): its definition's, or the
@@ -204,6 +245,101 @@ impl CoordCol {
         let term = |a: &Int64Array| a.is_valid(i).then(|| a.value(i));
         let (num, den) = (term(&self.num)?, term(&self.den)?);
         Terms::stated(num, den, term(&self.phase)?, term(&self.len)?)
+    }
+
+    /// One of its columns of bounds, given others in some rows.
+    fn with<'a>(
+        &self,
+        bounds: &Bounds,
+        rows: impl Iterator<Item = (&'a usize, Option<&'a Bound>)>,
+    ) -> Bounds {
+        let mut out: Vec<Option<Bound>> = (0..self.def.len()).map(|i| bounds.get(i)).collect();
+        for (i, bound) in rows {
+            out[*i] = bound.cloned();
+        }
+        Bounds::of(self.family, out)
+    }
+
+    /// Give rows other ends.
+    pub fn restate_ends(&mut self, rows: &[(usize, (Bound, Bound))]) {
+        let lo = self.with(&self.lo, rows.iter().map(|(i, e)| (i, Some(&e.0))));
+        let hi = self.with(&self.hi, rows.iter().map(|(i, e)| (i, Some(&e.1))));
+        (self.lo, self.hi) = (lo, hi);
+    }
+
+    /// Give rows other envelopes, of the labels left of those their
+    /// definitions describe.
+    pub fn restate(&mut self, rows: &[(usize, Envelope)]) {
+        if rows.is_empty() {
+            return;
+        }
+        let lo = self.with(&self.lo, rows.iter().map(|(i, e)| (i, e.lo.as_ref())));
+        let hi = self.with(&self.hi, rows.iter().map(|(i, e)| (i, e.hi.as_ref())));
+        let step = self.with(&self.step, rows.iter().map(|(i, e)| (i, e.step.as_ref())));
+        (self.lo, self.hi, self.step) = (lo, hi, step);
+    }
+
+    /// Give rows other definitions, whose labels theirs still describe.
+    pub fn recode(&mut self, rows: &[(usize, u32)]) {
+        if rows.is_empty() {
+            return;
+        }
+        let mut codes: Vec<Option<u32>> = self.def.iter().collect();
+        for &(i, code) in rows {
+            codes[i] = Some(code);
+        }
+        self.def = UInt32Array::from(codes);
+    }
+
+    /// Give rows other definitions, with the ends, step and grid those
+    /// state of their labels.
+    pub fn redefine(&mut self, rows: &[(usize, u32)], defs: &Defs) {
+        if rows.is_empty() {
+            return;
+        }
+        self.recode(rows);
+        let n = self.def.len();
+        let mut told = vec![None; n];
+        for &(i, code) in rows {
+            told[i] = Some(code);
+        }
+        let (name, blank) = (self.name.clone(), vec![None; n]);
+        let new = CoordCol::of_defs(name, self.family, told.clone(), blank.clone(), blank, defs);
+        let ints = |new: &Int64Array, old: &Int64Array| -> Int64Array {
+            let of = |i: usize| if told[i].is_some() { new } else { old };
+            let value = |i: usize| of(i).is_valid(i).then(|| of(i).value(i));
+            (0..n).map(value).collect()
+        };
+        let bounds = |new: &Bounds, old: &Bounds| {
+            let value = |i: usize| if told[i].is_some() { new } else { old }.get(i);
+            Bounds::of(self.family, (0..n).map(value))
+        };
+        let of = |i: usize| {
+            if told[i].is_some() {
+                &new.complete
+            } else {
+                &self.complete
+            }
+        };
+        let complete = |i: usize| of(i).is_valid(i).then(|| of(i).value(i));
+        *self = CoordCol {
+            len: ints(&new.len, &self.len),
+            complete: (0..n).map(complete).collect(),
+            lo: bounds(&new.lo, &self.lo),
+            hi: bounds(&new.hi, &self.hi),
+            step: bounds(&new.step, &self.step),
+            num: ints(&new.num, &self.num),
+            den: ints(&new.den, &self.den),
+            phase: ints(&new.phase, &self.phase),
+            ..self.clone()
+        };
+    }
+
+    /// Mark rows which may miss a label between their ends.
+    pub fn incomplete(&mut self, rows: &[usize]) {
+        let mut complete: Vec<Option<bool>> = self.complete.iter().collect();
+        rows.iter().for_each(|&i| complete[i] = Some(false));
+        self.complete = BooleanArray::from(complete);
     }
 
     /// Give rows the exact grids of the samples they keep.
@@ -251,7 +387,7 @@ impl CoordCol {
             dtype: strings(dtype),
             units: strings(held.iter().map(|d| d.and_then(|d| d.units.clone()))),
             len: ints(held.iter().map(|d| d.and_then(|d| d.len))),
-            exact: BooleanArray::from(held.iter().map(|d| d.map(|d| d.exact)).collect::<Vec<_>>()),
+            complete: held.iter().map(|d| d.map(|_| true)).collect(),
             lo: bound(&|d| d.min.clone()),
             hi: bound(&|d| d.max.clone()),
             // the relation states the step of a range only

@@ -30,15 +30,14 @@ use super::{
 use crate::convert::numpy;
 
 pub(super) use args::merge_plan;
-pub use args::{Fill, Options, plan_chunk, spool_chunk, spool_chunk_plan};
+pub use args::{Fill, Options, Rows, plan_chunk, spool_chunk, spool_chunk_plan};
 pub use assembly::load_output;
 pub(super) use assembly::{assembled, on_grid};
-pub(super) use collapse::{Over, over, presented, unemptied};
+pub(super) use collapse::{Frames, Over, over, presented, unemptied};
 pub use layout::layout_id;
 pub(super) use merge::merged_coord;
 pub use merge::{assembly_coords, assembly_join, assembly_patch, spool_concatenate};
-pub use reads::Reads;
-pub(super) use reads::read_coords;
+pub(super) use reads::{Reads, read_coord, read_coords};
 
 /// A plan's outputs, and what assembles each from its members: the
 /// engine's plan, the spool its members load through, the selections they

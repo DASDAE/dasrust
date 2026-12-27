@@ -20,7 +20,6 @@ import hashlib
 import json
 from collections import Counter
 from dataclasses import replace
-from fractions import Fraction
 
 import pytest
 from dascore.io._index import ingest
@@ -33,10 +32,10 @@ import boundary
 SEEDS = {"seed": (2_000, 100_000), "spool_seed": (1_000, 2_000)}
 
 DASCORES_KEY = mseed._source_patch_key
-GROUPS = mseed._group_segments
+GROUPS = mseed._get_mseed_groups
 
 
-def _with_rows(segments, *args):
+def _with_rows(segments):
     """The groups of dascore, each with its first row's sample type and a digest
     of its rows' source ids, each with which it is of its source's recordings
     from one start in the file.
@@ -47,7 +46,7 @@ def _with_rows(segments, *args):
         alike = (row.source_id, row.start_ns, row.sample_rate, row.sample_type)
         copies[id(row)] = f"\0\0{seen[alike]}" if seen[alike] else ""
         seen[alike] += 1
-    for group, rows in GROUPS(segments, *args):
+    for group, rows in GROUPS(segments):
         ids = "\0".join(row.source_id + copies[id(row)] for row in rows).encode()
         digest = hashlib.blake2b(ids, digest_size=16).hexdigest()[:16]
         object.__setattr__(group, "kind", rows[0].sample_type)
@@ -56,14 +55,14 @@ def _with_rows(segments, *args):
 
 
 def _as_the_kernel(group):
-    """The key dascore gives a group without its count of samples, its sample
-    type, its step in nanoseconds and the digest of its rows.
+    """The key dascore gives a group without its count of samples and which it is
+    of those alike, its sample type, its step in nanoseconds and the digest of
+    its rows.
     """
     if not group.sample_rate:
         return DASCORES_KEY(group)
-    step = 10**9 / Fraction(str(group.sample_rate))
-    step = step.limit_denominator(10**8)
-    uncounted, _, _ = DASCORES_KEY(group).rpartition(":")
+    step = mseed_utils._step_ns(group.sample_rate).limit_denominator(10**8)
+    uncounted, _, _ = DASCORES_KEY(replace(group, repeat=0)).rpartition(":")
     key = f"{uncounted}:{group.kind}"
     return f"{key}@{step.numerator}/{step.denominator}:{group.rows}"
 
@@ -79,7 +78,7 @@ def _with_its_key(record, **changes):
 
 for module in (mseed, mseed_utils):
     module._source_patch_key = _as_the_kernel
-    module._group_segments = _with_rows
+    module._get_mseed_groups = _with_rows
 ingest.replace = _with_its_key
 
 

@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::catalog::replay::{Selection, hints};
+use crate::catalog::replay::{Sel, Selection};
 use crate::relation::Relation;
 use crate::values::Erased;
 
@@ -15,6 +15,8 @@ pub struct Given {
     /// Whether it is one plain value range: a `(start, stop)` tuple
     /// (`is_range`) whose bounds bear no units.
     pub plain: bool,
+    /// Whether by samples or relative it keeps every label: `(0, None)`.
+    pub all: bool,
     /// The value itself.
     pub value: Erased,
 }
@@ -85,6 +87,28 @@ impl Residuals {
         Residuals::new(items)
     }
 
+    /// Whether a selection is by label.
+    pub fn by_label(&self) -> bool {
+        let mut selected = self.log.iter().flat_map(|s| &s.coords);
+        selected.any(|(_, sel)| matches!(sel, Sel::Labels))
+    }
+
+    /// These selections without those by label.
+    pub fn unlabelled(&self) -> Residuals {
+        let kept = self.iter().filter_map(|(s, given)| {
+            let ranges = |k: &usize| !matches!(s.coords[*k].1, Sel::Labels);
+            let at: Vec<usize> = (0..s.coords.len()).filter(ranges).collect();
+            let sel = Selection {
+                coords: at.iter().map(|&k| s.coords[k].clone()).collect(),
+                bare: at.iter().map(|&k| s.bare[k]).collect(),
+                ..*s
+            };
+            let given = at.iter().map(|&k| given[k].clone()).collect();
+            (!at.is_empty()).then_some((sel, given))
+        });
+        Residuals::new(kept.collect())
+    }
+
     /// Whether a selection is by samples or relative, which resolves
     /// against each whole patch.
     pub fn local(&self) -> bool {
@@ -118,11 +142,6 @@ impl Residuals {
         })
     }
 
-    /// The coordinates a reader may be told of (`_hintable_names`).
-    pub fn hintable_names(&self) -> Vec<&str> {
-        hints::hintable(&self.log)
-    }
-
     /// The dimensions these selections trim on the rows: each selected
     /// coordinate's dimensions where a row holds it, else its name.
     pub fn trimmed_by(&self, rel: &Relation) -> HashSet<String> {
@@ -152,7 +171,7 @@ pub fn trimmed_by(log: &[Selection], rel: &Relation) -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::replay::Sel;
+    use crate::catalog::replay::hints::hintable;
 
     /// A selection of `coords`, each `(name, plain, bare)`, no value read.
     fn one(
@@ -173,6 +192,7 @@ mod tests {
             .iter()
             .map(|&(_, plain, _)| Given {
                 plain,
+                all: false,
                 value: Arc::new(()),
             })
             .collect();
@@ -197,6 +217,23 @@ mod tests {
         }
         let relative = Residuals::new(vec![one(&[("time", true, true)], false, true)]);
         assert!(!relative.value_ranges_on("time") && relative.local());
+    }
+
+    #[test]
+    fn selections_by_label_are_told_from_the_rest() {
+        let (mut both, given) = one(
+            &[("time", true, true), ("station", false, false)],
+            false,
+            false,
+        );
+        both.coords[1].1 = Sel::Labels;
+        let (mut alone, value) = one(&[("station", false, false)], false, false);
+        alone.coords[0].1 = Sel::Labels;
+        let every = Residuals::new(vec![(both, given), (alone, value)]);
+        assert!(every.by_label() && !every.only_on("time"));
+        let rest = every.unlabelled();
+        assert!(!rest.by_label() && rest.value_ranges_on("time"));
+        assert_eq!(rest.names().collect::<Vec<_>>(), ["time"]);
     }
 
     #[test]
@@ -246,7 +283,7 @@ mod tests {
             ),
             one(&[("time", true, true)], false, false),
         ]);
-        let names: HashSet<&str> = r.hintable_names().into_iter().collect();
+        let names: HashSet<&str> = hintable(r.log()).into_iter().collect();
         assert_eq!(names, HashSet::from(["time"]));
     }
 }

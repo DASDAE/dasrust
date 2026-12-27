@@ -4,9 +4,8 @@
 //! (`dascore.io.mseed.utils`) joins records of one grid alone
 //! (`docs/deviations.md`, "A MiniSEED recording is one patch"). The rest is
 //! its mapping: the segments agreeing on their group key are one patch
-//! (`_group_segments`) with a row each in channel order, but those of one
-//! source, which dascore gives rows of one patch, are in patches apart; and
-//! each source has an integer channel across the file (`_get_channel_map`).
+//! (`_get_mseed_groups`) with a row each in the order of their sources, and
+//! those of one source are in patches apart.
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeSet, HashMap};
@@ -333,7 +332,7 @@ impl Ord for Rate {
     }
 }
 
-/// The segments of one patch (`_group_segments`), by their place among
+/// The segments of one patch (`_get_mseed_groups`), by their place among
 /// the file's, in channel order, and the step in seconds of their samples.
 pub struct Group {
     pub rows: Vec<usize>,
@@ -404,7 +403,7 @@ fn step_of(segment: &Segment, fitted: &mut Fitted) -> Frac {
     own
 }
 
-/// `_group_segments`: the segments sorted by group key, station and id,
+/// `_get_mseed_groups`: the segments sorted by group key, station and id,
 /// those of one key and step a group. The rows of a group are of different
 /// sources, so the recordings of one that a file holds twice are in groups
 /// of their own.

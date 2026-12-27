@@ -120,7 +120,7 @@ struct Direct<'a> {
     zi: &'a [f64],
 }
 
-impl Recurrence<f64> for Direct<'_> {
+impl Recurrence for Direct<'_> {
     type State<const W: usize> = Vec<[f64; W]>;
 
     fn state<const W: usize>(&self, first: [f64; W]) -> Self::State<W> {

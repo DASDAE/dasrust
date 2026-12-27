@@ -22,8 +22,11 @@
 // any other version is built again or refused, and what the Rust API, which
 // has an index of its own, left to dasrust's Python in a shared one, and
 // records whose readers scanned its files;
-// version 9 drops the keys of MiniSEED patches that count their samples.
-pub const INDEX_VERSION: i64 = 9;
+// version 9 drops the rows of text labels held wider than their longest,
+// whose ids are others, and the keys of MiniSEED patches that count their
+// samples;
+// version 10 replaces those of version 9 that dropped one of the two only.
+pub const INDEX_VERSION: i64 = 10;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "dasrust_spool_index";
 /// The name of the index file of dasrust's Python inside a data directory.

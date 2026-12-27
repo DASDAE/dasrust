@@ -5,13 +5,18 @@
 //! one output of a chunk plan, its row's other dimensions narrowed in the
 //! piece's own row.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::{Array, BooleanArray};
 
+use crate::coords::index::label_at;
 use crate::coords::numeric::NumericCoord;
+use crate::coords::run::Run;
+use crate::error::Result;
+use crate::plan::along::Origin;
 use crate::plan::output::{Member, Output, Plan};
-use crate::plan::planner::{Members, Sources, carry_grids};
+use crate::plan::planner::{Members, OnGrid, carry_grids};
 use crate::relation::defs::{Bound, Terms};
 use crate::relation::{Bounds, Family, Relation};
 use crate::values::tolerance::GRID_SNAP_RTOL;
@@ -77,50 +82,73 @@ pub fn pieces(rel: &Relation, dims: &[Dim], count: usize) -> Vec<Piece> {
     out
 }
 
-/// A label as the frame states it, None for a null one.
-fn stated(x: Num) -> Option<Bound> {
-    match x {
-        Num::Time(..) => x.ns_ticks().map(Bound::Ticks),
-        _ if x.is_null() => None,
-        _ => Some(Bound::Num(x.cast(NumTy::F64).as_f64())),
-    }
+/// A row's labels on a dimension from the least to the greatest, null ones
+/// last: those of grids in order asked for one at a time, others read and
+/// sorted once.
+pub struct Samples {
+    coord: Arc<NumericCoord>,
+    sorted: Option<Column>,
+    /// How far a bound may miss a label of floats and hold it: labels a step
+    /// apart are known to rounding.
+    margin: f64,
 }
 
-/// A coordinate's least and greatest labels as the frame states them.
-pub fn extent(coord: &NumericCoord) -> Option<(Bound, Bound)> {
-    Some((stated(coord.min().ok()?)?, stated(coord.max().ok()?)?))
-}
-
-/// The first and last of `labels` inside `lo..=hi`, None where none is;
-/// floats of a coordinate with `step` taken to rounding (`_sample_bounds`).
-pub fn on_samples(
-    labels: &Column,
-    step: Option<f64>,
-    lo: &Bound,
-    hi: &Bound,
-) -> Option<(Bound, Bound)> {
-    let margin = step
-        .filter(|s| s.is_finite() && *s != 0.0)
-        .map_or(0.0, |s| s.abs() * GRID_SNAP_RTOL);
-    let widened = |b: &Bound, by: f64| match b {
-        Bound::Num(x) => Bound::Num(x + by),
-        other => other.clone(),
-    };
-    let (lo, hi) = (widened(lo, -margin), widened(hi, margin));
-    let mut ends: Option<(Bound, Bound)> = None;
-    for k in 0..labels.len() {
-        let Some(label) = stated(labels.get(k)) else {
-            continue;
+impl Samples {
+    pub fn of(coord: Arc<NumericCoord>) -> Result<Samples> {
+        let grids = coord.runs().iter().all(Run::is_grid) && coord.direction()? != 0;
+        let sorted = match grids {
+            true => None,
+            false => Some(coord.labels()?.sorted()),
         };
-        if label < lo || label > hi {
-            continue;
-        }
-        ends = Some(match ends {
-            None => (label.clone(), label),
-            Some((a, b)) => (a.min(label.clone()), b.max(label)),
-        });
+        let step = coord.step.map_or(0.0, |s| s.as_f64().abs());
+        Ok(Samples {
+            margin: if step.is_finite() { step } else { 0.0 } * GRID_SNAP_RTOL,
+            sorted,
+            coord,
+        })
     }
-    ends
+
+    /// Label `k` from the least, as the frame states it; None for a null one.
+    fn at(&self, k: usize) -> Result<Option<Bound>> {
+        let label = match &self.sorted {
+            Some(labels) => labels.get(k),
+            None if self.coord.reverse_sorted()? => label_at(&self.coord, -1 - k as i128)?,
+            None => label_at(&self.coord, k as i128)?,
+        };
+        Ok(match label {
+            _ if label.is_null() => None,
+            Num::Time(..) => label.ns_ticks().map(Bound::Ticks),
+            _ => Some(Bound::Num(label.cast(NumTy::F64).as_f64())),
+        })
+    }
+
+    /// How many of the labels, from the least on, are `before` something.
+    fn count(&self, before: impl Fn(&Bound) -> bool) -> Result<usize> {
+        let (mut low, mut high) = (0, self.coord.size());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            match self.at(middle)?.is_some_and(|x| before(&x)) {
+                true => low = middle + 1,
+                false => high = middle,
+            }
+        }
+        Ok(low)
+    }
+
+    /// The first and last label inside `lo..=hi`, None where none is
+    /// (`_sample_bounds`).
+    pub fn inside(&self, lo: &Bound, hi: &Bound) -> Result<Option<(Bound, Bound)>> {
+        let widened = |b: &Bound, by: f64| match b {
+            Bound::Num(x) => Bound::Num(x + by),
+            other => other.clone(),
+        };
+        let (lo, hi) = (widened(lo, -self.margin), widened(hi, self.margin));
+        let (first, past) = (self.count(|x| *x < lo)?, self.count(|x| *x <= hi)?);
+        if first >= past {
+            return Ok(None);
+        }
+        Ok(self.at(first)?.zip(self.at(past - 1)?))
+    }
 }
 
 /// The rows with `name`'s envelope narrowed where `cuts` gives bounds,
@@ -148,10 +176,11 @@ pub fn narrowed(mut rel: Relation, name: &str, cuts: &[Option<(Bound, Bound)>]) 
 
 /// A plan of one output per row of `rel`, each a piece cut to `cuts` on
 /// `name` where given, else its row's, and holding whatever its row holds
-/// besides (`_pieces_plan`).
+/// besides (`_pieces_plan`); `origins` says where each row's samples count
+/// from.
 pub fn plan(
     rel: &Relation,
-    name: &str,
+    (name, origins): (&str, &[Origin]),
     cuts: &[Option<(Bound, Bound)>],
     policed: Vec<String>,
 ) -> Plan {
@@ -168,6 +197,7 @@ pub fn plan(
             .or_else(|| envelope(rel, name, k))
             .unwrap_or((Bound::Num(f64::NAN), Bound::Num(f64::NAN)));
         let step = held.and_then(|c| c.step.get(k));
+        let units = held.and_then(|c| text(&c.units));
         let r = &rel.rows;
         let modified = r.modified.value(k) || cut.is_some();
         out.outputs.push(Output {
@@ -178,10 +208,11 @@ pub fn plan(
             hi: Some(hi.clone()),
             step: step.clone(),
             grid: None,
+            float: None,
             stretch: None,
             dtype: text(&r.dtype).unwrap_or_else(|| Arc::from("")),
             coord_dtype: held.and_then(|c| text(&c.dtype)),
-            units: held.and_then(|c| text(&c.units)),
+            units: units.clone(),
             carried: carried.clone(),
             size: (!modified && r.data_size.is_valid(k) && !r.forgot.value(k))
                 .then(|| r.data_size.value(k)),
@@ -196,39 +227,40 @@ pub fn plan(
             hi,
             step,
             modified,
-            units: None,
+            units,
             segment: None,
             record: None,
         });
     }
-    let grids = sliced_grids(rel, name, &out.members);
+    let grids = sliced_grids(rel, (name, origins), &out.members);
     for (o, grid) in out.outputs.iter_mut().zip(grids) {
         o.grid = grid;
     }
     out
 }
 
-/// Each piece's slice of its row's exact grid on `name`, where the grid
-/// ends on the row's envelope (`_carry_grids`); only times state one.
-fn sliced_grids(rel: &Relation, name: &str, members: &[Member]) -> Vec<Option<Terms>> {
+/// Each piece's slice of its row's exact grid on `name`, where the row says
+/// where its samples start (`_carry_grids`); only times state one.
+fn sliced_grids(
+    rel: &Relation,
+    (name, origins): (&str, &[Origin]),
+    members: &[Member],
+) -> Vec<Option<Terms>> {
     let ticks = |(lo, hi): (Bound, Bound)| match (lo, hi) {
         (Bound::Ticks(a), Bound::Ticks(b)) => Some((a as i128, b as i128)),
         _ => None,
     };
-    let mut sources = Sources {
-        pid: vec![],
-        grid: vec![],
-        low: vec![],
-        high: vec![],
-    };
-    for k in 0..rel.len() {
-        let col = rel.coords_named(name).find(|c| c.held(k));
-        let grid = col.and_then(|c| rel.defs.get(c.def.value(k)).grid());
-        if let (Some(grid), Some((lo, hi))) = (grid, envelope(rel, name, k).and_then(ticks)) {
-            sources.pid.push(rel.rows.patch_row.value(k));
-            sources.grid.push(Some(grid));
-            sources.low.push(lo);
-            sources.high.push(hi);
+    let mut rows = HashMap::new();
+    for (k, origin) in origins.iter().enumerate() {
+        let Some(col) = rel.coords_named(name).find(|c| c.held(k)) else {
+            continue;
+        };
+        let counted = match rel.rows.modified.value(k) {
+            true => origin.counted(rel.defs.get(col.def.value(k))),
+            false => (col.lo.get(k), col.grid(k)),
+        };
+        if let (Some(Bound::Ticks(least)), Some(grid)) = counted {
+            rows.insert(rel.rows.patch_row.value(k), OnGrid::of(&grid, least));
         }
     }
     // each piece is its one member's output
@@ -247,7 +279,7 @@ fn sliced_grids(rel: &Relation, name: &str, members: &[Member]) -> Vec<Option<Te
         hi: on.iter().map(|&(_, (_, hi))| hi).collect(),
     };
     let mut out = vec![None; members.len()];
-    let grids = carry_grids(&sources, &picked, &picked.out, &picked.lo, &picked.hi);
+    let grids = carry_grids(&rows, &picked, &picked.out, &picked.lo, &picked.hi);
     for (&(k, _), grid) in on.iter().zip(grids) {
         out[k] = grid;
     }
@@ -257,52 +289,94 @@ fn sliced_grids(rel: &Relation, name: &str, members: &[Member]) -> Vec<Option<Te
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::coords::build::labelled;
+    use crate::coords::exact_grid::ExactGrid;
+    use crate::values::{CoordDType, DType, IntTy, NAT, TimeTy};
 
-    #[test]
-    fn sample_envelopes_ignore_null_labels_and_input_order() {
-        let labels = Column::f64s(vec![f64::NAN, 4.0, 1.0, 3.0, 2.0]);
-        assert_eq!(
-            on_samples(&labels, None, &Bound::Num(1.0), &Bound::Num(4.0)),
-            Some((Bound::Num(1.0), Bound::Num(4.0)))
-        );
-        assert_eq!(
-            on_samples(&labels, None, &Bound::Num(5.0), &Bound::Num(6.0)),
-            None
-        );
-        assert_eq!(
-            on_samples(
-                &Column::f64s(vec![f64::NAN]),
-                None,
-                &Bound::Num(0.0),
-                &Bound::Num(1.0)
-            ),
-            None
-        );
-        let ticks = Column::times(
-            vec![crate::values::NAT, 4, 1, 3, 2],
-            crate::values::TimeTy::ns(false),
-        );
-        assert_eq!(
-            on_samples(&ticks, Some(1e12), &Bound::Ticks(2), &Bound::Ticks(3)),
-            Some((Bound::Ticks(2), Bound::Ticks(3)))
-        );
+    fn samples(labels: Column) -> Samples {
+        let coord = labelled(&labels, None, usize::MAX).unwrap();
+        Samples::of(coord.numeric().unwrap().clone()).unwrap()
+    }
+
+    /// The numbers from `lo` to `hi` a row holds.
+    fn numbers(held: &Samples, lo: f64, hi: f64) -> Option<(f64, f64)> {
+        let found = held.inside(&Bound::Num(lo), &Bound::Num(hi)).unwrap();
+        found.map(|ends| match ends {
+            (Bound::Num(a), Bound::Num(b)) => (a, b),
+            other => panic!("{other:?} are no numbers"),
+        })
     }
 
     #[test]
-    fn rounding_margin_uses_only_a_finite_nonzero_step() {
-        let labels = Column::f64s(vec![0.0, 1.0, 2.0]);
-        let near = Bound::Num(1.0 + GRID_SNAP_RTOL / 2.0);
-        for step in [Some(1.0), Some(-1.0)] {
-            assert_eq!(
-                on_samples(&labels, step, &near, &near),
-                Some((Bound::Num(1.0), Bound::Num(1.0)))
-            );
-            let outside = Bound::Num(1.0 + 2.0 * GRID_SNAP_RTOL);
-            assert_eq!(on_samples(&labels, step, &outside, &outside), None);
+    fn labels_in_any_order_and_null_ones() {
+        let held = samples(Column::f64s(vec![f64::NAN, 4.0, 1.0, 3.5, 2.0]));
+        assert_eq!(numbers(&held, 1.0, 4.0), Some((1.0, 4.0)));
+        assert_eq!(numbers(&held, 1.5, 3.7), Some((2.0, 3.5)));
+        assert_eq!(numbers(&held, 5.0, 6.0), None);
+        assert_eq!(numbers(&held, 2.5, 3.0), None);
+        assert_eq!(
+            numbers(&samples(Column::f64s(vec![f64::NAN])), 0.0, 1.0),
+            None
+        );
+        let ticks = samples(Column::times(vec![NAT, 9, 1, 3, 2], TimeTy::ns(false)));
+        let found = ticks.inside(&Bound::Ticks(2), &Bound::Ticks(4)).unwrap();
+        assert_eq!(found, Some((Bound::Ticks(2), Bound::Ticks(3))));
+    }
+
+    #[test]
+    fn labels_in_order_either_way() {
+        for labels in [vec![0.0, 1.0, 5.0, 6.0], vec![6.0, 5.0, 1.0, 0.0]] {
+            let held = samples(Column::f64s(labels));
+            assert_eq!(numbers(&held, 0.5, 5.5), Some((1.0, 5.0)));
+            assert_eq!(numbers(&held, 2.0, 4.0), None);
+            assert_eq!(numbers(&held, -9.0, 0.0), Some((0.0, 0.0)));
+            assert_eq!(numbers(&held, 6.0, 9.0), Some((6.0, 6.0)));
         }
-        for step in [None, Some(0.0), Some(f64::NAN), Some(f64::INFINITY)] {
-            assert_eq!(on_samples(&labels, step, &near, &near), None);
+    }
+
+    #[test]
+    fn labels_a_step_apart_are_known_to_rounding() {
+        let near = 1.0 + GRID_SNAP_RTOL / 2.0;
+        let outside = 1.0 + 2.0 * GRID_SNAP_RTOL;
+        for labels in [vec![0.0, 1.0, 2.0], vec![2.0, 1.0, 0.0]] {
+            let held = samples(Column::f64s(labels));
+            assert_eq!(numbers(&held, near, near), Some((1.0, 1.0)));
+            assert_eq!(numbers(&held, outside, outside), None);
         }
+        let uneven = samples(Column::f64s(vec![0.0, 1.0, 5.0]));
+        assert_eq!(numbers(&uneven, near, near), None);
+    }
+
+    #[test]
+    fn a_grids_labels_are_not_read() {
+        // more labels than memory holds
+        let run = |origin, num| {
+            let (den, phase, count) = (1, 0, 1_000_000_000_000);
+            Run::Exact(ExactGrid {
+                origin,
+                num,
+                den,
+                phase,
+                count,
+            })
+        };
+        let whole = |runs| {
+            let dtype = CoordDType::native(DType::Int(IntTy::I64));
+            let coord = NumericCoord::new(runs, Some(dtype), None, None).unwrap();
+            Samples::of(Arc::new(coord)).unwrap()
+        };
+        let last = 2_999_999_999_997.0;
+        for held in [
+            whole(vec![run(0, 3)]),
+            whole(vec![run(2_999_999_999_997, -3)]),
+        ] {
+            assert_eq!(numbers(&held, 4.0, 10.0), Some((6.0, 9.0)));
+            assert_eq!(numbers(&held, 4.0, 5.0), None);
+            assert_eq!(numbers(&held, last - 2.0, 1e15), Some((last, last)));
+        }
+        let hole = whole(vec![run(0, 3), run(4_000_000_000_000, 3)]);
+        assert_eq!(numbers(&hole, last - 3.0, 4e12), Some((last - 3.0, 4e12)));
+        assert_eq!(numbers(&hole, last + 1.0, 3.9e12), None);
     }
 
     #[test]

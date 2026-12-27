@@ -387,13 +387,14 @@ fn a_lone_label_is_native_and_a_grids_keeps_its_byte_order() {
 }
 
 #[test]
-fn positions_keep_the_dtype_and_its_width() {
+fn text_taken_is_as_wide_as_its_longest_label() {
     let cm = riding_x(&[1, 2, 4], vec![("name", text(&["abc", "d", "ef"]))]);
-    let out = on_x(&cm, Key::Positions(vec![1]));
-    assert_eq!(
-        texts(out.coord("name").unwrap()),
-        (vec!["d".into()], DType::Str(3))
-    );
+    let name = |key| on_x(&cm, key).coord("name").unwrap().clone();
+    let one = name(Key::Positions(vec![1]));
+    assert_eq!(texts(&one), (vec!["d".into()], DType::Str(1)));
+    let two = name(Key::Slice(Slice::new(Some(1), None)));
+    let held = (vec!["d".into(), "ef".into()], DType::Str(2));
+    assert_eq!(texts(&two), held);
 }
 
 #[test]

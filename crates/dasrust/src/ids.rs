@@ -150,18 +150,14 @@ pub(crate) fn concatenated(
 
 /// The id of putting `dim`'s labels on a grid (`_regridded`): its dtype,
 /// its units' quantity (`grid_quantity`), which the caller has read, and
-/// the labels themselves, as `label_block`s.
+/// what tells the labels, their coordinate's id or `label_block`s of them.
 #[cfg(feature = "spool")]
-pub(crate) fn regrid_operation(
-    dim: &str,
-    (dtype, units): (&str, Json),
-    labels: Vec<Json>,
-) -> String {
+pub(crate) fn regrid_operation(dim: &str, (dtype, units): (&str, Json), labels: Json) -> String {
     let params = vec![
         ("dim".to_string(), Json::str(dim)),
         ("dtype".to_string(), Json::str(dtype)),
         ("units".to_string(), units),
-        ("labels".to_string(), Json::List(labels)),
+        ("labels".to_string(), labels),
     ];
     operation("Regrid", params)
 }
@@ -299,7 +295,7 @@ fn query_json(query: &Query) -> Json {
         Query::In(labels) if labels.iter().any(|l| is_pattern(l)) => tagged("$glob", texts(labels)),
         Query::In(labels) => texts(labels),
         Query::Labels(Labels::Text(labels)) => {
-            let held = StringCoord::of_labels(labels).expect("labels as wide as the longest");
+            let held = StringCoord::of_labels(labels);
             let (store, n) = (held.store(), labels.len());
             tagged("$array", array_json(&store.descr(), n, store.bytes()))
         }

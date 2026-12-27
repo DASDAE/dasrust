@@ -50,11 +50,6 @@ fn leaving(steps: &[Step], axis: usize) -> impl Iterator<Item = usize> {
 /// Where `axis` lies after `step`; None where the step works along it.
 fn moved(step: &Step, axis: usize) -> Option<usize> {
     match step {
-        // a floor of the whole array's largest smoothing
-        Step::Spectral {
-            op: Spectral::Whiten(whitening),
-            ..
-        } if whitening.water.is_some() => None,
         Step::Along { axis: along, .. }
         | Step::Blend { axis: along, .. }
         | Step::Windows { axis: along, .. }

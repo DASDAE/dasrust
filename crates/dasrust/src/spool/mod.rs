@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use dasrust_core::assemble::Trim;
+use dasrust_core::assemble::{Trim, over};
 use dasrust_core::catalog::live::SCHEME;
 use dasrust_core::catalog::replay::SourceRuns;
 use dasrust_core::catalog::residual::trimmed_by;
@@ -137,10 +137,15 @@ pub(crate) trait Source: Send + Sync {
         None
     }
 
-    /// Whether the rows restate others', whose riders a cut left of
+    /// The spool whose rows these restate, whose riders a cut left of
     /// unknown range though no selection is left to apply, as dascore's
     /// plan rows are.
-    fn restated(&self) -> bool {
+    fn restates(&self) -> Option<&Spool> {
+        None
+    }
+
+    /// Whether making a member reads a file.
+    fn reads(&self) -> bool {
         false
     }
 
@@ -197,8 +202,8 @@ impl Source for Restated {
         }
     }
 
-    fn restated(&self) -> bool {
-        true
+    fn restates(&self) -> Option<&Spool> {
+        Some(&self.spool)
     }
 }
 
@@ -405,6 +410,9 @@ impl Spool {
 
     /// The spool of the members merged along `dim` under dascore's defaults:
     /// `merge_with(dim, &Merge::default())`.
+    ///
+    /// Where patches overlap, the samples of the one that starts later are
+    /// left out, also where they lie between the first one's labels.
     pub fn merge(&self, dim: &str) -> Result<Spool> {
         self.merge_with(dim, &Merge::default())
     }
@@ -412,9 +420,11 @@ impl Spool {
     /// The spool of the members merged along `dim` by these options
     /// (`Spool.chunk(dim=None, ...)`): an output each stretch of members that
     /// touch or overlap along it, of one kind and with equal other
-    /// coordinates, in the planner's order; with a `Merge::length`, one each
-    /// window of a stretch, its last and shorter one with `keep_partial`
-    /// alone, the next stretch's windows from its first sample. It plans over the rows the view
+    /// coordinates, in the order of their first labels; with a
+    /// `Merge::length`, one each window of a stretch, its last and shorter
+    /// one with `keep_partial` alone, the next stretch's windows from its
+    /// first sample. Members of one kind merge as they do alone, whatever
+    /// others the spool holds. It plans over the rows the view
     /// presents under its selections, as dascore's spool plans over its
     /// frame, those a selection emptied left out, and refuses here what
     /// dascore refuses when planning.
@@ -465,8 +475,31 @@ impl Spool {
     /// or times; coordinates take a range, which trims each member to it,
     /// and text coordinates text, which keeps the members holding a label
     /// it matches, each trimmed to those labels (dascore#1833). Where nothing
-    /// matches, the spool is empty.
+    /// matches, the spool is empty. A name that no patch holds is refused,
+    /// but an empty spool gives an empty spool, whatever is asked.
     pub fn select(&self, queries: &[(&str, Query)]) -> Result<Spool> {
+        self.unless_empty(self.by_labels(queries))
+    }
+
+    /// The spool of the samples these select of each member
+    /// (`Spool.select(samples=True)`), counted in each member as
+    /// `Patch::iselect` counts them; a coordinate's names only. Refused as
+    /// `select` refuses, and of an empty spool an empty spool.
+    pub fn iselect(&self, queries: &[(&str, Samples)]) -> Result<Spool> {
+        self.unless_empty(self.by_samples(queries))
+    }
+
+    /// What was selected of this spool, or where that was refused of an
+    /// empty one, which holds no names to judge a query by, the spool as it
+    /// is.
+    fn unless_empty(&self, selected: Result<Spool>) -> Result<Spool> {
+        match selected {
+            Err(_) if self.is_empty().unwrap_or(false) => Ok(self.clone()),
+            selected => selected,
+        }
+    }
+
+    fn by_labels(&self, queries: &[(&str, Query)]) -> Result<Spool> {
         let meta = self.0.view.base.meta()?;
         let spool = self.resolving(&query::bounded(&meta, queries, query::bounds))?;
         let meta = spool.0.view.base.meta()?;
@@ -566,10 +599,7 @@ impl Spool {
         Ok(Some(meta_of(&*self.realized()?)))
     }
 
-    /// The spool of the samples these select of each member
-    /// (`Spool.select(samples=True)`), counted in each member as
-    /// `Patch::iselect` counts them; a coordinate's names only.
-    pub fn iselect(&self, queries: &[(&str, Samples)]) -> Result<Spool> {
+    fn by_samples(&self, queries: &[(&str, Samples)]) -> Result<Spool> {
         let meta = self.0.view.base.meta()?;
         let bounded = query::bounded(&meta, queries, |s| *s != Samples::Range(None, None));
         let spool = self.resolving(&bounded)?;
@@ -583,7 +613,7 @@ impl Spool {
     /// from the members (`_resolving`, `load_coords`): a spool of the
     /// members as they are, with no selection left to apply.
     fn resolving(&self, bounded: &[&str]) -> Result<Spool> {
-        let cut = !self.0.steps.is_empty() || self.0.source.restated();
+        let cut = !self.0.steps.is_empty() || self.0.source.restates().is_some();
         if !cut || bounded.is_empty() {
             return Ok(self.clone());
         }
@@ -607,7 +637,7 @@ impl Spool {
                 };
                 let def = match member.coords().entry(name).map(|e| &e.coord) {
                     Some(Coord::Numeric(c)) => Def::of_numeric(c, MAX_INDEX_RUNS)?,
-                    Some(Coord::Text(t)) => Def::of_text(t, &t.store().descr()),
+                    Some(Coord::Text(t)) => Def::of_text(t),
                     None => continue,
                 };
                 snapped.insert((i, Arc::from(*name)), def);
@@ -655,6 +685,12 @@ impl Spool {
     pub(crate) fn member(&self, rows: &Relation, i: usize) -> Result<Patch> {
         let inner = &self.0;
         (inner.source).member(rows, i, (&inner.view, &inner.steps), self.1, None)
+    }
+
+    /// Whether a member's read may be told a range along `dim`.
+    pub(crate) fn told(&self, dim: &str) -> Result<bool> {
+        let view = &self.0.view;
+        Ok(over::enveloped(view, &view.spec.log, dim)?)
     }
 
     /// `member`, a collapsed plan's member cut to its trims as the plan

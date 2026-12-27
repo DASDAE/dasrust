@@ -13,7 +13,7 @@ from dasrust._borrowed import (
     on_stretch_grid,
 )
 from dasrust._helpers import fully_open, suppress_warnings
-from dasrust.core._assembly import merged_coord
+from dasrust.core._assembly import concatenated_coords, merged_coord
 from dasrust.core.patch import Patch
 
 
@@ -67,16 +67,23 @@ def on_grid(patch, dim, row):
 
 
 def joined_managers(managers, dim, options, down):
-    """Join recovered coordinates without the load's merge warnings."""
+    """Join recovered coordinates, concatenated without options, without a warning."""
     if len(managers) == 1:
         return managers[0]
+    if options is None:
+        with suppress_warnings(UserWarning):
+            return concatenated_coords(managers, dim)
     _, options = _split_coord_merge_kwargs(options)
     options["warn"] = False
     return _engine.get_coord_manager(merged_coord(dim, managers, options, down))
 
 
-def finished_coords(coords, dim, row, grid, projection):
-    """Place recovered coordinates and drop riders lacking filled labels."""
+def finished_coords(coords, dim, row, grid, name):
+    """Place recovered coordinates and drop riders lacking filled labels.
+
+    None where they do not hold the one asked for by name, and with the steps
+    their labels infer where they do, as dascore reads one alone.
+    """
     coords = on_stretch_grid(coords, dim, row)
     current = coords.coord_map.get(dim)
     if grid is not None and current is not None and not grid == current:
@@ -85,7 +92,12 @@ def finished_coords(coords, dim, row, grid, projection):
         ]
         coords = coords.drop_coords(*riding)[0]
         coords = coords._update_grid(dim, **{dim: grid})
-    return alone(coords, projection)
+    if name is None:
+        return coords
+    if name not in coords.coord_map:
+        return None
+    held = {x: (coords.dim_map[x], coord) for x, coord in coords.coord_map.items()}
+    return _engine.get_coord_manager(held, coords.dims)
 
 
 def snapped(snap, coords):
@@ -140,16 +152,18 @@ def _convert_coord(patch, dim, units):
     """Convert a stated coordinate unit using the undecorated operation."""
     if units is None:
         return patch
-    current = _coord_units(patch, dim)
-    if current is not None and not get_quantity(current) == get_quantity(units):
-        return _borrowed.convert_units_raw_function(patch, **{dim: units})
-    return patch
+    current, wanted = _coord_units(patch, dim), get_quantity(units)
+    # one quantity stands for each spelling, and pint compares slowly
+    if current is None or current is wanted or get_quantity(current) == wanted:
+        return patch
+    return _borrowed.convert_units_raw_function(patch, **{dim: units})
 
 
 def _cut_window(patch, dim, window, units, numeric, file):
     """Trim the planned window, distinguishing an empty file read from a selection."""
     lo, hi = window
-    if units is not None and numeric and units:
+    # a coordinate stating units is in the plan's by now, and so are numbers
+    if units and numeric and _coord_units(patch, dim) is None:
         quantity = get_quantity(units)
         lo, hi = lo * quantity, hi * quantity
     axis = patch.get_axis(dim) if dim in patch.dims else None

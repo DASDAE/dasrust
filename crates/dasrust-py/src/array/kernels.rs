@@ -319,7 +319,7 @@ pub fn step_of(
                 },
             }))
         }
-        Op::Decimate => decimate_of(processor, plan, float),
+        Op::Decimate => decimate_of(processor, plan),
         Op::Taper => {
             let ramp = |key: &str| -> PyResult<Option<Vec<f64>>> {
                 let ramp = plan.get_item(key)?.expect("a taper's plan");
@@ -1284,13 +1284,9 @@ fn scale_of(dx: &Bound<'_, PyAny>) -> PyResult<Option<Spacing>> {
 
 /// The engine's step for `decimate`: every factor-th sample from the
 /// first, after scipy's default anti-aliasing filter (an order-8 Chebyshev
-/// I lowpass designed in the data's float, run forward and back) where
-/// `filter_type="iir"`; None for the FIR filter.
-fn decimate_of(
-    processor: &Bound<'_, PyAny>,
-    plan: &Bound<'_, PyDict>,
-    float: Float,
-) -> PyResult<Option<Step>> {
+/// I lowpass run forward and back) where `filter_type="iir"`; None for the
+/// FIR filter.
+fn decimate_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
     let py = processor.py();
     let item = |key: &str| plan.get_item(key).map(|v| v.expect("a decimation's plan"));
     let axis: usize = item("axis")?.extract()?;
@@ -1320,8 +1316,6 @@ fn decimate_of(
             let kwargs = PyDict::new(py);
             kwargs.set_item("output", "sos")?;
             let sos = design.call((8, 0.05, 0.8 / factor as f64), Some(&kwargs))?;
-            let dtype = dtype_of(py, float);
-            let sos = python!(py, "numpy", "asarray")?.call1((sos, dtype))?;
             match sections_from(&sos, true)? {
                 Some(sections) => Some(sections),
                 None => return Ok(None),
@@ -1490,19 +1484,11 @@ fn sections_of(
     sections_from(&sos, processor.getattr("zerophase")?.is_truthy()?)
 }
 
-/// Sections of a numpy array of them, float32 or float64, with scipy's
-/// start states and extension where they run forward and back; None for
-/// sections scipy would refuse.
+/// Sections of a numpy array of them, with scipy's start states and
+/// extension where they run forward and back; None for sections scipy would
+/// refuse.
 fn sections_from(sos: &Bound<'_, PyAny>, zerophase: bool) -> PyResult<Option<Sections>> {
     let py = sos.py();
-    let descr = sos.getattr("dtype")?;
-    let kind: String = descr.getattr("kind")?.extract()?;
-    let size: usize = descr.getattr("itemsize")?.extract()?;
-    let single = match (kind.as_str(), size) {
-        ("f", 4) => true,
-        ("f", 8) => false,
-        _ => return Ok(None),
-    };
     let rows: Vec<Vec<f64>> = sos.call_method0("tolist")?.extract()?;
     if rows.is_empty() || rows.iter().any(|r| r.len() != 6 || r[3] != 1.0) {
         return Ok(None);
@@ -1526,7 +1512,6 @@ fn sections_from(sos: &Bound<'_, PyAny>, zerophase: bool) -> PyResult<Option<Sec
         coefficients,
         start,
         edge,
-        single,
     }))
 }
 

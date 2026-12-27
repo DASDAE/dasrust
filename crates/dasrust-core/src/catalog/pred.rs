@@ -7,7 +7,7 @@ use std::sync::Arc;
 use arrow_array::Array;
 
 use crate::relation::defs::Bound;
-use crate::relation::{AttrValues, CoordCol, Family, Kind, Relation};
+use crate::relation::{AttrValues, Bounds, CoordCol, Family, Kind, Relation};
 use crate::values::Erased;
 use crate::values::glob::Glob;
 
@@ -123,11 +123,54 @@ impl CoordRange {
     }
 }
 
+/// The labels a text coordinate is selected by.
+#[derive(Clone, Debug)]
+pub enum Labels {
+    /// Any of these.
+    Among(Vec<Arc<str>>),
+    /// Those a glob matches: the text before its first wildcard, which they
+    /// all begin with, and it compiled.
+    Glob(Arc<str>, Glob),
+    /// Those a pattern matches, its matches being asked of the rows of one
+    /// label.
+    Pattern(Arc<Matches>),
+}
+
+impl Labels {
+    /// A label, or a glob.
+    pub fn of(text: &str) -> Labels {
+        match text.find(['*', '?', '[']) {
+            Some(at) => Labels::Glob(text[..at].into(), Glob::parse(text)),
+            None => Labels::Among(vec![text.into()]),
+        }
+    }
+
+    /// Whether a coordinate of these ends may hold one: any may where the
+    /// ends are not known, and where they are one label it is exact.
+    pub fn may_lie(&self, lo: Option<&str>, hi: Option<&str>) -> bool {
+        let (Some(lo), Some(hi)) = (lo, hi) else {
+            return true;
+        };
+        match self {
+            Labels::Among(labels) => labels.iter().any(|x| (lo..=hi).contains(&&**x)),
+            Labels::Glob(_, glob) if lo == hi => glob.matches(lo),
+            Labels::Glob(start, _) => {
+                let size = start.chars().count();
+                let begins = |x: &str| x.chars().take(size).cmp(start.chars());
+                begins(lo).is_le() && begins(hi).is_ge()
+            }
+            Labels::Pattern(found) => lo != hi || found.texts.contains(lo),
+        }
+    }
+}
+
 /// A coordinate candidacy predicate.
 #[derive(Clone, Debug)]
 pub enum CoordTest {
     /// The envelope overlaps the range.
     Overlap(CoordRange),
+    /// Text, whose ends leave room for one of the labels.
+    Labels(Labels),
     /// The coordinate is held, in a family other than text where asked,
     /// with units among these (null units always qualify) where given.
     Exists {
@@ -228,8 +271,7 @@ fn test_one(values: &AttrValues, kind: Kind, i: usize, test: &AttrTest) -> bool 
 
 /// Whether row `i` of a coordinate column holds a bound's family value at
 /// or past it.
-fn bound_cmp(col: &crate::relation::Bounds, i: usize, b: &Bound) -> Option<std::cmp::Ordering> {
-    use crate::relation::Bounds;
+fn bound_cmp(col: &Bounds, i: usize, b: &Bound) -> Option<std::cmp::Ordering> {
     if col.is_null(i) {
         return None;
     }
@@ -278,6 +320,9 @@ fn coord_mask(rel: &Relation, pred: &CoordPred) -> Vec<bool> {
                     Some(span) => overlaps(col, i, span),
                     None => false,
                 },
+                CoordTest::Labels(labels) => {
+                    col.family == Family::Str && labels.may_lie(col.lo.text(i), col.hi.text(i))
+                }
                 CoordTest::Exists { not_str, units: ok } => {
                     !(*not_str && col.family == Family::Str)
                         && match (ok, units) {
@@ -382,5 +427,29 @@ mod tests {
             Some(vec![true, false])
         );
         assert_eq!(patterns(&rel, &[on("tag", AttrTest::Nothing)]), None);
+    }
+
+    #[test]
+    fn labels_lie_where_the_ends_of_a_coordinate_leave_room() {
+        let some = |labels: &[&str]| Labels::Among(labels.iter().map(|&x| x.into()).collect());
+        let pattern = Labels::Pattern(Arc::new(Matches {
+            texts: HashSet::from([Arc::from("HHZ")]),
+            finder: Arc::new(()),
+        }));
+        let lie = |labels: &Labels, lo, hi| labels.may_lie(Some(lo), Some(hi));
+        for (labels, alone, between, beside) in [
+            (Labels::of("HHZ"), "HHZ", ("HHE", "HHZ"), ("A", "HHN")),
+            (some(&["B", "HHZ"]), "HHZ", ("HH", "HI"), ("C", "HHN")),
+            (Labels::of("HH*"), "HHZ", ("A", "HHA"), ("HI", "Z")),
+            (Labels::of("*Z"), "HHZ", ("A", "B"), ("a", "a")),
+            (pattern, "HHZ", ("A", "B"), ("HHN", "HHN")),
+        ] {
+            assert!(lie(&labels, alone, alone), "{labels:?}");
+            assert!(!lie(&labels, "BHN", "BHN"), "{labels:?}");
+            assert!(lie(&labels, between.0, between.1), "{labels:?}");
+            assert!(!lie(&labels, beside.0, beside.1), "{labels:?}");
+            assert!(labels.may_lie(None, None), "{labels:?}");
+        }
+        assert!(!some(&[]).may_lie(Some("A"), Some("Z")));
     }
 }

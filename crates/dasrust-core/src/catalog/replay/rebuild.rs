@@ -1,20 +1,22 @@
-//! The coordinate a row's untrimmed envelope states, rebuilt in the
-//! coordinate core, and selections replayed on it as a loaded patch's
-//! coordinate takes them.
+//! The coordinate a row states, rebuilt in the coordinate core, and
+//! selections of it as a loaded patch's coordinate takes them.
 
 use std::sync::Arc;
 
 use arrow_array::Array;
 
 use super::{Amount, Rel, Sel};
-use crate::coords::build::{self, Range, Step};
-use crate::coords::index;
+use crate::coords::build::{self, Range, Snap, Step};
+use crate::coords::float_grid::FloatGrid;
+use crate::coords::index::{self, Span};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::coords::select::{self, Bound as End, Chosen, Indexer};
+use crate::error::Result;
 use crate::relation::defs::{Bound, Def};
 use crate::relation::{CoordCol, Family, Relation};
-use crate::values::{CoordDType, DType, Num, NumTy};
+use crate::values::tolerance::READ_PAD;
+use crate::values::{Column, CoordDType, DType, FloatTy, Num, NumTy, TimeTy, TimeUnit};
 
 /// A def's envelope ends and step, as the frame states them: no step
 /// unless the coordinate is one grid.
@@ -40,8 +42,15 @@ fn stored(col: &CoordCol, i: usize) -> (Option<DType>, Option<Arc<str>>) {
 
 /// The evenly sampled coordinate row `i` states before any selection, or
 /// None where it states none (`coord_from_row` on the untrimmed frame):
-/// an exact or recorded float grid rebuilds the file's own labels.
+/// an exact or recorded float grid rebuilds the file's own labels. Ends
+/// and a falling step alone do not say how a file counts its labels.
 pub fn row_coord(col: &CoordCol, i: usize, def: &Def) -> Option<Arc<NumericCoord>> {
+    sized(col, i, def, false)
+}
+
+/// The coordinate row `i` states, one that falls from its greatest label
+/// where `falling` (`_sized_coord`).
+fn sized(col: &CoordCol, i: usize, def: &Def, falling: bool) -> Option<Arc<NumericCoord>> {
     let (dtype, units) = stored(col, i);
     let (lo, hi, step) = stated(def)?;
     let numeric = dtype.as_ref().filter(|d| d.is_int() || d.is_float());
@@ -64,7 +73,7 @@ pub fn row_coord(col: &CoordCol, i: usize, def: &Def) -> Option<Arc<NumericCoord
     if let (Some(g), true) = (def.grid(), ticks) {
         let range = Range {
             start: Some(if g.num < 0 { hi } else { lo }),
-            shape: Some(vec![g.count as usize]),
+            shape: Some(vec![usize::try_from(g.count).ok()?]),
             terms: Some((g.num.into(), g.den.into(), g.phase.into())),
             ..Range::default()
         };
@@ -76,47 +85,132 @@ pub fn row_coord(col: &CoordCol, i: usize, def: &Def) -> Option<Arc<NumericCoord
     {
         let dtype = Some(CoordDType::native(d.clone()));
         let coord = build::from_runs(vec![Run::Float(grid)], dtype, units.clone(), None).ok()?;
-        let at = |x: crate::error::Result<Num>, y: Num| x.is_ok_and(|x| x.num_eq(y));
+        let at = |x: Result<Num>, y: Num| x.is_ok_and(|x| x.num_eq(y));
         if at(coord.min(), lo) && at(coord.max(), hi) {
             return Some(Arc::new(coord));
         }
     }
-    if step.lt(step.zero()) {
-        return None;
-    }
-    let range = Range::new(
-        Some(lo),
-        Some((hi + step).ok()?),
-        Some(Step::Num(step)),
-        None,
-    );
+    let (start, stop) = match step.lt(step.zero()) {
+        true if !falling => return None,
+        true => (hi, lo),
+        false => (lo, hi),
+    };
+    let stop = Some((stop + step).ok()?);
+    let range = Range::new(Some(start), stop, Some(Step::Num(step)), None);
     build::range_coord(&range, units, None).ok().map(Arc::new)
 }
 
-/// The coordinate row `i` holds before any selection, sized even where
-/// it runs down (`_held_coord`); None where it cannot say.
-pub fn held_coord(col: &CoordCol, i: usize, def: &Def) -> Option<Arc<NumericCoord>> {
-    if let Some(coord) = row_coord(col, i, def) {
-        return (!coord.is_blank()).then_some(coord);
+/// The coordinate row `i` states (`row_coord`), counted as its file counts
+/// it (`coord_at_stored_unit`), where the row holds times in nanoseconds;
+/// None too where its dtype names no unit, or one too coarse to count the
+/// step.
+pub fn stored_coord(col: &CoordCol, i: usize, def: &Def) -> Option<Arc<NumericCoord>> {
+    counted(row_coord(col, i, def)?, col, i)
+}
+
+fn counted(coord: Arc<NumericCoord>, col: &CoordCol, i: usize) -> Option<Arc<NumericCoord>> {
+    if !coord.is_time() {
+        return Some(coord);
     }
-    let (lo, hi, step) = stated(def)?;
-    let (_, units) = stored(col, i);
-    let (lo, hi, step) = (
-        lo.number(col.family, None, false)?,
-        hi.number(col.family, None, false)?,
-        step.number(col.family, None, true)?,
-    );
+    let (Some(DType::Time(ty)), _) = stored(col, i) else {
+        return None;
+    };
+    if ty.mult != 1 || ty.unit == TimeUnit::Generic {
+        return None;
+    }
+    if ty == TimeTy::ns(ty.delta) {
+        return Some(coord);
+    }
+    let start = coord.index_values(&[0]).ok()?.get(0);
+    let start = start.cast(NumTy::Time(ty));
+    let step = coord.step?.cast(NumTy::Time(ty.with_delta(true)));
     if !step.truthy() {
         return None;
     }
-    let (start, stop) = if step.lt(step.zero()) {
-        (hi, (lo + step).ok()?)
-    } else {
-        (lo, (hi + step).ok()?)
+    let range = Range::new(Some(start), None, Some(Step::Num(step)), None);
+    let held = build::from_shape(coord.shape.clone(), range, None, None);
+    held.ok().map(Arc::new)
+}
+
+/// The labels a row holds of the coordinate in a column, or None where it
+/// tells no more of them than their ends (`_known_coord`). Ticks rebuild
+/// exactly, counted in the unit their file counts in; floats from the grid
+/// the index records, or one that needs no rounding even in single
+/// precision. A row trimmed before holds those inside its envelope.
+pub fn known(rel: &Relation, column: usize, i: usize) -> Option<Arc<NumericCoord>> {
+    let col = &rel.coords[column];
+    let def = rel.defs.get(col.def.value(i));
+    let (_, units) = stored(col, i);
+    let step = col.step.get(i)?;
+    if units != def.units.clone().filter(|u| !u.is_empty()) {
+        return None;
+    }
+    let ends = (col.lo.get(i)?, col.hi.get(i)?);
+    // a stretch of a coordinate of several, or one thinned, states its own step
+    let own = def.exact && def.step.as_ref() == Some(&step);
+    let whole = match own {
+        true => sized(col, i, def, true),
+        false => {
+            let stretch = Def {
+                exact: true,
+                min: Some(ends.0.clone()),
+                max: Some(ends.1.clone()),
+                step: Some(step),
+                terms: None,
+                float: None,
+                ..def.clone()
+            };
+            sized(col, i, &stretch, true)
+        }
+    }?;
+    let whole = counted(whole, col, i)?;
+    if let ([Run::Float(g)], true) = (whole.runs(), whole.num_dtype().is_float())
+        && !(def.float_grid().is_some_and(|d| d.same(g)) || single(g))
+    {
+        return None;
+    }
+    if !own || (def.min.as_ref(), def.max.as_ref()) == (Some(&ends.0), Some(&ends.1)) {
+        // a rounded step leads past the greatest label
+        return Some(whole).filter(|x| own || extremes(x).as_ref() == Some(&ends));
+    }
+    // a plan's window is known only to rounding, and a tenth of a step
+    // past a label is no other label
+    let pad = match col.step.get(i)? {
+        Bound::Num(step) => READ_PAD * step.abs(),
+        _ => 0.0,
     };
-    let range = Range::new(Some(start), Some(stop), Some(Step::Num(step)), None);
-    let coord = build::range_coord(&range, units, None).ok()?;
-    (!coord.is_blank()).then(|| Arc::new(coord))
+    let end = |b, pad: f64| match b {
+        Bound::Num(x) => Some(Bound::Num(x + pad)),
+        ticks => Some(ticks),
+    };
+    let bounds = (
+        self::end(&end(ends.0, -pad), col.family),
+        self::end(&end(ends.1, pad), col.family),
+    );
+    let span = span_of(&whole, select::select_range(&whole, bounds, false, None))?;
+    (!span.is_empty()).then(|| index::slice_runs(&whole, span).ok())?
+}
+
+/// Whether a float grid's labels need no rounding even in single precision,
+/// in which some of a file's float64 labels were computed.
+fn single(grid: &FloatGrid) -> bool {
+    let narrow = |x: Num| Num::Float(FloatTy::F32.round(x.as_f64()), FloatTy::F32);
+    let (origin, step) = (narrow(grid.origin), narrow(grid.step));
+    origin.num_eq(grid.origin)
+        && step.num_eq(grid.step)
+        && FloatGrid::plain(origin, step, grid.count).is_ok_and(|g| g.arithmetic_exact())
+}
+
+/// The positions a selection of a coordinate in order picks, None where it
+/// was refused.
+fn span_of(coord: &NumericCoord, chosen: Result<(Chosen, Indexer)>) -> Option<Span> {
+    let n = coord.len().ok()?;
+    match chosen.ok()? {
+        (Chosen::Same, _) => Span::of_slice(n, None, None, None).ok(),
+        (Chosen::Empty, _) => Span::of_slice(n, Some(0), Some(0), None).ok(),
+        (Chosen::Index, Indexer::Slice(s)) => Span::of_slice(n, s.start, s.stop, s.step).ok(),
+        _ => None,
+    }
 }
 
 /// A bound of a range as the core takes it.
@@ -153,59 +247,88 @@ pub fn relative_end(r: &Rel, time: bool, units: Option<&str>) -> Option<End> {
     })
 }
 
-/// A selection replayed on a coordinate, None where it cannot be.
-pub fn select(
-    coord: &Arc<NumericCoord>,
-    sel: &Sel,
-    family: Family,
-    units: Option<&str>,
-) -> Option<Arc<NumericCoord>> {
-    let chosen = match sel {
+/// The bounds a range puts on a coordinate, and whether they count from its
+/// ends; None for no range, or one the coordinate cannot take.
+fn bounds(sel: &Sel, family: Family, units: Option<&str>) -> Option<((End, End), bool)> {
+    match sel {
         Sel::Range(range) => {
             let span = range.span_for(family, units)?;
-            let bounds = (end(&span.lo, family), end(&span.hi, family));
-            select::select_range(coord, bounds, false, None)
-        }
-        Sel::Samples(lo, hi) => {
-            select::select_range(coord, (End::Open, End::Open), false, Some((*lo, *hi)))
+            Some(((end(&span.lo, family), end(&span.hi, family)), false))
         }
         Sel::Relative(lo, hi) => {
-            let time = coord.is_time();
-            let bounds = (
+            let time = matches!(family, Family::Time | Family::Dur);
+            let (lo, hi) = (
                 relative_end(lo, time, units)?,
                 relative_end(hi, time, units)?,
             );
-            select::select_range(coord, bounds, true, None)
+            Some(((lo, hi), true))
         }
-        Sel::Opaque => return None,
-    };
-    match chosen.ok()? {
-        (Chosen::Same, _) => Some(coord.clone()),
-        (Chosen::Empty, _) => index::sliced(coord, index::Slice::new(Some(0), Some(0))).ok(),
-        (Chosen::Index, Indexer::Slice(s)) => index::sliced(coord, s).ok(),
-        _ => None,
+        Sel::Samples(..) | Sel::Labels | Sel::Opaque => None,
     }
 }
 
-/// Row `i`'s coordinate on `name` as the index states it, cut to the
-/// row's envelope (`_row_coordinate`), where its labels are integers or
-/// ticks, which the index holds exactly; None otherwise.
-pub fn indexed_coord(rel: &Relation, i: usize, name: &str) -> Option<Arc<NumericCoord>> {
-    let col = rel.coords_named(name).find(|c| c.held(i))?;
-    let (dtype, _) = stored(col, i);
-    let ticks = matches!(col.family, Family::Time | Family::Dur);
-    if !ticks && !dtype.as_ref().is_some_and(DType::is_int) {
-        return None;
+/// The samples of a coordinate between two positions.
+pub fn sampled(coord: &Arc<NumericCoord>, range: (Option<i64>, Option<i64>)) -> Option<Span> {
+    let open = (End::Open, End::Open);
+    span_of(coord, select::select_range(coord, open, false, Some(range)))
+}
+
+/// The samples a selection picks of a coordinate, None where the coordinate
+/// refuses it.
+pub fn picked(coord: &Arc<NumericCoord>, sel: &Sel, col: &CoordCol, i: usize) -> Option<Span> {
+    if let Sel::Samples(lo, hi) = sel {
+        return sampled(coord, (*lo, *hi));
     }
-    let whole = row_coord(col, i, rel.defs.get(col.def.value(i)))?;
-    let numeric = dtype.as_ref().filter(|d| d.is_int());
-    let bound = |b: Option<Bound>| Some(End::Value(b?.number(col.family, numeric, false)?));
-    let bounds = (bound(col.lo.get(i))?, bound(col.hi.get(i))?);
-    match select::select_range(&whole, bounds, false, None).ok()? {
-        (Chosen::Same, _) => Some(whole),
-        (Chosen::Index, Indexer::Slice(s)) => index::sliced(&whole, s).ok(),
-        _ => None,
+    let (_, units) = stored(col, i);
+    let (bounds, relative) = bounds(sel, col.family, units.as_deref())?;
+    span_of(coord, select::select_range(coord, bounds, relative, None))
+}
+
+/// A range's bounds inside the ends of a coordinate, all that is known of
+/// it (`_range_ends`): the lower past the upper where the range holds
+/// nothing, and None where the bounds cannot be placed.
+pub fn between(
+    (lo, hi): &(Bound, Bound),
+    sel: &Sel,
+    col: &CoordCol,
+    i: usize,
+) -> Option<(Bound, Bound)> {
+    let (dtype, units) = stored(col, i);
+    if let (Sel::Range(range), Family::Str) = (sel, col.family) {
+        let span = range.span_for(Family::Str, None)?;
+        let clamped = |x: &Bound, y: &Option<Bound>, inner: fn(Bound, Bound) -> Bound| {
+            inner(x.clone(), y.as_ref().unwrap_or(x).clone())
+        };
+        return Some((
+            clamped(lo, &span.lo, Bound::max),
+            clamped(hi, &span.hi, Bound::min),
+        ));
     }
+    let ((a, b), relative) = bounds(sel, col.family, units.as_deref())?;
+    // the frame holds integers as floats, which a bound may lie between
+    let dtype = dtype.filter(|d| !d.is_int());
+    let number = |b: &Bound| b.number(col.family, dtype.as_ref(), false);
+    let (lo, hi) = (number(lo)?, number(hi)?);
+    let labels = Column::from_nums(&lo.dtype(), [lo, hi])?;
+    let store = index::stored(&labels, &CoordDType::native(labels.dtype()));
+    // the grid of the two, which in floats may end beside the upper one
+    let ends = build::from_data(Arc::new(store), None, Snap::Exact, units, None, 2).ok()?;
+    let placed = |end| {
+        Some(
+            select::compatible(&ends, end, relative)
+                .ok()?
+                .filter(|x| !x.is_null()),
+        )
+    };
+    let (a, b) = (placed(a)?, placed(b)?);
+    if let (Some(a), Some(b)) = (a, b)
+        && a.gt(b)
+    {
+        return Some((held(a)?, held(b)?));
+    }
+    let a = a.map_or(lo, |a| if lo.gt(a) { lo } else { a });
+    let b = b.map_or(hi, |b| if hi.lt(b) { hi } else { b });
+    Some((held(a)?, held(b)?))
 }
 
 /// Per dimension, the `(start, stop)` samples a row keeps of an array, and
@@ -229,7 +352,7 @@ pub fn stored_window(rel: &Relation, i: usize) -> Option<Window> {
         let span = match select::select_range(&whole, bounds, false, None).ok()? {
             (Chosen::Same, _) => (0, n as i64),
             (Chosen::Index, Indexer::Slice(s)) => {
-                let span = index::Span::of_slice(n, s.start, s.stop, s.step).ok()?;
+                let span = Span::of_slice(n, s.start, s.stop, s.step).ok()?;
                 (span.start, span.stop)
             }
             _ => return None,
@@ -242,21 +365,25 @@ pub fn stored_window(rel: &Relation, i: usize) -> Option<Window> {
     Some(out)
 }
 
-/// A coordinate's least and greatest labels as the relation holds them.
-pub fn extremes(coord: &NumericCoord) -> Option<(Bound, Bound)> {
-    let held = |x: Num| match x {
+/// A label as the relation holds it.
+fn held(x: Num) -> Option<Bound> {
+    match x {
         Num::Time(..) => x.ns_ticks().map(Bound::Ticks),
         _ if x.is_null() => None,
         _ => Some(Bound::Num(x.cast(NumTy::F64).as_f64())),
-    };
+    }
+}
+
+/// A coordinate's least and greatest labels as the relation holds them.
+pub fn extremes(coord: &NumericCoord) -> Option<(Bound, Bound)> {
     Some((held(coord.min().ok()?)?, held(coord.max().ok()?)?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::relation::Defs;
-    use crate::relation::codec::tests::{numeric, sample};
+    use crate::relation::codec::tests::numeric;
+    use crate::relation::{Bounds, Defs};
     use crate::values::FloatTy;
     use arrow_array::StringArray;
 
@@ -286,6 +413,14 @@ mod tests {
 
     /// The coordinate a row holding `def`, stored as `dtype`, rebuilds.
     fn rebuilt(def: Def, dtype: &str) -> Option<Arc<NumericCoord>> {
+        held_as(def, dtype, row_coord)
+    }
+
+    fn held_as(
+        def: Def,
+        dtype: &str,
+        of: fn(&CoordCol, usize, &Def) -> Option<Arc<NumericCoord>>,
+    ) -> Option<Arc<NumericCoord>> {
         let mut defs = Defs::default();
         let family = def.family;
         let code = defs.code(def);
@@ -297,7 +432,7 @@ mod tests {
             vec![Some(Arc::from(dtype))],
             &defs,
         );
-        row_coord(&col, 0, defs.get(code))
+        of(&col, 0, defs.get(code))
     }
 
     #[test]
@@ -354,10 +489,47 @@ mod tests {
     }
 
     #[test]
-    fn the_index_states_integer_coordinates_exactly_and_floats_not() {
-        assert!(indexed_coord(&sample(), 0, "distance").is_none());
-        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5)])]);
-        rel.coords[0].dtype = StringArray::from(vec![Some("int64")]);
-        assert!(indexed_coord(&rel, 0, "x").is_some());
+    fn a_row_in_nanoseconds_counts_as_its_file_does() {
+        let t0 = 1_704_153_600_000_000_000;
+        let step = 2_000_000;
+        let ends = [t0, t0 + 3 * step, step].map(Bound::Ticks);
+        let [min, max, step] = ends;
+        let def = Def {
+            terms: Some((2_000_000, 1, 0)),
+            units: Some(Arc::from("s")),
+            ..def(Family::Time, (min.clone(), max.clone(), step), 4)
+        };
+        let coord = |dtype| held_as(def.clone(), dtype, stored_coord);
+        let micro = coord("datetime64[us]").expect("a grid of whole microseconds");
+        assert_eq!(micro.dtype.name(), "datetime64[us]");
+        assert_eq!(
+            (micro.len().unwrap(), extremes(&micro)),
+            (4, Some((min, max)))
+        );
+        // no unit, one too coarse for the step, and one of several seconds
+        for dtype in ["datetime64", "datetime64[s]", "datetime64[2us]"] {
+            assert!(coord(dtype).is_none(), "{dtype}");
+        }
+    }
+
+    #[test]
+    fn a_row_tells_the_labels_its_definition_holds_exactly() {
+        let told = |step: f64, dtype: &str, units: Option<&str>| {
+            let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0 * step, step, 5)])]);
+            rel.coords[0].dtype = StringArray::from(vec![dtype]);
+            rel.coords[0].units = StringArray::from(vec![units]);
+            known(&rel, 0, 0).is_some()
+        };
+        assert!(told(1.0, "int64", None) && told(0.5, "float64", None));
+        // floats known to their rounding, and labels stated in other units
+        assert!(!told(0.1, "float64", None) && !told(1.0, "int64", Some("m")));
+        // every second label, by the row's own step, unless that is rounded
+        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 9.0, 1.0, 10)])]);
+        let nums = |lo: f64, hi: f64| (Bound::Num(lo), Bound::Num(hi));
+        for (hi, held) in [(8.0, Some(5)), (9.0, None)] {
+            rel.coords[0].restate_ends(&[(0, nums(0.0, hi))]);
+            rel.coords[0].step = Bounds::of(Family::Num, [Some(Bound::Num(2.0))]);
+            assert_eq!(known(&rel, 0, 0).map(|x| x.len().unwrap()), held);
+        }
     }
 }

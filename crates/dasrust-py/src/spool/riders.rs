@@ -3,17 +3,21 @@
 //! states its range unknown; reading its labels states it exactly, in a
 //! view of the rows restated as they load.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use dasrust_core::assemble::frames::Sources;
+use dasrust_core::catalog::replay::labels::cuts;
 use dasrust_core::coords::Coord;
 use dasrust_core::index::union::Origin;
 use dasrust_core::plan::derived::identity;
 use dasrust_core::relation::{Def, Relation};
+use numpy::PyArray1;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use super::chunk::Reads;
+use super::labels::{names_labels, planned};
 use super::select::Names;
 use super::union::{of_parts, token};
 use super::{Source, state};
@@ -63,25 +67,37 @@ pub fn spool_load_coords<'py>(
         true => unresolved(&rows),
         false => names.iter().map(|n| Arc::from(n.as_str())).collect(),
     };
+    let unknown = |name: Arc<str>| {
+        let unknown = rows.unknown(&name);
+        let lost: Vec<usize> = (0..rows.len()).filter(|&i| unknown[i]).collect();
+        (name, lost)
+    };
+    let mut lost: Vec<(Arc<str>, Vec<usize>)> = names.into_iter().map(unknown).collect();
+    // a dimension that labels cut states what it held before
+    for (dims, rows) in cuts(&rows, s.get().given.log()) {
+        lost.extend(dims.split(',').map(|dim| (dim.into(), rows.clone())));
+    }
     let limit = crate::py::max_index_runs(py)?;
-    let mut reads = Reads::default();
+    let mut reads = Reads::new(py, s.get());
     let mut snapped: HashMap<(usize, Arc<str>), Def> = HashMap::new();
-    for name in &names {
-        let unknown = rows.unknown(name);
-        for i in (0..rows.len()).filter(|&i| unknown[i]) {
-            let def = match reads.coord(py, s.get(), &rows, i, name)? {
-                Some(Coord::Numeric(c)) => Def::of_numeric(&c, limit).raised(py)?,
-                Some(Coord::Text(t)) => Def::of_text(&t, &t.store().descr()),
+    let mut kept = vec![true; rows.len()];
+    for (name, lost) in &lost {
+        for &i in lost {
+            let read = reads.coords(&rows, i, name, true).raised(py)?;
+            let def = match read.as_ref().and_then(|m| m.entry(name)).map(|e| &e.coord) {
+                Some(Coord::Numeric(c)) => Def::of_numeric(c, limit).raised(py)?,
+                Some(Coord::Text(t)) => Def::of_text(t),
                 None => continue,
             };
+            kept[i] &= def.len != Some(0);
             snapped.insert((i, name.clone()), def);
         }
     }
     if snapped.is_empty() {
         return Ok(spool.clone());
     }
-    reads.warn(py)?;
-    let dims = s.get().residuals.trimmed_by(&rows);
+    reads.warn()?;
+    let dims = s.get().residuals(py)?.trimmed_by(&rows);
     let cands = s.get().engine(py, |v| v.ordered())?;
     let rel = identity(&rows, &cands, &dims, &token(), &snapped);
     let origins = (0..rows.len()).map(|row| Origin { part: 0, row }).collect();
@@ -94,7 +110,12 @@ pub fn spool_load_coords<'py>(
         true,
         PyDict::new(py),
     )?;
-    super::keep(spool, out)
+    let out = super::keep(spool, out)?;
+    // a patch a selection left without samples goes
+    match kept.contains(&false) {
+        true => out.get_item(PyArray1::from_vec(py, kept)),
+        false => Ok(out),
+    }
 }
 
 /// The spool stating exactly the riders a selection bounds (`_resolving`):
@@ -103,26 +124,46 @@ pub fn spool_load_coords<'py>(
 /// plan) leaves one unknown. None where nothing needs reading.
 pub fn resolving<'py>(
     spool: &Bound<'py, PyAny>,
-    coords: &Bound<'py, PyDict>,
+    coords: Option<&Bound<'py, PyAny>>,
+    kwargs: &Bound<'py, PyDict>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let py = spool.py();
     let s = state(spool)?;
-    let cut = !s.get().residuals.is_empty()
-        || matches!(s.get().source, Source::Plan(_) | Source::Union(_));
-    if !cut {
+    let s = s.get();
+    if s.given.is_empty() && matches!(s.source, Source::Directory(_) | Source::Live(_)) {
         return Ok(None);
     }
-    let bounded: Vec<String> = python!(py, "dasrust.core._members", "bounded")?
-        .call1((coords,))?
-        .extract()?;
-    if bounded.is_empty() {
+    // a bare name is an attr's first, as the selection resolves it
+    let tagged = python!(py, "dascore.extensions", "selector_spec_names")?.call1((coords,))?;
+    let attrs = Names::of(py, s)?.attrs;
+    let bounds = PyDict::new(py);
+    for (k, v) in kwargs.iter() {
+        if tagged.contains(&k)? || !attrs.contains(&k.extract::<String>()?) {
+            bounds.set_item(k, v)?;
+        }
+    }
+    if let Some(c) = coords.and_then(|c| c.cast::<PyDict>().ok()) {
+        bounds.update(c.as_mapping())?;
+    }
+    let plans = planned(py, s)?;
+    let mut bounded = HashSet::new();
+    for name in python!(py, "dasrust.core._members", "bounded")?
+        .call1((&bounds,))?
+        .try_iter()?
+    {
+        let name = name?;
+        let value = bounds.as_any().get_item(&name)?;
+        // labels cut each patch as it loads, but a plan's
+        if plans || !names_labels(&value)? {
+            bounded.insert(name.extract::<String>()?);
+        }
+    }
+    if bounded.is_empty() || (!plans && s.residuals(py)?.is_empty()) {
         return Ok(None);
     }
-    let rows = s.get().framed_rows(py)?;
-    let unknown: Vec<Arc<str>> = unresolved(&rows)
-        .into_iter()
-        .filter(|n| bounded.iter().any(|b| **b == **n))
-        .collect();
+    let rows = s.framed_rows(py)?;
+    let mut unknown = unresolved(&rows);
+    unknown.retain(|n| bounded.contains(&**n));
     if unknown.is_empty() {
         return Ok(None);
     }

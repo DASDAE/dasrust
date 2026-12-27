@@ -16,7 +16,7 @@ pub enum Error {
     #[non_exhaustive]
     Unsupported { path: PathBuf, why: String },
     /// A file a native reader refused, and why; `undecoded` where it holds
-    /// waveforms in an encoding that is not read.
+    /// waveforms, in an encoding that is not read or a record cut short.
     #[non_exhaustive]
     Declined {
         path: PathBuf,

@@ -342,6 +342,7 @@ def _q20k_spool(dc):
 
 
 _HOUR = np.datetime64("2024-01-01T01:00:00", "ns")
+_MS = np.timedelta64(1_000_000, "ns")
 
 
 def _station_hour(dc, spool):
@@ -415,6 +416,21 @@ def _memory_select(dc, spool):
     """One of 50 stations over half an hour of the memory spool, as a frame."""
     span = (_HOUR, _HOUR + np.timedelta64(1800, "s"))
     return spool.select(station="S007", time=span).get_contents()
+
+
+def _record(dc):
+    """Setup: a spool of one record of five and a half hours at 1 kHz."""
+    count = 20_000_000
+    time = dc.get_coord(start=spools.START, step=_MS, shape=(count,))
+    data = np.broadcast_to(np.float32(0), (count,))
+    return dc.spool(dc.Patch(data=data, coords={"time": time}, dims=("time",)))
+
+
+def _record_windows(dc, spool):
+    """1,440 windows of ten seconds, one after another, as a frame."""
+    starts = spools.START + np.arange(1_440) * 13_888 * _MS
+    windows = np.stack([starts, starts + 10_000 * _MS], axis=1)
+    return spool.select(time=windows).get_contents()
 
 
 def _filtered(dc, patch):
@@ -756,6 +772,7 @@ ROWS = (
         setup=_memory_spool,
         earlier=85e-3,
     ),
+    Row("1,440 windows of a 2e7-sample record", call=_record_windows, setup=_record),
     _update_row("noop", "no change", 22.9e-3),
     _update_row("small", "a small change", 293e-3),
     _update_row("rename", "a folder renamed", 204e-3),

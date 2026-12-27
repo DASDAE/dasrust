@@ -212,7 +212,7 @@ fn nested<'py>(
         py,
         [
             rows(py, &held)?.into_any(),
-            as_tuple(py, &held.residuals)?.into_any(),
+            as_tuple(py, &held.given)?.into_any(),
             source(py, cls, &held, true)?,
         ],
     )
@@ -239,7 +239,7 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
         "rows",
         ROWS_FORMAT,
         rows(py, s)?,
-        as_tuple(py, &s.residuals)?,
+        as_tuple(py, &s.given)?,
         source(py, &cls, s, false)?,
     );
     reduced(spool, args.into_pyobject(py)?.into_any())

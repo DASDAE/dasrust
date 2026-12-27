@@ -14,7 +14,7 @@ use pyo3::PyTraverseError;
 use pyo3::exceptions::PyAttributeError;
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyString, PyTuple};
+use pyo3::types::{PyDict, PyFloat, PyInt, PyString, PyTuple};
 
 use super::select::{bare, sample_sel};
 
@@ -33,9 +33,9 @@ pub fn held<'py>(py: Python<'py>, value: &Erased) -> Bound<'py, PyAny> {
 }
 
 /// One selection as dascore holds it, `(coords, samples, relative)`: each
-/// coordinate's sample range (where `samples`), whether a reader may be
-/// told it (`_is_reader_hintable`), and whether it is one plain value range
-/// (a `(start, stop)` tuple, `is_range`, of bounds without units).
+/// coordinate's sample range (where `samples`) or labels, whether a reader
+/// may be told it (`_is_reader_hintable`), and whether it is one plain value
+/// range (a `(start, stop)` tuple, `is_range`, of bounds without units).
 pub fn residual(
     py: Python<'_>,
     coords: &Bound<'_, PyDict>,
@@ -53,6 +53,7 @@ pub fn residual(
         let name = Arc::from(k.extract::<String>()?.as_str());
         let samples = match samples {
             true => sample_sel(py, &v)?,
+            false if super::labels::names_labels(&v)? => Sel::Labels,
             false => Sel::Opaque,
         };
         sel.coords.push((name, samples));
@@ -60,10 +61,21 @@ pub fn residual(
         sel.bare.push(hintable);
         given.push(Given {
             plain,
+            all: keeps_all(&v)?,
             value: erased(&v),
         });
     }
     Ok((sel, given))
+}
+
+/// Whether a selector is `(0, None)`, by which a sample or relative
+/// selection keeps every label.
+fn keeps_all(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let Ok((low, high)) = value.extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>)>() else {
+        return Ok(false);
+    };
+    let number = low.is_exact_instance_of::<PyInt>() || low.is_exact_instance_of::<PyFloat>();
+    Ok(high.is_none() && number && !low.is_truthy()?)
 }
 
 /// The values the core holds for the bindings, shown to the collector: a

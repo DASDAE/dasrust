@@ -11,7 +11,7 @@ pub mod write;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
+use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload, Warned};
 use super::{CHANGED, Kernel, manager, text_coord};
 use crate::coords::Coord;
 use crate::coords::build::{self, Step};
@@ -138,17 +138,23 @@ fn patch(parsed: &Parsed, group: &Group, limit: usize) -> Result<Patch> {
 }
 
 /// `_metadata_from_summaries`: each group's patch, in order of their first
-/// rows. Records at 0 Hz, as a log's, and those in an encoding that is not
-/// read are left out, as is a last record cut short; dascore raises on them,
-/// as this does on a file of nothing but one of the last two.
+/// rows. Records at 0 Hz, as a log's, are left out, and so are those in an
+/// encoding that is not read and a last record cut short, on which dascore
+/// raises, as this does on a file of nothing else.
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let parsed = Parsed::of(file)?;
-    let told = parsed.left_out.told();
-    ctx.undecoded = parsed.left_out.encoded();
-    if parsed.segments.is_empty() && (ctx.undecoded || parsed.left_out.unfinished()) {
+    let left_out = &parsed.left_out;
+    let unrated = left_out.unrated();
+    let refused = left_out.undecoded().into_iter();
+    let refused: Vec<String> = refused.chain(left_out.unfinished()).collect();
+    ctx.undecoded = !refused.is_empty();
+    if parsed.segments.is_empty() && !refused.is_empty() {
+        let told: Vec<String> = unrated.into_iter().chain(refused).collect();
         return declined(told.join("; "));
     }
-    ctx.warned.extend(told.into_iter().map(|msg| (msg, true)));
+    ctx.warned.extend(unrated.map(Warned::Unrated));
+    ctx.warned
+        .extend(refused.into_iter().map(Warned::Undecoded));
     let mut groups: Vec<&Group> = parsed.groups.iter().collect();
     groups.sort_by_key(|g| traces::place(&parsed.segments[g.rows[0]]));
     let made = |group: &&Group| patch(&parsed, group, ctx.limit);

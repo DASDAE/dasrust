@@ -6,12 +6,13 @@
 
 use arrow_array::Array;
 use dasrust_core::catalog::made::last_time;
+use dasrust_core::catalog::names::IDS;
 use dasrust_core::catalog::replay::hints::{self, Hint};
 use dasrust_core::index::base::Directory;
 use dasrust_core::index::hive;
 use dasrust_core::io::kernels;
 use dasrust_core::lazy::source::grows;
-use dasrust_core::relation::{Relation, text_at};
+use dasrust_core::relation::{Relation, Resolver, text_at};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{IntoPyDict, PyDict, PyList, PyTuple};
@@ -35,7 +36,7 @@ pub fn presented<'py>(
     rel: &Relation,
     i: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
-    if !matches!(s.source, Source::Plan(_)) || s.residuals.is_empty() {
+    if !matches!(s.source, Source::Plan(_)) || s.given.is_empty() {
         return patch(py, s, rel, i);
     }
     let (trim, exact_residuals) = hints(py, s, rel, i)?;
@@ -50,20 +51,14 @@ pub fn patch<'py>(
     rel: &Relation,
     i: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let Source::Directory(dir) = &s.source else {
-        return exact(
-            py,
-            source(py, s, rel, i, None)?,
-            s.residuals_py(py)?.as_any(),
-        );
-    };
-    let (trim, exact_residuals) = if s.residuals.is_empty() {
-        (PyDict::new(py), s.residuals_py(py)?.clone().into_any())
-    } else {
-        hints(py, s, rel, i)?
-    };
-    let patch = read(py, s, dir, rel, i, &trim)?;
-    exact(py, patch, &exact_residuals)
+    // a file is read with what the selections tell of its row
+    let file = rel.rows.resolver.value(i) == Resolver::File as u8;
+    if !file || s.given.is_empty() {
+        let patch = source(py, s, rel, i, None)?;
+        return exact(py, patch, s.residuals_py(py)?.as_any());
+    }
+    let (trim, exact_residuals) = hints(py, s, rel, i)?;
+    exact(py, source(py, s, rel, i, Some(&trim))?, &exact_residuals)
 }
 
 /// The patch of row `i` as its source holds it, none of the spool's own
@@ -81,15 +76,13 @@ pub fn source<'py>(
             let row = rel.rows.patch_row.value(i);
             let origin = u.origins[(row - 1) as usize];
             let (part, rows) = &u.parts[origin.part];
-            // a part with selections loads under them, as its identity
-            // plan does; any other is its sources' rows, trimmed only once
-            // a snap has moved them
-            let hints = hints.filter(|_| u.snap.is_none());
-            let patch = if hints.is_some() && part.get().residuals.is_empty() {
-                source(py, part.get(), rows, origin.row, hints)?
-            } else {
-                patch(py, part.get(), rows, origin.row)?
-            };
+            let part = part.get();
+            // a part with selections is a plan of its rows, which selects
+            // from them whole; any other is its sources' rows, trimmed only
+            // once a snap has moved them
+            let whole = u.snap.is_some() || !part.given.is_empty();
+            let patch = source(py, part, rows, origin.row, hints.filter(|_| !whole))?;
+            let patch = exact(py, patch, part.residuals_py(py)?.as_any())?;
             match &u.snap {
                 Some(snap) => {
                     let (coords, kwargs) = snap
@@ -203,6 +196,14 @@ fn read<'py>(
     i: usize,
     trim: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    // a reader takes a hint of an id's name for the attr, so a coordinate
+    // named so is read whole
+    let trim = &trim.copy()?;
+    for id in IDS {
+        if trim.contains(id)? {
+            trim.del_item(id)?;
+        }
+    }
     let own = super::backend::reads_its_own_way(py)?;
     if !dascores(rel, i)
         && (!own || own_keys(rel, i))
@@ -412,8 +413,9 @@ fn hints<'py>(
     // the selections as the residuals state them, which an unpickled view
     // keeps without its log
     let residuals = s.residuals_py(py)?;
-    let envelopes = s.engine(py, |v| v.tells_envelopes())?;
-    let found = hints::hints(s.residuals.log(), rel, i, envelopes);
+    let log = s.given.log();
+    let envelopes = s.engine(py, |v| v.tells_envelopes(log))?;
+    let found = hints::hints(log, rel, i, envelopes);
     // each restated range's first and last labels, and half a step
     let picked = |coord: &std::sync::Arc<dasrust_core::coords::numeric::NumericCoord>| {
         let coord = Bound::new(py, crate::coord::Coord::new(coord.clone()))?;

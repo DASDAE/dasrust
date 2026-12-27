@@ -371,7 +371,7 @@ fn columns<'py>(py: Python<'py>, rel: &Relation) -> PyResult<Bound<'py, PyDict>>
         out.set_item(at("dtype"), texts(&c.dtype))?;
         out.set_item(at("units"), texts(&c.units))?;
         out.set_item(at("len"), ints(&c.len))?;
-        out.set_item(at("exact"), flags(&c.exact))?;
+        out.set_item(at("complete"), flags(&c.complete))?;
         out.set_item(at("lo"), shown(&c.lo))?;
         out.set_item(at("hi"), shown(&c.hi))?;
         out.set_item(at("step"), shown(&c.step))?;

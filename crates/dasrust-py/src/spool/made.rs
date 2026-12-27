@@ -253,7 +253,7 @@ fn parts<'py>(
     let Some(placed) = placed(py, t, row)? else {
         return Ok(None);
     };
-    let Some(manager) = coords(py, runs, t, row)? else {
+    let Some(manager) = coords(runs, t, row) else {
         return Ok(None);
     };
     let Some(attrs) = attrs(py, t, row, &placed.ids)? else {
@@ -307,15 +307,8 @@ fn parts<'py>(
 
 /// The row's coordinates in the read's order; None where one does not
 /// rebuild from its def.
-pub fn coords(
-    py: Python<'_>,
-    runs: &Runs,
-    t: &Template,
-    row: &Row<'_>,
-) -> PyResult<Option<CoordManager>> {
-    runs.coords(&row.of, &t.laid, |col, coord| {
-        super::indexed::at_stored_unit(py, col, row.of.i, &col.name, coord)
-    })
+pub fn coords(runs: &Runs, t: &Template, row: &Row<'_>) -> Option<CoordManager> {
+    runs.coords(&row.of, &t.laid)
 }
 
 /// The row's attrs and ids, each value of the type the run's read gives

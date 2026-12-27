@@ -1,5 +1,6 @@
 //! The coordinate manager, `dasrust.CoordManager`, with dascore's API.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use dasrust_core::coords::Coord;
@@ -9,7 +10,7 @@ use dasrust_core::manager::index::Key;
 use dasrust_core::manager::update::{self, Update};
 use dasrust_core::manager::{CoordManager, Entry, reshape, select};
 use pyo3::PyTraverseError;
-use pyo3::exceptions::{PyAttributeError, PyKeyError, PyStopIteration};
+use pyo3::exceptions::{PyAttributeError, PyIndexError, PyKeyError, PyStopIteration};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -17,6 +18,7 @@ use pyo3::types::{PyDict, PyList, PySet, PySlice, PyString, PyTuple};
 
 use crate::convert::numpy;
 use crate::errors::{Raised, engine_with, to_py};
+use crate::helpers::is_array;
 use crate::managed::{self, key_in};
 use crate::public::{Known, public};
 use crate::py::{Truth, along, iterate, max_index_runs, none, obj, slice_all, strings};
@@ -92,6 +94,82 @@ fn typed_step<'py>(
 
 /// Values by name: a group's coordinates, or its dimensions' keys.
 type Named<'py> = Vec<(String, Bound<'py, PyAny>)>;
+
+/// What a selection's earlier queries left: the manager as it was given, and
+/// the samples kept along each of its dimensions they cut.
+struct Left<'py> {
+    given: Arc<CoordManager>,
+    kept: Bound<'py, PyDict>,
+}
+
+impl<'py> Left<'py> {
+    /// The length a dimension had.
+    fn length(&self, dim: &str) -> CoreResult<usize> {
+        self.given.coord(dim)?.length()
+    }
+
+    /// Cut a dimension by one more key.
+    fn cut(&self, dim: &str, key: &Bound<'py, PyAny>) -> PyResult<()> {
+        let py = key.py();
+        let previous = match self.kept.get_item(dim)? {
+            Some(previous) => previous,
+            None => slice_all(py)?,
+        };
+        let compose = python!(py, "dasrust._borrowed", "compose_indexers")?;
+        let length = self.length(dim).raised(py)?;
+        self.kept
+            .set_item(dim, compose.call1((length, previous, key))?)
+    }
+
+    /// A query as it is asked of the samples left: a mask, which is as long
+    /// as its coordinate was given, holds only theirs (`_cut_mask`).
+    fn asked(
+        &self,
+        name: &str,
+        query: Bound<'py, PyAny>,
+        length: usize,
+        dim: Option<&String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        if !is_array(&query)? || query.getattr("dtype")?.getattr("kind")?.ne("b")? {
+            return Ok(query);
+        }
+        let shape = query.getattr("shape")?;
+        if shape.extract::<Vec<usize>>()? != [length] {
+            return Err(PyIndexError::new_err(format!(
+                "Boolean mask for coordinate {} has shape {}, expected ({length},).",
+                dasrust_core::values::text::py_repr(name),
+                shape.repr()?
+            )));
+        }
+        match dim
+            .map(|dim| self.kept.get_item(dim))
+            .transpose()?
+            .flatten()
+        {
+            Some(kept) => query.get_item(kept),
+            None => Ok(query),
+        }
+    }
+}
+
+/// Whether a range has an end in percent, which is counted from the ends of
+/// its coordinate (`_in_percent`).
+fn in_percent(query: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let ends: Vec<Bound<'_, PyAny>> = match query.cast::<PySlice>() {
+        Ok(slice) => vec![slice.getattr("start")?, slice.getattr("stop")?],
+        Err(_) if query.is_instance_of::<PyTuple>() || query.is_instance_of::<PyList>() => {
+            query.try_iter()?.collect::<PyResult<_>>()?
+        }
+        Err(_) => return Ok(false),
+    };
+    let is_percent = python!(query.py(), "dascore.units", "is_percent")?;
+    for end in ends {
+        if is_percent.call1((end,))?.is_truthy()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 /// What a selection does: the operation, its flags, and whether to compose
 /// the positional indexers on the original grid.
@@ -227,12 +305,14 @@ impl Manager {
         Manager::call(slf, &[], |cm| cm.coord(dim)?.length())
     }
 
-    /// A group's selected coordinates and the positional key of each dimension.
+    /// A group's selected coordinates and the positional key of each
+    /// dimension, of what earlier groups `left`.
     fn resolved<'py>(
         slf: &Bound<'py, Self>,
         queries: &Bound<'py, PyDict>,
         group: &[String],
         how: &How,
+        left: &Left<'py>,
     ) -> PyResult<(Named<'py>, Named<'py>)> {
         let py = slf.py();
         let mut chosen = vec![];
@@ -247,10 +327,17 @@ impl Manager {
             kwargs.set_item("samples", how.samples)?;
             for name in group {
                 let coord = Manager::queried(slf, name)?;
-                let query = queries.get_item(name)?.expect("a query");
+                let mut query = queries.get_item(name)?.expect("a query");
+                let dims = Manager::call(slf, &[], |cm| Ok(cm.require(name)?.dims.clone()))?;
+                if how.operation == "select" && !how.samples {
+                    let length = match dims.first() {
+                        Some(dim) => left.length(dim).raised(py)?,
+                        None => coord.len()?,
+                    };
+                    query = left.asked(name, query, length, dims.first())?;
+                }
                 let out = coord.call_method(how.operation, (query,), Some(&kwargs))?;
                 chosen.push((name.clone(), out.get_item(0)?));
-                let dims = Manager::call(slf, &[], |cm| Ok(cm.require(name)?.dims.clone()))?;
                 if let Some(dim) = dims.first() {
                     raw.push((dim.clone(), out.get_item(1)?));
                 }
@@ -276,33 +363,34 @@ impl Manager {
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
         let py = slf.py();
         let names = strings(queries.keys().as_any())?;
-        if how.relative || how.samples {
+        if names.len() > 1 {
+            let mut own = HashSet::new();
+            for (name, (_, query)) in names.iter().zip(queries) {
+                if how.relative || how.samples || in_percent(&query)? {
+                    own.insert(name.as_str());
+                }
+            }
             let inputs = [queries.clone().into_any()];
-            Manager::call(slf, &inputs, |cm| select::check_relative(cm, &names))?;
+            Manager::call(slf, &inputs, |cm| {
+                select::check_relative(cm, &names, |name| own.contains(name))
+            })?;
         }
         let groups = if how.operation == "isel" {
             vec![names]
         } else {
             select::groups(&slf.get().inner, &names)
         };
-        let original = slf.get().inner.clone();
-        let sizes = Manager::call(slf, &[], |cm| cm.shape())?;
-        let compose = python!(py, "dasrust._borrowed", "compose_indexers")?;
+        let left = Left {
+            given: slf.get().inner.clone(),
+            kept: indexers.cloned().unwrap_or_else(|| PyDict::new(py)),
+        };
         let all = slice_all(py)?;
         let limit = max_index_runs(py)?;
         let (mut cm, mut array) = (slf.clone(), array);
         for group in groups.into_iter().filter(|g| !g.is_empty()) {
-            let (chosen, keys) = Manager::resolved(&cm, queries, &group, &how)?;
-            if let Some(indexers) = indexers {
-                for (dim, key) in &keys {
-                    let at = original
-                        .dims
-                        .iter()
-                        .position(|d| d == dim)
-                        .expect("a dimension");
-                    let previous = indexers.get_item(dim)?.unwrap_or_else(|| all.clone());
-                    indexers.set_item(dim, compose.call1((sizes[at], previous, key))?)?;
-                }
+            let (chosen, keys) = Manager::resolved(&cm, queries, &group, &how, &left)?;
+            for (dim, key) in &keys {
+                left.cut(dim, key)?;
             }
             let dims = cm.get().inner.dims.clone();
             let key = dims.iter().map(|d| {

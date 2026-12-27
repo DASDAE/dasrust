@@ -5,6 +5,7 @@
 
 use super::along::{self, Item, Origin, Read, Units};
 use super::cells::{Key, cell_codes_of, ngroup, structure, values};
+use super::cut::holds_text;
 use super::framing;
 use super::seams::{GAP, SeamInput, Tolerance, seams};
 use crate::coords::lattice::Label;
@@ -79,9 +80,6 @@ pub struct Args<'a> {
     pub raise_missing: Option<bool>,
     /// The frame keeps the dimension's untrimmed envelopes.
     pub enveloped: bool,
-    /// Runs read from the sources of rows whose definitions the index
-    /// stores without them, by row.
-    pub runs: &'a std::collections::HashMap<usize, Vec<crate::relation::defs::RunRow>>,
 }
 
 /// A report's numbers in a cell: whole ticks, or floats.
@@ -173,6 +171,20 @@ impl Cell {
 }
 
 impl Report {
+    /// Tell of the rows of the relation of `n` rows that `rows` are taken
+    /// from, each at its row there.
+    pub fn at(&mut self, rows: &[Option<usize>], n: usize) {
+        let row = |i: usize| rows[i].expect("a row of that relation");
+        for i in self.cells.iter_mut().flat_map(|c| &mut c.rows) {
+            *i = row(*i);
+        }
+        let mut units = vec![None; n];
+        for (i, u) in std::mem::take(&mut self.units).into_iter().enumerate() {
+            units[row(i)] = u;
+        }
+        self.units = units;
+    }
+
     /// Each gap as the gap frame orders them, by cell then lower edge: its
     /// cell and its place there.
     pub fn gaps(&self) -> Vec<(usize, usize)> {
@@ -225,13 +237,12 @@ pub fn adopt(items: &[Item], cells: &[i64]) -> (Vec<f64>, Vec<bool>) {
 }
 
 /// Each item's cell label, as dense codes in order of first appearance:
-/// its kind, structure and sampling (`_cell_labels`), and where it is told
-/// `apart`, that code.
+/// its kind, structure and sampling (`_cell_labels`).
 pub fn cell_labels<T: Label>(
     rel: &Relation,
     read: &Read,
     items: &[Item],
-    (group, apart): (&[String], &[i64]),
+    group: &[String],
     sampling_tolerance: f64,
 ) -> Vec<i64> {
     let positions: Vec<usize> = items.iter().map(|x| x.pos).collect();
@@ -244,7 +255,6 @@ pub fn cell_labels<T: Label>(
     let mut keys = structure(rel, read, &positions);
     for (k, key) in keys.iter_mut().enumerate() {
         key.insert(0, Key::Ticks(kind[k], false));
-        key.extend(apart.get(positions[k]).map(|&code| Key::Ticks(code, false)));
     }
     let base = ngroup(&keys);
     let step: Vec<f64> = items.iter().map(|x| to_float(read, x.env.step)).collect();
@@ -274,20 +284,20 @@ fn to_float(read: &Read, step: f64) -> f64 {
     }
 }
 
-/// The relation's gaps and coverage along a dimension, by cell.
+/// The gaps and coverage of a relation along a dimension, by cell; its
+/// frame shows the rows `cands` and has these `columns`.
 pub fn report(
     rel: &Relation,
-    cands: &Relation,
+    (cands, columns): (&Relation, &[String]),
     args: &Args<'_>,
     units: &mut dyn Units,
     tolerances: &mut dyn Tolerances,
 ) -> Result<Report> {
-    let columns = super::cells::frame_columns(rel, cands);
-    let group = framing::group_names(args.group, args.kind_names, &columns)?;
+    let group = framing::group_names(args.group, args.kind_names, columns)?;
     let present = framing::present(rel);
     let name = args.name;
     if !columns.iter().any(|x| *x == format!("{name}_min")) {
-        let dims = dims_of_columns(&columns);
+        let dims = dims_of_columns(columns);
         let missing: Vec<String> = ["_max", "_min", "_step"]
             .iter()
             .map(|e| py_repr(&format!("{name}{e}")))
@@ -336,10 +346,17 @@ pub fn report(
     // a frame keeping its untrimmed envelopes states where each row starts
     let origin = match args.enveloped {
         true => Origin::Source,
-        false => Origin::Unknown,
+        false => Origin::Unplaced,
     };
     let origins = vec![origin; rel.len()];
     let along = (name, &origins[..]);
+    if holds_text(rel, name) {
+        return Err(Error::parameter(format!(
+            "Gaps and coverage are measured between numbers or times, but the dimension {} holds \
+             text.",
+            py_repr(name)
+        )));
+    }
     let usable = (raise, "dimension", "gap reporting");
     let (read, parts) = framing::by_kind(rel, &present, along, units, usable)?;
     // each kind's rows report as a spool of their own
@@ -409,20 +426,15 @@ fn cells(
     tolerances: &mut dyn Tolerances,
 ) -> Result<Vec<Cell>> {
     let group = at.group;
-    let cutting = along::Cutting {
-        cut: true,
-        modified: false,
-        read: args.runs,
-    };
-    let items = along::items(rel, read, rows, &cutting, units)?;
+    let items = along::items(rel, read, rows, false, units)?;
     if items.is_empty() {
         return Ok(vec![]);
     }
     let ticks = matches!(read.family, Some(Family::Time | Family::Dur));
     let codes = if ticks {
-        cell_labels::<i64>(rel, read, &items, (group, &[]), args.sampling_tolerance)
+        cell_labels::<i64>(rel, read, &items, group, args.sampling_tolerance)
     } else {
-        cell_labels::<f64>(rel, read, &items, (group, &[]), args.sampling_tolerance)
+        cell_labels::<f64>(rel, read, &items, group, args.sampling_tolerance)
     };
     let (steps, _) = adopt(&items, &codes);
     // cells by their least envelope, then what they state

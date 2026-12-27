@@ -13,7 +13,8 @@ use dasrust_core::catalog::residual::Residuals;
 use dasrust_core::catalog::view::{Memory, Spec, View};
 use dasrust_core::index::union::{Origin, Part, path_of, union};
 use dasrust_core::path::posix;
-use dasrust_core::plan::derived::identity;
+use dasrust_core::plan::derived::{SCHEME, identity};
+use dasrust_core::relation::coords::{CoordCol, Family};
 use dasrust_core::relation::{AttrValues, Relation};
 use pyo3::PyTraverseError;
 use pyo3::gc::PyVisit;
@@ -87,7 +88,7 @@ fn part_of<'py>(py: Python<'py>, s: &Bound<'py, State>) -> PyResult<Taken<'py>> 
     if lossy {
         // the dimensions its selections trim, which its rows' definitions
         // no longer describe (`_trimmed_dims`)
-        let dims = state.residuals.trimmed_by(&rel);
+        let dims = state.residuals(py)?.trimmed_by(&rel);
         let cands = state.engine(py, |v| v.ordered())?;
         let restated = identity(&rel, &cands, &dims, &token(), &Default::default());
         return Ok((restated, rel, None, PyDict::new(py)));
@@ -159,7 +160,7 @@ pub fn union_of<'py>(
     let held = python!(py, "dasrust._borrowed", "FileResolver")?.call0()?;
     let mut parts = vec![];
     for x in spools {
-        let s = state(x)?;
+        let s = state(&super::labels::cut(x)?)?;
         let (rel, rows, root, decodes) = part_of(py, &s)?;
         held.call_method1("hold_decodes", (decodes,))?;
         parts.push((s.unbind(), rel, rows, root));
@@ -450,7 +451,24 @@ fn same_rows<'py>(
             }
         }
     }
-    Ok(true)
+    Ok(!other_labels(rels))
+}
+
+/// Whether a row's labels of text have another id in the second relation,
+/// which their ends may not tell (`_other_labels`).
+fn other_labels([one, two]: [&Relation; 2]) -> bool {
+    let id = |rel: &Relation, name: &str, i: usize| {
+        let held = |c: &CoordCol| *c.name == *name && c.held(i) && c.family == Family::Str;
+        let id = rel.identity(rel.coords.iter().position(held)?, i)?;
+        id.starts_with("fp:").then_some(id)
+    };
+    let text = |c: &&CoordCol| c.family == Family::Str;
+    one.coords.iter().filter(text).any(|c| {
+        (0..one.len()).any(|i| {
+            let ids = (id(one, &c.name, i), id(two, &c.name, i));
+            matches!(ids, (Some(a), Some(b)) if a != b)
+        })
+    })
 }
 
 /// Which cells of a column hold floats, NaN included (`_floats`).
@@ -473,7 +491,7 @@ fn float_cells<'py>(py: Python<'py>, column: &Bound<'py, PyAny>) -> PyResult<Bou
         .try_iter()?
         .map(|x| x?.is_instance(kinds.as_any()))
         .collect::<PyResult<_>>()?;
-    np.call_method1("array", (cells,))
+    np.call_method1("array", (cells, "bool"))
 }
 
 /// Which rows of a relation store a name's labels as float32 (`_narrow`).
@@ -551,14 +569,16 @@ impl<'py> Loads<'py> {
 
 /// What row `i` of a state's presented rows loads (`_LoadsReader.row`):
 /// a live patch, a file's id or the window of it a trim keeps, a plan's
-/// members and what it does to them; `stated` is the id the row states.
+/// members and what it does to them. `whole` says that nothing is selected
+/// from the row besides, so a chunk of files has the id of its layout.
 fn row_loads<'py>(
     py: Python<'py>,
     s: &State,
     rel: &Relation,
     i: usize,
-    stated: Option<&str>,
+    whole: bool,
 ) -> PyResult<Loads<'py>> {
+    let stated = data_id(rel, i);
     let selected = |source: Loads<'py>| -> PyResult<Loads<'py>> {
         if stated.is_some() {
             return Ok(source);
@@ -580,7 +600,7 @@ fn row_loads<'py>(
                 return Ok(Loads::id(stated));
             }
             let base = stored_id(rel, i);
-            if let (Some(base), Some(window)) = (base, window(s, rel, i)) {
+            if let (Some(base), Some(window)) = (base, window(s.residuals(py)?, rel, i)) {
                 let (windows, extent): (Vec<_>, Vec<_>) = window.into_iter().unzip();
                 let id = python!(py, "dascore.extensions", "window_data_id")?
                     .call1((base, windows, extent))?;
@@ -590,11 +610,7 @@ fn row_loads<'py>(
         }
         Source::Plan(planned) => {
             let output = (rel.rows.patch_row.value(i) - 1) as usize;
-            // a chunk of files is named by what it does, unless a selection
-            // trims it as it loads
-            if s.residuals.is_empty()
-                && let Some(id) = super::chunk::layout_id(py, planned, output)?
-            {
+            if whole && let Some(id) = super::chunk::layout_id(py, planned, output)? {
                 return Ok(Loads::id(Some(&id)));
             }
             plan_loads(py, planned, output)
@@ -604,15 +620,12 @@ fn row_loads<'py>(
             let (part, rows) = &u.parts[origin.part];
             let part = part.get();
             // a part entering as a plan of its rows loads them as they are
-            let lossy = part.engine(py, |v| v.lossy())?;
-            let source = match lossy {
-                true => {
-                    let presented = part.engine(py, |v| v.realized())?;
-                    let own = data_id(&presented, origin.row);
-                    row_loads(py, part, &presented, origin.row, own)?
-                }
-                false => row_loads(py, part, rows, origin.row, data_id(rows, origin.row))?,
+            let presented = match part.engine(py, |v| v.lossy())? {
+                true => &part.engine(py, |v| v.realized())?,
+                false => rows,
             };
+            let whole = whole && part.residuals(py)?.is_empty();
+            let source = row_loads(py, part, presented, origin.row, whole)?;
             // what a snap does as the row loads
             if let Some(snap) = &u.snap {
                 let recipe = PyDict::new(py);
@@ -623,7 +636,8 @@ fn row_loads<'py>(
                     sources: vec![source],
                 });
             }
-            match stated.is_some() || lossy {
+            // a plan's output says itself what it loads
+            match rel.rows.source_path.value(i).starts_with(SCHEME) {
                 true => Ok(source),
                 false => selected(source),
             }
@@ -634,9 +648,13 @@ fn row_loads<'py>(
 /// The samples a trimmed file row keeps of its stored array, where loading
 /// names it by them: not where a selection names a coordinate beside its
 /// dimensions (`_window_ids`).
-fn window(s: &State, rel: &Relation, i: usize) -> Option<dasrust_core::catalog::replay::Window> {
+fn window(
+    taken: &Residuals,
+    rel: &Relation,
+    i: usize,
+) -> Option<dasrust_core::catalog::replay::Window> {
     let dims: HashSet<&str> = rel.rows.dims.value(i).split(',').collect();
-    if s.residuals.names().any(|n| !dims.contains(n)) {
+    if taken.names().any(|n| !dims.contains(n)) {
         return None;
     }
     dasrust_core::catalog::replay::stored_window(rel, i)
@@ -650,9 +668,10 @@ fn plan_loads<'py>(
 ) -> PyResult<Loads<'py>> {
     let plan = &planned.plan;
     let parent = planned.parent.get();
+    let whole = planned.outer.is_empty() && (plan.raw || parent.residuals(py)?.is_empty());
     let sources = plan.members[output]
         .iter()
-        .map(|m| row_loads(py, parent, &plan.rows, m.row, data_id(&plan.rows, m.row)))
+        .map(|m| row_loads(py, parent, &plan.rows, m.row, whole))
         .collect::<PyResult<Vec<_>>>()?;
     let recipe = PyDict::new(py);
     let mode = match plan.mode {
@@ -661,11 +680,8 @@ fn plan_loads<'py>(
     };
     recipe.set_item("mode", mode)?;
     recipe.set_item("dim", &plan.dim)?;
-    let mut trims: Vec<String> = parent
-        .residuals
-        .trimmed_by(&plan.rows)
-        .into_iter()
-        .collect();
+    let taken = parent.residuals(py)?;
+    let mut trims: Vec<String> = taken.trimmed_by(&plan.rows).into_iter().collect();
     trims.sort();
     recipe.set_item("trim_dims", trims)?;
     recipe.set_item("count", plan.count)?;
@@ -789,8 +805,8 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
     // then what each row loads
     let (s, t) = (state(spool)?, state(other)?);
     for i in 0..mine.len() {
-        let one = row_loads(py, s.get(), &mine, i, data_id(&mine, i))?;
-        let two = row_loads(py, t.get(), &theirs, i, data_id(&theirs, i))?;
+        let one = row_loads(py, s.get(), &mine, i, s.get().residuals(py)?.is_empty())?;
+        let two = row_loads(py, t.get(), &theirs, i, t.get().residuals(py)?.is_empty())?;
         let sides = [(s.get(), &*mine, i), (t.get(), &*theirs, i)];
         if !same_loads(py, sides, [&one, &two])? {
             return Ok(false);

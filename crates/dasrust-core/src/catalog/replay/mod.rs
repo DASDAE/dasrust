@@ -199,13 +199,28 @@ fn apply(rel: &mut Relation, keep: &mut [bool], cuts: &[Vec<Cut<'_>>]) -> (Vec<b
     let n = rel.len();
     let (mut trimmed, mut emptied) = (vec![false; n], vec![false; n]);
     let mut left = Left::of(rel.coords.len());
+    // rows stating the same coordinates, as those of an archive mostly do of
+    // all but the time, keep the same of them
+    let mut seen: HashMap<_, (usize, Kept)> = HashMap::new();
     for i in 0..n {
         if !keep[i] || cuts[i].is_empty() {
             continue;
         }
         for (axis, on) in dimensions(rel, i, &cuts[i]) {
             let here = cuts[i].iter().filter(|x| on.contains(&x.column));
-            let kept = kept::kept(rel, i, axis, &on, &here.copied().collect::<Vec<_>>());
+            let here: Vec<Cut<'_>> = here.copied().collect();
+            let held = on.iter().map(|&c| (c, rel.coords[c].def.value(i)));
+            let by = here.iter().map(|x| (x.column, std::ptr::from_ref(x.sel)));
+            let key = (axis, held.collect::<Vec<_>>(), by.collect::<Vec<_>>());
+            let same = |(j, _): &&(usize, Kept)| on.iter().all(|&c| rel.coords[c].alike(i, *j));
+            let kept = match seen.get(&key).filter(same) {
+                Some((_, kept)) => kept.clone(),
+                None => {
+                    let kept = kept::kept(rel, i, axis, &on, &here);
+                    seen.insert(key, (i, kept.clone()));
+                    kept
+                }
+            };
             trimmed[i] |= kept.trimmed;
             emptied[i] |= kept.empty;
             keep[i] &= !kept.gone;
@@ -400,6 +415,7 @@ mod tests {
     use crate::coords::index::stored;
     use crate::manager::build::of_coords;
     use crate::relation::Family;
+    use crate::relation::codec::tests::numeric;
     use crate::values::{Column, CoordDType, DType, Num};
 
     /// `n` numbers from `start`, `step` apart.
@@ -574,6 +590,23 @@ mod tests {
                 assert_eq!(out.rows.emptied.value(0), expected.is_none());
             }
         }
+    }
+
+    #[test]
+    fn rows_of_one_definition_keep_what_each_states_of_it() {
+        let x: &[_] = &[("x", 0.0, 9.0, 1.0, 10)];
+        let mut rel = numeric(&[(1, 0, x), (2, 1, x), (3, 2, x)]);
+        let one = rel.coords[0].def.value(0);
+        rel.coords[0].recode(&[(1, one), (2, one)]);
+        // the second holds the later half of it
+        rel.coords[0].restate_ends(&[(1, (Bound::Num(5.0), Bound::Num(9.0)))]);
+        let out = after(&rel, &[samples("x", Some(1), Some(3))]);
+        let ends = |i: usize| (out.coords[0].lo.get(i), out.coords[0].hi.get(i));
+        let nums = |lo: f64, hi: f64| (Some(Bound::Num(lo)), Some(Bound::Num(hi)));
+        assert_eq!(
+            [0, 1, 2].map(ends),
+            [nums(1.0, 2.0), nums(6.0, 7.0), nums(1.0, 2.0)]
+        );
     }
 
     #[test]

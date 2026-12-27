@@ -27,7 +27,7 @@ pub struct Cut<'a> {
 }
 
 /// What a row keeps along a dimension. Ends and grids are by column.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Kept {
     /// The least and greatest label left of each coordinate they are told
     /// for.

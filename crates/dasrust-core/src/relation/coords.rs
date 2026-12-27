@@ -229,6 +229,16 @@ impl CoordCol {
         self.def.is_valid(i)
     }
 
+    /// Whether rows `i` and `j` state the same of it.
+    pub fn alike(&self, i: usize, j: usize) -> bool {
+        let text = |a: &StringArray| super::text_at(a, i) == super::text_at(a, j);
+        let ends = [&self.lo, &self.hi, &self.step];
+        self.def.value(i) == self.def.value(j)
+            && text(&self.dtype)
+            && text(&self.units)
+            && ends.iter().all(|b| b.get(i) == b.get(j))
+    }
+
     /// Row `i`'s exact grid (`_{name}_grid`): its definition's, or the
     /// samples a selection kept of it.
     pub fn grid(&self, i: usize) -> Option<Terms> {

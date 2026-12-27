@@ -303,6 +303,12 @@ impl StringCoord {
         python!(py, "types", "MethodType")?.call1((method, slf))
     }
 
+    /// Whether dascore's generic methods may find labels by a sorted search,
+    /// which they do of numbers and times alone.
+    fn _can_search(&self, _labels: &Bound<'_, PyAny>) -> bool {
+        false
+    }
+
     /// The labels, as a read-only array.
     #[getter]
     fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {

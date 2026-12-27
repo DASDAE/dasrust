@@ -444,9 +444,12 @@ fn all_close(a: &Column, b: &Column) -> bool {
     let n = a.len().min(b.len());
     // np.isclose refuses times, so they compare with ==, where NaT is
     // unequal, no instant equals a duration or a number, and a whole number
-    // is a duration of as many ticks
+    // is a duration of as many ticks, but for uint64's, which numpy compares
+    // with none
     if a.dtype().is_time() || b.dtype().is_time() {
-        if (a.dtype().kind() == 'M') != (b.dtype().kind() == 'M') {
+        let kinds = [a.dtype().kind(), b.dtype().kind()];
+        let dates = kinds.iter().filter(|x| **x == 'M').count();
+        if dates == 1 || DType::promote(&a.dtype(), &b.dtype()).is_none() {
             return n == 0;
         }
         return crate::pool::all(n, |i| a.get(i).num_eq(b.get(i)));
@@ -567,6 +570,12 @@ fn least_step(a: &NumericCoord, b: &NumericCoord) -> Result<f64> {
             continue;
         }
         let sorted = coord.labels()?.sorted();
+        if sorted.dtype() == DType::Bool {
+            // numpy's difference of False and True
+            let both = !sorted.is_empty() && !sorted.get(0).num_eq(sorted.get(sorted.len() - 1));
+            take(f64::from(both));
+            continue;
+        }
         for k in 1..sorted.len() {
             take((sorted.get(k) - sorted.get(k - 1))?.as_f64());
         }
@@ -676,8 +685,8 @@ pub fn align(
     let slack = label_slack(a, b)?;
     let moved = (slack > 0.0).then(|| onto_nearest(la, lb, slack)).flatten();
     let moved = moved.as_ref().unwrap_or(la);
-    let first = select::order_values(a, &held(la, &moved.isin(lb)), argsort)?;
-    let second = select::order_values(b, &held(lb, &lb.isin(moved)), other_argsort)?;
+    let first = in_order(a, &moved.isin(lb), argsort)?;
+    let second = in_order(b, &lb.isin(moved), other_argsort)?;
     Ok(Some((
         Overlap::Positions(first),
         Overlap::Positions(second),
@@ -715,13 +724,27 @@ fn grid_overlap(a: &NumericCoord, b: &NumericCoord) -> Option<(Overlap, Overlap)
     Some((Overlap::Positions(first), Overlap::Positions(second)))
 }
 
-/// The marked labels, sorted, each once.
-fn held(labels: &Column, marks: &[bool]) -> Column {
-    let kept: Vec<usize> = (0..marks.len()).filter(|k| marks[*k]).collect();
-    let sorted = labels.take(&kept).sorted();
-    let first = |k: &usize| *k == 0 || !sorted.get(*k).num_eq(sorted.get(k - 1));
-    let once: Vec<usize> = (0..sorted.len()).filter(first).collect();
-    sorted.take(&once)
+/// Where the marked labels sit, in rising order, repeated ones as they come;
+/// each label is marked wherever it is.
+fn in_order(coord: &NumericCoord, marks: &[bool], argsort: Option<&[i64]>) -> Result<Vec<i64>> {
+    let marked = (0..marks.len() as i64).filter(|k| marks[*k as usize]);
+    if coord.sorted()? {
+        return Ok(marked.collect());
+    }
+    if coord.reverse_sorted()? {
+        let labels = coord.labels()?;
+        let label = |k: &i64| labels.get(*k as usize);
+        let mut at: Vec<i64> = marked.rev().collect();
+        for repeated in at.chunk_by_mut(|i, j| label(i).num_eq(label(j))) {
+            repeated.reverse();
+        }
+        return Ok(at);
+    }
+    // unordered: numpy's own argsort, from the edge
+    let argsort =
+        argsort.ok_or_else(|| Error::assertion("an unordered order needs numpy's argsort"))?;
+    let marked = argsort.iter().filter(|k| marks[**k as usize]);
+    Ok(marked.copied().collect())
 }
 
 #[cfg(test)]
@@ -822,10 +845,9 @@ mod tests {
             let a = grid(draw(40) - 20, num, den, draw(den), 1 + draw(30) as i64);
             let b = grid(draw(40) - 20, num, den, draw(den), 1 + draw(30) as i64);
             let (la, lb) = (a.labels().unwrap(), b.labels().unwrap());
-            let common = held(la, &la.isin(lb));
             let want = (
-                select::order_values(&a, &common, None).unwrap(),
-                select::order_values(&b, &common, None).unwrap(),
+                in_order(&a, &la.isin(lb), None).unwrap(),
+                in_order(&b, &lb.isin(la), None).unwrap(),
             );
             if let Some((p, q)) = grid_overlap(&a, &b) {
                 fast += 1;

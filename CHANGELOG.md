@@ -91,7 +91,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - The coordinate of an uneven clock is made faster, in the Rust API too: the check for an even step ends where the times leave it, mostly at the first ones. A million uneven times take 2 ms where they took 30 to 42. With them in a DASDAE file, along the time or as a second clock, a short window is read in 5 to 10 ms where it took 64 to 89, and `update_coords` with them takes 14 ms where it took 127. A million even times take 12 ms where they took 29.
 - Patterns in a list select, as in DASCore after 1.0.0b1 (DASDAE/dascore#1950): `select(station=["A*", "C"])` keeps every label that an item equals or matches, on patches and on spools, of coordinates and of attrs. It took the items for labels, so `["A*"]` found nothing. A set of labels selects as a list does, where it was refused.
 - A spool refuses a range of numbers on a coordinate that every patch holds as text, `select(station=(0, 5))`, when it selects, as in DASCore (DASDAE/dascore#1950). It gave a spool without patches.
-- Labels far from zero are compared by the step they are apart, not by their size, as in DASCore after 1.0.0b1 (DASDAE/dascore#1985). Two windows 10 s apart in epoch seconds were equal, so `one - two` subtracted samples of different times. Labels that differ by rounding alone, or are held in single precision in one patch, are matched, and those of the second patch are read in the units of the first.
+- Labels far from zero must lie less than half a step apart to be nearly equal, besides being close for their size, as in DASCore after 1.0.0b1 (DASDAE/dascore#1985). Two windows 10 s apart in epoch seconds were equal, so `one - two` subtracted samples of different times. Labels that differ by rounding alone, or are held in single precision in one patch, are matched, and those of the second patch are read in the units of the first.
 - A spool written with `write(spool, path, "pickle")` can be read back (#142).
 - The patches that `chunk`, `cut` and `concatenate` make of files are named by their content (`get_patch_name`), as in DASCore after 1.0.0b1 (DASDAE/dascore#1966). Every window of one file had that file's name, so that patches written to files of their default names took each other's place.
 
@@ -189,7 +189,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - An array of labels, `Query::Labels(Labels::Text(...))`, selects what its items match as patterns too, as `Query::In` does and as in DASCore after 1.0.0b1 (DASDAE/dascore#1950). An item of either that holds `*`, `?` or `[` selects the label it equals besides.
 - The `data_id` of a selection is another than before. A selection by a label, a pattern without `[!`, or a list of these has the one that DASCore gives after 1.0.0b1 for the same list (DASDAE/dascore#1950); an array on a spool has another than in Python, where a spool reads it as a list.
 - `Spool::select` refuses a range of numbers on a coordinate that every patch holds as text, as the Python package does. It gave an empty spool.
-- `same_coords` tells labels far from zero apart, as in DASCore after 1.0.0b1 (DASDAE/dascore#1985): floats are equal within less than half a step, whole numbers only exactly.
+- `same_coords` tells labels far from zero apart, as in DASCore after 1.0.0b1 (DASDAE/dascore#1985): floats must be less than half a step apart, besides being close for their size, and whole numbers equal.
 
 ## [0.0.1] - 2026-12-19
 

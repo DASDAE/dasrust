@@ -64,9 +64,14 @@ class TestApproxEqual:
         a, b = (dasrust.get_coord(data=x) for x in _pair("seconds, 10 later"))
         assert a.approx_equal(b) is False
 
-    @pytest.mark.parametrize("kinds", [("m8[ns]", "i8"), ("M8[ns]", "i8")])
+    @pytest.mark.parametrize(
+        "kinds",
+        [("m8[ns]", "i8"), ("M8[ns]", "i8"), ("m8[ns]", "u8"), ("m8[ns]", "u4")],
+    )
     def test_times_and_whole_numbers(self, kinds):
-        """A whole number is a duration of as many ticks, and no date."""
+        """A whole number is a duration of as many ticks, but no date, and no
+        uint64 is one.
+        """
 
         def run(dc):
             labels = np.array([0, 1, 5])
@@ -97,18 +102,34 @@ class TestAlign:
         assert both(run).error is None
 
     @pytest.mark.parametrize(
-        "one, two",
+        "one, two, shared",
         [
-            (np.array([25_000, 25_000.01, 25_000.02], "f4"), slice(1, 2)),
-            (np.array([0, 1, 2, 2.999999, 3, 5]), [0, 1, 2, 4]),
-            (np.array([3.0, 1.0, 1.0 + 1e-15, 2.0]), [0, 1]),
+            # in single precision, 25,000.01 and .02 are five of its digits apart
+            (np.array([25_000, 25_000.01, 25_000.02], "f4"), [25_000.01], 1),
+            ([0, 1, 2, 2.999999, 3, 5], [0, 1 + 1e-15, 2 - 1e-15, 3 + 1e-15], 4),
+            ([3, 1, 1.5, 2], [3 + 1e-15, 1.5 - 1e-15], 2),
+            ([5, 3, 3, 1], [1 - 1e-15, 3 + 1e-15, 4], 3),
         ],
     )
-    def test_close_labels(self, one, two):
-        """Each label goes with the nearest, however close the next is."""
+    def test_close_labels(self, one, two, shared):
+        """Each label goes with the nearest, which it equals but for rounding."""
+        assert len(np.intersect1d(one, two)) < shared
 
         def run(dc):
-            a, b = dc.get_coord(data=one), dc.get_coord(data=one[two])
+            a, b = dc.get_coord(data=np.array(one)), dc.get_coord(data=np.array(two))
+            return a.align_to(b), b.align_to(a)
+
+        one_way, _ = both(run).value
+        assert len(one_way[0]) == shared
+
+    @pytest.mark.parametrize("kind", ["f8", "f4", "i8", "m8[ns]"])
+    @pytest.mark.parametrize("bools", [[False, True], [True], [True, False, True]])
+    def test_bools(self, bools, kind):
+        """False and True are the labels 0 and 1 of any other kind."""
+
+        def run(dc):
+            a = dc.get_coord(data=np.array(bools))
+            b = dc.get_coord(data=np.arange(3).astype(kind))
             return a.align_to(b), b.align_to(a)
 
         assert both(run).error is None
@@ -132,6 +153,17 @@ class TestAlign:
         for one, two in ((dates, other), (other, dates)):
             with pytest.raises(TypeError, match="could not be promoted"):
                 one.align_to(two)
+
+    def test_durations_and_uint64(self):
+        """No uint64 is a duration, though a smaller whole number is one."""
+        labels = np.array([0, 2, 3])
+        spans, big, small = (
+            dasrust.get_coord(data=labels.astype(x)) for x in ("m8[ns]", "u8", "u4")
+        )
+        for one, two in ((spans, big), (big, spans)):
+            with pytest.raises(TypeError, match="could not be promoted"):
+                one.align_to(two)
+        assert len(spans.align_to(small)[0]) == 3
 
 
 class TestPatches:
@@ -157,6 +189,16 @@ class TestPatches:
             return one + (feet if other == "ft" else one.set_units(d=other))
 
         both(run)
+
+    @pytest.mark.parametrize("kinds", [("M8[ns]", "i8"), ("M8[ns]", "m8[ns]")])
+    def test_equal_grids(self, kinds):
+        """Grids of the same terms are nearly equal, whatever their kinds."""
+
+        def run(dc):
+            one, two = (_patch(dc, np.arange(2).astype(x)) for x in kinds)
+            return (one + two).data
+
+        assert both(run).error is None
 
     def test_riders(self):
         """Riders half a step apart are other coordinates."""

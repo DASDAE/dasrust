@@ -99,11 +99,11 @@ Cell edges moved with their labels past uint64 (`x = [0, 5]`, edges `x - 1` and 
 
 Tests: `tests/core/test_deviations.py::TestPast64Bits`.
 
-### Dates do not align with whole numbers or durations
+### Dates do not align with whole numbers or durations, nor durations with uint64
 
-`align_to` between a coordinate of dates and one of integers, booleans or durations, and an operator on two patches with such dimensions, raises `TypeError` at any length. dascore finds the shared labels with `np.isin`, which refuses these dtypes for long coordinates but compares them for short ones: 1,000 dates and 100 integers raise numpy's `TypeError`, two of each share no label, so an operator raises `PatchCoordinateError`.
+`align_to` between a coordinate of dates and one of integers, booleans or durations, or of durations and one of uint64, raises `TypeError` at any length. So does an operator on two patches with such dimensions, unless they are evenly sampled with the same terms (two dates from 0 ns, 1 ns apart, and the integers 0 and 1): those are nearly equal in both libraries, and are not aligned. dascore finds the shared labels with `np.isin`, which refuses these dtypes for long coordinates but compares them for short ones: 1,000 dates and 100 integers raise numpy's `TypeError`, two of each share no label, so an operator raises `PatchCoordinateError`.
 
-Tests: `tests/core/test_matched_labels.py::TestAlign::test_dates_and_whole_numbers`.
+Tests: `tests/core/test_matched_labels.py::TestAlign::test_dates_and_whole_numbers`, `::TestAlign::test_durations_and_uint64`, `::TestPatches::test_equal_grids`.
 
 ## Units
 

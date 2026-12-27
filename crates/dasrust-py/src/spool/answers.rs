@@ -99,6 +99,7 @@ pub fn counted<'py>(
 ) -> PyResult<(Bound<'py, PyAny>, usize)> {
     let py = spool.py();
     let names = Names::of(py, state(spool)?.get())?;
+    let names = names.taking(spool, (attrs, coords), kwargs)?;
     let q = classified(spool, &names, (attrs, coords), kwargs)?;
     // explicit windows are requests of their own, made of the rest's rows
     let wide = names.widened(&q.selectable)?;
@@ -338,7 +339,7 @@ pub fn unselect<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
     let s = state(spool)?;
-    let names = Names::of(py, s.get())?;
+    let names = Names::of(py, s.get())?.taking(spool, (attrs, coords), kwargs)?;
     let q = classified(spool, &names, (attrs, coords), kwargs)?;
     let split = q.split(attrs)?;
     let named = split.get_item(1)?.cast_into::<PyDict>()?;

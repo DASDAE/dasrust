@@ -783,18 +783,20 @@ class TestDeviations:
     @pytest.mark.parametrize("patches", [[], [dasrust.get_example_patch()]])
     def test_an_empty_spool_selects_as_an_empty_spool(self, patches):
         """A spool of no patches, or a merge of what a selection left none
-        of, holds no names, and dascore refuses each asked of it
-        (DASDAE/dascore#1862); the Rust API gives an empty spool.
+        of, takes any name in both (DASDAE/dascore#1999); one that a selection
+        emptied, and a group by any name, only in the Rust API.
         """
         none = [({"tag": "none"}, False)] if patches else []
         python = dasrust.spool(patches)
         python = (python.select(tag="none") if patches else python).chunk(time=None)
         refused = dasrust.exceptions.InvalidSpoolQueryError
         asked = {"time": (START, None)}
-        with pytest.raises(refused):
-            python.select(**asked)
-        with pytest.raises(refused):
-            python.select(time=(0, 2), samples=True)
+        assert len(python.select(**asked)) == 0
+        assert len(python.select(time=(0, 2), samples=True)) == 0
+        if patches:
+            with pytest.raises(refused):
+                dasrust.spool(patches).select(tag="none").select(nope=1)
+            assert RUST.spool(patches, [*none, ({"nope": (0, 1)}, False)])[0] == 0
         with pytest.raises(refused):
             python.chunk(time=None, group="tag")
         for step in [

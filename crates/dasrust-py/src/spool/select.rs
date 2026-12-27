@@ -23,7 +23,7 @@ use pyo3::types::{PyCFunction, PyDict, PyFloat, PyList, PySet, PyString, PyTuple
 use super::labels::names_labels;
 use super::report::{convert, convertible};
 use super::residuals::residual;
-use super::{State, spool_of, state};
+use super::{Source, State, spool_of, state};
 use crate::errors::dascore;
 use crate::helpers::{is_collection, is_range};
 use crate::py::none;
@@ -58,6 +58,30 @@ impl Names {
             coords,
             meta,
         })
+    }
+
+    /// Whether they are those of a spool that has no patches and can get
+    /// none, as a folder can: it knows no name, so none is misspelt.
+    fn of_none(&self, spool: &Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(self.meta.attrs.is_empty()
+            && self.meta.coords.is_empty()
+            && !matches!(state(spool)?.get().source, Source::Directory(_))
+            && spool.is_empty()?)
+    }
+
+    /// The names, those a call asks about among them where the spool can
+    /// have no patches.
+    pub(super) fn taking(
+        mut self,
+        spool: &Bound<'_, PyAny>,
+        (attrs, coords): (Option<&Bound<'_, PyAny>>, Option<&Bound<'_, PyAny>>),
+        kwargs: &Bound<'_, PyDict>,
+    ) -> PyResult<Names> {
+        if self.of_none(spool)? {
+            self.coords = requested((attrs, coords), kwargs)?;
+            self.attrs.clone_from(&self.coords);
+        }
+        Ok(self)
     }
 
     pub(super) fn attr_set<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
@@ -114,6 +138,49 @@ impl Names {
             meta: self.meta.clone(),
         })
     }
+}
+
+/// The names a call asks about (`requested_selector_names`).
+fn requested(
+    (attrs, coords): (Option<&Bound<'_, PyAny>>, Option<&Bound<'_, PyAny>>),
+    kwargs: &Bound<'_, PyDict>,
+) -> PyResult<Vec<String>> {
+    let names = python!(
+        kwargs.py(),
+        "dascore.extensions",
+        "requested_selector_names"
+    )?;
+    let names = names.call1((attrs, coords, kwargs))?;
+    names.try_iter()?.map(|x| x?.extract()).collect()
+}
+
+/// Any names asked of a spool without patches leave it as it is; a malformed
+/// query is refused.
+fn of_no_patches<'py>(
+    spool: &Bound<'py, PyAny>,
+    (attrs, coords): (Option<&Bound<'py, PyAny>>, Option<&Bound<'py, PyAny>>),
+    whole: bool,
+    kwargs: &Bound<'py, PyDict>,
+    names: Vec<String>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = spool.py();
+    let names = PySet::new(py, names)?;
+    let call = PyDict::new(py);
+    call.set_item("_attrs", attrs)?;
+    call.set_item("_coords", coords)?;
+    call.set_item("kwargs", kwargs)?;
+    let split = python!(py, "dascore.extensions", "resolve_selector_namespaces")?
+        .call((&names, &names), Some(&call))?;
+    let looks = python!(py, "dasrust._borrowed", "looks_explicit")?;
+    for side in split.try_iter()? {
+        for value in side?.call_method0("values")?.try_iter()? {
+            if !whole && looks.call1((value?,))?.is_truthy()? {
+                let msg = "Explicit ranges require samples=False and relative=False.";
+                return Err(dascore(py, "ParameterError", msg));
+            }
+        }
+    }
+    Ok(spool.clone())
 }
 
 /// The refusal of an operation text has no values for (`_reject_string_coords`).
@@ -618,6 +685,13 @@ fn selected<'py>(
     let s = s.get();
     let names = Names::of(py, s)?;
     let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
+    if names.of_none(spool)? {
+        let asked = requested((_attrs, _coords), &kwargs)?;
+        if asked.iter().any(|x| x != "source_path") {
+            let whole = !(samples || relative);
+            return of_no_patches(spool, (_attrs, _coords), whole, &kwargs, asked);
+        }
+    }
     if let Some(found) = super::windows::of(py, &names, (_attrs, _coords), &kwargs)? {
         return super::windows::select(
             spool,

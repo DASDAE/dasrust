@@ -4,9 +4,10 @@ import re
 
 import numpy as np
 import pytest
-from dascore.exceptions import CoordError, InvalidSpoolQueryError
+from dascore.exceptions import CoordError, InvalidSpoolQueryError, ParameterError
 from dascore.units import get_quantity, get_unit
 
+import dasrust
 from boundary import both
 from core.rider_cases import (
     materialize,
@@ -393,6 +394,108 @@ def _chain(dc, spool, steps, show=True):
         if show:
             out.append((len(spool), spool.get_contents()))
     return out, seen(spool)
+
+
+def _windowed(dc):
+    """A spool that windows left no piece of, its rows read."""
+    spool = _spool(dc, {"x": np.arange(6)}).select(x=[[90, 91], [95, 96]])
+    assert len(spool) == 0
+    return spool
+
+
+# Spools that have no patches and can get none.
+WITHOUT_PATCHES = {
+    "made so": lambda dc: dc.spool([]),
+    "chunked": lambda dc: dc.spool([]).chunk(time=1),
+    "joined": lambda dc: dc.spool([]) + dc.spool([]),
+    "windows": _windowed,
+    "with an inventory": lambda dc: dc.spool([]).attach_inventory(
+        dc.examples.inventory_patch_pair()[1]
+    ),
+}
+
+
+@pytest.mark.parametrize("made", WITHOUT_PATCHES)
+class TestNoPatches:
+    """A spool that can have no patches knows no names, so it takes any."""
+
+    @pytest.mark.parametrize("verb", ["select", "unselect"])
+    @pytest.mark.parametrize(
+        "query",
+        [
+            {"station": "a*"},
+            {"time": ("2024-01-01", None), "station": ["a", "b"]},
+            {"x": [[0, 1], [2, 3]]},
+            {"_attrs": {"station": 1}},
+            {"_attrs": "x", "x": 2},
+            {"source_path": "a"},
+        ],
+    )
+    def test_any_name(self, made, verb, query):
+        """The spool given is empty, and takes a name again."""
+
+        def run(dc):
+            spool = getattr(WITHOUT_PATCHES[made](dc), verb)(**query)
+            return len(spool), list(spool), len(spool.select(nope=1))
+
+        # dascore's unselect asks the names the windows were taken of
+        alone = made == "windows" and verb == "unselect"
+        assert (run(dasrust) if alone else both(run).value)[0] == 0
+
+    @pytest.mark.parametrize("flag", ["samples", "relative"])
+    def test_offsets(self, made, flag):
+        """Positions and offsets of any name too, but no explicit ranges."""
+
+        def run(dc, ends):
+            return len(WITHOUT_PATCHES[made](dc).select(x=ends, **{flag: True}))
+
+        assert both(run, (0, 2)).value == 0
+        assert isinstance(both(run, [[0, 1], [2, 3]]).error, ParameterError)
+
+    @pytest.mark.parametrize("verb", ["select", "unselect"])
+    @pytest.mark.parametrize(
+        "query",
+        [
+            {"_attrs": {"x": 1}, "_coords": {"x": (0, 1)}},
+            {"_attrs": {"x": 1}, "x": 2},
+            {"_attrs": "x"},
+        ],
+    )
+    def test_malformed(self, made, verb, query):
+        """A name given twice, or without a value, is refused still."""
+
+        def run(dc):
+            return len(getattr(WITHOUT_PATCHES[made](dc), verb)(**query))
+
+        if made == "windows" and verb == "unselect":
+            with pytest.raises(InvalidSpoolQueryError):
+                run(dasrust)
+        else:
+            assert both(run).error is not None
+
+
+class TestKnownNames:
+    """A folder may get patches, and a selection leaves the names known."""
+
+    @pytest.mark.parametrize("verb", ["select", "unselect"])
+    @pytest.mark.parametrize("made", ["folder", "index", "selected", "selected twice"])
+    def test_unknown_name(self, made, verb, tmp_path):
+        """A name that none states is refused, though no patch is left."""
+
+        def run(dc):
+            if made in ("folder", "index"):
+                folder = tmp_path / dc.__name__
+                folder.mkdir(exist_ok=True)
+                spool = dc.spool(folder).update(progress=None)
+                if made == "index":
+                    spool = dc.spool(index=spool.indexer.index_path)
+            else:
+                spool = _spool(dc, {"x": np.arange(6)}, tag="a").select(tag="b")
+                spool = spool if made == "selected" else spool.select(x=(1, 2))
+            assert len(spool) == 0
+            return len(getattr(spool, verb)(nope="a"))
+
+        assert isinstance(both(run).error, InvalidSpoolQueryError)
 
 
 class TestChained:

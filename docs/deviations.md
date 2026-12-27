@@ -273,7 +273,7 @@ Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_s
 
 ### An empty spool selects as an empty spool
 
-dascore judges the names of a selection by those that the spool's patches hold, so a spool of no patches refuses every name, with the message for a misspelt one (DASDAE/dascore#1862). A loop over days or stations then stops at the first one for which an earlier step left nothing. In the Rust API an empty spool gives an empty spool, whatever is asked of it, and so do a merge and a concatenation of an empty spool, whatever names they group by. A spool with patches refuses a name that none of them holds. The Python package does as dascore does.
+A spool that holds no patches gives an empty spool in the Rust API, whatever is asked of it, and so do a merge and a concatenation of one, whatever names they group by. A loop over days or stations then does not stop at the first one for which an earlier step left nothing. dascore, after 1.0.0b1 (DASDAE/dascore#1999), and the Python package select so from a spool made without patches, or emptied by windows; but one that another selection emptied, or a folder without patches, refuses a name that it does not know, and grouping by an unknown name is refused for all. A spool with patches refuses a name that none of them holds, in both.
 
 Tests: `tests/rust_api/test_spool.py::TestDeviations::test_an_empty_spool_selects_as_an_empty_spool`, and `crates/dasrust/tests/spool.rs::an_empty_spool_selects_and_merges_as_an_empty_spool`.
 
@@ -742,6 +742,12 @@ A range in units keeps the candidates that hold its coordinate without units, an
 Positions follow each count. dascore's `s[0:1]` holds none, `s[[1]]` holds B, `split(size=1)` gives an empty spool before B and C, a mask of two raises ParameterError and one of three holds B and C. dasrust's `s[0:1]` holds B, `s[[1]]` holds C, `split(size=1)` gives B and C, a mask of two holds them and one of three raises ParameterError.
 
 Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_a_range_in_units_drops_rows_without_units`.
+
+### `unselect` of a spool that windows emptied takes any name
+
+A spool emptied by windows (`select(x=[[90, 91]])`) takes any name in `select` in both libraries, and gives an empty spool (DASDAE/dascore#1999). dascore's `unselect` still asks the names of the patches that the windows were taken of, and refuses any other, and those of coordinates; dasrust's gives an empty spool, as both do for `spool([])`.
+
+Test: `tests/core/test_spool_selection.py::TestNoPatches::test_any_name`.
 
 ## Spools
 

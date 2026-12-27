@@ -150,7 +150,8 @@ pub fn cut(
     let mut keep = vec![true; pieces.len()];
     for (d, x) in names.iter().enumerate() {
         let mut asked: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for k in (0..pieces.len()).filter(|&k| pieces[k].cuts[d].is_some()) {
+        // no source is read for a piece that keeps no sample already
+        for k in (0..pieces.len()).filter(|&k| keep[k] && pieces[k].cuts[d].is_some()) {
             asked.entry(pieces[k].row).or_default().push(k);
         }
         for (i, of) in asked {
@@ -437,6 +438,20 @@ mod tests {
 
     fn trimmed(names: &[&str]) -> HashSet<String> {
         names.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn a_piece_that_keeps_no_sample_reads_no_other_dimension() {
+        let (mut rel, mut sources) = row();
+        rel.coords[1].incomplete(&[0]);
+        // between two labels of x, then from one of them
+        for (lo, kept) in [(1.2, 0), (1.0, 1)] {
+            let cuts = vec![num(lo, 1.8), num(2.5, 6.5)];
+            let (window, row) = (0, 0);
+            let pieces = vec![Piece { window, row, cuts }];
+            let cut = made(&rel, &["x", "y"], pieces, &[], &mut sources).unwrap();
+            assert_eq!((cut.pieces.len(), sources.reads.len()), (kept, kept));
+        }
     }
 
     #[test]

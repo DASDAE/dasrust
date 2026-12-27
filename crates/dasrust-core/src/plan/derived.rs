@@ -105,7 +105,10 @@ impl Stated {
         let grid = self.grid.filter(|_| held);
         let float = match (&self.float, &self.lo, &self.hi, &named) {
             (Some((terms, count)), Some(Bound::Num(lo)), Some(Bound::Num(hi)), Some(dtype)) => {
-                terms.between(*count, (*lo, *hi), dtype)
+                match data_id.is_some() && dtype.is_float() {
+                    true => self.float, // its identity is of the whole of it
+                    false => terms.between(*count, (*lo, *hi), dtype),
+                }
             }
             _ => None,
         };

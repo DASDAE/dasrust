@@ -71,7 +71,7 @@ impl Patch {
             });
         let filters = filters.collect::<Result<Vec<_>>>()?;
         let (coords, made) = (self.coords().clone(), dtype_of(self.data().float()?));
-        let call = Call::new("notch_filter", "1.1").given("q", q);
+        let call = Call::new("notch_filter", "1.2").given("q", q);
         let call = (given.into_iter()).fold(call, |call, (dim, at)| call.given(dim, at));
         self.processed(self.attrs(), coords, &call, made, move |data| {
             notched(data, &filters)

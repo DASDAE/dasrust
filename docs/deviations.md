@@ -936,6 +936,12 @@ dascore's `LazyArray` pickles, and is deep-copied, unread, and reads its file wh
 
 Test: `tests/lazy/test_deviations.py::TestPickling::test_pickles_what_dascore_leaves_in_the_file`.
 
+### A spool written as pickle holds its patches
+
+`write(spool, path, "pickle")` of a spool of files writes, in dascore, where the files are, so the pickle cannot be read once they are gone. dasrust writes the patches with their data. (`pickle.dumps(spool)` keeps the paths, as dascore's does.)
+
+Test: `tests/core/test_pickled_spools.py`.
+
 ### dasrust's lazy array is described unread without its pending count
 
 A patch holding dasrust's lazy array unread, where dascore's patch holds dascore's lazy array (built from a recipe or a source, or set to `lazy`), prints `not read yet` where dascore's prints `not read yet; N operations pending`. dascore states the count only for an array whose namespace names its lazy backend (`dascore.utils._display.lazy_to_text`, through `backend_name`). dasrust's array names numpy's namespace, because its kernels are looked up under that name, and it holds no chain: windows, transposes and squeezes compose on its recipe. So where dascore's states one operation pending after a `select`, dasrust's has none to state. The rest of the text is dascore's, and neither reads anything.

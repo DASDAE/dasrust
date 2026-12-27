@@ -90,6 +90,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - The coordinate of an uneven clock is made faster, in the Rust API too: the check for an even step ends where the times leave it, mostly at the first ones. A million uneven times take 2 ms where they took 30 to 42. With them in a DASDAE file, along the time or as a second clock, a short window is read in 5 to 10 ms where it took 64 to 89, and `update_coords` with them takes 14 ms where it took 127. A million even times take 12 ms where they took 29.
 - Patterns in a list select, as in DASCore after 1.0.0b1 (DASDAE/dascore#1950): `select(station=["A*", "C"])` keeps every label that an item equals or matches, on patches and on spools, of coordinates and of attrs. It took the items for labels, so `["A*"]` found nothing. A set of labels selects as a list does, where it was refused.
 - A spool refuses a range of numbers on a coordinate that every patch holds as text, `select(station=(0, 5))`, when it selects, as in DASCore (DASDAE/dascore#1950). It gave a spool without patches.
+- A spool written with `write(spool, path, "pickle")` can be read back (#142).
 - The patches that `chunk`, `cut` and `concatenate` make of files are named by their content (`get_patch_name`), as in DASCore after 1.0.0b1 (DASDAE/dascore#1966). Every window of one file had that file's name, so that patches written to files of their default names took each other's place.
 
 ### Rust API

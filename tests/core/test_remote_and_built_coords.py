@@ -117,6 +117,7 @@ class TestRemoteFile:
     def remote(self):
         """A DASDAE file and a folder of text on fsspec's memory filesystem."""
         path = UPath("memory://dasrust_h1b/remote/example.h5")
+        path.unlink(missing_ok=True)  # another test's
         dasrust.write(dasrust.get_example_patch(), path, "dasdae")
         (UPath("memory://dasrust_h1b/folder") / "file.txt").write_text("x")
         return path
@@ -165,6 +166,7 @@ class TestDurationBounds:
             patch = dc.Patch(data=np.arange(5.0), coords={"time": time}, dims=("time",))
             path = tmp_path / dc.__name__
             path.mkdir(exist_ok=True)
+            (path / "p.h5").unlink(missing_ok=True)  # of an earlier run
             patch.io.write(path / "p.h5", "DASDAE")
             spools = (dc.spool([patch]), dc.spool(path).update())
             return [

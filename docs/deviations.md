@@ -746,12 +746,6 @@ Where some patches of a spool hold a coordinate as numbers and others hold it as
 
 Test: `tests/core/test_deviations.py::TestSpoolSelection::test_times_stay_times_beside_numbers`.
 
-### A plan row's sample range at an integer dtype's edge restates
-
-A sample range on a plan's rows is restated as values on the row's untrimmed coordinate. Where that coordinate's last label is its dtype's largest, dascore rebuilds it with a stop one step past, which wraps, and raises `CoordError` ("Sign of step must match sign of stop - start"); dasrust rebuilds it without the overflow and selects the samples.
-
-Test: `tests/core/test_deviations.py::TestPlanSamples`.
-
 ### Positions are of the rows a selection keeps
 
 A value range after a sample range, or one landing in a hole between a coordinate's runs, drops rows the candidates keep, and both libraries' `len` and iteration leave them out. So does a range in units over rows holding its coordinate without units, which dascore counts as the next entry says. dascore 1.0.0b1's slices, integer arrays, boolean masks and `split` still count the dropped rows, taking positions from its index's candidates (`PatchCatalog.ordered_rows`): of patches A, B and C with B dropped, `s[1:2]` and `s[[1]]` hold none, `split(size=1)` gives an empty spool between A and C, and a mask of two raises IndexError (DASDAE/dascore#1832). dasrust's positions are of the rows `len` counts (decided 2026-12-19), so `s[1:2]` and `s[[1]]` hold C.
@@ -796,9 +790,15 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_over_kinds`.
 
 ### Positions counted on a filled spool cut it once
 
-A selection by samples of a filled spool, and then windows, loses samples in dascore, which cuts by the positions twice: `fill_gaps(x=None, fill_value=-1).select(x=(1, -1), samples=True)` of a patch of eight samples holds six, and its `cut(x=[[0, 9]])` or `select(x=[[0, 9]])` four. dasrust's hold the six.
+A selection by samples of a filled spool, and then windows, loses samples in dascore where samples were filled, as it cuts by the positions twice: `fill_gaps(x=None, fill_value=-1).select(x=(1, -1), samples=True)` of samples 0 to 3 and 6 to 9 holds eight, and its `cut(x=[[0, 9]])` or `select(x=[[0, 9]])` six (DASDAE/dascore#1923). dasrust's hold the eight.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_windows_after_positions_of_a_fill`.
+
+### A patch of one sample in a filled spool states its riders
+
+dascore's contents of a filled spool count no sample of a patch that holds one, as it states no step. A coordinate along the filled dimension is then stated as of unknown range where the patch stands alone, and is left out, as one the fill dropped, where it is text or whole numbers, though the patch holds it. dasrust counts the sample and states the coordinate.
+
+Test: `tests/core/test_deviations.py::TestPlanContents::test_a_patch_of_one_sample_of_a_fill`.
 
 ### Explicit windows' pieces are planned once
 
@@ -846,18 +846,6 @@ Tests: `tests/core/test_xarray_and_indexer.py::TestSpoolToXarray::test_memory` (
 
 Test: `tests/core/test_chunk_plan.py::TestEdges::test_public_columns`.
 
-### A rider a drop removed leaves nothing in the contents
-
-Patches merged with `conflict="drop"` whose rider differs (two time halves of the example patch, `lat` on `distance` of other values in each) hold no `lat` in either. dascore's contents of them keep `lat_step`, the first patch's step, or, where the riders differ only between equal ends, `lat_min` and `lat_max`, as attributes: loading such a patch warns that they collide with the contents' columns. So the contents describe a coordinate no patch holds. dasrust's state no `lat` column.
-
-Test: `tests/core/test_deviations.py::TestPlanContents::test_a_dropped_rider_leaves_nothing`.
-
-### A cut that reaches a patch's first run leaves out its other runs
-
-A cut (`Spool.cut`) parts patches where a dimension has a hole, as channels 0 to 2 and 10 to 12 with a step of 1 do. Where its windows reach only the first of two runs (`cut(channel=[[0, 2]])`), dascore's patches still hold all six channels, though the contents state 0 to 2, unless the cut joins its pieces along that dimension first, as it does where the patches start in more places there than along any other. dasrust's patches hold the three channels the window asks for.
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_cut_of_a_first_run`.
-
 ### Every output of a chunk along float labels keeps its grid
 
 A chunk along a dimension of evenly spaced floats states each output's own part of the grid, which tells labels that differ in their last digits. Where one output has no step, dascore's others lose theirs, and a later plan compares them by their ends and step alone. So whether it joins two patches may depend on a third one: with it `chunk(channel=None).chunk(time=None)` joins them in dascore, and without it not. dasrust's outputs keep their grids, and those two stay apart in both cases. The generated cases of `tests/core/cut_cases.py` make no second plan after such a chunk.
@@ -869,18 +857,6 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_chunk_beside_an_
 A selection on a second coordinate can leave a stretch of a patch (`select(quality=(1, 1))`). Where the step is no whole number of nanoseconds, as at 300 Hz, dascore counts the stretch's labels from its own first one, but by the rounding of the patch's first, so that some lie a nanosecond off. A range of one sample of the merged stretch (`chunk(time=None).select(time=(t, t))`) is then taken for empty when it is planned again, by `chunk` or `cut`, at every third label. dasrust finds each.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_one_sample_of_what_a_flag_kept`.
-
-### A cut of thinned samples ends at the samples it holds
-
-A selection on a second coordinate can leave every third sample of a patch (`select(flag=(0, 0))`). Merged and then cut (`chunk(distance=None).cut(distance=[[5, 19]])`), such samples at 6, 9, … 18 m state the window's ends in dascore's contents, 5 to 19 m, though the patch holds no sample there. Where the cut joins patches, dascore spreads labels that are no whole numbers between those ends too: 5, 8.5, 12, 15.5, 19 m. dasrust's contents state the first and the last sample held, and its labels stay as they are.
-
-Test: `tests/core/test_deviations.py::TestPlanContents::test_a_cut_of_thinned_samples`.
-
-### A duration attr the merged patches keep is in their contents
-
-Patches sharing an attr of a duration (`span=np.timedelta64(1, "s")`) merge with it in both, and a spool of them states it in its contents; dascore's contents of the chunked spool leave its column out, so a `select(span=...)` there is refused as naming no attribute. dasrust's contents state it, as they do before the chunk.
-
-Test: `tests/core/test_deviations.py::TestPlanContents::test_a_shared_duration_attr_is_stated`.
 
 ### A member made from its index row does not repeat a dropped value's warning
 

@@ -208,6 +208,45 @@ class TestAfterAFill:
             assert ends == [riders(3), riders(8)]
 
 
+class TestCuts:
+    """A cut states and holds the samples in its windows."""
+
+    @pytest.mark.parametrize("window", [(0, 2), (-1, 20)])
+    def test_beside_a_hole(self, spool_of, window):
+        """Channels before a hole load without those behind it."""
+        channel = np.array([0.0, 1, 2, 10, 11, 12])
+
+        def cut(dc):
+            patches = [
+                dascore.Patch(
+                    np.arange(24.0).reshape(6, 4) + 100 * k,
+                    coords={"channel": channel, "time": np.arange(4.0) + 4 * k},
+                    dims=("channel", "time"),
+                )
+                for k in range(2)
+            ]
+            return _seen(spool_of(dc, patches).cut(channel=[window]))
+
+        whole = window[1] > 2
+        assert both(cut).value[1][0].shape == (6 if whole else 3, 8)
+
+    @pytest.mark.parametrize("patches", [1, 2])
+    def test_thinned_samples(self, spool_of, patches):
+        """A cut of every third sample ends at the samples it holds."""
+
+        def cut(dc):
+            parts = [
+                _line(dascore, x, flag=x % 3)
+                for x in np.split(np.arange(30.0), patches)
+            ]
+            merged = spool_of(dc, parts).select(flag=(0, 0)).chunk(x=None)
+            return _seen(merged.cut(x=[[5, 19]]))
+
+        rows, (patch,) = both(cut).value
+        assert patch.get_array("x").tolist() == [6, 9, 12, 15, 18]
+        assert rows[["x_min", "x_max"]].values.tolist() == [[6, 18]]
+
+
 class TestOneSamplePastAnOverlap:
     """The one sample a patch adds past an overlap is kept (float labels)."""
 

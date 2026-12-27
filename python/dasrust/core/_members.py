@@ -86,7 +86,7 @@ def finished_coords(coords, dim, row, grid, name):
     """
     coords = on_stretch_grid(coords, dim, row)
     current = coords.coord_map.get(dim)
-    if grid is not None and current is not None and not grid == current:
+    if grid is not None and current is not None and len(grid) != len(current):
         riding = [
             name for name, dims in coords.dim_map.items() if name != dim and dim in dims
         ]

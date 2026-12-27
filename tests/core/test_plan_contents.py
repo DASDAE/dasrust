@@ -180,6 +180,18 @@ class TestAfterAFill:
 
         assert both(loaded).value[0] == (("depth",) if gap else ())
 
+    @pytest.mark.parametrize("unit", ["ms", "us", "ns"])
+    def test_turned_times(self, spool_of, unit):
+        """A snap turns a rider along times that a fill left as they were."""
+
+        def turned(dc):
+            x = np.datetime64("2024-01-01", unit) + np.arange(4)
+            spool = spool_of(dc, [_line(dascore, x, depth=[7.0, 9, 11, 13])])
+            return _seen(spool.fill_gaps(x=None).snap_coords("x", reverse=True))
+
+        rows, (patch,) = both(turned).value
+        assert rows["depth_step"].tolist() == [patch.get_coord("depth").step] == [-2]
+
     @pytest.mark.parametrize("gap", [0, 2])
     @pytest.mark.parametrize("riders", [float, str])
     def test_a_patch_of_one_sample(self, spool_of, riders, gap):

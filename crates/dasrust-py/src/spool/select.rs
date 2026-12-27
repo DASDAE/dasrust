@@ -88,6 +88,17 @@ impl Names {
         held.peek().is_some() && held.all(|c| &*c.kind == "str")
     }
 
+    /// Whether a coordinate is held as durations alone; None where text or
+    /// both kinds are held, or nothing.
+    fn durations(&self, name: &str) -> Option<bool> {
+        let mut held = self.meta.coords.iter().filter(|c| &*c.name == name);
+        let is = |c: &CoordMeta| {
+            (&*c.kind != "str").then(|| &*c.kind == "time" && c.relative == Some(true))
+        };
+        let first = is(held.next()?)?;
+        held.all(|c| is(c) == Some(first)).then_some(first)
+    }
+
     /// The names, with the attrs an inventory could state besides.
     pub(super) fn widened(&self, selectable: &Bound<'_, PyAny>) -> PyResult<Names> {
         let mut attrs = self.attrs.clone();
@@ -341,17 +352,49 @@ fn stored_units(py: Python<'_>, names: &Names, name: &str) -> PyResult<Vec<Optio
     Ok(out)
 }
 
+/// A bound that must be readable as a date (`to_datetime64`).
+fn dated(bound: &Bound<'_, PyAny>) -> PyResult<()> {
+    python!(bound.py(), "dascore", "to_datetime64")?.call1((bound,))?;
+    Ok(())
+}
+
+/// The text among a range's bounds must tell dates.
+fn dated_texts(range: &Bound<'_, PyAny>) -> PyResult<()> {
+    for bound in range.try_iter()? {
+        let bound = bound?;
+        if bound.is_instance_of::<PyString>() {
+            dated(&bound)?;
+        }
+    }
+    Ok(())
+}
+
+/// A selector as the coordinate's kinds read it: on durations alone,
+/// numbers, text and time quantities are durations; on dates and numbers
+/// alone, text that tells no date is refused.
+fn as_held<'py>(
+    names: &Names,
+    name: &str,
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if is_range(value)? {
+        match names.durations(name) {
+            Some(true) => return as_durations(value),
+            Some(false) => dated_texts(value)?,
+            None => {}
+        }
+    }
+    Ok(value.clone())
+}
+
+/// A selector as a range; `read` is `value` as `as_held` gives it.
 fn coord_range(
     py: Python<'_>,
     names: &Names,
     name: &str,
-    value: &Bound<'_, PyAny>,
+    (value, read): (&Bound<'_, PyAny>, &Bound<'_, PyAny>),
 ) -> PyResult<Range> {
     let held = || names.meta.coords.iter().filter(|c| &*c.name == name);
-    // On durations alone, numbers, text and time quantities are durations.
-    let any = held().next().is_some();
-    let is_duration = |c: &CoordMeta| &*c.kind == "time" && c.relative == Some(true);
-    let durations = any && held().all(is_duration);
     let mut kinds: Vec<Kind> = vec![];
     for kind in held().filter_map(|c| Kind::parse(&c.kind)) {
         if !kinds.contains(&kind) {
@@ -366,33 +409,22 @@ fn coord_range(
     if timed && !kinds.contains(&Kind::Num) {
         kinds.push(Kind::Num);
     }
-    let dated = |bound: &Bound<'_, PyAny>| -> PyResult<()> {
-        python!(py, "dascore", "to_datetime64")?.call1((bound,))?;
-        Ok(())
-    };
-    let texts = || -> PyResult<()> {
+    let bounds = range_bounds(read, &kinds, Target::Own)?;
+    // `time` takes dates where durations are held beside others too
+    let mixed = name == "time" && held().next().is_some() && names.durations(name) != Some(true);
+    if mixed && bounds.kind == Kind::Str && !kinds.contains(&Kind::Str) {
+        dated_texts(value)?;
+    }
+    // a span on dates or numbers needs `relative`, which dascore says of
+    // `time` alone
+    let spans = held().any(|c| &*c.kind == "time" && c.relative == Some(true));
+    if mixed && !spans && bounds.kind == Kind::Dur {
         for bound in value.try_iter()? {
             let bound = bound?;
-            if bound.is_instance_of::<PyString>() {
+            if !bound.hasattr("units")? {
                 dated(&bound)?;
             }
         }
-        Ok(())
-    };
-    // text on dates and numbers alone must tell a date, before all else
-    let plain = any && held().all(|c| &*c.kind != "str" && !is_duration(c));
-    if plain && is_range(value)? {
-        texts()?;
-    }
-    let read = match durations && is_range(value)? {
-        true => as_durations(value)?,
-        false => value.clone(),
-    };
-    let bounds = range_bounds(&read, &kinds, Target::Own)?;
-    // `time` takes dates where durations are held beside others too
-    let mixed = any && name == "time" && !durations;
-    if mixed && bounds.kind == Kind::Str && !kinds.contains(&Kind::Str) {
-        texts()?;
     }
     let family = match bounds.kind {
         // dascore's clause builder has no column for booleans
@@ -449,7 +481,6 @@ fn coord_range(
         let msg = format!("Coordinate '{name}' has no units compatible with '{first}'.");
         return Err(dascore(py, "UnitError", msg));
     }
-    // a span on dates needs `relative`, which dascore says of `time` alone
     if mixed && timed && !held().any(|c| &*c.kind == "num") {
         for bound in value.try_iter()? {
             let bound = bound?;
@@ -719,7 +750,8 @@ fn selected<'py>(
                 stated.set_item(&k, v)?;
                 continue;
             }
-            let range = match coord_range(py, &names, &name, &v) {
+            let read = as_held(&names, &name, &v)?;
+            let range = match coord_range(py, &names, &name, (&v, &read)) {
                 Ok(r) => r,
                 Err(e) => {
                     failed.get_or_insert(e);
@@ -856,6 +888,11 @@ fn relative_sel(
     let ends: Vec<Bound<'_, PyAny>> = value.try_iter()?.collect::<PyResult<_>>()?;
     if ends.len() != 2 {
         return Ok(Sel::Opaque);
+    }
+    // text is an offset on times; a member of numbers refuses it as it loads
+    let held = || names.meta.coords.iter().filter(|c| &*c.name == name);
+    if held().any(|c| &*c.kind != "time") && ends.iter().any(|x| x.is_instance_of::<PyString>()) {
+        return Ok(Sel::Relative(Rel::Unresolved, Rel::Unresolved));
     }
     let stored = stored_units(py, names, name)?;
     Ok(Sel::Relative(

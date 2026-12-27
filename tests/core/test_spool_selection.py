@@ -210,13 +210,19 @@ class TestCounterpart:
     @pytest.mark.parametrize("name", ["time", "origin"])
     @pytest.mark.parametrize("kind", ["M8[ns]", "m8[ns]", "f8"])
     def test_text_that_tells_no_time(self, kind, name, ends):
-        """Text that cannot be read as one is refused as a range of times."""
+        """Text that cannot be read as one is refused as a range of times, by
+        the selection itself.
+        """
+        read = set()
 
         def run(dc):
             labels = {name: np.arange(6).astype(kind)}
-            return seen(_spool(dc, labels, dims=(name,)).select(**{name: ends}))
+            spool = _spool(dc, labels, dims=(name,)).select(**{name: ends})
+            read.add(dc.__name__)
+            return seen(spool)
 
         assert both(run).error is not None or (name, kind) == ("origin", "m8[ns]")
+        assert len(read) in ((0, 2) if kind == "m8[ns]" else (0,))
 
     @pytest.mark.parametrize("name", ["time", "origin"])
     @pytest.mark.parametrize("other", [None, "m8[ns]", "f8"])
@@ -226,6 +232,7 @@ class TestCounterpart:
     )
     def test_no_dates(self, name, other, ends):
         """Neither text that tells no date nor a span of seconds is one."""
+        read = set()
 
         def run(dc):
             kinds = ["M8[ns]", other] if other else ["M8[ns]"]
@@ -233,9 +240,47 @@ class TestCounterpart:
                 _spool(dc, {name: np.arange(4).astype(x)}, (name,)) for x in kinds
             ]
             spool = spools[0] + spools[1] if other else spools[0]
-            return len(spool.select(**{name: ends}))
+            spool = spool.select(**{name: ends})
+            read.add(dc.__name__)
+            return len(spool)
 
         both(run)
+        assert len(read) != 1, "one library refuses where the other reads"
+
+    @pytest.mark.parametrize("held", ["dates", "numbers", "both"])
+    @pytest.mark.parametrize(
+        "ends",
+        [
+            (np.timedelta64(2, "s"), None),
+            (None, np.timedelta64(2, "D")),
+            (np.timedelta64(1500, "ms"), np.timedelta64(2, "s")),
+        ],
+    )
+    def test_a_span_without_relative(self, ends, held):
+        """A forgotten `relative=True` is an error, not an empty spool."""
+
+        def run(dc):
+            days = np.datetime64("2024-01-01", "ns") + np.arange(4) * 86_400 * 10**9
+            dates = _spool(dc, {"time": days}, ("time",))
+            numbers = _spool(dc, {"time": np.arange(4.0)}, ("time",))
+            spool = {"dates": dates, "numbers": numbers, "both": dates + numbers}[held]
+            return len(spool.select(time=ends))
+
+        assert isinstance(both(run).error, TypeError)
+
+    @pytest.mark.parametrize("ends", [("2 s", None), (None, "-1 s"), ("bob", None)])
+    @pytest.mark.parametrize("kind", ["i8", "f8"])
+    def test_an_offset_by_text_on_numbers(self, kind, ends):
+        """The patch is counted, and refuses the text as it loads."""
+
+        def run(dc):
+            spool = _spool(dc, {"x": np.arange(6).astype(kind)})
+            spool = spool.select(x=ends, relative=True)
+            with pytest.raises(TypeError):
+                list(spool)
+            return len(spool)
+
+        assert both(run).value == 1
 
     @pytest.mark.parametrize("labels", [np.array([]), np.full(3, np.nan)])
     @pytest.mark.parametrize("start", ["noon", np.datetime64("3000-01-01"), 1.0])

@@ -22,10 +22,10 @@ use crate::errors::Raised;
 pub fn names_labels(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     let py = value.py();
     let text = |x: &Bound<'_, PyAny>| x.is_instance_of::<PyString>();
-    if text(value) || value.is_instance(&*python!(py, "re", "Pattern")?)? {
+    if text(value) || value.is_instance(python!(py, "re", "Pattern")?)? {
         return Ok(true);
     }
-    let array = value.is_instance(&*python!(py, "numpy", "ndarray")?)?
+    let array = value.is_instance(python!(py, "numpy", "ndarray")?)?
         && value.getattr("ndim")?.extract::<usize>()? == 1;
     let items = match array {
         true => value.call_method0("tolist")?,

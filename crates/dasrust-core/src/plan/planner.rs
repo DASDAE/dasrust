@@ -57,7 +57,7 @@ pub struct Rows<T> {
     /// row states it in the source's units.
     pub recorded: Vec<Option<(FloatGrid, DType)>>,
     /// The labels read for a row stating no step (`with_labels`).
-    pub labels: Vec<Option<super::labels::Held<T>>>,
+    pub labels: super::labels::Labels<T>,
 }
 
 /// How the labels are counted.

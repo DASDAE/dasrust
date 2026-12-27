@@ -46,6 +46,9 @@ pub struct Held<T> {
     pub dtype: DType,
 }
 
+/// Items' labels, where they were read.
+pub type Labels<T> = Vec<Option<Held<T>>>;
+
 /// A label in the frame's numbers: ticks for times (and counted integers),
 /// a float else.
 fn frame_number<T: Label>(x: Num) -> Option<T> {
@@ -68,7 +71,7 @@ pub fn narrowed<T: Label>(
     read: &Read,
     labels: &HashMap<usize, Column>,
     units: &mut dyn Units,
-) -> Result<(Vec<Item>, Vec<Option<Held<T>>>)> {
+) -> Result<(Vec<Item>, Labels<T>)> {
     let mut out = (vec![], vec![]);
     for item in items {
         let found = labels.get(&item.pos).filter(|_| item.env.step.is_nan());

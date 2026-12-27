@@ -54,6 +54,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - A single long channel (65,536 samples or more) is filtered, integrated and detrended in the thread that asks, which waited for one of the engine's threads to wake. For 100,000 float64 samples after a pause, in the Rust API, `pass_filter` takes 1.2 ms where it took 1.5, and `integrate` 0.30 where it took 0.43.
 - On `lazy[dasrust]`, the patches of a spool of files, `pass_filter`, `detrend`, `taper`, `decimate`, `normalize` and other common steps on whole numbers, as most miniSEED files hold, wait until the data are asked for, as those on floats do. They read and computed at the call (#72). `docs/deviations.md` says which wait.
 - A MiniSEED file that is gone since its folder was indexed raises `FileNotFoundError` with its path.
+- The coordinate of an uneven clock is made faster, in the Rust API too: the check for an even step ends where the times leave it, mostly at the first ones. A million uneven times take 2 ms where they took 30 to 42. With them in a DASDAE file, along the time or as a second clock, a short window is read in 5 to 10 ms where it took 64 to 89, and `update_coords` with them takes 14 ms where it took 127. A million even times take 12 ms where they took 29.
 
 ### Rust API
 

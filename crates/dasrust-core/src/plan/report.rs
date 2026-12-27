@@ -4,7 +4,7 @@
 //! gap is each seam that opens a stretch.
 
 use super::along::{self, Item, Origin, Read, Units};
-use super::cells::{Key, cell_codes_of, ngroup, structure, values};
+use super::cells::{Key, cell_codes_of, group_codes, values};
 use super::cut::holds_text;
 use super::framing;
 use super::seams::{GAP, SeamInput, Tolerance, seams};
@@ -247,16 +247,13 @@ pub fn cell_labels<T: Label>(
 ) -> Vec<i64> {
     let positions: Vec<usize> = items.iter().map(|x| x.pos).collect();
     let group_values: Vec<Vec<Key>> = group.iter().map(|g| values(rel, g, false)).collect();
-    let kinds: Vec<Vec<Key>> = positions
-        .iter()
-        .map(|&i| group_values.iter().map(|v| v[i].clone()).collect())
-        .collect();
-    let kind = ngroup(&kinds);
-    let mut keys = structure(rel, read, &positions);
-    for (k, key) in keys.iter_mut().enumerate() {
-        key.insert(0, Key::Ticks(kind[k], false));
-    }
-    let base = ngroup(&keys);
+    let base = group_codes(
+        rel,
+        &read.name,
+        &positions,
+        &group_values,
+        Some(&read.units),
+    );
     let step: Vec<f64> = items.iter().map(|x| to_float(read, x.env.step)).collect();
     let start: Vec<T> = items.iter().map(|x| along::ends::<T>(&x.env).0).collect();
     let stop: Vec<T> = items.iter().map(|x| along::ends::<T>(&x.env).1).collect();
@@ -358,7 +355,7 @@ pub fn report(
         )));
     }
     let usable = (raise, "dimension", "gap reporting");
-    let (read, parts) = framing::by_kind(rel, &present, along, units, usable)?;
+    let (read, parts) = framing::by_kind(rel, &present, along, &group, units, usable)?;
     // each kind's rows report as a spool of their own
     let mut passes = vec![];
     for part in parts {

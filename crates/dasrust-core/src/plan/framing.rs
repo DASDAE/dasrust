@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 
 use super::along::{self, Origin, Read, Units};
-use super::kinds;
+use super::{cells, kinds};
 use crate::error::{Error, Kind, Result};
 use crate::relation::Relation;
 use crate::values::text::py_repr;
@@ -19,19 +19,25 @@ pub fn present(rel: &Relation) -> Vec<usize> {
         .collect()
 }
 
-/// The `present` rows read along `name`, and those usable split by kind:
-/// `label` and `operation` name the dimension and the verb where a row
-/// lacks it.
+/// The `present` rows read along `name`, and those usable split by kind, a
+/// row stating none with its `group`'s: `label` and `operation` name the
+/// dimension and the verb where a row lacks it.
 pub fn by_kind(
     rel: &Relation,
     present: &[usize],
     (name, origins): (&str, &[Origin]),
+    group: &[String],
     units: &mut dyn Units,
     (raise, label, operation): (bool, &str, &str),
 ) -> Result<(Read, Vec<Vec<usize>>)> {
     let read = along::prepared(rel, name, origins, units, present)?;
     let rows = along::usable(rel, &read, present, raise, label, operation)?;
-    Ok((read, kinds::parts(rel, &rows)))
+    let codes = || {
+        let group: Vec<_> = group.iter().map(|g| cells::values(rel, g, false)).collect();
+        cells::group_codes(rel, name, &rows, &group, Some(&read.units))
+    };
+    let parts = kinds::parts(rel, &rows, codes);
+    Ok((read, parts))
 }
 
 /// A kind's rows read along `name`: the whole read, unless it leaves the

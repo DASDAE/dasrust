@@ -152,7 +152,7 @@ pub fn plan(
     let policed = police::policed(columns, name);
     let along = (name, args.origins);
     let usable = (args.raise_missing, "chunk dimension", "chunking");
-    let (read, parts) = framing::by_kind(rel, &present, along, host, usable)?;
+    let (read, parts) = framing::by_kind(rel, &present, along, &group, host, usable)?;
     let mut at = Planning {
         group: &group,
         policed: &policed,

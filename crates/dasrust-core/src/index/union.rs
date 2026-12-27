@@ -252,9 +252,9 @@ fn coords_of(parts: &[Part<'_>], origins: &[Origin], remap: &[Vec<u32>]) -> Vec<
                 dtype: strs(|c| &c.dtype),
                 units: strs(|c| &c.units),
                 len: ints(|c| &c.len),
-                exact: BooleanArray::from_iter(
-                    held.iter().map(|h| h.map(|(c, i, _)| c.exact.value(i))),
-                ),
+                complete: (held.iter())
+                    .map(|h| h.map(|(c, i, _)| c.complete.value(i)))
+                    .collect(),
                 lo: bounds(|c| &c.lo),
                 hi: bounds(|c| &c.hi),
                 step: bounds(|c| &c.step),

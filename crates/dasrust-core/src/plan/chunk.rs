@@ -511,10 +511,11 @@ fn plan_as<T: Label>(
             modified: planned.m_modified[m],
             units: units_of(planned.m_part[m]),
             segment: items[k].segment.then(|| match items[k].source {
-                Some(e) => Origin::Label(match e.ticks {
-                    Some((lo, _, _)) => Bound::Ticks(lo),
-                    None => Bound::Num(e.lo),
-                }),
+                Some(e) => {
+                    let ticks = e.ticks.map(|(lo, _, _)| Bound::Ticks(lo));
+                    let first = ticks.unwrap_or(Bound::Num(e.lo));
+                    Origin::Label(first, read.grid[items[k].pos])
+                }
                 None => Origin::Unplaced,
             }),
             record: Some(Record {

@@ -18,7 +18,7 @@ use crate::coords::float_grid::Linspace;
 use crate::plan::along::Origin;
 use crate::plan::output::{Conflict, Member, Mode, Stretch};
 use crate::relation::codec::{self, Malformed, R, Read, W};
-use crate::relation::defs::Bound;
+use crate::relation::defs::{Bound, Terms};
 use crate::relation::{Family, Relation};
 use crate::values::Erased;
 use crate::values::exact::gcd;
@@ -275,9 +275,12 @@ fn put_origin(w: &mut W, o: Option<&Origin>) {
         None => w.u8(0),
         Some(Origin::Unplaced) => w.u8(1),
         Some(Origin::Source) => w.u8(2),
-        Some(Origin::Label(b)) => {
+        Some(Origin::Label(first, grid)) => {
             w.u8(3);
-            w.bound(&Some(b.clone()));
+            w.bound(&Some(first.clone()));
+            // none as terms that state none
+            let terms = grid.map_or([0, 1, 0, 0], |g| [g.num, g.den, g.phase, g.count]);
+            terms.into_iter().for_each(|x| w.i64(x));
         }
     }
 }
@@ -288,7 +291,14 @@ fn origin(r: &mut R<'_>) -> Read<Option<Origin>> {
         0 => None,
         1 => Some(Origin::Unplaced),
         2 => Some(Origin::Source),
-        3 => Some(Origin::Label(r.bound()?.ok_or(Malformed)?)),
+        3 => {
+            let first = r.bound()?.ok_or(Malformed)?;
+            let (num, den, phase, count) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?);
+            if den < 1 {
+                return Err(Malformed);
+            }
+            Some(Origin::Label(first, Terms::stated(num, den, phase, count)))
+        }
         _ => return Err(Malformed),
     })
 }
@@ -513,7 +523,7 @@ mod tests {
             step: Some(Bound::Num(1.0)),
             modified,
             units: Some(Arc::from("m")),
-            segment: modified.then_some(Origin::Label(Bound::Num(lo))),
+            segment: modified.then_some(Origin::Label(Bound::Num(lo), None)),
             record: None,
         }
     }
@@ -527,7 +537,10 @@ mod tests {
             dim: "distance".into(),
             raw: false,
             ranged: Some(vec![true, false]),
-            origins: vec![Origin::Unplaced, Origin::Label(Bound::Num(0.5))],
+            origins: vec![
+                Origin::Unplaced,
+                Origin::Label(Bound::Num(0.5), Terms::stated(10, 3, 1, 26)),
+            ],
             restated: vec![false, false],
             stretches: vec![
                 Some(Stretch::Exact {
@@ -693,8 +706,13 @@ mod tests {
         };
         assert_eq!(segments(&back), segments(&plan));
         assert!(Planned::decode(&plan.encode()[..20]).is_err());
-        let broken: [fn(&mut Planned); 5] = [
+        let broken: [fn(&mut Planned); 6] = [
             |p| p.origins.truncate(1),
+            |p| {
+                if let Origin::Label(_, Some(grid)) = &mut p.origins[1] {
+                    grid.den = 0;
+                }
+            },
             |p| p.members[0][0].row = 2,
             |p| p.stretches.truncate(1),
             |p| {

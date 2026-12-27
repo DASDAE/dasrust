@@ -909,6 +909,26 @@ class TestPlanAccidents:
         assert merged(dasrust) == [(6, 4)] * len(channels)
         assert merged(dascore) == ([(6, 8), (6, 4)] if beside else [(6, 4)] * 2)
 
+    def test_one_sample_of_what_a_flag_kept(self):
+        """
+        A range of one sample, planned again: dascore counts the stretch's
+        labels from its own first, by the file's fraction of a tick.
+        """
+        start = np.datetime64("2024-01-01", "ns")
+
+        def found(dc):
+            time = dc.get_coord(start=start, step=Fraction(1, 300), shape=(30,))
+            flag = np.arange(30) > 3
+            coords = {"time": time, "flag": ("time", flag * 1)}
+            patch = dc.Patch(np.arange(30), coords=coords, dims=("time",))
+            kept = dc.spool(patch).select(flag=(1, 1)).chunk(time=None)
+            labels = enumerate(time.values[flag], start=4)
+            ranges = {k: kept.select(time=(x, x)) for k, x in labels}
+            return [k for k, one in ranges.items() if len(one.chunk(time=None))]
+
+        assert found(dasrust) == list(range(4, 30))
+        assert found(dascore) == [k for k in range(4, 30) if k % 3]
+
 
 class TestPlanSamples:
     """A plan row's sample range restated on its untrimmed coordinate."""
@@ -1389,6 +1409,28 @@ class TestPlanContents:
             return contents["span"].tolist() if "span" in contents else None
 
         assert [stated(dc) for dc in (dascore, dasrust)] == [None, [span]]
+
+    @pytest.mark.parametrize("patches", [1, 2])
+    def test_a_cut_of_thinned_samples(self, patches):
+        """
+        A cut of every third sample: dascore's contents state the window, and
+        the labels of patches it joins are spread between its ends.
+        """
+
+        def cut(dc):
+            parts = [
+                dc.Patch(x, coords={"x": x, "flag": ("x", x % 3)}, dims=("x",))
+                for x in np.split(np.arange(30.0), patches)
+            ]
+            merged = dc.spool(parts).select(flag=(0, 0)).chunk(x=None)
+            out = merged.cut(x=[[5, 19]])
+            ends = out.get_contents()[["x_min", "x_max"]].values.tolist()
+            return ends, out[0].get_array("x").tolist(), out[0].data.tolist()
+
+        held = [6, 9, 12, 15, 18]
+        spread = [5, 8.5, 12, 15.5, 19]
+        assert cut(dasrust) == ([[6, 18]], held, held)
+        assert cut(dascore) == ([[5, 19]], held if patches == 1 else spread, held)
 
     def test_windows_after_an_uneven_run(self):
         """

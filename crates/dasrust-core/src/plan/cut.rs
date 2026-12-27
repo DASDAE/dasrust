@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use arrow_array::{Array, Float64Array, StringArray};
 
-use crate::plan::along;
+use crate::plan::along::{self, Origin};
 use crate::plan::cells::{Key, envelope_values};
 use crate::plan::output::{Member, Output, Plan};
 use crate::plan::windows::{Piece, envelope, narrowed};
@@ -77,14 +77,13 @@ pub fn shared(keys: &[Vec<Key>]) -> Vec<bool> {
 }
 
 /// One run of a row a hole cuts it at: its first and last labels inside
-/// the row's envelope, its step, and the label its samples count from,
-/// where one is known (`along::first`).
+/// the row's envelope, its step, and where its samples count from.
 #[derive(Clone, Debug)]
 pub struct Segment {
     pub lo: Bound,
     pub hi: Bound,
     pub step: Option<Bound>,
-    pub first: Option<Bound>,
+    pub origin: Origin,
 }
 
 /// Each row's pieces between the holes of its runs along `name`: per
@@ -100,14 +99,14 @@ pub fn segments(rel: &Relation, name: &str) -> Vec<(usize, Option<Segment>)> {
             continue;
         };
         out.extend(along::segments(col, def, i).map(|(run, (lo, hi))| {
-            let (step, first) = (run.step.clone(), along::first(def, run));
+            let (step, origin) = (run.step.clone(), along::origin(def, run));
             (
                 i,
                 Some(Segment {
                     lo,
                     hi,
                     step,
-                    first,
+                    origin,
                 }),
             )
         }));
@@ -147,7 +146,7 @@ pub fn parts(rel: &Relation, whole: &Relation, name: &str) -> HashSet<i64> {
 
 /// The rows, the coordinates riding `name` alone unknown where a row is
 /// only a part, along `name`, of the one of `whole` it was cut from.
-pub fn parted(mut rel: Relation, whole: &Relation, name: &str) -> Relation {
+fn parted(mut rel: Relation, whole: &Relation, name: &str) -> Relation {
     let parts: Vec<usize> = (0..rel.len())
         .filter(|&i| envelope(&rel, name, i) != envelope(whole, name, i))
         .collect();
@@ -179,7 +178,7 @@ pub fn published(
     out.defs = before.defs.clone();
     for (col, was) in out.coords.iter_mut().zip(&before.coords) {
         match names.iter().any(|n| **n == *col.name) {
-            true => col.def = was.def.clone(),
+            true => (col.def, col.complete) = (was.def.clone(), was.complete.clone()),
             false => *col = was.clone(),
         }
     }
@@ -498,12 +497,15 @@ mod tests {
     #[test]
     fn a_cut_states_riders_as_before_but_of_parts() {
         let names = ["x".to_string()];
-        let (cut, whole) = (ridden(&[(0.0, 4.0)], &["x"]), ridden(&[(0.0, 9.0)], &["x"]));
+        let (cut, mut whole) = (ridden(&[(0.0, 4.0)], &["x"]), ridden(&[(0.0, 9.0)], &["x"]));
+        whole.coords[0].incomplete(&[0]);
         let cut_on = Parts::from([("x".to_string(), HashSet::new())]);
         for (trims, unknown) in [(Parts::new(), false), (cut_on, true)] {
             let out = published(&cut, &whole, &names, &trims);
             assert_eq!(envelope(&out, "x", 0), envelope(&cut, "x", 0));
             assert_eq!(out.unknown("y"), [unknown]);
+            // what the row may miss it may miss still
+            assert!(!out.coords[0].complete.value(0));
         }
     }
 

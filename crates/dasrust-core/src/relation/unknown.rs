@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::{Array, BooleanArray, UInt32Array};
+use arrow_array::{Array, UInt32Array};
 
 use super::{Def, Relation, ints};
 use crate::values::ids::digest;
@@ -81,15 +81,7 @@ impl Relation {
         col.num = kept(&col.num);
         col.den = kept(&col.den);
         col.phase = kept(&col.phase);
-        col.exact = BooleanArray::from(
-            (0..n)
-                .map(|i| {
-                    col.exact
-                        .is_valid(i)
-                        .then(|| col.exact.value(i) && !mask[i])
-                })
-                .collect::<Vec<_>>(),
-        );
+        col.incomplete(rows);
     }
 
     fn mask(&self, rows: &[usize]) -> Vec<bool> {

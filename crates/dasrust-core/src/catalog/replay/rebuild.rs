@@ -146,15 +146,18 @@ pub fn known(rel: &Relation, column: usize, i: usize) -> Option<Arc<NumericCoord
         return None;
     }
     let ends = (col.lo.get(i)?, col.hi.get(i)?);
-    let whole = match def.exact {
+    // a stretch of a coordinate of several, or one thinned, states its own step
+    let own = def.exact && def.step.as_ref() == Some(&step);
+    let whole = match own {
         true => sized(col, i, def, true),
-        // a stretch of a coordinate of several states its own step
         false => {
             let stretch = Def {
                 exact: true,
                 min: Some(ends.0.clone()),
                 max: Some(ends.1.clone()),
                 step: Some(step),
+                terms: None,
+                float: None,
                 ..def.clone()
             };
             sized(col, i, &stretch, true)
@@ -166,8 +169,9 @@ pub fn known(rel: &Relation, column: usize, i: usize) -> Option<Arc<NumericCoord
     {
         return None;
     }
-    if !def.exact || (def.min.as_ref(), def.max.as_ref()) == (Some(&ends.0), Some(&ends.1)) {
-        return Some(whole);
+    if !own || (def.min.as_ref(), def.max.as_ref()) == (Some(&ends.0), Some(&ends.1)) {
+        // a rounded step leads past the greatest label
+        return Some(whole).filter(|x| own || extremes(x).as_ref() == Some(&ends));
     }
     // a plan's window is known only to rounding, and a tenth of a step
     // past a label is no other label
@@ -327,27 +331,6 @@ pub fn between(
     Some((held(a)?, held(b)?))
 }
 
-/// Row `i`'s coordinate on `name` as the index states it, cut to the
-/// row's envelope (`_row_coordinate`), where its labels are integers or
-/// ticks, which the index holds exactly; None otherwise.
-pub fn indexed_coord(rel: &Relation, i: usize, name: &str) -> Option<Arc<NumericCoord>> {
-    let col = rel.coords_named(name).find(|c| c.held(i))?;
-    let (dtype, _) = stored(col, i);
-    let ticks = matches!(col.family, Family::Time | Family::Dur);
-    if !ticks && !dtype.as_ref().is_some_and(DType::is_int) {
-        return None;
-    }
-    let whole = row_coord(col, i, rel.defs.get(col.def.value(i)))?;
-    let numeric = dtype.as_ref().filter(|d| d.is_int());
-    let bound = |b: Option<Bound>| Some(End::Value(b?.number(col.family, numeric, false)?));
-    let bounds = (bound(col.lo.get(i))?, bound(col.hi.get(i))?);
-    match select::select_range(&whole, bounds, false, None).ok()? {
-        (Chosen::Same, _) => Some(whole),
-        (Chosen::Index, Indexer::Slice(s)) => index::sliced(&whole, s).ok(),
-        _ => None,
-    }
-}
-
 /// Per dimension, the `(start, stop)` samples a row keeps of an array, and
 /// the array's length.
 pub type Window = Vec<((i64, i64), usize)>;
@@ -399,8 +382,8 @@ pub fn extremes(coord: &NumericCoord) -> Option<(Bound, Bound)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::relation::Defs;
-    use crate::relation::codec::tests::{numeric, sample};
+    use crate::relation::codec::tests::numeric;
+    use crate::relation::{Bounds, Defs};
     use crate::values::FloatTy;
     use arrow_array::StringArray;
 
@@ -530,10 +513,23 @@ mod tests {
     }
 
     #[test]
-    fn the_index_states_integer_coordinates_exactly_and_floats_not() {
-        assert!(indexed_coord(&sample(), 0, "distance").is_none());
-        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5)])]);
-        rel.coords[0].dtype = StringArray::from(vec![Some("int64")]);
-        assert!(indexed_coord(&rel, 0, "x").is_some());
+    fn a_row_tells_the_labels_its_definition_holds_exactly() {
+        let told = |step: f64, dtype: &str, units: Option<&str>| {
+            let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0 * step, step, 5)])]);
+            rel.coords[0].dtype = StringArray::from(vec![dtype]);
+            rel.coords[0].units = StringArray::from(vec![units]);
+            known(&rel, 0, 0).is_some()
+        };
+        assert!(told(1.0, "int64", None) && told(0.5, "float64", None));
+        // floats known to their rounding, and labels stated in other units
+        assert!(!told(0.1, "float64", None) && !told(1.0, "int64", Some("m")));
+        // every second label, by the row's own step, unless that is rounded
+        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 9.0, 1.0, 10)])]);
+        let nums = |lo: f64, hi: f64| (Bound::Num(lo), Bound::Num(hi));
+        for (hi, held) in [(8.0, Some(5)), (9.0, None)] {
+            rel.coords[0].restate_ends(&[(0, nums(0.0, hi))]);
+            rel.coords[0].step = Bounds::of(Family::Num, [Some(Bound::Num(2.0))]);
+            assert_eq!(known(&rel, 0, 0).map(|x| x.len().unwrap()), held);
+        }
     }
 }

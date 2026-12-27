@@ -300,7 +300,7 @@ pub fn encode(rel: &Relation) -> Vec<u8> {
         w.strs(&c.dtype);
         w.strs(&c.units);
         w.ints(&c.len);
-        w.bools(&c.exact);
+        w.bools(&c.complete);
         w.bounds(&c.lo);
         w.bounds(&c.hi);
         w.bounds(&c.step);
@@ -432,7 +432,7 @@ pub fn decode(bytes: &[u8]) -> Result<Relation, Malformed> {
             dtype: r.strs()?,
             units: r.strs()?,
             len: r.ints()?,
-            exact: r.bools()?,
+            complete: r.bools()?,
             lo: r.bounds()?,
             hi: r.bounds()?,
             step: r.bounds()?,
@@ -593,7 +593,15 @@ fn whole(rel: &Relation) -> bool {
     let defs = rel.defs.items.len();
     let coords = rel.coords.iter().all(|c| {
         let columns: [&dyn Array; 9] = [
-            &c.def, &c.dims, &c.dtype, &c.units, &c.len, &c.exact, &c.num, &c.den, &c.phase,
+            &c.def,
+            &c.dims,
+            &c.dtype,
+            &c.units,
+            &c.len,
+            &c.complete,
+            &c.num,
+            &c.den,
+            &c.phase,
         ];
         let envelopes = [&c.lo, &c.hi, &c.step];
         columns.iter().all(|a| a.len() == n)

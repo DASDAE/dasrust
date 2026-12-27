@@ -180,13 +180,25 @@ impl<P, S: Sources> Frames<P, S> {
     }
 
     /// The labels of the rows a run of no step is left in, by row, each as
-    /// it loads (`with_labels`).
+    /// it loads (`with_labels`), whose dtype the row then states: an earlier
+    /// plan may have converted what its members store.
     pub fn labels(&mut self, name: &str) -> Result<HashMap<usize, Column>, S::Error> {
         let mut out = HashMap::new();
         for i in stepless_rows(&self.over.working, name) {
             if let Some(Coord::Numeric(coord)) = self.read(i, name)? {
                 out.insert(i, coord.labels()?.clone());
             }
+        }
+        if out.is_empty() {
+            return Ok(out);
+        }
+        let rel = Arc::make_mut(&mut self.over.working);
+        for col in rel.coords.iter_mut().filter(|c| *c.name == *name) {
+            let own = col.dtype.iter().map(|x| x.map(String::from));
+            let read = |i| out.get(&i).map(|x: &Column| x.dtype().to_string());
+            col.dtype = (own.enumerate())
+                .map(|(i, own)| read(i).filter(|_| col.held(i)).or(own))
+                .collect();
         }
         Ok(out)
     }
@@ -233,8 +245,8 @@ impl<P, S: Sources> Frames<P, S> {
 
 /// The definition of a coordinate as a row loads it, listing its runs, be
 /// it one, under the identity the row states; the order of its labels is
-/// what the index says of its source's, and an exact grid states itself only
-/// where a step cannot.
+/// what the index says of its source's, and so is its exact grid unless it
+/// is one run whose own step has a fraction of a tick.
 fn loaded(coord: &NumericCoord, own: &Def) -> CoreResult<Def> {
     let mut def = Def::of_numeric(coord, usize::MAX)?;
     def.key = own.key.clone();
@@ -246,7 +258,7 @@ fn loaded(coord: &NumericCoord, own: &Def) -> CoreResult<Def> {
             step: def.step.clone().filter(|_| def.exact),
         });
     }
-    def.terms = def.terms.filter(|t| t.1 > 1);
+    def.terms = def.terms.filter(|t| t.1 > 1).or(own.terms);
     def.direction = own.direction;
     Ok(def)
 }

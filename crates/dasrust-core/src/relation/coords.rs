@@ -187,8 +187,8 @@ pub struct CoordCol {
     pub dtype: StringArray,
     pub units: StringArray,
     pub len: Int64Array,
-    /// The row rebuilds every value.
-    pub exact: BooleanArray,
+    /// The row holds every label its definition has between `lo` and `hi`.
+    pub complete: BooleanArray,
     pub lo: Bounds,
     pub hi: Bounds,
     /// One grid's step; null for anything else.
@@ -209,7 +209,7 @@ impl CoordCol {
             dtype: take(&self.dtype, i),
             units: take(&self.units, i),
             len: take(&self.len, i),
-            exact: take(&self.exact, i),
+            complete: take(&self.complete, i),
             lo: self.lo.take(i),
             hi: self.hi.take(i),
             step: self.step.take(i),
@@ -316,15 +316,15 @@ impl CoordCol {
         };
         let of = |i: usize| {
             if told[i].is_some() {
-                &new.exact
+                &new.complete
             } else {
-                &self.exact
+                &self.complete
             }
         };
-        let exact = |i: usize| of(i).is_valid(i).then(|| of(i).value(i));
+        let complete = |i: usize| of(i).is_valid(i).then(|| of(i).value(i));
         *self = CoordCol {
             len: ints(&new.len, &self.len),
-            exact: (0..n).map(exact).collect(),
+            complete: (0..n).map(complete).collect(),
             lo: bounds(&new.lo, &self.lo),
             hi: bounds(&new.hi, &self.hi),
             step: bounds(&new.step, &self.step),
@@ -333,6 +333,13 @@ impl CoordCol {
             phase: ints(&new.phase, &self.phase),
             ..self.clone()
         };
+    }
+
+    /// Mark rows which may miss a label between their ends.
+    pub fn incomplete(&mut self, rows: &[usize]) {
+        let mut complete: Vec<Option<bool>> = self.complete.iter().collect();
+        rows.iter().for_each(|&i| complete[i] = Some(false));
+        self.complete = BooleanArray::from(complete);
     }
 
     /// Give rows the exact grids of the samples they keep.
@@ -380,7 +387,7 @@ impl CoordCol {
             dtype: strings(dtype),
             units: strings(held.iter().map(|d| d.and_then(|d| d.units.clone()))),
             len: ints(held.iter().map(|d| d.and_then(|d| d.len))),
-            exact: BooleanArray::from(held.iter().map(|d| d.map(|d| d.exact)).collect::<Vec<_>>()),
+            complete: held.iter().map(|d| d.map(|_| true)).collect(),
             lo: bound(&|d| d.min.clone()),
             hi: bound(&|d| d.max.clone()),
             // the relation states the step of a range only

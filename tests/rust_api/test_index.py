@@ -1044,27 +1044,29 @@ USES = {
 }
 
 
+# The version of the index both write.
+VERSION = 10
+
+
 class TestSchema:
-    """The index's version is 9: an older index is built again; a newer one
-    is refused.
-    """
+    """An index of an older version is built again; a newer one is refused."""
 
     def test_version(self, traces):
-        """The Rust API writes version 9."""
+        """The version the Rust API writes."""
         _rust(traces, members=False)
         meta = _meta(traces, "what_is_this", "index_version", index=RUST_INDEX)
-        assert meta == ("dasrust_spool_index", 9)
+        assert meta == ("dasrust_spool_index", VERSION)
 
     @pytest.mark.parametrize("library", USES)
     def test_an_older_index_is_rebuilt(self, traces, library):
-        """An index of version 8 is built again by the library that made it."""
+        """By the library that made it."""
         use, index = USES[library]
         use(traces)
         with contextlib.closing(sqlite3.connect(traces / index)) as conn:
-            conn.execute("UPDATE meta_data SET index_version = 8")
+            conn.execute("UPDATE meta_data SET index_version = index_version - 1")
             conn.commit()
         assert _decoded(lambda: use(traces))[0] == len(TRACES)
-        assert _meta(traces, "index_version", index=index) == (9,)
+        assert _meta(traces, "index_version", index=index) == (VERSION,)
         assert _decoded(lambda: use(traces))[0] == 0
 
     @pytest.mark.parametrize("library", USES)
@@ -1073,11 +1075,11 @@ class TestSchema:
         use, index = USES[library]
         use(traces)
         with contextlib.closing(sqlite3.connect(traces / index)) as conn:
-            conn.execute("UPDATE meta_data SET index_version = 10")
+            conn.execute("UPDATE meta_data SET index_version = index_version + 1")
             conn.commit()
         with pytest.raises(Exception, match="written by a newer dasrust"):
             use(traces)
-        assert _meta(traces, "index_version", index=index) == (10,)
+        assert _meta(traces, "index_version", index=index) == (VERSION + 1,)
 
     def test_the_index_dasrust_0_0_1_wrote(self, tmp_path):
         """The index dasrust 0.0.1 wrote, of a file its kernel declined among
@@ -1090,7 +1092,7 @@ class TestSchema:
         assert (rust["scanned"], (root / INDEX).read_bytes()) == (3, before)
         use, _ = USES["python"]
         assert _decoded(lambda: use(root))[0] == 3
-        assert _meta(root, "index_version") == (9,)
+        assert _meta(root, "index_version") == (VERSION,)
         # the last file's text and numbers, one patch then, are two
         assert (len(_python(root)), rust["len"], rust["skipped"]) == (4, 4, [])
         for use, _ in USES.values():

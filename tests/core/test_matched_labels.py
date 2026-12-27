@@ -166,6 +166,23 @@ class TestAlign:
         assert len(spans.align_to(small)[0]) == 3
 
 
+class TestSelect:
+    """Labels chosen by an array of values."""
+
+    @pytest.mark.parametrize("verb", ["select", "order"])
+    @pytest.mark.parametrize(
+        "kinds", [("u8", "m8[ns]"), ("m8[ns]", "u8"), ("i8", "m8[ns]")]
+    )
+    def test_durations_and_whole_numbers(self, verb, kinds):
+        """A duration is a whole number of as many ticks, but no uint64."""
+
+        def run(dc):
+            patch = _patch(dc, np.array([0, 2, 3], kinds[0]))
+            return getattr(patch, verb)(d=np.array([0, 2], kinds[1])).data
+
+        both(run)
+
+
 class TestPatches:
     """Operators on two patches go by the labels both have."""
 

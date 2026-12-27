@@ -770,6 +770,10 @@ impl Column {
                 match (self, probes) {
                     (Column::Time(a, s), Column::Time(b, t)) if s == t => held(a, b, |x| x == NAT),
                     $((Column::$v(a), Column::$v(b)) => held(a, b, unequal_self),)*
+                    // numpy finds none equal, though ticks may be
+                    _ if DType::promote(&self.dtype(), &probes.dtype()).is_none() => {
+                        vec![false; self.len()]
+                    }
                     _ => {
                         let mut sorted: Vec<Num> = probes.nums().filter(|x| !x.is_null()).collect();
                         sorted.sort_by(|a, b| a.compare(*b).unwrap_or(Order::Equal));

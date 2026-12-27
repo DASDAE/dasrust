@@ -171,7 +171,7 @@ def _cut_window(patch, dim, window, units, numeric, file):
     patch = patch.select(**{dim: (lo, hi)})
     if before > 0 and (1 if axis is None else patch.shape[axis]) == 0 and file:
         raise MissingPatchError(
-            "No patch remained after applying load filters; the requested range "
+            "No patch remained after applying load filters. The requested range "
             "may have trimmed it to nothing."
         )
     return patch

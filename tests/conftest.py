@@ -13,7 +13,8 @@ dascore's miniSEED reader writes its keys as dasrust's kernel does, without
 the count of samples and with the sample type, the step and its own digest of
 the rows after them, so the keys and the ids made of them compare, but in a test
 that uses `dascores_keys`; and its index states the key of a miniSEED file's
-one patch too (docs/deviations.md).
+one patch too (docs/deviations.md). A key it does not find it takes apart to
+find a piece that has grown, which it cannot do with one of the kernel's.
 """
 
 import hashlib
@@ -23,6 +24,7 @@ from dataclasses import replace
 
 import pytest
 from dascore.io._index import ingest
+from dascore.io.mseed import core as mseed_core
 from dascore.io.mseed import utils as mseed_utils
 
 import boundary
@@ -31,6 +33,7 @@ import boundary
 SEEDS = {"seed": (2_000, 100_000), "spool_seed": (1_000, 2_000)}
 
 DASCORES_KEY = mseed_utils._source_patch_key
+ADD_LISTED = mseed_core._add_listed
 
 
 def _as_the_kernel(group, rows):
@@ -59,6 +62,7 @@ def _with_its_key(record, **changes):
 
 
 mseed_utils._source_patch_key = _as_the_kernel
+mseed_core._add_listed = lambda groups, keys: None
 ingest.replace = _with_its_key
 
 
@@ -66,6 +70,7 @@ ingest.replace = _with_its_key
 def dascores_keys(monkeypatch):
     """Let dascore's miniSEED reader write the keys it writes."""
     monkeypatch.setattr(mseed_utils, "_source_patch_key", DASCORES_KEY)
+    monkeypatch.setattr(mseed_core, "_add_listed", ADD_LISTED)
 
 
 def pytest_addoption(parser):

@@ -153,10 +153,26 @@ pub fn trimmed(mut rel: Relation, name: &str, windows: &[&Member]) -> (Relation,
                 }
             })
             .collect();
+        // whole numbers that other units put between two are floats
+        let between = |k: usize| {
+            let mut told = [&lo, &hi, &step].into_iter().filter_map(|b| b.get(k));
+            told.any(|b| matches!(b, Bound::Num(x) if x.fract().abs() > 0.0))
+        };
+        let ints = |d: &str| d.starts_with("int") || d.starts_with("uint");
+        let dtype: StringArray = (0..n)
+            .map(|k| {
+                let own = col.dtype.is_valid(k).then(|| col.dtype.value(k));
+                own.map(|d| match moved[k] && ints(d) && between(k) {
+                    true => "float64",
+                    false => d,
+                })
+            })
+            .collect();
         col.lo = lo;
         col.hi = hi;
         col.step = step;
         col.units = units;
+        col.dtype = dtype;
         for (k, m) in moved.into_iter().enumerate() {
             restated[k] |= m;
         }

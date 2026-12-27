@@ -229,6 +229,24 @@ class TestOtherUnits:
 
         both(run)
 
+    @pytest.mark.parametrize("dtype", ["int32", "uint16", "float32"])
+    def test_cuts_of_a_concatenation(self, dtype, tmp_path):
+        """Labels between two whole metres are not cut off."""
+
+        def run(dc):
+            folder = tmp_path / dc.__name__
+            folder.mkdir()
+            parts = [
+                _numbers(dc, [0, 1, 2], "m", dtype=dtype),
+                _numbers(dc, [350, 450, 550], "cm", dtype=dtype),
+            ]
+            for k, part in enumerate(parts):
+                dc.write(part, folder / f"{k}.h5", "DASDAE")
+            views = dc.spool(parts), dc.spool(folder).update()
+            return [_held(x.concatenate(x=None).cut(x=[[1, 4]])) for x in views]
+
+        both(run)
+
     @pytest.mark.parametrize("units", ["m", "cm"])
     def test_riders_of_windows(self, units):
         """What a window leaves of a second coordinate is told or unknown."""

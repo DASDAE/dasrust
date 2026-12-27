@@ -696,21 +696,26 @@ class TestUnitsOfNewLabels:
             assert got[dim]["units"] == patch.get_coord(dim).units
             assert got[dim]["units"] == python.get_coord(dim).units
 
-    @pytest.mark.parametrize("given", [[0.0, 1e8, 2e8], [0, 10**8, 2 * 10**8]])
-    def test_numbers_given_for_times(self, given):
-        """Are nanoseconds, not seconds: their integral is not in `m s`, as
-        dascore has it (docs/deviations.md).
-        """
+    @pytest.mark.parametrize("dtype", ["M8[ns]", "m8[ns]", "M8[ms]", "m8[s]"])
+    @pytest.mark.parametrize("given", [[0.25, 1, 2.5], [0, 1, 3], [2]])
+    def test_numbers_given_for_times(self, given, dtype):
+        """Are seconds, since 1970 where the labels are dates."""
         patch = _patch((4, 40)).update_attrs(data_units="m")
-        got = RUST.interpolate(patch, time=np.array(given))
-        assert got["coords"]["time"]["units"] is None
+        patch = patch.update_coords(time=np.arange(40).astype("m8[s]").astype(dtype))
+        call = _called("interpolate", time=np.array(given))
+        _exact(call, patch)
+        got = call(RUST, patch)
+        assert q(got["coords"]["time"]["units"]) == q("s")
         area = RUST.integrate(_taken_up(got), "time", definite=True)
-        assert q(area["attrs"]["data_units"]) == q("m")
-        times = patch.get_array("time")[[0, 5, 9]]
-        numbers = RUST.interpolate(patch, time=times.astype("int64"))["data"]
-        np.testing.assert_array_equal(numbers, np.asarray(patch.data)[:, [0, 5, 9]])
-        got = RUST.interpolate(patch, time=times)["coords"]
-        assert q(got["time"]["units"]) == q("s")
+        assert q(area["attrs"]["data_units"]) == q("m s")
+
+    @pytest.mark.parametrize("number", [np.nan, np.inf, -np.inf])
+    def test_no_time(self, number):
+        """What is no number of seconds is refused as in dascore."""
+        call = _called("interpolate", time=np.array([1.0, number]))
+        rust, python = _both(call, _patch((4, 40)))
+        _refused_alike(rust, python)
+        assert isinstance(rust.error, ParameterError)
 
     def test_what_follows(self):
         """An integral along the new labels has their units, and a limit with
@@ -1261,7 +1266,7 @@ def _transform_met(held, coords, before=None):
             continue
         if name.startswith(("ft_", "lag_")):
             assert (got["values"] == 0).sum() == 1
-            apart = (1e-6 if type(coord.step) is np.float32 else 1e-9) * abs(coord.step)
+            apart = 1e-9 * abs(coord.step)
             np.testing.assert_allclose(got["values"], values, rtol=0, atol=apart)
         elif "_associated_" in name and len(got["values"]) < len(values):
             numbers = got["values"].astype(values.dtype)
@@ -1878,16 +1883,12 @@ LEAVES = (
 REWORDED = {
     *itertools.product(["idft"], ["cut"]),
     *itertools.product(["istft"], ["cut", "detrended windows"]),
-    *itertools.product(
-        ["dispersion_phase_shift"], ["whole", "tenths", "float32 tenths"]
-    ),
 }
 # given by the Rust API, which transforms no coordinates on the way, fits no
 # samples a line, takes no step along no dimension and tapers nothing by a
 # length of zero, where dascore fails in these words (docs/deviations.md)
 GIVES = (
     ("correlate", ["taken"], "cannot be kept for the inverse"),
-    ("correlate", ["(1, 97)", "(2, 1, 97)"], "Sign of step must match sign of"),
     ("correlate", ["magnitudes of windows"], "time would become ft_time"),
     ("whiten", ["(0, 97)", "(3, 0)"], "zero-size array to reduction operation"),
     ("taper(time=0.0)", PATCHES, "Total taper lengths exceed"),
@@ -1910,9 +1911,8 @@ TRANSFORMS = ("dft", "idft", "stft", "istft", "correlate", "whiten")
 # float32 labels what it rounds: compared with the exact ones, each in a test of
 # its own (docs/deviations.md)
 CUT = {
-    *itertools.product(["dft", "stft", "correlate", "whiten"], ["thirds"]),
+    *itertools.product(["dft", "stft", "whiten"], ["thirds"]),
     *itertools.product(["pass_filter", "notch_filter"], ["thirds"]),
-    ("dispersion_phase_shift", "thirds"),
     ("interpolate", "float32 tenths"),
 }
 
@@ -2194,13 +2194,34 @@ class TestDispersion:
         shown = [one["coords"]["frequency"]["values"] for one in (got, expected)]
         np.testing.assert_allclose(*shown, rtol=1e-12)
 
-    @pytest.mark.parametrize("dim, units", [("lag_time", "m"), ("time", "s")])
-    def test_numbers_that_are_no_times(self, passing, dim, units):
-        """Refused, with what to do."""
+    @pytest.mark.parametrize("dim", ["lag_time", "time"])
+    @pytest.mark.parametrize("units, size", [("ms", 1e3), ("s", 1), ("10 s", 0.1)])
+    def test_numbers_with_units_of_time(self, dim, units, size):
+        """Are read in them, as dascore reads them."""
+        patch = NOISE.rename_coords(time=dim)
+        call = _of_lines(_called("dispersion_phase_shift", self.SPEEDS))
+        step, shape = 0.01 * size, patch.coord_shapes[dim]
+        labels = dasrust.get_coord(start=0.0, step=step, shape=shape, units=units)
+        rust, python = _both(call, patch.update_coords(**{dim: labels}))
+        _assert_same(rust, python, _same_image)
+        _same_image(rust.value["data"], self._image(NOISE)["data"])
+
+    def test_text_for_times(self):
+        """Refused as in dascore."""
+        labels = [f"t{at:02}" for at in range(NOISE.coord_shapes["time"][0])]
+        call = _called("dispersion_phase_shift", self.SPEEDS)
+        rust, python = _both(call, NOISE.update_coords(time=labels))
+        _refused_alike(rust, python)
+        assert isinstance(rust.error, CoordError)
+
+    @pytest.mark.parametrize("units", ["m", "dimensionless"])
+    def test_numbers_that_are_no_times(self, passing, units):
+        """Refused as in dascore."""
         labels = dasrust.get_coord(start=0.0, step=0.01, shape=400, units=units)
-        patch = passing.rename_coords(time=dim).update_coords(**{dim: labels})
-        with pytest.raises(TypeError, match=f"{dim} holds no times: give it"):
-            self._image(patch)
+        call = _called("dispersion_phase_shift", self.SPEEDS)
+        rust, python = _both(call, passing.update_coords(time=labels))
+        _refused_alike(rust, python)
+        assert isinstance(rust.error, UnitError)
 
     @pytest.mark.parametrize("normalize", ["phase", None])
     def test_coherence(self, normalize):
@@ -2223,7 +2244,6 @@ class TestDispersion:
             ("uneven", {}, CoordError, "not evenly sampled"),
             ("gap", {}, CoordError, "it has no step"),
             ("(3, 1)", {}, ParameterError, "two or more samples along time"),
-            ("whole", {}, TypeError, "holds no times"),
             ("attrs", {"approx_resolution": 1e9}, ParameterError, "No frequency lies"),
             ("attrs", {"approx_resolution": 1e-12}, MemoryError, "fit in memory"),
             ("attrs", {"approx_freq": (1 * HZ, 10)}, TypeError, "plain numbers"),
@@ -3055,15 +3075,22 @@ class TestAsDascore:
         times = rust.value["coords"]["lag_time"]["values"]
         np.testing.assert_array_equal(times[::-1], lags.get_array("lag_time"))
 
-    def test_every_source_by_position(self):
-        """Every trace is a source however sources are given, where dascore
-        reads the labels as positions (docs/deviations.md).
-        """
-        got = RUST.correlate(NOISE, distance=None, samples=True)
-        expected = RUST.correlate(NOISE, distance=None)
-        np.testing.assert_array_equal(got["data"], expected["data"])
-        labels = got["coords"]["source_distance"]["values"]
-        np.testing.assert_array_equal(labels, NOISE.get_array("distance"))
+    @pytest.mark.parametrize("samples", [False, True])
+    @pytest.mark.parametrize(
+        "labels",
+        [
+            *([5, 3, 2], [2.0, 9.0, 4.0], ["a", "b", "c"], ["b", "a", "c"]),
+            *(np.array([1, 2, 5], f"m8[{unit}]") for unit in ("ns", "ms", "D")),
+            np.array([5, 1, 2], "M8[s]"),
+        ],
+    )
+    def test_every_source(self, labels, samples):
+        """Every trace is one, in whatever order the labels are."""
+        patch = _patch((3, 40)).update_coords(distance=np.array(labels))
+        call = _called("correlate", distance=None, samples=samples)
+        rust, python = _both(call, patch)
+        _assert_same(rust, python, _same_transform)
+        assert rust.error is None
 
     @pytest.mark.parametrize("name", ["pass_filter", "resample"])
     def test_a_dimension_in_tens_of_metres(self, name):
@@ -3079,19 +3106,16 @@ class TestAsDascore:
         past = RUST.whiten(_patch(), time=(5.0, 50.00000001))["data"]
         np.testing.assert_array_equal(past, RUST.whiten(_patch(), time=(5, 50))["data"])
 
-    @pytest.mark.parametrize(
-        "source, samples", [(0, False), (None, False), (None, True)]
-    )
-    def test_sources_along_text(self, source, samples):
+    def test_sources_along_text(self):
         """Are positions, and the refusal of others says so."""
         patch = _patch((3, 40)).update_coords(distance=["a", "b", "c"])
         with pytest.raises(TypeError, match="distance are text, along which"):
-            RUST.correlate(patch, distance=source, samples=samples)
+            RUST.correlate(patch, distance=0)
         lags = RUST.correlate(patch, distance=1, samples=True)["data"]
         # what dascore refuses first is refused so here too
         unsorted = _patch((3, 40)).update_coords(distance=["b", "a", "c"])
         with pytest.raises(CoordError, match="rising labels"):
-            RUST.correlate(unsorted, distance=source, samples=samples)
+            RUST.correlate(unsorted, distance=0)
         numbered = RUST.correlate(_patch((3, 40)), distance=1, samples=True)["data"]
         np.testing.assert_array_equal(lags, numbered)
 

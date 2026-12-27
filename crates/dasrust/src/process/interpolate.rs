@@ -13,10 +13,11 @@ use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::update::{Update, update};
 use dasrust_core::manager::{CoordManager, Entry};
 use dasrust_core::values::text::py_repr;
-use dasrust_core::values::{Column, DType, Num, Store};
+use dasrust_core::values::{Column, DType, Num, Store, TimeTy};
 use ndarray::{ArrayD, IxDyn};
 
 use super::call::{Arg, Call};
+use super::correlate::timed;
 use super::{PLACED, by_float, refused};
 use crate::coords::{Labels, MAX_INDEX_RUNS, column};
 use crate::data::{Backend, Data, dtype_of};
@@ -32,7 +33,7 @@ impl Patch {
     /// interpolated with the data; one of times or text is left out.
     /// float32 samples stay float32, and integers and bools become float64.
     /// The dimension keeps its units, which the positions are in; numbers
-    /// given for times are nanoseconds, and have none. Only dascore's
+    /// given for times are seconds, of an instant since 1970. Only dascore's
     /// `kind="linear"` is offered.
     ///
     /// ```
@@ -56,13 +57,13 @@ impl Patch {
         let axis = self.one_axis(dim)?;
         let held = numbers(self.coords().coord(dim)?, dim)?;
         let positions = match positions {
-            Some(positions) => positions,
+            Some(positions) => timed_all(held, dim, positions)?,
             None => {
                 let even = change::snap(&apart(held)?, None, None, false, MAX_INDEX_RUNS)?;
                 even.labels()?.clone()
             }
         };
-        // times and numbers of nanoseconds are not in one unit
+        // times given along numbers are not in their unit
         let of_times = |dtype: &DType| matches!(dtype, DType::Time(_));
         let alike = of_times(held.num_dtype()) == of_times(&positions.dtype());
         let units = held.units.clone().filter(|_| alike);
@@ -72,7 +73,7 @@ impl Patch {
             placing.checked()?;
         }
         let made = dtype_of(self.data().float()?);
-        let call = Call::new("interpolate", "1.1")
+        let call = Call::new("interpolate", "1.2")
             .given(dim, given)
             .option("kind", "linear", "linear");
         self.processed(self.attrs(), coords, &call, made, move |data| {
@@ -85,6 +86,23 @@ impl Patch {
             Data::made(out, float)
         })
     }
+}
+
+/// The positions given along a dimension: numbers along times are seconds.
+fn timed_all(held: &NumericCoord, dim: &str, positions: Column) -> Result<Column> {
+    if !held.is_time() || !matches!(positions.dtype(), DType::Int(_) | DType::Float(_)) {
+        return Ok(positions);
+    }
+    let times: Vec<Num> = (positions.nums().map(|at| timed(held, at))).collect::<Result<_>>()?;
+    if times.iter().any(|time| time.is_null()) {
+        let message = format!("Cannot interpolate {} at NaN or infinity.", py_repr(dim));
+        return Err(refused(Kind::Parameter, message));
+    }
+    let DType::Time(held) = held.num_dtype() else {
+        unreachable!("labels of times");
+    };
+    let dtype = DType::Time(TimeTy::ns(held.delta));
+    Ok(Column::from_nums(&dtype, times).expect("times of one kind"))
 }
 
 /// An interpolation along an axis, from the labels of a dimension onto
@@ -118,7 +136,7 @@ impl Placing {
         let ns = |label: Num| label.ns_ticks().filter(|_| label.is_time());
         let first = i128::from(held.nums().next().and_then(ns).unwrap_or(0));
         let place = |label: Num| ns(label).map(|ns| i128::from(ns) - first);
-        // whole numbers given for times are their nanoseconds, no less exact
+        // whole numbers are no less exact
         let given = |label: Num| place(label).or_else(|| Some(label.int_value()? - first));
         let at: Vec<f64> = match new.is_blank() {
             true => vec![f64::NAN; new.len()?],

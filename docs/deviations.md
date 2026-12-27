@@ -543,12 +543,6 @@ Tests: `tests/rust_api/test_process.py::TestDecimate::test_scipys_designs`; `tes
 
 Tests: `tests/rust_api/test_process.py::TestInterpolate::test_refusals`; `tests/rust_api/test_process.py::TestInterpolate::test_single_labels`.
 
-### Numbers given for times have no units
-
-`Patch::interpolate` takes numbers given for the labels of dates or durations as nanoseconds, as dascore does, and gives the new labels no units. dascore gives them the dimension's, which are seconds: an integral along them is then in `m s` and a thousand million times too large.
-
-Test: `tests/rust_api/test_process.py::TestUnitsOfNewLabels::test_numbers_given_for_times`.
-
 ### A period of `resample` is the simplest fraction its float stands for
 
 The period `Patch::resample` takes as a plain float is the simplest fraction within two units in its last place: `1 / 6_000_000` s is 500/3 ns. dascore looks for a fraction of terms up to a million and rounds any other period to whole nanoseconds, here 167.
@@ -581,9 +575,9 @@ Along a single sample without a step the Rust API raises a `ValueError` that nam
 
 Test: `tests/rust_api/test_process.py::TestAsDascore::test_the_slope_of_one_sample`.
 
-### A lag of zero is labelled zero
+### Frequencies and lags are counted from zero
 
-The frequencies of a two-sided spectrum, and the lags of `correlate`, are whole numbers of spacings from zero in the Rust API. dascore counts them up from the lowest. Its frequencies and its lags of times have their zero all the same; its lags along numbers may miss it by a rounding error, as those of 36 in 200 steps tried do. The labels are within 3e-10 of a spacing of dascore's, and their ids are others. The lags of float32 labels are a float64 step apart, where dascore's step is in float32, which puts its labels off by up to 1e-6 of a step.
+The frequencies of a two-sided spectrum, and the lags of `correlate` along numbers, are whole numbers of spacings from zero in the Rust API. dascore counts them up from the lowest and puts the one at zero there, so the others may differ by rounding: within 3e-10 of a spacing, and their ids are others.
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_zero_frequency`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`.
 
@@ -603,7 +597,7 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_half_a_merged_spectr
 
 ### Steps and rates keep the fractions of a nanosecond
 
-The Rust API's methods reckon with the exact step of a dimension of times, 976562.5 ns at 1024 Hz. dascore's `differentiate`, `integrate` and `resample` do too; its other methods take the step the coordinate shows, rounded to whole nanoseconds: a relative error of 5e-7 at 1024 Hz and 4e-5 at 204.8 kHz. `dft`'s frequencies are off by as much in dascore, the highest of an hour at 1024 Hz by one of its bins, and so are its scale and the corners of `pass_filter` and `notch_filter`. A filtered sample of noise differs by at most 3e-7 of the largest at 300 Hz, 1.4e-6 at 1024 Hz and 1e-4 at 204.8 kHz. `correlate` multiplies the cut step by a lag's number, so its lags are 1.8 ms off at the end of an hour at 1024 Hz; the Rust API's are the exact grid's. So are the edges of `stft`'s windows, and those that meet share theirs. Steps of whole nanoseconds give dascore's answers.
+The Rust API's methods reckon with the exact step of a dimension of times, 976562.5 ns at 1024 Hz. dascore's `differentiate`, `integrate`, `resample`, `correlate` and `dispersion_phase_shift` do too; its other methods take the step the coordinate shows, rounded to whole nanoseconds: a relative error of 5e-7 at 1024 Hz and 4e-5 at 204.8 kHz. `dft`'s frequencies are off by as much in dascore, the highest of an hour at 1024 Hz by one of its bins, and so are its scale and the corners of `pass_filter` and `notch_filter`. A filtered sample of noise differs by at most 3e-7 of the largest at 300 Hz, 1.4e-6 at 1024 Hz and 1e-4 at 204.8 kHz. The edges of `stft`'s windows are the exact grid's in the Rust API, and those that meet share theirs. Steps of whole nanoseconds give dascore's answers.
 
 `idft` and `istft` invert a spectrum by the step its frequencies tell, so one dascore made along such times comes back as exactly as one of the Rust API's. dascore's inverses take the cut step for both: of samples of deviation 1 the Rust API's spectra come back from its `idft` off by up to 2.1e-6 at 1024 Hz and 1.5e-4 at 204.8 kHz, and its windows of 64 from `istft` by 1.2e-4 and 9.3e-3.
 
@@ -627,7 +621,7 @@ Test: `tests/rust_api/test_process.py::TestAsDascore::test_ratios_of_signed_samp
 
 `Patch::stft` takes real data along one dimension, under one of dascore's named tapers, and has no `detrend`; `Patch::correlate` takes its sources from the patch's own traces, and neither an `other` patch nor one already transformed. `Patch::istft` refuses with `Error::NeedsDascore` a patch dascore's `stft` made in any other way. The spectra and the inverses are within the bounds of the engine's kernels ("Short-time transforms are within the FFT bound of each window", below), whatever the axis and the samples.
 
-`istft` takes a patch some of whose windows or highest frequencies were left out, as dascore's does, but refuses (`Kind::CoordData`) one that holds a window twice, which dascore adds twice. `correlate` makes no spectrum on the way whose coordinates could be wrong, so it also takes what dascore fails on there: a patch with a coordinate that has no place to wait in for the inverse, one whose lags run along one sample, and the magnitudes of `stft`'s windows along the windows. With `samples` it takes `Sources::All` for every trace, where dascore reads their labels as positions and fails (#52). The taper `stft` keeps for the inverse is the same on both halves, where scipy's halves differ in the last bit, so the id of its coordinate is not dascore's.
+`istft` takes a patch some of whose windows or highest frequencies were left out, as dascore's does, but refuses (`Kind::CoordData`) one that holds a window twice, which dascore adds twice. `correlate` makes no spectrum on the way whose coordinates could be wrong, so it also takes what dascore fails on there: a patch with a coordinate that has no place to wait in for the inverse, and the magnitudes of `stft`'s windows along the windows. The taper `stft` keeps for the inverse is the same on both halves, where scipy's halves differ in the last bit, so the id of its coordinate is not dascore's.
 
 `istft` refuses (`Kind::Parameter`) windows whose taper has no weight to blend them by, as the two zeros of a Hann window of two samples, where dascore divides by zero and gives NaN. `correlate` leaves the step out of its products, where dascore multiplies it in and divides it out again, so lags of float32 samples past about 1e17 are infinite where dascore's may not be.
 
@@ -647,7 +641,7 @@ Tests: `tests/rust_api/test_process.py::TestWhiten`; `tests/rust_api/test_proces
 
 ### An image of dispersion states its line, and may be of waves the other way
 
-`Patch::dispersion_phase_shift` gives dascore's image, coordinates, history and id. Each value is within 1e-13 of the image's largest (at most 5.5e-14 measured), and within 5e-7 for float32 data (1e-7 measured), which dascore transforms in float32 and the engine in float64. It has more than dascore's:
+`Patch::dispersion_phase_shift` gives dascore's image, coordinates, history and id. Each value is within 1e-13 of the image's largest where a wave takes some hundred cycles along the line (at most 5.5e-14 measured), and further off by rounding over more of them, as 1e-12 for traces a kilometre apart at 50 Hz; within 5e-7 for float32 data (1e-7 measured), which dascore transforms in float32 and the engine in float64. It has more than dascore's:
 
 - The attrs `line_length`, from the first trace to the last, or from the nearest to the source to the farthest where one is given, and `line_spacing`, the median step from one trace to the next along the line, both in metres. The image has no distances left to tell them by, and they bound the wavelengths it can hold: twice the spacing, and about the length. An image of one trace has no `line_spacing`, not even one that the patch's own attrs state.
 - The attr `coherence`, true under `normalize`: each value then is how well the traces agree, from zero to one. Without it an image of samples without units has the same `data_units` and values of any size.
@@ -658,7 +652,7 @@ Its values are others where dascore's are made of rounding:
 - A frequency that a trace does not hold counts as zero under `normalize`: one of a size below 16 float64 roundings of the sum of the trace's absolute samples. dascore counts one as zero where its transform gives exactly that, as it does of a constant trace of 400 samples; in one of 722 or 1500 it divides the rounding by its own size and stacks it as if it were a wave.
 - The places are taken from the first trace, so a line that starts at 500 km has the image of the same line from zero. dascore turns the spectra by the distances as they are, which are many cycles, and its values there are off by up to 1e-10 (measured from 100 m/s and up to 50 Hz).
 
-A place that is missing (NaN) or infinite, and a line without a coordinate, are refused (`Kind::Coord`); dascore's image of them is NaN throughout. Times that are not evenly sampled are refused (`Kind::Coord`). dascore transforms them as if every step were the first, or, where the first runs backwards, says that the frequencies are no array. Times given as plain numbers, of which dascore's division fails, are refused in the engine's words, but for a `lag_time` in seconds or without units, as correlations read from a file may have it; so are fewer than two (`Kind::Parameter`; dascore raises `IndexError`).
+A place that is missing (NaN) or infinite, and a line without a coordinate, are refused (`Kind::Coord`); dascore's image of them is NaN throughout. Fewer than two samples along time are refused (`Kind::Parameter`).
 
 Tests: `tests/rust_api/test_process.py::TestDispersion`; `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `crates/dasrust-core/src/kernels/phase_shift.rs`.
 

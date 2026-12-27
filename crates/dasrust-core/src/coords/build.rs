@@ -203,7 +203,13 @@ fn exact_run(range: &Range, dtype: &DType) -> Result<ExactGrid> {
     if den < 1 {
         return Err(Error::coord("step_denominator must be positive."));
     }
-    if num != 0 && num.unsigned_abs() < den.unsigned_abs() {
+    // it has no opposite, which the arithmetic of steps takes
+    if num == i128::MIN {
+        let origin = start_tick.or(stop_tick).unwrap_or(0);
+        let refused = past_range(count.unwrap_or(1), num, den, origin, &dtype.to_string());
+        return Err(refused.validated());
+    }
+    if 0 < num.abs() && num.abs() < den {
         return Err(Error::coord(
             "A step smaller than one tick would repeat labels.",
         ));
@@ -1335,13 +1341,18 @@ mod tests {
 
     #[test]
     fn a_step_of_the_least_i128_is_refused() {
-        let step = |shape| {
-            let step = Step::Num(Num::PyInt(i128::MIN));
-            sampled(Num::Int(1, IntTy::I8), step, shape, None)
+        let made = |step, stop, shape: Option<usize>| {
+            let start = Some(Num::Int(1, IntTy::I8));
+            let shape = shape.map(|n| vec![n]);
+            exact_run(&Range::new(start, stop, Some(step), shape), &DType::I64)
         };
-        assert!(step(1).is_ok());
-        let refused = step(2).unwrap_err().to_string();
-        assert!(refused.contains("exceeds"), "{refused}");
+        let least = || Step::Num(Num::PyInt(i128::MIN));
+        let stop = || Some(Num::PyInt(0));
+        let next = Step::Num(Num::PyInt(i128::MIN + 1));
+        assert!(made(next, None, Some(1)).is_ok());
+        assert!(made(least(), None, Some(1)).is_err());
+        assert!(made(least(), None, Some(2)).is_err());
+        assert!(made(least(), stop(), None).is_err());
     }
     use crate::values::exact::floor_div;
 

@@ -929,6 +929,15 @@ class TestStepPastU64:
             with pytest.raises(ValidationError, match=f"exceeds the {kind} range"):
                 dc.get_coord(start=0, step=step, shape=(2,))
 
+    @pytest.mark.parametrize("ends", [{"shape": (1,)}, {"shape": (2,)}, {"stop": 0}])
+    def test_the_least_step(self, ends):
+        """DASRust refuses it for one sample too, which dascore makes."""
+        given = {"start": np.int8(1), "step": -(1 << 127)} | ends
+        with pytest.raises(ValidationError, match="exceeds the int8 range"):
+            dasrust.get_coord(**given)
+        if ends != {"shape": (2,)}:
+            assert len(dascore.get_coord(**given)) == 1
+
     @pytest.mark.parametrize("read", ["values", "min", "max"])
     @pytest.mark.parametrize("step", [1 << 64, 1 << 70])
     def test_one_sample_read(self, step, read):
@@ -979,7 +988,7 @@ class TestUnsignedPastInt64:
             _ = theirs.values
         wanted = [int(start) + k * step for k in range(count)]
         assert ours.values.tolist() == wanted
-        assert sorted(wanted) == sorted({int(ours.min()), int(ours.max()), *wanted})
+        assert (int(ours.min()), int(ours.max())) == (min(wanted), max(wanted))
 
 
 class TestRecordLabels:

@@ -27,7 +27,7 @@ use dasrust_core::assemble;
 /// The layout of a pickle of rows: raised with any change to what it holds
 /// or how its relation and plan are encoded, so a pickle of another layout
 /// is refused rather than misread.
-const ROWS_FORMAT: u32 = 2;
+const ROWS_FORMAT: u32 = 3;
 
 /// What restores a pickled spool.
 fn restorer(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {

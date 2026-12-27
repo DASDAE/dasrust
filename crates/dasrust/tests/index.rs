@@ -184,6 +184,24 @@ fn what_a_file_is_read_without_is_listed() {
 }
 
 #[test]
+fn a_file_being_written_is_read_without_its_last_record() {
+    let dir = directory("being_written");
+    let path = dir.join("small.mseed");
+    let raw = fs::read(MSEED).unwrap();
+    // the first of its two records, and a part of the second
+    fs::write(&path, &raw[..512 + 100]).unwrap();
+    let spool = Spool::open(&dir).unwrap();
+    assert_eq!(read(&path).unwrap()[0].shape()[0], 1);
+    let skipped = spool.skipped().unwrap();
+    let told = skipped.iter().find(|s| s.path == path).unwrap();
+    assert!(told.partly && told.why.starts_with("the last 100 bytes are left out"));
+    fs::write(&path, raw).unwrap();
+    let whole = spool.update().unwrap();
+    assert_eq!(read(&path).unwrap()[0].shape()[0], 2);
+    assert!(whole.skipped().unwrap().iter().all(|s| s.path != path));
+}
+
+#[test]
 fn a_channel_in_an_encoding_not_read_is_listed() {
     let dir = directory("not_read");
     let path = dir.join("small.mseed");
@@ -423,12 +441,14 @@ fn a_file_rewritten_at_once_is_read_again() {
         // the samples of a patch read before are refused
         assert!(patch.view::<i32>().is_err());
         let later = MSEED_START + 3600 * SECOND;
-        assert!(starts(&spool.get(0).unwrap(), later));
+        assert!(starts(&read(&file).unwrap()[0], later));
+        let why = spool.get(0).unwrap_err().to_string();
+        assert!(why.contains("update the spool"), "{why}");
     }
 }
 
 /// A member whose file, rewritten in its format, holds no patch of its key
-/// is missing, and iteration skips it.
+/// is missing, which iteration gives the error of: it is not skipped.
 #[test]
 fn a_member_its_file_no_longer_holds_is_missing() {
     let dir = directory("missing");
@@ -453,29 +473,32 @@ fn a_member_its_file_no_longer_holds_is_missing() {
         why.ends_with("update the spool to index it again."),
         "{why}"
     );
-    assert_eq!(ids(&spool).len(), 3);
-    assert_eq!(spool.load_all().unwrap().len(), 3);
+    let found = || -> Vec<String> {
+        assert!(spool.load_all().is_err());
+        assert!(spool.iter().any(|p| p.is_err()));
+        spool.iter().filter_map(|p| Some(id(&p.ok()?))).collect()
+    };
+    assert_eq!(found().len(), 3);
     // the one patch a file is left with is found by its key, which is not
     // that of another station's
     channels(&file, b"BHN", b"BHN");
     let whole = read(&file).unwrap().remove(0);
     let raw = fs::read(&file).unwrap();
     fs::write(&file, &raw[512..]).unwrap();
-    assert_eq!(ids(&spool)[2..], ["XX.STA2.00.BHN"]);
+    assert_eq!(found()[2..], ["XX.STA2.00.BHN"]);
     fs::write(&file, &raw).unwrap();
-    assert_eq!(ids(&spool).len(), 2);
+    assert_eq!(found().len(), 2);
     fs::write(&file, &raw[..512]).unwrap();
-    assert_eq!(ids(&spool).len(), 2);
+    assert_eq!(found().len(), 2);
     // a patch read before that, its samples not, says what has come of it
     let why = whole.view::<i32>().unwrap_err().to_string();
     assert!(why.contains("changed after the patch was read"), "{why}");
 }
 
-/// A member whose file is of another format now, or holds several patches
-/// where it held the one, is not missing: which patch is its own cannot be
-/// told, and iteration gives the error, not skipping it.
+/// A member whose file is of another format now is declined, and iteration
+/// gives the error, not skipping it.
 #[test]
-fn a_member_whose_file_holds_what_its_row_cannot_name_is_declined() {
+fn a_member_whose_file_is_of_another_format_is_declined() {
     let dir = directory("declined");
     let file = dir.join(HIVED);
     fs::rename(dir.join("small.mseed"), &file).unwrap();
@@ -500,10 +523,74 @@ fn a_member_whose_file_holds_what_its_row_cannot_name_is_declined() {
     declined(
         "it is SAC 6 now, where its index recorded MSEED 2; update the spool to index it again",
     );
-    channels(&file, b"HHZ", b"BHN");
-    declined(
-        "it holds 2 patches now, where its index recorded one; update the spool to index it again",
-    );
+}
+
+/// `MSEED`'s first record, `hours` later.
+fn later(hours: u8) -> Vec<u8> {
+    let mut record = fs::read(MSEED).unwrap()[..512].to_vec();
+    record[24] += hours;
+    record
+}
+
+/// Records added at the end of a file change nothing of what a spool or a
+/// patch made before lists of it, however they are read.
+#[test]
+fn a_file_that_grows_keeps_its_patches() {
+    // in a folder whose rows make their patches, and one whose files do
+    for name in ["small.mseed", HIVED] {
+        let dir = directory("grows");
+        fs::remove_file(dir.join("small.mseed")).unwrap();
+        let file = dir.join(name);
+        let mut raw = later(0);
+        fs::write(&file, &raw).unwrap();
+        let station = [("seed_id", Query::Glob("XX.*".into()))];
+        let root = Spool::open(&dir).unwrap();
+        let spool = root.select(&station).unwrap();
+        let held = spool.get(0).unwrap();
+        let merged = || spool.merge("time").unwrap().get(0).unwrap();
+        let window = || {
+            let cut = spool.merge_with("time", &Merge::default().length(1.0));
+            cut.unwrap().get(0).unwrap()
+        };
+        let (joined, first) = (merged(), window());
+        let samples = |patch: &Patch| patch.load().unwrap().view::<i32>().unwrap().to_owned();
+        let wanted = read(&file).unwrap()[0].view::<i32>().unwrap().to_owned();
+        // the piece itself, whose first record ends after three seconds, then
+        // two after gaps
+        let mut next = later(0);
+        next[26] += 3;
+        for more in [next, later(1), later(2)] {
+            raw.extend(more);
+            fs::write(&file, &raw).unwrap();
+            let opened = Spool::open(&dir).unwrap().select(&station).unwrap();
+            for patch in [
+                &held,
+                &joined,
+                &spool.get(0).unwrap(),
+                &opened.get(0).unwrap(),
+                &merged(),
+            ] {
+                assert_eq!(samples(patch), wanted, "{name}");
+            }
+            for patch in [&first, &window()] {
+                assert_eq!(
+                    samples(patch),
+                    wanted.slice(ndarray::s![.., ..100]).into_dyn()
+                );
+            }
+            assert_eq!(spool.iter().filter(|p| p.is_ok()).count(), 1);
+        }
+        let updated = root.update().unwrap().select(&station).unwrap();
+        assert_eq!(updated.len().unwrap(), 3);
+        assert_eq!(updated.get(0).unwrap().shape(), [1, 600]);
+        // written anew, a file is another, though it is larger
+        let unread = spool.get(0).unwrap();
+        fs::write(&file, [later(5), later(6), later(7), later(8)].concat()).unwrap();
+        let why = unread.load().unwrap_err().to_string();
+        assert!(why.contains("`update()`"), "{why}");
+        let why = spool.iter().find_map(|p| p.and_then(|p| p.load()).err());
+        assert!(why.unwrap().to_string().contains("update"));
+    }
 }
 
 /// The files of a directory touched, unchanged, five seconds later.
@@ -745,7 +832,7 @@ fn a_directory_merges_as_a_spool_of_its_members_does() {
 
 #[test]
 fn the_index_version_is_the_one_dasrusts_python_writes() {
-    assert_eq!(dasrust::INDEX_VERSION, 8);
+    assert_eq!(dasrust::INDEX_VERSION, 9);
 }
 
 #[test]
@@ -1069,7 +1156,7 @@ fn a_file_swapped_for_one_of_its_size_and_time_is_refused() {
         for k in [c, d] {
             let refused = made[k].load().unwrap_err().to_string();
             assert!(
-                refused.contains("though its size and time are the same"),
+                refused.contains("set its time to now"),
                 "{format}: {refused}"
             );
         }

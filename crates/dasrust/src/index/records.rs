@@ -11,6 +11,8 @@ use dasrust_core::relation::Kind;
 use dasrust_core::relation::defs::Def;
 use dasrust_core::values::ids::Json;
 
+use dasrust_core::io::kernels::own_keys;
+
 use crate::attrs::{Attrs, Value};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::error::Result;
@@ -22,10 +24,10 @@ const NAT: i64 = i64::MIN;
 /// A walked unit's record: its patches, its stats as the walk measured
 /// them, and the hive pairs its path states, which override the attrs.
 pub fn source(unit: &Scan, read: Read, pairs: Vec<(String, String)>) -> Result<Source> {
-    let count = read.found.len();
-    let mut patches = Vec::with_capacity(count);
+    let alone = read.found.len() == 1 && !own_keys(read.format, &read.version);
+    let mut patches = Vec::with_capacity(read.found.len());
     for (ordinal, found) in read.found.iter().enumerate() {
-        let mut patch = patch(found, ordinal, count)?;
+        let mut patch = patch(found, ordinal, alone)?;
         for (name, value) in &pairs {
             let hived = Attr {
                 name: name.clone(),
@@ -51,12 +53,13 @@ pub fn source(unit: &Scan, read: Read, pairs: Vec<(String, String)>) -> Result<S
     })
 }
 
-/// The key a patch is recorded under: none for a file's one patch, unless
-/// it names a dataset; a file's position among several that name none.
-pub fn key(source: &Named, ordinal: usize, count: usize) -> String {
+/// The key a patch is recorded under: none for one `alone` in its file,
+/// unless it names a dataset; its position among several that name none. One
+/// whose kernel's keys are its own is never alone, as another may be added.
+pub fn key(source: &Named, ordinal: usize, alone: bool) -> String {
     match source.key() {
-        key if count == 1 && !key.starts_with('/') => String::new(),
-        "" if count > 1 => ordinal.to_string(),
+        key if alone && !key.starts_with('/') => String::new(),
+        "" if !alone => ordinal.to_string(),
         key => key.to_string(),
     }
 }
@@ -72,7 +75,8 @@ pub fn keeps(found: &Found, ordinal: usize) -> String {
 
 /// The places among a read's patches of those a row's `key` names, as
 /// dascore's reads keep them: each patch under its own key, else its
-/// position; every one under no key, which a file's one patch records.
+/// position; every one under no key, which a file's one patch records where
+/// its kernel gives none of its own.
 pub fn keyed(found: &[Found], key: &str) -> Vec<usize> {
     let each = 0..found.len();
     each.filter(|&k| key.is_empty() || keeps(&found[k], k) == key)
@@ -80,7 +84,7 @@ pub fn keyed(found: &[Found], key: &str) -> Vec<usize> {
 }
 
 /// One patch's record (`patch_record`).
-fn patch(found: &Found, ordinal: usize, count: usize) -> Result<Patch> {
+fn patch(found: &Found, ordinal: usize, alone: bool) -> Result<Patch> {
     let coords = found.patch.coords();
     let shape: Vec<i64> = found.patch.shape().iter().map(|&n| n as i64).collect();
     let mut defined = Vec::with_capacity(coords.entries.len());
@@ -108,7 +112,7 @@ fn patch(found: &Found, ordinal: usize, count: usize) -> Result<Patch> {
     }
     let (attrs, complete, attr_dtypes) = typed(found.patch.attrs(), &found.attr_dtypes);
     Ok(Patch {
-        key: key(&found.source, ordinal, count),
+        key: key(&found.source, ordinal, alone),
         dims: coords.dims.join(","),
         dtype: found.dtype.clone(),
         data_size: Some(shape.iter().product()),
@@ -272,9 +276,9 @@ mod tests {
     #[test]
     fn keys_are_recorded_as_a_scan_records_them() {
         let named = |k: &str| Named::Key(k.into());
-        assert_eq!(key(&named("v2:XX"), 0, 1), "");
-        assert_eq!(key(&Named::Dataset("/data".into(), None), 0, 1), "/data");
-        assert_eq!(key(&Named::Nothing, 2, 3), "2");
-        assert_eq!(key(&named("v2:XX"), 2, 3), "v2:XX");
+        assert_eq!(key(&named("v2:XX"), 0, true), "");
+        assert_eq!(key(&Named::Dataset("/data".into(), None), 0, true), "/data");
+        assert_eq!(key(&Named::Nothing, 2, false), "2");
+        assert_eq!(key(&named("v2:XX"), 2, false), "v2:XX");
     }
 }

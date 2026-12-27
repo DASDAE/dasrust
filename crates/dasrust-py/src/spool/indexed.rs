@@ -28,7 +28,7 @@ use dasrust_core::lazy::laid::Laid;
 use dasrust_core::values::ids::{blake, read::derive};
 
 use dasrust_core::lazy::rows::Rows;
-use dasrust_core::lazy::source::{Layout, OnChange, Stat, Stored};
+use dasrust_core::lazy::source::{Layout, OnChange, Stat, Stored, grown, stat_of};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::plan::output::{Member, Mode};
 use dasrust_core::relation::defs::Bound as Edge;
@@ -203,7 +203,8 @@ fn directories(planned: &Planned, members: &[&Member]) -> Option<Vec<(Arc<Direct
 }
 
 /// Whether a member of output `output` is a file whose size or age is no
-/// longer what its row recorded (`sources_unchanged`, not strict): its
+/// longer what its row recorded (`sources_unchanged`, not strict), and
+/// which has not only grown: its
 /// samples are not the ones the plan numbered. Each member of an index is
 /// measured on its own.
 pub fn changed(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<bool> {
@@ -220,7 +221,14 @@ pub fn changed(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<boo
             continue;
         };
         let path = dir.file_path(stored);
-        if !unchanged(py, &path, r.mtime_ns.value(i), r.size_bytes.value(i))? {
+        let of = |column| text(column, i).unwrap_or("");
+        if !holds(
+            py,
+            &path,
+            (of(&r.source_format), of(&r.source_patch_key)),
+            r.mtime_ns.value(i),
+            r.size_bytes.value(i),
+        )? {
             return Ok(true);
         }
     }
@@ -991,6 +999,23 @@ fn recipe_data<'py>(
         }
         Err(e) => Err(e),
     }
+}
+
+/// Whether a source still holds the patch the index lists, `of` a format and
+/// key: it is unchanged, or may only have grown.
+fn holds(
+    py: Python<'_>,
+    path: &std::path::Path,
+    of: (&str, &str),
+    mtime_ns: i64,
+    size: i64,
+) -> PyResult<bool> {
+    let then = Stat {
+        mtime_ns,
+        size: size as u64,
+    };
+    Ok(unchanged(py, path, mtime_ns, size)?
+        || (size != NO_STAT && stat_of(path).is_some_and(|now| grown(of, then, now))))
 }
 
 /// Whether a source is still what the index measured (`scan_unit_stats`):

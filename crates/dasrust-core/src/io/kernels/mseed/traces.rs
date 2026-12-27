@@ -11,7 +11,7 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeSet, HashMap};
 
-use super::records::{Header, Kind, Piece};
+use super::records::{Header, Piece};
 use crate::io::decline::{Decline, Result};
 use crate::values::Frac;
 use crate::values::ids::digest;
@@ -33,6 +33,9 @@ pub struct Segment {
     pub count: u64,
     /// The records' publication version; None where it changes.
     pub publication: Option<u8>,
+    /// Which it is, from 0, of the runs of its source, rate and sample type
+    /// that the file begins at one time (`Runs::joined`).
+    copy: usize,
 }
 
 /// The step of a rate in nanoseconds; None past the fractions held.
@@ -85,6 +88,7 @@ impl Segment {
             records: vec![first.piece()],
             count: first.count,
             publication: Some(first.publication),
+            copy: 0,
             first,
         }
     }
@@ -213,7 +217,24 @@ impl Runs {
     /// What the file's order leaves apart, as records out of order in it,
     /// goes on the segment whose end is nearest its start: of those as
     /// near, the one the file holds last before it.
-    pub fn joined(self) -> Result<Vec<Segment>> {
+    pub fn joined(mut self) -> Result<Vec<Segment>> {
+        // counted before they are joined, as records added at the end of the
+        // file may join any of them, and none begins another way for it
+        let mut before = HashMap::new();
+        for run in &mut self.runs {
+            let h = &run.first;
+            let rate = h.rate.to_bits();
+            let alike = (
+                h.version,
+                h.source_id.clone(),
+                h.start_ns,
+                rate,
+                h.kind.code(),
+            );
+            let next = before.entry(alike).or_insert(0);
+            run.copy = *next;
+            *next += 1;
+        }
         let mut out = joined(self.runs)?;
         out.sort_by(|a, b| place_in_time(a).cmp(&place_in_time(b)));
         Ok(out)
@@ -317,51 +338,41 @@ impl Ord for Rate {
 pub struct Group {
     pub rows: Vec<usize>,
     pub step: Frac,
-    /// How many earlier groups have its group key and step: those it holds
-    /// another recording of a source of.
-    copy: usize,
+    /// Its patch's key.
+    pub key: String,
 }
 
-impl Group {
-    /// The patch's key: `_source_patch_key`, its rate as `.17g` writes it,
-    /// then its sample type, `@` and its step in nanoseconds, a digest of its
-    /// rows' source ids, and `#` and which one it is of those alike, from 1,
-    /// past the first. dascore's reader joins fewer records, and would have
-    /// other rows by the same key; so would a file that a source was added
-    /// to, where the key did not tell its rows.
-    pub fn key(&self, segments: &[Segment]) -> String {
-        let segment = &segments[self.rows[0]];
-        let h = &segment.first;
-        let codes = [&h.network, &h.location, &h.channel].map(String::as_str);
-        let step = Frac::new(self.step.num * NS_PER_S, self.step.den);
-        let count = (segment.count, h.kind);
-        let ids = (self.rows.iter()).map(|&row| &*segments[row].first.source_id);
-        let mut key = key(h.version, codes, h.start_ns, h.rate, count, step, ids);
-        if self.copy > 0 {
-            key += &format!("#{}", self.copy);
-        }
-        key
-    }
-}
-
-/// `Group::key` of the first group of these: its version, its network,
-/// location and channel codes, its start, its rate, its samples a row and
-/// their type, its step in nanoseconds, and its rows' source ids.
-pub fn key<'a>(
-    version: impl std::fmt::Display,
-    [network, location, channel]: [&str; 3],
-    start_ns: i64,
-    rate: f64,
-    (count, kind): (u64, Kind),
-    Frac { num, den }: Frac,
-    ids: impl Iterator<Item = &'a str>,
-) -> String {
-    let (rate, kind) = (format_g(rate, 17), kind.code());
+/// The key of a group's patch: `_source_patch_key` without its count of
+/// samples, its rate as `.17g` writes it, then its sample type, `@` and its
+/// step in nanoseconds, and a digest of its rows' source ids, each with
+/// its `copy` where it is not the first. Records
+/// added at the end of the file leave it as it is. dascore's reader joins fewer
+/// records, and would have other rows by the same key; so would a file that a
+/// source was added to, where the key did not tell its rows.
+fn key(segments: &[Segment], rows: &[usize], step: Frac) -> String {
+    let h = &segments[rows[0]].first;
+    let step = Frac::new(step.num * NS_PER_S, step.den);
     // (no id holds a zero byte: `records::header`)
-    let ids = ids.collect::<Vec<_>>().join("\0");
-    let rows = &digest(&[ids.as_bytes()])[..16];
+    let ids: Vec<_> = (rows.iter())
+        .map(
+            |&row| match (&segments[row].first.source_id, segments[row].copy) {
+                (id, 0) => id.clone(),
+                (id, copy) => format!("{id}\0\0{copy}"),
+            },
+        )
+        .collect();
+    let digest = &digest(&[ids.join("\0").as_bytes()])[..16];
     format!(
-        "v{version}:{network}.{location}.{channel}:{start_ns}:{rate}:{count}:{kind}@{num}/{den}:{rows}"
+        "v{}:{}.{}.{}:{}:{}:{}@{}/{}:{digest}",
+        h.version,
+        h.network,
+        h.location,
+        h.channel,
+        h.start_ns,
+        format_g(h.rate, 17),
+        h.kind.code(),
+        step.num,
+        step.den,
     )
 }
 
@@ -396,8 +407,7 @@ fn step_of(segment: &Segment, fitted: &mut Fitted) -> Frac {
 /// `_group_segments`: the segments sorted by group key, station and id,
 /// those of one key and step a group. The rows of a group are of different
 /// sources, so the recordings of one that a file holds twice are in groups
-/// of their own, in the order the file ends them, which records added to it
-/// leave as it is.
+/// of their own.
 pub fn groups(segments: &[Segment]) -> Vec<Group> {
     let mut order: Vec<usize> = (0..segments.len()).collect();
     order.sort_by(|&a, &b| {
@@ -425,14 +435,16 @@ pub fn groups(segments: &[Segment]) -> Vec<Group> {
         match alike.find(|g| !held(g)) {
             Some(group) => group.rows.push(index),
             None => {
-                let copy = out[begin..].iter().filter(|g| g.step == step).count();
                 out.push(Group {
                     rows: vec![index],
                     step,
-                    copy,
+                    key: String::new(),
                 });
             }
         }
+    }
+    for group in &mut out {
+        group.key = key(segments, &group.rows, group.step);
     }
     out
 }
@@ -441,7 +453,7 @@ pub fn groups(segments: &[Segment]) -> Vec<Group> {
 mod tests {
     use super::*;
     use crate::io::bytes::Stored;
-    use crate::io::kernels::mseed::records::Stated;
+    use crate::io::kernels::mseed::records::{Kind, Stated};
 
     fn header(id: &str, start_ns: i64, count: u64, rate: f64) -> Header {
         let station = id[..1].to_string();
@@ -607,8 +619,8 @@ mod tests {
                 (vec![4], fitted(450_501)),
             ]
         );
-        let keys: Vec<_> = groups.iter().map(|g| g.key(&segments)).collect();
-        let shared = "v3:XX..HSF:0:1000:100:i@";
+        let keys: Vec<_> = groups.iter().map(|g| g.key.clone()).collect();
+        let shared = "v3:XX..HSF:0:1000:i@";
         for (key, step) in keys.iter().zip(["1002500/1", "1000000/1", "100450501/100"]) {
             assert!(key.starts_with(&format!("{shared}{step}:")), "{key}");
         }
@@ -658,30 +670,96 @@ mod tests {
             ..header(id, 0, 10, 100.0)
         });
         // (a file's records of one time, which follow none of their own)
-        let segments: Vec<_> = headers.map(|h| Segment::of(h).unwrap()).collect();
+        let segments = segments(headers.collect()).unwrap();
         let groups = groups(&segments);
         let rows: Vec<_> = groups.iter().map(|g| g.rows.clone()).collect();
-        assert_eq!(rows, [vec![0, 1, 3], vec![2, 5], vec![4]]);
-        let keys: Vec<_> = groups.iter().map(|g| g.key(&segments)).collect();
+        assert_eq!(rows, [vec![0, 1, 4], vec![2, 5], vec![3]]);
+        let keys: Vec<_> = groups.iter().map(|g| g.key.clone()).collect();
         let key = |ids: &str| {
             let rows = digest(&[ids.as_bytes()]);
-            format!("v3:XX..HSF:0:100:10:i@10000000/1:{}", &rows[..16])
+            format!("v3:XX..HSF:0:100:i@10000000/1:{}", &rows[..16])
         };
-        let sid = |id: &str| {
-            segments[ids.iter().position(|x| *x == id).unwrap()]
-                .first
-                .source_id
-                .clone()
-        };
-        let [a, b, c] = ["A_", "B_", "C_"].map(sid);
+        let [a, b, c] = [0, 1, 4].map(|k: usize| segments[k].first.source_id.clone());
         assert_eq!(
             keys,
             [
                 key(&[&*a, &b, &c].join("\0")),
-                key(&[&*b, &c].join("\0")) + "#1",
-                key(&b) + "#2",
+                key(&format!("{b}\0\01\0{c}\0\01")),
+                key(&format!("{b}\0\02")),
             ]
         );
+    }
+
+    #[test]
+    fn a_patch_that_grows_keeps_its_key() {
+        // a source held twice over one time, the second longer; then records
+        // that make the first the longest, and a piece after a gap
+        let records = [(0, 10), (0, 12), (100, 10), (500, 10)].iter().zip(0..);
+        let headers = |n: usize| {
+            let headers = records
+                .clone()
+                .take(n)
+                .map(|(&(ms, count), offset)| Header {
+                    offset,
+                    ..header("A_", ms * 1_000_000, count, 100.0)
+                });
+            segments(headers.collect()).unwrap()
+        };
+        let keys = |n: usize| -> Vec<(u64, String)> {
+            let segments = headers(n);
+            let of = |g: &Group| (segments[g.rows[0]].first.offset, g.key.clone());
+            let mut keys: Vec<_> = groups(&segments).iter().map(of).collect();
+            keys.sort();
+            keys
+        };
+        let (two, all) = (keys(2), keys(4));
+        assert_ne!(two[0].1, two[1].1);
+        assert_eq!(headers(4)[0].count, 20);
+        assert_eq!(all[..2], two);
+        assert_eq!(all.len(), 3);
+    }
+
+    #[test]
+    fn records_added_leave_the_other_recordings_keys() {
+        // the ids, starts in ms and counts of a file's records, the last one
+        // added; and the counts of the recordings that keep their keys
+        type Records = [(&'static str, i64, u64); 4];
+        let cases: [(Records, &[u64]); 2] = [
+            // B goes on, and is as long as the first of A
+            (
+                [("B_", 0, 20), ("A_", 0, 40), ("A_", 0, 60), ("B_", 200, 20)],
+                &[60],
+            ),
+            // one comes late, before the first of three
+            (
+                [
+                    ("A_", 1000, 20),
+                    ("A_", 1000, 40),
+                    ("A_", 1000, 60),
+                    ("A_", 0, 100),
+                ],
+                &[40, 60],
+            ),
+        ];
+        for (records, kept) in cases {
+            let keys = |n: usize| -> HashMap<String, u64> {
+                let headers = (records[..n].iter().zip(0..)).map(|(&(id, ms, count), offset)| {
+                    let alone = header(id, ms * 1_000_000, count, 100.0);
+                    Header { offset, ..alone }
+                });
+                let segments = segments(headers.collect()).unwrap();
+                let of = |g: &Group| (g.key.clone(), segments[g.rows[0]].count);
+                groups(&segments).iter().map(of).collect()
+            };
+            let (before, after) = (keys(3), keys(4));
+            assert_eq!(before.len(), 3);
+            let mut same: Vec<_> = (before.iter())
+                .filter_map(|(key, &count)| Some((count, *after.get(key)?)))
+                .collect();
+            same.sort();
+            let wanted: Vec<_> = kept.iter().map(|&count| (count, count)).collect();
+            assert_eq!(same, wanted);
+        }
     }
 
     #[test]
@@ -700,9 +778,9 @@ mod tests {
         let groups = groups(&segments);
         let rows: Vec<_> = groups.iter().map(|g| g.rows.clone()).collect();
         assert_eq!(rows, [vec![1], vec![0, 2], vec![3]]);
-        let keys: Vec<_> = groups.iter().map(|g| g.key(&segments)).collect();
+        let keys: Vec<_> = groups.iter().map(|g| g.key.clone()).collect();
         for (key, kind) in keys.iter().zip(["f", "i", "t"]) {
-            let start = format!("v3:XX..HSF:0:100:10:{kind}@10000000/1:");
+            let start = format!("v3:XX..HSF:0:100:{kind}@10000000/1:");
             assert!(key.starts_with(&start), "{key}");
         }
     }
@@ -867,10 +945,7 @@ mod tests {
         let rows: Vec<_> = groups.iter().map(|g| g.rows.clone()).collect();
         // by start, then rate, then count
         assert_eq!(rows, [vec![3], vec![0], vec![2], vec![1]]);
-        let key = groups[1].key(&segments);
-        assert!(
-            key.starts_with("v3:XX..HSF:0:1000:15:i@1000000/1:"),
-            "{key}"
-        );
+        let key = groups[1].key.clone();
+        assert!(key.starts_with("v3:XX..HSF:0:1000:i@1000000/1:"), "{key}");
     }
 }

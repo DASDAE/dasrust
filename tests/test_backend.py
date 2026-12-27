@@ -10,7 +10,6 @@ import dascore
 import numpy as np
 import pytest
 from dascore.config import config_context
-from dascore.core.processor import PatchProcessor
 from dascore.extensions import LazyBackend, NumpyBackend, get_backend, register_kernel
 from dascore.proc.coords import Select
 from dascore.proc.detrend import Detrend
@@ -68,7 +67,7 @@ class Tripling(NumpyBackend):
     name = "k1_tripling"
 
 
-class Whole(PatchProcessor):
+class Whole(dascore.PatchProcessor):
     """An operation which states no contract, so reads lazy data whole."""
 
     name = None

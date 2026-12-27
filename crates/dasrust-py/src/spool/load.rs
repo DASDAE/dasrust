@@ -5,14 +5,16 @@
 //! as dascore applies them.
 
 use arrow_array::Array;
+use dasrust_core::catalog::made::last_time;
 use dasrust_core::catalog::replay::hints::{self, Hint};
 use dasrust_core::index::base::Directory;
 use dasrust_core::index::hive;
 use dasrust_core::io::kernels;
-use dasrust_core::relation::Relation;
+use dasrust_core::lazy::source::grows;
+use dasrust_core::relation::{Relation, text_at};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{IntoPyDict, PyDict, PyList, PyTuple};
 
 use super::{Source, State, made};
 use crate::errors::dascore;
@@ -182,6 +184,13 @@ fn own_keys(rel: &Relation, i: usize) -> bool {
         && kernels::own_keys(format.value(i), version.value(i))
 }
 
+/// Whether dascore scanned row `i`, of a format whose kernel has keys of its
+/// own, as for a client or under a stated snap: only its reader finds the key.
+fn dascores(rel: &Relation, i: usize) -> bool {
+    let of = (&rel.rows.source_format, &rel.rows.source_patch_key);
+    own_keys(rel, i) && !grows(text_at(of.0, i), text_at(of.1, i))
+}
+
 /// A file row read with read hints: natively where a kernel reads it and
 /// the backend reads none its own way, or could not, else through dascore's
 /// resolver, lazily where the reader leaves one stored window, the engine
@@ -195,15 +204,25 @@ fn read<'py>(
     trim: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let own = super::backend::reads_its_own_way(py)?;
-    if (!own || own_keys(rel, i))
+    if !dascores(rel, i)
+        && (!own || own_keys(rel, i))
         && let Some(patch) = native(py, s, dir, rel, i, trim)?
     {
-        return Ok(patch);
+        let Some(last) = last_time(rel, i) else {
+            return Ok(patch);
+        };
+        let last = python!(py, "numpy", "datetime64")?.call1((last, "ns"))?;
+        let kwargs = [("time", (py.None(), last))].into_py_dict(py)?;
+        return patch.call_method("select", (), Some(&kwargs));
     }
     let row = row_dict(py, rel, i)?;
     let resolver = s.resolver(py, dir)?;
     let resolve = || {
-        crate::io::provider::natively(py, || resolver.call_method("resolve", (&row,), Some(trim)))
+        let resolve = || resolver.call_method("resolve", (&row,), Some(trim));
+        match dascores(rel, i) {
+            true => resolve(),
+            false => crate::io::provider::natively(py, resolve),
+        }
     };
     // a remote file reads now, as dascore's spool of no backend reads it: a
     // lazy source names its path as text, without the path's storage options

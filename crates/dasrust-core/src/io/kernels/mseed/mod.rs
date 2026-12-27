@@ -12,15 +12,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
-use super::{Kernel, SWAPPED, manager, text_coord};
+use super::{CHANGED, Kernel, manager, text_coord};
 use crate::coords::Coord;
 use crate::coords::build::{self, Step};
-use crate::coords::run::Run;
 use crate::io::decline::{Decline, Result, declined};
 use crate::io::file::File;
 use crate::io::write::Codes;
 use crate::manager::CoordManager;
-use crate::values::{CoordDType, DType, Frac, Num};
+use crate::values::{CoordDType, DType, Num};
 use libmseed::Samples;
 use records::{Header, Kind, LeftOut, label};
 pub use records::{codes, seed_id, source_id};
@@ -44,27 +43,21 @@ impl Parsed {
             let (headers, left_out) = records::scan(file)?;
             Ok(Parsed {
                 left_out,
-                ..Parsed::from(traces::segments(headers)?)?
+                ..Parsed::from(traces::segments(headers)?)
             })
         })
     }
 
     /// What a file of these segments is read as.
-    fn from(segments: Vec<Segment>) -> Result<Parsed> {
+    fn from(segments: Vec<Segment>) -> Parsed {
         let groups = traces::groups(&segments);
-        let keys = groups.iter().map(|g| g.key(&segments));
-        let keyed: HashMap<_, _> = keys.zip(0..).collect();
-        if keyed.len() != groups.len() {
-            // a source held twice, whose records state one rate as two
-            // fractions that make one step
-            return declined("groups of one key");
-        }
-        Ok(Parsed {
+        let keyed = groups.iter().map(|g| g.key.clone()).zip(0..).collect();
+        Parsed {
             segments,
             left_out: LeftOut::default(),
             groups,
             keyed,
-        })
+        }
     }
 
     /// The headers standing for a group's rows, in order.
@@ -107,7 +100,7 @@ pub fn source_coords(
 }
 
 /// The patch of a group (`_metadata_from_segments`).
-fn patch(parsed: &Parsed, group: &Group, key: String, limit: usize) -> Result<Patch> {
+fn patch(parsed: &Parsed, group: &Group, limit: usize) -> Result<Patch> {
     let rows = parsed.rows(group);
     let first = rows[0];
     let segment = &parsed.segments[group.rows[0]];
@@ -140,25 +133,25 @@ fn patch(parsed: &Parsed, group: &Group, key: String, limit: usize) -> Result<Pa
             fields: Fields(fields.collect()),
             known: false,
         },
-        source: Named::Key(key),
+        source: Named::Key(group.key.clone()),
     })
 }
 
 /// `_metadata_from_summaries`: each group's patch, in order of their first
 /// rows. Records at 0 Hz, as a log's, and those in an encoding that is not
-/// read are left out; dascore raises on them, as this does on a file of
-/// nothing but the latter.
+/// read are left out, as is a last record cut short; dascore raises on them,
+/// as this does on a file of nothing but one of the last two.
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let parsed = Parsed::of(file)?;
     let told = parsed.left_out.told();
     ctx.undecoded = parsed.left_out.encoded();
-    if parsed.segments.is_empty() && ctx.undecoded {
+    if parsed.segments.is_empty() && (ctx.undecoded || parsed.left_out.unfinished()) {
         return declined(told.join("; "));
     }
     ctx.warned.extend(told.into_iter().map(|msg| (msg, true)));
     let mut groups: Vec<&Group> = parsed.groups.iter().collect();
     groups.sort_by_key(|g| traces::place(&parsed.segments[g.rows[0]]));
-    let made = |group: &&Group| patch(&parsed, group, group.key(&parsed.segments), ctx.limit);
+    let made = |group: &&Group| patch(&parsed, group, ctx.limit);
     Ok(Found {
         patches: groups.iter().map(made).collect::<Result<_>>()?,
         ..Found::default()
@@ -204,8 +197,9 @@ fn keyed<'a>(parsed: &'a Parsed, key: &str) -> Result<&'a Group> {
         _ => parsed.keyed.get(key).copied(),
     };
     at.map(|i| &parsed.groups[i]).ok_or_else(|| {
-        let why = format!("it holds no patch {key:?}, as it did when it was indexed, {SWAPPED}");
-        Decline::new(why)
+        Decline::new(format!(
+            "{CHANGED}; where its size and time are as before, set its time to now first"
+        ))
     })
 }
 
@@ -274,34 +268,6 @@ impl Kernel for Mseed {
 
     fn rows_apart(&self) -> bool {
         true
-    }
-
-    fn key_of(
-        &self,
-        (version, dtype): (&str, &str),
-        coords: &CoordManager,
-        number: &dyn Fn(&str) -> Option<f64>,
-    ) -> Option<String> {
-        let (Coord::Text(ids), Coord::Numeric(time)) = (
-            &coords.entry("source_id")?.coord,
-            &coords.entry("time")?.coord,
-        ) else {
-            return None;
-        };
-        let [Run::Exact(grid)] = time.runs() else {
-            return None;
-        };
-        let ids: Vec<String> = (0..ids.values().len()).map(|row| ids.text(row)).collect();
-        let [network, _, location, channel] = codes(ids.first()?);
-        Some(traces::key(
-            version,
-            [&network, &location, &channel],
-            time.min().ok()?.ns_ticks()?,
-            number("sample_rate")?,
-            (grid.count as u64, Kind::of_dtype(dtype)?),
-            Frac::new(grid.num, grid.den),
-            ids.iter().map(String::as_str),
-        ))
     }
 
     fn found(&self, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {

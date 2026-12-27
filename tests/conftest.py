@@ -9,18 +9,21 @@ shards stay even without stored durations. Each test's incidental counts
 ride on its report, so they add up across xdist workers; the summary prints
 them, and `--ledger PATH` writes them as JSON.
 
-dascore's miniSEED reader writes its keys as dasrust's kernel does, with the
-sample type, the step and a digest of the rows after them, so the keys and
-the ids made of them compare, but in a test that uses `dascores_keys`
-(docs/deviations.md).
+dascore's miniSEED reader writes its keys as dasrust's kernel does, without
+the count of samples and with the sample type, the step and a digest of the
+rows after them, so the keys and the ids made of them compare, but in a test
+that uses `dascores_keys`; and its index states the key of a miniSEED file's
+one patch too (docs/deviations.md).
 """
 
 import hashlib
 import json
 from collections import Counter
+from dataclasses import replace
 from fractions import Fraction
 
 import pytest
+from dascore.io._index import ingest
 from dascore.io.mseed import core as mseed
 from dascore.io.mseed import utils as mseed_utils
 
@@ -33,12 +36,19 @@ DASCORES_KEY = mseed._source_patch_key
 GROUPS = mseed._group_segments
 
 
-def _with_rows(*args):
-    """The groups of dascore, each with its first row's sample type and a
-    digest of its rows' source ids.
+def _with_rows(segments, *args):
+    """The groups of dascore, each with its first row's sample type and a digest
+    of its rows' source ids, each with which it is of its source's recordings
+    from one start in the file.
     """
-    for group, rows in GROUPS(*args):
-        ids = "\0".join(row.source_id for row in rows).encode()
+    segments = list(segments)
+    copies, seen = {}, Counter()
+    for row in segments:
+        alike = (row.source_id, row.start_ns, row.sample_rate, row.sample_type)
+        copies[id(row)] = f"\0\0{seen[alike]}" if seen[alike] else ""
+        seen[alike] += 1
+    for group, rows in GROUPS(segments, *args):
+        ids = "\0".join(row.source_id + copies[id(row)] for row in rows).encode()
         digest = hashlib.blake2b(ids, digest_size=16).hexdigest()[:16]
         object.__setattr__(group, "kind", rows[0].sample_type)
         object.__setattr__(group, "rows", digest)
@@ -46,20 +56,31 @@ def _with_rows(*args):
 
 
 def _as_the_kernel(group):
-    """The key dascore gives a group, its sample type, its step in
-    nanoseconds and the digest of its rows.
+    """The key dascore gives a group without its count of samples, its sample
+    type, its step in nanoseconds and the digest of its rows.
     """
     if not group.sample_rate:
         return DASCORES_KEY(group)
     step = 10**9 / Fraction(str(group.sample_rate))
     step = step.limit_denominator(10**8)
-    key = f"{DASCORES_KEY(group)}:{group.kind}"
+    uncounted, _, _ = DASCORES_KEY(group).rpartition(":")
+    key = f"{uncounted}:{group.kind}"
     return f"{key}@{step.numerator}/{step.denominator}:{group.rows}"
+
+
+def _with_its_key(record, **changes):
+    """The index of dascore leaves out the key of a file's one patch, but where it
+    is one of `_as_the_kernel`'s.
+    """
+    if changes == {"source_patch_key": ""} and "@" in record.source_patch_key:
+        return record
+    return replace(record, **changes)
 
 
 for module in (mseed, mseed_utils):
     module._source_patch_key = _as_the_kernel
     module._group_segments = _with_rows
+ingest.replace = _with_its_key
 
 
 @pytest.fixture

@@ -872,7 +872,7 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_one_sample_of_what
 
 ### A cut of thinned samples ends at the samples it holds
 
-A selection on a second coordinate can leave every third sample of a patch (`select(flag=(0, 0))`). Merged and then cut (`chunk(distance=None).cut(distance=[[5, 19]])`), such samples at 6, 9, … 18 m state the window's ends in dascore's contents, 5 to 19 m, though the patch holds no sample there. Where the cut joins patches, dascore spreads the labels between those ends too: 5, 8.5, 12, 15.5, 19 m. dasrust's contents state the first and the last sample held, and its labels stay as they are.
+A selection on a second coordinate can leave every third sample of a patch (`select(flag=(0, 0))`). Merged and then cut (`chunk(distance=None).cut(distance=[[5, 19]])`), such samples at 6, 9, … 18 m state the window's ends in dascore's contents, 5 to 19 m, though the patch holds no sample there. Where the cut joins patches, dascore spreads labels that are no whole numbers between those ends too: 5, 8.5, 12, 15.5, 19 m. dasrust's contents state the first and the last sample held, and its labels stay as they are.
 
 Test: `tests/core/test_deviations.py::TestPlanContents::test_a_cut_of_thinned_samples`.
 

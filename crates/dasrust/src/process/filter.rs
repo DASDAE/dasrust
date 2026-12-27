@@ -59,7 +59,7 @@ impl PassFilter {
     fn call(&self, dim: &str, band: &Band) -> Call {
         let ends = [&band.low, &band.high].map(|end| Arg::from(end.as_ref()));
         let default = PassFilter::default();
-        Call::new("pass_filter", "1.2")
+        Call::new("pass_filter", "1.3")
             .given(dim, Arg::Tuple(ends.into()))
             .option("corners", self.corners, default.corners)
             .option("zerophase", self.zerophase, default.zerophase)

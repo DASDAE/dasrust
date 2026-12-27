@@ -101,9 +101,9 @@ Tests: `tests/core/test_deviations.py::TestPast64Bits`.
 
 ### Dates do not align with whole numbers or durations, nor durations with uint64
 
-`align_to` between a coordinate of dates and one of integers, booleans or durations, or of durations and one of uint64, raises `TypeError` at any length. So does an operator on two patches with such dimensions, unless they are evenly sampled with the same terms (two dates from 0 ns, 1 ns apart, and the integers 0 and 1): those are nearly equal in both libraries, and are not aligned. dascore finds the shared labels with `np.isin`, which refuses these dtypes for long coordinates but compares them for short ones: 1,000 dates and 100 integers raise numpy's `TypeError`, two of each share no label, so an operator raises `PatchCoordinateError`.
+`align_to` between a coordinate of dates and one of integers, booleans or durations, or of durations and one of uint64, raises `TypeError` at any length. So does an operator on two patches with such dimensions, unless they are evenly sampled with the same terms (two dates from 0 ns, 1 ns apart, and the integers 0 and 1): those are nearly equal in both libraries, and are not aligned. Labels less than a nanosecond apart (`m8[ps]`) stay distinct in dasrust: patches labelled 0, 2, 5 ps and 0, 2 ps add to samples at 0 and 2 ps, where dascore finds the first label twice. dascore finds the shared labels with `np.isin`, which refuses these dtypes for long coordinates but compares them for short ones: 1,000 dates and 100 integers raise numpy's `TypeError`, two of each share no label, so an operator raises `PatchCoordinateError`.
 
-Tests: `tests/core/test_matched_labels.py::TestAlign::test_dates_and_whole_numbers`, `::TestAlign::test_durations_and_uint64`, `::TestPatches::test_equal_grids`.
+Tests: `tests/core/test_matched_labels.py::TestAlign::test_dates_and_whole_numbers`, `::TestAlign::test_durations_and_uint64`, `::TestPatches::test_equal_grids`, `::TestPatches::test_finer_than_nanoseconds`.
 
 ## Units
 
@@ -285,7 +285,7 @@ Test: `tests/rust_api/test_spool.py::TestDeviations::test_items_on_a_coordinate_
 
 ### `[!...]` is one character outside a set
 
-Where the Rust API matches text, a pattern is Unix-style: `[!...]` is one character outside the set, as `[^...]` is in both, where dascore and dasrust's Python read it as a set holding `!`, as SQLite does. `AB0[!1]` matches `AB01` there and `AB02` here. A selection by text that holds `[!` derives an id of its own, its text under a tag that dascore's ids do not hold (`{"$glob": ...}`). A selection by any other label, pattern or list of them derives the id of dascore's selection by the same label, pattern or list. An array (`Labels::Text`) derives the id of dascore's `Patch.select` by that array, on a spool too, where dascore's and the Python package's read it as a list.
+Where the Rust API matches text, a pattern is Unix-style: `[!...]` is one character outside the set, as `[^...]` is in both, where dascore and dasrust's Python read it as a set holding `!`, as SQLite does. `AB0[!1]` matches `AB01` there and `AB02` here. A selection by text that holds `[!` derives an id of its own, its text under a tag that dascore's ids do not hold (`{"$glob": ...}`). A selection by any other label, pattern or list of them derives the id of dascore's selection by the same label, pattern or list. An array (`Labels::Text`) keeps its texts and not its type, so it derives the id of dascore's `Patch.select` by the array in the narrowest type that holds them (`<U2` for "B" and "A*"), on a spool too, where dascore's and the Python package's read it as a list.
 
 Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`, and `crates/dasrust/src/ids.rs::tests::text_is_spelled_as_dascore_reads_it_alike`.
 

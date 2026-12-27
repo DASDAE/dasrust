@@ -4,6 +4,7 @@ coordinates are nearly equal, what two of them share, and what operators on
 two patches make of it.
 """
 
+import dascore
 import numpy as np
 import pytest
 
@@ -216,6 +217,18 @@ class TestPatches:
             return (one + two).data
 
         assert both(run).error is None
+
+    @pytest.mark.parametrize("kind", ["m8[ps]", "M8[ps]"])
+    def test_finer_than_nanoseconds(self, kind):
+        """Labels less than a nanosecond apart stay apart, as not in dascore."""
+
+        def added(dc):
+            one, two = (np.array(x).astype(kind) for x in ([0, 2, 5], [0, 2]))
+            out = _patch(dc, one) + _patch(dc, two)
+            return out.data.tolist(), out.get_array("d").astype("i8").tolist()
+
+        assert added(dasrust) == ([0.0, 2.0], [0, 2])
+        assert added(dascore) == ([0.0, 0.0], [0, 0])
 
     def test_riders(self):
         """Riders half a step apart are other coordinates."""

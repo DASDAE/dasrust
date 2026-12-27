@@ -11,7 +11,7 @@ use dasrust_core::catalog::pred::{
 };
 use dasrust_core::catalog::replay::{Amount, Offset, Rel, Sel, Selection};
 use dasrust_core::catalog::residual::Residuals;
-use dasrust_core::catalog::view::Meta;
+use dasrust_core::catalog::view::{CoordMeta, Meta};
 use dasrust_core::index::records::Value as Coerced;
 use dasrust_core::relation::defs::Bound as End;
 use dasrust_core::relation::{Family, Kind};
@@ -347,8 +347,9 @@ fn coord_range(
 ) -> PyResult<Range> {
     let held = || names.meta.coords.iter().filter(|c| &*c.name == name);
     // On durations alone, numbers, text and time quantities are durations.
-    let durations =
-        held().next().is_some() && held().all(|c| &*c.kind == "time" && c.relative == Some(true));
+    let any = held().next().is_some();
+    let is_duration = |c: &CoordMeta| &*c.kind == "time" && c.relative == Some(true);
+    let durations = any && held().all(is_duration);
     let mut kinds: Vec<Kind> = vec![];
     for kind in held().filter_map(|c| Kind::parse(&c.kind)) {
         if !kinds.contains(&kind) {
@@ -363,20 +364,33 @@ fn coord_range(
     if timed && !kinds.contains(&Kind::Num) {
         kinds.push(Kind::Num);
     }
-    let value = match durations && is_range(value)? {
+    let dated = |bound: &Bound<'_, PyAny>| -> PyResult<()> {
+        python!(py, "dascore", "to_datetime64")?.call1((bound,))?;
+        Ok(())
+    };
+    let texts = || -> PyResult<()> {
+        for bound in value.try_iter()? {
+            let bound = bound?;
+            if bound.is_instance_of::<PyString>() {
+                dated(&bound)?;
+            }
+        }
+        Ok(())
+    };
+    // text on dates and numbers alone must tell a date, before all else
+    let plain = any && held().all(|c| &*c.kind != "str" && !is_duration(c));
+    if plain && is_range(value)? {
+        texts()?;
+    }
+    let read = match durations && is_range(value)? {
         true => as_durations(value)?,
         false => value.clone(),
     };
-    let bounds = range_bounds(&value, &kinds, Target::Own)?;
-    if name == "time" && bounds.kind == Kind::Str && !durations && !kinds.contains(&Kind::Str) {
-        // text that tells no time, which dascore refuses on `time` alone
-        let read = python!(py, "dascore", "to_datetime64")?;
-        let ends: (Bound<'_, PyAny>, Bound<'_, PyAny>) = value.extract()?;
-        for end in [ends.0, ends.1] {
-            if end.is_instance_of::<PyString>() {
-                read.call1((end,))?;
-            }
-        }
+    let bounds = range_bounds(&read, &kinds, Target::Own)?;
+    // `time` takes dates where durations are held beside others too
+    let mixed = any && name == "time" && !durations;
+    if mixed && bounds.kind == Kind::Str && !kinds.contains(&Kind::Str) {
+        texts()?;
     }
     let family = match bounds.kind {
         // dascore's clause builder has no column for booleans
@@ -432,6 +446,15 @@ fn coord_range(
     if compatible.is_empty() && !stored.contains(&None) {
         let msg = format!("Coordinate '{name}' has no units compatible with '{first}'.");
         return Err(dascore(py, "UnitError", msg));
+    }
+    // a span on dates needs `relative`, which dascore says of `time` alone
+    if mixed && timed && !held().any(|c| &*c.kind == "num") {
+        for bound in value.try_iter()? {
+            let bound = bound?;
+            if bound.hasattr("units")? {
+                dated(&bound)?;
+            }
+        }
     }
     // each side's bound with the units it carries, in (lo, hi) order
     let mut sides: Vec<(bool, &Coerced, Option<&str>)> = vec![];
@@ -893,6 +916,13 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
             amount: Amount::Quantity { ticks, by_unit },
         }));
     }
+    let read = match x.is_instance_of::<PyString>() {
+        true => python!(py, "dascore", "to_timedelta64")?.call1((x,)),
+        false => Ok(x.clone()),
+    };
+    let Ok(x) = &read else {
+        return Ok(Rel::Unresolved);
+    };
     let isnull = python!(py, "pandas", "isnull")?.call1((x,))?;
     if isnull.is_instance_of::<pyo3::types::PyBool>() && isnull.is_truthy()? {
         return Ok(Rel::Open);

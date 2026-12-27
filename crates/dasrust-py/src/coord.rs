@@ -249,8 +249,10 @@ impl Coord {
         let py = slf.py();
         let coord = &slf.get().inner;
         let is_array = query.is_instance(&numpy(py)?.getattr("ndarray")?)?;
-        if coord.is_blank() && (relative || !samples) && is_array {
-            return Err(to_py(py, Error::coord(select::BLANK_QUERY), None));
+        let unanswered = coord.is_blank() && (relative || !samples);
+        let refused = || to_py(py, Error::coord(select::BLANK_QUERY), None);
+        if unanswered && is_array {
+            return Err(refused());
         }
         if query.is_instance_of::<PySlice>() {
             return Ok((Coord::getitem(slf, query, limit)?, query.clone()));
@@ -264,8 +266,15 @@ impl Coord {
             return Ok((Coord::getitem(slf, query, limit)?, query.clone()));
         }
         let chosen = if !is_array {
-            let ends = (end_in(&query.get_item(0)?)?, end_in(&query.get_item(1)?)?);
-            Coord::call(slf, |c| select::select_range(c, ends, relative, None))?
+            let taken = || {
+                let ends = (end_in(&query.get_item(0)?)?, end_in(&query.get_item(1)?)?);
+                Coord::call(slf, |c| select::select_range(c, ends, relative, None))
+            };
+            match taken() {
+                // no numbers are held to compare a text or a date with
+                Err(_) if unanswered && !coord.is_time() => return Err(refused()),
+                taken => taken?,
+            }
         } else if samples {
             // numpy counts timedeltas as integers, and isin compares them so
             if !["i", "u", "m"].contains(&kind.as_str()) {

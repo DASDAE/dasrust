@@ -4,7 +4,7 @@ import re
 
 import numpy as np
 import pytest
-from dascore.exceptions import InvalidSpoolQueryError
+from dascore.exceptions import CoordError, InvalidSpoolQueryError
 from dascore.units import get_quantity, get_unit
 
 from boundary import both
@@ -15,6 +15,8 @@ from core.rider_cases import (
     run_rider_chain,
     seen,
 )
+
+S = get_quantity("s")
 
 
 def _spool(dc, coords, dims=("x",), **attrs):
@@ -196,16 +198,81 @@ class TestCounterpart:
 
         assert isinstance(both(run).error, InvalidSpoolQueryError)
 
-    @pytest.mark.parametrize("ends", [("2024-13-01", None), (None, "noon")])
+    @pytest.mark.parametrize(
+        "ends",
+        [
+            ("2024-13-01", None),
+            (None, "noon"),
+            (np.datetime64("1970-01-01"), "2024-02-30"),
+            ("3000-01-01", ...),
+        ],
+    )
+    @pytest.mark.parametrize("name", ["time", "origin"])
     @pytest.mark.parametrize("kind", ["M8[ns]", "m8[ns]", "f8"])
-    def test_text_that_tells_no_time(self, kind, ends):
-        """Text that cannot be read as one is refused as a range of `time`."""
+    def test_text_that_tells_no_time(self, kind, name, ends):
+        """Text that cannot be read as one is refused as a range of times."""
+
+        def run(dc):
+            labels = {name: np.arange(6).astype(kind)}
+            return seen(_spool(dc, labels, dims=(name,)).select(**{name: ends}))
+
+        assert both(run).error is not None or (name, kind) == ("origin", "m8[ns]")
+
+    @pytest.mark.parametrize("name", ["time", "origin"])
+    @pytest.mark.parametrize("other", [None, "m8[ns]", "f8"])
+    @pytest.mark.parametrize(
+        "ends",
+        [("noon", None), ("2 s", None), ("noon", 2 * S), (2 * S, None), (2, 3 * S)],
+    )
+    def test_no_dates(self, name, other, ends):
+        """Neither text that tells no date nor a span of seconds is one."""
+
+        def run(dc):
+            kinds = ["M8[ns]", other] if other else ["M8[ns]"]
+            spools = [
+                _spool(dc, {name: np.arange(4).astype(x)}, (name,)) for x in kinds
+            ]
+            spool = spools[0] + spools[1] if other else spools[0]
+            return len(spool.select(**{name: ends}))
+
+        both(run)
+
+    @pytest.mark.parametrize("labels", [np.array([]), np.full(3, np.nan)])
+    @pytest.mark.parametrize("start", ["noon", np.datetime64("3000-01-01"), 1.0])
+    def test_no_labels(self, labels, start):
+        """A patch without labels says so, whatever it is asked for."""
+
+        def run(dc):
+            data = np.zeros(len(labels))
+            patch = dc.Patch(data=data, coords={"x": labels}, dims=("x",))
+            return patch.select(x=(start, None))
+
+        assert isinstance(both(run).error, CoordError)
+
+    @pytest.mark.parametrize(
+        "other", [np.array(["aa", "b"]), np.arange(2, dtype="m8[ns]")]
+    )
+    @pytest.mark.parametrize("name", ["time", "origin"])
+    def test_text_beside_other_kinds(self, name, other):
+        """Text that is no date may name what another patch holds."""
+
+        def run(dc):
+            dates = np.datetime64("2024-01-01", "ns") + np.arange(2)
+            spools = [_spool(dc, {name: x}, dims=(name,)) for x in (dates, other)]
+            return seen((spools[0] + spools[1]).select(**{name: ("aa", None)}))
+
+        both(run)
+
+    @pytest.mark.parametrize("start", ["1.5 s", "-1 seconds", "bob", "nat", "1 year"])
+    @pytest.mark.parametrize("kind", ["M8[s]", "m8[s]", "f8"])
+    def test_offsets_in_text(self, kind, start):
+        """An offset written as text states the labels that it leaves."""
 
         def run(dc):
             spool = _spool(dc, {"time": np.arange(6).astype(kind)}, dims=("time",))
-            return seen(spool.select(time=ends))
+            return seen(spool.select(time=(start, None), relative=True))
 
-        assert both(run).error is not None
+        both(run)
 
     @pytest.mark.parametrize("then", [None, (0, 2)])
     def test_negative_percents_count_from_the_end(self, then):

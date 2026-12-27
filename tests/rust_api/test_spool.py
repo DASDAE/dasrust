@@ -817,11 +817,11 @@ class TestDeviations:
     @pytest.mark.parametrize("items", [["0", "1"], [0, 1], [], ["0"], [0, 1, 2]])
     def test_items_on_a_coordinate_are_no_range(self, items):
         """A list on a coordinate of no text is its range's ends to dascore,
-        which takes two and refuses others; the Rust API refuses it as both
-        refuse a set.
+        which takes two numbers and refuses others; the Rust API refuses it as
+        both refuse a set.
         """
         python = _python(_traces(0), [({"channel": items}, False)])
-        assert (python.error is None) == (len(items) == 2)
+        assert (python.error is None) == (items == [0, 1])
         said = re.escape(f"does not select along 'channel' by {items}. Numbers, times")
         with pytest.raises(dasrust.exceptions.InvalidSpoolQueryError, match=said):
             RUST.spool(_traces(0), [({"channel": items}, False)])

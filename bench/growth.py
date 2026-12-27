@@ -20,9 +20,10 @@ A row runs in a process of its own: the call once on the smallest input, for
 its imports and compilation, then timed on fresh input, every patch of the
 result loaded. Its memory is the peak of the resident set over what it was
 before the call. A call over LIMIT_S is stopped, and larger sizes are left out.
-`report` lists the rows where dasrust takes over 1.5 times dascore's time and
-over 20 ms, and those where ten times the data take over fifteen times the time
-or memory. Left out: what needs an inventory, and accessors that compute nothing.
+`report` lists the rows where dasrust takes over 1.5 times dascore's time (and
+over 20 ms) or memory (and over 50 MB), and those where ten times the data take
+over fifteen times the time or memory. Left out: what needs an inventory, and
+accessors that compute nothing.
 """
 
 import argparse
@@ -33,6 +34,7 @@ import os
 import select
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -43,7 +45,7 @@ RESULTS = Path(__file__).parent / "results" / "growth.json"
 LIBRARIES = ("dascore", "dasrust")
 LIMIT_S, MEMORY = 60, "8G"
 # Less than this, in seconds and bytes, is not reported.
-FLOORS = {"s": 0.02, "bytes": 20e6}
+FLOORS = {"s": 0.02, "bytes": 50e6}
 SIZES = {
     "PATCH": (100_000, 1_000_000, 10_000_000),
     "WINDOWS": (10, 100, 1_000),
@@ -171,7 +173,8 @@ def measured(row: tuple, lib: str, n: int, work: Path) -> dict:
     command = ["systemd-run", "--user", "--scope", "-q", "-p", f"MemoryMax={MEMORY}"]
     command += ["-p", "MemorySwapMax=0", sys.executable, __file__, "worker"]
     spec = json.dumps([lib, *row, n, str(work)])
-    out, errors = subprocess.PIPE, subprocess.PIPE
+    errors = tempfile.TemporaryFile("w+")  # a pipe would fill up with warnings
+    out = subprocess.PIPE
     run = subprocess.Popen([*command, spec], stdout=out, stderr=errors, text=True)
     line, limit = "", 10 * LIMIT_S
     while select.select([run.stdout], [], [], limit)[0]:
@@ -182,9 +185,10 @@ def measured(row: tuple, lib: str, n: int, work: Path) -> dict:
         run.kill()
         run.wait()
         return {"error": f"over {limit} s"}
-    said = run.communicate()[1].strip().splitlines()
-    if run.returncode == 0:
+    if run.wait() == 0:
         return json.loads(line)
+    errors.seek(0)
+    said = errors.read().strip().splitlines()
     return {"error": (said or [f"exit {run.returncode}"])[-1][:200]}
 
 
@@ -222,25 +226,30 @@ def report() -> None:
     for name, by in found.items():
         sizes = SIZES[name.split(" | ")[0]]
         runs = {x: [by.get(f"{x} {n}", {}) for n in sizes] for x in LIBRARIES}
-        for n, theirs, ours in zip(sizes, *runs.values(), strict=True):
-            if "s" not in theirs or not ours:
+        for field, (n, a, b) in itertools.product(
+            FLOORS, zip(sizes, *runs.values(), strict=True)
+        ):
+            if field not in a or not b or (field == "bytes" and "error" in b):
                 continue
-            took = ours.get("s", LIMIT_S)
-            if took > max(1.5 * theirs["s"], 0.02):
-                said = f"{took:.3g} s" if "s" in ours else ours["error"]
-                ratio = took / theirs["s"]
-                row = f"{name} | {n} | {theirs['s']:.3g} s | {said} | {ratio:.1f}x"
+            took = b.get(field, LIMIT_S)
+            if took > max(1.5 * a[field], FLOORS[field]):
+                said = b.get("error", f"{took:.3g}")
+                ratio = took / max(a[field], FLOORS[field] / 100)
+                row = f"{name} | {field} | {n} | {a[field]:.3g} | {said} | {ratio:.1f}x"
                 slower.append((ratio, row))
                 bad.add(name)
         for lib, field in itertools.product(LIBRARIES, FLOORS):
             values = [x.get(field) for x in runs[lib]]
             for n, a, b in zip(sizes[1:], values, values[1:], strict=False):
-                if None in (a, b) or b < max(15 * a, FLOORS[field]):
+                if None in (a, b) or b < 15 * max(a, FLOORS[field] / 10):
                     continue
                 row = f"{name} | {lib} | {field} | {n} | {a:.3g} | {b:.3g}"
                 growing.append((b / max(a, 1e-9), row))
                 bad |= {name} if lib == "dasrust" else set()
-    for title, rows in (("slower than dascore", slower), ("growing", growing)):
+    for title, rows in (
+        ("over dascore", slower),
+        ("growing", growing),
+    ):
         print(f"\n{title}: {len(rows)}")
         print("\n".join(row for _, row in sorted(rows, reverse=True)))
     failed = [name for name, by in found.items() if "s" not in next(iter(by.values()))]

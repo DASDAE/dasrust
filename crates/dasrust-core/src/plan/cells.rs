@@ -349,7 +349,6 @@ pub fn envelope_values(
         .filter(|c| shown.as_ref().is_none_or(|s| s.contains(&c.family)));
     let rides = |dims: &str| riding.is_some_and(|d| name != d && dims.split(',').any(|x| x == d));
     let marked = |dims: &str| Key::Str(Arc::from(format!("<rides the merged dimension> {dims}")));
-    let unknown = riding.map(|_| rel.unknown(name));
     let (mut stated, mut blank) = (false, vec![]);
     for col in columns {
         let b = match end {
@@ -367,7 +366,7 @@ pub fn envelope_values(
                 name
             };
             if b.is_null(i) {
-                if unknown.as_ref().is_some_and(|u| u[i]) && rides(dims) {
+                if rides(dims) && rel.unknown_at(name, i) {
                     blank.push((i, marked(dims)));
                 }
                 continue;

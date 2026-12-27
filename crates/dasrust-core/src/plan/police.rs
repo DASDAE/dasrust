@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use arrow_array::Array;
 
-use super::cells::{self, Key};
+use super::cells::{self, Key, factorized};
 use super::output::Conflict;
 use crate::error::{Error, Kind, Result};
 use crate::relation::Relation;
@@ -31,46 +31,50 @@ pub fn column_values(rel: &Relation, column: &str, dim: &str, framed: bool) -> V
         .unwrap_or_else(|| cells::values(rel, column, framed))
 }
 
-/// A policed column's values along `dim`, of the rows at `positions`, each in
-/// the partition `row_part` gives it. A rider a row holds unknown states what
-/// the first of its partition to state it does, as loading compares the
-/// labels, and where none does only that it is held
+/// A policed column's values along `dim` as dense codes, of the rows at
+/// `positions`, each in the partition `row_part` gives it. A rider a row
+/// holds unknown states what the first of its partition to state it does, as
+/// loading compares the labels, and where none does only that it is held
 /// (`_state_unknown_riders`).
-pub fn partition_values(
+pub fn partition_codes(
     rel: &Relation,
     column: &str,
     dim: &str,
     (positions, row_part): (&[usize], &[usize]),
-) -> Vec<Key> {
+) -> Vec<i64> {
     let values = column_values(rel, column, dim, false);
-    let mut out: Vec<Key> = positions.iter().map(|&i| values[i].clone()).collect();
-    let name = coordinate_of(column).unwrap_or_default();
-    let blank = (0..out.len()).filter(|&k| out[k] == Key::Missing);
-    let unknown: Vec<usize> = blank
-        .filter(|&k| rel.unknown_at(name, positions[k]))
-        .collect();
-    if unknown.is_empty() || unknown.len() == out.len() {
-        return out;
-    }
-    let mut stated: HashMap<usize, Key> = HashMap::new();
-    for (k, key) in out.iter().enumerate() {
-        if *key != Key::Missing {
-            stated.entry(row_part[k]).or_insert_with(|| key.clone());
-        }
-    }
-    // its dimensions tell a rider that is held from one that is not
-    let dims = |i: usize| {
-        let mut held = rel.coords_named(name).filter(|c| c.held(i));
-        Key::text(held.next().map(|c| c.dims.value(i)))
+    let mut keys: Vec<&Key> = positions.iter().map(|&i| &values[i]).collect();
+    let name = coordinate_of(column).filter(|n| rel.coords_named(n).next().is_some());
+    let Some(name) = name else {
+        return factorized(keys);
     };
-    for k in unknown {
-        out[k] = match stated.get(&row_part[k]) {
-            Some(key) => key.clone(),
-            None if column.ends_with("_min") => dims(positions[k]),
-            None => Key::Missing,
+    let blank = (0..keys.len()).filter(|&k| *keys[k] == Key::Missing);
+    let unknown = blank.filter(|&k| rel.unknown_at(name, positions[k]));
+    // its dimensions tell a rider that is held from one that is not
+    let dims = |k: usize| {
+        let mut held = rel.coords_named(name).filter(|c| c.held(positions[k]));
+        Key::text(held.next().map(|c| c.dims.value(positions[k])))
+    };
+    let unknown: Vec<(usize, Key)> = unknown.map(|k| (k, dims(k))).collect();
+    if unknown.is_empty() || unknown.len() == keys.len() {
+        return factorized(keys);
+    }
+    let mut stated: HashMap<usize, &Key> = HashMap::new();
+    for (k, key) in keys
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| ***x != Key::Missing)
+    {
+        stated.entry(row_part[k]).or_insert(key);
+    }
+    for (k, held) in &unknown {
+        keys[*k] = match stated.get(&row_part[*k]) {
+            Some(key) => key,
+            None if column.ends_with("_min") => held,
+            None => &Key::Missing,
         };
     }
-    out
+    factorized(keys)
 }
 
 /// The coordinate an envelope column belongs to.
@@ -200,10 +204,8 @@ mod tests {
         rel.coords[1].dims = strings([Some("y"), Some("y"), Some("y"), None]);
         rel.forget(1, &[0, 2]);
         let parts = (&[0, 1, 2, 3][..], &[0, 0, 1, 1][..]);
-        let values = |column: &str| partition_values(&rel, column, "x", parts);
-        let least = values("r_min");
-        assert_eq!(least[..2], [Key::num(5.0), Key::num(5.0)]);
-        assert_eq!(least[2..], [Key::text(Some("y")), Key::Missing]);
-        assert_eq!(values("r_max")[2..], [Key::Missing, Key::Missing]);
+        let codes = |column: &str| partition_codes(&rel, column, "x", parts);
+        assert_eq!(codes("r_min"), [0, 0, 1, 2]);
+        assert_eq!(codes("r_max"), [0, 0, 1, 1]);
     }
 }

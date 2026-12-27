@@ -20,15 +20,15 @@ pub fn unseen(
     // text has no runs to place
     for col in (rel.coords_named(name)).filter(|c| c.family != Family::Str) {
         for i in (0..rel.len()).filter(|&i| col.held(i)) {
-            let (Some(lo), Some(hi)) = (col.lo.get(i), col.hi.get(i)) else {
-                continue;
-            };
-            if !rel.has_dim(i, name) || col.lo.is_blank(i) {
-                continue;
-            }
             let stepless = col.step.is_blank(i);
             let (ranged, blind) = cut(rel, (name, i), residuals, stepless);
             let blind = blind || (stepless && before(i));
+            if !(ranged || blind) || !rel.has_dim(i, name) || col.lo.is_blank(i) {
+                continue;
+            }
+            let (Some(lo), Some(hi)) = (col.lo.get(i), col.hi.get(i)) else {
+                continue;
+            };
             let runs = &rel.defs.get(col.def.value(i)).runs;
             if blind || (ranged && !placed(runs, &lo, &hi)) {
                 out.push(i);

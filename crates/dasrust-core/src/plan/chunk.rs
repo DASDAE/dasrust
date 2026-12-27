@@ -402,7 +402,7 @@ fn plan_as<T: Label>(
     let row_part = &planner.parts.row_part[..n];
     let police_codes = |c: usize| {
         let rows = (&positions[..], row_part);
-        super::cells::factorized(&police::partition_values(rel, &policed[c], name, rows))
+        police::partition_codes(rel, &policed[c], name, rows)
     };
     let first_rows: Vec<usize> = (0..n_parts)
         .map(|p| planner.parts.order[planner.parts.starts[p]])

@@ -25,18 +25,18 @@ pub fn dims(rel: &Relation) -> Vec<String> {
     out
 }
 
-/// The rows holding `dim` as a dimension whose labels a snap moves; with
-/// `every`, all of them.
-pub fn moving(rel: &Relation, dim: &str, every: bool) -> Vec<usize> {
-    let r = &rel.rows.dims;
-    let step = |i: usize| {
-        rel.coords_named(dim)
-            .find(|c| c.held(i))
-            .and_then(|c| c.step.get(i))
-    };
-    (0..rel.len())
-        .filter(|&i| r.is_valid(i) && holds(r.value(i), dim) && moves(step(i).as_ref(), every))
-        .collect()
+/// The rows holding `dim` as a dimension, stating its labels.
+pub fn stating(rel: &Relation, dim: &str) -> Vec<usize> {
+    let states = |i: usize| (rel.coords_named(dim)).any(|c| c.held(i) && !c.lo.is_null(i));
+    let has = |&i: &usize| rel.has_dim(i, dim) && states(i);
+    (0..rel.len()).filter(has).collect()
+}
+
+/// Whether a snap moves the labels along `dim` of row `i`; with `every`, it
+/// does.
+pub fn moving(rel: &Relation, dim: &str, i: usize, every: bool) -> bool {
+    let c = rel.coords_named(dim).find(|c| c.held(i));
+    moves(c.and_then(|c| c.step.get(i)).as_ref(), every)
 }
 
 /// The other coordinates along `dim` alone that a snap turns round with it
@@ -63,11 +63,6 @@ fn sign(step: &Bound) -> Option<i64> {
         Bound::Ticks(t) => Some(t.signum()),
         Bound::Str(_) => None,
     }
-}
-
-/// Whether a row's dims name `dim`.
-fn holds(dims: &str, dim: &str) -> bool {
-    dims.split(',').any(|d| d == dim)
 }
 
 /// Whether a snap moves the labels of a coordinate stating this step.
@@ -104,9 +99,14 @@ mod tests {
     }
 
     #[test]
-    fn a_dimension_is_named_whole() {
-        assert!(holds("time,distance", "time") && holds("distance", "distance"));
-        assert!(!holds("times,distance", "time") && !holds("", "time"));
+    fn a_row_states_the_dimensions_it_holds() {
+        use crate::relation::codec::tests::numeric;
+        use crate::relation::strings;
+        let at = ("x", 0.0, 4.0, 1.0, 5);
+        let mut rel = numeric(&[(1, 0, &[at]), (2, 1, &[at]), (3, 2, &[])]);
+        rel.rows.dims = strings([Some("y,x"), Some("xs"), Some("x")]);
+        // the second holds a coordinate of the name, the third no labels
+        assert_eq!(stating(&rel, "x"), [0]);
     }
 
     #[test]

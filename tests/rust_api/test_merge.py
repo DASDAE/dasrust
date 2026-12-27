@@ -374,7 +374,7 @@ class TestMerged:
     def test_text_dimensions_are_refused(self):
         """Text labels along the merged dimension are refused alike."""
         patches = [_channels(0, 2).update_coords(channel=["a", "b"])]
-        _assert_refused(patches, TypeError, "channel")
+        _assert_refused(patches, dasrust.exceptions.ParameterError, "channel")
 
     def test_codes(self):
         """Equal codes join however wide they were stored, and others are

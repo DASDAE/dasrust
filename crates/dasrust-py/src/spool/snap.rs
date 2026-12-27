@@ -30,6 +30,23 @@ pub(super) fn left_to_dascore(what: &str, step: &str) -> PyErr {
     ))
 }
 
+/// The names a snap's `(names, options)` gives a patch of these dimensions:
+/// those it has, none naming every one; None where it leaves it as it is.
+pub(super) fn names<'py>(
+    snap: &Bound<'py, PyTuple>,
+    dims: &Bound<'py, PyAny>,
+) -> PyResult<Option<Bound<'py, PyTuple>>> {
+    let given: Vec<String> = snap.get_item(0)?.extract()?;
+    let mut held = vec![];
+    for name in &given {
+        if dims.contains(name)? {
+            held.push(name);
+        }
+    }
+    let some = given.is_empty() || !held.is_empty();
+    some.then(|| PyTuple::new(snap.py(), held)).transpose()
+}
+
 /// Lazily snap each patch alone, as `Patch.snap_coords` does as it loads.
 /// `shared` is left to dascore.
 ///
@@ -70,18 +87,24 @@ pub fn spool_snap_coords<'py>(
     let columns = frame.getattr("columns")?;
     for dim in &names {
         let column = format!("{dim}_step");
-        if !columns.contains(&column)? {
+        let has = |i| rows.has_dim(i, dim);
+        if !columns.contains(&column)? || (!rows.is_empty() && !(0..rows.len()).any(has)) {
             let msg = format!("Coordinate '{dim}' is not a dimension of this spool.");
             return Err(dascore(py, "CoordError", msg));
         }
         // the steps are read as floats, which refuses a column of objects
         // holding times
-        let steps = frame.get_item(&column)?;
+        let stating = snapping::stating(&rows, dim);
+        let steps = frame.get_item(&column)?.getattr("iloc")?;
+        let steps = (steps.get_item(stating.clone())?).call_method0("infer_objects")?;
         if steps.getattr("dtype")?.str()?.to_str()? == "object" {
             python!(py, "dascore.utils.time", "to_float")?
                 .call1((steps.call_method0("to_numpy")?,))?;
         }
-        for i in snapping::moving(&rows, dim, every) {
+        for i in stating {
+            if !snapping::moving(&rows, dim, i, every) {
+                continue;
+            }
             let riders = snapping::riders(&rows, dim, i, reverse);
             // a row planning recovers no coordinate of is refused as
             // dascore's snap of nothing is

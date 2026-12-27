@@ -5,7 +5,6 @@
 
 use super::along::{self, Item, Origin, Read, Units};
 use super::cells::{Key, cell_codes_of, group_codes, values};
-use super::cut::holds_text;
 use super::framing;
 use super::seams::{GAP, SeamInput, Tolerance, seams};
 use crate::coords::lattice::Label;
@@ -347,14 +346,8 @@ pub fn report(
     };
     let origins = vec![origin; rel.len()];
     let along = (name, &origins[..]);
-    if holds_text(rel, name) {
-        return Err(Error::parameter(format!(
-            "Gaps and coverage are measured between numbers or times, but the dimension {} holds \
-             text.",
-            py_repr(name)
-        )));
-    }
-    let usable = (raise, "dimension", "gap reporting");
+    let what = "Gaps and coverage are measured between";
+    let usable = (raise, "dimension", "gap reporting", what);
     let (read, parts) = framing::by_kind(rel, &present, along, &group, units, usable)?;
     // each kind's rows report as a spool of their own
     let mut passes = vec![];

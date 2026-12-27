@@ -151,7 +151,8 @@ pub fn plan(
     let present = framing::present(rel);
     let policed = police::policed(columns, name);
     let along = (name, args.origins);
-    let usable = (args.raise_missing, "chunk dimension", "chunking");
+    let what = "Patches are chunked along";
+    let usable = (args.raise_missing, "chunk dimension", "chunking", what);
     let (read, parts) = framing::by_kind(rel, &present, along, &group, host, usable)?;
     let mut at = Planning {
         group: &group,

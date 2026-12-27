@@ -347,6 +347,10 @@ pub fn envelope_values(
             *slot = match b {
                 crate::relation::Bounds::Num(a) => Key::num(a.value(i)),
                 crate::relation::Bounds::Ticks(a) => Key::Ticks(a.value(i), true),
+                // a blank label is a label, though a group's missing value
+                crate::relation::Bounds::Str(a) if riding.is_some() => {
+                    Key::Str(Arc::from(a.value(i)))
+                }
                 crate::relation::Bounds::Str(a) => Key::text(Some(a.value(i))),
             };
         }

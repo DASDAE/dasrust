@@ -85,10 +85,12 @@ pub fn source<'py>(
             let patch = exact(py, patch, part.residuals_py(py)?.as_any())?;
             match &u.snap {
                 Some(snap) => {
-                    let (coords, kwargs) = snap
-                        .bind(py)
-                        .extract::<(Bound<'_, PyTuple>, Bound<'_, PyDict>)>()?;
-                    patch.call_method("snap_coords", coords, Some(&kwargs))
+                    let snap = snap.bind(py);
+                    let Some(names) = super::snap::names(snap, &patch.getattr("dims")?)? else {
+                        return Ok(patch);
+                    };
+                    let kwargs = snap.get_item(1)?.cast_into::<PyDict>()?;
+                    patch.call_method("snap_coords", names, Some(&kwargs))
                 }
                 None => Ok(patch),
             }

@@ -1,4 +1,4 @@
-"""How chunks and reports keep groups of patches apart."""
+"""How chunks and reports keep groups of patches apart, and what they refuse."""
 
 import tempfile
 from pathlib import Path
@@ -96,6 +96,21 @@ def test_a_plan_of_repeated_labels():
         return _seen(made)
 
     both(planned)
+
+
+@pytest.mark.parametrize("texts", [("", None), ("", "a"), ("", "")])
+@pytest.mark.parametrize("conflict", ["raise", "drop"])
+def test_a_blank_label_is_a_label(texts, conflict):
+    """An empty text differs from a coordinate that is not there."""
+
+    def merged(dc):
+        patches = [
+            _line(dc, FIVE + 5 * k, **({} if text is None else {"q": ((), text)}))
+            for k, text in enumerate(texts)
+        ]
+        return _seen(dc.spool(patches).chunk(x=None, conflict=conflict))
+
+    both(merged)
 
 
 class TestMovedLabels:
@@ -230,3 +245,73 @@ class TestSingleSamplesDown:
         windows = both(filled).value
         found = [(p.get_array("distance").tolist(), p.data.tolist()) for p in windows]
         assert found == [([7, 6], [7, 6]), ([5, 4], [0, 0]), ([3, 2], [3, 2])]
+
+
+class TestText:
+    """Patches are not chunked along text."""
+
+    @pytest.mark.parametrize("labels", [list("abc"), ["1", "2", "3"]])
+    @pytest.mark.parametrize("beside", [None, "s", "x"])
+    @pytest.mark.parametrize("verb", ["chunk", "fill_gaps", "get_gaps"])
+    @pytest.mark.parametrize("missing", ["raise", "drop"])
+    def test_refused(self, labels, beside, verb, missing):
+        """It is a ParameterError, whatever other patches hold."""
+
+        def made(dc):
+            dims = {"s": np.array(labels)}, {"s": FIVE}, {"x": FIVE}
+            chosen = [dims[0]] + [x for x in dims[1:] if beside in x]
+            patches = [
+                dc.Patch(np.zeros(len(*x.values())), coords=x, dims=tuple(x))
+                for x in chosen
+            ]
+            spool, how = dc.spool(patches), {"on_missing_dim": missing}
+            if verb == "get_gaps":
+                return spool.get_gaps("s", **how)
+            how = how if verb == "chunk" else {}
+            return _seen(getattr(spool, verb)(s=None, **how))
+
+        both(made)
+
+
+class TestSnaps:
+    """`snap_coords` of a spool whose patches hold several dimensions."""
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize("names", [(), ("x",), ("z",), ("x", "z"), ("q",)])
+    def test_patches_without_the_dimension(self, names, reverse):
+        """Each is snapped along those it has, and one of none is left as it is."""
+
+        def snapped(dc):
+            uneven = np.array([0, 1.1, 2, 3])
+            patches = [
+                _line(dc, uneven),
+                _line(dc, FIVE, dims=("x", "z"), z=uneven[::-1]),
+                dc.Patch(np.arange(4.0), coords={"z": uneven[::-1]}, dims=("z",)),
+                _line(dc, uneven, q=("x", uneven)),
+            ]
+            spool = dc.spool(patches).snap_coords(*names, reverse=reverse)
+            return _seen(spool), _seen(spool.select(x=(0, 2)))
+
+        both(snapped)
+
+    def test_numbers_and_times(self):
+        """A dimension held as numbers and as times is snapped in each kind."""
+
+        def snapped(dc):
+            patches = [_line(dc, FIVE), _line(dc, T0 + np.arange(4) * SECOND)]
+            return len(dc.spool(patches).snap_coords("x", reverse=True))
+
+        both(snapped)
+
+    def test_a_coordinate_of_that_name(self):
+        """One along another dimension is left as it is, its samples too."""
+
+        def snapped(dc):
+            x = np.arange(4.0)
+            patches = [
+                _line(dc, x),
+                dc.Patch(x, coords={"y": x, "x": ("y", 3 * x)}, dims=("y",)),
+            ]
+            return _seen(dc.spool(patches).snap_coords("x", reverse=True))
+
+        assert both(snapped).value[1][1].data.tolist() == [0, 1, 2, 3]

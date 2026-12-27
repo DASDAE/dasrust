@@ -100,11 +100,8 @@ def finished_coords(coords, dim, row, grid, name):
     return _engine.get_coord_manager(held, coords.dims)
 
 
-def snapped(snap, coords):
+def snapped(coords, names, kwargs):
     """Snap held dimension labels, leaving warnings for the patch load."""
-    names, kwargs = snap
-    dims = coords.dims
-    names = [name for name in (names or dims) if name in dims]
     with suppress_warnings(UserWarning):
         out = coords.snap(*names, **kwargs)
     return out[0]

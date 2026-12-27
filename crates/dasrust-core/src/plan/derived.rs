@@ -329,6 +329,10 @@ pub fn identity(
         }
         if codes.iter().any(Option::is_some) {
             let mut out = c.clone();
+            // a coordinate read as it loads states its own dtype
+            let read = |i: usize| snapped.get(&(i, c.name.clone()))?.dtype.clone();
+            let stated = |(i, x): (usize, Option<&str>)| read(i).or(x.map(Arc::from));
+            out.dtype = strings(c.dtype.iter().enumerate().map(stated));
             out.def = UInt32Array::from(codes);
             coords.push(out);
         }

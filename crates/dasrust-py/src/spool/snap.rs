@@ -1,5 +1,6 @@
 //! `Spool.snap_coords`: each patch snapped alone as it loads. The rows a
-//! snap moves state the snapped coordinate, read from their sources now;
+//! snap moves state the snapped coordinate, and what lies along it where it
+//! turns round, read from their sources now;
 //! the view is a one-part union of the rows, which snaps each patch it
 //! loads.
 
@@ -81,9 +82,10 @@ pub fn spool_snap_coords<'py>(
                 .call1((steps.call_method0("to_numpy")?,))?;
         }
         for i in snapping::moving(&rows, dim, every) {
+            let riders = snapping::riders(&rows, dim, i, reverse);
             // a row planning recovers no coordinate of is refused as
             // dascore's snap of nothing is
-            let manager = read_coords(py, s.get(), &rows, i, dim, false)?;
+            let manager = read_coords(py, s.get(), &rows, i, dim, !riders.is_empty())?;
             let manager = manager.unwrap_or_else(|| none(py));
             // warned as the patches load
             let done = crate::py::within(
@@ -92,15 +94,20 @@ pub fn spool_snap_coords<'py>(
             )?;
             let done = done.get_item(0)?;
             let done = done.cast::<crate::manager::Manager>()?;
-            let entries = &done.get().inner.entries;
-            let Some(entry) = entries.iter().find(|e| *e.name == **dim) else {
-                continue;
-            };
-            let def = match &entry.coord {
-                Coord::Numeric(c) => Def::of_numeric(c, limit).raised(py)?,
-                Coord::Text(t) => Def::of_text(t),
-            };
-            snapped.insert((i, Arc::from(dim.as_str())), def);
+            for entry in &done.get().inner.entries {
+                let own = entry.name == *dim;
+                if !own && !riders.iter().any(|r| **r == *entry.name) {
+                    continue;
+                }
+                let def = match &entry.coord {
+                    Coord::Numeric(c) => Def::of_numeric(c, limit).raised(py)?,
+                    Coord::Text(t) => Def::of_text(t),
+                };
+                // a rider of no label states what it did
+                if own || def.len != Some(0) {
+                    snapped.insert((i, entry.name.as_str().into()), def);
+                }
+            }
         }
     }
     let dims = s.get().residuals(py)?.trimmed_by(&rows);

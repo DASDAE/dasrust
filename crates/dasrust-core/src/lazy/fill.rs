@@ -17,7 +17,7 @@ use super::coalesce::coalesce;
 use super::jobs::{self, Native, Piece, RUN_BYTES, Task, for_rows};
 use super::output;
 use super::recipe::Recipe;
-use super::source::{OnChange, Source, Stat, Stored, changed, stat_from};
+use super::source::{OnChange, Source, Stat, Stored, changed, grown, stat_from};
 use super::validate::validate;
 use crate::error::{Error, Kind};
 use crate::kernels::dense::{Dense, advise_huge};
@@ -360,7 +360,8 @@ fn held_whole(dense: Dense, block: &[i64], shape: &[usize], item: usize) -> Resu
 }
 
 /// Stat each distinct stored file once; one that is not what a patch's own
-/// source records its metadata were read from refuses it.
+/// source records its metadata were read from refuses it, but one that may
+/// only have grown.
 fn check_stats(block: &Block) -> Result<(), Error> {
     let mut seen: HashMap<&str, Option<Option<Stat>>> = HashMap::new();
     for m in 0..block.len() {
@@ -376,7 +377,9 @@ fn check_stats(block: &Block) -> Result<(), Error> {
         let Some(now) = *measured else {
             continue;
         };
-        if now != Some(stat) {
+        if now != Some(stat)
+            && !now.is_some_and(|now| grown((&stored.format, &stored.key), stat, now))
+        {
             return Err(changed(&stored.path, now));
         }
     }

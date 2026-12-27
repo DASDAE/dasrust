@@ -23,7 +23,8 @@
 // has an index of its own, left to dasrust's Python in a shared one, and
 // records whose readers scanned its files;
 // version 9 drops the rows of text labels held wider than their longest,
-// whose ids are others.
+// whose ids are others, and the keys of MiniSEED patches that count their
+// samples.
 pub const INDEX_VERSION: i64 = 9;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "dasrust_spool_index";

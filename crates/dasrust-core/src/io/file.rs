@@ -99,23 +99,29 @@ impl File {
     }
 
     /// `open`, at this time by the system's clock, asked once there is a
-    /// file: WebAssembly in a browser has neither.
-    pub(super) fn open_at(path: &Path, now: impl FnOnce() -> SystemTime) -> Result<Option<File>> {
-        let before = stat_of(path);
-        let Ok(raw) = std::fs::File::open(path) else {
-            return Ok(None);
-        };
-        let now = now();
-        let stat = before.unwrap_or_default();
-        let identity = identity_of_open(&raw);
-        let file = File::of(path, Raw::Disk(raw), stat, identity)?;
-        if file.is_some() && (before.is_none() || before != stat_of(path)) {
-            return Err(Decline::new("changed while opened"));
+    /// file: WebAssembly in a browser has neither. A file written to while it
+    /// is opened is opened once more.
+    pub(super) fn open_at(path: &Path, now: impl Fn() -> SystemTime) -> Result<Option<File>> {
+        let mut again = true;
+        loop {
+            let before = stat_of(path);
+            let Ok(raw) = std::fs::File::open(path) else {
+                return Ok(None);
+            };
+            let now = now();
+            let stat = before.unwrap_or_default();
+            let identity = identity_of_open(&raw);
+            let file = File::of(path, Raw::Disk(raw), stat, identity)?;
+            if file.is_none() || (before.is_some() && before == stat_of(path)) {
+                return Ok(file.map(|file| File {
+                    settled: settled(stat, identity, now),
+                    ..file
+                }));
+            }
+            if !std::mem::take(&mut again) {
+                return Err(Decline::new("changed while opened"));
+            }
         }
-        Ok(file.map(|file| File {
-            settled: settled(stat, identity, now),
-            ..file
-        }))
     }
 
     /// The file these bytes are, under a name that is no path to it: opened
@@ -320,6 +326,26 @@ pub(crate) mod tests {
             assert_eq!(signed_at(&raw, bytes.len() as u64), expected);
             assert_eq!(signed_at(&raw, bytes.len() as u64 - 1), None);
         }
+    }
+
+    #[test]
+    fn a_file_written_to_while_it_is_opened_is_opened_once_more() {
+        let dir = crate::tempdir::Dir::new("written-to");
+        let path = dir.path().join("rows.bin");
+        let opened = |writes: usize| {
+            std::fs::write(&path, [1; 8]).unwrap();
+            let calls = Cell::new(0);
+            File::open_at(&path, || {
+                calls.set(calls.get() + 1);
+                if calls.get() <= writes {
+                    std::fs::write(&path, vec![1; 8 + calls.get()]).unwrap();
+                }
+                SystemTime::now()
+            })
+        };
+        assert_eq!(opened(0).unwrap().unwrap().stat.size, 8);
+        assert_eq!(opened(1).unwrap().unwrap().stat.size, 9);
+        assert!(opened(2).is_err());
     }
 
     #[test]

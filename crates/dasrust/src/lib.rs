@@ -17,9 +17,9 @@
 //! given to `Spool::read`; `read` and `scan` leave it out without a word.
 //! Of a directory, a file read in part is listed only by the spool whose
 //! update scanned it.
-//! `Spool::iter` and `Spool::load_all` pass over a member that is missing,
-//! so they may give fewer than `Spool::len`: `Spool::get` refuses such a
-//! member with why. What a caller asked for is not reported either: gaps
+//! `Spool::iter` and `Spool::load_all` pass over a member that a selection
+//! leaves no sample of, so they may give fewer than `Spool::len`:
+//! `Spool::get` refuses such a member with why. What a caller asked for is not reported either: gaps
 //! joined under a merge's `tolerance`, coordinates settled by its `conflict`,
 //! and coordinates dropped with the dimension they lie on. A merge keeps the
 //! first member's history where they differ.

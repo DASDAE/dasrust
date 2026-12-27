@@ -33,7 +33,7 @@ use super::replay::stored_coord;
 use crate::coords::Coord;
 use crate::coords::run::Run;
 use crate::coords::string::StringCoord;
-use crate::lazy::source::Stat;
+use crate::lazy::source::{Stat, grows};
 use crate::manager::{CoordManager, Entry};
 use crate::pool::locked;
 use crate::relation::defs::{Bound, Def};
@@ -91,6 +91,24 @@ enum Made<T> {
 struct Labels {
     coords: HashMap<Arc<str>, Coord>,
     size: usize,
+}
+
+/// The last time row `i` lists of a file records are added to (`grows`),
+/// where its patch ends
+/// until an update, before any selection; None for another file's.
+pub fn last_time(rel: &Relation, i: usize) -> Option<i64> {
+    let rows = &rel.rows;
+    if !grows(
+        text_at(&rows.source_format, i),
+        text_at(&rows.source_patch_key, i),
+    ) {
+        return None;
+    }
+    let time = (rel.coords.iter()).find(|c| *c.name == *"time" && c.held(i))?;
+    match rel.defs.get(time.def.value(i)).max {
+        Some(Bound::Ticks(last)) => Some(last),
+        _ => None,
+    }
 }
 
 /// What an index row states of its file's patch, for a run.

@@ -60,12 +60,6 @@ impl Kind {
         }
     }
 
-    /// The kind of a numpy dtype.
-    pub fn of_dtype(dtype: &str) -> Option<Kind> {
-        let kinds = [Kind::Int, Kind::Float, Kind::Double, Kind::Text];
-        kinds.into_iter().find(|kind| kind.dtype() == dtype)
-    }
-
     /// The bytes of one sample.
     pub fn size(self) -> usize {
         match self {
@@ -148,9 +142,11 @@ fn refused(e: libmseed::Error) -> Decline {
 }
 
 /// The sources whose records hold samples that are not read, by their ids:
-/// at 0 Hz, which have no times, and in an encoding nothing here decodes.
+/// at 0 Hz, which have no times, and in an encoding nothing here decodes;
+/// and the bytes of a last record that is not whole.
 #[derive(Default)]
 pub struct LeftOut {
+    unfinished: u64,
     unrated: BTreeSet<String>,
     unread: BTreeSet<(String, Encoding)>,
 }
@@ -182,17 +178,32 @@ impl LeftOut {
             format!("{what} are left out: {}", traces.join(", "))
         })
     }
+
+    /// The sentence on a last record that is not whole; None where every
+    /// record is.
+    pub fn unfinished(&self) -> Option<String> {
+        (self.unfinished > 0).then(|| {
+            format!(
+                "the last {} bytes are left out: they are not a whole record, as where a file \
+                 is being written",
+                self.unfinished
+            )
+        })
+    }
 }
 
 /// The headers of a file's records holding samples, in file order, and what
 /// of it is left out; declined where pymseed raises reading the file whole
-/// (bytes not a record, a record cut short, a bad CRC), or where a record is
-/// one the engine leaves to dascore.
+/// (bytes not a record, a bad CRC), or where a record is one the engine
+/// leaves to dascore; but a last record cut short is left out, as a file that
+/// is being written has one: an end no longer than the longest record.
 pub fn scan(file: &File) -> Result<(Vec<Header>, LeftOut)> {
     let stream = Stream { file, at: 0 };
     let mut reader = MsReader::new(stream, ParseFlags::VALIDATE_CRC);
     let (mut out, mut left_out) = (vec![], LeftOut::default());
+    let mut longest = 0;
     while let Some(record) = reader.next_record().map_err(refused)? {
+        longest = longest.max(reader.position() - reader.last_record_offset());
         // (one stating no encoding is of a length found by probing, which may
         // reach over the records after it: `header` declines it)
         match record.encoding.filter(|_| record.sample_count > 0) {
@@ -207,7 +218,8 @@ pub fn scan(file: &File) -> Result<(Vec<Header>, LeftOut)> {
     }
     // the port ends quietly at bytes too few for a record, which pymseed
     // raises on
-    if reader.position() != file.stat.size {
+    left_out.unfinished = file.stat.size - reader.position();
+    if left_out.unfinished > longest {
         return declined("bytes past the last record");
     }
     Ok((out, left_out))

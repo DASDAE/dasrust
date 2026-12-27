@@ -200,7 +200,9 @@ impl Spool {
     /// was indexed.
     ///
     /// A file changed since it was indexed is refused where its samples are
-    /// used, or its member is asked for, with an error that names `update()`.
+    /// used, or its member is asked for, with an error that names `update()`;
+    /// but one of miniSEED records that has only grown gives what was indexed
+    /// of it.
     /// The members of DASDAE, TDMS, GDR, SEG-Y and simple HDF5 files, and of
     /// those in hive folders, are read from their files when asked for, as the files are
     /// then: the error is the read's (`Error::Unsupported` or

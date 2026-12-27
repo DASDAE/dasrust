@@ -19,6 +19,7 @@ import shutil
 import struct
 import sys
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from time import sleep
 
@@ -29,6 +30,7 @@ import pandas as pd
 import pymseed
 import pytest
 from dascore.exceptions import (
+    DASCoreError,
     InvalidFiberFileError,
     UnknownFiberFormatError,
 )
@@ -460,8 +462,7 @@ def flipped(raw, at):
 # Files dascore refuses, or reads in ways the kernel leaves to it: declined.
 DECLINED = {
     # dascore's scans fail, and warn
-    "cut_short": lambda: cut(station("A"), 100),
-    "trailing_bytes": lambda: station("A") + b"\x00" * 20,
+    "cut_short": lambda: cut(split(station("A"))[0], 100),
     "bad_crc": lambda: flipped(station("A", version=3), 200),
     # nothing but records in an encoding that is not read
     "unmapped_encoding": lambda: encoded(station("A", encoding="int32"), 19),
@@ -528,6 +529,32 @@ class TestWritten:
         path = write(tmp_path / f"{case}.mseed", WRITTEN[case]())
         assert _engine.native_format(path) == tuple(dasrust.get_format(path))
         same(path)
+
+    @pytest.mark.parametrize("version", [2, 3])
+    @pytest.mark.parametrize("kept", [1, 60, 300])
+    def test_last_record_cut_short(self, tmp_path, version, kept):
+        """A file that is being written ends in a part of a record: the
+        records before it are read, with a warning, and an update takes the
+        rest once it is there. dascore raises on the file.
+        """
+        records = split(station("A", version=version))
+        whole = b"".join(records[:-1])
+        write(tmp_path / "whole.mseed", whole)
+        (wanted,) = dasrust.read(tmp_path / "whole.mseed")
+        folder = tmp_path / "folder"
+        folder.mkdir()
+        path = write(folder / "x.mseed", whole + records[-1][:kept])
+        with pytest.warns(UserWarning, match=f"the last {kept} bytes are left out"):
+            spool = dasrust.spool(folder).update()
+        (patch,) = spool
+        np.testing.assert_array_equal(patch.data, wanted.data)
+        write(path, whole + records[-1])
+        (patch,) = spool.update()
+        np.testing.assert_array_equal(patch.data, [samples("steim2", 600)])
+        write(path, whole + bytes(20))
+        with pytest.warns(UserWarning, match="the last 20 bytes are left out"):
+            (patch,) = dasrust.spool(path)
+        np.testing.assert_array_equal(patch.data, wanted.data)
 
     @pytest.mark.parametrize("case", sorted(DECLINED))
     def test_declined(self, tmp_path, case):
@@ -1075,16 +1102,14 @@ class TestRecordings:
         both(lambda dc: list(dc.read(path)))
         assert stations(dasrust.read(path)) == [["A", "B"], ["B"], ["B"]]
         keys = [x.source_patch_key for x in dasrust.scan(path)]
-        pair, *alone = (key.partition("#") for key in keys)
-        assert [at for _, _, at in (pair, *alone)] == ["", "1", "2"]
-        assert alone[0][0] == alone[1][0] != pair[0]
+        assert len(set(keys)) == 3
         (third,) = dasrust.read(path, source_patch_key=keys[2])
         assert third.shape == (1, 100)
         assert third.get_array("seed_id").tolist() == ["XX.B.00.HSF"]
 
     def test_the_second_stays_the_second(self, tmp_path):
         """The recordings of a channel over one time are numbered in the order
-        the file ends them, so an index updated after the file grew has each
+        the file begins them, so an index updated after the file grew has each
         under the key it had, also where records added complete another.
         """
         parts = [station("A", count=100, seed=k) for k in range(3)]
@@ -1094,22 +1119,26 @@ class TestRecordings:
             write(tmp_path / "x.mseed", raw)
             spool = dasrust.spool(tmp_path).update(progress=None)
             keys = spool.get_contents()["source_patch_key"]
-            firsts = [p.data[0, :5].tolist() for p in spool]
+            firsts = [tuple(p.data[0, :5].tolist()) for p in spool]
             return dict(zip(keys, firsts, strict=True))
 
         two = held(parts[0] + parts[1])
-        assert sorted(key.partition("#")[2] for key in two) == ["", "1"]
         grown = held(parts[0] + parts[1] + later + parts[2])
         assert len(grown) == 4 and two.items() <= grown.items()
-        wanted = [samples("steim2", 100, seed=k)[:5].tolist() for k in range(3)]
-        assert [grown[key] for key in sorted(grown)[:3]] == wanted
+
+        # one that comes late, before the first of three
+        three = held(b"".join(parts))
+        grown = held(
+            b"".join(parts) + station("A", count=100, seed=9, start=START - ms(1000))
+        )
+        assert len(three) == len(grown) == 3
+        assert len(three.items() & grown.items()) == 2
 
         half = station("A", count=50, seed=3)
         rest = station("A", count=50, seed=4, start=START + ms(500))
         two = held(half + parts[0] + parts[1])
         grown = held(half + parts[0] + parts[1] + rest)
-        kept = {key: first for key, first in two.items() if ":100:i" in key}
-        assert len(kept) == 2 and len(grown) == 3 and kept.items() <= grown.items()
+        assert len(two) == len(grown) == 3 and two.items() <= grown.items()
 
     @pytest.mark.parametrize(
         "encodings", ["steim2 float32 steim1", "float32 float64", "steim2 text"]
@@ -1351,11 +1380,103 @@ class TestKeys:
             for name, data in zip(("S1", "S2"), wanted, strict=True):
                 np.testing.assert_array_equal(found[name], [data])
 
+    def test_a_file_that_grows(self, tmp_path):
+        """Records added at the end of a file change nothing of what a spool
+        or a patch made before lists of it: a file of one piece, to which a
+        gap comes, then one of two, whose last piece grows.
+        """
+
+        def piece(seconds, seed=0):
+            start = START + seconds * 1_000_000_000
+            return trace(600, "int32", seed, start=start)
+
+        first = samples("int32", 600, 0)
+        path = write(tmp_path / "x.mseed", piece(0))
+        spool = dasrust.spool(tmp_path).update()
+        windows = spool.chunk(time=2)
+        held, merged = spool[0], spool.chunk(time=None)[0]
+        raw = piece(0)
+        for k, start in enumerate((20, 26, 60), start=1):
+            raw += piece(start, seed=k)
+            write(path, raw)
+            for patch in (held, merged, spool[0], spool.chunk(time=None)[0]):
+                np.testing.assert_array_equal(patch.data, [first])
+            assert len(list(spool)) == 1
+            parts = [patch.data for patch in windows]
+            np.testing.assert_array_equal(np.hstack(parts), [first])
+            held, merged = spool[0], spool.chunk(time=None)[0]
+        spool = spool.update()
+        assert [patch.shape for patch in spool] == [(1, 600), (1, 1200), (1, 600)]
+        # the last piece grows: a patch, a window that ends there and a merge
+        # with a file after it stay as they were until the next update
+        write(tmp_path / "y.mseed", piece(66, seed=8))
+        spool = spool.update()
+        last, windows, merged = spool[2], spool.chunk(time=6), spool.chunk(time=None)
+        wanted = [np.asarray(patch.data) for patch in merged]
+        write(path, raw + piece(66, seed=9))
+        for spool in (spool, dasrust.spool(tmp_path)):
+            assert [p.shape[1] for p in spool] == [600, 1200, 600, 600]
+            np.testing.assert_array_equal(spool[2].data, last.data)
+        for k, seed in enumerate((0, 1, 2, 3, 8)):
+            np.testing.assert_array_equal(
+                windows[k].data, [samples("int32", 600, seed)]
+            )
+        assert len(windows) == 5
+        for patch, held in zip(merged, wanted, strict=True):
+            np.testing.assert_array_equal(patch.data, held)
+        assert [p.shape[1] for p in spool.update()] == [600, 1200, 1200, 600]
+
+    @pytest.mark.parametrize("how", ["snap", "client"])
+    def test_pieces_dascore_scans(self, tmp_path, how):
+        """A file dascore scans, under another snap or for a client, is read
+        by its keys, the pieces of a recording too.
+        """
+        later = START + 9_000_000_000
+        raw = trace(100, "int32", 0) + trace(100, "int32", 1, start=later)
+        write(tmp_path / "x.mseed", raw)
+        if how == "snap":
+            spool = dasrust.spool(tmp_path, snap=False).update(progress=None)
+        else:
+            with ThreadPoolExecutor(1) as client:
+                spool = dasrust.spool(tmp_path).update(progress=None, client=client)
+        first, second = spool
+        np.testing.assert_array_equal(first.data, [samples("int32", 100, 0)])
+        np.testing.assert_array_equal(second.data, [samples("int32", 100, 1)])
+
+    @pytest.mark.parametrize(
+        "written",
+        [
+            pytest.param([(1, 600), (20, 600)], id="anew"),
+            pytest.param([(0, 600), (20, 600), (-6, 600)], id="before the first"),
+        ],
+    )
+    def test_a_file_written_anew(self, tmp_path, written):
+        """A file that holds the patch no longer is refused, not skipped,
+        with an error that says what to do.
+        """
+
+        def raw(pieces):
+            starts = [(START + s * 1_000_000_000, n) for s, n in pieces]
+            return b"".join(trace(n, "int32", start=at) for at, n in starts)
+
+        path = write(tmp_path / "x.mseed", raw([(0, 600)]))
+        spool = dasrust.spool(tmp_path).update()
+        held, windows = spool[0], spool.chunk(time=2)
+        write(path, raw(written))
+        for read in (
+            lambda: np.asarray(held.data),
+            lambda: spool[0],
+            lambda: list(spool),
+            lambda: list(windows),
+        ):
+            with pytest.raises(DASCoreError, match=r"changed.*`update\(\)`"):
+                read()
+
     @pytest.mark.parametrize("indexed", [False, True])
     def test_a_file_that_grew(self, tmp_path, indexed):
         """A patch whose file holds another station in its place by the time
-        its samples are read is refused, not given that station's (#103).
-        The kernel leaves the file to dascore's reader, which says so.
+        its samples are read is refused, not given that station's (#103),
+        and the error says what to do.
         """
         path = write(tmp_path / "x.mseed", station("B", seed=1))
 
@@ -1364,7 +1485,7 @@ class TestKeys:
 
         patch = opened()[0]
         write(path, station("B", seed=1) + station("A"))
-        with pytest.raises(Exception, match="No patch named"):
+        with pytest.raises(InvalidFiberFileError, match=r"changed.*`update\(\)`"):
             np.asarray(patch.data)
         (patch,) = opened()
         wanted = [samples("steim2", 600, seed=k) for k in range(2)]
@@ -1388,7 +1509,7 @@ class TestKeys:
                 wanted = samples("int32", 600, seed="ABCD".index(name))
                 np.testing.assert_array_equal(patch.data, [wanted])
                 continue
-            with pytest.raises(Exception, match="No patch named"):
+            with pytest.raises(InvalidFiberFileError, match="set its time to now"):
                 np.asarray(patch.data)
 
     def test_dascores_reader(self, tmp_path):
@@ -1682,6 +1803,8 @@ HUGE = pytest.mark.skipif(sys.platform == "win32", reason="11 GiB may be refused
 NEAR = {6, 22}
 # Those of a record whose encoding became one that is not read.
 UNREAD = {18, 23, 37}
+# That of a last record that states more bytes than are left.
+CUT = {31}
 
 
 class TestMutated:
@@ -1689,7 +1812,7 @@ class TestMutated:
     scans and reads alike, wherever the kernel takes or leaves the file.
     """
 
-    @pytest.mark.parametrize("drawn", sorted(set(range(40)) - NEAR - UNREAD))
+    @pytest.mark.parametrize("drawn", sorted(set(range(40)) - NEAR - UNREAD - CUT))
     def test_scans(self, tmp_path, drawn):
         """A scan."""
         path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
@@ -1699,7 +1822,7 @@ class TestMutated:
         "drawn",
         [
             pytest.param(d, marks=HUGE) if d == 21 else d
-            for d in sorted(set(range(40)) - NEAR - UNREAD)
+            for d in sorted(set(range(40)) - NEAR - UNREAD - CUT)
         ],
     )
     def test_reads(self, tmp_path, drawn):

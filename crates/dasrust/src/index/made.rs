@@ -10,8 +10,7 @@ use dasrust_core::catalog::made::{Laid, Row, Runs};
 use dasrust_core::coords::Coord;
 use dasrust_core::index::base::Directory;
 use dasrust_core::io::kernels;
-use dasrust_core::lazy::source::{Stat, changed, stat_of};
-use dasrust_core::manager::CoordManager;
+use dasrust_core::lazy::source::{changed, grown, stat_of};
 use dasrust_core::pool::locked;
 use dasrust_core::relation::{AttrValues, Relation, text_at};
 use dasrust_core::values::ids::read::{Ids, Origin};
@@ -122,11 +121,8 @@ impl Rows {
         let Some(coords) = self.runs.coords(row, &template.laid) else {
             return Ok(None);
         };
-        let own = || own_key(row, &coords).map(Arc::from);
         let (key, certain): (Arc<str>, bool) = match row.key {
-            "" => own().map_or((template.key.clone(), template.key.is_empty()), |k| {
-                (k, true)
-            }),
+            "" => (template.key.clone(), template.key.is_empty()),
             _ if row.positional() => ("".into(), true),
             key => (key.into(), true),
         };
@@ -263,20 +259,6 @@ impl Rows {
     }
 }
 
-/// The key the kernel gives a file's one patch, from what its row states.
-fn own_key(row: &Row<'_>, coords: &CoordManager) -> Option<String> {
-    let number = |name: &str| {
-        let held = (row.attrs.iter()).find(|&&k| *row.rel.attrs[k].name == *name)?;
-        match &row.rel.attrs[*held].values {
-            AttrValues::Num(v) => Some(v.value(row.i)),
-            _ => None,
-        }
-    };
-    let (format, version) = row.reader;
-    let dtype = text_at(&row.rel.rows.dtype, row.i);
-    kernels::kernel(format, version)?.key_of((version, dtype), coords, &number)
-}
-
 /// `path` with every link resolved, itself where it cannot be.
 fn resolved(path: &Path) -> PathBuf {
     dasrust_core::path::canonical(path).unwrap_or_else(|_| path.to_path_buf())
@@ -304,11 +286,22 @@ fn same(made: &Patch, read: &Patch) -> bool {
         && made.source_key() == read.source_key()
 }
 
-/// Refuse a file that is not the one its row was made of; one that is gone
-/// is left for its read to tell.
-pub(super) fn unchanged(path: &Path, stat: Stat) -> Result<()> {
+/// Whether a file is the one its row was made of, and has not grown since;
+/// refused where it is another. One that is gone is left for its read to
+/// tell.
+pub(super) fn unchanged(path: &Path, row: &Row<'_>) -> Result<bool> {
     match stat_of(path) {
-        now @ Some(there) if there != stat => Err(changed(path.display(), now).into()),
-        _ => Ok(()),
+        None => Ok(true),
+        Some(now) if now == row.stat => Ok(true),
+        Some(now)
+            if grown(
+                (row.reader.0, text_at(&row.rel.rows.source_patch_key, row.i)),
+                row.stat,
+                now,
+            ) =>
+        {
+            Ok(false)
+        }
+        now => Err(changed(path.display(), now).into()),
     }
 }

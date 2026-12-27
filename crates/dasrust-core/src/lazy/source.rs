@@ -17,6 +17,20 @@ pub struct Stat {
     pub size: u64,
 }
 
+/// Whether records may be added to the file of a patch of this format and
+/// key, which leave the patch there by that key: the MiniSEED kernel's keys
+/// end in a digest, dascore's in the count of samples.
+pub fn grows(format: &str, key: &str) -> bool {
+    format.eq_ignore_ascii_case("MSEED")
+        && key.rsplit(':').next().is_some_and(|end| end.len() == 16)
+}
+
+/// Whether such a patch's file, of the stat `then` when it was read, may
+/// only have grown since: the patch is looked for by its key.
+pub fn grown((format, key): (&str, &str), then: Stat, now: Stat) -> bool {
+    now.size > then.size && grows(format, key)
+}
+
 /// The refusal of a file that is no longer what its patch was read from, or
 /// made from an index's row of it: of another stat `now`, or gone.
 pub fn changed(path: impl std::fmt::Display, now: Option<Stat>) -> Error {
@@ -310,5 +324,24 @@ impl Source {
 
     pub fn is_constant(&self) -> bool {
         matches!(self, Source::Constant(_))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_patch_under_the_kernels_key_outlasts_records_added() {
+        let stat = |size| Stat { mtime_ns: 0, size };
+        let ours = "v2:XX..HHZ:0:100:i@10000000/1:5b1c0e5b1c0e5b1c";
+        let key = |key| grown(("MSEED", key), stat(1), stat(2));
+        // dascore's count samples, so another patch may come to have one
+        assert_eq!(
+            [ours, "v2:XX.@0.HHZ:0:100:600", ""].map(key),
+            [true, false, false]
+        );
+        assert!(!grown(("MSEED", ours), stat(2), stat(1)));
+        assert!(!grown(("SAC", ours), stat(1), stat(2)));
     }
 }

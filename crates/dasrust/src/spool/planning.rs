@@ -19,7 +19,7 @@ use dasrust_core::plan::output::Mode;
 use dasrust_core::relation::Relation;
 use dasrust_core::values::Column;
 
-use super::{Spool, missing, read_empty};
+use super::{Spool, read_empty};
 use crate::error::{Error, Result};
 
 /// The rows a plan along a dimension plans over.
@@ -137,7 +137,6 @@ impl Sources for Members {
                 let coords = of_coords(vec![(name, None, none)], &[name], usize::MAX)?;
                 return Ok(Some(Arc::new(coords)));
             }
-            Err(e) if missing(&e) => return Ok(None),
             member => member?,
         };
         Ok(Some(Arc::new(member.coords().clone())))

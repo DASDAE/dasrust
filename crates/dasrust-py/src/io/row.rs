@@ -10,6 +10,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use dasrust_core::index::hive;
+use dasrust_core::io::kernels::own_keys;
+use dasrust_core::lazy::source::changed;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
@@ -170,6 +172,9 @@ fn read<'py>(
             own => own == key,
         })
         .collect();
+    if picked.is_empty() && own_keys(reader.0, reader.1) {
+        return Err(changed(shown, Some(file.stat))).raised(py);
+    }
     let [index] = picked[..] else {
         return Ok(None);
     };

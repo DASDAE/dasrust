@@ -18,6 +18,7 @@ use dasrust_core::index::host::Scan;
 use dasrust_core::index::records::{Attr, Coord, Patch, Source as Record, Value as AttrValue};
 use dasrust_core::io::h5::{Decline, File};
 use dasrust_core::io::kernels::found::{Make, NameSet, Named};
+use dasrust_core::io::kernels::own_keys;
 use dasrust_core::path::{native, posix};
 use dasrust_core::relation::defs::Def as Defined;
 use dasrust_core::values::ids::read::SnapNames;
@@ -722,7 +723,8 @@ impl<'py> Ingest<'py> {
         };
         let (attrs, complete, dtypes, defaults) =
             self.classes.typed(&patch.class, dump, ids.as_ref())?;
-        let key = if count == 1 && !key.is_empty() && !key.starts_with('/') {
+        let own = own_keys(&record.format, &record.version);
+        let key = if count == 1 && !own && !key.starts_with('/') {
             String::new()
         } else if key.is_empty() && count > 1 {
             ordinal.to_string()

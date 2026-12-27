@@ -47,6 +47,19 @@ The traces of miniSEED and SAC files are labelled by their SEED ids, `NET.STA.LO
 
 Live data, from a network or a cable, come as spools too: `dc.stream` ([`docs/streaming.md`](https://github.com/DASDAE/dasrust/blob/main/docs/streaming.md)).
 
+Call `update()` before each reading of an archive that grows, such as a network's files of today:
+
+```python
+import numpy as np
+
+spool = spool.update()   # only new and changed files are read
+last = spool.select(time=(np.datetime64("now") - np.timedelta64(120, "s"), None))
+for patch in last.chunk(time=60):
+    print(patch.data.std())
+```
+
+Records added at the end of a miniSEED file since then don't disturb the reading, and are there after the next `update()`. They can make a patch another one, as where one of several stations in a file is ahead of the others, or a recorder's clock drifts: the error says to update. A last record that is only half written is left out, with a warning.
+
 Good to know:
 
 - `update()` finds the files that are new, changed or gone since the last time. It keeps an index in the folder, or in your cache where that can't be written, `.dasrust_index.sqlite3`.

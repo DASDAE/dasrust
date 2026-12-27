@@ -154,6 +154,12 @@ fn exact_dtype(range: &Range) -> Result<Option<DType>> {
         Some(Step::Num(n)) if integer(n) => n,
         Some(Step::Num(_)) => return Ok(None),
     };
+    // labels keep the dtype of a numpy integer, which need not hold the step
+    let tick = match (anchor, tick) {
+        (Num::Int(..), Num::Int(_, kind)) => Num::Int(0, kind),
+        (Num::Int(..), Num::PyInt(_)) => Num::PyInt(0),
+        _ => tick,
+    };
     Ok(Some((anchor + tick)?.dtype()))
 }
 
@@ -1468,6 +1474,13 @@ mod tests {
         let range = Range::new(int(i64::MAX.into()), None, one, Some(vec![1]));
         let unsigned = DType::Int(IntTy::U64);
         assert_eq!(exact_dtype(&range).unwrap(), Some(unsigned));
+        // a numpy integer's own dtype, which need not hold the step
+        for (start, step) in [(19, -1), (255, -5), (0, 300)] {
+            let step = Some(Step::Num(Num::PyInt(step)));
+            let start = Some(Num::Int(start, IntTy::U8));
+            let range = Range::new(start, None, step, Some(vec![2]));
+            assert_eq!(exact_dtype(&range).unwrap(), Some(DType::Int(IntTy::U8)));
+        }
         // an int span the count does not divide is a float range
         let range = Range::new(int(0), int(10), None, Some(vec![3]));
         assert!(matches!(

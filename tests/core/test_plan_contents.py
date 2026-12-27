@@ -235,3 +235,49 @@ class TestOneSamplePastAnOverlap:
             return _seen(dc.spool([_line(dc, labels)] * 2).chunk(x=None))
 
         assert [p.shape for p in both(merged).value[1]] == [(6,)]
+
+
+class TestIntegersAtTheirLimits:
+    """Ranges of labels that end where their integer type does."""
+
+    @pytest.mark.parametrize("dtype", ["int8", "uint8", "int16", "uint16"])
+    @pytest.mark.parametrize("turned", [1, -1], ids=["up", "down"])
+    @pytest.mark.parametrize("top", [True, False])
+    def test_selected(self, spool_of, dtype, turned, top):
+        """The rows and patches hold the labels of the range."""
+        limits = np.iinfo(dtype)
+        first = limits.max - 9 if top else limits.min
+        labels = np.arange(first, first + 10, dtype=dtype)[::turned]
+
+        def selected(dc):
+            spool = spool_of(dc, [_line(dascore, labels)])
+            low, high = int(labels.min()), int(labels.max())
+            chunked = spool.chunk(x=None)
+            return [
+                _seen(view)
+                for view in (
+                    spool.select(x=(low + 3, None)),
+                    spool.select(x=(None, high - 2)),
+                    chunked.select(x=(0, 4), samples=True),
+                    chunked.select(x=(low + 3, None)),
+                    chunked.cut(x=[(low + 2, high)]),
+                )
+            ]
+
+        assert both(selected).value[0][1][0].shape == (7,)
+
+    @pytest.mark.parametrize("shape", [1, 2, 3])
+    @pytest.mark.parametrize(
+        "start, step",
+        [
+            (np.uint8(19), -1),
+            (np.uint8(255), -5),
+            (np.uint8(255), 1),
+            (np.int8(-100), 200),
+            (np.int64(2**63 - 1), 1),
+            (np.uint8(3), np.int64(-1)),
+        ],
+    )
+    def test_a_step_its_type_does_not_hold(self, start, step, shape):
+        """Labels keep the type of their start; a grid past it is refused."""
+        both(lambda dc: dc.get_coord(start=start, step=step, shape=(shape,)))

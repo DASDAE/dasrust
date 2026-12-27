@@ -30,7 +30,7 @@ impl<T: Label> Planner<T> {
         let prec: Vec<f64> = (0..m)
             .map(|i| match ticks {
                 true => 0.0,
-                false => precision_of(false, own[i], narrow[i], first[i], last[i]),
+                false => precision_of(false, own[i], narrow[i], (first[i], last[i]), false),
             })
             .collect();
         let rows: Vec<usize> = (0..m).collect();

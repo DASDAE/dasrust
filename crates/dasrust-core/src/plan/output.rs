@@ -196,6 +196,9 @@ pub struct Plan {
     /// The group attrs it partitions by.
     pub group: Vec<String>,
     pub outputs: Vec<Output>,
+    /// Per output of a chunk's plan, the first label and the least patch
+    /// row of its stretch, which put the stretches in order.
+    pub places: Vec<(Bound, i64)>,
     /// Where the outputs of each kind but the first begin, where kinds
     /// plan apart.
     pub kinds: Vec<usize>,

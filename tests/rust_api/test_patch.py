@@ -136,6 +136,10 @@ OWN_WORDS = {
     "The chunk value for": "The length for .* must be finite",
     "Chunk value must be": "The length of a window must be",
     "When chunk value is None": "Give their length",
+    "using the `conflict` argument": 'conflict policy "drop" or|in different units',
+    "on_missing_dim='drop'": 'Set on_missing_dim to "drop"',
+    "keep_partial=True": "or keep_partial to keep parts",
+    "Cant chunk when overlap": "must be less than their length",
 }
 
 

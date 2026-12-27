@@ -18,9 +18,11 @@ use dasrust_core::relation::Relation;
 use dasrust_core::values::Num;
 use dasrust_core::values::text::{py_list, py_repr};
 
+use super::groups::lone_labels;
 use super::options::Conflict;
 use super::output::{alike_units, ridden, same, trimmed};
 use super::plan::{KINDS, Table};
+use super::words::own;
 use super::{attrs, grid};
 use crate::coords::MAX_INDEX_RUNS;
 use crate::data::Data;
@@ -75,13 +77,15 @@ pub(super) fn planned(
     let mut frames = planning.frames;
     frames.cut(dim, true)?;
     let stale = frames.stale();
-    let over = frames.over;
+    let mut over = frames.over;
+    over.working = lone_labels(&over.working, dim);
     let args = concat::Args {
         index: (&over.index, &over.index_rows),
         name: dim,
         count: options.count,
         conflict,
-        group: options.group.as_deref(),
+        // (no rows hold no names to judge the group's by)
+        group: (options.group.as_deref()).filter(|_| !over.working.is_empty()),
         kind_names: &kinds,
     };
     let mut units = Table::default();
@@ -90,7 +94,8 @@ pub(super) fn planned(
     if let Some(why) = units.declined {
         return Err(Error::unmerged(why));
     }
-    let plan = plan?;
+    let named = (options.group.as_deref(), over.columns.as_slice());
+    let plan = plan.map_err(|e| own(e, &over.working, named))?;
     if plan.outputs.iter().any(|output| output.new_dim) {
         return Err(Error::NeedsDascore {
             why: "a concatenation along a new dimension is made only by dascore".into(),

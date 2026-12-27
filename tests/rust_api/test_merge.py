@@ -89,6 +89,12 @@ def _floats(start, count, step=0.25):
     return dasrust.Patch(data=data, coords=coords, dims=("channel", "time"))
 
 
+def _floats_at(labels, dtype):
+    """A patch along `x` whose samples are its labels, held as `dtype`."""
+    coords = {"x": np.asarray(labels, dtype)}
+    return dasrust.Patch(data=labels, coords=coords, dims=("x",))
+
+
 def _irregular(start, count):
     """A `(channel, time)` patch of times 10 and 11 ms apart in turn."""
     steps = np.full(count - 1, 10) + np.arange(1, count) % 2
@@ -126,10 +132,11 @@ def _whatever_moves(after):
     return out
 
 
-def _rust(patches, dim="time", **selected):
+def _rust(patches, dim="time", cut=None, **selected):
     samples = selected.pop("samples", False)
     steps = [(selected, samples)] if selected else []
-    return RUST.spool(patches, steps, after=_whatever_moves([("merge", dim)]))[1]
+    after = _whatever_moves([("merge", dim, cut or {})])
+    return RUST.spool(patches, steps, after=after)[1]
 
 
 def _assert_same(got, patch):
@@ -652,12 +659,54 @@ class TestAttrs:
         assert out["attrs"]["data_id"] == patch.attrs.data_id
 
 
-def _assert_alike(patches, dim="time", **selected):
-    """Rust merges the patches as Python does, refuses them with Python's
-    class and message, or declines units dascore converts (L5).
+def _group(dims, ids, attrs, dim):
+    """What members merged along `dim` share: the attrs that part them, the
+    dimensions, and the labels of the others, by the ids of the coordinates;
+    None for one without the dimension.
     """
-    python, refused = _outcome(lambda: _python(patches, dim, **selected))
-    rust, declined = _outcome(lambda: _rust(patches, dim, **selected))
+    others = [ids[name] for name in dims if name != dim]
+    kinds = [attrs.get(name) for name in dasrust.get_config().patch_kind_attrs]
+    return (dims, *others, *kinds) if dim in dims else None
+
+
+def _groups(spool, dim):
+    """Python's spool group by group, those without the dimension first."""
+    rows = {}
+    for k, patch in enumerate(spool):
+        ids = {name: c.data_id for name, c in patch.coords.coord_map.items()}
+        key = _group(patch.dims, ids, patch.attrs.model_dump(), dim)
+        rows.setdefault(key, []).append(k)
+    first = sorted(rows, key=lambda key: key is not None)
+    return {key: spool[np.array(rows[key])] for key in first}
+
+
+def _by_group(spool, dim, length=None, **options):
+    """Python's merge of each group of a spool by itself; a group too short for
+    a window has none, unless all of them are.
+    """
+    merge = lambda own: own.chunk(**{dim: length}, **options)  # noqa: E731
+    merged = {
+        key: _outcome(lambda own=own: merge(own))
+        for key, own in _groups(spool, dim).items()
+    }
+    whys = [why for _, why in merged.values() if why is not None]
+    others = [why for why in whys if type(why).__name__ != "_NoOutputError"]
+    if others or (whys and len(whys) == len(merged)):
+        raise (others or whys)[0]
+    return {key: list(outputs or []) for key, (outputs, _) in merged.items()}
+
+
+def _assert_alike(patches, dim="time", cut=None, **selected):
+    """Rust merges the patches, or `cut`s them into windows by these options,
+    each group as Python does it by itself (docs/deviations.md,
+    DASDAE/dasrust#96), whole stretches in the order of their first labels;
+    refuses them with Python's class and message, or declines units dascore
+    converts (L5).
+    """
+    cut = cut or {}
+    spool = lambda: dasrust.spool(patches).select(**selected)  # noqa: E731
+    python, refused = _outcome(lambda: _by_group(spool(), dim, **cut))
+    rust, declined = _outcome(lambda: _rust(patches, dim, cut, **selected))
     if declined is not None and DECLINED in str(declined):
         assert "several units" in str(declined), declined
         return
@@ -665,9 +714,20 @@ def _assert_alike(patches, dim="time", **selected):
         assert type(declined) is type(refused), (refused, declined)
         _assert_words(declined, refused)
         return
-    assert len(rust) == len(python)
-    for got, patch in zip(rust, python, strict=True):
-        _assert_same(got, patch)
+    held, firsts = {key: [] for key in python}, {}
+    for got in rust:
+        ids = {name: coord["data_id"] for name, coord in got["coords"].items()}
+        held[_group(got["dims"], ids, got["attrs"], dim)].append(got)
+        labels = got["coords"][dim]["values"]
+        firsts.setdefault(labels.dtype.kind, []).append(labels.min())
+    for labels in () if cut else firsts.values():
+        np.testing.assert_array_equal(labels, np.sort(labels))
+    for key, outputs in python.items():
+        if not cut:
+            outputs.sort(key=lambda patch: patch.get_coord(dim).min())
+        assert len(held[key]) == len(outputs)
+        for got, patch in zip(held[key], outputs, strict=True):
+            _assert_same(got, patch)
 
 
 @pytest.mark.filterwarnings("ignore")
@@ -918,16 +978,29 @@ class TestWindows:
             for got, patch in zip(outputs, spool, strict=True):
                 _assert_same(got, patch)
 
-    @pytest.mark.parametrize("case", range(60))
+    @pytest.mark.parametrize("case", range(100))
     def test_seeded(self, case):
-        """Windows of members joined, overlapping and apart."""
+        """Windows of members joined, overlapping and apart, of all groups in
+        one call.
+        """
         patches, dim, _ = merge_case(case)
         rng = np.random.default_rng(1000 + case)
-        step = 1.0 if dim == "distance" else 0.01
-        length = float(step * rng.integers(2, 40) * rng.choice([1.0, 0.97]))
+        kind = patches[0].get_coord(dim).dtype.kind
+        step = {"f": 1.0 if dim == "distance" else 0.25, "i": 1.0}.get(kind, 0.01)
+        length = float(step * rng.integers(2, 20) * rng.choice([1.0, 0.97]))
         overlap = float(length * rng.choice([0.0, 0.1, 0.5, -0.2]))
         partial = bool(rng.random() < 0.5)
-        _assert_options(patches, dim, length, overlap=overlap, keep_partial=partial)
+        cut = {"length": length, "overlap": overlap, "keep_partial": partial}
+        _assert_alike(patches, dim, cut)
+
+    def test_the_windows_of_a_stretch_stay_together(self):
+        """Stretches come in the order of their first samples, each with all of
+        its windows, as dascore gives them.
+        """
+        patches = [_trace(100, 100, tag="late"), _trace(0, 200)]
+        outputs = _assert_options(patches, length=0.6, overlap=0.1)
+        firsts = [(got["data"][0, 0], got["attrs"]["tag"]) for got in outputs]
+        assert firsts == [(0, ""), (50, ""), (100, ""), (100, "late")]
 
 
 def _held(patches, hop, length, keep):
@@ -1219,10 +1292,185 @@ class TestConfig:
         assert RUST.merge_defaults() == stated
 
 
+def _aux(patch, text=False):
+    """The patch with a coordinate `aux` along time, of numbers or of text."""
+    numbers = np.arange(patch.shape[-1]) * 1.0
+    return patch.update_coords(aux=("time", numbers.astype(str) if text else numbers))
+
+
+# One group's patches beside one of another that dascore lets decide how they
+# merge: by its rate, a dimension of the name of a coordinate of theirs, a
+# coordinate that is text in it and numbers in theirs, or its units.
+BESIDE = {
+    "rate": ([_floats(0, 10, 0.1), _floats(1, 10, 0.104)], _floats(5, 10, 0.098)),
+    "dimension": (
+        [
+            _trace(k, 10).update_coords(depth=("time", np.arange(k, k + 10)))
+            for k in (0, 10)
+        ],
+        _trace(50, 10).rename_coords(channel="depth"),
+    ),
+    "coordinate": (
+        [_aux(_trace(0, 10)), _trace(200, 10), _aux(_trace(400, 10))],
+        _aux(_trace(600, 10), text=True),
+    ),
+    "units": ([_along(0, 10, "m"), _along(10, 10, "m")], _along(1000, 10, "km")),
+}
+
+
+# What a merge refuses that dascore words by the arguments of `chunk`: the
+# options, what the Rust API says, and options that it names as a way out.
+SHORTER = (
+    "Use a shorter length, a larger tolerance to join stretches across their gaps, or "
+    "keep_partial to keep parts of windows."
+)
+# two stations at the same times
+APART = [_trace(0, 10, tag=tag, data_units="m/s") for tag in "AB"]
+# the patches and options, what is said, and what each way out gives
+REFUSED = {
+    "conflict": (
+        [*APART, _trace(10, 10, tag="A", data_units="m/s", gain=2.0)],
+        {},
+        "Cannot merge patches that hold conflicting values of 'gain'. Group by "
+        "['tag', 'gain'] to merge those of each value apart, or merge under the "
+        'conflict policy "drop" or "keep_first" to join them.',
+        [({"group": ["tag", "gain"]}, 3), ({"conflict": "drop"}, 2)],
+    ),
+    "conflict of names given": (
+        APART,
+        {"group": ["data_units"]},
+        "Cannot merge patches that hold conflicting values of 'tag'. Group by "
+        "['data_units', 'tag'] to merge those of each value apart, or merge under the "
+        'conflict policy "drop" or "keep_first" to join them.',
+        [({"group": ["data_units", "tag"]}, 2)],
+    ),
+    "units": (
+        [*APART, _trace(10, 10, tag="A"), _trace(20, 10, tag="A", data_units="Pa")],
+        {},
+        "Cannot merge patches whose data are in different units: 'm / s', none, 'Pa'. "
+        "Give them one unit, or group by ['tag', 'data_units'] to merge those of each "
+        "unit apart.",
+        [({"group": ["tag", "data_units"]}, 4)],
+    ),
+    "dimension": (
+        [_trace(0, 10), _along(0, 5, "m")],
+        {},
+        "Cannot merge along 'time' patches that lack this dimension (1 of them). Set "
+        'on_missing_dim to "drop" to leave them out.',
+        [({"on_missing_dim": "drop"}, 1)],
+    ),
+    "length": (
+        [_trace(0, 10), _trace(50, 20)],
+        {"length": 1.0},
+        "No stretch of patches along 'time' is as long as a window of 1.0 s. "
+        + SHORTER,
+        [({"keep_partial": True}, 2)],
+    ),
+    "align": (
+        [_trace(50, 120)],
+        {"length": 1.0, "align": True},
+        "No stretch of patches along 'time' holds a whole window of 1.0 s that starts "
+        "at a multiple of the windows' distance (align). " + SHORTER,
+        [({"length": 0.5}, 2)],
+    ),
+    "overlap": (
+        [_trace(0, 100)],
+        {"length": 0.1, "overlap": 0.1},
+        "The overlap of windows must be less than their length.",
+        [({"overlap": 0.05}, 19)],
+    ),
+}
+
+
 class TestDeviations:
     """Merges dascore makes that the Rust API declines or makes otherwise,
     each logged in `docs/deviations.md`.
     """
+
+    @pytest.mark.parametrize("case", BESIDE)
+    def test_a_group_merges_as_it_does_alone(self, case):
+        """A patch of another group changes nothing of how others merge, nor
+        their order, nor its own units; in dascore it does (DASDAE/dascore#1870).
+        """
+        own, other = BESIDE[case]
+        dim, patches = own[0].dims[-1], [*own, other.update_attrs(tag="other")]
+        alone = [*_python(own, dim), patches[-1]]
+        for got, patch in zip(_rust(patches, dim), alone, strict=True):
+            _assert_same(got, patch)
+        coords = [p.get_coord(dim) for p in _python(patches, dim)]
+        found = [(c.min(), c.units, len(c)) for c in coords]
+        coords = [p.get_coord(dim) for p in alone]
+        assert found != [(c.min(), c.units, len(c)) for c in coords]
+
+    @pytest.mark.parametrize("stepped", [0, 1])
+    def test_the_step_of_one_label_parts_nothing(self, stepped):
+        """Members that hold one label of another dimension, one as a range,
+        which states a step, and one alone, join; in dascore they stay apart
+        (DASDAE/dascore#1861).
+        """
+        lone = dasrust.get_coord(start=0, step=1, shape=(2,))[:1]
+        patches = [_trace(0, 10), _trace(10, 10)]
+        apart = [*patches]
+        apart[stepped] = apart[stepped].update_coords(channel=lone)
+        assert len(_python(apart)) == 2
+        (out,) = _rust(apart)
+        (joined,) = _python(patches)
+        np.testing.assert_array_equal(out["data"], joined.data)
+        assert out["coords"]["time"]["data_id"] == joined.get_coord("time").data_id
+        first = apart[0].get_coord("channel")
+        assert out["coords"]["channel"]["data_id"] == first.data_id
+
+    @pytest.mark.parametrize("second", [8, 12])
+    def test_float32_labels_in_the_millions(self, second):
+        """Labels 1 m apart, which float32 holds to 0.5 m there. dascore allows
+        them four units in the last place, two steps: samples that both patches
+        hold come out twice, and a gap of two samples is closed.
+        """
+
+        def merged(merge, dtype):
+            starts = (5_000_000, 5_000_000 + second)
+            held = [np.arange(start, start + 10.0) for start in starts]
+            return merge([_floats_at(labels, dtype) for labels in held], "x")
+
+        wanted = [patch.data for patch in merged(_python, "f8")]
+        assert [len(data) for data in wanted] == ([18] if second == 8 else [10, 10])
+        (python,) = merged(_python, "f4")
+        assert np.abs(python.get_array("x") - python.data).max() == 2
+        rust = merged(_rust, "f4")
+        for got, data in zip(rust, wanted, strict=True):
+            np.testing.assert_array_equal(got["data"], data)
+            np.testing.assert_array_equal(got["coords"]["x"]["values"], data)
+
+    @pytest.mark.parametrize("case", list(REFUSED))
+    def test_a_refusal_names_the_options(self, case):
+        """What dascore advises by the arguments of `chunk` the Rust API says by
+        the options of a merge, and each way out that it names is one.
+        """
+        patches, options, said, ways = REFUSED[case]
+        merge = lambda **given: RUST.spool(  # noqa: E731
+            patches, [], after=[("merge", "time", options | given)]
+        )
+        _, refused = _outcome(merge)
+        assert str(refused) == said
+        if "align" not in options:
+            asked = {name: x for name, x in options.items() if name != "length"}
+            length = options.get("length")
+            _, python = _outcome(
+                lambda: dasrust.spool(patches).chunk(time=length, **asked)
+            )
+            assert type(python) is type(refused)
+        assert [merge(**way)[0] for way, _ in ways] == [count for _, count in ways]
+
+    def test_a_conflict_is_refused_beside_another_group(self):
+        """Members that disagree are refused, which another group's patch
+        hides in dascore (DASDAE/dascore#1870).
+        """
+        own = [_aux(_trace(0, 10)), _trace(10, 10), _aux(_trace(20, 10))]
+        _assert_refused(own, CoordMergeError)
+        patches = [*own, _aux(_trace(600, 10, tag="other"), text=True)]
+        assert len(_python(patches)) == 4
+        with pytest.raises(CoordMergeError, match="aux_min"):
+            _rust(patches)
 
     @HISTORIES
     @pytest.mark.parametrize("units", [("m", "ft"), ("ft", "m"), ("km", "m")])

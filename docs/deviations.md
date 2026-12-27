@@ -265,6 +265,12 @@ Tests: `crates/dasrust/tests/merge.rs::a_distance_down_from_negative_zero_merges
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_select`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
+### An empty spool selects as an empty spool
+
+dascore judges the names of a selection by those that the spool's patches hold, so a spool of no patches refuses every name, with the message for a misspelt one (DASDAE/dascore#1862). A loop over days or stations then stops at the first one for which an earlier step left nothing. In the Rust API an empty spool gives an empty spool, whatever is asked of it, and so do a merge and a concatenation of an empty spool, whatever names they group by. A spool with patches refuses a name that none of them holds. The Python package does as dascore does.
+
+Tests: `tests/rust_api/test_spool.py::TestDeviations::test_an_empty_spool_selects_as_an_empty_spool`, and `crates/dasrust/tests/spool.rs::an_empty_spool_selects_and_merges_as_an_empty_spool`.
+
 ### A spool takes no list on a coordinate of no text
 
 dascore reads a list on a spool's coordinate as a range's ends: `[0, 1]` selects as `(0, 1)`, and a list of other than two items is a `ParameterError`. A Rust spool refuses every list there, as both refuse a set (`Kind::InvalidSpoolQuery`): a range is a `Range`.
@@ -337,6 +343,25 @@ dascore's `chunk(group=...)` takes attrs, and refuses another name no patch hold
 
 Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `::patches_of_several_stations_merge_by_all_their_labels`, `::stations_merge_again_after_a_selection_by_samples` and `::labels_and_attrs_group_together`, `crates/dasrust/tests/index.rs::files_of_several_stations_merge_by_their_labels`.
 
+### Each group merges as it does alone
+
+The Rust API merges each group of a spool's patches as a spool of that group alone: those alike in the attrs that part them (or in what `Merge::group` names), in their dimensions, and in the labels of each dimension but the merged one. dascore plans over all patches at once, and a patch that can join none of a group's still decides how those merge (DASDAE/dascore#1870):
+
+- One at 10.2 Hz keeps two others apart, at 10 and 9.6 Hz, which join without it: dascore counts as one rate those up to 5 % below the highest, here the other group's.
+- One with a dimension `depth` keeps others apart that hold a coordinate `depth` along time.
+- One whose coordinate `aux` is text, where others hold numbers, changes the order of the others' outputs, and can hide a conflict that they are refused for without it.
+- One in kilometres is labelled in the metres of another group's.
+
+Whole stretches come in the order of their first labels, then of their patches in the spool, each with all of its windows. dascore puts all outputs that hold a coordinate as numbers before or after those that hold it as text, also where all patches are of one group.
+
+Tests: `tests/rust_api/test_merge.py::TestDeviations::test_a_group_merges_as_it_does_alone` and `::test_a_conflict_is_refused_beside_another_group`, `tests/rust_api/test_merge.py::TestSeeded::test_spool_cases`, `tests/rust_api/test_merge.py::TestWindows::test_seeded` and `::test_the_windows_of_a_stretch_stay_together`, `crates/dasrust/tests/merge_random.rs::each_group_merges_as_it_does_alone`.
+
+### The step of one label parts no patches
+
+A dimension of one label states a step where it was cut from a range, as one channel of several, and none where it was made alone. The two are equal, but dascore keeps patches apart that differ in this alone (DASDAE/dascore#1861): the files of one station stay in pieces where a selection cut other stations, numbered beside it, from some of them. The Rust API leaves that step out of what parts the members of a merge or a concatenation. The output holds its first member's coordinate. The Python package does as dascore does.
+
+Tests: `tests/rust_api/test_merge.py::TestDeviations::test_the_step_of_one_label_parts_nothing`, `crates/dasrust/tests/merge.rs::a_step_of_one_label_keeps_no_patches_apart` and `::a_station_selected_merges_whatever_was_beside_it`.
+
 ### A merge bounds how far it moves labels, but along time
 
 `chunk` joins members whose steps are within 5 % of each other where each starts within a fifth of a step of where the one before it ends, and lays their labels on one even grid, whatever that moves them by: 1,000 samples at 99 Hz after 1,000 at 100 Hz make one patch, labels up to 5 samples off (#75). The Rust API plans the same along `time` by default. Under `Merge::max_drift` it joins a member only where one step keeps every label of the whole stretch within that many steps of its own. A member that this alone keeps apart leaves out what it recorded twice, the labels a fifth of a step or less past the end before it.
@@ -346,10 +371,15 @@ Along every other dimension the bound is `max_shift` by default, a fifth of a st
 As in dascore, with a bound and without:
 
 - A joined member drops its first sample if that lies 0.2 to 0.28 steps past the end before it and its steps are some per cents smaller; under a wider `tolerance`, also if it lies further.
-- A second merge can drop a sample where steps differ by per cents, as it goes by the labels that the first one moved. Merge all pieces in one call.
-- float32 labels are known to four units in their last place. At 65 km and 0.25 m a channel these are an eighth of a step, so a member's first sample is dropped up to 0.33 steps past the end before it. In the millions they may be whole steps: samples that two patches hold may come out twice, and labels be moved by a step or more.
+- A second merge can drop a sample where steps differ, in long records also by a few parts in a million, as it goes by the labels that the first one moved (#122). Merge all pieces in one call. Under a `max_drift` of 0.2 or less a second merge drops none if each patch starts a step after the end of the one before.
 
 Tests: `crates/dasrust/tests/merge.rs::files_of_a_clock_that_drifts_join_within_a_max_drift`, `::a_max_drift_counts_over_the_whole_patch`, `::a_max_drift_holds_for_any_members`, `::sections_of_other_spacings_stay_apart`, `::merging_again_keeps_every_channel_once`, `::channels_held_twice_are_kept_once_where_spacings_differ`, `::a_bound_loses_no_sample` and `::a_tolerance_needs_a_max_drift_along_a_cable`; `crates/dasrust/tests/merge_random.rs`.
+
+### A merge tells float32 labels in the millions apart
+
+A float label is known to four units in its last place, for what rounding did to it. In the millions these are whole steps in float32: of northings 1 m apart at 5,000,000, `chunk` keeps the samples that two patches hold twice, and closes a gap of two samples, the labels past it moved by two steps (#120). In a merge of the Rust API a label is known to a tenth of a step at the least, so labels that float32 holds as they are merge as in float64. At 70 km and 0.25 m a channel four units are an eighth of a step, and the seams of such a cable join up to 0.3 steps off, where dascore allows 0.33. Labels that float32 rounds by more than that, as 0.3 m apart at 3,000,000, may stay in pieces. Where it holds several labels as one, as 0.25 m apart at 5,000,000, a sample that two patches hold may come out twice, though `chunk` keeps it once. The Python package does as dascore does.
+
+Tests: `tests/rust_api/test_merge.py::TestDeviations::test_float32_labels_in_the_millions` and `crates/dasrust/tests/merge.rs::float32_labels_in_the_millions_merge_as_they_are`.
 
 ### Windows may start at whole multiples of their distance
 
@@ -377,7 +407,7 @@ Tests: `tests/core/test_deviations.py::TestSingleSamplesDown` and `crates/dasrus
 
 ### A merge declines an output whose members it would convert
 
-dascore's planner places the rows of a dimension stated in units of one dimensionality in the units of the member lowest along it, keeping units of other dimensionalities in other outputs, and its assembly converts each member of an output to its output's units. The Rust API plans the same way, reading units with the core's table (`docs/design/units.md`), but converts no labels until L5: an output a member of which it would convert is refused as `Error::Unmerged` when that output is read, and the other outputs merge. Units spelled two ways that read as one quantity, as `m` beside `meter`, merge as dascore merges them. A unit string the core leaves to pint is declined when planning. Units whose magnitude the units themselves make (`km/2`, `m*2`), which the planner reads but the core leaves to pint otherwise, merge, but an output whose grid moves a label and whose members name their data is declined when read, since its id holds the units' quantity (`[0.5, "km"]` in dascore). A number before units (`2 m`) is read.
+dascore's planner places the rows of a dimension stated in units of one dimensionality in the units of the member lowest along it, keeping units of other dimensionalities in other outputs, and its assembly converts each member of an output to its output's units. The Rust API plans each group the same way, reading units with the core's table (`docs/design/units.md`), but converts no labels until L5: an output a member of which it would convert is refused as `Error::Unmerged` when that output is read, and the other outputs merge. Units spelled two ways that read as one quantity, as `m` beside `meter`, merge as dascore merges them. A unit string the core leaves to pint is declined when planning. Units whose magnitude the units themselves make (`km/2`, `m*2`), which the planner reads but the core leaves to pint otherwise, merge, but an output whose grid moves a label and whose members name their data is declined when read, since its id holds the units' quantity (`[0.5, "km"]` in dascore). A number before units (`2 m`) is read.
 
 Tests: `tests/rust_api/test_merge.py::TestDeviations::test_units_needing_conversion_are_declined`, `tests/rust_api/test_merge.py::TestDeviations::test_units_the_core_leaves_to_pint_are_declined`, `tests/rust_api/test_merge.py::TestMerged::test_units_no_member_converts`, `crates/dasrust/tests/merge.rs::only_an_output_whose_members_would_be_converted_is_declined`, `crates/dasrust/tests/merge.rs::a_grid_in_units_only_pint_reads_is_declined_where_its_id_needs_them`.
 
@@ -398,6 +428,12 @@ Test: `tests/rust_api/test_merge.py::TestDeviations::test_members_of_several_dty
 Where members hold a coordinate riding the merge dimension in several units, the merge is refused with dascore's `CoordMergeError` and message, except that the message lists the units in the order the members hold them, spelled as their unit strings, where dascore's lists a set of their quantities, in an order that changes with `PYTHONHASHSEED`.
 
 Test: `tests/rust_api/test_merge.py::TestRiders::test_units_differing_are_refused`.
+
+### A merge's refusals are said of its options
+
+Where dascore's `chunk` refuses, its message may name an argument to set: `keep_partial=True`, `on_missing_dim='drop'`, the `conflict` argument. The Rust API says the same of the options of `Merge`, and of `Concatenate`. Where the patches hold data in several units, the `conflict` argument would have dascore convert the data of some. The Rust API converts no data, so it names the units there, and says to give the patches one unit or to group by them. Where patches disagree on anything else, it says to group by that or to set another policy. Names to group by replace the usual ones, so the message lists all of them. The kinds are those of dascore's exceptions. The Python package keeps dascore's words.
+
+Tests: `tests/rust_api/test_merge.py::TestDeviations::test_a_refusal_names_the_options`; the comparisons of `tests/rust_api/test_merge.py` and `test_concatenate.py` find such messages by `OWN_WORDS` in `tests/rust_api/test_patch.py`.
 
 ### A merge keeps its first member's coordinate order
 

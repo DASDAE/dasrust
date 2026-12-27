@@ -11,7 +11,7 @@
 
 use std::cmp::Ordering;
 
-use super::numbers::{nan_to_num, np_max};
+use super::numbers::{fmin, nan_to_num, np_max};
 use crate::coords::build::spacing;
 use crate::coords::float_grid::FloatGrid;
 use crate::error::{Error, Result};
@@ -373,19 +373,33 @@ impl Lattice {
 /// What a label is known to (`chunk_plan._precision`): a tick on a
 /// fractional step, or float exactness in the stored dtype.
 pub fn precision<T: Label>(step: f64, narrow: bool, a: T, b: T) -> f64 {
-    precision_of(T::TICKS, step, narrow, a, b)
+    precision_of(T::TICKS, step, narrow, (a, b), false)
 }
 
 /// `chunk_plan._precision` with the tick decision given apart from the
-/// label type (an integer coordinate a frame holds in floats).
-pub fn precision_of<T: Label>(ticks: bool, step: f64, narrow: bool, a: T, b: T) -> f64 {
+/// label type (an integer coordinate a frame holds in floats). Four ulps of
+/// a float32 in the millions are whole steps, within which one label passes
+/// for the next: `bounded`, a label is known to a read's pad of a step at
+/// the least.
+pub fn precision_of<T: Label>(
+    ticks: bool,
+    step: f64,
+    narrow: bool,
+    (a, b): (T, T),
+    bounded: bool,
+) -> f64 {
     if ticks {
         return if step >= MIN_FRACTION_TICKS { 1.0 } else { 0.0 };
     }
     let biggest = np_max(a.f().abs(), b.f().abs());
     let width = if narrow { FloatTy::F32 } else { FloatTy::F64 };
     let ulp = spacing(biggest, width);
-    np_max(GRID_RTOL * nan_to_num(step), GRID_ULPS * ulp)
+    let known = np_max(GRID_RTOL * nan_to_num(step), GRID_ULPS * ulp);
+    match bounded {
+        // (no step bounds none)
+        true => fmin(known, READ_PAD * step.abs()),
+        false => known,
+    }
 }
 
 /// A float label moved toward `sign` by `GRID_ULPS` ulps of `scale`, the

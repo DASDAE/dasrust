@@ -410,6 +410,9 @@ impl Spool {
 
     /// The spool of the members merged along `dim` under dascore's defaults:
     /// `merge_with(dim, &Merge::default())`.
+    ///
+    /// Where patches overlap, the samples of the one that starts later are
+    /// left out, also where they lie between the first one's labels.
     pub fn merge(&self, dim: &str) -> Result<Spool> {
         self.merge_with(dim, &Merge::default())
     }
@@ -417,9 +420,11 @@ impl Spool {
     /// The spool of the members merged along `dim` by these options
     /// (`Spool.chunk(dim=None, ...)`): an output each stretch of members that
     /// touch or overlap along it, of one kind and with equal other
-    /// coordinates, in the planner's order; with a `Merge::length`, one each
-    /// window of a stretch, its last and shorter one with `keep_partial`
-    /// alone, the next stretch's windows from its first sample. It plans over the rows the view
+    /// coordinates, in the order of their first labels; with a
+    /// `Merge::length`, one each window of a stretch, its last and shorter
+    /// one with `keep_partial` alone, the next stretch's windows from its
+    /// first sample. Members of one kind merge as they do alone, whatever
+    /// others the spool holds. It plans over the rows the view
     /// presents under its selections, as dascore's spool plans over its
     /// frame, those a selection emptied left out, and refuses here what
     /// dascore refuses when planning.
@@ -470,8 +475,31 @@ impl Spool {
     /// or times; coordinates take a range, which trims each member to it,
     /// and text coordinates text, which keeps the members holding a label
     /// it matches, each trimmed to those labels (dascore#1833). Where nothing
-    /// matches, the spool is empty.
+    /// matches, the spool is empty. A name that no patch holds is refused,
+    /// but an empty spool gives an empty spool, whatever is asked.
     pub fn select(&self, queries: &[(&str, Query)]) -> Result<Spool> {
+        self.unless_empty(self.by_labels(queries))
+    }
+
+    /// The spool of the samples these select of each member
+    /// (`Spool.select(samples=True)`), counted in each member as
+    /// `Patch::iselect` counts them; a coordinate's names only. Refused as
+    /// `select` refuses, and of an empty spool an empty spool.
+    pub fn iselect(&self, queries: &[(&str, Samples)]) -> Result<Spool> {
+        self.unless_empty(self.by_samples(queries))
+    }
+
+    /// What was selected of this spool, or where that was refused of an
+    /// empty one, which holds no names to judge a query by, the spool as it
+    /// is.
+    fn unless_empty(&self, selected: Result<Spool>) -> Result<Spool> {
+        match selected {
+            Err(_) if self.is_empty().unwrap_or(false) => Ok(self.clone()),
+            selected => selected,
+        }
+    }
+
+    fn by_labels(&self, queries: &[(&str, Query)]) -> Result<Spool> {
         let meta = self.0.view.base.meta()?;
         let spool = self.resolving(&query::bounded(&meta, queries, query::bounds))?;
         let meta = spool.0.view.base.meta()?;
@@ -571,10 +599,7 @@ impl Spool {
         Ok(Some(meta_of(&*self.realized()?)))
     }
 
-    /// The spool of the samples these select of each member
-    /// (`Spool.select(samples=True)`), counted in each member as
-    /// `Patch::iselect` counts them; a coordinate's names only.
-    pub fn iselect(&self, queries: &[(&str, Samples)]) -> Result<Spool> {
+    fn by_samples(&self, queries: &[(&str, Samples)]) -> Result<Spool> {
         let meta = self.0.view.base.meta()?;
         let bounded = query::bounded(&meta, queries, |s| *s != Samples::Range(None, None));
         let spool = self.resolving(&bounded)?;

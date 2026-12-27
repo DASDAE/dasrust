@@ -84,6 +84,8 @@ pub struct Partitions<T> {
     pub row_part: Vec<usize>,
     pub low: Vec<T>,
     pub high: Vec<T>,
+    /// The least patch row of each.
+    pub patch_row: Vec<i64>,
     /// The row whose step is the partition's (the middle one).
     pub step_row: Vec<usize>,
     pub step: Vec<Option<Num>>,
@@ -220,6 +222,7 @@ fn order_rows<T: Label>(rows: &Rows<T>) -> Partitions<T> {
         row_part,
         low: ranked.iter().map(|&g| low[g]).collect(),
         high: ranked.iter().map(|&g| high[g]).collect(),
+        patch_row: ranked.iter().map(|&g| pids[g]).collect(),
         step_row,
         step,
     }

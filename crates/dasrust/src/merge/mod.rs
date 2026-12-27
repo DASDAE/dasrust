@@ -11,11 +11,13 @@
 mod attrs;
 mod concat;
 mod grid;
+mod groups;
 mod labels;
 mod options;
 mod output;
 mod plan;
 mod windows;
+mod words;
 
 pub use concat::Concatenate;
 pub use options::{Conflict, Merge, Missing, Tolerance};
@@ -112,8 +114,8 @@ impl Source for Merged {
 
 /// The spool's members merged along `dim` by these options: the outputs,
 /// an output a stretch of members that touch or overlap, or a window of
-/// one, and their rows, in the planner's order. Planning refuses what dascore's planning
-/// refuses.
+/// one, and their rows, in the order of the stretches' first labels.
+/// Planning refuses what dascore's planning refuses.
 pub(crate) fn merged(spool: &Spool, dim: &str, options: &Merge) -> Result<(Merged, Relation)> {
     let resolved = options.resolved()?;
     let planning = spool.planning(dim)?;

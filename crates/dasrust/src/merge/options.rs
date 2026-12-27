@@ -33,10 +33,11 @@ pub struct Merge {
     /// What an attr or coordinate the members disagree on does.
     pub conflict: Conflict,
     /// The names whose values part members into separate outputs; None
-    /// for dascore's `patch_kind_attrs`. Each is some member's attr, or
-    /// its text coordinate along a dimension that is not merged, as a
-    /// miniSEED patch's `station` is: members merge where they hold the
-    /// same labels in the same order. dascore takes attrs alone.
+    /// for dascore's `patch_kind_attrs` (`KINDS`), which names given
+    /// replace. Each is some member's attr, or its text coordinate along
+    /// a dimension that is not merged, as a miniSEED patch's `station`
+    /// is: members merge where they hold the same labels in the same
+    /// order. dascore takes attrs alone.
     pub group: Option<Vec<String>>,
     /// What a member lacking the dimension does.
     pub on_missing_dim: Missing,
@@ -54,8 +55,9 @@ pub struct Merge {
     /// join only if one spacing keeps every label within that. No clock
     /// drifts there. `f64::INFINITY` is dascore's rule there too.
     ///
-    /// Merge all pieces in one call: a second merge can drop a sample where
-    /// steps differ by per cents.
+    /// Merge all pieces in one call: where steps differ, however little, a
+    /// second merge can drop a sample. Under a `max_drift` of 0.2 or less it
+    /// drops none if each patch starts a step after the end of the one before.
     ///
     /// Along `time`, of files whose steps differ slightly, as
     /// those of a clock that drifts do, those join that fit one step: under
@@ -243,10 +245,14 @@ pub(crate) struct Resolved {
 }
 
 impl Resolved {
-    /// The most steps a label may be moved along `dim`, None for any number.
-    pub fn drift(&self, dim: &str) -> Option<f64> {
-        let still = self.max_shift.unwrap_or(MAX_SHIFT.0);
-        self.max_drift.or((dim != "time").then_some(still))
+    /// The most steps a label may be moved along `dim`: along `time` any
+    /// number.
+    pub fn drift(&self, dim: &str) -> f64 {
+        let default = match dim {
+            "time" => f64::INFINITY,
+            _ => self.max_shift.unwrap_or(MAX_SHIFT.0),
+        };
+        self.max_drift.unwrap_or(default)
     }
 
     /// The tolerance and `max_shift`, refused where dascore refuses them

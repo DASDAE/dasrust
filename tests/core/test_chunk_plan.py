@@ -83,6 +83,14 @@ CALLS = {
     "keep_first": dict(time=None, conflict="keep_first"),
 }
 
+# The orders that a patch's labels may lie in.
+ORDERS = {
+    "ascending": lambda x: x,
+    "descending": lambda x: x[::-1],
+    "ascending but for a cut": lambda x: np.roll(x, 40),
+    "ascending and repeated": lambda x: np.repeat(x, np.arange(len(x)) % 50 // 49 + 1),
+}
+
 
 class TestChunkPlan:
     """Plans of the example's pieces."""
@@ -233,6 +241,29 @@ class TestRecords:
             return _plan(dc.spool([patch]).chunk_plan(x=None))
 
         both(run)
+
+    @pytest.mark.parametrize("dtype", ["f4", "f8", "i8", "M8[ns]"])
+    @pytest.mark.parametrize("order", ORDERS)
+    def test_windows_of_labels(self, order, dtype):
+        """Each window states the step its own labels show, in whatever
+        order they lie: some are a step apart, and two patches hold some.
+        """
+        rng = np.random.default_rng(89)
+        gaps = np.repeat(rng.integers(1, 4, 40), rng.integers(1, 12, 40))
+        first, unit = (T0, MS) if dtype == "M8[ns]" else (0, 1)
+        labels = (first + np.cumsum(gaps) * unit).astype(dtype)
+
+        def run(dc):
+            rows = [ORDERS[order](x) for x in (labels[:120], labels[110:])]
+            patches = [
+                dc.Patch(data=np.arange(len(x)), coords={"x": x}, dims=("x",))
+                for x in rows
+            ]
+            plan = dc.spool(patches).chunk_plan(x=14 * unit, overlap=5 * unit)
+            return plan.outputs[["x_min", "x_max", "x_step"]]
+
+        steps = both(run).value["x_step"]
+        assert 10 < steps.notna().sum() < len(steps)
 
 
 class TestEdges:

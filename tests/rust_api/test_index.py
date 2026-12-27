@@ -633,7 +633,9 @@ def days(tmp_path):
                 raw = MSEED.trace(count=1200, sid=sid, start=begin, rate=20.0, seed=k)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(raw)
-    times = START / SECOND + np.r_[np.arange(100) * 0.37, 100 + np.arange(100) * 0.41]
+    # starting with no other file
+    begin = START / SECOND + 0.5
+    times = begin + np.r_[np.arange(100) * 0.37, 100 + np.arange(100) * 0.41]
     data = replace("raw", np.ones((200, 3), "f4"))
     stepless = edited(tmp_path, "h5_simple_1.h5", data, replace("timestamp", times))
     shutil.move(stepless, root / STEPLESS)
@@ -718,8 +720,9 @@ class TestMerge:
 
     def _same(self, root, case):
         """The Rust API's merge of the directory is dasrust's, the DASDAE
-        file's output aside: the files planning decodes, and the outputs,
-        in order.
+        file's output aside: the files planning decodes, and the outputs, in
+        the order of their first labels (docs/deviations.md,
+        DASDAE/dasrust#96).
         """
         maps = dc.get_config().directory_index_map_dir
         steps, after, merged = MERGES[case]
@@ -727,6 +730,7 @@ class TestMerge:
         rust = RUST.open_spool(root, steps, False, maps, after, "iter")["answers"]
         assert planned == counted(lambda: len(merged(dasrust.spool(root))))[0]
         python = [p for p in merged(dasrust.spool(root)) if _ours(p)]
+        python.sort(key=lambda patch: patch.get_coord("time").min())
         assert len(rust) == len(python)
         for got, patch in zip(rust, python, strict=True):
             MERGE._assert_same(got, patch)

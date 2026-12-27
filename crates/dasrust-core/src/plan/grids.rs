@@ -112,8 +112,8 @@ pub fn fit_grids<T: Label>(
             ticks,
             rows.own[i],
             rows.narrow[i],
-            rows.first[i],
-            rows.last[i],
+            (rows.first[i], rows.last[i]),
+            max_drift.is_some(),
         );
         let (pos, end) = (rows.pos[i], rows.pos[i] + rows.count[i] - 1);
         let (lo, hi) = steps_within((near, far), (pos, end), prec, stated);

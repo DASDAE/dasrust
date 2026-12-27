@@ -15,7 +15,7 @@ use dasrust_core::assemble::Merge;
 use dasrust_core::plan::along::Origin;
 use dasrust_core::plan::cells::{Key, envelope_values};
 use dasrust_core::plan::cut::{self, Parts, STAMPS, Stamp};
-use dasrust_core::plan::output::{Conflict, Member, Plan};
+use dasrust_core::plan::output::{Conflict, Plan};
 use dasrust_core::plan::police::policed;
 use dasrust_core::plan::windows::{self as core_windows, Piece};
 use dasrust_core::relation::Relation;
@@ -467,9 +467,10 @@ impl<'py> Cut<'py> {
         group.extend(ends(&dims.beside(main)));
         let mut owned: HashMap<(usize, usize), Option<(End, End)>> = HashMap::new();
         for ((rows, spanned), windows) in sets {
-            // envelopes compare as they stand only in one unit
-            let one = rows.iter().all(|&i| units(i) == units(rows[0]));
-            if one && !cut::overlapping(rows.iter().filter_map(|&i| envelope(i)).collect()) {
+            // envelopes compare in one unit
+            let one = |&i: &usize| Some(in_units(py, envelope(i)?, units(i), units(rows[0])));
+            let ends: PyResult<Vec<_>> = rows.iter().filter_map(one).collect();
+            if ends.is_ok_and(|x| !cut::overlapping(x)) {
                 continue;
             }
             let sub = rel.take(&rows);
@@ -484,8 +485,9 @@ impl<'py> Cut<'py> {
             )?;
             let mut kept: HashMap<usize, (End, End)> = HashMap::new();
             for m in &plan.members {
-                let (lo, hi) = in_own_units(py, &sub, main, m)?;
-                let e = kept.entry(rows[m.row]).or_insert((lo.clone(), hi.clone()));
+                let (row, ends) = (rows[m.row], (m.lo.clone(), m.hi.clone()));
+                let (lo, hi) = in_units(py, ends, m.units.as_deref(), units(row))?;
+                let e = kept.entry(row).or_insert((lo.clone(), hi.clone()));
                 (e.0, e.1) = (e.0.clone().min(lo), e.1.clone().max(hi));
             }
             for (&w, &i) in windows
@@ -783,10 +785,9 @@ fn segmented(
         }
         let (positions, runs): (Vec<usize>, Vec<_>) = segments.into_iter().unzip();
         over.take(&positions);
-        let mut rows = cut::split((*over.working).clone(), x, &runs);
+        let rows = cut::split((*over.working).clone(), x, &runs);
         let of = cut::parts(&rows, &over.rel, x);
         if *x == names[0] || !of.is_empty() {
-            rows = cut::parted(rows, &over.rel, x);
             parts.insert(x.clone(), of);
         }
         over.working = Arc::new(rows);
@@ -804,24 +805,23 @@ fn segmented(
     Ok((over, parts))
 }
 
-/// A member's ends in its row's own units, which a plan may state in
-/// others.
-fn in_own_units(py: Python<'_>, rel: &Relation, name: &str, m: &Member) -> PyResult<(End, End)> {
-    let own = rel
-        .coords_named(name)
-        .find(|c| c.held(m.row) && c.units.is_valid(m.row))
-        .map(|c| c.units.value(m.row));
-    match (own, m.units.as_deref(), &m.lo, &m.hi) {
-        (Some(to), Some(from), End::Num(lo), End::Num(hi)) if to != from => {
-            let back = |x: f64| -> PyResult<End> {
+/// A row's ends in the units `to`, where both are stated.
+fn in_units(
+    py: Python<'_>,
+    (lo, hi): (End, End),
+    from: Option<&str>,
+    to: Option<&str>,
+) -> PyResult<(End, End)> {
+    match (to, from, &lo, &hi) {
+        (Some(to), Some(from), End::Num(a), End::Num(b)) if to != from => {
+            let back = |x: &f64| -> PyResult<End> {
                 let value = x.into_pyobject(py)?.into_any();
-                Ok(End::Num(
-                    super::report::convert(py, &value, to, from)?.extract()?,
-                ))
+                let value = super::report::convert(py, &value, to, from)?;
+                Ok(End::Num(value.extract()?))
             };
-            Ok((back(*lo)?, back(*hi)?))
+            Ok((back(a)?, back(b)?))
         }
-        _ => Ok((m.lo.clone(), m.hi.clone())),
+        _ => Ok((lo, hi)),
     }
 }
 

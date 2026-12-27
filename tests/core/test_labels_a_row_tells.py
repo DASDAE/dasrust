@@ -35,6 +35,11 @@ def _flagged(k):
     return (k % 40 > 3) * 1
 
 
+def _falling(k):
+    """A second coordinate that falls as the first rises."""
+    return 100.0 - k
+
+
 def _clock(dc, first, count, rate, rider=None):
     """`count` samples of a clock of `rate` Hz, each numbered by its tick."""
     k = np.arange(first, first + count)
@@ -204,3 +209,37 @@ class TestOtherUnits:
             return _seen(left.chunk(x=5, keep_partial=True))
 
         both(run)
+
+    def test_a_cut_beside_a_patch_it_leaves_out(self):
+        """Riders are compared where patches overlap, not beside a window."""
+
+        def run(dc):
+            joined = dc.spool(
+                [
+                    _numbers(dc, np.arange(0, 2100, 100), "cm", _falling),
+                    _numbers(dc, np.arange(2100, 2500, 100), "cm", _falling),
+                ]
+            ).chunk(x=None)
+            others = [
+                _numbers(dc, np.arange(a, b), "m", _falling)
+                for a, b in ((25, 64), (64, 90))
+            ]
+            return _seen((joined + dc.spool(others)).cut(x=[[39, 42], [60, 70]]))
+
+        both(run)
+
+
+@pytest.mark.parametrize("rider", [_third, _falling])
+def test_a_cut_across_a_joined_gap(rider):
+    """A cut refuses to join riders whose rows state unlike steps."""
+
+    def run(dc):
+        spool = dc.spool(
+            [
+                _numbers(dc, np.arange(a, b), rider=rider)
+                for a, b in ((0, 3), (4, 7), (7, 12))
+            ]
+        )
+        return _seen((spool[:2].concatenate(x=None) + spool[2:]).cut(x=[[2, 9]]))
+
+    both(run)

@@ -146,7 +146,7 @@ pub fn parts(rel: &Relation, whole: &Relation, name: &str) -> HashSet<i64> {
 
 /// The rows, the coordinates riding `name` alone unknown where a row is
 /// only a part, along `name`, of the one of `whole` it was cut from.
-pub fn parted(mut rel: Relation, whole: &Relation, name: &str) -> Relation {
+fn parted(mut rel: Relation, whole: &Relation, name: &str) -> Relation {
     let parts: Vec<usize> = (0..rel.len())
         .filter(|&i| envelope(&rel, name, i) != envelope(whole, name, i))
         .collect();

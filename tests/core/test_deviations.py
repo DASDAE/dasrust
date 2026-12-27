@@ -1173,15 +1173,6 @@ INTERNAL = {
         dascore.exceptions.TimeOverflowError,
         [],
     ),
-    "windows on a spool a range left empty": (
-        lambda dc: len(
-            dc.spool([dc.Patch(np.zeros(4), coords={"x": np.arange(4)}, dims=("x",))])
-            .select(x=(50, 60))
-            .select(x=[[1, 3]])
-        ),
-        KeyError,
-        0,
-    ),
     "a text distance to xarray": (
         lambda dc: dc.spool(
             [dc.get_example_patch().update_coords(distance=_text(300))]

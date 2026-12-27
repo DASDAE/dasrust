@@ -203,7 +203,7 @@ fn exact_run(range: &Range, dtype: &DType) -> Result<ExactGrid> {
     if den < 1 {
         return Err(Error::coord("step_denominator must be positive."));
     }
-    if 0 < num.abs() && num.abs() < den {
+    if num != 0 && num.unsigned_abs() < den.unsigned_abs() {
         return Err(Error::coord(
             "A step smaller than one tick would repeat labels.",
         ));
@@ -1331,6 +1331,17 @@ mod tests {
             "170141183290328048271218071984196802011115894273"
         );
         assert_eq!(decimal_product(7, 3), "21");
+    }
+
+    #[test]
+    fn a_step_of_the_least_i128_is_refused() {
+        let step = |shape| {
+            let step = Step::Num(Num::PyInt(i128::MIN));
+            sampled(Num::Int(1, IntTy::I8), step, shape, None)
+        };
+        assert!(step(1).is_ok());
+        let refused = step(2).unwrap_err().to_string();
+        assert!(refused.contains("exceeds"), "{refused}");
     }
     use crate::values::exact::floor_div;
 

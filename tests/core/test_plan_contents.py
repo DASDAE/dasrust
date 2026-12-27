@@ -226,7 +226,10 @@ class TestCuts:
     @pytest.mark.parametrize("window", [(0, 2), (-1, 20)])
     def test_beside_a_hole(self, spool_of, window):
         """Channels before a hole load without those behind it."""
-        channel = np.array([0.0, 1, 2, 10, 11, 12])
+        labels = np.array([0.0, 1, 2, 10, 11, 12])
+        # two runs of a step, which plain labels are not
+        channel = dascore.get_coord(values=labels, step=1.0)
+        assert len(channel.runs) == 2
 
         def cut(dc):
             patches = [
@@ -240,7 +243,8 @@ class TestCuts:
             return _seen(spool_of(dc, patches).cut(channel=[window]))
 
         whole = window[1] > 2
-        assert both(cut).value[1][0].shape == (6 if whole else 3, 8)
+        shapes = [patch.shape for patch in both(cut).value[1]]
+        assert shapes == [(3, 8)] * (2 if whole else 1)
 
     @pytest.mark.parametrize("patches", [1, 2])
     def test_thinned_samples(self, spool_of, patches):
@@ -280,12 +284,16 @@ class TestOneSamplePastAnOverlap:
 
     def test_copies(self):
         """Copies of labels too coarse for their step are kept once."""
-        labels = (1e6 + 0.3 * np.arange(6)).astype("float32")
+        labels = (1e6 + 0.25 * np.arange(6)).astype("float32")
 
         def merged(dc):
-            return _seen(dc.spool([_line(dc, labels)] * 2).chunk(x=None))
+            first, second = _line(dc, labels), _line(dc, labels)
+            spool = dc.spool([first, second.new(data=second.data + 10)])
+            assert len(spool) == 2
+            return _seen(spool.chunk(x=None))
 
-        assert [p.shape for p in both(merged).value[1]] == [(6,)]
+        (patch,) = both(merged).value[1]
+        assert patch.data.tolist() == [0, 1, 2, 3, 4, 5]
 
 
 class TestIntegersAtTheirLimits:
@@ -331,4 +339,12 @@ class TestIntegersAtTheirLimits:
     )
     def test_a_step_its_type_does_not_hold(self, start, step, shape):
         """Labels keep the type of their start; a grid past it is refused."""
-        both(lambda dc: dc.get_coord(start=start, step=step, shape=(shape,)))
+
+        def got(dc):
+            try:
+                coord = dc.get_coord(start=start, step=step, shape=(shape,))
+            except Exception as error:
+                return type(error).__name__
+            return coord.dtype, coord.values.tolist(), coord.data_id
+
+        assert got(dasrust) == got(dascore)

@@ -964,6 +964,23 @@ class TestUnsignedPastInt64:
 
         assert selected(dascore) == labels.tolist() and selected(dasrust) == []
 
+    @pytest.mark.parametrize(
+        "start, step, count",
+        [(np.uint64(2**64 - 1), -1, 4), (np.int64(-(2**63)), 2**64 - 1, 2)],
+    )
+    def test_a_grid_at_the_ends(self, start, step, count):
+        """Dascore makes the grid, but not its labels."""
+        theirs, ours = (
+            dc.get_coord(start=start, step=step, shape=(count,))
+            for dc in (dascore, dasrust)
+        )
+        assert theirs.data_id == ours.data_id
+        with pytest.raises(OverflowError):
+            _ = theirs.values
+        wanted = [int(start) + k * step for k in range(count)]
+        assert ours.values.tolist() == wanted
+        assert sorted(wanted) == sorted({int(ours.min()), int(ours.max()), *wanted})
+
 
 class TestRecordLabels:
     """Labels of a structured dtype."""

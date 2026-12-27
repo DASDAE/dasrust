@@ -83,9 +83,9 @@ Test: `tests/core/test_xarray_and_indexer.py::TestDatetimeEnds`.
 
 ### A grid's Python-int step past u64 is refused in other words
 
-`get_coord(start=0, step=1 << 64, shape=(2,))` raises ValidationError in both, dascore's saying the grid "exceeds the object range" (numpy's dtype for an int past u64) where dasrust's says "the int64 range". A grid of one sample (`shape=(1,)`) builds in both; its `values`, `min` and `max` raise OverflowError in dascore ("Python int too large to convert to C long") and are its one label, `0`, in dasrust (R2b).
+`get_coord(start=0, step=1 << 64, shape=(2,))` raises ValidationError in both, dascore's saying the grid "exceeds the object range" (numpy's dtype for an int past u64) where dasrust's says "the int64 range". A grid of one sample (`shape=(1,)`) builds in both; its `values`, `min` and `max` raise OverflowError in dascore ("Python int too large to convert to C long") and are its one label, `0`, in dasrust (R2b). So do those of a grid that starts at the end of its 64-bit type, as `get_coord(start=np.uint64(2**64 - 1), step=-1, shape=(4,))` and `get_coord(start=np.int64(-(2**63)), step=2**64 - 1, shape=(2,))`; dasrust gives their labels.
 
-Tests: `tests/core/test_deviations.py::TestStepPastU64`.
+Tests: `tests/core/test_deviations.py::TestStepPastU64`, `::TestUnsignedPastInt64::test_a_grid_at_the_ends`.
 
 ### uint64 labels past an int64 are held as a grid
 

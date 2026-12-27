@@ -206,3 +206,32 @@ class TestAfterAFill:
         if held:
             ends = rows[["depth_min", "depth_max"]].iloc[0].tolist()
             assert ends == [riders(3), riders(8)]
+
+
+class TestOneSamplePastAnOverlap:
+    """The one sample a patch adds past an overlap is kept (float labels)."""
+
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    @pytest.mark.parametrize("step", [0.35, 3.3, 0.1])
+    @pytest.mark.parametrize("start", [3, 3.4])
+    def test_kept(self, spool_of, step, dtype, start):
+        """The label of the last sample may round to past the recorded one."""
+
+        def merged(dc):
+            sets = [
+                (offset + np.arange(n)) * step
+                for offset, n in ((0, 6), (start, 4 if start == 3 else 3))
+            ]
+            patches = [_line(dascore, x.astype(dtype)) for x in sets]
+            return _seen(spool_of(dc, patches).chunk(x=None))
+
+        assert sum(p.shape[0] for p in both(merged).value[1]) == 7
+
+    def test_copies(self):
+        """Copies of labels too coarse for their step are kept once."""
+        labels = (1e6 + 0.3 * np.arange(6)).astype("float32")
+
+        def merged(dc):
+            return _seen(dc.spool([_line(dc, labels)] * 2).chunk(x=None))
+
+        assert [p.shape for p in both(merged).value[1]] == [(6,)]

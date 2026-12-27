@@ -42,6 +42,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: `get_contents` states the fractions that a snap makes of whole-number labels. A selection after the snap stated them cut to whole numbers.
 - Fixed: the rows of a filled spool know the range of a coordinate along the filled dimension where one of the patches is a single sample, and leave out one that the fill dropped.
 - Fixed: `get_contents` states the range of a coordinate along a dimension that was merged, cut by `select` and merged again, as `chunk(time=None).select(time=...).chunk(time=None)`. It was stated as unknown.
+- `chunk(time=None)` keeps the one sample that a patch adds past an overlap where its label is a float that rounds, as in DASCore after 1.0.0b1 (DASDAE/dascore#1991). It was left out.
 - Fixed: planning took a time that grew with the square of the number of patches where they have a second coordinate along the chunked dimension: `chunk(time=5)` of 8,000 patches took 16 s and takes 0.16.
 - Fixed: planning over joined patches took memory that grew with the square of their number: `concatenate(time=None)` and then `chunk(time=None)` of 3,200 patches with gaps between them took 790 MB and takes 13.
 - `select` and `cut` with windows find the samples of a long record at once: 1,440 windows of 20 million samples took two minutes and take 0.02 s. Each window read every label of the record.

@@ -43,7 +43,7 @@ dc.write(dc.spool(filtered), "filtered.h5", "DASDAE")
 
 The API is dascore's, and so is its documentation: the [tutorials](https://dascore.org/tutorial/spool.html), and for a method's options `import dascore` and `help(dascore.Spool.chunk)`. What dasrust implements itself is listed for developers in [`docs/mvp_api.md`](https://github.com/DASDAE/dasrust/blob/main/docs/mvp_api.md). It takes the rest from dascore, which it depends on, pinned to one release. Between two releases the tests may run on a later commit of dascore, which [`ci.yml`](https://github.com/DASDAE/dasrust/blob/main/.github/workflows/ci.yml) then names (`DASCORE`). Processing methods from dascore work on its patches.
 
-The traces of miniSEED and SAC files are labelled by their SEED ids, `NET.STA.LOC.CHA` along `seed_id`, as in the dascore after 1.0.0b1 (DASDAE/dascore#1867). dascore 1.0.0b1 itself, which DASRust depends on until then, numbers them along `channel`.
+The traces of miniSEED and SAC files are labelled by their SEED ids, `NET.STA.LOC.CHA` along `seed_id`, as in the dascore after 1.0.0b1 (DASDAE/dascore#1867). dascore 1.0.0b1 itself, which DASRust depends on until then, numbers them along `channel`. Select stations and channels by name, by a list of names or by a pattern: `spool.select(station="ANMO", channel="HH*")`.
 
 Live data, from a network or a cable, come as spools too: `dc.stream` ([`docs/streaming.md`](https://github.com/DASDAE/dasrust/blob/main/docs/streaming.md)).
 

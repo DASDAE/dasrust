@@ -67,16 +67,21 @@ pub fn of<'py>(
     call.set_item("kwargs", kwargs)?;
     let resolved = python!(py, "dascore.extensions", "resolve_selector_namespaces")?
         .call((names.attr_set(py)?, names.coord_set(py)?), Some(&call))?;
+    let found = parsed(&resolved.get_item(1)?.cast_into::<PyDict>()?)?;
+    Ok((!found.is_empty()).then_some(found))
+}
+
+/// The explicit windows among coordinate selectors, malformed ones refused.
+pub fn parsed<'py>(coords: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyDict>> {
+    let py = coords.py();
     let ranges = PyDict::new(py);
-    for (k, v) in resolved.get_item(1)?.cast_into::<PyDict>()?.iter() {
+    for (k, v) in coords.iter() {
         if !super::labels::names_labels(&v)? {
             ranges.set_item(k, v)?;
         }
     }
-    let found = python!(py, "dasrust._borrowed", "explicit_windows")?
-        .call1((ranges,))?
-        .cast_into::<PyDict>()?;
-    Ok((!found.is_empty()).then_some(found))
+    let found = python!(py, "dasrust._borrowed", "explicit_windows")?.call1((ranges,))?;
+    Ok(found.cast_into::<PyDict>()?)
 }
 
 /// The spool's other selectors applied, then each window's pieces.

@@ -209,6 +209,17 @@ impl StringCoord {
         self.values.iter().map(|v| wanted.contains(&**v)).collect()
     }
 
+    /// Which labels equal one of these texts, each as `encoded` writes it, or
+    /// are matched by one of these globs.
+    pub fn among(&self, probes: &[Vec<u8>], globs: &[Glob]) -> Vec<bool> {
+        let mut mask = self.isin(probes);
+        for glob in globs {
+            let matched = self.glob(glob);
+            mask.iter_mut().zip(matched).for_each(|(m, x)| *m |= x);
+        }
+        mask
+    }
+
     /// Which labels a glob matches, as SQLite's GLOB matches.
     pub fn glob(&self, glob: &Glob) -> Vec<bool> {
         let matched = |v: &[u8]| match std::str::from_utf8(v) {
@@ -294,6 +305,8 @@ mod tests {
         let lone = 0xD800;
         let c = coord(&[&[lone], &[u32::from('a')], &[u32::from('b'), lone]]);
         assert_eq!(c.glob(&Glob::parse("b*")), [false, false, true]);
+        let globs = [Glob::parse("b*"), Glob::parse("c*")];
+        assert_eq!(c.among(&[b"a".to_vec()], &globs), [false, true, true]);
     }
 
     #[test]

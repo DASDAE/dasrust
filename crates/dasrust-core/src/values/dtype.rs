@@ -577,7 +577,9 @@ impl DType {
                 FloatTy::F32
             }),
             (Time(x), Time(y)) => Time(TimeTy::common(*x, *y, x.delta && y.delta)),
-            (Time(x), Int(_)) | (Int(_), Time(x)) if x.delta => Time(*x),
+            // a duration meets every whole number but a uint64
+            (Time(x), Int(i)) | (Int(i), Time(x)) if x.delta && *i != IntTy::U64 => Time(*x),
+            (Time(x), Bool) | (Bool, Time(x)) if x.delta => Time(*x),
             (Str(x), Str(y)) => Str(*x.max(y)),
             _ => return None,
         })
@@ -764,9 +766,15 @@ mod tests {
             ("<M8[2M]", "<M8[4D]", "<M8[2D]"),
             ("<M8[M]", "<M8[2D]", "<M8[D]"),
             ("<M8[3M]", "<M8[6h]", "<M8[6h]"),
+            ("<m8[s]", "|b1", "<m8[s]"),
+            ("<m8[s]", "<u4", "<m8[s]"),
         ];
         for (a, b, out) in cases {
             assert_eq!(DType::promote(&d(a), &d(b)), Some(d(out)), "{a} {b}");
+        }
+        for (a, b) in [("<m8[s]", "<u8"), ("<M8[s]", "|b1"), ("<m8[s]", "<f8")] {
+            assert_eq!(DType::promote(&d(a), &d(b)), None, "{a} {b}");
+            assert_eq!(DType::promote(&d(b), &d(a)), None, "{b} {a}");
         }
     }
 

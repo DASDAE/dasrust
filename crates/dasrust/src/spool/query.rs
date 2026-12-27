@@ -327,6 +327,13 @@ impl<'a> Names<'a> {
         let held: Vec<&CoordMeta> = (self.meta.coords.iter())
             .filter(|c| &*c.name == name)
             .collect();
+        if !held.is_empty() && held.iter().all(|c| &*c.kind == Family::Str.kind()) {
+            return Err(refused(format!(
+                "String coordinate {} does not support range selection. Pass a label, a pattern \
+                 such as 'HH*', or an array of labels; samples select by position.",
+                py_repr(name)
+            )));
+        }
         let ends = Ends::of(range)?;
         let timed = (self.held.coords.iter()).find(|c| &*c.name == name && &*c.kind == "time");
         if let (Of::Num, Some(timed)) = (ends.kind, timed) {
@@ -472,27 +479,33 @@ fn end_typed(end: End) -> Result<Option<Typed>> {
 /// What a text query, or a value or list of values, matches an attr by,
 /// each alternative matching (dascore#1833): a value it equals, and text
 /// as a pattern where it holds `*`, `?` or `[`, its own text otherwise.
-/// `Equal` and an array's items are their text whatever they hold. With
-/// whether they came as a list. A range is no alternative.
+/// An item of a list or an array that is a pattern is its text besides, and
+/// `Equal` its text whatever it holds. With whether they came as a list. A
+/// range is no alternative.
 fn alternatives(query: &Query) -> (Vec<Alt>, bool) {
     let own = |t: &str| Alt::Value(Value::Str(t.into()));
     let text = |t: &str| match t.contains(['*', '?', '[']) {
         true => Alt::Pattern(t.to_string()),
         false => own(t),
     };
-    let item = |v: &Value| match v {
-        Value::Str(t) => text(t),
-        other => Alt::Value(other.clone()),
+    let items = |t: &str| match text(t) {
+        Alt::Value(_) => vec![own(t)],
+        pattern => vec![own(t), pattern],
+    };
+    let listed = |v: &Value| match v {
+        Value::Str(t) => items(t),
+        other => vec![Alt::Value(other.clone())],
     };
     match query {
         Query::Equal(t) => (vec![own(t)], false),
         Query::Glob(t) => (vec![text(t)], false),
-        Query::In(items) => (items.iter().map(|t| text(t)).collect(), true),
-        Query::Value(Value::List(items)) => (items.iter().map(item).collect(), true),
-        Query::Value(value) => (vec![item(value)], false),
+        Query::In(texts) => (texts.iter().flat_map(|t| items(t)).collect(), true),
+        Query::Value(Value::List(values)) => (values.iter().flat_map(listed).collect(), true),
+        Query::Value(Value::Str(t)) => (vec![text(t)], false),
+        Query::Value(value) => (vec![Alt::Value(value.clone())], false),
         Query::Labels(labels) => {
             let alts = match labels {
-                Labels::Text(items) => items.iter().map(|t| own(t)).collect(),
+                Labels::Text(texts) => texts.iter().flat_map(|t| items(t)).collect(),
                 Labels::Bool(items) => each(items, Value::Bool),
                 Labels::Int(items) => each(items, Value::Int),
                 Labels::Float(items) => each(items, Value::Float),

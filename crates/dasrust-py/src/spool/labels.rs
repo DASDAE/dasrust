@@ -12,12 +12,12 @@ use dasrust_core::catalog::replay::labels::cuts;
 use dasrust_core::catalog::residual::Residuals;
 use dasrust_core::relation::AttrValues;
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyString};
+use pyo3::types::{PyFrozenSet, PyList, PySet, PyString};
 
 use super::{Source, State, state};
 use crate::errors::Raised;
 
-/// Whether a selector names labels (`as_labels`): text, a list or an array
+/// Whether a selector names labels (`as_labels`): text, a list, set or array
 /// of nothing else, or a compiled pattern.
 pub fn names_labels(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     let py = value.py();
@@ -31,8 +31,11 @@ pub fn names_labels(value: &Bound<'_, PyAny>) -> PyResult<bool> {
         true => value.call_method0("tolist")?,
         false => value.clone(),
     };
-    let list = items.cast::<PyList>();
-    Ok(list.is_ok_and(|x| x.iter().all(|item| text(&item))))
+    if let Ok(list) = items.cast::<PyList>() {
+        return Ok(list.iter().all(|item| text(&item)));
+    }
+    let set = items.is_instance_of::<PySet>() || items.is_instance_of::<PyFrozenSet>();
+    Ok(set && items.try_iter()?.all(|item| item.is_ok_and(|x| text(&x))))
 }
 
 /// The texts a regex searches out.
@@ -62,7 +65,7 @@ pub fn labels(s: &State, name: &str, value: &Bound<'_, PyAny>) -> PyResult<Label
         return Ok(Labels::of(&text));
     }
     match value.extract::<Vec<String>>() {
-        Ok(texts) => Ok(Labels::Among(texts.into_iter().map(Arc::from).collect())),
+        Ok(texts) => Ok(Labels::among(&texts)),
         Err(_) => {
             let texts = s.lone_labels(value.py(), name)?;
             matches(texts, value).map(|m| Labels::Pattern(Arc::new(m)))

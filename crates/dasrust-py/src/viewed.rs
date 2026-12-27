@@ -318,7 +318,9 @@ fn repr_node<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 
 /// Write a patch or a spool to a file, dascore's writer given numpy's
 /// arrays: a dasrust patch as a numpy view of its array, a dasrust spool's
-/// patches each handed out on numpy's backend as the writer reads it.
+/// patches each handed out on numpy's backend as the writer reads it. A
+/// pickle holds a dasrust spool as dascore's spool of its patches, as dascore's
+/// reader finds the format by that class.
 ///
 /// See <https://dascore.org/api/dascore/io/core/write.html>.
 #[pyfunction]
@@ -331,7 +333,14 @@ pub fn write<'py>(
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = path.py();
-    let given = as_numpy(patch_or_spool)?;
+    let mut given = as_numpy(patch_or_spool)?;
+    let format = file_format.extract::<String>().unwrap_or_default();
+    if format.eq_ignore_ascii_case("pickle")
+        && given.is_instance(python!(py, "dasrust.core.spool", "Spool")?)?
+    {
+        let patches = given.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+        given = python!(py, "dascore", "spool")?.call1((patches,))?;
+    }
     let write = python!(py, "dascore", "write")?;
     write.call((given, path, file_format, file_version), kwargs)
 }

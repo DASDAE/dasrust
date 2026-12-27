@@ -573,7 +573,7 @@ pub fn opaque(dtype: &DType) -> Error {
     )
 }
 
-fn promote_error(dtypes: &[DType]) -> Error {
+pub fn promote_error(dtypes: &[DType]) -> Error {
     Error::new(
         Kind::Type,
         "The DType of these labels could not be promoted: {}",

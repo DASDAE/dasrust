@@ -47,7 +47,12 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: planning windows over times given one by one, in no step, took a time that grew with the windows times the samples (#89). A day at 100 Hz in windows of 10 s took 3 minutes and takes 0.6 s.
 - Fixed: a selection of a chunk along labels in floating point (`chunk(distance=0.5)`, then `select(distance=(0.4, 0.7))`) states the labels that are left to their last digit, and a range between two samples leaves no patch, where in single precision it left one of no samples.
 - Fixed: a range with its ends crossed (`select(time=(4, 1))`) is refused also where another selection follows it and then `load_coords`, `cut` or a range on a second coordinate of the dimension. These left the first range out without a word.
-- Fixed: a spool refuses a range of `time` by text that tells no time, `select(time=("2024-13-01", None))` say, with the `ValueError` of `Patch.select`, as DASCore does. It gave an empty spool without a word.
+- Fixed: a spool refuses a range by text that tells no time, `select(time=("2024-13-01", None))` say, with a `ValueError` when it selects, on a coordinate of dates or numbers of any name, as DASCore does (DASDAE/dascore#1982). It gave an empty spool without a word.
+- A spool made without patches, or emptied by windows (`select(time=[[90, 91]])`), takes any name in `select` and `unselect` and gives an empty spool, as in DASCore after 1.0.0b1 (DASDAE/dascore#1999), but for `unselect` after windows (`docs/deviations.md`). It refused every name.
+- Fixed: a span on a `time` of dates or numbers without `relative=True`, `select(time=(np.timedelta64(2, "s"), None))` say, raises `TypeError` when the spool is counted or read, as in DASCore, which counts none where dates are uneven and raises as they are read. It gave an empty spool.
+- Fixed: a `pd.Timedelta` or `datetime.timedelta` as an offset on a coordinate of numbers, `select(x=(pd.Timedelta("2s"), None), relative=True)`, raises `TypeError` as the patch is read, as in DASCore. It gave an empty spool.
+- Fixed: durations select no label of a `uint64` coordinate, and `order` refuses them, as in DASCore. They matched the labels of as many nanoseconds.
+- Fixed: `get_contents` states the labels left by an offset written as text, `select(time=("2 s", None), relative=True)`. It stated those before the selection.
 - Fixed: False and True as the ends of a sample range are the positions 0 and 1 for a spool too, as for a patch. Its contents stated the whole patch.
 - Fixed: `select` with several windows on a coordinate without a step (`select(depth=[[3, 9], [10, 17]])`) states each window's own ends in `get_contents`, not those of the first for all.
 - Fixed: `chunk` left out a patch with labels in single precision of which a selection kept only the last sample.
@@ -88,6 +93,11 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - On `lazy[dasrust]`, the patches of a spool of files, `pass_filter`, `detrend`, `taper`, `decimate`, `normalize` and other common steps on whole numbers, as most miniSEED files hold, wait until the data are asked for, as those on floats do. They read and computed at the call (#72). `docs/deviations.md` says which wait.
 - A MiniSEED file that is gone since its folder was indexed raises `FileNotFoundError` with its path.
 - The coordinate of an uneven clock is made faster, in the Rust API too: the check for an even step ends where the times leave it, mostly at the first ones. A million uneven times take 2 ms where they took 30 to 42. With them in a DASDAE file, along the time or as a second clock, a short window is read in 5 to 10 ms where it took 64 to 89, and `update_coords` with them takes 14 ms where it took 127. A million even times take 12 ms where they took 29.
+- Patterns in a list select, as in DASCore after 1.0.0b1 (DASDAE/dascore#1950): `select(station=["A*", "C"])` keeps every label that an item equals or matches, on patches and on spools, of coordinates and of attrs. It took the items for labels, so `["A*"]` found nothing. A set of labels selects as a list does, where it was refused.
+- A spool refuses a range of numbers on a coordinate that every patch holds as text, `select(station=(0, 5))`, when it selects, as in DASCore (DASDAE/dascore#1950). It gave a spool without patches.
+- Labels far from zero must lie less than half a step apart to be nearly equal, besides being close for their size, as in DASCore after 1.0.0b1 (DASDAE/dascore#1985). Two windows 10 s apart in epoch seconds were equal, so `one - two` subtracted samples of different times. Labels that differ by rounding alone, or are held in single precision in one patch, are matched, and those of the second patch are read in the units of the first.
+- A spool written with `write(spool, path, "pickle")` can be read back (#142).
+- The patches that `chunk`, `cut` and `concatenate` make of files are named by their content (`get_patch_name`), as in DASCore after 1.0.0b1 (DASDAE/dascore#1966). Every window of one file had that file's name, so that patches written to files of their default names took each other's place.
 
 ### Rust API
 
@@ -183,6 +193,10 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: labels in the millions held as float32, as northings in metres, merge as they do in float64 (#120). A sample that two patches held came out twice, and a gap of a sample or two was closed, its labels moved by as much. The Python package does as dascore's.
 - Fixed: `Merge::length` plans windows over times given one by one in a time that grows with the samples alone, as in the Python package (#89).
 - Fixed: a directory opened by several threads at once is never taken for one that cannot be written. Two that probed it in the same nanosecond got in each other's way, and one put its index in the user's cache.
+- An array of labels, `Query::Labels(Labels::Text(...))`, selects what its items match as patterns too, as `Query::In` does and as in DASCore after 1.0.0b1 (DASDAE/dascore#1950). An item of either that holds `*`, `?` or `[` selects the label it equals besides.
+- The `data_id` of a selection is another than before. A selection by a label, a pattern without `[!`, or a list of these has the one that DASCore gives after 1.0.0b1 for the same list (DASDAE/dascore#1950); one by an array has that of the array in the narrowest type that holds its texts, which in Python keeps its own type, and which a spool there reads as a list.
+- `Spool::select` refuses a range of numbers on a coordinate that every patch holds as text, as the Python package does. It gave an empty spool.
+- `same_coords` tells labels far from zero apart, as in DASCore after 1.0.0b1 (DASDAE/dascore#1985): floats must be less than half a step apart, besides being close for their size, and whole numbers equal.
 
 ## [0.0.1] - 2026-12-19
 

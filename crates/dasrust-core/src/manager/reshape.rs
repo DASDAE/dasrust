@@ -563,7 +563,7 @@ pub fn unit_targets(cm: &CoordManager, names: &[String]) -> Vec<(String, String)
 /// `approx_equal` of two coordinates of either class.
 fn approx_equal(a: &Coord, b: &Coord) -> Result<bool> {
     match (a, b) {
-        (Coord::Numeric(x), Coord::Numeric(y)) => Ok(query::approx_equal(x, y)?.0),
+        (Coord::Numeric(x), Coord::Numeric(y)) => Ok(query::approx_equal(x, y)?),
         (Coord::Text(x), Coord::Text(y)) => Ok(x.shape() == y.shape() && x.values() == y.values()),
         _ => Ok(false),
     }

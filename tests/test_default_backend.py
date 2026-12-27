@@ -32,7 +32,9 @@ def written(dc, directory):
     directory.mkdir(exist_ok=True)
     for index, (start, stop) in enumerate(pairwise([0, 100, 200, 300, 400])):
         part = whole.select(time=(start, stop), samples=True)
-        dc.write(part, directory / f"part_{index}.h5", "dasdae")
+        path = directory / f"part_{index}.h5"
+        path.unlink(missing_ok=True)  # of an earlier run
+        dc.write(part, path, "dasdae")
     return dc.spool(directory).update()
 
 

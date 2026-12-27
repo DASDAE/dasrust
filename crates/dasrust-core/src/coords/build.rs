@@ -1095,8 +1095,12 @@ pub fn float_allowance(values: &Column, step: f64, dtype: Option<FloatTy>) -> f6
         .iter()
         .map(|x| x.abs())
         .fold(f64::NEG_INFINITY, f64::max);
-    let ulps = GRID_ULPS * spacing(largest, dtype);
-    (GRID_RTOL * step.abs()).max(ulps)
+    allowance(largest, step, dtype)
+}
+
+/// The float allowance of labels no larger than `largest`, in units of `width`.
+pub fn allowance(largest: f64, step: f64, width: FloatTy) -> f64 {
+    (GRID_RTOL * step.abs()).max(GRID_ULPS * spacing(largest, width))
 }
 
 /// `np.spacing(x)` in a float width, for `x >= 0`.

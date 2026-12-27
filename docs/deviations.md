@@ -99,6 +99,12 @@ Cell edges moved with their labels past uint64 (`x = [0, 5]`, edges `x - 1` and 
 
 Tests: `tests/core/test_deviations.py::TestPast64Bits`.
 
+### Dates do not align with whole numbers or durations, nor durations with uint64
+
+`align_to` between a coordinate of dates and one of integers, booleans or durations, or of durations and one of uint64, raises `TypeError` at any length. So does an operator on two patches with such dimensions, unless they are evenly sampled with the same terms (two dates from 0 ns, 1 ns apart, and the integers 0 and 1): those are nearly equal in both libraries, and are not aligned. Labels less than a nanosecond apart (`m8[ps]`) stay distinct in dasrust: patches labelled 0, 2, 5 ps and 0, 2 ps add to samples at 0 and 2 ps, where dascore finds the first label twice. dascore finds the shared labels with `np.isin`, which refuses these dtypes for long coordinates but compares them for short ones: 1,000 dates and 100 integers raise numpy's `TypeError`, two of each share no label, so an operator raises `PatchCoordinateError`.
+
+Tests: `tests/core/test_matched_labels.py::TestAlign::test_dates_and_whole_numbers`, `::TestAlign::test_durations_and_uint64`, `::TestPatches::test_equal_grids`, `::TestPatches::test_finer_than_nanoseconds`.
+
 ## Units
 
 ### A rounded exponent is spelled in the units' own order
@@ -267,7 +273,7 @@ Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_s
 
 ### An empty spool selects as an empty spool
 
-dascore judges the names of a selection by those that the spool's patches hold, so a spool of no patches refuses every name, with the message for a misspelt one (DASDAE/dascore#1862). A loop over days or stations then stops at the first one for which an earlier step left nothing. In the Rust API an empty spool gives an empty spool, whatever is asked of it, and so do a merge and a concatenation of an empty spool, whatever names they group by. A spool with patches refuses a name that none of them holds. The Python package does as dascore does.
+A spool that holds no patches gives an empty spool in the Rust API, whatever is asked of it, and so do a merge and a concatenation of one, whatever names they group by. A loop over days or stations then does not stop at the first one for which an earlier step left nothing. dascore, after 1.0.0b1 (DASDAE/dascore#1999), and the Python package select so from a spool made without patches, or emptied by windows; but one that another selection emptied, or a folder without patches, refuses a name that it does not know, and grouping by an unknown name is refused for all. A spool with patches refuses a name that none of them holds, in both.
 
 Tests: `tests/rust_api/test_spool.py::TestDeviations::test_an_empty_spool_selects_as_an_empty_spool`, and `crates/dasrust/tests/spool.rs::an_empty_spool_selects_and_merges_as_an_empty_spool`.
 
@@ -277,21 +283,15 @@ dascore reads a list on a spool's coordinate as a range's ends: `[0, 1]` selects
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_items_on_a_coordinate_are_no_range`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
-### Text follows one glob rule
+### `[!...]` is one character outside a set
 
-Where the Rust API matches text, a string is a Unix-style glob pattern, one without `*`, `?` or `[` matching its own text, and a set or list of strings matches where any of its patterns does (DASDAE/dascore#1833). An array's items are text in both, so the labels a patch gives select themselves. dascore reads text otherwise, as does dasrust's Python:
+Where the Rust API matches text, a pattern is Unix-style: `[!...]` is one character outside the set, as `[^...]` is in both, where dascore and dasrust's Python read it as a set holding `!`, as SQLite does. `AB0[!1]` matches `AB01` there and `AB02` here. A selection by text that holds `[!` derives an id of its own, its text under a tag that dascore's ids do not hold (`{"$glob": ...}`). A selection by any other label, pattern or list of them derives the id of dascore's selection by the same label, pattern or list. An array (`Labels::Text`) keeps its texts and not its type, so it derives the id of dascore's `Patch.select` by the array in the narrowest type that holds them (`<U2` for "B" and "A*"), on a spool too, where dascore's and the Python package's read it as a list.
 
-- A set is refused on a text coordinate, of a patch ("String coordinates do not support selection by number.") and of a spool, where `["AB01"]` selects. The Rust API takes both.
-- A set's or a list's items are text, not patterns: `station=["AB*"]` keeps no channel of a patch there, and `["AB01", "CD*"]` keeps only `AB01`'s; on a spool's attrs, `station={"AB01", "CD*"}` selects only `AB01`.
-- `[!...]` is a set holding `!`, where the Rust API reads it as one character outside the set, as `[^...]` reads in both: `AB0[!1]` matches `AB01` there and `AB02` here.
-
-A list of text with no `*`, `?` or `[` means the same in both, and a selection by it derives dascore's id. A list holding a pattern does not, so its id is derived from its items under a tag of its own (`{"$glob": [...]}`, a key dascore's ids give no value): `["A*"]` and the literal `Query::Equal("A*")`, which dascore's `["A*"]` is, take different labels and derive different ids.
-
-Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`, and `crates/dasrust/src/patch.rs::tests::a_literal_and_a_pattern_derive_their_own_ids`.
+Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`, and `crates/dasrust/src/ids.rs::tests::text_is_spelled_as_dascore_reads_it_alike`.
 
 ### A member that holds none of the labels asked for is left out
 
-Text on a spool's text coordinate keeps the members that hold a label it matches, each trimmed to those labels as `Patch::select` trims it, so a spool of miniSEED traces selects by `station="AB*"` (DASDAE/dascore#1833). The Rust API reads the labels of a member that holds several, and leaves it out where none matches, by the rule above. dascore, after 1.0.0b1 (DASDAE/dascore#1877), and dasrust's Python read nothing to select: a member stays where its first and last labels leave room for a match, and loads as a patch of no samples where it holds none, until `load_coords` leaves it out. Text on a coordinate that no row holds as text is refused in both.
+Text on a spool's text coordinate keeps the members that hold a label it matches, each trimmed to those labels as `Patch::select` trims it, so a spool of miniSEED traces selects by `station="AB*"` (DASDAE/dascore#1833). The Rust API reads the labels of a member that holds several, and leaves it out where none matches. dascore, after 1.0.0b1 (DASDAE/dascore#1877), and dasrust's Python read nothing to select: a member stays where its first and last labels leave room for a match, and loads as a patch of no samples where it holds none, until `load_coords` leaves it out. Text on a coordinate that no row holds as text is refused in both.
 
 Tests: `tests/rust_api/test_spool.py::TestDeviations::test_text_selects_a_spools_text_coordinates`, `tests/rust_api/test_spool.py::TestDeviations::test_rows_of_several_labels_are_trimmed`, `tests/rust_api/test_spool.py::TestDeviations::test_read_traces_select_by_their_codes`, and `crates/dasrust/tests/spool.rs::text_selects_text_coordinates_by_one_glob_rule`, `crates/dasrust/tests/spool.rs::rows_of_several_labels_are_trimmed_to_those_matching`.
 
@@ -333,7 +333,7 @@ Test: `tests/rust_api/test_index.py::TestMadeFromRows::test_a_file_changed_since
 
 ### A member left with no sample is skipped with no warning
 
-dascore's iteration of a spool skips each member whose read raises `MissingPatchError`, warning "Skipping patch at index k (see #583): …": one a selection left with no sample, and one whose file, rewritten in its format since the index was updated, no longer holds the patch its row names, which dascore's `spool[k]` gives as "No patch remained after applying load filters; the requested range may have trimmed it to nothing." The Rust API's `iter` and `load_all` skip the first, with no warning; its `get` gives `Kind::MissingPatch` with dascore's message. The second is an error in all three, `Kind::MissingPatch` too, with the file and the patch it no longer holds, saying to update the spool. The Python package raises `PatchError` for one of a miniSEED file, and else does as dascore. A file of another format now, or one of several patches where the index recorded its one with no key, is missing in neither library: dascore raises, its reader of the recorded format refusing the file or "Patch could not be uniquely resolved after applying load filters.", and the Rust API gives `Error::Declined`, saying what the file holds and what its index recorded.
+dascore's iteration of a spool skips each member whose read raises `MissingPatchError`, warning "Skipping patch at index k (see #583): …": one a selection left with no sample, and one whose file, rewritten in its format since the index was updated, no longer holds the patch its row names, which dascore's `spool[k]` gives as "No patch remained after applying load filters. …" The Rust API's `iter` and `load_all` skip the first, with no warning; its `get` gives `Kind::MissingPatch` with dascore's message. The second is an error in all three, `Kind::MissingPatch` too, with the file and the patch it no longer holds, saying to update the spool. The Python package raises `PatchError` for one of a miniSEED file, and else does as dascore. A file of another format now, or one of several patches where the index recorded its one with no key, is missing in neither library: dascore raises, its reader of the recorded format refusing the file or "Patch could not be uniquely resolved after applying load filters.", and the Rust API gives `Error::Declined`, saying what the file holds and what its index recorded.
 
 Tests: `tests/rust_api/test_index.py::TestSelect::test_a_member_a_selection_empties`, `::test_a_member_its_file_no_longer_holds`, `::test_a_member_of_a_rewritten_file` and `::test_a_member_whose_file_is_of_another_format`.
 
@@ -737,6 +737,12 @@ Positions follow each count. dascore's `s[0:1]` holds none, `s[[1]]` holds B, `s
 
 Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_a_range_in_units_drops_rows_without_units`.
 
+### `unselect` of a spool that windows emptied takes any name
+
+A spool emptied by windows (`select(x=[[90, 91]])`) takes any name in `select` in both libraries, and gives an empty spool (DASDAE/dascore#1999). dascore's `unselect` still asks the names of the patches that the windows were taken of, and refuses any other, and those of coordinates; dasrust's gives an empty spool, as both do for `spool([])`.
+
+Test: `tests/core/test_spool_selection.py::TestNoPatches::test_any_name`.
+
 ## Spools
 
 ### A shared grid and an outer join are left to dascore
@@ -907,9 +913,15 @@ Test: `tests/lazy/test_deviations.py::TestZeroWidthText`.
 
 ### A lazy array pickles as its array
 
-dascore's `LazyArray` cannot be pickled (its recipe table holds a `mappingproxy`). dasrust's reads its recipe once and pickles the array it holds, which unpickles as a filled `LazyArray`, so a patch carries its data across processes.
+dascore's `LazyArray` pickles, and is deep-copied, unread, and reads its file when the copy is asked for data. dasrust's reads its recipe once and pickles the array it holds, which unpickles as a filled `LazyArray`: the patches a dasrust spool hands out are unread where dascore's hold their data, so theirs too stand without the file. Such a patch then states the backend it computes on, `dasrust` for `lazy[dasrust]`. A spool set to `"lazy"` hands out dascore's array, which pickles as in dascore.
 
-Test: `tests/lazy/test_deviations.py::TestPickling::test_pickles_where_dascore_refuses`.
+Test: `tests/lazy/test_deviations.py::TestPickling::test_pickles_what_dascore_leaves_in_the_file`.
+
+### A spool written as pickle holds its patches
+
+`write(spool, path, "pickle")` of a spool of files writes, in dascore, where the files are, so the pickle cannot be read once they are gone. dasrust writes the patches with their data. (`pickle.dumps(spool)` keeps the paths, as dascore's does.)
+
+Test: `tests/core/test_pickled_spools.py`.
 
 ### dasrust's lazy array is described unread without its pending count
 

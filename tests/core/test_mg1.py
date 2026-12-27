@@ -3,6 +3,7 @@ Boundary tests for MG1: explicit-window pieces, and plans over them, keep
 the exact grid of their source's samples, compared with dascore at the pin.
 """
 
+import shutil
 from fractions import Fraction
 
 import dascore
@@ -26,6 +27,7 @@ def _thirds(dc, where, root, count=1):
         return dc.spool(patches)
     folder = root / f"thirds_{dc.__name__}"
     files = _thirds(dascore, "memory", root, count)
+    shutil.rmtree(folder, ignore_errors=True)  # of an earlier run
     dascore.examples.spool_to_directory(files, folder)
     return dc.spool(folder).update(progress=None)
 

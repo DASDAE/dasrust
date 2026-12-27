@@ -932,9 +932,9 @@ Test: `tests/lazy/test_deviations.py::TestZeroWidthText`.
 
 ### A lazy array pickles as its array
 
-dascore's `LazyArray` cannot be pickled (its recipe table holds a `mappingproxy`). dasrust's reads its recipe once and pickles the array it holds, which unpickles as a filled `LazyArray`, so a patch carries its data across processes.
+dascore's `LazyArray` pickles, and is deep-copied, unread, and reads its file when the copy is asked for data. dasrust's reads its recipe once and pickles the array it holds, which unpickles as a filled `LazyArray`: the patches a dasrust spool hands out are unread where dascore's hold their data, so theirs too stand without the file. Such a patch then states the backend it computes on, `dasrust` for `lazy[dasrust]`. A spool set to `"lazy"` hands out dascore's array, which pickles as in dascore.
 
-Test: `tests/lazy/test_deviations.py::TestPickling::test_pickles_where_dascore_refuses`.
+Test: `tests/lazy/test_deviations.py::TestPickling::test_pickles_what_dascore_leaves_in_the_file`.
 
 ### dasrust's lazy array is described unread without its pending count
 

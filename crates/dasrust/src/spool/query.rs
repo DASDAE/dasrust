@@ -327,6 +327,13 @@ impl<'a> Names<'a> {
         let held: Vec<&CoordMeta> = (self.meta.coords.iter())
             .filter(|c| &*c.name == name)
             .collect();
+        if !held.is_empty() && held.iter().all(|c| &*c.kind == Family::Str.kind()) {
+            return Err(refused(format!(
+                "String coordinate {} does not support range selection. Pass a label, a pattern \
+                 such as 'HH*', or an array of labels; samples select by position.",
+                py_repr(name)
+            )));
+        }
         let ends = Ends::of(range)?;
         let timed = (self.held.coords.iter()).find(|c| &*c.name == name && &*c.kind == "time");
         if let (Of::Num, Some(timed)) = (ends.kind, timed) {

@@ -18,7 +18,7 @@ use dasrust_core::relation::{Family, Kind};
 use dasrust_core::values::glob::Glob;
 use dasrust_core::values::text::py_list;
 use pyo3::prelude::*;
-use pyo3::types::{PyCFunction, PyDict, PyFloat, PySet, PyString, PyTuple};
+use pyo3::types::{PyCFunction, PyDict, PyFloat, PyList, PySet, PyString, PyTuple};
 
 use super::labels::names_labels;
 use super::report::{convert, convertible};
@@ -115,9 +115,11 @@ fn no_offsets(py: Python<'_>, name: &str, operation: &str) -> PyErr {
 }
 
 /// Whether a selector is a range of anything but text (`number_ranges`); one
-/// of text filters rows, and is refused as they load.
+/// of text filters rows, and is refused as they load. A list of two is one
+/// too, as `resolve_query` reads it.
 pub(super) fn number_range(value: &Bound<'_, PyAny>) -> PyResult<bool> {
-    if !is_range(value)? {
+    let listed = value.is_instance_of::<PyList>() && value.len()? == 2;
+    if !(listed || is_range(value)?) {
         return Ok(false);
     }
     let mut ends = value.try_iter()?;

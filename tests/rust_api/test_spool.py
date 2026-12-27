@@ -826,6 +826,24 @@ class TestDeviations:
         with pytest.raises(dasrust.exceptions.InvalidSpoolQueryError, match=said):
             RUST.spool(_traces(0), [({"channel": items}, False)])
 
+    @pytest.mark.parametrize(
+        "ends", [(0, 2), (None, 2.5), (np.datetime64(1, "ns"), None)]
+    )
+    def test_no_range_on_text(self, ends):
+        """A range on a coordinate every patch holds as text is refused at
+        select, as dasrust and dascore refuse it.
+        """
+        texts = {"s": np.array(["AX", "B", "AY"])}
+        patches = [
+            dasrust.Patch(np.arange(3.0), coords, ("s",))
+            for coords in (texts, {"s": np.arange(3.0)})
+        ]
+        _assert_spool(patches[:1], {"s": ends}, message=False)
+        with pytest.raises(dasrust.exceptions.InvalidSpoolQueryError):
+            RUST.spool(patches[:1], [({"s": ends}, False)])
+        if ends[0] == 0:
+            _assert_spool(patches, {"s": ends})
+
     def test_numbers_select_times_no_member_left_holds(self):
         """The refusal is judged on the members a selection kept: where none
         holds times, numbers select the others' numbers, as in dascore.

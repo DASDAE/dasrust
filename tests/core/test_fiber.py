@@ -207,7 +207,9 @@ class TestPartlyHeld:
         )
         both(lambda dc: seen(_held(dc, root).select(y=y)))
 
-    @pytest.mark.parametrize("y", [(39, 41), ("n", "p"), ["n*"], {"n?r*"}])
+    @pytest.mark.parametrize(
+        "y", [(39, 41), [39, 41], slice(39, 41), ("n", "p"), ["n*"], {"n?r*"}]
+    )
     def test_held_as_text(self, y):
         """Numbers leave out a patch of text, and ask the fiber of the rest."""
 

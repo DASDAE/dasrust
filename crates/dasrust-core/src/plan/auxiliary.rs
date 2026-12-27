@@ -30,6 +30,16 @@ pub struct Fed {
     pub ranged: bool,
 }
 
+impl Fed {
+    /// Whether its window places its samples, as one in the units its source
+    /// states the plan's dimension in does.
+    fn places(&self, rel: &Relation, dim: &str) -> bool {
+        let along = rel.coords_named(dim).find(|d| d.held(self.row));
+        let own = along.and_then(|d| rel.defs.get(d.def.value(self.row)).units.clone());
+        self.units.is_none() || own.is_none() || own == self.units
+    }
+}
+
 /// A coordinate an output holds off its dimensions.
 pub struct Held {
     pub name: Arc<str>,
@@ -168,14 +178,7 @@ fn trimmed_to_windows(
     trimmed: &HashSet<String>,
 ) -> Option<Relation> {
     let windows: Vec<Option<(Bound, Bound)>> = (members.iter())
-        .map(|f| {
-            // only a source stating the dimension in the window's units
-            // places its samples
-            let along = rel.coords_named(dim).find(|d| d.held(f.row))?;
-            let own = &rel.defs.get(along.def.value(f.row)).units;
-            let same = f.units.is_none() || own.is_none() || *own == f.units;
-            f.window.clone().filter(|_| same)
-        })
+        .map(|f| f.window.clone().filter(|_| f.places(rel, dim)))
         .collect();
     let rides =
         |c: &CoordCol| &*c.name != dim && (0..rel.len()).any(|i| c.held(i) && c.lies_on(i, dim));
@@ -334,7 +337,11 @@ pub fn aux(
                         let left = cut.coords_named(&name).find(|x| x.held(k))?;
                         Some((left, cut.unknown_at(&name, k)))
                     });
+                    // a selection cut the dimension first: a rider's labels
+                    // in a window nothing places are unknown
+                    let blind = *dims == *dim && stale && members[k].window.is_some();
                     match left {
+                        _ if blind && !members[k].places(rel, dim) => cell.unknown(),
                         Some((_, true)) => cell.unknown(),
                         Some((x, false)) => cell.cut(bound(&x.lo, k), bound(&x.hi, k)),
                         None => cell,

@@ -189,3 +189,18 @@ class TestOtherUnits:
             return _seen(getattr(merged, verb)(x=[[1, 1], [-2, 2]]))
 
         both(run)
+
+    @pytest.mark.parametrize("units", ["m", "cm"])
+    def test_riders_of_windows(self, units):
+        """What a window leaves of a second coordinate is told or unknown."""
+
+        def run(dc):
+            scale = {"m": 1, "cm": 100}[units]
+            parts = [
+                _numbers(dc, np.arange(9), "m", _third),
+                _numbers(dc, np.arange(9, 23) * scale, units, _third),
+            ]
+            left = dc.spool(parts).select(r=(1, 2))
+            return _seen(left.chunk(x=5, keep_partial=True))
+
+        both(run)

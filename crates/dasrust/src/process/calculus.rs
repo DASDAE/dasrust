@@ -15,7 +15,7 @@ use dasrust_core::manager::CoordManager;
 use dasrust_core::manager::reshape::nested;
 use dasrust_core::manager::update::{Update, drop_associated, update};
 use dasrust_core::values::reduce;
-use dasrust_core::values::{Column, CoordDType, DType, Frac, Num, TimeTy};
+use dasrust_core::values::{Column, CoordDType, DType, Num, TimeTy};
 use ndarray::ArrayD;
 
 use super::call::Call;
@@ -95,7 +95,7 @@ impl Patch {
         }
         let step = options.step.max(1);
         let attrs = self.calculated(&axes, true)?;
-        let call = Call::new("differentiate", "1.3")
+        let call = Call::new("differentiate", "1.4")
             .given("dim", dims.arg())
             .option("order", 2_usize, 2)
             .option("step", options.step, 1);
@@ -125,7 +125,7 @@ impl Patch {
     /// The integral along a dimension, or along several in turn, by the
     /// trapezoidal rule (`Patch.integrate`): up to each sample, or a
     /// definite one, which leaves the dimension one sample at the mean of
-    /// its labels (a float where that of whole numbers is none, nanoseconds
+    /// its labels (a float for whole numbers, nanoseconds
     /// where that of times lies between two of their ticks), their
     /// extremes kept as `pre_integrate_{dim}_min` and `_max`. A NaN is a
     /// missing sample: what lies beside it adds nothing, and it stays NaN.
@@ -142,7 +142,7 @@ impl Patch {
         };
         let attrs = self.calculated(&axes, false)?;
         let definite = options.definite;
-        let call = Call::new("integrate", "1.4")
+        let call = Call::new("integrate", "1.5")
             .given("dim", dims.arg())
             .option("definite", definite, false);
         if axes.is_empty() {
@@ -313,18 +313,6 @@ fn collapsed(coords: &CoordManager, axes: &[Along1]) -> Result<CoordManager> {
                 }
                 mean
             }
-            // exact, and a float where it lies between two whole numbers
-            labels if labels.dtype().is_int() && !labels.is_empty() => {
-                let sum = labels.nums().filter_map(Num::int_value).sum();
-                let mean = Frac::new(sum, labels.len() as i128);
-                match mean.den {
-                    1 => Num::PyInt(mean.num),
-                    _ => {
-                        dtype = CoordDType::native(DType::F64);
-                        Num::f64(mean.to_f64())
-                    }
-                }
-            }
             // numpy's mean of float32 labels is a float32 sum's
             Column::F32(values) => {
                 let sum = sum::pairwise(&values.values());
@@ -332,10 +320,12 @@ fn collapsed(coords: &CoordManager, axes: &[Along1]) -> Result<CoordManager> {
             }
             labels => {
                 let cast = labels.f64_values();
-                Num::f64(match labels.dtype() {
-                    DType::Float(_) => reduce::mean(&cast),
-                    _ => reduce::mean_of_cast(&cast),
-                })
+                if let DType::Float(_) = labels.dtype() {
+                    Num::f64(reduce::mean(&cast))
+                } else {
+                    dtype = CoordDType::native(DType::F64);
+                    Num::f64(reduce::mean_of_cast(&cast))
+                }
             }
         };
         let one = |value: Num, dtype: &CoordDType| -> Result<Coord> {

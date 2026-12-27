@@ -15,13 +15,9 @@ use super::rank::Median;
 pub enum Medians {
     /// The whole neighbourhood at once, as scipy's rank filter.
     Whole(Median),
-    /// A median along each axis of `sizes` in turn (an axis of 1 left as
-    /// it is), each window odd; along a lane, `trailing` takes the moving
-    /// median dascore takes where bottleneck is installed: the windows that
-    /// end `size / 2` samples on, the first ones short (an even count's
-    /// two middle samples averaged in float64), the last `size / 2` the
-    /// windows ending there. Else each axis is scipy's rank filter.
-    Separable { sizes: Vec<usize>, trailing: bool },
+    /// The median along each axis of these sizes in turn (an axis of 1 left
+    /// as it is), each window odd, centred, and mirrored at the ends.
+    Separable(Vec<usize>),
 }
 
 /// `hampel_filter`'s despiking.
@@ -39,11 +35,9 @@ impl Hampel {
     pub fn fits(&self, shape: &[usize]) -> bool {
         match &self.medians {
             Medians::Whole(median) => median.fits(shape),
-            Medians::Separable { sizes, .. } => {
+            Medians::Separable(sizes) => {
                 let each = |(&w, &n): (&usize, &usize)| w == 1 || (w % 2 == 1 && w <= n);
-                sizes.len() == shape.len()
-                    && sizes.iter().zip(shape).all(each)
-                    && (0..sizes.len()).all(|d| self.axis_median(d).is_none_or(|m| m.fits(shape)))
+                sizes.len() == shape.len() && sizes.iter().zip(shape).all(each)
             }
         }
     }
@@ -52,27 +46,8 @@ impl Hampel {
     pub fn leaves(&self, axis: usize) -> bool {
         match &self.medians {
             Medians::Whole(median) => median.size[axis] == 1,
-            Medians::Separable { sizes, .. } => sizes[axis] == 1,
+            Medians::Separable(sizes) => sizes[axis] == 1,
         }
-    }
-
-    /// scipy's rank filter along axis `d` alone, where a separable median
-    /// is scipy's and the window is longer than one sample there.
-    fn axis_median(&self, d: usize) -> Option<Median> {
-        let Medians::Separable {
-            sizes,
-            trailing: false,
-        } = &self.medians
-        else {
-            return None;
-        };
-        (sizes[d] > 1).then(|| Median {
-            size: (0..sizes.len())
-                .map(|a| if a == d { sizes[d] } else { 1 })
-                .collect(),
-            mode: super::edges::Mode::Reflect,
-            cval: 0.0,
-        })
     }
 
     /// Each sample's neighbourhood median of `x`, C-ordered; None where a
@@ -82,17 +57,13 @@ impl Hampel {
         let mut out: ArrayD<T> = laid(x.shape(), &order);
         match &self.medians {
             Medians::Whole(median) => median.write_to(x, out.view_mut()).then_some(out),
-            Medians::Separable { sizes, trailing } => {
+            Medians::Separable(sizes) => {
                 if !all_finite(x) {
                     return None;
                 }
                 out.assign(x);
-                for (d, &size) in sizes.iter().enumerate() {
-                    if let Some(median) = self.axis_median(d) {
-                        out = median.filtered(&out.view())?;
-                    } else if *trailing && size > 1 {
-                        trailing_medians(&mut out.view_mut(), d, size);
-                    }
+                for (d, &size) in sizes.iter().enumerate().filter(|(_, size)| **size > 1) {
+                    moving_medians(&mut out.view_mut(), d, size);
                 }
                 Some(out)
             }
@@ -137,11 +108,11 @@ impl Hampel {
     }
 }
 
-/// The moving median dascore takes with bottleneck along `axis`, in place
-/// (`Medians::Separable`'s `trailing`): along the first of two axes a
-/// stretch of columns at a time, each column's window kept beside the
-/// others', so rows are read in memory's order; else a lane at a time.
-fn trailing_medians<T: Sample>(x: &mut ArrayViewMutD<'_, T>, axis: usize, size: usize) {
+/// The median of the `size` samples about each along `axis`, in place: along
+/// the first of two axes a stretch of columns at a time, each column's window
+/// kept beside the others', so rows are read in memory's order; else a lane at
+/// a time.
+fn moving_medians<T: Sample>(x: &mut ArrayViewMutD<'_, T>, axis: usize, size: usize) {
     let large = crate::pool::splits(x.len() * size);
     if x.ndim() == 2 && axis == 0 {
         let blocks: Vec<_> = x.axis_chunks_iter_mut(Axis(1), STRETCH).collect();
@@ -149,7 +120,7 @@ fn trailing_medians<T: Sample>(x: &mut ArrayViewMutD<'_, T>, axis: usize, size: 
             let block = block
                 .into_dimensionality::<ndarray::Ix2>()
                 .expect("two axes");
-            trailing_columns(block, size);
+            moving_columns(block, size);
         };
         #[cfg(threaded)]
         if large {
@@ -161,19 +132,12 @@ fn trailing_medians<T: Sample>(x: &mut ArrayViewMutD<'_, T>, axis: usize, size: 
         return;
     }
     let lane = |mut lane: ArrayViewMut1<'_, T>| {
-        let n = lane.len();
         let mut sorted = vec![0.0; size];
-        let ending: Vec<f64> = match lane.as_slice() {
-            Some(values) => (0..n)
-                .map(|e| moved(&mut sorted, e, size, |k| values[k].wide()))
-                .collect(),
-            None => (0..n)
-                .map(|e| moved(&mut sorted, e, size, |k| lane[k].wide()))
-                .collect(),
+        let medians: Vec<T> = match lane.as_slice() {
+            Some(values) => medians(&mut sorted, values.len(), |k| values[k].wide()).collect(),
+            None => medians(&mut sorted, lane.len(), |k| lane[k].wide()).collect(),
         };
-        for (i, o) in lane.iter_mut().enumerate() {
-            *o = T::narrow(ending[landed(i, n, size)]);
-        }
+        lane.iter_mut().zip(medians).for_each(|(o, v)| *o = v);
     };
     let zip = Zip::from(x.lanes_mut(Axis(axis)));
     #[cfg(threaded)]
@@ -189,49 +153,64 @@ fn trailing_medians<T: Sample>(x: &mut ArrayViewMutD<'_, T>, axis: usize, size: 
 const STRETCH: usize = 64;
 
 /// The moving medians down each column of `block`, in place.
-fn trailing_columns<T: Sample>(mut block: ndarray::ArrayViewMut2<'_, T>, size: usize) {
+fn moving_columns<T: Sample>(mut block: ndarray::ArrayViewMut2<'_, T>, size: usize) {
     let (n, width) = block.dim();
     let mut sorted = vec![0.0; width * size];
-    let mut ending = vec![0.0; n * width];
-    for e in 0..n {
-        for j in 0..width {
-            let window = &mut sorted[j * size..(j + 1) * size];
-            ending[e * width + j] = moved(window, e, size, |k| block[[k, j]].wide());
+    let mut medians = vec![T::zero(); n * width];
+    for e in 0..n + size - 1 {
+        let samples = block.row(mirrored(e, n, size));
+        let leaves = (e >= size).then(|| block.row(mirrored(e - size, n, size)));
+        for (j, window) in sorted.chunks_exact_mut(size).enumerate() {
+            let old = leaves.as_ref().map(|row| row[j].wide());
+            moved(window, e, old, samples[j].wide());
+            if e + 1 >= size {
+                medians[(e + 1 - size) * width + j] = T::narrow(window[size / 2]);
+            }
         }
     }
-    for i in 0..n {
-        let end = landed(i, n, size);
-        for j in 0..width {
-            block[[i, j]] = T::narrow(ending[end * width + j]);
-        }
+    block.iter_mut().zip(medians).for_each(|(o, v)| *o = v);
+}
+
+/// The medians of a lane of `n` samples, each of as many about it as
+/// `window` holds.
+fn medians<T: Sample>(
+    window: &mut [f64],
+    n: usize,
+    sample: impl Fn(usize) -> f64,
+) -> impl Iterator<Item = T> {
+    let size = window.len();
+    for e in 0..size - 1 {
+        moved(window, e, None, sample(mirrored(e, n, size)));
+    }
+    (size - 1..n + size - 1).map(move |e| {
+        let old = (e >= size).then(|| sample(mirrored(e - size, n, size)));
+        moved(window, e, old, sample(mirrored(e, n, size)));
+        T::narrow(window[size / 2])
+    })
+}
+
+/// The sample at `e` of a lane of `n` with half a window of `size` mirrored
+/// before it and after it (scipy's reflect mode).
+fn mirrored(e: usize, n: usize, size: usize) -> usize {
+    let half = size / 2;
+    match e {
+        e if e < half => half - 1 - e,
+        e if e < half + n => e - half,
+        e => 2 * n + half - 1 - e,
     }
 }
 
-/// The median of the window of `size` ending at sample `e` (the first ones
-/// short), `window` holding the one ending at `e - 1` sorted and taking
-/// sample `e` in: the middle sample, or the two middle ones' mean in
-/// float64.
-fn moved(window: &mut [f64], e: usize, size: usize, sample: impl Fn(usize) -> f64) -> f64 {
-    let v = sample(e);
-    let c = (e + 1).min(size);
-    match e >= size {
-        true => super::rank::replace(window, sample(e - size), v),
-        false => {
-            let at = window[..c - 1].partition_point(|p| *p < v);
-            window.copy_within(at..c - 1, at + 1);
-            window[at] = v;
+/// The sorted window of the samples before the `e`th with that one, `new`,
+/// in it: for `old`, or added while the window fills.
+fn moved(window: &mut [f64], e: usize, old: Option<f64>, new: f64) {
+    match old {
+        Some(old) => super::rank::replace(window, old, new),
+        None => {
+            let at = window[..e].partition_point(|p| *p < new);
+            window.copy_within(at..e, at + 1);
+            window[at] = new;
         }
     }
-    match c % 2 {
-        1 => window[c / 2],
-        _ => (window[c / 2 - 1] + window[c / 2]) / 2.0,
-    }
-}
-
-/// The window whose median sample `i` of `n` takes: the one ending `size /
-/// 2` on, the last ones those ending where they lie.
-fn landed(i: usize, n: usize, size: usize) -> usize {
-    if i + size / 2 < n { i + size / 2 } else { i }
 }
 
 #[cfg(test)]
@@ -240,16 +219,20 @@ mod tests {
     use ndarray::IxDyn;
 
     #[test]
-    fn moving_medians_trail_then_shift() {
-        let mut x = ArrayD::from_shape_vec(IxDyn(&[1, 6]), vec![5.0f64, 1.0, 9.0, 3.0, 7.0, 2.0])
-            .expect("one lane");
-        trailing_medians(&mut x.view_mut(), 1, 3);
-        // windows ending one on: [5 1], [5 1 9], [1 9 3], [9 3 7], [3 7 2],
-        // then the last ending where it lies: [3 7 2]
-        assert_eq!(
-            x.into_raw_vec_and_offset().0,
-            [3.0, 5.0, 3.0, 7.0, 3.0, 3.0]
-        );
+    fn moving_medians_are_centred_and_mirrored() {
+        let x = [5.0f64, 1.0, 9.0, 3.0, 7.0, 2.0];
+        // of three: [5 5 1], [5 1 9], [1 9 3], [9 3 7], [3 7 2], [7 2 2]; of
+        // five: [1 5 5 1 9], [5 5 1 9 3], ..., [9 3 7 2 2], [3 7 2 2 7]
+        for (size, want) in [
+            (3, [5.0, 5.0, 3.0, 7.0, 3.0, 2.0]),
+            (5, [5.0, 5.0, 5.0, 3.0, 3.0, 3.0]),
+        ] {
+            for shape in [[1, 6], [6, 1]] {
+                let mut x = ArrayD::from_shape_vec(IxDyn(&shape), x.to_vec()).expect("one lane");
+                moving_medians(&mut x.view_mut(), usize::from(shape[0] == 1), size);
+                assert_eq!(x.into_raw_vec_and_offset().0, want);
+            }
+        }
     }
 
     #[test]
@@ -257,10 +240,7 @@ mod tests {
         let values = vec![1.0f64, 1.1, 0.9, 50.0, 1.0, 1.05, 0.95, 1.0];
         let x = ArrayD::from_shape_vec(IxDyn(&[1, 8]), values).expect("one lane");
         let hampel = Hampel {
-            medians: Medians::Separable {
-                sizes: vec![1, 3],
-                trailing: true,
-            },
+            medians: Medians::Separable(vec![1, 3]),
             threshold: 3.0,
             wide: false,
         };
@@ -270,16 +250,11 @@ mod tests {
     }
 
     #[test]
-    fn without_bottleneck_each_axis_is_scipys_median() {
-        // scipy's median_filter of each axis in turn, as dascore takes it
-        // where bottleneck is not installed
+    fn each_axis_is_scipys_median() {
         let values = vec![1.0f64, 1.1, 0.9, 50.0, 1.0, 1.05, 0.95, 1.0];
         let x = ArrayD::from_shape_vec(IxDyn(&[1, 8]), values).expect("one lane");
         let hampel = Hampel {
-            medians: Medians::Separable {
-                sizes: vec![1, 3],
-                trailing: false,
-            },
+            medians: Medians::Separable(vec![1, 3]),
             threshold: 3.0,
             wide: false,
         };
@@ -287,8 +262,7 @@ mod tests {
         let out = hampel.despiked(&x.view()).expect("finite");
         let want = [1.0, 1.1, 0.9, 1.0, 1.0, 1.05, 0.95, 1.0];
         assert_eq!(out.into_raw_vec_and_offset().0, want);
-        // a lane where a centred median and a trailing one disagree:
-        // dascore's hampel_filter(time=3, threshold=3) with bottleneck hidden
+        // dascore's hampel_filter(time=3, threshold=3)
         let values = vec![10.0f64, 2.0, 3.0, 4.0, 2.0, 11.0, 1.0, 13.0];
         let x = ArrayD::from_shape_vec(IxDyn(&[1, 8]), values).expect("one lane");
         let out = hampel.despiked(&x.view()).expect("finite");

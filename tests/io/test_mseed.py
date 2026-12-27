@@ -363,7 +363,6 @@ NAMES = ["x.mseed", "x.ms", "x", "XX.ST1..HHZ.2024.002", "x.sac", "x.das"]
 # grid by more than a nanosecond and less than half a sample, or of several
 # encodings.
 JOINED = [
-    "fractional_rate_v2",
     "off_by_-2ns",
     "off_by_2ns",
     "tiny_rate",
@@ -637,11 +636,10 @@ class TestWritten:
     def test_codes_of_no_detector(self, tmp_path, name, codes):
         """A version 2 file of no station or network, or whose codes are in
         lower case or hold other characters, is found to be MiniSEED, whatever
-        it is called, and read as dascore reads it when told so.
+        it is called, and read as dascore reads it.
         """
         path = write(tmp_path / name, trace(sid=f"FDSN:{codes}_H_S_F"))
-        with pytest.raises(UnknownFiberFormatError):
-            dascore.get_format(path)
+        assert dascore.get_format(path) == ("MSEED", "2")
         assert _engine.native_format(path) == ("MSEED", "2")
         told = {"file_format": "MSEED", "file_version": "2"}
         both(lambda dc: dc.read(path, **told))
@@ -650,6 +648,22 @@ class TestWritten:
         assert dasrust.get_format(path) == ("MSEED", "2")
         assert len(dasrust.scan(path)) == 1
         assert dasrust.spool(tmp_path).update()[0] == patch
+
+    @pytest.mark.parametrize(
+        "at, codes",
+        [(18, b"\0\0"), (8, b"ST\0\0\0"), (8, b"A\x01   "), (8, b"\xc4B1  ")],
+    )
+    def test_any_codes(self, tmp_path, at, codes):
+        """Codes padded with zeros, or of other bytes, tell nothing."""
+        raw = [bytearray(record) for record in split(station("A"))]
+        for record in raw:
+            record[at : at + len(codes)] = codes
+        path = write(tmp_path / "x", b"".join(raw))
+        assert _engine.native_format(path) == ("MSEED", "2")
+        both(lambda dc: dc.read(path))
+        if codes.isascii():
+            (got,) = _engine._rust_api.read(path)
+            np.testing.assert_array_equal(got["data"], dascore.read(path)[0].data)
 
     def test_first_record_without_samples(self, tmp_path):
         """A file whose first record holds blockettes alone is found, and the
@@ -947,13 +961,11 @@ class TestRates:
         labels = patch.coords.get_array("time")
         off = np.abs((labels - grid(str(rate), count)).astype("int64"))
         assert (len(labels), off.max() <= 1) == (count, True)
-        with pytest.raises(Exception, match="exceeds the datetime64"):
-            dascore.read(path)
-        # fewer, which dascore reads, and does not index
-        raw = records(data[:500], rate=rate, version=3)
-        path = write(tmp_path / "y.mseed", raw)
-        assert len(dasrust.spool(path).get_contents()) == 1
-        assert run(lambda: dascore.spool(path).get_contents()).error
+        # dascore's step is another fraction near it
+        (theirs,) = dascore.read(path)
+        np.testing.assert_array_equal(patch.data, theirs.data)
+        off = np.abs((labels - theirs.get_array("time")).astype("int64"))
+        assert off.max() <= 1
 
 
 def at(*places, sid=SID, **kwargs):
@@ -1282,11 +1294,11 @@ class TestRecordings:
 
 def late(path, start=START, encoding="int32"):
     """A file of stations A and B, 200 samples each, the second record of A
-    a microsecond late: dascore's reader has its records apart, and B alone
+    a millisecond late: dascore's reader has its records apart, and B alone
     under the key of the two.
     """
     raw = b""
-    for k, (name, second) in enumerate((("A", 1_000), ("B", 0))):
+    for k, (name, second) in enumerate((("A", ms(1)), ("B", 0))):
         data = samples(encoding, 200, seed=k + start % 97)
         kwargs = {"sid": f"FDSN:XX_{name}_00_H_S_F", "encoding": encoding}
         raw += records(data[:100], start=start, **kwargs)
@@ -1367,9 +1379,7 @@ class TestKeys:
             np.testing.assert_array_equal(data[:, apart - start], whole[:, apart])
 
     def test_codes_alike(self, tmp_path):
-        """Two ids whose codes joined by dots are alike have a key each, where
-        dascore gives the samples of the last for both.
-        """
+        """Two ids whose codes joined by dots are alike have a key each."""
         one = trace(sid="FDSN:A_S1_B.C_H_S_F", version=3)
         two = trace(sid="FDSN:A.B_S2_C_H_S_F", version=3, seed=1)
         path = write(tmp_path / "x.mseed", one + two)
@@ -1799,8 +1809,6 @@ def mutated(seed):
 HUGE = pytest.mark.skipif(sys.platform == "win32", reason="11 GiB may be refused")
 
 
-# Those of a start moved by less than half a sample.
-NEAR = {6, 22}
 # Those of a record whose encoding became one that is not read.
 UNREAD = {18, 23, 37}
 # That of a last record that states more bytes than are left.
@@ -1812,7 +1820,7 @@ class TestMutated:
     scans and reads alike, wherever the kernel takes or leaves the file.
     """
 
-    @pytest.mark.parametrize("drawn", sorted(set(range(40)) - NEAR - UNREAD - CUT))
+    @pytest.mark.parametrize("drawn", sorted(set(range(40)) - UNREAD - CUT))
     def test_scans(self, tmp_path, drawn):
         """A scan."""
         path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
@@ -1822,7 +1830,7 @@ class TestMutated:
         "drawn",
         [
             pytest.param(d, marks=HUGE) if d == 21 else d
-            for d in sorted(set(range(40)) - NEAR - UNREAD - CUT)
+            for d in sorted(set(range(40)) - UNREAD - CUT)
         ],
     )
     def test_reads(self, tmp_path, drawn):
@@ -1835,14 +1843,6 @@ class TestMutated:
                 load(dasrust)
         else:
             both(load)
-
-    @pytest.mark.parametrize("drawn", sorted(NEAR))
-    def test_near(self, tmp_path, drawn):
-        """A start less than half a sample off, at which dascore starts a patch."""
-        path = write(tmp_path / f"mutated_{drawn}.mseed", mutated(drawn))
-        ours, theirs = (dc.read(path) for dc in (dasrust, dascore))
-        assert len(ours) < len(theirs)
-        assert len({sum(p.data.size for p in spool) for spool in (ours, theirs)}) == 1
 
     @pytest.mark.parametrize("drawn", sorted(UNREAD))
     def test_unread(self, tmp_path, drawn):

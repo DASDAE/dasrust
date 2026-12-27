@@ -133,7 +133,6 @@ _is_text_coercible_array = "dascore.utils.array:_is_text_coercible_array"
 _windowed_kurtosis = "dascore.transform._kurtosis_kernels:_windowed_kurtosis"
 get_tile_plan = "dascore.utils.tiles:get_tile_plan"
 get_window_nd = "dascore.utils.signal:get_window_nd"
-has_engine = "dascore.utils.moving:has_engine"
 is_foreign = "dascore.utils.array_api:is_foreign"
 to_numpy = "dascore.utils.array_api:to_numpy"
 
@@ -435,6 +434,7 @@ entries = [
     "dascore.io._index.catalog._is_reader_hintable",
     "dascore.io._index.ingest",
     "dascore.io._index.planned._value_residuals_on",
+    "dascore.io.mseed.core",
     "dascore.io.mseed.utils",
     "dascore.io.odh4.utils",
     "dascore.io.optodas.core.OptoDASPatchAttrs",
@@ -489,6 +489,7 @@ entries = [
     "patch:dascore.units._str_to_quant",
     "patch:dascore.extensions.GapTolerance.resolve",
     "patch:dascore.utils.patch_assembly.PatchAssembler._member_meta_from_index",
+    "patch:dascore.io.mseed.core._add_listed",
     "patch:dascore.io.mseed.utils._source_patch_key",
     "patch:tests/core/test_deviations.py:io.get_metadata",
     "patch:tests/io/test_kernels.py:cls.[name]",

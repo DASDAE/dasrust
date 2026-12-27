@@ -133,7 +133,6 @@ _is_text_coercible_array = "dascore.utils.array:_is_text_coercible_array"
 _windowed_kurtosis = "dascore.transform._kurtosis_kernels:_windowed_kurtosis"
 get_tile_plan = "dascore.utils.tiles:get_tile_plan"
 get_window_nd = "dascore.utils.signal:get_window_nd"
-has_engine = "dascore.utils.moving:has_engine"
 is_foreign = "dascore.utils.array_api:is_foreign"
 to_numpy = "dascore.utils.array_api:to_numpy"
 

@@ -361,7 +361,7 @@ Tests: `tests/rust_api/test_merge.py::TestDeviations::test_the_step_of_one_label
 
 ### A merge bounds how far it moves labels, but along time
 
-`chunk` joins members whose steps are within 5 % of each other where each starts within a fifth of a step of where the one before it ends, and lays their labels on one even grid, whatever that moves them by: 1,000 samples at 99 Hz after 1,000 at 100 Hz make one patch, labels up to 5 samples off (#75). The Rust API plans the same along `time` by default. Under `Merge::max_drift` it joins a member only where one step keeps every label of the whole stretch within that many steps of its own. A member that this alone keeps apart leaves out what it recorded twice, the labels a fifth of a step or less past the end before it.
+`chunk` joins members whose steps are within 5 % of each other where each starts within a fifth of a step of where the one before it ends, and lays their labels on one even grid, whatever that moves them by: 1,000 samples at 99 Hz after 1,000 at 100 Hz make one patch, labels up to 5 samples off, and it warns where a label moves by more than a step (#75). The Rust API plans the same along `time` by default, without the warning. Under `Merge::max_drift` it joins a member only where one step keeps every label of the whole stretch within that many steps of its own. A member that this alone keeps apart leaves out what it recorded twice, the labels a fifth of a step or less past the end before it.
 
 Along every other dimension the bound is `max_shift` by default, a fifth of a step: a clock may drift, a cable does not. Of 1,000 channels 1 m apart and 1,000 that follow 1.04 m apart, dascore labels the one at 1,000 m 1,019.99 m; the Rust API gives two patches. So integers 25 and then 26 apart stay two patches, and a `tolerance` bridges a gap of a sample or more only with a `max_drift` that allows what this moves. `max_drift(f64::INFINITY)` is dascore's rule. The rule goes by the name `time`: dates along a dimension of another name have the bound.
 
@@ -395,12 +395,6 @@ Tests: `tests/rust_api/test_concatenate.py::TestDeviations`.
 `dft` pads the samples, and notes beside the spectrum which there were, for `idft` to take the padding off. dascore's `concatenate` drops all such notes, so the inverse of padded spectra joined along `distance` ends with samples that are padding. `Spool::concatenate` keeps those that every member holds alike, as `merge` does in both, and the inverse has the samples there were. Where the members' notes differ they are dropped, as in dascore, and so is every coordinate along `distance` whose name begins with `_`. dascore's history names `drop_private_coords()` where it drops one of the first member's; the Rust API's does not.
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_padded_spectra_joined`; `tests/rust_api/test_process.py::TestAsDascore::test_spectra_of_other_padding_joined`; `tests/rust_api/test_concatenate.py::TestAsPython::test_private_labels_along_the_dimension`.
-
-### A window of single samples runs down a descending dimension
-
-A patch of one sample states no step, so where such patches join others down a descending dimension, the direction is the whole stretch's alone. dascore joins the samples of a window that holds only single ones from the lowest label up and puts the descending labels over them (DASDAE/dascore#1843): `distance` of `[4, 3]`, `[2]` and `[1]` in windows of 2 gives the second window the labels `[2, 1]` and the samples of `[1, 2]`, those of a coordinate along the dimension too. The Python package and the Rust API join them down as the grid runs, the first member's attrs and history that of the top label; such a window's data id is not dascore's. Where a member of the window states its step, or no length is given, all three give the same attrs.
-
-Tests: `tests/core/test_deviations.py::TestSingleSamplesDown` and `crates/dasrust/tests/merge.rs::windows_of_single_samples_run_down_their_grid`.
 
 ### A merge declines an output whose members it would convert
 

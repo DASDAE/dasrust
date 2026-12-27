@@ -624,9 +624,15 @@ pub fn outputs(
         let modified = m.modified || (concat && rel.rows.modified.value(m.row));
         fed_of(rel, m, modified, ranged)
     };
-    let fed = members
-        .iter()
-        .map(|held| held.iter().map(|m| read(m)).collect())
+    // the member an output loads first leads: a descending one's top
+    let fed = (members.iter().zip(&plan.outputs))
+        .map(|(held, o)| {
+            let mut fed: Vec<_> = held.iter().map(|m| read(m)).collect();
+            if fed.last().is_some_and(|m| m.row == o.first) {
+                fed.reverse();
+            }
+            fed
+        })
         .collect();
     // the first data units any member states, which loading converts the
     // others to: a concatenation's, and a chunk's under a policy which does

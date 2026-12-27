@@ -43,7 +43,7 @@ pub(super) fn merge<'py>(
         split.get_item(0)?.cast_into::<PyDict>()?,
         split.get_item(1)?.cast_into::<PyDict>()?,
     );
-    let coords = merged_coord(py, dim, &coords, &coord_kwargs, down)?;
+    let coords = merged_coord(py, dim, &coords, &coord_kwargs)?;
     python!(py, "dasrust._borrowed", "warn_if_histories_differ")?.call1((attrs, "Merging"))?;
     python!(py, "dasrust.core._assembly", "finish_merge")?.call1((
         dim,
@@ -59,27 +59,17 @@ pub(super) fn merge<'py>(
 /// `_get_merged_coord` merges them: the dimension's coordinates joined as
 /// segments, else, out of order, by their values; dascore's join refuses
 /// dasrust's coordinates, so dasrust's joins them. Members of one sample
-/// state no direction, and dascore joins theirs from the lowest label up:
-/// where their grid runs `down`, they are given from the top one and what
-/// was joined is turned over.
+/// state no direction, and join in the order they are given.
 pub fn merged_coord<'py>(
     py: Python<'py>,
     dim: &str,
     coords: &[Bound<'py, PyAny>],
     kwargs: &Bound<'py, PyDict>,
-    down: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let mut members: Vec<Bound<'py, PyAny>> = coords
+    let members: Vec<Bound<'py, PyAny>> = coords
         .iter()
         .map(|c| c.getattr("coord_map")?.get_item(dim))
         .collect::<PyResult<_>>()?;
-    let mut turned = down;
-    for member in &members {
-        turned = turned && !member.getattr("reverse_sorted")?.is_truthy()?;
-    }
-    if turned {
-        members.reverse();
-    }
     let merge = python!(py, "dasrust._borrowed", "merge_coord_managers")?;
     let kwargs = kwargs.copy()?;
     kwargs.set_item("dim", dim)?;
@@ -88,13 +78,7 @@ pub fn merged_coord<'py>(
         Err(e) if e.is_instance(py, python!(py, "dascore.exceptions", "CoordError")?) => {}
         Err(e) => return Err(e),
     }
-    let merged = merge.call((PyList::new(py, coords)?,), Some(&kwargs))?;
-    if !turned {
-        return Ok(merged);
-    }
-    python!(py, "dasrust._engine", "get_coord_manager")?
-        .call1((merged,))?
-        .call_method1("flip", (dim,))
+    merge.call((PyList::new(py, coords)?,), Some(&kwargs))
 }
 
 /// Concatenate patches in order along a dimension. `join="outer"`, which
@@ -253,9 +237,8 @@ pub fn assembly_coords<'py>(
     dim: &str,
     coords: Vec<Bound<'py, PyAny>>,
     options: &Bound<'py, PyDict>,
-    down: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    merged_coord(py, dim, &coords, options, down)
+    merged_coord(py, dim, &coords, options)
 }
 
 /// Join prepared members without changing the engine's lazy-array handling.

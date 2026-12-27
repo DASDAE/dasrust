@@ -1,8 +1,12 @@
 """How chunks and reports keep groups of patches apart."""
 
+import tempfile
+from pathlib import Path
+
 import numpy as np
 import pytest
 
+import dasrust
 from boundary import both
 
 T0 = np.datetime64("2024-01-01", "ns")
@@ -92,3 +96,137 @@ def test_a_plan_of_repeated_labels():
         return _seen(made)
 
     both(planned)
+
+
+class TestMovedLabels:
+    """The warning of a chunk whose grid moves labels by more than a step."""
+
+    @pytest.mark.parametrize("size", [None, 3])
+    @pytest.mark.parametrize("rate", [99.99, 99, 96, 94])
+    def test_rates(self, rate, size):
+        """It states the largest move, of all groups (DASDAE/dasrust#75)."""
+
+        def chunked(dc):
+            patches = [
+                _rated(100, 0, count=1000),
+                _rated(rate, 10, count=1000),
+                _rated(100, 0, "b", 1000),
+                _rated(98, 10, "b", 1000),
+            ]
+            return _seen(dc.spool([make(dc) for make in patches]).chunk(x=size))
+
+        both(chunked)
+        with pytest.warns(UserWarning, match="Joining moved labels by up to"):
+            chunked(dasrust)
+
+    @pytest.mark.parametrize(
+        "verb, options", [("chunk", {}), ("chunk", {"tolerance": 5}), ("fill_gaps", {})]
+    )
+    def test_a_gap(self, verb, options):
+        """A tolerance's own warning is the only one, and a fill gives none."""
+        makes = [_rated(100, 0, count=1000), _rated(96, 10.03, count=1000)]
+
+        def made(dc):
+            spool = dc.spool([make(dc) for make in makes])
+            return _seen(getattr(spool, verb)(x=None, **options))
+
+        both(made)
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (1, 0, 2)])
+@pytest.mark.parametrize("size", [None, 1, 2, 3])
+@pytest.mark.parametrize("conflict", ["raise", "drop", "keep_first"])
+@pytest.mark.parametrize("alike", [True, False])
+def test_single_samples_of_falling_labels(order, size, conflict, alike):
+    """Single samples below falling ones are laid from the top down, their
+    coordinates and what keep_first keeps with them.
+    """
+
+    def chunked(dc):
+        parts = [([9.0, 8, 7], [1.0, 2, 3]), ([6.0], [9.0]), ([5.0], [8.0])]
+        patches = []
+        for k in order:
+            x, aux = parts[k]
+            extra = {} if alike else {"attrs": {"gain": k}, "q": ((), k * 1.0)}
+            patches.append(_line(dc, x, aux=("x", np.array(aux)), **extra))
+        spool = dc.spool(patches)
+        return _seen(spool.chunk(x=size, conflict=conflict, keep_partial=bool(size)))
+
+    both(chunked)
+
+
+class TestSingleSamplesDown:
+    """Windows of single samples cut from a descending dimension."""
+
+    @staticmethod
+    def spool(dc, source, path, rider=True, depth=False, tops=(4.0, 2.0, 1.0)):
+        """Patches of two samples, one and one, each sample its own label."""
+        patches = []
+        for labels in ([tops[0], tops[0] - 1], [tops[1]], [tops[2]]):
+            coords = {"distance": np.array(labels)}
+            if rider:
+                marks = np.array([f"m{x:g}" for x in labels])
+                coords["mark"] = ("distance", marks)
+            if depth:
+                coords["depth"] = ("distance", np.array(labels))
+            patches.append(dc.Patch(np.array(labels), coords, ("distance",)))
+        if source == "memory":
+            return dc.spool(patches)
+        root = Path(tempfile.mkdtemp(prefix=dc.__name__, dir=path))
+        for number, patch in enumerate(patches):
+            patch.io.write(root / f"{number}.h5", "DASDAE")
+        return dc.spool(root).update(progress=None)
+
+    @pytest.mark.parametrize("rider", [True, False])
+    @pytest.mark.parametrize("source", ["memory", "directory"])
+    @pytest.mark.parametrize(
+        ("kwargs", "labels"),
+        [
+            ({"distance": 2.0}, [[4, 3], [2, 1]]),
+            ({"distance": 2.0, "overlap": 1.0}, [[4, 3], [3, 2], [2, 1]]),
+            ({"distance": None}, [[4, 3, 2, 1]]),
+        ],
+        ids=["windows", "overlapping", "whole"],
+    )
+    def test_samples_stay_with_their_labels(
+        self, tmp_path, source, rider, kwargs, labels
+    ):
+        """Data and riders run down with the labels."""
+
+        def chunked(dc):
+            spool = self.spool(dc, source, tmp_path, rider)
+            return _seen(spool.chunk(**kwargs))
+
+        spool = both(chunked).value[1]
+        found = [patch.get_array("distance").tolist() for patch in spool]
+        assert found == labels
+        for patch, held in zip(spool, labels, strict=True):
+            assert patch.data.tolist() == held
+            if rider:
+                assert patch.get_array("mark").tolist() == [f"m{x}" for x in held]
+
+    @pytest.mark.parametrize("source", ["memory", "directory"])
+    @pytest.mark.parametrize("name", ["distance", "depth"])
+    def test_selected(self, tmp_path, source, name):
+        """A selection of the windows, by their labels or by a rider's."""
+
+        def selected(dc):
+            spool = self.spool(dc, source, tmp_path, depth=True)
+            windows = spool.chunk(distance=2.0, conflict="drop")
+            return _seen(windows.select(**{name: (1.5, 2.5)}))
+
+        (patch,) = both(selected).value[1]
+        assert patch.data.tolist() == patch.get_array("distance").tolist() == [2]
+
+    @pytest.mark.parametrize("source", ["memory", "directory"])
+    def test_filled(self, tmp_path, source):
+        """Windows of a stretch whose gap was filled."""
+
+        def filled(dc):
+            spool = self.spool(dc, source, tmp_path, tops=(7.0, 3.0, 2.0))
+            spool = spool.fill_gaps(distance=5, fill_value=0.0)
+            return list(spool.chunk(distance=2.0))
+
+        windows = both(filled).value
+        found = [(p.get_array("distance").tolist(), p.data.tolist()) for p in windows]
+        assert found == [([7, 6], [7, 6]), ([5, 4], [0, 0]), ([3, 2], [3, 2])]

@@ -66,7 +66,7 @@ def on_grid(patch, dim, row):
     return out
 
 
-def joined_managers(managers, dim, options, down):
+def joined_managers(managers, dim, options):
     """Join recovered coordinates, concatenated without options, without a warning."""
     if len(managers) == 1:
         return managers[0]
@@ -75,7 +75,7 @@ def joined_managers(managers, dim, options, down):
             return concatenated_coords(managers, dim)
     _, options = _split_coord_merge_kwargs(options)
     options["warn"] = False
-    return _engine.get_coord_manager(merged_coord(dim, managers, options, down))
+    return _engine.get_coord_manager(merged_coord(dim, managers, options))
 
 
 def finished_coords(coords, dim, row, grid, name):

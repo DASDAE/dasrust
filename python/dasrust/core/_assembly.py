@@ -89,9 +89,9 @@ def finish_merge(dim, prepared, coords, attr_options, coord_options, stamped):
     )
 
 
-def merged_coord(dim, coords, options, down):
+def merged_coord(dim, coords, options):
     """Forward quiet coordinate recovery to the native manager boundary."""
-    return _engine.assembly_coords(dim, coords, options, down)
+    return _engine.assembly_coords(dim, coords, options)
 
 
 def _has_coord(patch, name):

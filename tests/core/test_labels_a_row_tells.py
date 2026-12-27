@@ -155,6 +155,18 @@ class TestSamplesARiderLeft:
 
         both(run)
 
+    @pytest.mark.parametrize("rider", [_third, _falling])
+    @pytest.mark.parametrize("verb", ["select", "cut"])
+    def test_after_windows_of_it(self, rider, verb):
+        """Windows of it do, also where a range cut the dimension before."""
+
+        def run(dc):
+            spool = dc.spool(_numbers(dc, np.arange(12), rider=rider))
+            left = spool.select(x=(0, 10)).select(r=[[1, 1], [95, 96]])
+            return _held(getattr(left, verb)(x=[[2, 3], [4, 9]]))
+
+        both(run)
+
     def test_the_step_of_a_merge(self):
         """Merged again after a range, they are a step of their own apart."""
 

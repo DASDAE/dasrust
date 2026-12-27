@@ -168,8 +168,10 @@ pub fn windowed(
             },
         };
         let kept = match kept.empty {
+            // it cut the others too, by samples nothing here names
             true => Kept {
                 ends: vec![(column, (lo.clone(), hi.clone()))],
+                holed: on.iter().copied().filter(|&c| c != column).collect(),
                 ..Kept::default()
             },
             false => kept,

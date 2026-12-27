@@ -1,8 +1,10 @@
 """Selections replayed onto a spool's rows, against dascore."""
 
+import datetime
 import re
 
 import numpy as np
+import pandas as pd
 import pytest
 from dascore.exceptions import CoordError, InvalidSpoolQueryError, ParameterError
 from dascore.units import get_quantity, get_unit
@@ -258,21 +260,66 @@ class TestCounterpart:
         ],
     )
     def test_a_span_without_relative(self, ends, held):
-        """A forgotten `relative=True` is an error, not an empty spool."""
+        """A forgotten `relative=True` is an error, not an empty spool, once
+        the spool is read.
+        """
+        read = set()
 
         def run(dc):
             days = np.datetime64("2024-01-01", "ns") + np.arange(4) * 86_400 * 10**9
             dates = _spool(dc, {"time": days}, ("time",))
             numbers = _spool(dc, {"time": np.arange(4.0)}, ("time",))
             spool = {"dates": dates, "numbers": numbers, "both": dates + numbers}[held]
-            return len(spool.select(time=ends))
+            spool = spool.select(time=ends)
+            read.add(dc.__name__)
+            return len(spool)
 
         assert isinstance(both(run).error, TypeError)
+        assert len(read) == 2, "refused by the selection itself"
 
-    @pytest.mark.parametrize("ends", [("2 s", None), (None, "-1 s"), ("bob", None)])
+    @pytest.mark.parametrize("chained", [False, True])
+    @pytest.mark.parametrize("tag", ["dates", "numbers", "spans", "none"])
+    @pytest.mark.parametrize(
+        "ends, relative",
+        [
+            ((np.timedelta64(2, "s"), None), False),
+            ((2 * S, None), False),
+            (("noon", None), False),
+            (("2 s", None), True),
+            ((None, "-7 s"), True),
+            ((pd.Timedelta("2s"), None), True),
+        ],
+    )
+    def test_rows_left_out(self, tag, chained, ends, relative):
+        """Patches that another term leaves out have no say in it."""
+
+        def run(dc):
+            kinds = {"dates": "M8[s]", "numbers": "i8", "spans": "m8[s]"}
+            spool = dc.spool([])
+            for name, kind in kinds.items():
+                labels = {"time": np.arange(6).astype(kind)}
+                spool = spool + _spool(dc, labels, ("time",), tag=name)
+            if chained:
+                spool = spool.select(tag=tag).select(time=ends, relative=relative)
+            else:
+                spool = spool.select(tag=tag, time=ends, relative=relative)
+            return seen(spool)
+
+        both(run)
+
+    @pytest.mark.parametrize(
+        "ends",
+        [
+            ("2 s", None),
+            (None, "-1 s"),
+            ("bob", None),
+            (pd.Timedelta("2s"), None),
+            (None, datetime.timedelta(seconds=-2)),
+        ],
+    )
     @pytest.mark.parametrize("kind", ["i8", "f8"])
     def test_an_offset_by_text_on_numbers(self, kind, ends):
-        """The patch is counted, and refuses the text as it loads."""
+        """The patch is counted, and refuses text or a duration as it loads."""
 
         def run(dc):
             spool = _spool(dc, {"x": np.arange(6).astype(kind)})
@@ -459,10 +506,14 @@ class TestNoPatches:
             {"_attrs": {"x": 1}, "_coords": {"x": (0, 1)}},
             {"_attrs": {"x": 1}, "x": 2},
             {"_attrs": "x"},
+            {"_coords": {"x": [[0, 1, 2]]}},
+            {"_coords": {"x": [[0, 1], [2]]}},
         ],
     )
     def test_malformed(self, made, verb, query):
-        """A name given twice, or without a value, is refused still."""
+        """A name given twice or without a value is refused still, and so are
+        windows of other than two ends.
+        """
 
         def run(dc):
             return len(getattr(WITHOUT_PATCHES[made](dc), verb)(**query))
@@ -472,6 +523,13 @@ class TestNoPatches:
                 run(dasrust)
         else:
             assert both(run).error is not None
+
+
+def test_unlike_numbers_of_windows():
+    """Windows along two coordinates go in pairs, on an empty spool too."""
+    query = {"x": [[0, 1]], "y": [[0, 1], [2, 3]]}
+    out = both(lambda dc: len(dc.spool([]).select(_coords=query)))
+    assert isinstance(out.error, ParameterError)
 
 
 class TestKnownNames:

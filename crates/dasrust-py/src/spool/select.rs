@@ -11,7 +11,7 @@ use dasrust_core::catalog::pred::{
 };
 use dasrust_core::catalog::replay::{Amount, Offset, Rel, Sel, Selection};
 use dasrust_core::catalog::residual::Residuals;
-use dasrust_core::catalog::view::{CoordMeta, Meta};
+use dasrust_core::catalog::view::{CoordMeta, Meta, Spec};
 use dasrust_core::index::records::Value as Coerced;
 use dasrust_core::relation::defs::Bound as End;
 use dasrust_core::relation::{Family, Kind};
@@ -190,13 +190,18 @@ fn of_no_patches<'py>(
     let split = python!(py, "dascore.extensions", "resolve_selector_namespaces")?
         .call((&names, &names), Some(&call))?;
     let looks = python!(py, "dasrust._borrowed", "looks_explicit")?;
+    let mut explicit = false;
     for side in split.try_iter()? {
         for value in side?.call_method0("values")?.try_iter()? {
-            if !whole && looks.call1((value?,))?.is_truthy()? {
-                let msg = "Explicit ranges require samples=False and relative=False.";
-                return Err(dascore(py, "ParameterError", msg));
-            }
+            explicit |= looks.call1((value?,))?.is_truthy()?;
         }
+    }
+    if explicit && !whole {
+        let msg = "Explicit ranges require samples=False and relative=False.";
+        return Err(dascore(py, "ParameterError", msg));
+    }
+    if explicit {
+        super::windows::parsed(&split.get_item(1)?.cast_into()?)?;
     }
     Ok(spool.clone())
 }
@@ -470,6 +475,22 @@ fn as_held<'py>(
     Ok(value.clone())
 }
 
+/// Refuse the bounds of a range on `time` that tell no date, where the whole
+/// selection leaves no patch: dascore reads the bounds by the patches left,
+/// and as dates where there is none.
+fn dates_told(py: Python<'_>, s: &State, spec: &Spec, range: &Bound<'_, PyAny>) -> PyResult<()> {
+    if !s.engine(py, |v| v.with(spec.clone()).matched())?.is_empty() {
+        return Ok(());
+    }
+    for bound in range.try_iter()? {
+        let bound = bound?;
+        if !bound.hasattr("units")? {
+            dated(&bound)?;
+        }
+    }
+    Ok(())
+}
+
 /// A selector as a range; `read` is `value` as `as_held` gives it.
 fn coord_range(
     py: Python<'_>,
@@ -493,22 +514,6 @@ fn coord_range(
         kinds.push(Kind::Num);
     }
     let bounds = range_bounds(read, &kinds, Target::Own)?;
-    // `time` takes dates where durations are held beside others too
-    let mixed = name == "time" && held().next().is_some() && names.durations(name) != Some(true);
-    if mixed && bounds.kind == Kind::Str && !kinds.contains(&Kind::Str) {
-        dated_texts(value)?;
-    }
-    // a span on dates or numbers needs `relative`, which dascore says of
-    // `time` alone
-    let spans = held().any(|c| &*c.kind == "time" && c.relative == Some(true));
-    if mixed && !spans && bounds.kind == Kind::Dur {
-        for bound in value.try_iter()? {
-            let bound = bound?;
-            if !bound.hasattr("units")? {
-                dated(&bound)?;
-            }
-        }
-    }
     let family = match bounds.kind {
         // dascore's clause builder has no column for booleans
         Kind::Bool => return Err(pyo3::exceptions::PyKeyError::new_err("bool")),
@@ -564,7 +569,9 @@ fn coord_range(
         let msg = format!("Coordinate '{name}' has no units compatible with '{first}'.");
         return Err(dascore(py, "UnitError", msg));
     }
-    if mixed && timed && !held().any(|c| &*c.kind == "num") {
+    // a quantity is no date, which dascore says of dates alone
+    let alone = timed && names.durations(name) != Some(true);
+    if name == "time" && alone && !held().any(|c| &*c.kind == "num") {
         for bound in value.try_iter()? {
             let bound = bound?;
             if bound.hasattr("units")? {
@@ -826,7 +833,7 @@ fn selected<'py>(
     let mut residuals = s.given.clone();
     if !coords.is_empty() {
         let stated = PyDict::new(py);
-        let (mut sel, mut flags) = (vec![], vec![]);
+        let (mut sel, mut flags, mut times) = (vec![], vec![], None);
         for (k, v) in coords.iter() {
             let name: String = k.extract()?;
             if names_labels(&v)? {
@@ -848,6 +855,10 @@ fn selected<'py>(
                     continue;
                 }
             };
+            let undated = matches!(range.candidacy.family, Family::Str | Family::Dur);
+            if filter && undated && name == "time" && names.durations(&name) != Some(true) {
+                times = Some(v.clone());
+            }
             if filter {
                 spec.preds.push(Pred::Coord(CoordPred {
                     name: Arc::from(name.as_str()),
@@ -868,6 +879,9 @@ fn selected<'py>(
             let value = if canonical.is_none() { v } else { canonical };
             flags.push(bare(&value)?);
             stated.set_item(&k, value)?;
+        }
+        if let (Some(range), None) = (times, &failed) {
+            failed = dates_told(py, s, &spec, &range).err();
         }
         spec.log.push(Selection {
             coords: sel,
@@ -979,11 +993,6 @@ fn relative_sel(
     if ends.len() != 2 {
         return Ok(Sel::Opaque);
     }
-    // text is an offset on times; a member of numbers refuses it as it loads
-    let held = || names.meta.coords.iter().filter(|c| &*c.name == name);
-    if held().any(|c| &*c.kind != "time") && ends.iter().any(|x| x.is_instance_of::<PyString>()) {
-        return Ok(Sel::Relative(Rel::Unresolved, Rel::Unresolved));
-    }
     let stored = stored_units(py, names, name)?;
     Ok(Sel::Relative(
         relative_end(py, &stored, &ends[0])?,
@@ -1045,6 +1054,7 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
             amount: Amount::Quantity { ticks, by_unit },
         }));
     }
+    let given = x;
     let read = match x.is_instance_of::<PyString>() {
         true => python!(py, "dascore", "to_timedelta64")?.call1((x,)),
         false => Ok(x.clone()),
@@ -1068,9 +1078,17 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
     if duration && calendar(py, x)? {
         return Ok(Rel::Unresolved);
     }
+    let numpys = given.is_instance(python!(py, "numpy", "timedelta64")?)?;
     let amount = if duration {
         match seconds_ticks(py, x) {
-            Some(t) => Amount::Duration(t),
+            Some(t) if numpys => Amount::Duration(t),
+            // text and Python's durations are offsets on times alone, as a
+            // quantity of no unit that a coordinate of numbers has: a patch
+            // of those refuses them as it loads
+            Some(t) => Amount::Quantity {
+                ticks: Some(t),
+                by_unit: vec![],
+            },
             None => return Ok(Rel::Unresolved),
         }
     } else if x.is_instance(&python!(py, "numbers", "Real")?.clone())? {

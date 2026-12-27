@@ -13,6 +13,7 @@ use crate::catalog::replay::known;
 use crate::coords::float_grid::FloatTerms;
 use crate::coords::request::{Summary, summary_coord};
 use crate::coords::run::Run;
+use crate::plan::along::counted_on;
 use crate::plan::output::{Conflict, Member, Mode, Output, Plan, Stretch};
 use crate::relation::defs::{Bound, Def, Defs, Terms};
 use crate::relation::side::Side;
@@ -227,6 +228,17 @@ impl Parents<'_> {
     }
 }
 
+/// Whether an output which states `def` of the coordinate `name` holds every
+/// label this has between its ends: each of its members, `rows` of `rel`,
+/// does so, and its step isn't rounded off their grid.
+fn complete(rel: &Relation, name: &str, def: &Def, mut rows: impl Iterator<Item = usize>) -> bool {
+    let rounded = |g: Terms| def.terms.is_none() && g.den > 1;
+    let held = |i: usize| rel.coords_named(name).find(|c| c.held(i));
+    let whole =
+        |c: &CoordCol, i| c.complete.value(i) && !counted_on(rel, c, i).is_some_and(rounded);
+    rows.all(|i| held(i).is_none_or(|c| whole(c, i)))
+}
+
 /// The exact grid row `i` states of the coordinate in a column: its
 /// source's, or where that is `stale` that of the samples a selection left,
 /// if the row tells its labels (`_with_exact_grids`).
@@ -358,6 +370,9 @@ pub fn identity(
             );
             // the stored dtype each row states stays the members'
             out.dtype = c.dtype.clone();
+            let def = |i: usize| defs.get(out.def.value(i));
+            let holed = |&i: &usize| c.held(i) && !complete(rel, &c.name, def(i), [i].into_iter());
+            out.incomplete(&(0..n).filter(holed).collect::<Vec<_>>());
             out
         })
         .collect();
@@ -930,6 +945,10 @@ fn restate(
         .map(|((cname, fam), (def, dims, dtype))| {
             let mut col = CoordCol::of_defs(cname, fam, def, dims, dtype.clone(), &defs);
             col.dtype = StringArray::from(dtype.iter().map(|d| d.as_deref()).collect::<Vec<_>>());
+            let members = |j: usize| outputs[j].1.iter().map(|m| m.row);
+            let def = |j: usize| defs.get(col.def.value(j));
+            let holed = |&j: &usize| col.held(j) && !complete(rel, &col.name, def(j), members(j));
+            col.incomplete(&(0..n).filter(holed).collect::<Vec<_>>());
             col
         })
         .collect();
@@ -1534,6 +1553,79 @@ mod tests {
             assert_eq!(def.key == source.key, !trim);
         }
     }
+
+    #[test]
+    fn an_output_is_complete_as_its_members_are_unless_its_step_is_rounded() {
+        let mut rel = numeric(&[
+            (1, 0, &[("x", 0.0, 4.0, 1.0, 5)]),
+            (2, 1, &[("x", 5.0, 9.0, 1.0, 5)]),
+        ]);
+        let none = HashSet::new();
+        let marks = |rel: &Relation| {
+            let whole = identity(rel, rel, &none, "t", &HashMap::new());
+            let parents = Parents {
+                rel,
+                rows: vec![Some(0), Some(1)],
+            };
+            let one = Output {
+                lo: Some(Bound::Num(0.0)),
+                hi: Some(Bound::Num(9.0)),
+                step: Some(Bound::Num(1.0)),
+                ..output(0, 0)
+            };
+            let plan = Plan {
+                outputs: vec![one],
+                members: vec![member(0, 0), member(0, 1)],
+                ..Default::default()
+            };
+            let of = (rel, &parents);
+            let joined = outputs(of, &plan, "x", &none, None, "t", Conflict::Raise);
+            [whole, joined.unwrap()].map(|out| {
+                let x = out.coords_named("x").next().unwrap();
+                x.complete.iter().flatten().collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(marks(&rel), [vec![true, true], vec![true]]);
+        rel.coords[0].incomplete(&[1]);
+        assert_eq!(marks(&rel), [vec![true, false], vec![false]]);
+        // times a third of a tick more than three apart
+        let grid = Terms {
+            num: 10,
+            den: 3,
+            phase: 0,
+            count: 5,
+        };
+        let on = |grid: Option<Terms>| {
+            Stated {
+                family: Family::Time,
+                dtype: Some(Arc::from("datetime64[ns]")),
+                lo: Some(Bound::Ticks(0)),
+                hi: Some(Bound::Ticks(13)),
+                step: Some(Bound::Ticks(3)),
+                units: None,
+                grid,
+                ..stated_range()
+            }
+            .def()
+        };
+        let mut defs = Defs::default();
+        let (name, code) = (Arc::from("x"), vec![Some(defs.code(on(Some(grid))))]);
+        let (dims, dtype) = (vec![Some(Arc::from("x"))], vec![None]);
+        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5)])]);
+        rel.coords = vec![CoordCol::of_defs(
+            name,
+            Family::Time,
+            code,
+            dims,
+            dtype,
+            &defs,
+        )];
+        rel.defs = Arc::new(defs);
+        for (grid, whole) in [(Some(grid), true), (None, false)] {
+            assert_eq!(complete(&rel, "x", &on(grid), [0].into_iter()), whole);
+        }
+    }
+
     #[test]
     fn loosened_merges_read_the_first_available_data_units() {
         use crate::relation::{AttrCol, AttrValues, Kind};

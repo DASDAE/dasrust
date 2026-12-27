@@ -26,7 +26,7 @@ use crate::relation::defs::{Bound, RunRow, Terms};
 use crate::relation::{CoordCol, Relation, text_at};
 use kept::{Cut, Kept, Shared};
 
-pub use rebuild::{Window, indexed_coord, known, row_coord, stored_coord, stored_window};
+pub use rebuild::{Window, extremes, known, row_coord, stored_coord, stored_window};
 
 /// One coordinate's part of a selection.
 #[derive(Clone, Debug)]
@@ -308,6 +308,8 @@ struct Left {
     none: Vec<Vec<usize>>,
     /// The rows cut by samples the index cannot place on the coordinate.
     lost: Vec<Vec<usize>>,
+    /// Those which keep its ends, but maybe not each label between.
+    holed: Vec<Vec<usize>>,
 }
 
 impl Left {
@@ -317,6 +319,7 @@ impl Left {
             grids: vec![vec![]; columns],
             none: vec![vec![]; columns],
             lost: vec![vec![]; columns],
+            holed: vec![vec![]; columns],
         }
     }
 
@@ -337,11 +340,14 @@ impl Left {
                 let of = axis
                     .split(',')
                     .find(|d| col.dims.is_valid(i) && col.dims.value(i) == *d);
-                if of.is_some_and(|dim| !named(c, dim)) {
-                    self.lost[c].push(i);
+                match of.map(|dim| named(c, dim)) {
+                    Some(true) => self.holed[c].push(i),
+                    Some(false) => self.lost[c].push(i),
+                    None => {}
                 }
             }
         }
+        kept.holed.iter().for_each(|&c| self.holed[c].push(i));
         for (c, ends) in kept.ends {
             self.ends[c].push((i, ends));
         }
@@ -359,6 +365,11 @@ impl Left {
         for (c, grids) in self.grids.into_iter().enumerate() {
             if !grids.is_empty() {
                 rel.coords[c].restate_grids(&grids);
+            }
+        }
+        for (c, holed) in self.holed.into_iter().enumerate() {
+            if !holed.is_empty() {
+                rel.coords[c].incomplete(&holed);
             }
         }
         for (c, (none, lost)) in self.none.into_iter().zip(self.lost).enumerate() {
@@ -552,6 +563,26 @@ mod tests {
         assert_eq!((ends(&out, "x"), ends(&out, "y")), (None, None));
         log.push(from("x", 0.0, 9.0));
         assert_eq!(after(&rel, &log).len(), 0);
+    }
+
+    #[test]
+    fn a_cut_nothing_in_a_row_names_may_leave_holes_between_its_ends() {
+        let rel = row(vec![
+            ("x", grid(0.0, 0.5, 8)),
+            ("told", grid(9.0, -1.0, 8)),
+            ("untold", uneven(&[0.0, 3.0, 4.0, 9.0, 2.0, 5.0, 7.0, 6.0])),
+        ]);
+        let complete = |rel: &Relation, name: &str| {
+            let col = rel.coords_named(name).next().unwrap();
+            col.complete.value(0)
+        };
+        let x = |cut: Selection| complete(&after(&rel, &[cut]), "x");
+        assert!(complete(&rel, "x") && x(from("x", 0.6, 2.0)) && x(from("told", 3.5, 7.0)));
+        assert!(x(samples("x", Some(1), Some(-1))) && !x(from("untold", 1.0, 5.0)));
+        // and a cut of labels known by their ends alone
+        let odd = row(vec![("x", uneven(&[0.0, 3.0, 4.0, 9.0]))]);
+        assert!(complete(&after(&odd, &[from("x", 1.0, 5.0)]), "x"));
+        assert!(!complete(&after(&odd, &[samples("x", Some(1), None)]), "x"));
     }
 
     #[test]

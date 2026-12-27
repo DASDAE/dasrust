@@ -168,10 +168,14 @@ impl<'a> Row<'a> {
             side.data_offsets.is_some(),
         );
         for c in rel.coords.iter().filter(|c| c.held(i)) {
-            let exact = c.exact.is_valid(i) && c.exact.value(i);
+            let def = rel.defs.get(c.def.value(i));
             let (dims, units) = (text_at(&c.dims, i), text_at(&c.units, i));
-            let _ = write!(run, "\0{}|{dims}|{:?}|{units}|{exact}", c.name, c.family);
-            let step = &rel.defs.get(c.def.value(i)).step;
+            let _ = write!(
+                run,
+                "\0{}|{dims}|{:?}|{units}|{}",
+                c.name, c.family, def.exact
+            );
+            let step = &def.step;
             let _ = match c.family {
                 // its dtype is as wide as its longest label
                 Family::Str => Ok(()),

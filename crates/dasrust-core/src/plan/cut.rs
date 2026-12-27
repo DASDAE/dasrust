@@ -179,7 +179,7 @@ pub fn published(
     out.defs = before.defs.clone();
     for (col, was) in out.coords.iter_mut().zip(&before.coords) {
         match names.iter().any(|n| **n == *col.name) {
-            true => col.def = was.def.clone(),
+            true => (col.def, col.complete) = (was.def.clone(), was.complete.clone()),
             false => *col = was.clone(),
         }
     }
@@ -498,12 +498,15 @@ mod tests {
     #[test]
     fn a_cut_states_riders_as_before_but_of_parts() {
         let names = ["x".to_string()];
-        let (cut, whole) = (ridden(&[(0.0, 4.0)], &["x"]), ridden(&[(0.0, 9.0)], &["x"]));
+        let (cut, mut whole) = (ridden(&[(0.0, 4.0)], &["x"]), ridden(&[(0.0, 9.0)], &["x"]));
+        whole.coords[0].incomplete(&[0]);
         let cut_on = Parts::from([("x".to_string(), HashSet::new())]);
         for (trims, unknown) in [(Parts::new(), false), (cut_on, true)] {
             let out = published(&cut, &whole, &names, &trims);
             assert_eq!(envelope(&out, "x", 0), envelope(&cut, "x", 0));
             assert_eq!(out.unknown("y"), [unknown]);
+            // what the row may miss it may miss still
+            assert!(!out.coords[0].complete.value(0));
         }
     }
 

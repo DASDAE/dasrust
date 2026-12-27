@@ -50,7 +50,7 @@ One row per patch, in presentation order, held as Arrow record batches in `dasru
 | `dtype`, `units`, `dims` | dict utf8 | `_c_coord_dtype`, `_c_units`, `_c_dims` | as written; units never converted |
 | `len` | uint64 | `length` | |
 | `lo`, `hi`, `step` | int64 ticks (int, datetime, timedelta: ns, or the integer itself); float64 (float); utf8 `lo` and `hi` (str); none (opaque) | `c_min`, `c_max`, `c_step` | the row's envelope; float32 bounds are exact in float64, and `dtype` keeps the width |
-| `exact` | bool | `is_exact` | the row rebuilds every value |
+| `complete` | bool | none | the row holds every label its definition has between `lo` and `hi`; false after a cut by samples that the row can't name, as by a second coordinate whose labels the index doesn't hold |
 | `num`, `den`, `phase` | int64, tick families only | `_c_grid` | exact tick grid (coordinates.md §1.2) |
 | `def` | uint32 | `_c_def_key`, through the defs table | the row's definition |
 
@@ -97,7 +97,7 @@ Realization: candidates (SQL for a directory, else the whole base) → exact pre
 
 **Applying the log takes two passes** (`catalog/replay/`, dascore's `patch_local_adjusted_envelopes`). The first judges each selection on the envelope columns. A value range drops the rows it holds none of, and cuts those where one of its bounds lies inside the row's envelope; the envelope is the one the row had before any selection, since a bound of an earlier range can lie just past a label it keeps. A relative or sample selection may cut every row. A day of one-minute files over 100 stations gives 144,000 candidates, of which a range cuts at most 200. The second pass takes each cut row, and on it each dimension with every coordinate lying on it, and applies the row's cuts one after another as `Patch.select` does (`replay/kept.rs`):
 
-- Where the row tells a coordinate's labels (`rebuild::known`: ticks on a grid; floats on the grid the index records, or on one needing no rounding), the coordinate core says which samples a selection of it keeps, and every other coordinate of the dimension whose labels are known takes its ends and its exact grid from those samples.
+- Where the row tells a coordinate's labels (`rebuild::known`: ticks on a grid; floats on the grid the index records, or on one needing no rounding), the coordinate core says which samples a selection of it keeps, and every other coordinate of the dimension whose labels are known takes its ends and its exact grid from those samples. Explicit windows take the samples of their pieces from the same labels where the row is `complete` and its ends are labels among them, and from the source otherwise (`plan/pieces.rs`).
 - Of a coordinate known only by its ends, a value range narrows the ends. Which samples it cuts is unknown, so the dimension's own coordinate keeps its range, and every other coordinate on it is held with no range, step or identity.
 
 A row cut by a value or relative range is marked modified. A row that positions alone leave empty stays, marked empty; any other row left empty drops. After the log, the rows a value range names are narrowed to the runs of their definition they still reach, on the runs' own labels where those are whole ticks, and a row reaching none drops (`clip_to_runs`).

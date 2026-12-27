@@ -35,6 +35,9 @@ pub struct Kept {
     pub ends: Vec<(usize, (Bound, Bound))>,
     /// The exact grid of the samples left of each coordinate on one.
     pub grids: Vec<(usize, Terms)>,
+    /// The coordinates of which a sample may be missing between their ends,
+    /// as a cut went by another one, or by positions, nothing here names.
+    pub holed: Vec<usize>,
     /// Every sample stays.
     pub whole: bool,
     /// A range cut some, not positions alone.
@@ -126,6 +129,7 @@ pub fn kept(rel: &Relation, i: usize, axis: &str, on: &[usize], cuts: &[Cut<'_>]
     // then the one coordinate beside the dimension's own still told
     let (mut sure, mut stands) = (true, None);
     let (mut trimmed, mut gone) = (false, false);
+    let mut holed = vec![];
     for &Cut {
         column,
         sel,
@@ -145,6 +149,8 @@ pub fn kept(rel: &Relation, i: usize, axis: &str, on: &[usize], cuts: &[Cut<'_>]
             let left = part(coord, (start, stop), size);
             let left = left.and_then(|x| picked(&x, sel, &rel.coords[column], i));
             sure &= left.is_some();
+            let follows = |c: usize| c == column && left.is_some();
+            holed.extend(on.iter().filter(|&&c| !sure && !follows(c)));
             let before = stop - start;
             if let Some(left) = left {
                 (start, stop) = (start + left.start, start + left.stop.max(left.start));
@@ -176,6 +182,7 @@ pub fn kept(rel: &Relation, i: usize, axis: &str, on: &[usize], cuts: &[Cut<'_>]
         };
         (sure, trimmed) = (false, trimmed || !samples);
         stands = new.is_some().then_some(column);
+        holed.extend(on.iter().filter(|&&c| stands != Some(c)));
         if let Some(new) = new {
             gone = new.0 > new.1;
             match ends {
@@ -190,6 +197,7 @@ pub fn kept(rel: &Relation, i: usize, axis: &str, on: &[usize], cuts: &[Cut<'_>]
         trimmed,
         empty,
         gone,
+        holed,
         ..Kept::default()
     };
     if empty {

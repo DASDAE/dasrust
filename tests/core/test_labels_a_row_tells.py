@@ -195,6 +195,28 @@ class TestOtherUnits:
 
         both(run)
 
+    @pytest.mark.parametrize(
+        ("metres", "centimetres"),
+        [
+            ([0, 1, 3], [400, 500, 700]),
+            ([0, 1, 2], [400, 500, 700]),
+            ([0, 1, 3], [400, 500, 600]),
+        ],
+    )
+    @pytest.mark.parametrize("dtype", ["int32", "int64"])
+    def test_a_plan_over_a_concatenation(self, metres, centimetres, dtype):
+        """Joined end to end and chunked, uneven ones keep their samples."""
+
+        def run(dc):
+            parts = [
+                _numbers(dc, metres, "m", dtype=dtype),
+                _numbers(dc, centimetres, "cm", dtype=dtype),
+            ]
+            joined = dc.spool(parts).concatenate(x=None)
+            return _seen(joined.chunk(x=2, keep_partial=True))
+
+        both(run)
+
     @pytest.mark.parametrize("units", ["m", "cm"])
     def test_riders_of_windows(self, units):
         """What a window leaves of a second coordinate is told or unknown."""

@@ -180,13 +180,25 @@ impl<P, S: Sources> Frames<P, S> {
     }
 
     /// The labels of the rows a run of no step is left in, by row, each as
-    /// it loads (`with_labels`).
+    /// it loads (`with_labels`), whose dtype the row then states: an earlier
+    /// plan may have converted what its members store.
     pub fn labels(&mut self, name: &str) -> Result<HashMap<usize, Column>, S::Error> {
         let mut out = HashMap::new();
         for i in stepless_rows(&self.over.working, name) {
             if let Some(Coord::Numeric(coord)) = self.read(i, name)? {
                 out.insert(i, coord.labels()?.clone());
             }
+        }
+        if out.is_empty() {
+            return Ok(out);
+        }
+        let rel = Arc::make_mut(&mut self.over.working);
+        for col in rel.coords.iter_mut().filter(|c| *c.name == *name) {
+            let own = col.dtype.iter().map(|x| x.map(String::from));
+            let read = |i| out.get(&i).map(|x: &Column| x.dtype().to_string());
+            col.dtype = (own.enumerate())
+                .map(|(i, own)| read(i).filter(|_| col.held(i)).or(own))
+                .collect();
         }
         Ok(out)
     }

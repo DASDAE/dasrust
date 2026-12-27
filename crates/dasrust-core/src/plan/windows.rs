@@ -14,7 +14,7 @@ use crate::coords::index::label_at;
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::error::Result;
-use crate::plan::along::{Origin, counted_on};
+use crate::plan::along::Origin;
 use crate::plan::output::{Member, Output, Plan};
 use crate::plan::planner::{Members, OnGrid, carry_grids};
 use crate::relation::defs::{Bound, Terms};
@@ -255,13 +255,11 @@ fn sliced_grids(
         let Some(col) = rel.coords_named(name).find(|c| c.held(k)) else {
             continue;
         };
-        let least = match origin {
-            _ if !rel.rows.modified.value(k) => col.lo.get(k),
-            Origin::Source => rel.defs.get(col.def.value(k)).min.clone(),
-            Origin::Label(b) => Some(b.clone()),
-            Origin::Unplaced => None,
+        let counted = match rel.rows.modified.value(k) {
+            true => origin.counted(rel.defs.get(col.def.value(k))),
+            false => (col.lo.get(k), col.grid(k)),
         };
-        if let (Some(grid), Some(Bound::Ticks(least))) = (counted_on(rel, col, k), least) {
+        if let (Some(Bound::Ticks(least)), Some(grid)) = counted {
             rows.insert(rel.rows.patch_row.value(k), OnGrid::of(&grid, least));
         }
     }

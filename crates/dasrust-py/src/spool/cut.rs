@@ -794,7 +794,7 @@ fn segmented(
         // run's first label
         for (k, run) in runs.into_iter().enumerate().filter(|_| *x == names[0]) {
             if let Some(run) = run {
-                over.origins[k] = run.first.map_or(Origin::Unplaced, Origin::Label);
+                over.origins[k] = run.origin;
             }
         }
     }

@@ -20,9 +20,19 @@ def _seen(spool):
     return len(spool), spool.get_contents(), list(spool)
 
 
+def _held(spool):
+    """The samples and labels of a spool's patches."""
+    return [(p.data.tolist(), p.get_array("x")) for p in spool]
+
+
 def _third(k):
     """A second coordinate, of which each value marks every third sample."""
     return k % 3
+
+
+def _flagged(k):
+    """A second coordinate that marks 36 samples of each 40."""
+    return (k % 40 > 3) * 1
 
 
 def _clock(dc, first, count, rate, rider=None):
@@ -66,6 +76,48 @@ class TestRoundedSteps:
 
         both(run)
 
+    @pytest.mark.parametrize("rate", [60, 300, 3000])
+    @pytest.mark.parametrize("merged", [False, True])
+    def test_a_cut_of_what_a_flag_kept(self, rate, merged):
+        """A stretch that two files hold keeps its labels to the last sample."""
+
+        def run(dc):
+            parts = [_clock(dc, 30 * k, 30, rate, _flagged) for k in range(2)]
+            kept = dc.spool(parts).select(r=(1, 1))
+            kept = kept.chunk(x=None) if merged else kept
+            return _seen(kept.cut(x=_ticks(rate, (6, 40))))
+
+        both(run)
+
+    @pytest.mark.parametrize("rate", [1000, 1024, 44_100])
+    @pytest.mark.parametrize("then", ["cut", "merge", "windows"])
+    def test_plans_of_every_third_sample(self, rate, then):
+        """Pieces of what a rider left meet where its samples do."""
+
+        def run(dc):
+            parts = [_clock(dc, 15 * k, 15, rate, _third) for k in range(2)]
+            cut = dc.spool(parts).select(r=(0, 0)).cut(x=_ticks(rate, (6, 24)))
+            again = _ticks(rate, (9, 21))
+            return _held(
+                {
+                    "cut": lambda: cut.cut(x=again),
+                    "merge": lambda: cut.chunk(x=None),
+                    "windows": lambda: cut.select(x=again),
+                }[then]()
+            )
+
+        both(run)
+
+    @pytest.mark.parametrize("rate", [3, 300, 1000, 44_100])
+    def test_a_merge_of_windows(self, rate):
+        """So do windows of them, one plan upon another."""
+
+        def run(dc):
+            left = dc.spool(_clock(dc, 0, 30, rate, _third)).select(r=(0, 0))
+            return _held(left.chunk(x=10 / rate, keep_partial=True).chunk(x=None))
+
+        both(run)
+
     @pytest.mark.parametrize("dtype", ["float32", "float64"])
     def test_windows_of_a_chunked_cut(self, dtype):
         """A plan states a window's ends a little past its labels."""
@@ -106,6 +158,17 @@ class TestSamplesARiderLeft:
             left = dc.spool(parts).chunk(x=0.011, keep_partial=True).select(r=(0, 0))
             within = tuple(_ticks(1000, (8, 40))[0])
             return _seen(left.chunk(x=None).select(x=within).chunk(x=None))
+
+        both(run)
+
+    @pytest.mark.parametrize("rate", [3, 300, 1024, 44_100])
+    def test_chunks_as_long_as_its_runs(self, rate):
+        """Two of three samples left, which a chunk of two samples holds."""
+
+        def run(dc):
+            left = dc.spool(_clock(dc, 25, 36, rate, _third)).select(r=(1, 2))
+            within = left.chunk(x=None).select(x=_ticks(rate, (31, 42)))
+            return _held(within.chunk(x=2 / rate))
 
         both(run)
 

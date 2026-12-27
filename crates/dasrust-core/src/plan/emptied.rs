@@ -59,13 +59,8 @@ pub fn stepless<'a>(rel: &Relation, names: &[&'a str]) -> Vec<(usize, &'a str)> 
 /// Whether a trimmed row's envelope, narrower than two steps, holds no
 /// label of the lattice its step lays from `origin` (`_holds_no_sample`).
 fn holds_none(rel: &Relation, col: &CoordCol, i: usize, origin: &Origin) -> bool {
-    let def = rel.defs.get(col.def.value(i));
-    let base = match origin {
-        Origin::Source => &def.min,
-        Origin::Label(first) => &Some(first.clone()),
-        Origin::Unplaced => &None,
-    };
-    match (&col.lo, &col.hi, &col.step, base) {
+    let (base, grid) = origin.counted(rel.defs.get(col.def.value(i)));
+    match (&col.lo, &col.hi, &col.step, &base) {
         (Bounds::Ticks(lo), Bounds::Ticks(hi), Bounds::Ticks(step), Some(Bound::Ticks(base))) => {
             if !(lo.is_valid(i) && hi.is_valid(i) && step.is_valid(i)) {
                 return false;
@@ -75,7 +70,7 @@ fn holds_none(rel: &Relation, col: &CoordCol, i: usize, origin: &Origin) -> bool
                 return false; // an envelope two steps wide holds a sample
             }
             let (mut stride, mut den, mut phase) = (width as i64, 1, 0);
-            if let Some(g) = def.grid().filter(|g| g.den > 1) {
+            if let Some(g) = grid.filter(|g| g.den > 1) {
                 stride = g.num.abs();
                 den = g.den;
                 phase = g.first_phase();
@@ -123,7 +118,7 @@ mod tests {
         let mut rel = numeric(&[(1, 0, &rows[0]), (2, 1, &rows[1])]);
         rel.rows.modified = BooleanArray::from(vec![true; 2]);
         rel.coords[0].dtype = strings([Some("float32"); 2]);
-        let origins = vec![Origin::Label(Bound::Num(0.0)); 2];
+        let origins = vec![Origin::Label(Bound::Num(0.0), None); 2];
         assert_eq!(kept(&rel, Some(("x", &origins)), &[]), [true, false]);
         // where the lattice is not known a row is kept
         let origins = vec![Origin::Unplaced; 2];

@@ -34,9 +34,21 @@ pub enum Origin {
     Unplaced,
     /// Its source's first label: its definition's untrimmed minimum.
     Source,
-    /// A label in the row's own units: the first of the segment a plan
-    /// cut it from.
-    Label(Bound),
+    /// A label in the row's own units, the first of the segment a plan
+    /// cut it from, and the exact grid counted from it.
+    Label(Bound, Option<Terms>),
+}
+
+impl Origin {
+    /// The first label it counts a row's samples from, and the exact grid
+    /// from there, by the row's definition.
+    pub fn counted(&self, def: &Def) -> (Option<Bound>, Option<Terms>) {
+        match self {
+            Origin::Unplaced => (None, None),
+            Origin::Source => (def.min.clone(), def.grid()),
+            Origin::Label(first, grid) => (Some(first.clone()), *grid),
+        }
+    }
 }
 
 /// One row's envelope as the frame shows it.
@@ -348,7 +360,8 @@ pub fn prepared(
 
 /// Each row's samples counted from where `origins` says: its source's
 /// first label, in the row's units where a plan restated it in others
-/// (`_in_row_units`); a label of its own; or nowhere.
+/// (`_in_row_units`); a label of its own, on the grid the row states; or
+/// nowhere.
 fn originate(
     read: &mut Read,
     rows: &[usize],
@@ -359,7 +372,7 @@ fn originate(
     for &i in rows {
         match &origins[i] {
             Origin::Unplaced => read.source_lo[i] = None,
-            Origin::Label(b) => read.source_lo[i] = labelled(b),
+            Origin::Label(b, _) => read.source_lo[i] = labelled(b),
             // only numbers are spelled per unit
             Origin::Source if read.family == Some(Family::Num) => {
                 if let (Some(from), Some(to)) = (&read.source_units[i], &read.units[i])
@@ -706,7 +719,7 @@ pub fn items(
                 pos: i,
                 env: own,
                 own,
-                source: first(def, run).as_ref().and_then(labelled),
+                source: origin(def, run).counted(def).0.as_ref().and_then(labelled),
                 modified: trimmed || modified,
                 segment: true,
             });
@@ -733,13 +746,14 @@ pub fn segments<'a>(
     def.runs.iter().filter_map(inside)
 }
 
-/// The label a segment's samples count from, its run's first: none where
-/// the run's step is rounded off its spacing, unless the run is the whole
-/// coordinate, whose grid its definition states.
-pub fn first(def: &Def, run: &RunRow) -> Option<Bound> {
-    let whole = def.run_count.unwrap_or(1) == 1;
-    let stated = whole && def.grid().is_some_and(|g| g.den > 1);
-    run.min.clone().filter(|_| stated || run.exact())
+/// Where a segment's samples count from, its run's first label on the grid
+/// its definition states: nowhere where the run's step is rounded off its
+/// spacing, unless the run is the whole coordinate, whose grid that is.
+pub fn origin(def: &Def, run: &RunRow) -> Origin {
+    let (whole, grid) = (def.run_count.unwrap_or(1) == 1, def.grid());
+    let stated = whole && grid.is_some_and(|g| g.den > 1);
+    let first = run.min.clone().filter(|_| stated || run.exact());
+    first.map_or(Origin::Unplaced, |x| Origin::Label(x, grid))
 }
 
 /// The envelope of labels from one bound to another, `step` apart.

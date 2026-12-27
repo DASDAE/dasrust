@@ -909,6 +909,26 @@ class TestPlanAccidents:
         assert merged(dasrust) == [(6, 4)] * len(channels)
         assert merged(dascore) == ([(6, 8), (6, 4)] if beside else [(6, 4)] * 2)
 
+    def test_one_sample_of_what_a_flag_kept(self):
+        """
+        A range of one sample, planned again: dascore counts the stretch's
+        labels from its own first, by the file's fraction of a tick.
+        """
+        start = np.datetime64("2024-01-01", "ns")
+
+        def found(dc):
+            time = dc.get_coord(start=start, step=Fraction(1, 300), shape=(30,))
+            flag = np.arange(30) > 3
+            coords = {"time": time, "flag": ("time", flag * 1)}
+            patch = dc.Patch(np.arange(30), coords=coords, dims=("time",))
+            kept = dc.spool(patch).select(flag=(1, 1)).chunk(time=None)
+            labels = enumerate(time.values[flag], start=4)
+            ranges = {k: kept.select(time=(x, x)) for k, x in labels}
+            return [k for k, one in ranges.items() if len(one.chunk(time=None))]
+
+        assert found(dasrust) == list(range(4, 30))
+        assert found(dascore) == [k for k in range(4, 30) if k % 3]
+
 
 class TestPlanSamples:
     """A plan row's sample range restated on its untrimmed coordinate."""

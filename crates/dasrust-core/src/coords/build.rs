@@ -862,6 +862,12 @@ fn labels_to_runs(store: &Arc<Store>, values: &Column) -> Result<Vec<Run>> {
     // computed once
     let mut last = None;
     for grid in grids {
+        if !dtype.is_float() {
+            if grid_holds(&grid, values, dtype) {
+                return Ok(vec![grid]);
+            }
+            continue;
+        }
         let labels = grid_labels(&grid, n, dtype);
         if holds(&grid, labels.as_ref(), values, dtype) {
             return Ok(vec![grid]);
@@ -985,10 +991,22 @@ pub fn too_many_segments(count: usize, limit: usize) -> bool {
     true
 }
 
-/// Whether a grid restates these labels exactly (`_grid_holds`).
+/// Whether a grid restates these labels exactly (`_grid_holds`): the first
+/// ones tell where an uneven clock leaves it.
 pub fn grid_holds(grid: &Run, values: &Column, dtype: &DType) -> bool {
-    let labels = grid_labels(grid, values.len(), dtype);
-    holds(grid, labels.as_ref(), values, dtype)
+    let n = values.len();
+    let first = n.min(4096);
+    grid.len() == n
+        && [(0, first), (first, n)].iter().all(|&(from, to)| {
+            let at: Vec<i64> = (from as i64..to as i64).collect();
+            let labels = grid.grid_labels(&at, dtype).ok();
+            holds(
+                grid,
+                labels.as_ref(),
+                &values.window(from, 1, to - from),
+                dtype,
+            )
+        })
 }
 
 /// A grid's labels, where it has `count` of them and can compute them.
@@ -1096,11 +1114,9 @@ pub fn spacing(x: f64, width: FloatTy) -> f64 {
 fn fractional_grid(values: &Column) -> Option<ExactGrid> {
     let count = values.len();
     let scale = values.dtype().tick_scale()? as i128;
-    let wide: Vec<i128> = values
-        .nums()
-        .map(|x| x.cast(NumTy::I64).int_value().unwrap_or(0))
-        .collect();
-    let (first, span) = (wide[0], wide[count - 1] - wide[0]);
+    let tick = |x: Num| x.cast(NumTy::I64).int_value().unwrap_or(0);
+    let first = tick(values.get(0));
+    let span = tick(values.get(count - 1)) - first;
     let steps = count as i128 - 1;
     if span % steps == 0 || first.abs() + span.abs() >= 1 << 63 {
         return None; // a span the count divides admits only a whole-tick grid
@@ -1108,7 +1124,16 @@ fn fractional_grid(values: &Column) -> Option<ExactGrid> {
     if Frac::new(span, steps).abs() < Frac::int(100) {
         return None;
     }
-    let ticks: Vec<i128> = wide.iter().map(|x| x - first).collect();
+    // Over the whole length a step moves the last label by at most a tick, and
+    // holds each label within one: none is two ticks off the straight line.
+    let mut ticks = vec![];
+    for (k, x) in values.nums().enumerate() {
+        let t = tick(x) - first;
+        if (t * steps - k as i128 * span).abs() >= 2 * steps {
+            return None;
+        }
+        ticks.push(t);
+    }
     let (mut low, mut high) = (Frac::new(span - 1, steps), Frac::new(span + 1, steps));
     // A step q holds every label t_k when max(t_k - kq) - min(t_k - kq) < 1;
     // the label pair the simplest q breaks most moves a bound past it.
@@ -1358,6 +1383,36 @@ mod tests {
         // a whole-tick span is never fractional, nor a step under 100 ticks
         assert!(fractional_grid(&ints(&[0, 100, 200])).is_none());
         assert!(fractional_grid(&ints(&[0, 3, 7, 10])).is_none());
+    }
+
+    #[test]
+    fn a_moved_label_leaves_the_grid_brute_force_finds() {
+        for by in -3..=3 {
+            for at in [1, 3, 6] {
+                let mut labels: Vec<i64> = (0..8).map(|k| k * 700 / 3).collect();
+                labels[at] += by;
+                let found = fractional_grid(&ints(&labels)).map(|g| g.step_ticks());
+                assert_eq!(found, brute(&labels), "label {at} moved by {by}");
+            }
+        }
+    }
+
+    #[test]
+    fn labels_that_leave_and_meet_a_grid_stay_as_they_are() {
+        // off the first step's grid at the end, or between the ends alone
+        for labels in [&[0, 10, 20, 31][..], &[0, 10, 21, 30], &[0, -10, -19, -30]] {
+            let labels = ints(labels);
+            let out = exact_coord(&store(labels.clone()), &labels, None, None, 256).unwrap();
+            assert!(matches!(out.runs(), [Run::Labels(_)]));
+        }
+        // past the labels looked at first
+        for by in [0, 1] {
+            let mut late: Vec<i64> = (0..10_000).map(|k| k * 10).collect();
+            late[9_000] += by;
+            let labels = ints(&late);
+            let out = exact_coord(&store(labels.clone()), &labels, None, None, 256).unwrap();
+            assert_eq!(matches!(out.runs(), [Run::Exact(_)]), by == 0);
+        }
     }
 
     #[test]

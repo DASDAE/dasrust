@@ -98,3 +98,111 @@ class TestSnappedIntegers:
 
         rows, (patch,) = both(selected).value
         assert rows["x_min"].tolist() == [patch.get_coord("x").min()]
+
+
+class TestMergedContents:
+    """The contents of merged patches state their coordinates and attrs."""
+
+    @pytest.mark.parametrize("depths", [((0, 1, 2), (5, 6, 7)), ((0, 1, 4), (0, 2, 4))])
+    def test_a_dropped_rider(self, spool_of, depths):
+        """A rider that differs and is dropped leaves no column."""
+
+        def merged(dc):
+            patches = [
+                dascore.Patch(
+                    np.zeros((2, 3)),
+                    coords={
+                        "x": np.arange(2.0) + 2 * k,
+                        "y": np.arange(3.0),
+                        "depth": ("y", np.array(depth, dtype=float)),
+                    },
+                    dims=("x", "y"),
+                )
+                for k, depth in enumerate(depths)
+            ]
+            return spool_of(dc, patches).chunk(x=None, conflict="drop").get_contents()
+
+        assert not [x for x in both(merged).value if x.startswith("depth")]
+
+    def test_a_duration_attr(self, spool_of):
+        """A duration that the patches share is stated, and selects."""
+        span = np.timedelta64(1500, "ms")
+
+        def merged(dc):
+            patches = [
+                _line(dascore, np.arange(3.0) + 3 * k).update_attrs(span=span)
+                for k in range(2)
+            ]
+            out = spool_of(dc, patches).chunk(x=None)
+            return *_seen(out), len(out.select(span=span))
+
+        rows, _, found = both(merged).value
+        assert rows["span"].tolist() == [span] and found == 1
+
+    @pytest.mark.parametrize("plan", ["chunk", "concatenate"])
+    @pytest.mark.parametrize("turned", [False, True])
+    def test_a_merge_of_a_selected_merge(self, spool_of, plan, turned):
+        """A rider that a selection cut is stated after a second merge."""
+
+        def merged(dc):
+            x = np.arange(12.0)[::-1] if turned else np.arange(12.0)
+            patches = [_line(dascore, q, r=q * 2 - 14) for q in (x[:7], x[7:])]
+            spool = getattr(spool_of(dc, patches), plan)(x=None)
+            return _seen(spool.select(x=(4, 9)).chunk(x=None))
+
+        rows, _ = both(merged).value
+        assert rows[["r_min", "r_max"]].to_numpy().tolist() == [[-6, 4]]
+
+
+class TestAfterAFill:
+    """Coordinates cut after a fill are read where it filled nothing."""
+
+    @pytest.mark.parametrize("gap", [0, 2])
+    @pytest.mark.parametrize(
+        "cut",
+        [
+            lambda x: x.cut(x=[[1, 6]]),
+            lambda x: x.chunk(x=4),
+            lambda x: x.select(x=(1, 6)),
+        ],
+        ids=["cut", "chunk", "select"],
+    )
+    def test_load_coords(self, spool_of, cut, gap):
+        """A rider is known once read, but where samples were filled."""
+
+        def loaded(dc):
+            patches = [
+                _line(dascore, np.arange(5.0), depth=[0, 1, 1.5, 3, 4]),
+                _line(dascore, np.arange(5.0, 9) + gap, depth=[5, 6, 6.5, 8]),
+            ]
+            out = cut(spool_of(dc, patches).fill_gaps(x=None)).load_coords()
+            return out.unresolved_coords, out.get_contents(), list(out)
+
+        assert both(loaded).value[0] == (("depth",) if gap else ())
+
+    @pytest.mark.parametrize("gap", [0, 2])
+    @pytest.mark.parametrize("riders", [float, str])
+    def test_a_patch_of_one_sample(self, spool_of, riders, gap):
+        """One sample counts as held, so the rows state riders as loaded."""
+
+        def filled(dc):
+            patches = [
+                _line(dascore, np.arange(1.0), depth=np.array([3]).astype(riders)),
+                _line(
+                    dascore,
+                    np.arange(1.0, 5) + gap,
+                    depth=np.array([4, 5, 7, 8]).astype(riders),
+                ),
+            ]
+            return _seen(spool_of(dc, patches).fill_gaps(x=None))
+
+        if riders is str and not gap:
+            # dascore's rows leave out the text that the patch holds
+            rows, (patch,) = filled(dasrust)
+        else:
+            rows, (patch,) = both(filled).value
+        held = "depth" in patch.coords.coord_map
+        assert held == ("depth_min" in rows) == (riders is float or not gap)
+        if held:
+            ends = rows[["depth_min", "depth_max"]].iloc[0].tolist()
+            assert ends == [riders(3), riders(8)]

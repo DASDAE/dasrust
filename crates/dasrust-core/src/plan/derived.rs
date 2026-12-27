@@ -744,7 +744,9 @@ fn fill_held(plan: &Plan) -> Vec<(f64, f64)> {
         let step = m.step.as_ref().map_or(f64::NAN, |s| num(s).abs());
         let width = span(&low, &high);
         if width >= 0.0 {
-            out[j].0 += (width / step).round_ties_even() + 1.0;
+            // one sample is held whatever its step, which it may not state
+            let steps = if width == 0.0 { 0.0 } else { width / step };
+            out[j].0 += steps.round_ties_even() + 1.0;
         }
     }
     out

@@ -721,7 +721,7 @@ Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_a_range_in_units
 
 ### A span on uneven dates is refused as the spool is counted
 
-A span on dates needs `relative=True`; `select(time=(np.timedelta64(2, "s"), None))` without it raises `TypeError` as the spool is read, in both. dascore's `len` finds it too where the dates are evenly sampled, and gives 0 where they are not. dasrust's `len` raises for either.
+A span on dates needs `relative=True`; `select(time=(np.timedelta64(2, "s"), None))` without it raises `TypeError` as the spool is read, in both. dascore's `len` finds it too where the index states the dates' step or their runs, and gives 0 for dates in no step, as 0, 2, 5 and 9 s. dasrust's `len` raises for all.
 
 Test: `tests/core/test_deviations.py::TestSpoolSelection::test_a_span_on_uneven_dates`.
 
@@ -847,7 +847,7 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_reversed_relativ
 
 ### Overlapping patches joined twice are chunked without the overlap
 
-Of patches labelled 0 to 3 and 2 to 5, `select(time=(1, 5))`, two calls of `concatenate(time=None)` and `chunk(time=None)` give the labels 1, 2, 3, 2, 3, 4, 5 in dascore; after one `concatenate`, or without the range, 1 to 5 once each. dasrust leaves out what both patches hold in every case.
+Of patches labelled 0 to 3 and 2 to 5, `select(time=(1, 5))`, two calls of `concatenate(time=None)` and `chunk(time=None)` give the labels 1, 2, 3, 2, 3, 4, 5 in dascore; after one `concatenate` 1 to 5 once each, and without the range 0 to 5. dasrust leaves out what both patches hold in every case.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_patches_joined_twice`.
 

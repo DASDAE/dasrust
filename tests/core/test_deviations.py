@@ -946,12 +946,12 @@ class TestPlanAccidents:
         after a range and two concatenations.
         """
 
-        def joined(dc, times):
+        def joined(dc, times, ends=(1, 5)):
             patches = [
                 dc.Patch(np.arange(4) + k, {"time": np.arange(4) + k}, ("time",))
                 for k in (0, 2)
             ]
-            spool = dc.spool(patches).select(time=(1, 5))
+            spool = dc.spool(patches).select(time=ends)
             for _ in range(times):
                 spool = spool.concatenate(time=None)
             (patch,) = spool.chunk(time=None)
@@ -959,6 +959,7 @@ class TestPlanAccidents:
 
         assert both(joined, 1).value == joined(dasrust, 2) == [1, 2, 3, 4, 5]
         assert joined(dascore, 2) == [1, 2, 3, 2, 3, 4, 5]
+        assert both(joined, 2, (None, None)).value == list(range(6))
 
     def test_a_relative_range_to_the_last_integer(self):
         """Dascore passes the last int64 where it cuts a concatenation."""

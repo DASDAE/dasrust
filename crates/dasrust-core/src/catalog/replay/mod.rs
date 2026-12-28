@@ -99,7 +99,22 @@ impl Selection {
         self.samples || self.coords.iter().any(|(_, s)| matches!(s, Sel::Opaque))
     }
 
-    /// Its coordinates at the positions `at`, still selected in one call.
+    /// The positions of its coordinates in the calls it is made of where it is
+    /// taken apart: each its own, but where they count samples those lying
+    /// along the same dimensions one, which is refused.
+    pub fn calls(&self, along: impl Fn(&str) -> HashSet<String>) -> Vec<Vec<usize>> {
+        let mut out: Vec<Vec<usize>> = vec![];
+        for (k, (name, _)) in self.coords.iter().enumerate() {
+            let on = |at: &&mut Vec<usize>| along(&self.coords[at[0]].0) == along(name);
+            match out.iter_mut().filter(|_| self.samples).find(on) {
+                Some(at) => at.push(k),
+                None => out.push(vec![k]),
+            }
+        }
+        out
+    }
+
+    /// Its coordinates at the positions `at`, selected in one call.
     pub fn only(&self, at: &[usize]) -> Selection {
         Selection {
             coords: at.iter().map(|&k| self.coords[k].clone()).collect(),

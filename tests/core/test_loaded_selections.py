@@ -80,8 +80,8 @@ def _check(spool_of, patches, *steps):
 
 
 def _check_loaded(spool_of, patches, *steps):
-    """dasrust gives what it does where the patches are loaded before each step;
-    dascore does not.
+    """Results are what they are where the patches are loaded before each step,
+    which dascore's are not.
     """
     spool = spool_of(dasrust, patches)
     loaded = dasrust.spool(patches)
@@ -307,3 +307,15 @@ class TestSingleValues:
             return list(spool.chunk(time=None))
 
         assert "depth_min" in str(both(run).error)
+
+    def test_beside_an_emptied_patch(self, spool_of):
+        """A range on a patch that a flag emptied, and one on its stations in
+        the same call, leave the other patch as it is.
+        """
+        patches = [
+            _flagged(_patch(dasrust, 4 * k, ["A", "B"], rank=[1, 2]), flag)
+            for k, flag in enumerate(([1, 0, 0, 0], [1, 1, 1, 1]))
+        ]
+        spool = spool_of(dasrust, patches).select(time=(2, 9), good=(1, 1))
+        spool = spool.select(time=(0, 8), rank=(1, 1)).load_coords()
+        assert [x.get_array("time").tolist() for x in spool if x.size] == [[4, 5, 6, 7]]

@@ -208,7 +208,7 @@ pub fn load<'py>(
         (false, Some(s)) => sliced(py, planned, output, s)?,
         _ => none(py),
     };
-    let mut keep = None;
+    let (mut keep, mut single) = (None, false);
     if let Some(window) = trim.map(|t| t.get_item(dim)).transpose()?.flatten() {
         // other policies settle attrs over every member
         if planned
@@ -216,7 +216,8 @@ pub fn load<'py>(
             .as_ref()
             .is_some_and(|m| m.conflict == Conflict::Raise)
         {
-            keep = Some(reached(py, planned, output, &window)?);
+            keep = reached(py, planned, output, &window)?;
+            single = keep.is_none();
         }
         if !grid.is_none() {
             let window = PyTuple::new(py, window.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
@@ -224,8 +225,8 @@ pub fn load<'py>(
         }
     }
     // a sample read beside a window inside a gap is no sample of it, so it
-    // is placed by position, not relabelled
-    let one = !grid.is_none() && grid.len()? == 1;
+    // is placed by position, not relabelled; not where all are read
+    let one = !single && !grid.is_none() && grid.len()? == 1;
     let backend = super::backend::lazy_reader(py)?;
     let mut learned = vec![];
     let indexed = match backend.filter(|_| keep.as_ref().is_none_or(|k| k.iter().all(|x| *x))) {
@@ -281,13 +282,14 @@ pub fn grid<'py>(
 }
 
 /// Which members of output `output` lie within half a step of `window`,
-/// or, where none does, the nearest (`planned.reached`).
+/// or, where none does, the nearest (`planned.reached`); None for all, where
+/// no member states a step.
 fn reached<'py>(
     py: Python<'py>,
     planned: &Planned,
     output: usize,
     window: &Bound<'py, PyAny>,
-) -> PyResult<Vec<bool>> {
+) -> PyResult<Option<Vec<bool>>> {
     let plan = &planned.plan;
     let members = &plan.members[output];
     let mut ends = vec![];
@@ -328,19 +330,16 @@ fn reached<'py>(
             }
         }
     }
-    // members of one sample each state no step, but the grid they lie on does
-    if half.is_none() {
-        let time = plan.time(&members[0]).is_some();
-        let step = plan.stretches[output].as_ref().and_then(|s| s.step(time));
-        half = step.map(|b| value_of(py, &b, Some(false))).transpose()?;
-    }
+    // members of one sample each state no step: only all of them are known to
+    // lie on the stretch's grid
+    let Some(half) = half else {
+        return Ok(None);
+    };
     let mut keep = vec![false; ends.len()];
-    if let Some(half) = half {
-        let half = half.call_method1("__truediv__", (2,))?;
-        let (low, high) = (start.sub(&half)?, stop.add(&half)?);
-        for (kept, (lo, hi, _)) in keep.iter_mut().zip(&ends) {
-            *kept = hi.ge(&low)? && lo.le(&high)?;
-        }
+    let half = half.call_method1("__truediv__", (2,))?;
+    let (low, high) = (start.sub(&half)?, stop.add(&half)?);
+    for (kept, (lo, hi, _)) in keep.iter_mut().zip(&ends) {
+        *kept = hi.ge(&low)? && lo.le(&high)?;
     }
     if !keep.iter().any(|&x| x) {
         let gap = |lo: &Bound<'py, PyAny>| lo.sub(&start)?.call_method0("__abs__");
@@ -355,5 +354,5 @@ fn reached<'py>(
             })?;
         keep = gaps.iter().map(|g| g.eq(&least)).collect::<PyResult<_>>()?;
     }
-    Ok(keep)
+    Ok(Some(keep))
 }

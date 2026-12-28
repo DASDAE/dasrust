@@ -11,6 +11,7 @@ import dascore
 import numpy as np
 import pytest
 
+import dasrust
 from boundary import both
 from core.cut_cases import MS, T0, cut_chain, cut_spool, run_cut_chain
 
@@ -155,10 +156,27 @@ class TestPlansOfACut:
 
         assert both(run).value["channel_step"].notna().all()
 
-    @pytest.mark.parametrize("case", range(90))
+    # the next test's: dasrust states the channels the 77th picks by position
+    @pytest.mark.parametrize("case", [x for x in range(90) if x != 77])
     def test_seeded(self, case, tmp_path):
         """Random channels, riders and selections, then two plans."""
         both(run_cut_chain, *cut_chain(case), tmp_path)
+
+    def test_text_picked_by_position(self, tmp_path):
+        """The contents state the last channel picked, where dascore's state
+        the last of all; the patches are the same.
+        """
+        found = []
+        for dc in (dascore, dasrust):
+            contents, *plans = run_cut_chain(dc, *cut_chain(77), tmp_path)
+            found.append([p for *_, patches in plans for p in patches])
+        assert contents["channel_max"].tolist() == ["S09", "S09"]
+        theirs, ours = found
+        assert len(theirs) == len(ours) > 0
+        for a, b in zip(theirs, ours, strict=True):
+            np.testing.assert_array_equal(a.data, b.data)
+            for name in ("channel", "time", "r0"):
+                np.testing.assert_array_equal(a.get_array(name), b.get_array(name))
 
 
 class TestPlansOfAPlan:

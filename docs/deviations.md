@@ -710,9 +710,9 @@ Test: `tests/core/test_deviations.py::TestSpoolSelection::test_times_stay_times_
 
 ### `load_coords` keeps the gaps and the refusals of a selection
 
-`Spool.load_coords` gives what the loaded patches give in three cases where dascore does not. Beside a coordinate that lies along two dimensions, the gap that a selection leaves in either is kept, where dascore joins across it. Stations picked by position after a first `load_coords` are told apart by their labels, where dascore's next merge raises `AssertionError`. Two coordinates of one dimension selected by samples in one call are refused, where dascore selects by one after the other once `load_coords` follows.
+`Spool.load_coords` gives what the loaded patches give in three cases where dascore does not. Beside a coordinate that lies along two dimensions, the gap that a selection leaves in either is kept, where dascore joins across it. Stations picked by position after a first `load_coords` are told apart by their labels, where dascore's next merge raises `AssertionError`, and the contents state the first and last picked, where dascore's may state those of all. Two coordinates of one dimension selected by samples in one call are refused, where dascore selects by one after the other once `load_coords` follows.
 
-Tests: `tests/core/test_loaded_selections.py::TestGaps::test_beside_a_coordinate_of_both_dimensions`, `TestPositions`.
+Tests: `tests/core/test_loaded_selections.py::TestGaps::test_beside_a_coordinate_of_both_dimensions`, `TestPositions`, `tests/core/test_cut_coords.py::TestPlansOfACut::test_text_picked_by_position`.
 
 ### `unselect` of a spool that windows emptied takes any name
 
@@ -740,9 +740,9 @@ dascore's `Spool.fill_gaps` of a spool `fill_gaps` already made (`spool.fill_gap
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_of_a_fill`.
 
-### A range on a fill of single samples reads them or is refused
+### A range on a fill of single samples gives what was recorded
 
-A fill of patches of one sample each (`chunk(x=step, keep_partial=True).fill_gaps(...)`), cut in windows, and then a range: the single samples state no step, and dascore takes only the one nearest to the range's start as recorded, so others inside it come back as NaN. dasrust finds them by the step of the grid they lie on. Where their labels are too uneven to be put back on a grid, it raises `CoordError`, as `Patch.fill_gaps` does.
+A fill of patches of one sample each (`chunk(x=step, keep_partial=True).fill_gaps(...)`), cut in windows, and then a range: the single samples state no step, and dascore takes only the one nearest to the range's start as recorded, so others inside it come back as NaN. dasrust reads all of the window's members there. Where rounded labels leave those no grid, it raises `CoordError`, as `Patch.fill_gaps` does.
 
 Tests: `tests/core/test_fill_gaps.py::TestSingleSamples`.
 

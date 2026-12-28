@@ -95,23 +95,30 @@ impl Residuals {
 
     /// These selections without those by label.
     pub fn unlabelled(&self) -> Residuals {
-        self.kept(|_, sel| !matches!(sel, Sel::Labels))
-    }
-
-    /// Those of the coordinates `keep` names, those of a call still in one.
-    pub fn only(&self, keep: impl Fn(&str) -> bool) -> Residuals {
-        self.kept(|name, _| keep(name))
-    }
-
-    /// Those of the coordinates `keep` is true of; no call left without any.
-    fn kept(&self, keep: impl Fn(&str, &Sel) -> bool) -> Residuals {
         let kept = self.iter().filter_map(|(s, given)| {
-            let held = |k: &usize| keep(&s.coords[*k].0, &s.coords[*k].1);
-            let at: Vec<usize> = (0..s.coords.len()).filter(held).collect();
+            let ranges = |k: &usize| !matches!(s.coords[*k].1, Sel::Labels);
+            let at: Vec<usize> = (0..s.coords.len()).filter(ranges).collect();
             let given = at.iter().map(|&k| given[k].clone()).collect();
             (!at.is_empty()).then(|| (s.only(&at), given))
         });
         Residuals::new(kept.collect())
+    }
+
+    /// Those of the coordinates `keep` names, taken apart as
+    /// `Selection::calls` does by the dimensions each lies `along`.
+    pub fn apart(
+        &self,
+        along: impl Fn(&str) -> HashSet<String>,
+        keep: impl Fn(&str) -> bool,
+    ) -> Residuals {
+        let each = self.iter().flat_map(|(s, given)| {
+            let one = |at: Vec<usize>| {
+                let given = at.iter().map(|&k| given[k].clone()).collect();
+                (s.only(&at), given)
+            };
+            s.calls(&along).into_iter().map(one).collect::<Vec<_>>()
+        });
+        Residuals::new(each.filter(|(s, _)| keep(&s.coords[0].0)).collect())
     }
 
     /// Whether a selection is by samples or relative, which resolves
@@ -242,17 +249,20 @@ mod tests {
     }
 
     #[test]
-    fn coordinates_picked_keep_their_values_and_their_call() {
-        let both = one(&[("time", true, true), ("x", false, false)], false, false);
-        let every = Residuals::new(vec![both, one(&[("time", true, true)], true, false)]);
-        let names = |r: &Residuals| r.names().map(String::from).collect::<Vec<_>>();
-        let all = every.only(|_| true);
-        assert_eq!((all.len(), names(&all)), (2, names(&every)));
-        let times = every.only(|name| name == "time");
-        assert_eq!(names(&times), ["time", "time"]);
+    fn coordinates_taken_apart_keep_their_values() {
+        let both = |samples| one(&[("time", true, true), ("x", false, false)], samples, false);
+        let every = Residuals::new(vec![both(false), both(true)]);
+        let own = |name: &str| HashSet::from([name.to_string()]);
+        assert_eq!(every.apart(own, |_| true).len(), 4);
+        let times = every.apart(own, |name| name == "time");
+        assert_eq!(times.names().collect::<Vec<_>>(), ["time", "time"]);
         assert!(!times.log()[0].samples && times.log()[1].samples);
-        let x = every.only(|name| name == "x");
-        assert!(x.len() == 1 && !x.iter().next().unwrap().1[0].plain);
+        let x = every.apart(own, |name| name == "x");
+        assert!(!x.iter().next().unwrap().1[0].plain);
+        // samples of one dimension stay in the call that is refused
+        let shared = every.apart(|_| own("time"), |_| true);
+        let sizes: Vec<usize> = shared.iter().map(|(_, given)| given.len()).collect();
+        assert_eq!(sizes, [1, 1, 2]);
     }
 
     #[test]

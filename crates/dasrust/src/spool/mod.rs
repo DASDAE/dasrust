@@ -684,14 +684,14 @@ impl Spool {
         let read = dimensions(rows, &names, &spec.log);
         let (mut first, mut later): (Taken, Taken) = Default::default();
         for (selection, step) in spec.log.iter().zip(&self.0.steps) {
-            let waits = |k: &usize| dims_of(rows, &selection.coords[*k].0).is_disjoint(&read);
-            let (after, before): (Vec<usize>, Vec<usize>) =
-                (0..selection.coords.len()).partition(waits);
-            for (at, to) in [(before, &mut first), (after, &mut later)] {
-                if !at.is_empty() {
-                    to.0.push(selection.only(&at));
-                    to.1.push(step.only(&at));
-                }
+            for at in selection.calls(|name| dims_of(rows, name)) {
+                let name = &selection.coords[at[0]].0;
+                let to = match dims_of(rows, name).is_disjoint(&read) {
+                    true => &mut later,
+                    false => &mut first,
+                };
+                to.0.push(selection.only(&at));
+                to.1.push(step.only(&at));
             }
         }
         if later.0.is_empty() {

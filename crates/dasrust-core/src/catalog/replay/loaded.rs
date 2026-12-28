@@ -63,7 +63,7 @@ pub fn dims_of(rel: &Relation, name: &str) -> HashSet<String> {
 /// may be cut, of which every coordinate a cut changed is among them. A
 /// dimension is read where labels may cut it, and under an unknown coordinate
 /// where a selection of another one may leave gaps in it, where one of its own
-/// counted samples, or where the row does not identify it.
+/// picked labels of text by position, or where the row does not identify it.
 pub fn wanted(rel: &Relation, names: &[Arc<str>], log: &[Selection]) -> (Read, Cut) {
     let selected: BTreeSet<&str> = log.iter().flat_map(Selection::names).collect();
     let counted: BTreeSet<&str> = (log.iter().filter(|s| s.samples))
@@ -73,6 +73,11 @@ pub fn wanted(rel: &Relation, names: &[Arc<str>], log: &[Selection]) -> (Read, C
     let identified = |i: usize, dim: &str| {
         let column = rel.coords.iter().position(|c| *c.name == *dim && c.held(i));
         column.is_some_and(|c| rel.identity(c, i).is_some())
+    };
+    // the ends a row states of text are not those of the samples picked
+    let picked = |i: usize, dim: &str| {
+        let mut held = rel.coords_named(dim).filter(|c| c.held(i));
+        counted.contains(dim) && held.any(|c| c.lo.text(i).is_some())
     };
     let mut cut: Cut = cuts(rel, log)
         .into_iter()
@@ -93,7 +98,7 @@ pub fn wanted(rel: &Relation, names: &[Arc<str>], log: &[Selection]) -> (Read, C
         for col in rel.coords_named(name) {
             for &i in lost.iter().filter(|&&i| col.held(i)) {
                 for dim in text_at(&col.dims, i).split(',') {
-                    let alone = selected.iter().all(|x| *x == dim) && !counted.contains(dim);
+                    let alone = selected.iter().all(|x| *x == dim) && !picked(i, dim);
                     if rel.has_dim(i, dim) && !(alone && identified(i, dim)) {
                         cut.entry(dim.to_string()).or_default().insert(i);
                     }

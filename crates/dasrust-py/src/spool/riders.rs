@@ -99,15 +99,13 @@ fn beside(
     let first = |name: &str| !dims_of(rows, name).is_disjoint(&read);
     let later = |name: &str| !first(name);
     let part = |keep: &dyn Fn(&str) -> bool| -> Taken {
-        // coordinates of one dimension selected in one call stay in one,
-        // which refuses them where they count samples
-        let kept = |s: &Selection| {
-            let at: Vec<usize> = (0..s.coords.len())
-                .filter(|&k| keep(&s.coords[k].0))
-                .collect();
-            (!at.is_empty()).then(|| s.only(&at))
+        let along = |name: &str| dims_of(rows, name);
+        let each = |s: &Selection| {
+            let calls = s.calls(along).into_iter();
+            calls.map(|at| s.only(&at)).collect::<Vec<_>>()
         };
-        (log.iter().filter_map(kept).collect(), s.given.only(keep))
+        let each = log.iter().flat_map(each).filter(|s| keep(&s.coords[0].0));
+        (each.collect(), s.given.apart(along, keep))
     };
     let later = part(&later);
     if later.0.is_empty() {

@@ -500,36 +500,38 @@ class TestCellBounds:
 
 
 class TestSingleSamples:
-    """A fill of patches of one sample each, which state no step, reads what a
-    range asks for by the grid they lie on.
+    """A range on windows of a fill of patches of one sample each, which state
+    no step, gives the samples it gives of the loaded windows.
     """
 
     @staticmethod
-    def _filled(dc, x, one, width):
-        """Windows of a fill of the single samples of a patch along x."""
-        singles = dc.spool([_line(dc, x)]).chunk(x=one, keep_partial=True)
-        return singles.fill_gaps(x=50 * one).chunk(x=width, keep_partial=True)
+    def _asked(spool, labels):
+        """How many ranges between two labels give the loaded windows' samples,
+        and how many are refused; none gives others.
+        """
+        whole, right, refused = dasrust.spool(list(spool)), 0, 0
+        for asked in itertools.combinations_with_replacement(np.sort(labels), 2):
+            try:
+                found = _data(spool.select(x=asked))
+            except CoordError:
+                refused += 1
+                continue
+            np.testing.assert_equal(found, _data(whole.select(x=asked)))
+            right += 1
+        return right, refused
 
-    def test_a_range_reads_each_sample(self):
-        """Along falling numbers dascore gives NaN for recorded samples; a
-        range gives them, or is refused where the numbers leave no grid.
+    def test_of_falling_numbers(self):
+        """Where dascore gives NaN for recorded samples; windows whose numbers
+        leave no grid are refused.
         """
         x = np.array([22, *range(19, 7, -1), 5, 4, 3, 2, 0]) / 300
-        spool = self._filled(dasrust, x, 1 / 300, 3 / 300)
-        whole, right = dasrust.spool(list(spool)), 0
-        for first, last in itertools.combinations_with_replacement(x[::-1], 2):
-            wanted = _data(whole.select(x=(first, last)))
-            try:
-                found = _data(spool.select(x=(first, last)))
-            except CoordError:
-                continue
-            np.testing.assert_equal(found, wanted)
-            right += 1
-        assert right == 126
+        singles = dasrust.spool([_line(dasrust, x)]).chunk(x=1 / 300, keep_partial=True)
+        spool = singles.fill_gaps(x=50 / 300).chunk(x=3 / 300, keep_partial=True)
+        assert self._asked(spool, x) == (157, 14)
 
-    def test_a_range_without_a_grid_is_refused(self):
-        """Where rounded times leave no grid, the range is refused, where
-        dascore gives NaN for recorded samples.
+    def test_of_rounded_times(self):
+        """1024 Hz, uneven once rounded to nanoseconds: the windows cut where
+        that leaves no grid are refused.
         """
         x = (START + np.round(np.arange(33) * 1e9 / 1024).astype("m8[ns]"))[::-1]
         one = np.timedelta64(976562, "ns")
@@ -537,5 +539,12 @@ class TestSingleSamples:
         singles = dasrust.spool(parts).chunk(x=one, keep_partial=True)
         spool = singles.fill_gaps(x=None).chunk(x=5.5 / 1024, keep_partial=True)
         labels = np.unique(np.concatenate([p.get_array("x") for p in spool]))
-        with pytest.raises(CoordError, match="needs a grid"):
-            list(spool.select(x=(labels[20], labels[25])))
+        assert self._asked(spool, labels) == (471, 90)
+
+    def test_past_a_label(self):
+        """Ranges that end between labels, on windows with gaps."""
+        parts = [_line(dasrust, x) for x in ([0.0, 1, 2], [5.0, 6, 20, 21, 22])]
+        singles = dasrust.spool(parts).chunk(x=1.0, keep_partial=True)
+        spool = singles.fill_gaps(x=50.0).chunk(x=3.0, keep_partial=True)
+        ends = np.arange(-1, 24, 0.5)
+        assert self._asked(spool, ends) == (len(ends) * (len(ends) + 1) // 2, 0)

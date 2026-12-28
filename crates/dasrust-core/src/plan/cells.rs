@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 
+use crate::catalog::frame::coordinate_names;
 use crate::coords::lattice::Label;
 use crate::relation::{AttrValues, Relation, Texts};
 
@@ -267,7 +268,7 @@ fn text_key(texts: &mut Texts, s: Option<&str>) -> Key {
 
 /// The names of the frame's columns a group may name: `dims` (dascore
 /// plans over its frame without the source columns), each shown
-/// coordinate's envelope columns, and the attrs it frames.
+/// coordinate's envelope columns (booleans have none), and the attrs it frames.
 pub fn frame_columns(rel: &Relation, cands: &Relation) -> Vec<String> {
     let mut out = vec!["dims".to_string()];
     for name in ["time", "distance"] {
@@ -275,13 +276,11 @@ pub fn frame_columns(rel: &Relation, cands: &Relation) -> Vec<String> {
             out.push(format!("{name}{end}"));
         }
     }
-    for col in &cands.coords {
-        if (0..cands.len()).any(|i| col.held(i)) {
-            for end in ["_min", "_max", "_step"] {
-                let column = format!("{}{end}", col.name);
-                if !out.contains(&column) {
-                    out.push(column);
-                }
+    for (name, _) in coordinate_names(cands).iter().filter(|(_, stated)| *stated) {
+        for end in ["_min", "_max", "_step"] {
+            let column = format!("{name}{end}");
+            if !out.contains(&column) {
+                out.push(column);
             }
         }
     }

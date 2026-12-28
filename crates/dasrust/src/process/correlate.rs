@@ -25,7 +25,7 @@ use super::built::{built, put};
 use super::call::{Arg, Call};
 use super::grown::about_zero;
 use super::interpolate::numbers;
-use super::rate::{even, fractional};
+use super::rate::{even, fractional, turned};
 use super::spectrum::{real_again, steps, unheld};
 use super::units::{pints, with_units};
 use super::{PLACED, by_float, refused, roomy, working};
@@ -282,10 +282,11 @@ fn chosen(
         let labels = labelled(&labels.0, labels.1, MAX_INDEX_RUNS)?;
         return Ok(((0..n).collect(), labels));
     };
-    if !coord.sorted()? {
+    let falls = coord.reverse_sorted()?;
+    if !falls && !coord.sorted()? {
         let message = format!(
-            "correlate finds its sources along rising labels, and those of {dim} are not. Put \
-             the samples in that order first."
+            "correlate finds its sources along sorted labels, and those of {dim} are not. Put \
+             the samples in order first."
         );
         return Err(refused(Kind::Coord, message));
     }
@@ -306,7 +307,14 @@ fn chosen(
         }
         false => {
             let coord = coord.numeric().ok_or_else(|| unnumbered(dim))?;
-            let (index, labels) = labelled_so(coord, dim, sources, given)?;
+            let (mut index, labels) = match falls {
+                true => labelled_so(&*turned(coord)?, dim, sources, given)?,
+                false => labelled_so(coord, dim, sources, given)?,
+            };
+            if falls {
+                let last = coord.len()? as i64 - 1;
+                index.iter_mut().for_each(|at| *at = last - *at);
+            }
             (index, labels, coord.units.clone())
         }
     };

@@ -467,6 +467,15 @@ class TestTaper:
         with pytest.raises(CoordError, match="not sorted"):
             RUST.taper(_patch().update_coords(distance=labels), distance=0.1)
 
+    @pytest.mark.parametrize(
+        "ends", [0.1, (0.1, 0.3), (None, 0.2), (q("0.45 s"), None)]
+    )
+    def test_falling_labels(self, ends):
+        """The first length is for the end of the lowest label."""
+        falling = _patch().sort_coords("time", reverse=True)
+        got, expected = (RUST.taper(p, time=ends)["data"] for p in (falling, _patch()))
+        np.testing.assert_array_equal(got[:, ::-1], expected)
+
 
 class TestCalculus:
     """`differentiate` and `integrate`, bit for bit."""
@@ -2067,6 +2076,14 @@ class TestDispersion:
         assert len(ids) == 3
         assert "direction='both'" in both["attrs"]["history"][-1]
 
+    @pytest.mark.parametrize("direction", ["increasing", "decreasing", "both"])
+    def test_falling_times(self, passing, direction):
+        """Give the image of the rising ones, of waves of the same way."""
+        falling = passing.sort_coords("time", reverse=True)
+        given = {"approx_freq": (10, 30), "direction": direction}
+        got, expected = (self._image(p, **given)["data"] for p in (falling, passing))
+        np.testing.assert_allclose(got, expected, rtol=0, atol=1e-12)
+
     @pytest.mark.parametrize(
         "patch, kwargs, length, spacing",
         [
@@ -3075,6 +3092,22 @@ class TestAsDascore:
         times = rust.value["coords"]["lag_time"]["values"]
         np.testing.assert_array_equal(times[::-1], lags.get_array("lag_time"))
 
+    @pytest.mark.parametrize(
+        "source", [4.0, 2.5, np.array([6.0, 2.0]), q("50 percent")]
+    )
+    def test_sources_along_falling_labels(self, source):
+        """A label is the same trace whichever way the labels run."""
+        rising = _patch((4, 40)).update_coords(distance=np.arange(4) * 2.0)
+        falling = rising.sort_coords("distance", reverse=True)
+        got, expected = (RUST.correlate(p, distance=source) for p in (falling, rising))
+        np.testing.assert_array_equal(got["data"][::-1], expected["data"])
+        sources = [x["coords"]["source_distance"]["values"] for x in (got, expected)]
+        np.testing.assert_array_equal(*sources)
+        # a position counts from the first trace
+        first = RUST.correlate(falling, distance=np.array([0, -1]), samples=True)
+        ends = RUST.correlate(falling, distance=np.array([6.0, 0.0]))
+        np.testing.assert_array_equal(first["data"], ends["data"])
+
     @pytest.mark.parametrize("samples", [False, True])
     @pytest.mark.parametrize(
         "labels",
@@ -3114,7 +3147,7 @@ class TestAsDascore:
         lags = RUST.correlate(patch, distance=1, samples=True)["data"]
         # what dascore refuses first is refused so here too
         unsorted = _patch((3, 40)).update_coords(distance=["b", "a", "c"])
-        with pytest.raises(CoordError, match="rising labels"):
+        with pytest.raises(CoordError, match="sorted labels"):
             RUST.correlate(unsorted, distance=0)
         numbered = RUST.correlate(_patch((3, 40)), distance=1, samples=True)["data"]
         np.testing.assert_array_equal(lags, numbered)

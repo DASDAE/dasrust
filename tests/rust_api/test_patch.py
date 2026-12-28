@@ -83,7 +83,7 @@ OWN_WORDS = {
     "is not in patch dimensions": "The patch has the dimensions",
     "is not evenly sampled as required by": "sampled as required by|not cross from one",
     "is not sorted as required by _get_dx": "is not sorted. Put the samples in",
-    "to use get_next_index": "finds its sources along rising labels",
+    "to use get_next_index": "finds its sources along sorted labels",
     "is out of bounds for NumericCoord": "^correlate finds no source|^The band of",
     "A NaN or NaT value has no index": "^correlate finds no source at",
     "did not contain a loop with": "holds numbers, and a time finds no source",

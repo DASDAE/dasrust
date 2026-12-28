@@ -171,10 +171,16 @@ impl Patch {
         }
         let samples = held.coord(time)?.length()?;
         let step = step(held, time, samples)?;
+        // a wave played backwards travels the other way
+        let direction = match options.direction {
+            Direction::Increasing if step < 0.0 => Direction::Decreasing,
+            Direction::Decreasing if step < 0.0 => Direction::Increasing,
+            direction => direction,
+        };
         let (places, spacing) = places(held, distance, options.source_distance.as_ref())?;
         let labels = column(phase_velocities)?;
         let velocities = checked(&labels)?;
-        let grid = Grid::of(samples, step, options)?;
+        let grid = Grid::of(samples, step.abs(), options)?;
         if places.is_empty() {
             let message = format!("dispersion_phase_shift needs a trace along {distance}.");
             return Err(refused(Kind::Value, message));
@@ -190,7 +196,7 @@ impl Patch {
             bins: grid.bins,
             length: grid.length,
             phase_only: options.normalize,
-            direction: options.direction,
+            direction,
         };
         // integers are held as float64 beside what is made of them
         let copied = match &self.data().dtype().dtype {

@@ -854,6 +854,12 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_window
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_cut_of_windows_of_a_file_with_a_hole`.
 
+### A range on windows of windows along falling labels keeps every sample
+
+`chunk(time=4, keep_partial=True).chunk(time=3, keep_partial=True)` of a patch of falling times 4 to 0 has a last window at 1 and 0, joined from two windows. Where a flag then keeps its sample at 1 alone, dascore's `get_contents` states that sample at 0, and a further `chunk(time=None)` loses it: the patch comes back empty. dasrust states it at 1 and keeps it, as both libraries do of the windows once loaded.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_range_on_windows_of_windows_along_falling_labels`.
+
 ### Uneven times of two kinds are joined after a range
 
 `select(time=(None, 3.8)).concatenate(time=None)` of a patch whose `time` is numbers and one whose `time` is durations, both in no step, raises `TypeError` ("'DatetimeArray' with dtype datetime64[s] does not support operation 'sum'") in dascore where the range cuts neither. dasrust joins each kind apart, as both libraries do without the range, or where it cuts them.

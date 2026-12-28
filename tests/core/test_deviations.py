@@ -950,6 +950,30 @@ class TestPlanAccidents:
         with pytest.raises(TypeError, match="does not support operation 'sum'"):
             joined(dascore, 3.8)
 
+    def test_a_range_on_windows_of_windows_along_falling_labels(self):
+        """Dascore states the sample a flag keeps of a window joined from two at
+        its neighbour's label, and the next chunk loses it.
+        """
+
+        def windows(dc):
+            flag = ("time", np.array([1, 0, 1, 1, 0]))
+            coords = {"time": np.arange(5.0)[::-1], "good": flag}
+            spool = dc.spool([dc.Patch(np.arange(5.0), coords, ("time",))])
+            for length in (4, 3):
+                spool = spool.chunk(time=length, keep_partial=True)
+            return spool
+
+        def joined(spool):
+            kept = spool.select(good=(1, 1))
+            starts = kept.get_contents()["time_min"].tolist()
+            return starts, [p.data.tolist() for p in kept.chunk(time=None)]
+
+        assert joined(windows(dascore)) == ([2, 0], [[], [0, 2]])
+        assert joined(windows(dasrust)) == ([2, 1], [[3], [0, 2]])
+        for dc in (dascore, dasrust):
+            loaded = dc.spool(list(windows(dc)))
+            assert joined(loaded) == ([2, 1], [[3], [0, 2]])
+
     def test_a_lone_integer_beside_two_steps(self):
         """Dascore divides by the step of a lone sample between two steps."""
 

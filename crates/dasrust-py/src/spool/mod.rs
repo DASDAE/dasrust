@@ -442,6 +442,8 @@ impl State {
             cands: &cands,
             matched: &matched,
             replayed: !self.given.unlabelled().is_empty(),
+            durations: cands.is_empty()
+                && (self.engine(py, |v| v.base.meta())?).all_durations("time"),
         };
         let (frame, clobbered) = frame::frame(py, &rels)?;
         self.warn_collided(py, clobbered)?;

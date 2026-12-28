@@ -8,7 +8,6 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import warnings
 from contextlib import closing
 from fractions import Fraction
@@ -423,20 +422,6 @@ class TestMissingDependencyCounts:
 class TestSpoolSelection:
     """Selections replayed onto a spool's rows where dasrust differs."""
 
-    @pytest.mark.parametrize("dtype", ["M8[s]", "int64", "float64"])
-    def test_a_span_on_uneven_labels(self, dtype):
-        """Dasrust refuses to count them, dascore only to read them."""
-
-        def picked(dc):
-            time = np.array([0, 2, 5, 9]).astype(dtype)
-            patch = dc.Patch(np.zeros(4), coords={"time": time}, dims=("time",))
-            return dc.spool([patch]).select(time=(np.timedelta64(2, "s"), None))
-
-        assert len(picked(dascore)) == 0
-        with pytest.raises(TypeError, match="float"):
-            len(picked(dasrust))
-        assert isinstance(both(lambda dc: list(picked(dc))).error, TypeError)
-
     def test_times_stay_times_beside_numbers(self):
         """
         Where a pattern leaves the patch holding `x` as times and drops the
@@ -481,52 +466,6 @@ class TestSpoolSelection:
 
         assert positions(dascore) == (2, [], [], [["A"], [], ["C"]], IndexError)
         assert positions(dasrust) == (2, ["C"], ["C"], [["A"], ["C"]], ["A", "C"])
-
-    @pytest.mark.parametrize("where", ["memory", "directory"])
-    def test_a_range_in_units_drops_rows_without_units(self, where, tmp_path):
-        """
-        A range in units drops A, whose `x` has no units and whose numbers
-        fall outside it, before the spool is read, where dascore counts it
-        until then and positions follow that count: of A, B and C, dascore's
-        `s[0:1]` holds none, `split(size=1)` an empty spool, and a mask of
-        the two kept raises.
-        """
-
-        def fresh(dc):
-            made = [
-                dc.Patch(
-                    data=np.zeros(10), coords={"x": np.arange(10.0) + k}, dims=("x",)
-                ).update_attrs(station=station)
-                for station, k in zip("ABC", (0, 20, 25), strict=True)
-            ]
-            spool = dc.spool(made)
-            if where == "directory":
-                path = Path(tempfile.mkdtemp(prefix=dc.__name__, dir=tmp_path))
-                for patch in made:
-                    patch.io.write(path / f"{patch.attrs.station}.h5", "DASDAE")
-                spool = dc.spool(path).update(progress=None)
-            m = dc.get_quantity("m")
-            return spool.select(x=(20 * m, 29 * m))
-
-        def positions(dc):
-            stations = lambda s: [p.attrs.station for p in s]  # noqa: E731
-            masks = [np.ones(n, dtype=bool) for n in (2, 3)]
-            masked = [run(lambda m=m: stations(fresh(dc)[m])) for m in masks]
-            spool = fresh(dc)
-            return (
-                len(spool),
-                stations(fresh(dc)[0:1]),
-                stations(fresh(dc)[[1]]),
-                [stations(w) for w in fresh(dc).split(size=1)],
-                [x.value if x.error is None else type(x.error) for x in masked],
-                (len(list(spool)), len(spool)),
-            )
-
-        error = dascore.exceptions.ParameterError
-        theirs = (3, [], ["B"], [[], ["B"], ["C"]], [error, ["B", "C"]], (2, 2))
-        assert positions(dascore) == theirs
-        ours = (2, ["B"], ["C"], [["B"], ["C"]], [["B", "C"], error], (2, 2))
-        assert positions(dasrust) == ours
 
 
 @pytest.fixture
@@ -1277,15 +1216,6 @@ def _text(count):
 MB = dascore.units.get_quantity("MB")
 
 
-def _durations(dc, *bounds):
-    """The patches a value range leaves of a spool of durations."""
-    time = np.arange(5) * np.timedelta64(1, "s")
-    patch = dc.Patch(data=np.arange(5.0), coords={"time": time}, dims=("time",))
-    view = dc.spool([patch]).select(time=bounds)
-    assert len(view) == 0
-    return list(view)
-
-
 # Calls dascore fails inside numpy or Python, and dasrust's answer or refusal:
 # (call, dascore's exception, dasrust's exception class or its answer).
 INTERNAL = {
@@ -1317,16 +1247,6 @@ INTERNAL = {
         ),
         AttributeError,
         dascore.exceptions.CoordError,
-    ),
-    "a range past a spool's durations": (
-        lambda dc: _durations(dc, np.timedelta64(10, "s"), np.timedelta64(20, "s")),
-        TypeError,
-        [],
-    ),
-    "a range past a spool's durations as text": (
-        lambda dc: _durations(dc, "10 seconds", "20 seconds"),
-        dascore.exceptions.TimeOverflowError,
-        [],
     ),
     "a text distance to xarray": (
         lambda dc: dc.spool(

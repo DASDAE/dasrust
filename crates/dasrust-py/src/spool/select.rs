@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use dasrust_core::catalog::frame;
 use dasrust_core::catalog::pred::{
-    AttrPred, AttrTest, CoordPred, CoordRange, CoordTest, Pred, Span, Typed, Value,
+    AttrPred, AttrTest, CoordPred, CoordRange, CoordTest, Pred, Span, Typed, Value, flags_refused,
 };
 use dasrust_core::catalog::replay::{Amount, Offset, Rel, Sel, Selection};
 use dasrust_core::catalog::residual::Residuals;
@@ -120,6 +120,13 @@ impl Names {
             .call(known, Some(&asked))?
             .getattr("coords")?
             .get_item(name)
+    }
+
+    /// Whether a name is that of a coordinate alone whose labels no
+    /// selection takes, booleans.
+    fn flags(&self, name: &str) -> bool {
+        let known = self.attrs.iter().chain(&self.coords).any(|x| x == name);
+        !known && self.meta.coords.iter().any(|c| &*c.name == name)
     }
 
     /// Whether every patch that holds a coordinate holds it as text.
@@ -365,23 +372,6 @@ fn end_of(v: &Coerced) -> End {
     }
 }
 
-/// A duration range's ends in order: dascore keeps the members its overlap
-/// test keeps for reversed ends, and `Patch.select` then takes the samples
-/// between them.
-fn ordered(range: &CoordRange) -> CoordRange {
-    let Span { lo, hi } = &range.native;
-    match (range.family, lo, hi) {
-        (Family::Dur, Some(End::Ticks(a)), Some(End::Ticks(b))) if a > b => CoordRange {
-            native: Span {
-                lo: hi.clone(),
-                hi: lo.clone(),
-            },
-            ..range.clone()
-        },
-        _ => range.clone(),
-    }
-}
-
 /// A bare number range's bounds on a coordinate held as times, in
 /// nanoseconds (`_numbers_on_times`): `Patch.select` reads a number on a
 /// datetime as seconds since 1970 and on a duration as seconds, the same
@@ -543,8 +533,9 @@ fn coord_range(
             by_unit: None,
             times,
         };
+        let range = range.ordered();
         return Ok(Range {
-            replay: ordered(&range),
+            replay: range.clone(),
             candidacy: range,
         });
     }
@@ -606,7 +597,8 @@ fn coord_range(
         native: native.clone(),
         by_unit: Some(by_unit),
         times: None,
-    };
+    }
+    .ordered();
     // the load reads the range per row unit as dascore's canonical form
     let canonical = python!(py, "dasrust._borrowed", "_canonical_range")?.call1((&value,))?;
     let replay = if canonical.is_none() {
@@ -630,6 +622,7 @@ fn coord_range(
             by_unit: Some(by_unit),
             times: None,
         }
+        .ordered()
     };
     Ok(Range { candidacy, replay })
 }
@@ -718,6 +711,13 @@ fn selected<'py>(
             &kwargs,
             found,
         );
+    }
+    let mut flags = requested((_attrs, _coords), &kwargs)?;
+    flags.retain(|x| x != "source_path" && names.flags(x));
+    if !flags.is_empty() {
+        flags.sort();
+        let msg = flags_refused(&py_list(&flags));
+        return Err(dascore(py, "InvalidSpoolQueryError", msg));
     }
     let (texts, asked) = (names.texts(py)?.unbind(), spool.clone().unbind());
     // an empty spool states no kind, so any coordinate takes labels

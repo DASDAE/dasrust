@@ -311,7 +311,12 @@ class TestEmptied:
     @pytest.mark.parametrize("window", WINDOWS)
     @pytest.mark.parametrize("route", EMPTIED)
     def test_durations(self, route, window, root):
-        """Those of durations list none, where dascore fails (docs/deviations.md)."""
-        spool = self.WINDOWS[window](_spool(dasrust, route, "durations", root, EMPTIED))
-        assert list(spool) == []
-        assert spool.get_contents().empty
+        """Those of durations list none."""
+
+        def left(dc):
+            spool = _spool(dc, route, "durations", root, EMPTIED)
+            spool = self.WINDOWS[window](spool)
+            return list(spool), spool.get_contents()
+
+        patches, contents = both(left).value
+        assert patches == [] and contents.empty

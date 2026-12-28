@@ -50,6 +50,14 @@ pub struct Meta {
     pub coords: Vec<CoordMeta>,
 }
 
+impl Meta {
+    /// Whether a coordinate is held, and as durations alone.
+    pub fn all_durations(&self, name: &str) -> bool {
+        let mut held = self.coords.iter().filter(|c| &*c.name == name).peekable();
+        held.peek().is_some() && held.all(|c| family_of(c) == Family::Dur)
+    }
+}
+
 /// Where a view's rows come from.
 pub trait Base: Send + Sync {
     /// The attrs and coordinate variants the base holds.
@@ -527,11 +535,11 @@ impl View {
                 return Ok(true);
             };
             for (units, number, ticks) in self.base.widest_steps(name)? {
+                // with no step only ranges that do not meet leave nothing
                 let step = match kind {
-                    Family::Num => number.map(Step::Num),
-                    _ => ticks.map(Step::Ticks),
+                    Family::Num => Step::Num(number.unwrap_or(0.0)),
+                    _ => Step::Ticks(ticks.unwrap_or(0)),
                 };
-                let Some(step) = step else { continue };
                 let (mut lows, mut highs) = (vec![], vec![]);
                 for sel in sels {
                     let Sel::Range(range) = sel else {
@@ -559,15 +567,13 @@ impl View {
 
     /// Whether the replay may drop a row the candidates keep: a selection
     /// counting cannot follow, a range on a coordinate some row holds in
-    /// several runs, which may land in a hole between two, a range that
-    /// may hold no sample, or one in units, whose candidates include the
-    /// rows holding its coordinate without units.
+    /// several runs, which may land in a hole between two, or a range that
+    /// may hold no sample.
     fn drops_rows(&self) -> Result<bool> {
         self.drops.get(&*self.base, || {
             Ok(self.spec.count_needs_rows()
                 || self.ranges_meet_runs()?
-                || self.ranges_may_empty()?
-                || self.ranges_meet_unitless()?)
+                || self.ranges_may_empty()?)
         })
     }
 
@@ -580,24 +586,6 @@ impl View {
             }
         }
         Ok(false)
-    }
-
-    /// Whether some row holds a coordinate a range in units bounds without
-    /// units, which candidacy leaves to the replay.
-    fn ranges_meet_unitless(&self) -> Result<bool> {
-        let mut ranges = self.spec.ranges().filter(|(_, r)| r.by_unit.is_some());
-        let Some(first) = ranges.next() else {
-            return Ok(false);
-        };
-        let meta = self.base.meta()?;
-        let unitless = |(name, range): (&Arc<str>, &CoordRange)| {
-            meta.coords.iter().any(|c| {
-                c.name == *name
-                    && c.units.as_deref().is_none_or(str::is_empty)
-                    && family_of(c) == range.family
-            })
-        };
-        Ok(unitless(first) || ranges.any(unitless))
     }
 
     /// Whether dascore's index takes positions from its replay too: a
@@ -1422,27 +1410,6 @@ mod tests {
     }
 
     #[test]
-    fn a_range_in_units_replays_rows_without_units() {
-        let rel = numeric(&[
-            (1, 0, &[("x", 0.0, 9.0, 1.0, 10)]),
-            (2, 0, &[("x", 20.0, 29.0, 1.0, 10)]),
-        ]);
-        // 20 to 29 m, which a row without units reads as its numbers
-        let span = Span {
-            lo: Some(Bound::Num(20.0)),
-            hi: Some(Bound::Num(29.0)),
-        };
-        let metres = Sel::Range(CoordRange {
-            family: Family::Num,
-            native: span.clone(),
-            by_unit: Some(vec![("m".into(), span)]),
-            times: None,
-        });
-        let fresh = view(rel, vec![select("x", metres, false, false)]);
-        assert_eq!(fresh.len().unwrap(), 1);
-    }
-
-    #[test]
     fn ranges_narrower_than_a_step_may_empty_a_row() {
         let may = |rel, log| view(rel, log).ranges_may_empty().unwrap();
         let x = |lo, hi| vec![select("x", range(lo, hi), false, false)];
@@ -1450,6 +1417,11 @@ mod tests {
         assert!(!may(rows([0, 1, 2]), x(0.5, 4.5)));
         // a sample range is no value range
         let samples = select("x", Sel::Samples(Some(1), Some(2)), true, false);
+        // with no step only ranges that do not meet do
+        let nan = f64::NAN;
+        let odd = || numeric(&[(1, 0, &[("x", 0.0, 4.0, nan, 5)])]);
+        assert!(!may(odd(), x(1.0, 1.0)));
+        assert!(may(odd(), [x(1.0, 1.0), x(2.0, 2.0)].concat()));
         assert!(!may(rows([0, 1, 2]), vec![samples]));
         // ranges on a dimension and a coordinate riding it trim each other
         let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5), ("y", 0.0, 4.0, 1.0, 5)])]);

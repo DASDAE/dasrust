@@ -6,7 +6,9 @@ import pickle
 
 import numpy as np
 import pytest
+from dascore.exceptions import InvalidSpoolQueryError
 
+import dasrust
 from boundary import both
 from core.test_loaded_selections import _folder_of, _held
 
@@ -25,6 +27,7 @@ CHAINS = {
     "union": lambda s: (s[:1].chunk(time=2) + s[1:]).select(_flag=(1, 1)),
     "chunked union": lambda s: (s[:1].chunk(time=2) + s[1:]).chunk(time=None),
     "concatenate": lambda s: s.concatenate(time=None),
+    "report": lambda s: s if len(s.get_gaps()) + len(s.get_coverage()) else s[:0],
     "fill": lambda s: s.fill_gaps(time=None).select(_count=(2, 5)),
     "cut": lambda s: s.cut(time=[[1, 5]]).select(_flag=(1, 1)),
     "load": lambda s: s.chunk(time=2).load_coords("_flag"),
@@ -71,3 +74,60 @@ def test_a_union_keeps_the_patches_of_a_plan(name):
         return [p.shape for p in union.select(**{name: (1, 1)})]
 
     assert both(run).value == [(2, 2), (2, 2), (2, 4)]
+
+
+ALONG = {
+    "windows": lambda s, n: s.chunk(time=2).select(**{n: (1, 2)}),
+    "merge": lambda s, n: s.chunk(time=None).select(**{n: (1, 2)}),
+    "fill": lambda s, n: s.fill_gaps(time=None).select(**{n: (1, 2)}),
+    "concatenate": lambda s, n: s.concatenate(time=None).select(**{n: (1, 2)}),
+    "union": lambda s, n: (s[:1].chunk(time=2) + s[1:]).select(**{n: (1, 2)}),
+    "cut": lambda s, n: s.cut(time=[[1, 5]]).select(**{n: (1, 2)}),
+    "cut along it": lambda s, n: s.cut(**{n: [[1, 2]]}),
+    "windows along it": lambda s, n: s.chunk(time=2).chunk(**{n: 2}),
+    "sort": lambda s, n: s.chunk(time=2).sort(n),
+    "to_xarray": lambda s, n: s.io.to_xarray("time").leaves,
+}
+
+
+@pytest.mark.parametrize("where", ["memory", "files"])
+@pytest.mark.parametrize("chain", ALONG)
+def test_a_dimension(chain, where, tmp_path):
+    """One named so gives what one of any other name gives; dascore loses
+    patches after some of these.
+    """
+    found = []
+    for name in ("_x", "x"):
+        patches = []
+        for start in (0, 4):
+            coords = {name: np.array([1.0, 2.0, 3.0]), "time": np.arange(4.0) + start}
+            data = np.arange(12.0).reshape(3, 4) + 100 * start
+            patches.append(dasrust.Patch(data, coords=coords, dims=(name, "time")))
+        spool = dasrust.spool(patches)
+        if where == "files":
+            spool = _folder_of(dasrust, patches, tmp_path)
+        out = ALONG[chain](spool, name)
+        if chain == "to_xarray":
+            found.append([x["data"].values.tolist() for x in out])
+        else:
+            assert len(out)
+            found.append([(p.data.tolist(), p.get_array(name).tolist()) for p in out])
+    assert found[0] == found[1]
+
+
+@pytest.mark.parametrize(
+    "joined",
+    [
+        lambda s: s.concatenate(time=None),
+        lambda s: s.chunk(time=None, conflict="keep_first"),
+    ],
+)
+def test_one_that_joining_dropped(joined):
+    """A selection by one that the joined patch lost is refused, where dascore
+    gives every sample.
+    """
+    patches = [_patch(dasrust, 0, [1, 1, 0]), _patch(dasrust, 4, [0, 1, 0])]
+    spool = joined(dasrust.spool(patches))
+    assert "_flag" not in spool[0].coords.coord_map
+    with pytest.raises(InvalidSpoolQueryError, match="'_flag' is neither"):
+        spool.select(_flag=(1, 1))

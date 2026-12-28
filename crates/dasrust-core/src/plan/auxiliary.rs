@@ -371,6 +371,12 @@ pub fn aux(
             if !cells.iter().any(held) {
                 continue;
             }
+            // a private one that members do not share is dropped as they are
+            // joined, and by a concatenation in any case
+            let private = name.starts_with('_') && fed.len() > 1;
+            if private && (concat || !cells.iter().all(held)) {
+                continue;
+            }
             // a member holding the rider unknown leaves its output's unknown
             let unknown = cells.iter().any(|c| c.unknown);
             let fold = |least: bool, pick: fn(&Cell) -> Option<Bound>| {
@@ -442,7 +448,7 @@ pub fn aux(
                 let differs = cells.iter().any(|c| ends(c) != ends(&cells[0]));
                 let settled = if rides { lacking } else { lacking || differs };
                 if settled {
-                    let gone = !held(&cells[0]) || conflict == Conflict::Drop || rides;
+                    let gone = private || !held(&cells[0]) || conflict == Conflict::Drop || rides;
                     if gone {
                         continue;
                     }

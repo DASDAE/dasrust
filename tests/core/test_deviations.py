@@ -332,7 +332,8 @@ class TestMissingDependencyCounts:
         monkeypatch.setattr(PickleIO, "scan", unavailable)
         source = tmp_path / "source"
         source.mkdir()
-        dascore.get_example_patch().io.write(source / "000.pkl", "PICKLE")
+        patch = dascore.get_example_patch().select(time=(0, 5), samples=True)
+        patch.io.write(source / "000.pkl", "PICKLE")
         for k in range(1, 600):
             shutil.copy(source / "000.pkl", source / f"{k:03}.pkl")
         for dc, count in ((dascore, 600), (dasrust, 500)):

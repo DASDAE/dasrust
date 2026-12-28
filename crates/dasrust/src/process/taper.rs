@@ -13,14 +13,15 @@ use super::along::{along, bound};
 use super::amount::Amount;
 use super::call::{Arg, Call};
 use super::interpolate::numbers;
-use super::rate::unsegmented;
+use super::rate::{turned, unsegmented};
 use super::refused;
 use crate::data::dtype_of;
 use crate::error::Result;
 use crate::patch::Patch;
 
 /// How much of each end of a dimension a taper takes: a plain number is a
-/// fraction of the dimension's span, and a number of units is a length.
+/// fraction of the dimension's span, and a number of units is a length. The
+/// first end is that of the lowest label.
 ///
 /// ```
 /// use dasrust::Edges;
@@ -142,8 +143,10 @@ impl Patch {
         unsegmented(self.coords(), dim, "taper")?;
         let length = self.shape()[axis];
         let coord = numbers(self.coords().coord(dim)?, dim)?;
+        let falls = coord.reverse_sorted()?;
+        let rising = if falls { turned(coord)? } else { coord.clone() };
         let cut = |amount: &Option<Amount>, last| match amount {
-            Some(amount) => sample_at(coord, dim, amount, last),
+            Some(amount) => sample_at(&rising, dim, amount, last),
             None => Ok(None),
         };
         let (start, stop) = (cut(&edges.start, false)?, cut(&edges.stop, true)?);
@@ -164,6 +167,12 @@ impl Patch {
         {
             return Err(refused(Kind::Parameter, "Taper windows cannot overlap"));
         }
+        // the lowest labels come last
+        let mirrored = |cut: Option<i64>| cut.map(|at| length as i64 - at);
+        let (start, stop) = match falls {
+            true => (mirrored(stop), mirrored(start)),
+            false => (start, stop),
+        };
         let (window, length) = (options.window, length as i64);
         let ramps = move || {
             let ramp = |samples: i64| window.ramp(samples as usize);

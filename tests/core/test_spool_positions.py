@@ -1,13 +1,12 @@
 """
 Positions of spools whose replay drops rows their candidates keep.
 
-A value range after a sample range, one landing in a hole between a
-coordinate's runs, or one in units over rows without units, drops rows
-only the replay sees. Positions are of the rows kept, as `len` counts them
-(docs/deviations.md), so slices, masks, integer arrays and splits hold the
-patches iteration gives. Where dascore agrees with itself (a whole window,
-an unselect, a window of no kept rows, windows of those), the two
-libraries agree.
+A value range after a sample range, or one landing in a hole between a
+coordinate's runs, drops rows only the replay sees. Positions are of the rows
+kept, as `len` counts them (docs/deviations.md), so slices, masks, integer
+arrays and splits hold the patches iteration gives. Where dascore agrees
+with itself (a whole window, an unselect, a window of no kept rows, windows
+of those), the two libraries agree.
 """
 
 import pickle

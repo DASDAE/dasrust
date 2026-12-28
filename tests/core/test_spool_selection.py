@@ -277,6 +277,47 @@ class TestCounterpart:
         assert isinstance(both(run).error, TypeError)
         assert len(read) == 2, "refused by the selection itself"
 
+    @pytest.mark.parametrize("ends", [(np.timedelta64(2, "s"), None), ("noon", None)])
+    @pytest.mark.parametrize(
+        "then",
+        [
+            lambda spool: spool.select(tag="dates"),
+            lambda spool: spool.sort("tag").select(tag="numbers"),
+            lambda spool: spool.select(time=("2200-01-01", None)),
+            lambda spool: spool.unselect(tag="spans"),
+            lambda spool: spool[0:0],
+            lambda spool: spool.select(tag="spans"),
+        ],
+        ids=["select", "sort", "dates", "unselect", "position", "kept"],
+    )
+    def test_a_span_judged_by_the_chain(self, ends, then):
+        """It fails where any later step leaves no patch, once that is read."""
+
+        def run(dc):
+            kinds = {"dates": "M8[s]", "numbers": "i8", "spans": "m8[s]", "text": "U2"}
+            spool = dc.spool([])
+            for name, kind in kinds.items():
+                labels = {"time": np.arange(6).astype(kind)}
+                spool = spool + _spool(dc, labels, ("time",), tag=name)
+            return seen(then(spool.select(time=ends)))
+
+        both(run)
+
+    @pytest.mark.parametrize("dtype", ["i4", "i8", "u8"])
+    @pytest.mark.parametrize("size", [-2, 2])
+    @pytest.mark.parametrize("unit", ["ns", "s"])
+    @pytest.mark.parametrize("side", [0, 1])
+    def test_a_span_on_whole_numbers(self, side, unit, size, dtype):
+        """An offset by a duration takes the numbers for its own unit."""
+        ends = [None, None]
+        ends[side] = np.timedelta64(size, unit)
+
+        def run(dc):
+            spool = _spool(dc, {"time": np.arange(6).astype(dtype)}, ("time",))
+            return seen(spool.select(time=tuple(ends), relative=True))
+
+        both(run)
+
     @pytest.mark.parametrize("whole", ["patch", "spool"])
     @pytest.mark.parametrize("dtype", ["i4", "i8", "u8", "f8"])
     @pytest.mark.parametrize("ends", [(0, None), (None, 0), (0, 2)])

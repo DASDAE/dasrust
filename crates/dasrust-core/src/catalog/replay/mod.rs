@@ -24,6 +24,7 @@ use arrow_array::{Array, BooleanArray};
 use crate::catalog::pred::{CoordRange, Span, overlaps};
 use crate::relation::defs::{Bound, RunRow, Terms};
 use crate::relation::{CoordCol, Relation, text_at};
+use crate::values::Num;
 use kept::{Cut, Kept, Shared};
 
 pub use rebuild::{Window, extremes, known, row_coord, stored_coord, stored_window};
@@ -69,8 +70,9 @@ pub enum Amount {
     /// A number: added to a numeric coordinate as it is, to a time one as
     /// seconds (`ticks`, where they convert).
     Number { num: f64, ticks: Option<i64> },
-    /// A duration in nanoseconds, which only a time coordinate adds.
-    Duration(i64),
+    /// A duration in the unit it was given in, which whole numbers take
+    /// for theirs.
+    Duration(Num),
     /// A quantity: in seconds' nanoseconds for a time coordinate, and its
     /// magnitude in each stored unit it converts to for a numeric one.
     Quantity {

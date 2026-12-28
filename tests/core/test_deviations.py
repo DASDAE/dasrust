@@ -333,7 +333,8 @@ class TestMissingDependencyCounts:
         monkeypatch.setattr(PickleIO, "scan", unavailable)
         source = tmp_path / "source"
         source.mkdir()
-        dascore.get_example_patch().io.write(source / "000.pkl", "PICKLE")
+        patch = dascore.get_example_patch().select(time=(0, 5), samples=True)
+        patch.io.write(source / "000.pkl", "PICKLE")
         for k in range(1, 600):
             shutil.copy(source / "000.pkl", source / f"{k:03}.pkl")
         for dc, count in ((dascore, 600), (dasrust, 500)):
@@ -421,6 +422,19 @@ class TestMissingDependencyCounts:
 
 class TestSpoolSelection:
     """Selections replayed onto a spool's rows where dasrust differs."""
+
+    def test_a_span_on_uneven_dates(self):
+        """Dasrust refuses to count them, dascore only to read them."""
+
+        def picked(dc):
+            time = np.array([0, 2, 5, 9], "M8[s]")
+            patch = dc.Patch(np.zeros(4), coords={"time": time}, dims=("time",))
+            return dc.spool([patch]).select(time=(np.timedelta64(2, "s"), None))
+
+        assert len(picked(dascore)) == 0
+        with pytest.raises(TypeError, match="float"):
+            len(picked(dasrust))
+        assert isinstance(both(lambda dc: list(picked(dc))).error, TypeError)
 
     def test_times_stay_times_beside_numbers(self):
         """

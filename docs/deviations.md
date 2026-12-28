@@ -713,11 +713,17 @@ Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_positions_follow
 
 ### A range in units counts rows without units by their samples
 
-A range in units keeps the candidates that hold its coordinate without units, and the replay compares their numbers with the range's. Where no row holds a coordinate in runs, dascore 1.0.0b1 counts those candidates until the spool is first read, as its count (`PatchCatalog.__len__`) replays only after a sample range, for runs, or for a range that may hold no sample; with runs anywhere in the base, it counts the kept rows from the start. Of patches A, B and C without units, `x` from 0, 20 and 25, `x=(20 * m, 29 * m)` drops A, and dascore counts 3, then 2; its suite pins that refinement (`tests/test_io/test_index/test_bounded.py::TestBoundedMetadata::test_unitless_quantity_filter`). dasrust replays to count, so `len` is 2 before and after reading (decided 2026-12-19).
+A range in units keeps the candidates that hold its coordinate without units, and the replay compares their numbers with the range's. Where no row holds a coordinate in runs, dascore 1.0.0b1 counts those candidates until the spool is first read, as its count (`PatchCatalog.__len__`) replays only after a sample range, for runs, or for a range that may hold no sample; with runs anywhere in the base, it counts the kept rows from the start. Of patches A, B and C without units, `x` from 0, 20 and 25, `x=(20 * m, 29 * m)` drops A, and dascore counts 3, then 2; its suite pins that refinement (`tests/test_io/test_index/test_bounded.py::TestBoundedMetadata::test_unitless_quantity_filter`). dasrust replays to count, so `len` is 2 before and after reading (decided 2026-12-19; DASDAE/dascore#2019, open).
 
 Positions follow each count. dascore's `s[0:1]` holds none, `s[[1]]` holds B, `split(size=1)` gives an empty spool before B and C, a mask of two raises ParameterError and one of three holds B and C. dasrust's `s[0:1]` holds B, `s[[1]]` holds C, `split(size=1)` gives B and C, a mask of two holds them and one of three raises ParameterError.
 
 Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_a_range_in_units_drops_rows_without_units`.
+
+### A span on uneven dates is refused as the spool is counted
+
+A span on dates needs `relative=True`; `select(time=(np.timedelta64(2, "s"), None))` without it raises `TypeError` as the spool is read, in both. dascore's `len` finds it too where the dates are evenly sampled, and gives 0 where they are not. dasrust's `len` raises for either.
+
+Test: `tests/core/test_deviations.py::TestSpoolSelection::test_a_span_on_uneven_dates`.
 
 ### `unselect` of a spool that windows emptied takes any name
 

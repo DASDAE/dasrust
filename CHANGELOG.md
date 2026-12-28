@@ -66,6 +66,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - A spool made without patches, or emptied by windows (`select(time=[[90, 91]])`), takes any name in `select` and `unselect` and gives an empty spool, as in DASCore after 1.0.0b1 (DASDAE/dascore#1999), but for `unselect` after windows (`docs/deviations.md`). It refused every name.
 - Fixed: a span on a `time` of dates or numbers without `relative=True`, `select(time=(np.timedelta64(2, "s"), None))` say, raises `TypeError` when the spool is counted or read, as in DASCore, which counts none where dates are uneven and raises as they are read. It gave an empty spool.
 - Fixed: a `pd.Timedelta` or `datetime.timedelta` as an offset on a coordinate of numbers, `select(x=(pd.Timedelta("2s"), None), relative=True)`, raises `TypeError` as the patch is read, as in DASCore. It gave an empty spool.
+- Fixed: a date as an offset, `select(x=(np.datetime64("2024-01-01"), None), relative=True)`, raises `TypeError` on labels of whole numbers too, as in DASCore. It selected no sample.
 - Fixed: durations select no label of a `uint64` coordinate, and `order` refuses them, as in DASCore. They matched the labels of as many nanoseconds.
 - Fixed: `get_contents` states the labels left by an offset written as text, `select(time=("2 s", None), relative=True)`. It stated those before the selection.
 - Fixed: False and True as the ends of a sample range are the positions 0 and 1 for a spool too, as for a patch. Its contents stated the whole patch.

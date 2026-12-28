@@ -1318,6 +1318,43 @@ class TestPlanContents:
         assert held[dasrust] == [9]
         assert held[dascore] == ([4, 4] if dtype == "float32" else [9])
 
+    @pytest.mark.parametrize("reverse", [True, False])
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    def test_a_reversed_snap_of_a_filled_float32(self, dtype, reverse):
+        """DASRust states the end the fill stated, dascore the patch's own."""
+        held, tops = {}, set()
+        for dc in (dascore, dasrust):
+            patches = [
+                dc.Patch(np.zeros(2), coords={"x": np.array(x, dtype)}, dims=("x",))
+                for x in ([2.45, 2.8], [3.5, 3.85])
+            ]
+            spool = dc.spool(patches).fill_gaps(x=None)
+            spool = spool.snap_coords("x", reverse=True) if reverse else spool
+            (patch,) = spool
+            top = float(patch.get_array("x").max())
+            tops.add(top)
+            stated = float(spool.get_contents()["x_max"].iloc[0]) == top
+            held[dc] = (stated, len(spool.select(x=(top, None))))
+        assert len(tops) == 1
+        float64 = dtype == "float64"
+        assert held[dasrust] == ((True, 1) if float64 else (False, 0))
+        assert held[dascore] == ((True, 1) if float64 or reverse else (False, 0))
+
+    def test_a_concatenation_of_steps_of_zero(self):
+        """Contents and gaps go by the step of the members, in dascore by none."""
+
+        def told(dc, *labels):
+            coords = [dc.get_coord(data=[label], step=0) for label in labels]
+            patches = [dc.Patch(np.zeros(1), {"z": z}, ("z",)) for z in coords]
+            joined = dc.spool(patches).concatenate(z=None)
+            assert joined[0].get_coord("z").step is None
+            return joined.get_contents()["z_step"][0], len(joined.get_gaps("z"))
+
+        assert told(dasrust, 3, 3) == (0, 0)
+        assert told(dasrust, 3, 4)[1] == 1
+        assert pd.isnull(told(dascore, 3, 3)[0])
+        assert told(dascore, 3, 4)[1] == 0
+
 
 class TestIndexWrites:
     """An update of an index that cannot be written."""

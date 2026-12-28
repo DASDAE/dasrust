@@ -769,6 +769,18 @@ Labels of 0.35 times whole numbers, held as float32 in two patches that share a 
 
 Test: `tests/core/test_deviations.py::TestPlanContents::test_a_cut_of_float32_labels`.
 
+### A reversed snap of a fill states the end the fill stated
+
+The contents of a spool that `fill_gaps` filled along float32 labels state its patches' last label from the fill's grid, which can differ in the last digit from the label that the patch holds, in both. For patches at 2.45 and 2.8, and at 3.5 and 3.85, the row ends at 3.8499997 and the patch at 3.8499999. After `snap_coords("x", reverse=True)` dascore's contents state the patch's label, where dasrust's keep the fill's. A selection from the patch's last label on, `select(x=(top, None))`, then finds the patch in dascore, but not in dasrust; before the snap neither finds it. The patches agree, and so do the contents for float64.
+
+Test: `tests/core/test_deviations.py::TestPlanContents::test_a_reversed_snap_of_a_filled_float32`.
+
+### A concatenation of coordinates that state a step of 0 keeps the step
+
+A coordinate can state a step of 0 (`get_coord(data=[3], step=0)`; an array of equal labels states none). Where two patches with such a dimension are concatenated along it, the joined patch has no step in both libraries. dascore's contents and reports then know of no step either: `get_contents` states none, and `get_gaps` finds no gap between labels that differ. dasrust goes by the members' step: where all labels are equal `get_contents` states 0, and labels 3 and 4 have a gap between them in `get_gaps`, which `get_coverage` counts too. Patches whose coordinate states no step agree.
+
+Test: `tests/core/test_deviations.py::TestPlanContents::test_a_concatenation_of_steps_of_zero`.
+
 ### Explicit windows' pieces are planned once
 
 dascore's `select` with explicit windows plans its pieces whenever they are first asked for after the source catalog changed, and anew for each view of them (a selection, a sort, a position): a spool of a directory updated after the `select` shows pieces of the new files too, and each view's `source_path` names a plan of its own. dasrust plans the pieces as `select` is called, as it plans a fill, keeping any failure until they are first asked for: an update after the `select` is not seen, and views share the pieces' plan. Following dascore would mean a plan source that re-plans on every change of its parent, which dasrust's plans have nowhere else.

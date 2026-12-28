@@ -277,6 +277,20 @@ class TestCounterpart:
         assert isinstance(both(run).error, TypeError)
         assert len(read) == 2, "refused by the selection itself"
 
+    @pytest.mark.parametrize("whole", ["patch", "spool"])
+    @pytest.mark.parametrize("dtype", ["i4", "i8", "u8", "f8"])
+    @pytest.mark.parametrize("ends", [(0, None), (None, 0), (0, 2)])
+    def test_a_date_is_no_offset(self, ends, dtype, whole):
+        """A date with `relative=True` on labels of numbers is an error."""
+        ends = [None if x is None else np.datetime64(x, "s") for x in ends]
+
+        def run(dc):
+            spool = _spool(dc, {"x": np.arange(4).astype(dtype)})
+            held = spool if whole == "spool" else spool[0]
+            return seen(held.select(x=tuple(ends), relative=True))
+
+        assert isinstance(both(run).error, TypeError)
+
     @pytest.mark.parametrize("chained", [False, True])
     @pytest.mark.parametrize("tag", ["dates", "numbers", "spans", "none"])
     @pytest.mark.parametrize(

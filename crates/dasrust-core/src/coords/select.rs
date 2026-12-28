@@ -10,7 +10,7 @@ use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::error::{Arg, Error, Kind, Result};
 use crate::values::text::py_float;
-use crate::values::{Column, DType, FloatTy, IntTy, NAT, Num, NumTy, TimeTy, calendar};
+use crate::values::{Column, DType, FloatTy, IntTy, NAT, Num, NumError, NumTy, TimeTy, calendar};
 
 pub const BLANK_QUERY: &str = "A coordinate without labels selects only by samples.";
 
@@ -119,6 +119,14 @@ fn coord_span(coord: &NumericCoord) -> Result<Num> {
 /// `min + v` for a value of positive sign, `max + v` otherwise; always
 /// `min + v` when not counted from the end.
 fn relative_value(coord: &NumericCoord, value: Num, from_end: bool) -> Result<Num> {
+    // whole numbers plus an instant are an instant to numpy, but an instant
+    // has no sign to tell the end it counts from
+    if let (true, Num::Time(_, t)) = (from_end, value)
+        && !t.delta
+    {
+        let (op, a, b) = ("sign", value.ty(), coord.min()?.ty());
+        return Err(NumError::Types { op, a, b }.into());
+    }
     let value = if coord.is_time() && !value.is_time() {
         seconds(value)?
     } else {
@@ -570,7 +578,7 @@ fn float_index(
     }
     let ratio = (value - start)? / step;
     let fraction = match ratio {
-        Err(crate::values::NumError::ZeroDivision(_)) => {
+        Err(NumError::ZeroDivision(_)) => {
             return zero_step_index(coord, value, forward).map(Some);
         }
         other => crate::values::exact::py_round(other?.as_f64(), 10),

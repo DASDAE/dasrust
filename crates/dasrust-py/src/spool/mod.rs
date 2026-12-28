@@ -825,6 +825,15 @@ fn get_contents<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     s.get().check(spool.py())?;
     let frame = s.get().frame(spool.py())?;
     let kwargs = PyDict::new(spool.py());
+    // a coordinate named with an underscore is asked for by name alone
+    let columns: Vec<String> = frame.getattr("columns")?.extract()?;
+    let private: Vec<String> = (columns.into_iter())
+        .filter(|c| c.starts_with('_'))
+        .collect();
+    if !private.is_empty() {
+        kwargs.set_item("columns", private)?;
+        return frame.call_method("drop", (), Some(&kwargs));
+    }
     kwargs.set_item("deep", false)?;
     frame.call_method("copy", (), Some(&kwargs))
 }

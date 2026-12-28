@@ -19,7 +19,7 @@ pub const CONFLICT: &str = "Cannot merge on dim {} because {} holds conflicting 
 pub fn policed(columns: &[String], name: &str) -> Vec<String> {
     let skip = ["origin_id", "data_id", "patch_id", "processing_id"];
     (columns.iter())
-        .filter(|c| !skip.contains(&c.as_str()))
+        .filter(|c| !c.starts_with('_') && !skip.contains(&c.as_str()))
         .filter(|c| {
             !["_min", "_max", "_step", "_units"]
                 .iter()

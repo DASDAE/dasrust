@@ -372,8 +372,8 @@ pub fn aux(
                 continue;
             }
             // a private one that members do not share is dropped as they are
-            // joined, and by a concatenation in any case
-            let private = name.starts_with('_') && fed.len() > 1;
+            // joined, and by a concatenation in any case, of one member too
+            let private = name.starts_with('_');
             if private && (concat || !cells.iter().all(held)) {
                 continue;
             }

@@ -298,9 +298,9 @@ pub fn aux(
     let mut refused = None;
     let mut names: Vec<Arc<str>> = vec![];
     for c in &rel.coords {
-        // a private coordinate is no catalog's to state; the plan's own
-        // coordinate is stated where it is no dimension of the output
-        if !c.name.starts_with('_') && !names.contains(&c.name) {
+        // the plan's own coordinate is stated where it is no dimension of the
+        // output, a private one as any other
+        if !names.contains(&c.name) {
             names.push(c.name.clone());
         }
     }
@@ -629,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn riders_keep_their_envelope_without_private_coordinates() {
+    fn riders_keep_their_envelope() {
         let rel = riders();
         assert!(column(&rel, &[Family::Num], "rider", 0).is_some());
         assert!(column(&rel, &[Family::Num], "rider", 1).is_none());
@@ -648,8 +648,9 @@ mod tests {
         );
         assert!(refused.is_none());
         assert_eq!(held.len(), 2);
-        assert_eq!(held[0].len(), 1);
-        assert_eq!(&*held[0][0].name, "rider");
+        // one named with an underscore is stated too
+        let names: Vec<&str> = held[0].iter().map(|h| &*h.name).collect();
+        assert_eq!(names, ["rider", "_private"]);
         assert_eq!(&*held[0][0].dims, "x");
         let def = &held[0][0].def;
         assert_eq!(def.min, Some(Bound::Num(10.0)));

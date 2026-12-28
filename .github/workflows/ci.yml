@@ -28,8 +28,8 @@ env:
   # dascore between releases, for the names of DASDAE/dascore#1867 and what a
   # spool selects since DASDAE/dascore#1893, under the version pyproject.toml
   # pins. It goes when the pin is 1.0.0b2.
-  DASCORE: 075a553fbf26bf7cffefa0b15fa180b0873f1f1d
-  SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DASCORE: 1.0.0b1+g075a553
+  DASCORE: a8fbc377f87e529218eea3cfc33cc74a649b6ab7
+  SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DASCORE: 1.0.0b1+ga8fbc377
 
 jobs:
   rust:

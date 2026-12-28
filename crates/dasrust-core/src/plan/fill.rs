@@ -2,7 +2,7 @@
 //! row's grid, each row at its nearest positions on it, and the windows
 //! inside a filled gap each fed one sample of the nearest row.
 
-use super::grids::Grid;
+use super::grids::{Grid, own_grid};
 use super::planner::Planner;
 use crate::coords::exact_grid::ExactGrid;
 use crate::coords::float_grid::Linspace;
@@ -109,18 +109,8 @@ impl<T: Label> Planner<T> {
             let lat = &k.lat;
             // a frame holding integers in floats keeps no integer lattice
             let at = |v: &Vec<i64>| v.get(h).copied().unwrap_or(0);
-            let (base, stride, den) = (at(&lat.base_i), at(&lat.stride_i), at(&lat.den));
-            let grid = if den > 1 && stride > 0 && sign[h] > 0 {
-                // its own fractional grid
-                let g = ExactGrid::new(
-                    base.into(),
-                    stride.into(),
-                    den.into(),
-                    size,
-                    0,
-                    at(&lat.phase).into(),
-                )?;
-                g.sliced(g.index_of(origin.as_i128(), true), 1, size)?
+            let grid = if at(&lat.den) > 1 && at(&lat.stride_i) > 0 {
+                own_grid(lat, h, (origin.as_i128(), sign[h]), size)?
             } else {
                 // a half tick, as a 1024 Hz step has, is exact in a float
                 let f = exact_of(Num::PyFloat(own[h]))

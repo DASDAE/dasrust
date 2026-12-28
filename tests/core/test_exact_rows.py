@@ -235,6 +235,124 @@ def test_an_emptied_window(rate):
     assert both(left).value[0] == [[11], []]
 
 
+def _rounded(dc, rate, size, falling=False, to=np.round):
+    """A patch whose labels are its times taken to whole nanoseconds."""
+    k = np.arange(size)[:: -1 if falling else 1]
+    time = START + to(k * 1e9 / rate).astype("m8[ns]")
+    return dc.Patch(k * 1.0, {"time": time}, ("time",))
+
+
+def _samples(spool):
+    """The samples of each patch."""
+    return [p.data.tolist() for p in spool]
+
+
+@pytest.mark.parametrize("falling", [False, True])
+@pytest.mark.parametrize("rate", [1024, 2048, 4096])
+class TestRoundedLabels:
+    """
+    Windows of labels rounded to nanoseconds, each of which can lie on an
+    exact step of its own, keep every sample in the next plan
+    (DASDAE/dascore#2037).
+    """
+
+    def test_a_fill_of_windows(self, rate, falling):
+        """
+        No sample gives way to the fill value. (At 1024 Hz some windows of
+        five or more fit no exact step, and stay patches of their own.)
+        """
+
+        def filled(dc):
+            spool = dc.spool(_rounded(dc, rate, 26, falling))
+            cut = [spool.chunk(time=x / rate, keep_partial=True) for x in range(2, 9)]
+            return [_samples(x.fill_gaps(time=None)) for x in cut]
+
+        for patches in both(filled).value:
+            held = np.concatenate(patches)
+            assert sorted(held[~np.isnan(held)]) == list(range(26))
+
+    def test_windows_of_windows(self, rate, falling):
+        """Each sample is in one of them."""
+
+        def windows(dc):
+            spool = dc.spool(_rounded(dc, rate, 26, falling))
+            out = []
+            for first, then in itertools.product(range(2, 9), (2, 3, 5)):
+                cut = spool.chunk(time=first / rate, keep_partial=True)
+                cut = cut.chunk(time=then / rate, keep_partial=True)
+                out.append(_samples(cut))
+            return out
+
+        for patches in both(windows).value:
+            assert sorted(itertools.chain(*patches)) == list(range(26))
+
+
+def test_overlapping_windows_of_overlapping_windows():
+    """Windows of rounded labels, six samples long, that miss none."""
+
+    def windows(dc):
+        spool = dc.spool(_rounded(dc, 1024, 58))
+        for length in (0.004882812, 0.005859375):
+            spool = spool.chunk(time=length, overlap=0.00390625, keep_partial=True)
+        return _samples(spool)
+
+    held = both(windows).value
+    assert held[:2] == [[0, 1, 2, 3, 4, 5], [2, 3, 4, 5, 6, 7]]
+    assert set(itertools.chain(*held)) == set(range(58))
+
+
+@pytest.mark.parametrize("where", ["memory", "file"])
+@pytest.mark.parametrize("rate", [300, 1024, 44100])
+class TestFallingTime:
+    """Plans along falling time count on the exact grid of their source."""
+
+    SIZE = 7
+
+    def _spool(self, dc, rate, where, tmp_path):
+        """One patch along falling time."""
+        patch = _rounded(dc, rate, self.SIZE, falling=True, to=np.floor)
+        if where == "memory":
+            return dc.spool(patch)
+        folder = tmp_path / dc.__name__
+        folder.mkdir()
+        dc.write(patch, folder / "falling.h5", "DASDAE")
+        return dc.spool(folder).update(progress=None)
+
+    def test_ranges_of_a_fill(self, rate, where, tmp_path):
+        """From any label to any other: the samples between, by their labels."""
+        time = _rounded(dascore, rate, self.SIZE, True, np.floor).get_array("time")
+        pairs = list(itertools.combinations_with_replacement(range(self.SIZE), 2))
+
+        def found(dc):
+            spool = self._spool(dc, rate, where, tmp_path).fill_gaps(time=None)
+            views = [spool.select(time=(time[b], time[a])) for a, b in pairs]
+            return [
+                [(p.data.tolist(), p.get_array("time").tolist()) for p in view]
+                for view in views
+            ]
+
+        samples = np.arange(self.SIZE)[::-1] * 1.0
+        held = [samples[a : b + 1].tolist() for a, b in pairs]
+        labels = [time[a : b + 1].tolist() for a, b in pairs]
+        expected = [[x] for x in zip(held, labels, strict=True)]
+        assert both(found).value == expected
+
+    def test_windows(self, rate, where, tmp_path):
+        """Each sample is in one window, under its own label."""
+        time = _rounded(dascore, rate, self.SIZE, True, np.floor).get_array("time")
+
+        def windows(dc):
+            spool = self._spool(dc, rate, where, tmp_path)
+            cut = [spool.chunk(time=x / rate, keep_partial=True) for x in range(1, 6)]
+            return [_seen(x) for x in cut]
+
+        for _rows, patches in both(windows).value:
+            held = [k for data, *_ in patches for k in data]
+            assert held == list(range(self.SIZE))[::-1]
+            labels = np.concatenate([labels for _, labels, _ in patches])
+            assert (labels == time).all()
+
+
 def test_segments_between_grids():
     """Patches joined at no whole step apart are found by each label."""
 

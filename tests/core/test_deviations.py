@@ -869,21 +869,32 @@ class TestPlanAccidents:
         with pytest.raises(CoordError):
             left(dascore)
 
-    def test_overlapping_windows_of_overlapping_windows(self):
-        """Windows that miss a sample by a nanosecond: dascore refuses."""
+    def test_plans_after_a_range_of_labels_a_merge_moved(self):
+        """Dascore holds such a range against the labels before the merge."""
 
-        def windows(dc):
-            ticks = np.round(np.arange(58) * 1e9 / 1024).astype("m8[ns]")
-            time = np.datetime64("2024-01-01", "ns") + ticks
-            spool = dc.spool(dc.Patch(np.arange(58), {"time": time}, ("time",)))
-            for length in (0.004882812, 0.005859375):
-                spool = spool.chunk(time=length, overlap=0.00390625, keep_partial=True)
-            return [p.data.tolist() for p in spool]
+        def held(dc):
+            start = np.datetime64("2024-01-01", "ns")
+            time = start + np.round(np.arange(10) * 1e9 / 4096).astype("m8[ns]")
+            parts = [(0, 2), (2, 10)]
+            spool = dc.spool(
+                [
+                    dc.Patch(np.arange(a, b), {"time": time[a:b]}, ("time",))
+                    for a, b in parts
+                ]
+            ).chunk(time=None)
+            labels = spool[0].get_array("time")
+            assert (labels != time).any()
+            out = []
+            for a, b in ((4, 4), (3, 7)):
+                kept = spool.select(time=(labels[a], labels[b]))
+                plans = kept, kept.chunk(time=None), kept.fill_gaps(time=None)
+                out.append([[p.data.tolist() for p in x] for x in plans])
+            return out
 
-        with pytest.raises(dascore.exceptions.CoordMergeError):
-            windows(dascore)
-        held = windows(dasrust)
-        assert held[:3] == [[0, 1, 2, 3, 4], [3, 4, 5, 6], [4, 5, 6, 8]]
+        one, several = [[4]], [[3, 4, 5, 6, 7]]
+        assert held(dasrust) == [[one] * 3, [several] * 3]
+        less = [[4, 5, 6, 7]]
+        assert held(dascore) == [[one, [], []], [several, less, less]]
 
     def test_a_cut_of_windows_of_a_file_with_a_hole(self, tmp_path):
         """The last sample of a file dascore counts from a window's start."""

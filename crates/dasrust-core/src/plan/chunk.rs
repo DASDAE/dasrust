@@ -448,9 +448,12 @@ fn plan_as<T: Label>(
             .map(|&c| dtype_codes[c as usize].clone())
             .collect();
         let own = by_output.get(&id).map_or(&[][..], Vec::as_slice);
-        let step = match stretch {
-            Some(Stretch::Labels) => inferred(&planner, &planned, own, time),
-            _ => step,
+        let (step, exact) = match stretch {
+            Some(Stretch::Labels) => match inferred(&planner, &planned, own, time) {
+                Some((step, exact)) => (Some(step), exact),
+                None => (None, None),
+            },
+            _ => (step, exact),
         };
         let members: Vec<usize> = own.iter().map(|&m| planned.m_row[m]).collect();
         let float = float_of(stretch.as_ref(), &members, &planner.rows.recorded);
@@ -733,14 +736,14 @@ fn stretch_of(
     })
 }
 
-/// The step that an output's `members` infer by the labels read from their
-/// sources; None where not each holds some.
+/// The step, and the exact grid behind it, that an output's `members` infer
+/// by the labels read from their sources; None where not each holds some.
 fn inferred<T: Label>(
     planner: &Planner<T>,
     planned: &super::planner::Plan<T>,
     members: &[usize],
     time: bool,
-) -> Option<Bound> {
+) -> Option<(Bound, Option<Terms>)> {
     let held = members.iter().map(|&m| {
         let labels = planner.rows.labels[planned.m_row[m]].as_ref()?;
         Some((labels, planned.m_lo[m], planned.m_hi[m]))

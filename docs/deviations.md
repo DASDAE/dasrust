@@ -834,11 +834,11 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_reversed_relativ
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_relative_range_to_the_last_integer`.
 
-### Overlapping windows of overlapping windows are cut
+### A plan after a range goes by the labels a merge moved
 
-Labels at 1024 Hz are half a nanosecond off the ticks they are rounded to, and windows of overlapping windows, which go by the rounded step, can miss a sample in both libraries. Where no sample is left to join, as in `chunk(time=0.004882812, overlap=0.00390625, keep_partial=True)` and then `chunk(time=0.005859375, overlap=0.00390625, keep_partial=True)` of 58 samples, dascore raises `CoordMergeError` as it reads the patch. dasrust gives the windows, without those samples, and its contents can state ends a sample late.
+A merge puts patches whose labels are rounded to nanoseconds on one grid, which can move a label by some nanoseconds: `chunk(time=None)` of two samples at 4096 Hz and eight more labels them 244,141 ns apart. A range then selects by these labels, but dascore plans what follows it over the patches as they were before the merge, so `spool.chunk(time=None).select(time=(x, x)).chunk(time=None)`, `x` a label of the merged patch, is empty, and a wider range loses its first or last sample. dasrust plans over the merged patches there and keeps the samples and labels that the range selected.
 
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_windows_of_overlapping_windows`.
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_plans_after_a_range_of_labels_a_merge_moved`.
 
 ### A cut of windows of a file with a hole keeps the last sample
 

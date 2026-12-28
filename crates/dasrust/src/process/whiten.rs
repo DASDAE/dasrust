@@ -128,7 +128,7 @@ impl Patch {
         roomy(self.shape(), 1, working(traces, n, size))?;
         let shown = |x: Option<f64>| x.map_or(Arg::Null, |x| Arg::Amount(x.into()));
         let corners = |band: &Vec<f64>| Arg::Tuple(band.iter().map(|&x| shown(Some(x))).collect());
-        let call = Call::new("whiten", "1.3")
+        let call = Call::new("whiten", "1.4")
             .given(dim, options.band.as_ref().map_or(Arg::Null, corners))
             .option("smooth_size", shown(options.smooth_size), Arg::Null)
             .option("water_level", shown(options.water_level), Arg::Null);
@@ -177,6 +177,8 @@ fn smoothing(hertz: &NumericCoord, options: &Whiten) -> Result<usize> {
 /// (`taper_range`).
 fn gains(hertz: &NumericCoord, band: &[f64]) -> Result<Vec<f64>> {
     let least = 2.0 * hertz.step.expect("the step of frequencies").as_f64();
+    // two steps may fall short by the rounding of floats
+    let least = least * (1.0 - 1e-5);
     if band.windows(2).any(|pair| pair[1] - pair[0] < least) {
         return Err(refused(Kind::Parameter, "Frequency range is too narrow"));
     }

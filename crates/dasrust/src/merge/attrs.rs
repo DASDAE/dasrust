@@ -2,7 +2,8 @@
 //! attr that holds one value across them is carried, an empty one (null,
 //! NaN, NaT, "") equal only to another, and `conflict` settles one that
 //! does not. The ids, history and private ones are not compared: the first
-//! member's history is carried, and the ids are the merge's own.
+//! member's history is carried, the ids are the merge's own, and of the
+//! private ones stays what `dft` noted, where all members hold it alike.
 
 use std::sync::Arc;
 
@@ -90,11 +91,20 @@ pub(crate) fn settled(
             kept.push((name, v.clone()));
         }
     }
-    if (members.iter()).any(|a| a.get(REAL_AFTER) == Some(&Value::Null)) {
-        kept.push((REAL_AFTER, Value::Null));
-    }
     kept.push(("origin_id", Value::from(origin(members))));
     kept.push(("data_id", Value::from(data(members, id))));
+    let noted = |name: &str| name.starts_with("_dft_") || name.starts_with("_pre_dft_");
+    for (name, v) in first.iter().filter(|(name, _)| noted(name)) {
+        if members.iter().all(|a| a.get(name) == Some(v)) {
+            kept.push((name, v.clone()));
+        }
+    }
+    // half of the spectrum of complex samples has no inverse, though one
+    // member's alone were complex
+    let complex = (members.iter()).any(|a| a.get(REAL_AFTER) == Some(&Value::Null));
+    if complex && !kept.iter().any(|(name, _)| *name == REAL_AFTER) {
+        kept.push((REAL_AFTER, Value::Null));
+    }
     let complete = members.iter().all(|a| a.is_complete());
     Ok(Attrs::stated(validated(&base, kept), complete))
 }

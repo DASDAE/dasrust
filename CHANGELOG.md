@@ -125,6 +125,8 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - The patches that `chunk`, `cut` and `concatenate` make of files are named by their content (`get_patch_name`), as in DASCore after 1.0.0b1 (DASDAE/dascore#1966). Every window of one file had that file's name, so that patches written to files of their default names took each other's place.
 - `Patch.order` finds many labels faster where the coordinate is sorted: every second of a million times, over ten channels, takes 0.04 s, where it took 0.28 s.
 - Fixed: `Patch.order` along falling whole numbers at the limits of their dtype (-128 of int8, or uint64 near 2**64) gives the labels asked for, as in DASCore. It left some out, or repeated others.
+- `Patch.dft` and `Patch.stft` take the exact sampling interval, not the one rounded to a nanosecond, as in DASCore after 1.0.0b1 (DASDAE/dascore#2052). At 48 kHz their amplitudes and frequencies were off by 1.6e-5, and so were `whiten` and `slope_filter`. Spectra saved before are still inverted, but should not be combined with new ones at rates such as 44.1 and 48 kHz.
+- Fixed: `Patch.idft` refuses half of a complex spectrum, or a spectral density, that `chunk` or `concatenate` joined, as before the join, and `Patch.istft` refuses windows with no frequency left, as in DASCore after 1.0.0b1 (DASDAE/dascore#2052). They gave wrong samples without a word.
 
 ### Rust API
 
@@ -226,6 +228,9 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - An array of labels, `Query::Labels(Labels::Text(...))`, selects what its items match as patterns too, as `Query::In` does and as in DASCore after 1.0.0b1 (DASDAE/dascore#1950). An item of either that holds `*`, `?` or `[` selects the label it equals besides.
 - The `data_id` of a selection is another than before. A selection by a label, a pattern without `[!`, or a list of these has the one that DASCore gives after 1.0.0b1 for the same list (DASDAE/dascore#1950); one by an array has that of the array in the narrowest type that holds its texts, which in Python keeps its own type, and which a spool there reads as a list.
 - `Spool::select` refuses a range of numbers on a coordinate that every patch holds as text, as the Python package does. It gave an empty spool.
+- Joined spectra keep what `dft` noted of their samples where all members hold it alike, so their inverse has the samples' data type back, as in DASCore after 1.0.0b1 (DASDAE/dascore#2052).
+- Fixed: `whiten` takes a band over just two frequency steps, which the rounding of floats could refuse; `istft` refuses windows with no frequency left; and `idft` finds the step of a spectrum an earlier DASCore made where its frequencies were converted to kHz or another named unit, though not to one with a number, as `1000 Hz`.
+- Fixed: `dft`, `idft`, `stft`, `istft`, `correlate`, `whiten`, `integrate`, `differentiate`, `resample` and `dispersion_phase_shift` take the exact step along whole numbers too, 2.5 for the labels 0, 2, 5 and 7, as in DASCore after 1.0.0b1 (DASDAE/dascore#2052). They took it rounded to 2.
 - `same_coords` tells labels far from zero apart, as in DASCore after 1.0.0b1 (DASDAE/dascore#1985): floats must be less than half a step apart, besides being close for their size, and whole numbers equal.
 
 ## [0.0.1] - 2026-12-19

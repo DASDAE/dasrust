@@ -183,7 +183,7 @@ impl Patch {
             Real::Last => (dims.last().cloned(), Arg::Bool(true)),
             Real::Along(dim) => (Some(dim.clone()), dim.as_str().into()),
         };
-        let call = Call::new("dft", "1.2")
+        let call = Call::new("dft", "1.3")
             .given("dim", given.arg())
             .option("real", shown, Arg::Null)
             .option("pad", options.pad, true)
@@ -257,7 +257,7 @@ impl Patch {
     /// or drops it, `idft` can give wrong samples, with no error.
     pub fn idft(&self, dims: impl Into<Dims>) -> Result<Patch> {
         let (given, held) = (dims.into(), self.coords());
-        let call = Call::new("idft", "1.2").option("dim", given.arg(), Arg::Null);
+        let call = Call::new("idft", "1.3").option("dim", given.arg(), Arg::Null);
         if let Some(Value::Str(output)) = self.attrs().get("_dft_output")
             && &**output != "FFT"
         {
@@ -328,7 +328,11 @@ impl Patch {
         for ((dim, new), size) in dims.iter().zip(&news).zip(&sizes) {
             let own = steps(&coords, std::slice::from_ref(new))?[0].as_f64();
             let own = match spaced(held, dim)? {
-                Spaced::Step(apart, _) => scaled_by(coords.coord(new)?, own, apart, *size)?,
+                Spaced::Step(apart, _) => {
+                    let to = coords.coord(new)?;
+                    let apart = apart * inverted(held.coord(dim)?.units(), to.units());
+                    scaled_by(to, own, apart, *size)?
+                }
                 Spaced::Labels(_) => own,
             };
             step *= own.abs();
@@ -345,11 +349,11 @@ impl Patch {
             ops.push((held.axis(dim)?, op));
         }
         let mut attrs = self.attrs_along(dims.iter(), false)?;
-        if let Some(kind) = attrs.get(BEFORE[0]).cloned()
-            && since(&coords, attrs.get(BEFORE[1])).is_empty()
-        {
+        if since(&coords, attrs.get(BEFORE[1])).is_empty() {
             // what has set another data type since knows better
-            if attrs.get("data_type") == Some(&SPECTRUM.into()) {
+            if let Some(kind) = attrs.get(BEFORE[0]).cloned()
+                && attrs.get("data_type") == Some(&SPECTRUM.into())
+            {
                 attrs = attrs.restated("data_type", kind);
             }
             attrs = attrs.without(&BEFORE).without(&OUTPUT);
@@ -516,7 +520,8 @@ pub(super) fn steps(coords: &CoordManager, dims: &[String]) -> Result<Vec<Num>> 
 
 /// The step a transform of `size` samples along `coord` was scaled by, as
 /// its frequencies, `apart` from one another, tell: `step`, the coordinate's
-/// own, or the one it shows, cut to whole nanoseconds, which dascore takes.
+/// own, or the one it shows, cut to whole nanoseconds, which dascore took up
+/// to 1.0.0b1.
 pub(super) fn scaled_by(coord: &Coord, step: f64, apart: f64, size: usize) -> Result<f64> {
     let told = 1.0 / (apart * size as f64);
     let shown = coord.numeric().and_then(|c| c.step).map(seconds);
@@ -525,6 +530,16 @@ pub(super) fn scaled_by(coord: &Coord, step: f64, apart: f64, size: usize) -> Re
         true => shown,
         false => step,
     })
+}
+
+/// What frequencies in `units` are multiplied by to be in one over those of
+/// their samples: 1 where either has none, or the core leaves them to pint.
+fn inverted(units: Option<&Arc<str>>, samples: Option<&Arc<str>>) -> f64 {
+    let to = samples.and_then(|units| units::frequency(units));
+    match units::factors(units.map(|units| &**units), to.as_deref()) {
+        Some(Some([first, _, last])) => first.float() * last.float(),
+        _ => 1.0,
+    }
 }
 
 /// The coordinates of the spectrum along `dims` (`_get_dft_new_coords`),

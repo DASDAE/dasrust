@@ -1174,6 +1174,7 @@ PATCHES = {
     "falling": _labelled(time=_time(17, -10_000_000)),
     "thirds": _labelled(time=_third(17)),
     "whole": _labelled(time=np.arange(17) * 3 - 5),
+    "halves": _labelled(time=dasrust.get_coord(start=3, step=(5, 2), shape=(17,))),
     "tenths": _labelled(time=dasrust.get_coord(start=0.0, step=0.1, shape=(17,))),
     "float32 tenths": _labelled(time=np.arange(17, dtype="float32") * np.float32(0.1)),
     "coarse": _labelled(time=np.arange(17).astype("datetime64[m]")),
@@ -1916,12 +1917,11 @@ BY_ONE = (
 
 
 TRANSFORMS = ("dft", "idft", "stft", "istft", "correlate", "whiten")
-# whose answers along times in dascore carry what it cuts off one, and along
-# float32 labels what it rounds: compared with the exact ones, each in a test of
-# its own (docs/deviations.md)
+# whose answers along times in dascore, of `stft` the windows' edges, carry what
+# it cuts off one, and along float32 labels what it rounds: compared with the
+# exact ones, each in a test of its own (docs/deviations.md)
 CUT = {
-    *itertools.product(["dft", "stft", "whiten"], ["thirds"]),
-    *itertools.product(["pass_filter", "notch_filter"], ["thirds"]),
+    *itertools.product(["pass_filter", "notch_filter", "stft"], ["thirds"]),
     ("interpolate", "float32 tenths"),
 }
 
@@ -2513,11 +2513,26 @@ class TestAsDascore:
 
     @pytest.mark.parametrize("rate", [30, 1024, 204800, 3_000_000])
     def test_inverted_by_the_step_a_spectrum_tells(self, rate):
-        """Which dascore cuts to whole nanoseconds and the Rust API does not
-        (docs/deviations.md).
+        """The exact one, or the one cut to whole nanoseconds that dascore took
+        up to 1.0.0b1: each comes back, as from dascore.
         """
         patch, _ = self._sampled(rate)
-        data = np.asarray(patch.data)
+        data, times = np.asarray(patch.data), patch.get_coord("time")
+        whole = patch.update_coords(time=_time(times.size, round(10**9 / rate)))
+
+        def saved(spectrum, name):
+            """Of the whole step, beside the times themselves."""
+            dims = spectrum.coords.dim_map[name]
+            return spectrum.update_coords(**{name: (dims, times)})
+
+        for real in (True, None):
+            old = saved(whole.dft("time", real=real), "time")
+            for held in (old, old.convert_units(ft_time="kHz")):
+                for back in (RUST.idft(held)["data"], np.asarray(held.idft().data)):
+                    _same_transform(back, data.astype(back.dtype))
+        old = saved(whole.stft(time=64, samples=True), "_tile_source_time")
+        for back in (RUST.istft(old)["data"], np.asarray(old.istft().data)):
+            _same_transform(back, data)
         for real in (True, None):
             for made in (
                 patch.dft("time", real=real),
@@ -2691,6 +2706,26 @@ class TestAsDascore:
         back = RUST.idft(_taken_up(joined))
         _same_transform(back["data"], np.asarray(patch.data))
         assert not any(name.startswith("_") for name in back["coords"])
+
+    @pytest.mark.parametrize("join", ["merge", "concatenate"])
+    @pytest.mark.parametrize("complex_samples", [False, True])
+    def test_notes_of_joined_spectra(self, join, complex_samples):
+        """Stay where all agree, as in dascore, and the data type comes back."""
+        patch = _patch((6, 13))
+        patch = patch.hilbert("time") if complex_samples else patch
+        patch = patch.update_attrs(data_type="velocity")
+        parts = [patch.select(distance=(k, k + 3), samples=True) for k in (0, 3)]
+        spectra = [part.dft("time", pad=False) for part in parts]
+        ((joined,), _) = RUST.spool(spectra, [], after=[(join, "distance")])[1:]
+        spool = dasrust.spool(spectra)
+        name = "chunk" if join == "merge" else join
+        (expected,) = getattr(spool, name)(distance=None)
+        held = expected.attrs.model_dump()
+        noted = {name for name in held if name.startswith(("_dft_", "_pre_dft_"))}
+        assert noted >= {"_dft_output", "_pre_dft_data_type"}
+        got = {name: joined["attrs"][name] for name in DFT_NOTES & set(joined["attrs"])}
+        assert got == {name: held[name] for name in noted}
+        assert RUST.idft(_taken_up(joined))["attrs"]["data_type"] == "velocity"
 
     def test_spectra_of_other_padding_joined(self):
         """Each has 14 frequencies, of 13 samples and of 14: all 14 come back."""
@@ -3223,6 +3258,13 @@ class TestAsDascore:
         held = magnitudes.new(data=magnitudes.data.astype("complex128"))
         _same_transform(got, held.istft().data)
 
+    def test_windows_of_no_frequency(self):
+        """Are refused, as by dascore."""
+        none = NOISE.stft(time=8, samples=True).select(ft_time=(0, 0), samples=True)
+        rust, python = _both(_called("istft"), none)
+        assert isinstance(python.error, CoordError)
+        assert isinstance(rust.error, CoordError)
+
     def test_windows_of_no_weight(self):
         """The two samples of a Hann window are zeros, which dascore divides
         by (docs/deviations.md).
@@ -3390,6 +3432,19 @@ class TestWhiten:
         np.testing.assert_array_equal(got["data"], expected["data"])
         times = got["coords"]["time"]["values"]
         np.testing.assert_array_equal(times, falling.get_array("time"))
+
+    @pytest.mark.parametrize("rate", [100, 1024, 44_100, 48_000])
+    def test_a_band_of_two_frequency_steps(self, rate):
+        """Is taken wherever it lies, and a narrower one refused."""
+        start = np.datetime64("2023-01-01", "ns")
+        time = dasrust.get_coord(start=start, step=(1, rate), shape=(100,))
+        patch = _patch((2, 100)).update_coords(time=time)
+        hertz = patch.dft("time", real=True).get_array("ft_time")
+        for low, high in zip(hertz[:-2], hertz[2:], strict=True):
+            _check(_called("whiten", time=(low, high)), patch, 1e-9)
+        narrow = _called("whiten", time=(hertz[3], hertz[5] - 1e-3 * hertz[1]))
+        rust, python = _both(narrow, patch)
+        assert type(rust.error) is type(python.error) is ParameterError
 
     def test_a_smoothing_of_no_frequency(self):
         """Is refused; dascore's filter fails on it."""

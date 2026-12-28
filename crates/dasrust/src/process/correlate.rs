@@ -25,7 +25,7 @@ use super::built::{built, put};
 use super::call::{Arg, Call};
 use super::grown::about_zero;
 use super::interpolate::numbers;
-use super::rate::{even, fractional, turned};
+use super::rate::{even, fractional, spacing, turned};
 use super::spectrum::{real_again, steps, unheld};
 use super::units::{pints, with_units};
 use super::{PLACED, by_float, refused, roomy, working};
@@ -210,7 +210,7 @@ impl Patch {
         )?;
         let lag_dim = options.lag_dim.as_deref().map_or(Arg::Null, Arg::from);
         let max_lag = Arg::from(options.max_lag.as_ref());
-        let call = Call::new("correlate", "1.5")
+        let call = Call::new("correlate", "1.6")
             .given(dim, given)
             .option("samples", options.samples, false)
             .option("lag_dim", lag_dim, Arg::Null)
@@ -467,9 +467,9 @@ fn lagged(
 /// on the grid of that step.
 fn lags(coord: &NumericCoord, length: usize) -> Result<Coord> {
     let step = match coord.step.expect("the step of an even dimension") {
-        // the lags are in float64, as dascore's are, and no float32 of them
-        Num::Float(step, FloatTy::F32) => Num::Float(step, FloatTy::F64),
-        step => step,
+        step if coord.is_time() => step,
+        // the lags are in float64, as dascore's are, along whole numbers too
+        step => Num::Float(spacing(coord, step)?, FloatTy::F64),
     };
     let zero = (Num::Float(0.0, FloatTy::F64) * step)?;
     let step = match fractional(coord) {

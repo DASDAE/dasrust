@@ -21,7 +21,7 @@ use dasrust_core::values::{Column, DType, Frac, Num};
 use super::amount::Amount;
 use super::call::Call;
 use super::interpolate::{Placing, numbers, of_labels, placed};
-use super::rate::even;
+use super::rate::{even, spacing};
 use super::units::pints_along;
 use super::{PLACED, by_float, fits, refused};
 use crate::coords::MAX_INDEX_RUNS;
@@ -304,6 +304,10 @@ fn along_numbers(
         Asked::Period(period) => {
             let size = period.abs();
             let period = if step.lt(step.zero()) { -size } else { size };
+            let step = match coord.grid() {
+                Some(Run::Exact(_)) => Num::f64(spacing(coord, step)?),
+                _ => step,
+            };
             let made = Num::PyInt(length as i128) * (step / period)?;
             (made?.as_f64(), Some(period))
         }

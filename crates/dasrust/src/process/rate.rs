@@ -51,8 +51,13 @@ pub(super) fn sampling_rate(coords: &CoordManager, dim: &str, caller: &str) -> R
             hertz: f64::from(1.0 / x as f32),
             single: true,
         },
-        _ => Rate {
+        // dascore's own rounds a step of whole numbers too, and is followed
+        step if held.is_time() => Rate {
             hertz: 1.0 / spacing(held, step)?,
+            single: false,
+        },
+        step => Rate {
+            hertz: 1.0 / seconds(step)?,
             single: false,
         },
     })
@@ -152,13 +157,13 @@ pub(super) fn spaced(coords: &CoordManager, dim: &str) -> Result<Spaced> {
     Ok(Spaced::Labels(offsets.collect::<Result<_>>()?))
 }
 
-/// The step of a coordinate as a number, seconds along times: those of its
-/// grid, whose fractions of a nanosecond the step it shows is cut of, as is
-/// the one dascore reckons with.
-fn spacing(coord: &NumericCoord, step: Num) -> Result<f64> {
+/// The step of a coordinate as a number, seconds along times: that of its
+/// grid, of which the step it shows is cut to a whole tick, a nanosecond or
+/// one (`_exact_step`).
+pub(super) fn spacing(coord: &NumericCoord, step: Num) -> Result<f64> {
     let shown = seconds(step)?;
     Ok(match coord.grid() {
-        Some(Run::Exact(grid)) if coord.is_time() => grid.step_exact(coord.num_dtype()).to_f64(),
+        Some(Run::Exact(grid)) => grid.step_exact(coord.num_dtype()).to_f64(),
         _ => shown,
     })
 }

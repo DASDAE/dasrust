@@ -159,7 +159,7 @@ impl Patch {
         let attrs = self.stacked_attrs(dim, &op)?;
         let made = dtype_of(windowed(self.data())?.complex());
         stackable(self.shape())?;
-        let call = Call::new("stft", "2.3")
+        let call = Call::new("stft", "2.4")
             .given(dim, given)
             .option("taper_window", options.taper.name(), "hann")
             .option("overlap", options.overlap.as_ref(), Some(&half()))
@@ -242,7 +242,7 @@ impl Patch {
             step: step.abs(),
             cycles: windows::frequencies(nfft, step).1,
         };
-        let first = bins.len() <= op.cycles.len()
+        let first = (1..=op.cycles.len()).contains(&bins.len())
             && (bins.iter().zip(&op.cycles))
                 .all(|(f, c)| (f * step - c).abs() < 1e-6 / nfft as f64);
         if !first {
@@ -274,7 +274,7 @@ impl Patch {
         let private: Vec<&str> = private.iter().map(String::as_str).collect();
         attrs = attrs.without(&private);
         attrs = attrs.restated("data_type", kind.unwrap_or_else(|| "".into()));
-        let call = Call::new("istft", "2.2");
+        let call = Call::new("istft", "2.3");
         self.processed(&attrs, restored, &call, made, move |data| {
             blended(data, &op, &places, &order)
         })

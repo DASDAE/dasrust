@@ -706,6 +706,12 @@ Where some patches of a spool hold a coordinate as numbers and others hold it as
 
 Test: `tests/core/test_deviations.py::TestSpoolSelection::test_times_stay_times_beside_numbers`.
 
+### A dimension named with an underscore is selected after a plan
+
+After a chunk, a merge or a fill, dascore's rows state no range of a dimension whose name starts with `_`, so a selection by it gives no patches, without a word. dasrust's state it as they state any other. A coordinate named so that joining patches drops (a concatenation drops each, a merge those that its patches do not share) is no longer the spool's in dasrust, and a selection by it raises `InvalidSpoolQueryError`; dascore gives the whole patches.
+
+Tests: `tests/core/test_private_coords.py::test_a_dimension`, `test_one_that_joining_dropped`.
+
 ### `load_coords` keeps the gaps and the refusals of a selection
 
 `Spool.load_coords` gives what the loaded patches give in three cases where dascore does not. Beside a coordinate that lies along two dimensions, the gap that a selection leaves in either is kept, where dascore joins across it. Stations picked by position after a first `load_coords` are told apart by their labels, where dascore's next merge raises `AssertionError`, and the contents state the first and last picked, where dascore's may state those of all. Two coordinates of one dimension selected by samples in one call are refused, where dascore selects by one after the other once `load_coords` follows; where further selections leave nothing, the spool may be empty instead.

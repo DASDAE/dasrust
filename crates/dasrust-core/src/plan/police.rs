@@ -19,7 +19,7 @@ pub const CONFLICT: &str = "Cannot merge on dim {} because {} holds conflicting 
 pub fn policed(columns: &[String], name: &str) -> Vec<String> {
     let skip = ["origin_id", "data_id", "patch_id", "processing_id"];
     (columns.iter())
-        .filter(|c| !c.starts_with('_') && !skip.contains(&c.as_str()))
+        .filter(|c| !skip.contains(&c.as_str()))
         .filter(|c| {
             !["_min", "_max", "_step", "_units"]
                 .iter()
@@ -125,7 +125,7 @@ fn owned(rel: &Relation, policed: &[String], i: usize, name: &str) -> Vec<bool> 
 /// whose values differ within one: `codes(c)` gives column `c`'s values,
 /// factorized per row of `row_part`; `firsts` are each partition's first
 /// relation row. A conflict on a column the partition's dims own, or on
-/// any under `Raise`, is refused, the first in output order.
+/// any public one under `Raise`, is refused, the first in output order.
 pub fn carried(
     rel: &Relation,
     (name, policed): (&str, &[String]),
@@ -144,7 +144,7 @@ pub fn carried(
         active,
         (policed.len(), codes),
         &owned,
-        conflict == Conflict::Raise,
+        |c| conflict == Conflict::Raise && !policed[c].starts_with('_'),
         conflict == Conflict::KeepFirst,
     );
     if let Some((_, c)) = raising {
@@ -156,8 +156,8 @@ pub fn carried(
 /// Police each column's values within each active partition: `codes(c)`
 /// gives column `c`'s values factorized per row (a missing value one code
 /// like any other), asked for one column at a time, `owned[p][c]` whether
-/// partition `p`'s dims own column `c`. Returns the first conflict that
-/// raises, as `(partition, column)` in output order, and whether each
+/// partition `p`'s dims own column `c`, `raises(c)` whether a conflict on
+/// any other column `c` is refused. Returns the first conflict that raises, as `(partition, column)` in output order, and whether each
 /// column (outer) is carried by each partition (inner).
 fn police(
     row_part: &[usize],
@@ -165,7 +165,7 @@ fn police(
     active: &[bool],
     (columns, mut codes): (usize, impl FnMut(usize) -> Vec<i64>),
     owned: &[Vec<bool>],
-    raise_all: bool,
+    raises: impl Fn(usize) -> bool,
     keep_first: bool,
 ) -> (Option<(usize, usize)>, Vec<Vec<bool>>) {
     let mut keeps = vec![vec![true; n_parts]; columns];
@@ -187,7 +187,7 @@ fn police(
         }
         for p in 0..n_parts {
             let conflicted = differs[p] && active[p];
-            if conflicted && (owned[p][c] || raise_all) {
+            if conflicted && (owned[p][c] || raises(c)) {
                 let candidate = (p, c);
                 if raising.is_none_or(|r| candidate < r) {
                     raising = Some(candidate);

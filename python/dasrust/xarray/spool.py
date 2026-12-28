@@ -130,7 +130,7 @@ def spool_to_xarray(
     """
     xr = optional_import("xarray")
     block_size = _block_size(block_size)
-    contents = spool.get_contents()
+    contents = spool._df
     if not len(contents):
         return xr.DataTree()
     _refuse_pending(spool, contents, dim)
@@ -141,7 +141,7 @@ def spool_to_xarray(
     if conflict != "raise":
         kwargs["conflict"] = conflict
     chunked = spool.set_backend(None).chunk(**{dim: None}, **kwargs)
-    outputs = chunked.get_contents()
+    outputs = chunked._df
     names, codes = _borrowed._xarray_group_nodes(outputs, attrs)
     token, tree = uuid.uuid4().hex, {}
     selected = any(x[0] for x in spool._state.residuals)

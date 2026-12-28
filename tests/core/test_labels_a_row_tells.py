@@ -189,6 +189,39 @@ class TestSamplesARiderLeft:
 
         both(run)
 
+    @pytest.mark.parametrize(
+        ("rate", "every", "size", "kept"),
+        [(1024, 2, 77, 0), (44_100, 4, 20, 1), (48_000, 3, 77, 0)],
+    )
+    def test_plans_of_two_files(self, rate, every, size, kept, tmp_path):
+        """What a rider left of two files of a clock meets as in memory."""
+
+        def parts(dc):
+            for k in np.arange(size), np.arange(size, size + 42):
+                x = T0 + np.round(k * 1e9 / rate).astype("m8[ns]")
+                yield dc.Patch(k, {"x": x, "r": ("x", k % every)}, ("x",))
+
+        def planned(spool):
+            left = spool.select(r=(kept, kept))
+            plans = [
+                left.chunk(x=None),
+                left.chunk(x=9 * every / rate),
+                left.fill_gaps(x=None),
+                left.concatenate(x=None),
+            ]
+            ends = ["x_min", "x_max", "x_step"]
+            return [(_held(x), x.get_contents()[ends]) for x in plans]
+
+        def files(dc):
+            folder = tmp_path / dc.__name__
+            folder.mkdir()
+            for k, part in enumerate(parts(dc)):
+                dc.write(part, folder / f"{k}.h5", "DASDAE")
+            return planned(dc.spool(folder).update())
+
+        both(files)
+        both(lambda dc: planned(dc.spool(list(parts(dc)))))
+
 
 class TestOtherUnits:
     """Pieces in metres and in centimetres, labelled by whole numbers."""

@@ -1200,6 +1200,21 @@ class TestIntegerOverflow:
         assert str(info.value) == said
         assert _shifted_past_int8(dascore)[-1] < 0
 
+    def test_a_span_on_numbers_past_nanoseconds(self):
+        """Dascore refuses it as the spool is counted, dasrust as it is read."""
+
+        def left(dc):
+            labels = {"x": 10_000_000_000 + np.arange(4)}
+            spool = dc.spool(dc.Patch(np.arange(4), labels, ("x",)))
+            return spool.select(x=(None, np.timedelta64(-2, "s")), relative=True)
+
+        with pytest.raises(OverflowError):
+            len(left(dascore))
+        assert len(left(dasrust)) == len(left(dasrust).get_contents()) == 1
+        for dc in (dascore, dasrust):
+            with pytest.raises(OverflowError):
+                list(left(dc))
+
     @pytest.mark.parametrize(
         "labels",
         [

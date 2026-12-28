@@ -110,10 +110,10 @@ impl Spool {
         of.map_or(source.reads(), Spool::reads)
     }
 
-    /// Whether a merge is among the spools the rows were made of.
-    fn merges(&self) -> bool {
+    /// Whether the rows are a merge's, or restate another spool's.
+    fn planned(&self) -> bool {
         let source = &self.0.source;
-        source.merged().is_some() || source.restates().is_some_and(Spool::merges)
+        source.merged().is_some() || source.restates().is_some()
     }
 }
 
@@ -156,8 +156,8 @@ impl Sources for Members {
         Ok(vec![self.0.cut_before(name)?; rel.len()])
     }
 
-    fn shares(&self) -> bool {
-        !self.0.merges()
+    fn shares(&self) -> Result<bool> {
+        Ok(!self.0.planned())
     }
 }
 

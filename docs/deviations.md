@@ -848,6 +848,12 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_window
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_cut_of_windows_of_a_file_with_a_hole`.
 
+### Uneven times of two kinds are joined after a range
+
+`select(time=(None, 3.8)).concatenate(time=None)` of a patch whose `time` is numbers and one whose `time` is durations, both in no step, raises `TypeError` ("'DatetimeArray' with dtype datetime64[s] does not support operation 'sum'") in dascore where the range cuts neither. dasrust joins each kind apart, as both libraries do without the range, or where it cuts them.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_uneven_times_of_two_kinds_joined`.
+
 ### A lone sample between two integer steps is chunked
 
 A patch of one label beside patches of two close steps is planned at the step between theirs, 100.5 beside integers 100 and 101 apart. dascore's `chunk` of a given length and `keep_partial=True` then raises `ZeroDivisionError`; dasrust's gives the sample as a window of its own.

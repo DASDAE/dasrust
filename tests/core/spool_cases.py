@@ -677,9 +677,24 @@ def _fill_accident(case, done, step) -> bool:
     Whether a step fills a spool holding times of several kinds, a view of
     whose outputs dascore cannot load (docs/deviations.md).
     """
+    return step[0] == "fill" and len(_kinds(case, done)) > 1
+
+
+def _kinds(case, done) -> set[str]:
+    """The kinds of times a spool holds."""
     kind = lambda family: family[:8] if "64" in family else "number"  # noqa
-    kinds = {kind(p["time"][0]) for p, _ in _held(case, done)}
-    return step[0] == "fill" and len(kinds) > 1
+    return {kind(p["time"][0]) for p, _ in _held(case, done)}
+
+
+def _joined_accident(case, done, step, spool) -> bool:
+    """
+    Whether a step joins times of several kinds after a range, which dascore
+    refuses where none has a step (docs/deviations.md).
+    """
+    ranged = any(s[0] == "select" and isinstance(s[1].get("time"), tuple) for s in done)
+    if step[0] != "concatenate" or not ranged or len(_kinds(case, done)) < 2:
+        return False
+    return bool(spool.get_contents()["time_step"].isna().all())
 
 
 def _windows_accident(case, ran, step) -> bool:
@@ -751,6 +766,7 @@ def run_spool_chain(dc, case, steps, root=None):
             _plan_accident(case, done, step)
             or _lazy_accident(done, step)
             or _fill_accident(case, done, step)
+            or _joined_accident(case, done, step, spool)
             or _windows_accident(case, ran, step)
         ):
             out.append(_seen(spool))

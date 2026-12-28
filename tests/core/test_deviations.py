@@ -931,6 +931,25 @@ class TestPlanAccidents:
         assert held(dasrust, 0.004) == parts
         assert held(dascore, 0.004) == [parts[0], parts[1][:-1]]
 
+    def test_uneven_times_of_two_kinds_joined(self):
+        """Dascore adds up steps of neither kind after a range cut neither."""
+
+        def joined(dc, *bounds):
+            numbers = np.array([1.0, 1.5, 2.5])
+            times = [numbers, (numbers * 1000).astype("m8[ms]")]
+            spool = dc.spool(
+                [dc.Patch(np.arange(3), {"time": x}, ("time",)) for x in times]
+            )
+            for x in bounds:
+                spool = spool.select(time=(None, x))
+            return [p.data.tolist() for p in spool.concatenate(time=None)]
+
+        whole = [[0, 1, 2]] * 2
+        assert both(joined).value == joined(dasrust, 3.8) == whole
+        assert both(joined, 2.0).value == [[0, 1]] * 2
+        with pytest.raises(TypeError, match="does not support operation 'sum'"):
+            joined(dascore, 3.8)
+
     def test_a_lone_integer_beside_two_steps(self):
         """Dascore divides by the step of a lone sample between two steps."""
 

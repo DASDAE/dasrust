@@ -708,6 +708,12 @@ Where some patches of a spool hold a coordinate as numbers and others hold it as
 
 Test: `tests/core/test_deviations.py::TestSpoolSelection::test_times_stay_times_beside_numbers`.
 
+### `load_coords` keeps the gaps and the refusals of a selection
+
+`Spool.load_coords` gives what the loaded patches give in three cases where dascore does not. Beside a coordinate that lies along two dimensions, the gap that a selection leaves in either is kept, where dascore joins across it. Stations picked by position after a first `load_coords` are told apart by their labels, where dascore's next merge raises `AssertionError`. Two coordinates of one dimension selected by samples in one call are refused, where dascore selects by one after the other once `load_coords` follows.
+
+Tests: `tests/core/test_loaded_selections.py::TestGaps::test_beside_a_coordinate_of_both_dimensions`, `TestPositions`.
+
 ### `unselect` of a spool that windows emptied takes any name
 
 A spool emptied by windows (`select(x=[[90, 91]])`) takes any name in `select` in both libraries, and gives an empty spool (DASDAE/dascore#1999). dascore's `unselect` still asks the names of the patches that the windows were taken of, and refuses any other, and those of coordinates; dasrust's gives an empty spool, as both do for `spool([])`.

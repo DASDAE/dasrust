@@ -79,6 +79,19 @@ def _check(spool_of, patches, *steps):
     return found
 
 
+def _check_loaded(spool_of, patches, *steps):
+    """dasrust gives what it does where the patches are loaded before each step;
+    dascore does not.
+    """
+    spool = spool_of(dasrust, patches)
+    loaded = dasrust.spool(patches)
+    for step in steps:
+        spool, loaded = step(spool), dasrust.spool(list(step(loaded)))
+    found = list(spool)
+    assert _held(found) == _held(loaded)
+    return found
+
+
 def _select(**kwargs):
     return lambda spool: spool.select(**kwargs)
 
@@ -142,6 +155,46 @@ class TestGaps:
 
         found = _check(spool_of, patches, _select(station="A"), _load, _join)
         assert [x.shape for x in found] == [(1, 2), (1, 6)]
+
+    @pytest.mark.parametrize("at_once", [True, False])
+    def test_beside_a_coordinate_of_both_dimensions(self, spool_of, at_once):
+        """One that lies along the stations and time reads both."""
+        quality = np.arange(8.0).reshape(2, 4)
+        patches = [
+            x.update_coords(quality=(("station", "time"), quality[: x.shape[0]]))
+            for x in self._patches(dasrust)
+        ]
+        asked = [{"good": (1, 1)}, {"station": "A"}]
+        asked = [asked[0] | asked[1]] if at_once else asked
+        steps = [*(_select(**x) for x in asked), _load, _join]
+        found = _check_loaded(spool_of, patches, *steps)
+        assert [x.shape for x in found] == [(1, 2), (1, 5)]
+
+
+class TestPositions:
+    """Stations picked by position beside the coordinates `load_coords` reads."""
+
+    @pytest.mark.parametrize("picked", [(0, 1), (-1, None)])
+    def test_after_a_load(self, spool_of, picked):
+        """The ends a file states of its stations are not those of the picked."""
+        channels = {"rank": [1, 2, 4], "ch": ["P", "Q", "P"]}
+        patches = [
+            _patch(dasrust, 0, ["D", "B", "A"], **channels),
+            _patch(dasrust, 4, ["A", "A", "B"], 12, **channels),
+        ]
+        steps = [_select(rank=(2, 4)), _load]
+        steps += [_select(station=picked, samples=True), _load, _join]
+        found = _check_loaded(spool_of, patches, *steps)
+        assert [x.shape for x in found] == [(1, 4), (1, 4)]
+
+    def test_of_one_dimension_in_one_call(self, spool_of):
+        """Two coordinates of the stations are refused, whatever else is asked."""
+        beside = {"depth": [0, 1, 3, 7], "rank": [1, 1, 0, 1]}
+        patch = _flagged(_patch(dasrust, 0, list("ABCD"), **beside), [1, 1, 0, 1])
+        spool = spool_of(dasrust, [patch])
+        spool = spool.select(depth=(1, 3), rank=(0, 2), samples=True)
+        with pytest.raises(Exception, match="some coords share a dimension"):
+            list(spool.select(good=(1, 1)).load_coords())
 
 
 class TestStations:

@@ -99,11 +99,11 @@ impl Selection {
         self.samples || self.coords.iter().any(|(_, s)| matches!(s, Sel::Opaque))
     }
 
-    /// Its coordinate at position `k`, selected alone.
-    pub fn alone(&self, k: usize) -> Selection {
+    /// Its coordinates at the positions `at`, still selected in one call.
+    pub fn only(&self, at: &[usize]) -> Selection {
         Selection {
-            coords: vec![self.coords[k].clone()],
-            bare: vec![self.bare[k]],
+            coords: at.iter().map(|&k| self.coords[k].clone()).collect(),
+            bare: at.iter().map(|&k| self.bare[k]).collect(),
             ..*self
         }
     }

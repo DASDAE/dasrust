@@ -62,10 +62,13 @@ pub fn dims_of(rel: &Relation, name: &str) -> HashSet<String> {
 /// The coordinates to read, each with its rows, and the rows whose dimensions
 /// may be cut, of which every coordinate a cut changed is among them. A
 /// dimension is read where labels may cut it, and under an unknown coordinate
-/// where a selection of another one may leave gaps in it, or where the row
-/// does not identify it.
+/// where a selection of another one may leave gaps in it, where one of its own
+/// counted samples, or where the row does not identify it.
 pub fn wanted(rel: &Relation, names: &[Arc<str>], log: &[Selection]) -> (Read, Cut) {
     let selected: BTreeSet<&str> = log.iter().flat_map(Selection::names).collect();
+    let counted: BTreeSet<&str> = (log.iter().filter(|s| s.samples))
+        .flat_map(Selection::names)
+        .collect();
     let n = rel.len();
     let identified = |i: usize, dim: &str| {
         let column = rel.coords.iter().position(|c| *c.name == *dim && c.held(i));
@@ -75,16 +78,25 @@ pub fn wanted(rel: &Relation, names: &[Arc<str>], log: &[Selection]) -> (Read, C
         .into_iter()
         .map(|(dims, rows)| (dims.to_string(), rows.into_iter().collect()))
         .collect();
+    // labels along several dimensions may cut each
+    let several: Vec<String> = cut.keys().filter(|k| k.contains(',')).cloned().collect();
+    for dims in several {
+        let rows = cut[&dims].clone();
+        for dim in dims.split(',') {
+            cut.entry(dim.into()).or_default().extend(&rows);
+        }
+    }
     let mut out: Read = vec![];
     for name in names {
         let unknown = rel.unknown(name);
         let lost: Vec<usize> = (0..n).filter(|&i| unknown[i]).collect();
         for col in rel.coords_named(name) {
             for &i in lost.iter().filter(|&&i| col.held(i)) {
-                let dims = text_at(&col.dims, i);
-                let alone = selected.iter().all(|x| *x == dims);
-                if rel.has_dim(i, dims) && !(alone && identified(i, dims)) {
-                    cut.entry(dims.to_string()).or_default().insert(i);
+                for dim in text_at(&col.dims, i).split(',') {
+                    let alone = selected.iter().all(|x| *x == dim) && !counted.contains(dim);
+                    if rel.has_dim(i, dim) && !(alone && identified(i, dim)) {
+                        cut.entry(dim.to_string()).or_default().insert(i);
+                    }
                 }
             }
         }
@@ -104,7 +116,10 @@ pub fn wanted(rel: &Relation, names: &[Arc<str>], log: &[Selection]) -> (Read, C
         for name in selected.iter().filter(|x| **x != dims.as_str()) {
             let on = |i: &usize| {
                 let mut held = rel.coords_named(name).filter(|c| c.held(*i));
-                held.any(|c| text_at(&c.dims, *i) == dims.as_str())
+                held.any(|c| {
+                    let along = text_at(&c.dims, *i);
+                    along == dims.as_str() || along.split(',').any(|x| x == dims.as_str())
+                })
             };
             out.push(((*name).into(), at.iter().copied().filter(on).collect()));
         }

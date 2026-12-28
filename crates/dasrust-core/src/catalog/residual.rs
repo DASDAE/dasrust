@@ -95,27 +95,23 @@ impl Residuals {
 
     /// These selections without those by label.
     pub fn unlabelled(&self) -> Residuals {
-        let kept = self.iter().filter_map(|(s, given)| {
-            let ranges = |k: &usize| !matches!(s.coords[*k].1, Sel::Labels);
-            let at: Vec<usize> = (0..s.coords.len()).filter(ranges).collect();
-            let sel = Selection {
-                coords: at.iter().map(|&k| s.coords[k].clone()).collect(),
-                bare: at.iter().map(|&k| s.bare[k]).collect(),
-                ..*s
-            };
-            let given = at.iter().map(|&k| given[k].clone()).collect();
-            (!at.is_empty()).then_some((sel, given))
-        });
-        Residuals::new(kept.collect())
+        self.kept(|_, sel| !matches!(sel, Sel::Labels))
     }
 
-    /// Those of the coordinates `keep` names, each coordinate selected alone.
-    pub fn alone(&self, keep: impl Fn(&str) -> bool) -> Residuals {
-        let each = self.iter().flat_map(|(s, given)| {
-            let one = |k: usize| (s.alone(k), vec![given[k].clone()]);
-            (0..given.len()).map(one).collect::<Vec<_>>()
+    /// Those of the coordinates `keep` names, those of a call still in one.
+    pub fn only(&self, keep: impl Fn(&str) -> bool) -> Residuals {
+        self.kept(|name, _| keep(name))
+    }
+
+    /// Those of the coordinates `keep` is true of; no call left without any.
+    fn kept(&self, keep: impl Fn(&str, &Sel) -> bool) -> Residuals {
+        let kept = self.iter().filter_map(|(s, given)| {
+            let held = |k: &usize| keep(&s.coords[*k].0, &s.coords[*k].1);
+            let at: Vec<usize> = (0..s.coords.len()).filter(held).collect();
+            let given = at.iter().map(|&k| given[k].clone()).collect();
+            (!at.is_empty()).then(|| (s.only(&at), given))
         });
-        Residuals::new(each.filter(|(s, _)| keep(&s.coords[0].0)).collect())
+        Residuals::new(kept.collect())
     }
 
     /// Whether a selection is by samples or relative, which resolves
@@ -246,17 +242,17 @@ mod tests {
     }
 
     #[test]
-    fn coordinates_selected_alone_keep_their_values() {
+    fn coordinates_picked_keep_their_values_and_their_call() {
         let both = one(&[("time", true, true), ("x", false, false)], false, false);
         let every = Residuals::new(vec![both, one(&[("time", true, true)], true, false)]);
         let names = |r: &Residuals| r.names().map(String::from).collect::<Vec<_>>();
-        let apart = every.alone(|_| true);
-        assert_eq!((apart.len(), names(&apart)), (3, names(&every)));
-        let times = every.alone(|name| name == "time");
+        let all = every.only(|_| true);
+        assert_eq!((all.len(), names(&all)), (2, names(&every)));
+        let times = every.only(|name| name == "time");
         assert_eq!(names(&times), ["time", "time"]);
         assert!(!times.log()[0].samples && times.log()[1].samples);
-        let x = every.alone(|name| name == "x");
-        assert!(!x.iter().next().unwrap().1[0].plain);
+        let x = every.only(|name| name == "x");
+        assert!(x.len() == 1 && !x.iter().next().unwrap().1[0].plain);
     }
 
     #[test]

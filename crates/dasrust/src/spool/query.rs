@@ -42,11 +42,13 @@ pub(crate) enum Step {
 }
 
 impl Step {
-    /// Its coordinate at position `k`, selected alone, as `Selection::alone`.
-    pub fn alone(&self, k: usize) -> Step {
+    /// Its coordinates at the positions `at`, as `Selection::only`.
+    pub fn only(&self, at: &[usize]) -> Step {
         match self {
-            Step::Values(ranges) => Step::Values(vec![ranges[k].clone()]),
-            Step::Samples(samples) => Step::Samples(vec![samples[k].clone()]),
+            Step::Values(ranges) => Step::Values(at.iter().map(|&k| ranges[k].clone()).collect()),
+            Step::Samples(samples) => {
+                Step::Samples(at.iter().map(|&k| samples[k].clone()).collect())
+            }
         }
     }
 

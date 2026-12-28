@@ -902,6 +902,19 @@ class TestPlanAccidents:
         assert found(dasrust) == list(range(4, 30))
         assert found(dascore) == [k for k in range(4, 30) if k % 3]
 
+    def test_a_lone_integer_beside_two_steps(self):
+        """Dascore divides by the step of a lone sample between two steps."""
+
+        def windows(dc):
+            parts = [[0, 100, 200], [5000, 5101, 5202], [9000]]
+            patches = [dc.Patch(np.arange(len(x)), {"x": x}, ("x",)) for x in parts]
+            chunked = dc.spool(patches).chunk(x=250, keep_partial=True)
+            return [p.get_array("x").tolist() for p in chunked]
+
+        with pytest.raises(ZeroDivisionError):
+            windows(dascore)
+        assert windows(dasrust) == [[0, 100, 200], [5000, 5101, 5202], [9000]]
+
 
 class TestGlobs:
     """Globs read labels as SQLite's GLOB does."""

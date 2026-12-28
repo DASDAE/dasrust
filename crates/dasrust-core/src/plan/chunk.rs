@@ -267,7 +267,7 @@ fn plan_as<T: Label>(
     let items = &items[..];
     let n = items.len();
     let codes = cell_labels::<T>(rel, read, items, group, args.sampling_tolerance);
-    let (steps, adopted) = adopt(items, &codes);
+    let (steps, adopted) = adopt(items, &codes, time);
     let max_shift = Tolerances::begin(host)?;
     let kind = LabelKind::of(family, T::TICKS);
     // each cell's tolerance, in the units of its first row

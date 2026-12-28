@@ -196,9 +196,9 @@ impl Report {
 }
 
 /// The planner's rows with their steps, lone samples planned at their
-/// cell's step (`_adopt_lone_steps`): each item's step, and whether it was
-/// adopted.
-pub fn adopt(items: &[Item], cells: &[i64]) -> (Vec<f64>, Vec<bool>) {
+/// cell's step (`_adopt_lone_steps`), of whole nanoseconds along a `time`:
+/// each item's step, and whether it was adopted.
+pub fn adopt(items: &[Item], cells: &[i64], time: bool) -> (Vec<f64>, Vec<bool>) {
     let mut steps: Vec<f64> = items.iter().map(|x| x.env.step).collect();
     let mut adopted = vec![false; items.len()];
     if !steps.iter().any(|x| x.is_nan()) {
@@ -219,11 +219,8 @@ pub fn adopt(items: &[Item], cells: &[i64]) -> (Vec<f64>, Vec<bool>) {
             }
             v.sort_by(|a, b| a.order(*b));
             let m = v.len();
-            if m % 2 == 1 {
-                v[m / 2]
-            } else {
-                (v[m / 2 - 1] + v[m / 2]) / 2.0
-            }
+            let middle = (v[(m - 1) / 2] + v[m / 2]) / 2.0;
+            if time { middle.trunc() } else { middle }
         })
         .collect();
     for (k, &c) in cells.iter().enumerate() {
@@ -426,7 +423,7 @@ fn cells(
     } else {
         cell_labels::<f64>(rel, read, &items, group, args.sampling_tolerance)
     };
-    let (steps, _) = adopt(&items, &codes);
+    let (steps, _) = adopt(&items, &codes, ticks);
     // cells by their least envelope, then what they state
     let n_cells = codes.iter().map(|&c| c + 1).max().unwrap_or(0) as usize;
     let mut members: Vec<Vec<usize>> = vec![vec![]; n_cells];

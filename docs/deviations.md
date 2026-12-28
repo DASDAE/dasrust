@@ -839,6 +839,12 @@ A selection on a second coordinate can leave a stretch of a patch (`select(quali
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_one_sample_of_what_a_flag_kept`.
 
+### A lone sample between two integer steps is chunked
+
+A patch of one label beside patches of two close steps is planned at the step between theirs, 100.5 beside integers 100 and 101 apart. dascore's `chunk` of a given length and `keep_partial=True` then raises `ZeroDivisionError`; dasrust's gives the sample as a window of its own.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_lone_integer_beside_two_steps`.
+
 ### A member made from its index row does not repeat a dropped value's warning
 
 A file's read warns each time it drops a value stated in units its reader cannot convert (`convert_attr_units`: PRODML's pulse width and rate, gauge length and laser wavelength, and the values GDR, Neubrex and Silixa convert). A spool's member of a native format is made from its index row once its run's first member was read from its file and matched (DASDAE, hive folders and rows the index states incompletely excepted), and a row cannot tell a value never stated from one dropped, so such a member says nothing where dascore's read of it warns again; the update said it once, when it indexed the file. A run whose first member's read warned reads every member from its file, warning each time (decided 2026-11-27).

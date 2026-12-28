@@ -123,6 +123,32 @@ class TestRoundedSteps:
 
         both(run)
 
+    @pytest.mark.parametrize("first", [T0, np.timedelta64(0, "ns")])
+    @pytest.mark.parametrize("kw", [{"x": None}, {"x": np.timedelta64(250, "ns")}])
+    def test_a_lone_sample_beside_two_steps(self, first, kw):
+        """It is planned at the step between theirs, in whole nanoseconds."""
+
+        def run(dc):
+            parts = [[0, 100, 200], [5000, 5101, 5202], [5303], [9000]]
+            ticks = [first + np.array(x, "m8[ns]") for x in parts]
+            spool = dc.spool(
+                [dc.Patch(np.arange(len(x)), {"x": x}, ("x",)) for x in ticks]
+            )
+            return _seen(spool.chunk(**kw))
+
+        both(run)
+
+    def test_windows_of_windows(self):
+        """Windows whose steps round up and down, the last of one sample."""
+
+        def run(dc):
+            ticks = np.round(np.arange(79, 125) * 1e9 / 1024) + 97_656
+            patch = dc.Patch(np.arange(46), {"x": T0 + ticks.astype("m8[ns]")}, ("x",))
+            windows = dc.spool(patch).chunk(x=0.004882812, keep_partial=True)
+            return _seen(windows.chunk(x=0.055664062, keep_partial=True))
+
+        both(run)
+
     @pytest.mark.parametrize("dtype", ["float32", "float64"])
     def test_windows_of_a_chunked_cut(self, dtype):
         """A plan states a window's ends a little past its labels."""

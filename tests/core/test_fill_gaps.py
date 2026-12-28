@@ -3,6 +3,7 @@ Boundary tests for the last two verbs of the MVP slice (MV2): `fill_gaps`
 and `select` with explicit windows, each compared with dascore at the pin.
 """
 
+import itertools
 import pickle
 import shutil
 import warnings
@@ -10,7 +11,7 @@ import warnings
 import dascore
 import numpy as np
 import pytest
-from dascore.exceptions import InvalidSpoolQueryError
+from dascore.exceptions import CoordError, InvalidSpoolQueryError
 
 import dasrust
 from boundary import both
@@ -496,3 +497,45 @@ class TestCellBounds:
             return joined.get_contents(), "x_start" in joined[0].coords.coord_map
 
         assert both(run).error is None
+
+
+class TestSingleSamples:
+    """A fill of patches of one sample each, which state no step, reads what a
+    range asks for by the grid they lie on.
+    """
+
+    @staticmethod
+    def _filled(dc, x, one, width):
+        """Windows of a fill of the single samples of a patch along x."""
+        singles = dc.spool([_line(dc, x)]).chunk(x=one, keep_partial=True)
+        return singles.fill_gaps(x=50 * one).chunk(x=width, keep_partial=True)
+
+    def test_a_range_reads_each_sample(self):
+        """Along falling numbers dascore gives NaN for recorded samples; a
+        range gives them, or is refused where the numbers leave no grid.
+        """
+        x = np.array([22, *range(19, 7, -1), 5, 4, 3, 2, 0]) / 300
+        spool = self._filled(dasrust, x, 1 / 300, 3 / 300)
+        whole, right = dasrust.spool(list(spool)), 0
+        for first, last in itertools.combinations_with_replacement(x[::-1], 2):
+            wanted = _data(whole.select(x=(first, last)))
+            try:
+                found = _data(spool.select(x=(first, last)))
+            except CoordError:
+                continue
+            np.testing.assert_equal(found, wanted)
+            right += 1
+        assert right == 126
+
+    def test_a_range_without_a_grid_is_refused(self):
+        """Where rounded times leave no grid, the range is refused, where
+        dascore gives NaN for recorded samples.
+        """
+        x = (START + np.round(np.arange(33) * 1e9 / 1024).astype("m8[ns]"))[::-1]
+        one = np.timedelta64(976562, "ns")
+        parts = [_line(dasrust, x[-2:]), _line(dasrust, x[:-2])]
+        singles = dasrust.spool(parts).chunk(x=one, keep_partial=True)
+        spool = singles.fill_gaps(x=None).chunk(x=5.5 / 1024, keep_partial=True)
+        labels = np.unique(np.concatenate([p.get_array("x") for p in spool]))
+        with pytest.raises(CoordError, match="needs a grid"):
+            list(spool.select(x=(labels[20], labels[25])))

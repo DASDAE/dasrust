@@ -734,6 +734,12 @@ dascore's `Spool.fill_gaps` of a spool `fill_gaps` already made (`spool.fill_gap
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_of_a_fill`.
 
+### A range on a fill of single samples reads them or is refused
+
+A fill of patches of one sample each (`chunk(x=step, keep_partial=True).fill_gaps(...)`), cut in windows, and then a range: the single samples state no step, and dascore takes only the one nearest to the range's start as recorded, so others inside it come back as NaN. dasrust finds them by the step of the grid they lie on. Where their labels are too uneven to be put back on a grid, it raises `CoordError`, as `Patch.fill_gaps` does.
+
+Tests: `tests/core/test_fill_gaps.py::TestSingleSamples`.
+
 ### Positions counted on a filled spool cut it once
 
 A selection by samples of a filled spool, and then windows, loses samples in dascore where samples were filled, as it cuts by the positions twice: `fill_gaps(x=None, fill_value=-1).select(x=(1, -1), samples=True)` of samples 0 to 3 and 6 to 9 holds eight, and its `cut(x=[[0, 9]])` or `select(x=[[0, 9]])` six (DASDAE/dascore#1923). dasrust's hold the eight.
@@ -824,7 +830,7 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_relative_range_t
 
 ### A plan after a range goes by the labels a merge moved
 
-A merge puts patches whose labels are rounded to nanoseconds on one grid, which can move a label by some nanoseconds: `chunk(time=None)` of two samples at 4096 Hz and eight more labels them 244,141 ns apart. A range then selects by these labels, but dascore plans what follows it over the patches as they were before the merge, so `spool.chunk(time=None).select(time=(x, x)).chunk(time=None)`, `x` a label of the merged patch, is empty, and a wider range loses its first or last sample. dasrust plans over the merged patches there and keeps the samples and labels that the range selected.
+A merge puts patches whose labels are rounded to nanoseconds on one grid, which can move a label by some nanoseconds: `chunk(time=None)` of two samples at 4096 Hz and eight more labels them 244,141 ns apart. A range then selects by these labels, but dascore plans what follows it over the patches as they were before the merge, so `spool.chunk(time=None).select(time=(x, x)).chunk(time=None)`, `x` a label of the merged patch, is empty, and a wider range loses its first or last sample. Where the first or last label of a patch was moved, dasrust plans over the merged patches and keeps the samples and labels that the range selected. Where only labels inside a patch were moved, it plans as dascore does, and a range that ends on one of them can still lose a sample.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_plans_after_a_range_of_labels_a_merge_moved`.
 

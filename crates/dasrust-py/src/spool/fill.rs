@@ -328,7 +328,12 @@ fn reached<'py>(
             }
         }
     }
-    // members of one sample each state no step
+    // members of one sample each state no step, but the grid they lie on does
+    if half.is_none() {
+        let time = plan.time(&members[0]).is_some();
+        let step = plan.stretches[output].as_ref().and_then(|s| s.step(time));
+        half = step.map(|b| value_of(py, &b, Some(false))).transpose()?;
+    }
     let mut keep = vec![false; ends.len()];
     if let Some(half) = half {
         let half = half.call_method1("__truediv__", (2,))?;

@@ -464,8 +464,8 @@ class TestAfter:
         assert [o["data"].shape for o in outs] == [(1, 20), (1, 10)]
 
     def test_merged_selected_and_merged(self):
-        """A selection then a merge plans over the members cut to it, the
-        second's own labels kept: 1 kHz traces, the second 0.1 ms late.
+        """A selection then a merge holds the samples it selected by the
+        merged labels: 1 kHz traces, the second 0.1 ms late.
         """
 
         def trace(i, start_us, count):
@@ -482,7 +482,7 @@ class TestAfter:
         selected = (START + 31100 * us, START + 36000 * us)
         steps = [("select", {"time": selected}), ("merge", "time")]
         (out,) = _assert_after(patches, steps)
-        assert out["data"][0, 0] == 1013
+        assert out["data"][0].tolist() == [1014, 1015, 1016, 1017, 1018]
 
     def test_a_member_the_selection_leaves_out(self):
         """Attrs that would refuse the first merge's output do not refuse

@@ -71,6 +71,24 @@ pub enum Stretch {
     },
 }
 
+impl Stretch {
+    /// How far apart its grid's samples lie, in whole ticks where they are
+    /// a `time`'s; None without a grid.
+    pub fn step(&self, time: bool) -> Option<Bound> {
+        match self {
+            Stretch::Labels => None,
+            Stretch::Float { grid, .. } => Some(Bound::Num(grid.step.abs())),
+            Stretch::Exact { grid, .. } if time => {
+                let ticks = i64::try_from((grid.num / grid.den).abs());
+                ticks.ok().map(Bound::Ticks)
+            }
+            Stretch::Exact { grid, .. } => {
+                Some(Bound::Num((grid.num as f64 / grid.den as f64).abs()))
+            }
+        }
+    }
+}
+
 /// One output of a plan.
 #[derive(Clone, Debug)]
 pub struct Output {

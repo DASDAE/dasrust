@@ -193,7 +193,9 @@ pub fn load<'py>(
     let plan = &planned.plan;
     let dim = plan.dim.as_str();
     let stretch = plan.stretches[output].as_ref();
-    let trim = trim.filter(|t| !t.is_empty());
+    // labels on no grid are loaded whole, and cut as the view's log runs
+    let gridless = matches!(stretch, None | Some(Stretch::Labels));
+    let trim = trim.filter(|t| !t.is_empty() && !gridless);
     let whole = match stretch {
         Some(Stretch::Exact {
             grid, first, size, ..

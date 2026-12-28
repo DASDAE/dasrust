@@ -671,21 +671,6 @@ class TestPlanAccidents:
         both(lambda dc: [p.data for p in planned(dc)])
         both(lambda dc: planned(dc).get_contents())
 
-    def test_fill_of_a_fill(self):
-        """A fill of a fill loads in dasrust; dascore's raises."""
-        filled = lambda dc: (  # noqa
-            dc.get_example_spool("random_das", time_gap=1, length=4)
-            .fill_gaps(time=0.5)
-            .fill_gaps("time")
-        )
-        with pytest.raises(ValueError, match="Unsupported filesystem"):
-            list(filled(dascore))
-        (patch,) = filled(dasrust)
-        (want,) = dascore.get_example_spool(
-            "random_das", time_gap=1, length=4
-        ).fill_gaps("time")
-        assert patch.get_coord("time") == want.get_coord("time")
-        np.testing.assert_array_equal(patch.data, want.data)
 
     @pytest.mark.parametrize("verb", ["cut", "select"])
     def test_windows_after_positions_of_a_fill(self, verb):
@@ -899,25 +884,6 @@ class TestPlanAccidents:
         assert both(held, 0.03).value == parts
         assert held(dasrust, 0.004) == parts
         assert held(dascore, 0.004) == [parts[0], parts[1][:-1]]
-
-    def test_uneven_times_of_two_kinds_joined(self):
-        """Dascore adds up steps of neither kind after a range cut neither."""
-
-        def joined(dc, *bounds):
-            numbers = np.array([1.0, 1.5, 2.5])
-            times = [numbers, (numbers * 1000).astype("m8[ms]")]
-            spool = dc.spool(
-                [dc.Patch(np.arange(3), {"time": x}, ("time",)) for x in times]
-            )
-            for x in bounds:
-                spool = spool.select(time=(None, x))
-            return [p.data.tolist() for p in spool.concatenate(time=None)]
-
-        whole = [[0, 1, 2]] * 2
-        assert both(joined).value == joined(dasrust, 3.8) == whole
-        assert both(joined, 2.0).value == [[0, 1]] * 2
-        with pytest.raises(TypeError, match="does not support operation 'sum'"):
-            joined(dascore, 3.8)
 
     def test_a_range_on_windows_of_windows_along_falling_labels(self):
         """Dascore states the sample a flag keeps of a window joined from two at

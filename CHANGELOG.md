@@ -139,6 +139,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - A sorted spool keeps the order asked for last, as in DASCore after 1.0.0b1 (DASDAE/dascore#2058): `spool.sort("tag")[::-1]` runs from the last tag to the first, and positions, `spool.sort("tag")[[3, 0]]`, come in their order. Both came sorted again.
 - A sum of spools lists the patches of each in its order, and a patch that is in both once, at its first place, as in DASCore (DASDAE/dascore#2058); the patches of a view whose selections trim them count as patches of its own. A sorted or reversed spool lost its order in a sum or gave its patches twice.
 - A pickled spool knows the names of the attrs and coordinates of the spool it was selected from, so one that a selection left empty can still be sorted and selected from, as in DASCore (DASDAE/dascore#2058).
+- Fixed: a range of a filled spool whose labels are in no step, `spool.fill_gaps(...).select(time=...)`, loads. It raised `ValueError: not enough values to unpack`, as in DASCore before DASDAE/dascore#2070.
 
 ### Rust API
 

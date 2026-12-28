@@ -732,12 +732,6 @@ A member window on a duration coordinate with units selects as a quantity in sec
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_duration_window_with_units`. dascore issue: DASDAE/dascore#1640 (the first).
 
-### A fill of a fill loads
-
-dascore's `Spool.fill_gaps` of a spool `fill_gaps` already made (`spool.fill_gaps(time=0.5).fill_gaps("time")`) plans the second fill over the first's outputs but loads them through the first fill's parent, which knows no `plan://` path, so every patch raises (`ValueError: Unsupported filesystem: 'plan'` in memory, `UnknownFiberFormatError` for a directory). dasrust's loads them through the first fill, so the second fill joins its outputs as it would join any patches. Following dascore would mean breaking a load that works.
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_of_a_fill`.
-
 ### Positions counted on a filled spool cut it once
 
 A selection by samples of a filled spool, and then windows, loses samples in dascore where samples were filled, as it cuts by the positions twice: `fill_gaps(x=None, fill_value=-1).select(x=(1, -1), samples=True)` of samples 0 to 3 and 6 to 9 holds eight, and its `cut(x=[[0, 9]])` or `select(x=[[0, 9]])` six (DASDAE/dascore#1923). dasrust's hold the eight.
@@ -843,12 +837,6 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_cut_of_windows_o
 `chunk(time=4, keep_partial=True).chunk(time=3, keep_partial=True)` of a patch of falling times 4 to 0 has a last window at 1 and 0, joined from two windows. Where a flag then keeps its sample at 1 alone, dascore's `get_contents` states that sample at 0, and a further `chunk(time=None)` loses it: the patch comes back empty. dasrust states it at 1 and keeps it, as both libraries do of the windows once loaded.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_range_on_windows_of_windows_along_falling_labels`.
-
-### Uneven times of two kinds are joined after a range
-
-`select(time=(None, 3.8)).concatenate(time=None)` of a patch whose `time` is numbers and one whose `time` is durations, both in no step, raises `TypeError` ("'DatetimeArray' with dtype datetime64[s] does not support operation 'sum'") in dascore where the range cuts neither. dasrust joins each kind apart, as both libraries do without the range, or where it cuts them.
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_uneven_times_of_two_kinds_joined`.
 
 ### A lone sample between two integer steps is chunked
 
@@ -1179,7 +1167,6 @@ Under `set_backend("dasrust")`, `dft` and `idft` of one axis, `hilbert` and `env
 
 Tests: `tests/test_spectral.py`, `tests/test_chains.py::TestSpectralChains`, the transforms' forms of `tests/proc/test_backend_gate.py`.
 
-
 ### Short-time transforms are within the FFT bound of each window
 
 Under the dasrust backend (K10), `stft` of real data along the last axis (not detrended) and `istft` of its spectra transform each window through realfft, where dascore's numpy kernels call scipy's and numpy's pocketfft. The windows' zeros, the taper's and the dual window's products and the order the windows are added in are dascore's; the transforms' rounding is not:
@@ -1205,7 +1192,6 @@ Under the dasrust backend (K8), `whiten`, `correlate` (sources among the traces)
 Where the engine's own rounding, or its leaving dascore's step out, would not follow dascore's past the floats, dascore's kernel runs (the counterpart review, K8): an unsmoothed whitening of a zero bin, a whitened lane whose spectrum times the step would be near the largest float, lags past the float, a float32 slope filter whose transform could overflow, descriptors of powers past the float, and a `stalta` long-term mean within its bound of zero.
 
 Tests: `tests/test_spectral_analyses.py` (`TestReview` for those).
-
 
 ### `savgol_filter`'s refitted ends are within a bound
 

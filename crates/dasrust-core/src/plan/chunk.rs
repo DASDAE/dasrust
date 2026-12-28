@@ -432,6 +432,11 @@ fn plan_as<T: Label>(
         by_output.entry(id).or_default().push(m);
     }
     let units_of = |p: usize| read.units[items[first_rows[p]].pos].clone();
+    let mut kept_at = vec![None; n];
+    for (i, &k) in planner.kept.rows.iter().enumerate() {
+        kept_at[k] = Some(i);
+    }
+    let mut held = vec![0; planned.m_out.len()];
     for (j, &id) in planned.out_id.iter().enumerate() {
         let p = planned.out_part[j];
         let piece = planned.out_piece[j];
@@ -448,6 +453,15 @@ fn plan_as<T: Label>(
             .map(|&c| dtype_codes[c as usize].clone())
             .collect();
         let own = by_output.get(&id).map_or(&[][..], Vec::as_slice);
+        if let Piece::Slice { first, size } = piece {
+            for &m in own {
+                held[m] = kept_at[planned.m_row[m]].map_or(0, |i| {
+                    let (pos, count) = (planner.kept.pos[i], planner.kept.count[i]);
+                    let end = pos.saturating_add(count).min(first + size);
+                    end.saturating_sub(pos.max(first)).max(0)
+                });
+            }
+        }
         let step = match stretch {
             Some(Stretch::Labels) => inferred(&planner, &planned, own, time),
             _ => step,
@@ -523,6 +537,7 @@ fn plan_as<T: Label>(
                 reason,
                 shift: planner.shift[k],
                 dropped: planner.rows.dropped[k],
+                held: held[m],
             }),
         });
     }

@@ -672,14 +672,6 @@ def _lazy_accident(done, step) -> bool:
     return bool(backends) and backends[-1] == "lazy" and (planned or step[0] == "map")
 
 
-def _fill_accident(case, done, step) -> bool:
-    """
-    Whether a step fills a spool holding times of several kinds, a view of
-    whose outputs dascore cannot load (docs/deviations.md).
-    """
-    return step[0] == "fill" and len(_kinds(case, done)) > 1
-
-
 def _kinds(case, done) -> set[str]:
     """The kinds of times a spool holds."""
     kind = lambda family: family[:8] if "64" in family else "number"  # noqa
@@ -765,7 +757,6 @@ def run_spool_chain(dc, case, steps, root=None):
         if (
             _plan_accident(case, done, step)
             or _lazy_accident(done, step)
-            or _fill_accident(case, done, step)
             or _joined_accident(case, done, step, spool)
             or _windows_accident(case, ran, step)
         ):

@@ -742,23 +742,11 @@ dascore's `Spool.fill_gaps` of a spool `fill_gaps` already made (`spool.fill_gap
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_of_a_fill`.
 
-### A view of a fill over times of several kinds loads
-
-A fill of a spool holding times of several kinds (a union of patches timed in numbers and in durations, say) plans each kind apart, in both. A view trimming one of its outputs (`select(time=...)`) loads, in dascore, only the members within half a step of the view, finding that step in a column of the fill's members that holds the other kind's durations too, which raises `TypeError: bad operand type for abs(): 'NaTType'`. dasrust reads each member's own step and loads the view. The spool chains leave out fills of such spools (`_fill_accident`).
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_over_kinds`.
-
 ### Positions counted on a filled spool cut it once
 
 A selection by samples of a filled spool, and then windows, loses samples in dascore where samples were filled, as it cuts by the positions twice: `fill_gaps(x=None, fill_value=-1).select(x=(1, -1), samples=True)` of samples 0 to 3 and 6 to 9 holds eight, and its `cut(x=[[0, 9]])` or `select(x=[[0, 9]])` six (DASDAE/dascore#1923). dasrust's hold the eight.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_windows_after_positions_of_a_fill`.
-
-### A patch of one sample in a filled spool states its riders
-
-dascore's contents of a filled spool count no sample of a patch that holds one, as it states no step. A coordinate along the filled dimension is then stated as of unknown range where the patch stands alone, and is left out, as one the fill dropped, where it is text or whole numbers, though the patch holds it. dasrust counts the sample and states the coordinate.
-
-Test: `tests/core/test_deviations.py::TestPlanContents::test_a_patch_of_one_sample_of_a_fill`.
 
 ### A cut keeps a sample whose single-precision label is rounded
 

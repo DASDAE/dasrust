@@ -14,7 +14,7 @@ use crate::coords::float_grid::FloatTerms;
 use crate::coords::request::{Summary, summary_coord};
 use crate::coords::run::Run;
 use crate::plan::along::counted_on;
-use crate::plan::output::{Conflict, Member, Mode, Output, Plan, Stretch};
+use crate::plan::output::{Conflict, Member, Mode, Output, Placed, Plan};
 use crate::relation::defs::{Bound, Def, Defs, Terms};
 use crate::relation::side::Side;
 use crate::relation::{CoordCol, Family, Relation, Resolver, Rows, strings};
@@ -653,7 +653,7 @@ pub fn outputs(
         conflict,
         data_units: data_units.filter(|u| u.iter().any(Option::is_some)),
         parents,
-        filled: plan.fill.then(|| fill_held(plan)),
+        placed: plan.placed(&members),
     };
     match restate(rel, &plan.policed, &rows, name, trimmed, token, joined) {
         (out, None) => Ok(out),
@@ -710,54 +710,6 @@ fn planned(o: &Output, members: usize, trimmed: bool) -> Option<Def> {
     Some(def)
 }
 
-/// Each output of a fill: the samples its members hold (none in a gap),
-/// and its size, its slice of the stretch's grid (`_fill_held`).
-fn fill_held(plan: &Plan) -> Vec<(f64, f64)> {
-    let at: HashMap<i64, usize> = plan
-        .outputs
-        .iter()
-        .enumerate()
-        .map(|(j, o)| (o.id, j))
-        .collect();
-    // ticks are subtracted as integers, which a float of a time rounds
-    let span = |lo: &Bound, hi: &Bound| match (lo, hi) {
-        (Bound::Ticks(a), Bound::Ticks(b)) => (*b as i128 - *a as i128) as f64,
-        (Bound::Num(a), Bound::Num(b)) => b - a,
-        _ => f64::NAN,
-    };
-    let num = |b: &Bound| match b {
-        Bound::Ticks(t) => *t as f64,
-        Bound::Num(x) => *x,
-        Bound::Str(_) => f64::NAN,
-    };
-
-    let mut out: Vec<(f64, f64)> = plan
-        .outputs
-        .iter()
-        .map(|o| match &o.stretch {
-            Some(Stretch::Exact { size, .. } | Stretch::Float { size, .. }) => (0.0, *size as f64),
-            _ => (0.0, f64::NAN),
-        })
-        .collect();
-    for m in &plan.members {
-        let j = at[&m.output];
-        let o = &plan.outputs[j];
-        use super::concat::{max_bound, min_bound};
-        let (Some(lo), Some(hi)) = (&o.lo, &o.hi) else {
-            continue;
-        };
-        let (low, high) = (max_bound(&m.lo, lo), min_bound(&m.hi, hi));
-        let step = m.step.as_ref().map_or(f64::NAN, |s| num(s).abs());
-        let width = span(&low, &high);
-        if width >= 0.0 {
-            // one sample is held whatever its step, which it may not state
-            let steps = if width == 0.0 { 0.0 } else { width / step };
-            out[j].0 += steps.round_ties_even() + 1.0;
-        }
-    }
-    out
-}
-
 /// A member as the description of its output reads it. One an earlier
 /// plan cut from its source, where its row keeps the source's range,
 /// states its riders whole, so its window cuts them from that range
@@ -788,8 +740,8 @@ struct Joined<'a> {
     /// Each output's data units, where the plan restates them.
     data_units: Option<Vec<Option<Arc<str>>>>,
     parents: &'a Parents<'a>,
-    /// A fill's outputs' held samples and sizes (`fill_held`).
-    filled: Option<Vec<(f64, f64)>>,
+    /// How each output's samples lie on its grid.
+    placed: Vec<Placed>,
 }
 
 /// Output rows as a relation: the planned dimension's definitions given,
@@ -938,7 +890,7 @@ fn restate(
         name,
         trimmed,
         (joined.concat, joined.conflict),
-        joined.filled.as_deref(),
+        &joined.placed,
     );
     for (j, held) in held.into_iter().enumerate() {
         for h in held {

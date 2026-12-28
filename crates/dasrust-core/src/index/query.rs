@@ -9,6 +9,7 @@ use crate::catalog::view::AttrMeta;
 use crate::index::schema::quote;
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Kind};
+use crate::values::glob::sqlite;
 use crate::values::ids::Json;
 
 /// The joins every candidate query reads through.
@@ -158,14 +159,14 @@ fn lower_attr(out: &mut Where, pred: &AttrPred, attrs: &[AttrMeta]) {
             }
         }
         AttrTest::Glob(p, _) => match col(Kind::Str) {
-            Some(c) => out.add(format!("{c} GLOB ?"), [Param::Text(p.to_string())]),
+            Some(c) => out.add(format!("{c} GLOB ?"), [Param::Text(sqlite(p).into())]),
             None => out.add("FALSE".into(), []),
         },
         AttrTest::Any(tests) => {
             let mut branches = vec![];
             let globs: Vec<Json> = (tests.iter())
                 .filter_map(|test| match test {
-                    AttrTest::Glob(p, _) => Some(Json::str(&**p)),
+                    AttrTest::Glob(p, _) => Some(Json::str(&*sqlite(p))),
                     _ => None,
                 })
                 .collect();
@@ -239,13 +240,22 @@ fn span_clauses(span: &Span, family: Family) -> (Vec<String>, Vec<Param>) {
     let (min, max) = envelope_columns(family);
     let mut clauses = vec![];
     let mut params = vec![];
-    if let Some(lo) = &span.lo {
-        clauses.push(format!("cd.{max} >= ?"));
-        params.push(bound_param(lo));
-    }
-    if let Some(hi) = &span.hi {
-        clauses.push(format!("cd.{min} <= ?"));
-        params.push(bound_param(hi));
+    let [lo, hi] = span.whole;
+    for (column, op, bound, whole) in [(max, ">=", &span.lo, lo), (min, "<=", &span.hi, hi)] {
+        let Some(bound) = bound else { continue };
+        let met = format!("cd.{column} {op} ?");
+        if family != Family::Num {
+            clauses.push(met);
+            params.push(bound_param(bound));
+            continue;
+        }
+        // what `Even::reaches` adds lies within half a step
+        clauses.push(format!(
+            "({met} OR (cd.is_exact AND abs(cd.{column} - ?) < abs(cd.step_float) / 2 AND \
+             reaches_end(cd.{column}, ?, ?, cd.min_float, cd.max_float, cd.step_float, pc.dtype)))"
+        ));
+        params.extend(std::iter::repeat_n(bound_param(bound), 3));
+        params.push(Param::Integer(whole.into()));
     }
     (clauses, params)
 }
@@ -345,6 +355,7 @@ mod tests {
         let native = Span {
             lo: Some(Bound::Ticks(lo)),
             hi: Some(Bound::Ticks(hi)),
+            ..Span::default()
         };
         let range = CoordRange {
             family: Family::Time,
@@ -406,6 +417,7 @@ mod tests {
     #[test]
     fn a_time_held_as_numbers_is_found_through_its_definition() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::index::conn::add_functions(&conn).unwrap();
         for sql in create_statements() {
             conn.execute_batch(&sql).unwrap();
         }
@@ -422,6 +434,7 @@ mod tests {
         let span = |lo, hi| Span {
             lo: Some(Bound::Num(lo)),
             hi: Some(Bound::Num(hi)),
+            ..Span::default()
         };
         let kept = |native, by_unit| -> Vec<i64> {
             let range = CoordRange {

@@ -834,6 +834,11 @@ pub fn diffs(values: &Column) -> Result<Column> {
     })
 }
 
+/// Whether labels start past the int64 a grid of labels starts within.
+pub fn past_grids(values: &Column) -> bool {
+    matches!(values.get(0), Num::Int(x, _) if x > i64::MAX.into())
+}
+
 /// Labels as one grid restating them (floats within the allowance), or
 /// stored (`_labels_to_runs`).
 fn labels_to_runs(store: &Arc<Store>, values: &Column) -> Result<Vec<Run>> {
@@ -843,7 +848,7 @@ fn labels_to_runs(store: &Arc<Store>, values: &Column) -> Result<Vec<Run>> {
         ))]
     };
     let dtype = &store.dtype;
-    if !matches!(dtype.kind(), 'i' | 'u' | 'f' | 'm' | 'M') {
+    if !matches!(dtype.kind(), 'i' | 'u' | 'f' | 'm' | 'M') || past_grids(values) {
         return Ok(stored());
     }
     if let Some(grid) = fractional_grid(values) {

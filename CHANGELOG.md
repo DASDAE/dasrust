@@ -129,6 +129,11 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: `Patch.idft` refuses half of a complex spectrum, or a spectral density, that `chunk` or `concatenate` joined, as before the join, and `Patch.istft` refuses windows with no frequency left, as in DASCore after 1.0.0b1 (DASDAE/dascore#2052). They gave wrong samples without a word.
 - `==` and `equals` of patches, their metadata and their coordinates are False where labels have different units, or units on one side only, as in DASCore after 1.0.0b1 (DASDAE/dascore#2053). Sums and other operators still let a missing unit match any.
 - Patches read from MiniSEED and ASDF files have no attribute `sample_rate`, as in DASCore after 1.0.0b1 (DASDAE/dascore#2053): the time coordinate states the rate. Find those of 100 Hz with `spool[spool.get_contents()["time_step"] == dc.to_timedelta64(1 / 100)]`; `time_step` is rounded to a nanosecond, so rates whose steps round to the same are found too. An index made before is built again at its first use.
+- A range on a spool keeps a patch whose first or last label it ends on up to rounding, as in DASCore after 1.0.0b1 (DASDAE/dascore#2054): `select(distance=(1.1 - 0.2, None))` lost the patch that ends at 0.9. Bounds in units are converted once.
+- No range holds a lone NaN or NaT label, as in DASCore (DASDAE/dascore#2054).
+- `[!...]` in a pattern matches one character outside the class, as `[^...]` does and as in DASCore after 1.0.0b1 (DASDAE/dascore#2054): `select(station="AB0[!1]")` keeps `AB02`. It kept `AB01`.
+- `uint64` labels that start past the greatest int64 are held as they are, without a step, as in DASCore.
+- Fixed: a range along uneven labels, or along evenly spaced floats, up to 2**64 keeps them all. It kept none or one.
 
 ### Rust API
 
@@ -227,7 +232,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: `Merge::length` plans windows over times given one by one in a time that grows with the samples alone, as in the Python package (#89).
 - Fixed: a directory opened by several threads at once is never taken for one that cannot be written. Two that probed it in the same nanosecond got in each other's way, and one put its index in the user's cache.
 - An array of labels, `Query::Labels(Labels::Text(...))`, selects what its items match as patterns too, as `Query::In` does and as in DASCore after 1.0.0b1 (DASDAE/dascore#1950). An item of either that holds `*`, `?` or `[` selects the label it equals besides.
-- The `data_id` of a selection is another than before. A selection by a label, a pattern without `[!`, or a list of these has the one that DASCore gives after 1.0.0b1 for the same list (DASDAE/dascore#1950); one by an array has that of the array in the narrowest type that holds its texts, which in Python keeps its own type, and which a spool there reads as a list.
+- The `data_id` of a selection is another than before. A selection by a label, a pattern, or a list of these has the one that DASCore gives after 1.0.0b1 for the same list (DASDAE/dascore#1950); one by an array has that of the array in the narrowest type that holds its texts, which in Python keeps its own type, and which a spool there reads as a list.
 - `Spool::select` refuses a range of numbers on a coordinate that every patch holds as text, as the Python package does. It gave an empty spool.
 - miniSEED patches have no attribute `sample_rate`, and `write_mseed` states the rate of a patch's labels, whatever attr names another: 99.998 Hz for a recorder of 100 Hz whose clock loses 20 parts in a million.
 - `same_coords` tells labels in different units apart, and units from none, as in DASCore after 1.0.0b1 (DASDAE/dascore#2053).

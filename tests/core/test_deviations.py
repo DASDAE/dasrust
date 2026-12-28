@@ -1009,24 +1009,6 @@ class TestStepPastU64:
 class TestUnsignedPastInt64:
     """uint64 labels past an int64."""
 
-    def test_held_as_a_grid(self):
-        """DASRust's grid has a step and the grid's id; dascore's labels neither."""
-        labels = np.array([2**63 + 2, 2**63 + 4, 2**63 + 6], dtype="uint64")
-        theirs, ours = dascore.get_coord(data=labels), dasrust.get_coord(data=labels)
-        assert theirs.step is None and not theirs.evenly_sampled
-        assert ours.step == 2 and ours.evenly_sampled
-        grid = dascore.get_coord(start=labels[0], step=np.uint64(2), shape=(3,))
-        assert ours.data_id == grid.data_id != theirs.data_id
-
-    def test_descending_top_from_past_the_range(self):
-        """From 2**64, dasrust's grid gives none; dascore's labels all of themselves."""
-        labels = np.array([2**64 - 1, 2**64 - 2, 2**64 - 3], dtype="uint64")
-
-        def selected(dc):
-            return dc.get_coord(data=labels).select((2**64, None))[0].values.tolist()
-
-        assert selected(dascore) == labels.tolist() and selected(dasrust) == []
-
     @pytest.mark.parametrize(
         "start, step, count",
         [(np.uint64(2**64 - 1), -1, 4), (np.int64(-(2**63)), 2**64 - 1, 2)],
@@ -1385,8 +1367,8 @@ class TestPlanContents:
             held[dc] = (stated, len(spool.select(x=(top, None))))
         assert len(tops) == 1
         float64 = dtype == "float64"
-        assert held[dasrust] == ((True, 1) if float64 else (False, 0))
-        assert held[dascore] == ((True, 1) if float64 or reverse else (False, 0))
+        assert held[dasrust] == (float64, 1)
+        assert held[dascore] == (float64 or reverse, 1)
 
     def test_a_concatenation_of_steps_of_zero(self):
         """Contents and gaps go by the step of the members, in dascore by none."""

@@ -87,12 +87,6 @@ Test: `tests/core/test_xarray_and_indexer.py::TestDatetimeEnds`.
 
 Tests: `tests/core/test_deviations.py::TestStepPastU64`, `::TestUnsignedPastInt64::test_a_grid_at_the_ends`.
 
-### uint64 labels past an int64 are held as a grid
-
-`get_coord(data=np.array([2**63 + 2, 2**63 + 4, 2**63 + 6], dtype="uint64"))` holds its labels in dascore, with no step (not `evenly_sampled`), and is an exact grid of step 2 in dasrust, whose `data_id` is the one dascore gives the grid of the same start, step and length (`get_coord(start=np.uint64(2**63 + 2), step=np.uint64(2), shape=(3,))`), not its labels' id. Their values, selections and `get_next_index` agree. One quirk of dascore's labels is not followed: descending labels at the top of uint64 (`[2**64 - 1, 2**64 - 2, 2**64 - 3]`) selected from `2**64` (`select((2**64, None))`) give all three in dascore and none in dasrust, as ascending ones give none in both (decided 2026-11-29).
-
-Tests: `tests/core/test_deviations.py::TestUnsignedPastInt64`, `tests/core/test_coord_value_fixes.py::TestCoords::test_unsigned_labels_past_an_i64`.
-
 ### Cell edges and float bounds past the 64-bit integers
 
 Cell edges moved with their labels past uint64 (`x = [0, 5]`, edges `x - 1` and `x + 20`, `update(x=np.array([2**64 - 10, 2**64 - 5], dtype=np.uint64))`) are an object array in dascore, which numpy makes of Python ints past both 64-bit types; dasrust holds no labels past uint64 and raises OverflowError ("Python int too large to convert to C long"). Edges moved wholly past int64 (`x = [2**63 - 100, 2**63 - 90, 2**63 - 80]`, edges `x - 1` and `x + 1`, moved by 200 as uint64) hold the same uint64 values in both, whose `min()` is numpy's `ulonglong` scalar in dascore and its `uint64` in dasrust, two names numpy keeps apart for the one 64-bit unsigned type. numpy casts a float of 2**64 or more, or +inf, to uint64 as 0 on x86, warning; dasrust casts it as 2**63 and compares bounds with labels exactly, so `get_coord(data=np.array([0, 1, 2], dtype=np.uint64)).select((2e19, None))` keeps all three labels in dascore and none in dasrust. A grid built back from its stop whose terms pass an i128 (`get_coord(stop=np.datetime64(0, "ns"), step=Fraction(2**120, 3), shape=(2,))`) is refused in both: by dascore's validator ("A grid of 2 samples ... exceeds the datetime64[ns] range."), and with OverflowError by dasrust, which counts its terms in an i128; a grid built from its start is refused in dascore's words.
@@ -295,11 +289,11 @@ dascore reads a list on a spool's coordinate as a range's ends: `[0, 1]` selects
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_items_on_a_coordinate_are_no_range`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
-### `[!...]` is one character outside a set
+### An array of text derives the id of its narrowest type
 
-Where the Rust API matches text, a pattern is Unix-style: `[!...]` is one character outside the set, as `[^...]` is in both, where dascore and dasrust's Python read it as a set holding `!`, as SQLite does. `AB0[!1]` matches `AB01` there and `AB02` here. A selection by text that holds `[!` derives an id of its own, its text under a tag that dascore's ids do not hold (`{"$glob": ...}`). A selection by any other label, pattern or list of them derives the id of dascore's selection by the same label, pattern or list. An array (`Labels::Text`) keeps its texts and not its type, so it derives the id of dascore's `Patch.select` by the array in the narrowest type that holds them (`<U2` for "B" and "A*"), on a spool too, where dascore's and the Python package's read it as a list.
+An array (`Labels::Text`) keeps its texts and not its type, so a selection by it derives the id of dascore's `Patch.select` by the array in the narrowest type that holds them (`<U2` for "B" and "A*"), on a spool too, where dascore's and the Python package's read it as a list. A selection by any other label, pattern or list of them derives the id of dascore's.
 
-Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`, and `crates/dasrust/src/ids.rs::tests::text_is_spelled_as_dascore_reads_it_alike`.
+Test: `crates/dasrust/src/ids.rs::tests::text_is_spelled_as_dascore_reads_it_alike`.
 
 ### A member that holds none of the labels asked for is left out
 
@@ -758,7 +752,7 @@ Test: `tests/core/test_deviations.py::TestPlanContents::test_a_cut_of_float32_la
 
 ### A reversed snap of a fill states the end the fill stated
 
-The contents of a spool that `fill_gaps` filled along float32 labels state its patches' last label from the fill's grid, which can differ in the last digit from the label that the patch holds, in both. For patches at 2.45 and 2.8, and at 3.5 and 3.85, the row ends at 3.8499997 and the patch at 3.8499999. After `snap_coords("x", reverse=True)` dascore's contents state the patch's label, where dasrust's keep the fill's. A selection from the patch's last label on, `select(x=(top, None))`, then finds the patch in dascore, but not in dasrust; before the snap neither finds it. The patches agree, and so do the contents for float64.
+The contents of a spool that `fill_gaps` filled along float32 labels state its patches' last label from the fill's grid, which can differ in the last digit from the label that the patch holds, in both. For patches at 2.45 and 2.8, and at 3.5 and 3.85, the row ends at 3.8499997 and the patch at 3.8499999. After `snap_coords("x", reverse=True)` dascore's contents state the patch's label, where dasrust's keep the fill's. The patches agree, and so do the contents for float64.
 
 Test: `tests/core/test_deviations.py::TestPlanContents::test_a_reversed_snap_of_a_filled_float32`.
 

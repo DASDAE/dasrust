@@ -290,7 +290,11 @@ fn window(coord: &NumericCoord, v1: Option<Num>, v2: Option<Num>) -> Result<Slic
             search(values, v2, true, false),
         )
     };
-    let (low, high) = (low.unwrap_or(0), high.unwrap_or(n));
+    let (low, mut high) = (low.unwrap_or(0), high.unwrap_or(n));
+    // a lone NaN or NaT is searched as the greatest value; no range holds it
+    if n == 1 && (v1.is_some() || v2.is_some()) && values.get(0).is_null() {
+        high = 0;
+    }
     Ok(Slice::new(
         (low != 0).then_some(low as i64),
         (high < n).then_some(high as i64),
@@ -298,9 +302,11 @@ fn window(coord: &NumericCoord, v1: Option<Num>, v2: Option<Num>) -> Result<Slic
 }
 
 /// A Python number as the array numpy makes of it (`np.asarray`): strong,
-/// so it no longer takes the other operand's type.
+/// so it no longer takes the other operand's type. An int past both 64-bit
+/// types stays the object it is there.
 pub fn strong(value: Num) -> Num {
     match value {
+        Num::PyInt(v) if !IntTy::I64.holds(v) && !IntTy::U64.holds(v) => value,
         Num::PyInt(_) | Num::PyFloat(_) => value.cast(value.dtype().num_ty().unwrap_or(NumTy::F64)),
         other => other,
     }
@@ -407,11 +413,7 @@ pub fn get_index(coord: &NumericCoord, value: Option<Num>, forward: bool) -> Res
     let out = match coord.grid() {
         None => searched_index(coord, &[value], forward)?[0] as i128,
         Some(Run::Float(g)) => {
-            let value = onto_grid(
-                coord,
-                &Column::from_nums(&value.dtype(), [value]).expect("numeric"),
-            )?
-            .get(0);
+            let value = placed(coord, value)?;
             match float_index(coord, g, value, forward, false)? {
                 Some(i) => i,
                 None => return Ok(None),
@@ -438,6 +440,17 @@ pub fn get_index(coord: &NumericCoord, value: Option<Num>, forward: bool) -> Res
     Ok(Some(out))
 }
 
+/// One value on a float grid as an array of it is (`onto_grid`); a whole
+/// number past both 64-bit types is in no array, and stays as it is.
+fn placed(coord: &NumericCoord, value: Num) -> Result<Num> {
+    let value = strong(value);
+    if let Num::PyInt(_) = value {
+        return Ok(value);
+    }
+    let one = Column::from_nums(&value.dtype(), [value]).expect("numeric");
+    Ok(onto_grid(coord, &one)?.get(0))
+}
+
 /// `_get_index` of one value of an array (its `Sized` path): an exact grid
 /// answers by ticks with no end checks, a float grid rounds with numpy.
 pub fn index_many(coord: &NumericCoord, value: Num, forward: bool) -> Result<i64> {
@@ -446,11 +459,7 @@ pub fn index_many(coord: &NumericCoord, value: Num, forward: bool) -> Result<i64
             Ok(g.index_of(bound_tick(coord, value, forward)?, forward) as i64)
         }
         Some(Run::Float(g)) => {
-            let value = onto_grid(
-                coord,
-                &Column::from_nums(&value.dtype(), [value]).expect("numeric"),
-            )?
-            .get(0);
+            let value = placed(coord, value)?;
             Ok(float_index(coord, g, value, forward, true)?.map_or(i64::MIN, |x| x as i64))
         }
         _ => Ok(get_index(coord, Some(value), forward)?.map_or(i64::MIN, |x| x as i64)),

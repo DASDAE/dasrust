@@ -14,7 +14,7 @@ use dasrust_core::error::{Arg, Kind};
 use dasrust_core::relation::defs::Bound;
 use dasrust_core::relation::{Family, Kind as Of};
 use dasrust_core::units::{self};
-use dasrust_core::values::glob::{self, Glob};
+use dasrust_core::values::glob::Glob;
 use dasrust_core::values::num::{NAT, Num};
 use dasrust_core::values::text::{py_float, py_list, py_repr};
 use dasrust_core::values::{CoordDType, DType};
@@ -376,6 +376,7 @@ impl<'a> Names<'a> {
             native: Span {
                 lo: bound(ends.lo),
                 hi: bound(ends.hi),
+                whole: [range.start, range.stop].map(|end| matches!(end, End::Int(_))),
             },
             by_unit: None,
             times: None,
@@ -534,8 +535,8 @@ fn any_of(alts: Vec<Alt>, listed: bool, kinds: &[Of]) -> Result<AttrTest> {
         match alt {
             Alt::Value(value) => values.push(value),
             Alt::Pattern(p) if kinds.contains(&Of::Str) => {
-                let sqlite = Arc::from(&*glob::sqlite(&p));
-                tests.push(AttrTest::Glob(sqlite, Glob::unix(&p)));
+                let glob = Glob::parse(&p);
+                tests.push(AttrTest::Glob(p.into(), glob));
             }
             Alt::Pattern(_) => {}
         }

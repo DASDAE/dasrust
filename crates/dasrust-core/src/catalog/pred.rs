@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 
+use crate::coords::build::allowance;
 use crate::relation::defs::Bound;
-use crate::relation::{AttrValues, Bounds, CoordCol, Family, Kind, Relation};
-use crate::values::Erased;
+use crate::relation::{AttrValues, Bounds, CoordCol, Family, Kind, Relation, text_at};
 use crate::values::glob::Glob;
+use crate::values::{Erased, FloatTy};
 
 /// A query value, typed as the index types the attr it is compared with.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,7 +36,7 @@ pub enum AttrTest {
     Eq(Typed),
     /// Equal to one of these, each within its kind.
     In(Vec<Typed>),
-    /// A string matching SQLite's GLOB: the pattern, and it compiled.
+    /// A string a glob matches: the pattern, and it compiled.
     Glob(Arc<str>, Glob),
     /// Any of these.
     Any(Vec<AttrTest>),
@@ -80,6 +81,9 @@ pub struct AttrPred {
 pub struct Span {
     pub lo: Option<Bound>,
     pub hi: Option<Bound>,
+    /// Which of the two are whole numbers, that a coordinate of floats does
+    /// not round to its labels.
+    pub whole: [bool; 2],
 }
 
 /// A coordinate range's bounds for each stored unit of the coordinate.
@@ -106,9 +110,11 @@ impl Span {
             Span {
                 lo: Some(a),
                 hi: Some(b),
+                whole: [first, second],
             } if a > b => Span {
                 lo: Some(b),
                 hi: Some(a),
+                whole: [second, first],
             },
             other => other,
         }
@@ -343,18 +349,68 @@ fn bound_cmp(col: &Bounds, i: usize, b: &Bound) -> Option<std::cmp::Ordering> {
     })
 }
 
-/// Whether row `i`'s envelope overlaps a span, ends included.
+/// The least and greatest label of an evenly spaced coordinate of floats,
+/// its step and its dtype, by which a bound may be one of the two.
+pub struct Even<'a> {
+    pub low: f64,
+    pub high: f64,
+    pub step: f64,
+    pub dtype: &'a str,
+}
+
+impl Even<'_> {
+    /// Whether a coordinate's selection takes a bound for its label `end`,
+    /// the least or the greatest: one within rounding of a label is that
+    /// label (`select::onto_grid`), and any other is placed to a ten
+    /// billionth of a step.
+    pub fn reaches(&self, end: f64, bound: f64, whole: bool) -> bool {
+        let width = match self.dtype {
+            "float32" => FloatTy::F32,
+            "float64" => FloatTy::F64,
+            _ => return false,
+        };
+        let step = self.step.abs();
+        let slack = 2.0 * allowance(self.low.abs().max(self.high.abs()), step, width);
+        let rounds = !whole && 2.0 * slack < step;
+        (end - bound).abs() <= if rounds { slack } else { 5e-11 * step }
+    }
+}
+
+/// Whether row `i`'s envelope overlaps a span, ends included, and an end
+/// that a bound misses by rounding alone.
 pub fn overlaps(col: &CoordCol, i: usize, span: &Span) -> bool {
-    use std::cmp::Ordering::{Greater, Less};
-    let low = span
-        .lo
-        .as_ref()
-        .is_none_or(|lo| bound_cmp(&col.hi, i, lo).is_some_and(|o| o != Less));
-    let high = span
-        .hi
-        .as_ref()
-        .is_none_or(|hi| bound_cmp(&col.lo, i, hi).is_some_and(|o| o != Greater));
-    low && high
+    use std::cmp::Ordering::{self, Greater, Less};
+    let meets = |ends: &Bounds, bound: &Option<Bound>, whole: bool, past: Ordering| {
+        let Some(bound) = bound else { return true };
+        let reached = || match (
+            ends.get(i),
+            bound,
+            col.lo.get(i),
+            col.hi.get(i),
+            col.step.get(i),
+        ) {
+            (
+                Some(Bound::Num(end)),
+                Bound::Num(bound),
+                Some(Bound::Num(low)),
+                Some(Bound::Num(high)),
+                Some(Bound::Num(step)),
+            ) => {
+                let dtype = text_at(&col.dtype, i);
+                let even = Even {
+                    low,
+                    high,
+                    step,
+                    dtype,
+                };
+                even.reaches(end, *bound, whole)
+            }
+            _ => false,
+        };
+        bound_cmp(ends, i, bound).is_some_and(|o| o != past || reached())
+    };
+    let [lo, hi] = span.whole;
+    meets(&col.hi, &span.lo, lo, Less) && meets(&col.lo, &span.hi, hi, Greater)
 }
 
 /// Which rows a coordinate candidacy predicate keeps.
@@ -447,6 +503,7 @@ mod tests {
         let span = |lo, hi| Span {
             lo: Some(Bound::Num(lo)),
             hi: Some(Bound::Num(hi)),
+            ..Span::default()
         };
         let ordered = |family, by_unit| {
             let native = span(3.0, 1.0);

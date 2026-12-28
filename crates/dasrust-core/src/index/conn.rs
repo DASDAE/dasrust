@@ -9,6 +9,7 @@ use std::time::Duration;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags};
 
+use crate::catalog::pred::Even;
 use crate::error::{Error, Kind, Result};
 use crate::index::hive;
 use crate::index::host::OWN_READERS;
@@ -46,9 +47,10 @@ const REFUSED: [&str; 5] = [
     "access permission denied",
 ];
 
-/// The SQL function `hive_data_id` (`query::attr_expr`): the rows of one
-/// folder share what it states, so the last operation is kept.
-fn name_hived(conn: &Connection) -> Result<()> {
+/// The SQL functions of `query`: `hive_data_id` (`query::attr_expr`), of
+/// which the rows of one folder share what it states, so the last operation
+/// is kept, and `reaches_end` (`Even::reaches`).
+pub(super) fn add_functions(conn: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     let last: Mutex<(String, Option<String>)> = Mutex::default();
     conn.create_scalar_function("hive_data_id", 2, flags, move |ctx| {
@@ -63,6 +65,17 @@ fn name_hived(conn: &Connection) -> Result<()> {
             Some(operation) if !id.is_empty() => derive(&[&id], operation),
             _ => id,
         }))
+    })?;
+    conn.create_scalar_function("reaches_end", 7, flags, |ctx| {
+        let (low, high, step) = (ctx.get(3)?, ctx.get(4)?, ctx.get(5)?);
+        let dtype = ctx.get_raw(6).as_str_or_null()?.unwrap_or_default();
+        let even = Even {
+            low,
+            high,
+            step,
+            dtype,
+        };
+        Ok(even.reaches(ctx.get(0)?, ctx.get(1)?, ctx.get(2)?))
     })?;
     Ok(())
 }
@@ -86,7 +99,7 @@ impl Conn {
         if read_only {
             conn.execute_batch("PRAGMA query_only = ON")?;
         }
-        name_hived(&conn)?;
+        add_functions(&conn)?;
         Ok(Conn {
             conn,
             path: path.to_path_buf(),

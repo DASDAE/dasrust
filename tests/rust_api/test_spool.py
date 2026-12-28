@@ -896,32 +896,31 @@ class TestDeviations:
         assert self._held(patches, {"shot": START}) == (1, 1)
 
     @pytest.mark.parametrize(
-        ("queries", "alike"),
+        "queries",
         [
-            ({"source_id": "FDSN:*_S01*"}, True),
-            ({"component": "BHZ"}, True),
-            ({"component": ["BHZ", "HHZ"]}, True),
-            ({"component": {"BHZ", "HH*"}}, True),
-            ({"location": ["0?", "1*"]}, True),
-            ({"location": ["00", "1?", "x"]}, True),
-            ({"source_id": "FDSN:*_S0[!1]*"}, False),
-            ({"location": ""}, True),
-            ({"source_id": "FDSN:??_S0[^1]*", "component": "?HZ"}, True),
-            ({"component": "nope"}, True),
+            {"source_id": "FDSN:*_S01*"},
+            {"component": "BHZ"},
+            {"component": ["BHZ", "HHZ"]},
+            {"component": {"BHZ", "HH*"}},
+            {"location": ["0?", "1*"]},
+            {"location": ["00", "1?", "x"]},
+            {"source_id": "FDSN:*_S0[!1]*"},
+            {"location": ""},
+            {"source_id": "FDSN:??_S0[^1]*", "component": "?HZ"},
+            {"component": "nope"},
         ],
     )
-    def test_text_selects_a_spools_text_coordinates(self, queries, alike):
+    def test_text_selects_a_spools_text_coordinates(self, queries):
         """Text on a text coordinate keeps the members holding a label it
         matches (dascore#1833), as `fnmatch` reads it, and a later
-        selection narrows them. dascore keeps the same but for its other
-        reading of `[!...]`. The traces' network and station are attrs too,
-        which a name selects first.
+        selection narrows them. The traces' network and station are attrs
+        too, which a name selects first.
         """
         patches = _traces(0, count=40)
         names = queries.items()
         kept = [p for p in patches if all(_matched(p, n, q) for n, q in names)]
         python = run(lambda: list(dasrust.spool(patches).select(**queries)))
-        assert (python.value == kept) == alike
+        assert python.value == kept
         _same_members(RUST.spool(patches, [(queries, False)]), kept)
         later = {"time": (START + np.timedelta64(300, "s"), None)}
         steps = [(queries, False), (later, False)]
@@ -1019,36 +1018,6 @@ class TestDeviations:
             rust = RUST.spool([], steps, False, members, path)
             _same_members(rust, kept)
             assert rust[2] is lazy
-
-    @pytest.mark.parametrize(
-        ("query", "kept"),
-        [
-            ({"AB01", "CD*"}, ["AB01", "CD01"]),
-            (["AB01", "CD*"], ["AB01", "CD01"]),
-            (np.array(["AB0?", "x"]), ["AB01", "AB02"]),
-            (["A?0[!1]", 7], ["AB01"]),
-            ("AB0[!1]", ["AB01"]),
-            ("AB0[^1]", ["AB02"]),
-        ],
-    )
-    def test_attr_text_follows_one_glob_rule(self, query, kept):
-        """A string is a Unix-style pattern and a set or list matches where
-        any of its patterns does (dascore#1833), as `fnmatch` reads them;
-        dascore keeps `kept`, `[!...]` being a set holding `!`.
-        """
-        stations = ["AB01", "AB02", "CD01"]
-        patches = [
-            p.update_attrs(station=s)
-            for p, s in zip(_traces(0, count=3), stations, strict=True)
-        ]
-        patterns = [query] if isinstance(query, str) else query
-        patterns = [p.replace("[^", "[!") for p in patterns if isinstance(p, str)]
-        wanted = [s for s in stations if any(fnmatchcase(s, p) for p in patterns)]
-        python = dasrust.spool(patches).select(station=query)
-        assert [p.attrs.station for p in python] == kept
-        count, members, _ = RUST.spool(patches, [({"station": query}, False)])
-        assert count == len(wanted)
-        assert [m["attrs"]["station"] for m in members] == wanted
 
     def test_units_left_to_pint_compare_as_text(self):
         """A `*_units` attr's query is units to dascore, any spelling of them;

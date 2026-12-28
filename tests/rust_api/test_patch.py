@@ -9,7 +9,6 @@ durations, text labels, a glob, or samples.
 """
 
 import re
-from fnmatch import fnmatchcase
 from pathlib import Path
 
 import numpy as np
@@ -381,6 +380,9 @@ class TestSelectText:
             ["AB*"],
             ["AB01", "CD*"],
             ["AB0[^1]", "nope", "A?"],
+            "AB0[!1]",
+            ["CD*", "[!AC]*", "AB0[!1]"],
+            np.array(["[!A]*"]),
             np.array(["AB0?", "A*"]),
             ["A*"],
             "A[*]",
@@ -809,45 +811,6 @@ class TestDeviations:
     """The Rust API's differences from dascore (`docs/deviations.md`, "The
     Rust API").
     """
-
-    @pytest.mark.parametrize(
-        ("query", "kept"),
-        [
-            ("AB0[!1]", [0, 3]),
-            ("[!A]*", [0, 1, 3]),
-            (["CD*", "AB0[!1]"], [0, 2, 3]),
-            (np.array(["AB0[!1]"]), [0, 3]),
-        ],
-    )
-    def test_text_follows_one_glob_rule(self, query, kept):
-        """A pattern is Unix-style, as `fnmatch` reads it: `[!...]` is one
-        character outside the set, as `[^...]` is. dascore keeps `kept`,
-        reading it as a set holding `!`, so the ids differ too.
-        """
-        stations = ["AB01", "AB02", "CD01", "AB01"]
-        patch = dasrust.Patch(
-            data=np.arange(8.0).reshape(4, 2),
-            coords={
-                "channel": np.arange(4),
-                "time": np.arange(2),
-                "station": ("channel", stations),
-            },
-            dims=("channel", "time"),
-        )
-        patterns = [query] if isinstance(query, str) else query
-        wanted = [s for s in stations if any(fnmatchcase(s, p) for p in patterns)]
-        rust, python = _both(_selected({"station": query}), patch)
-        _, exact = _both(_selected({"station": sorted(set(wanted))}), patch)
-        assert rust.error is None, rust.error
-        np.testing.assert_array_equal(rust.value["data"], exact.value.data)
-        for name, coord in exact.value.coords.coord_map.items():
-            np.testing.assert_array_equal(
-                rust.value["coords"][name]["values"], coord.values
-            )
-        held = python.value.coords.get_array("channel")
-        assert list(held) == kept
-        assert list(held) != list(exact.value.coords.get_array("channel"))
-        assert rust.value["attrs"]["data_id"] != python.value.attrs.data_id
 
     def test_update_attrs_takes_values_unvalidated(self):
         """Attrs are kept as given, where dascore validates them, the data's

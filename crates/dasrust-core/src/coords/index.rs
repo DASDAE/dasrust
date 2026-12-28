@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::coords::blank::Blank;
 use crate::coords::build::{
-    self, Range, Snap, Step, diffs, grid_holds, range_run, too_many_segments,
+    self, Range, Snap, Step, diffs, grid_holds, past_grids, range_run, too_many_segments,
 };
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
@@ -195,7 +195,7 @@ pub fn promoted(values: &Column, coord: &NumericCoord) -> Result<Option<Run>> {
         Some(crate::values::NumTy::Time(t)) if crate::values::calendar::months(t).is_some()
     );
     let subtracts = "iufmM".contains(coord.dtype.dtype.kind());
-    if values.len() < 2 || !subtracts || calendar {
+    if values.len() < 2 || !subtracts || calendar || past_grids(values) {
         return Ok(None);
     }
     let spacing = diffs(values)?;

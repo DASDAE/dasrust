@@ -20,14 +20,13 @@ class TestCoords:
     """coords.md."""
 
     def test_unsigned_labels_past_an_i64(self):
-        """A bound keeps its unsigned value on an exact grid of uint64."""
+        """A bound keeps its unsigned value among labels past an int64."""
 
         def found(dc):
             labels = np.array([2**63 + 2, 2**63 + 4, 2**63 + 6], dtype="uint64")
             coord = dc.get_coord(data=labels)
             value = np.uint64(2**63 + 4)
-            # the values: dascore keeps such labels stored, dasrust on a grid
-            return coord.select((value, value))[0].values, coord.get_next_index(value)
+            return coord.select((value, value))[0], coord.get_next_index(value)
 
         both(found)
 

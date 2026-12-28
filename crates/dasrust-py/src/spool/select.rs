@@ -26,7 +26,7 @@ use super::residuals::residual;
 use super::{Source, State, spool_of, state};
 use crate::errors::dascore;
 use crate::helpers::{is_collection, is_range};
-use crate::py::none;
+use crate::py::is_int;
 use crate::typed::to_target_unit;
 use crate::typed::{Target, as_durations, coerce_scalar, dimensional_bounds, range_bounds};
 
@@ -354,12 +354,10 @@ fn attr_pred(
     })
 }
 
-/// A coordinate range's bounds and units, typed against the coordinate's
-/// stored kinds: candidacy as SQL converts them, and the replay as the
-/// loaded patch will.
-struct Range {
-    candidacy: CoordRange,
-    replay: CoordRange,
+/// Which of a range's two ends are whole numbers, numpy's too.
+fn whole(range: &Bound<'_, PyAny>) -> PyResult<[bool; 2]> {
+    let (lo, hi): (Bound<'_, PyAny>, Bound<'_, PyAny>) = range.extract()?;
+    Ok([is_int(&lo)?, is_int(&hi)?])
 }
 
 /// A coerced bound as a coordinate's envelope compares it.
@@ -405,7 +403,11 @@ fn numbers_on_times(py: Python<'_>, lo: Option<f64>, hi: Option<f64>) -> PyResul
         ends[k] = Some(End::Ticks(ticks));
     }
     let [lo, hi] = ends;
-    Ok(Some(Span { lo, hi }))
+    Ok(Some(Span {
+        lo,
+        hi,
+        ..Span::default()
+    }))
 }
 
 /// A stored unit as dascore normalizes one, None where it states none.
@@ -476,13 +478,14 @@ pub(super) fn dates_told(range: &Bound<'_, PyAny>) -> PyResult<()> {
     Ok(())
 }
 
-/// A selector as a range; `read` is `value` as `as_held` gives it.
-fn coord_range(
-    py: Python<'_>,
+/// A selector as a range, and in canonical units where its bounds carry some,
+/// else None; `read` is `value` as `as_held` gives it.
+fn coord_range<'py>(
+    py: Python<'py>,
     names: &Names,
     name: &str,
-    (value, read): (&Bound<'_, PyAny>, &Bound<'_, PyAny>),
-) -> PyResult<Range> {
+    (value, read): (&Bound<'py, PyAny>, &Bound<'py, PyAny>),
+) -> PyResult<(CoordRange, Bound<'py, PyAny>)> {
     let held = || names.meta.coords.iter().filter(|c| &*c.name == name);
     let mut kinds: Vec<Kind> = vec![];
     for kind in held().filter_map(|c| Kind::parse(&c.kind)) {
@@ -499,6 +502,8 @@ fn coord_range(
         kinds.push(Kind::Num);
     }
     let bounds = range_bounds(read, &kinds, Target::Own)?;
+    // each row's units take the bounds as they were given
+    let canonical = python!(py, "dasrust._borrowed", "_canonical_range")?.call1((value,))?;
     let family = match bounds.kind {
         // dascore's clause builder has no column for booleans
         Kind::Bool => return Err(pyo3::exceptions::PyKeyError::new_err("bool")),
@@ -510,6 +515,7 @@ fn coord_range(
     let native = Span {
         lo: bounds.lo.as_ref().map(end_of),
         hi: bounds.hi.as_ref().map(end_of),
+        whole: whole(read)?,
     };
     // the units of the bounds that carry some
     let mut query_units: Vec<String> = vec![];
@@ -533,11 +539,7 @@ fn coord_range(
             by_unit: None,
             times,
         };
-        let range = range.ordered();
-        return Ok(Range {
-            replay: range.clone(),
-            candidacy: range,
-        });
+        return Ok((range.ordered(), canonical));
     }
     let first = query_units[0].clone();
     for other in &query_units[1..] {
@@ -565,66 +567,26 @@ fn coord_range(
             }
         }
     }
-    // each side's bound with the units it carries, in (lo, hi) order
-    let mut sides: Vec<(bool, &Coerced, Option<&str>)> = vec![];
-    for (is_lo, b) in [(true, &bounds.lo), (false, &bounds.hi)] {
-        if let Some(b) = b {
-            let units = bounds.typed[sides.len()].units.as_deref();
-            sides.push((is_lo, b, units));
-        }
-    }
+    let numbers = |ends: Bound<'_, PyAny>| -> PyResult<Span> {
+        let (lo, hi): (Option<f64>, Option<f64>) = ends.extract()?;
+        Ok(Span {
+            lo: lo.map(End::Num),
+            hi: hi.map(End::Num),
+            whole: whole(&ends)?,
+        })
+    };
     let mut by_unit = vec![];
     for unit in &compatible {
-        let mut span = Span { lo: None, hi: None };
-        for (is_lo, b, units) in &sides {
-            let v = match (units, b) {
-                (Some(u), Coerced::Num(x)) => {
-                    let x = PyFloat::new(py, *x).into_any();
-                    End::Num(convert(py, &x, unit, u)?.extract()?)
-                }
-                _ => end_of(b),
-            };
-            if *is_lo {
-                span.lo = Some(v);
-            } else {
-                span.hi = Some(v);
-            }
-        }
-        by_unit.push((Arc::from(unit.as_str()), span));
+        let ends = canonical.call_method1("magnitudes_in", (unit,))?;
+        by_unit.push((Arc::from(unit.as_str()), numbers(ends)?));
     }
-    let candidacy = CoordRange {
+    let range = CoordRange {
         family,
-        native: native.clone(),
+        native: numbers(canonical.getattr("magnitudes")?)?,
         by_unit: Some(by_unit),
         times: None,
-    }
-    .ordered();
-    // the load reads the range per row unit as dascore's canonical form
-    let canonical = python!(py, "dasrust._borrowed", "_canonical_range")?.call1((&value,))?;
-    let replay = if canonical.is_none() {
-        candidacy.clone()
-    } else {
-        let magnitudes: Vec<Option<f64>> = canonical.getattr("magnitudes")?.extract()?;
-        let span = |m: Vec<Option<f64>>| Span {
-            lo: m[0].map(End::Num),
-            hi: m[1].map(End::Num),
-        };
-        let mut by_unit = vec![];
-        for unit in &compatible {
-            let m: Vec<Option<f64>> = canonical
-                .call_method1("magnitudes_in", (unit,))?
-                .extract()?;
-            by_unit.push((Arc::from(unit.as_str()), span(m)));
-        }
-        CoordRange {
-            family,
-            native: span(magnitudes),
-            by_unit: Some(by_unit),
-            times: None,
-        }
-        .ordered()
     };
-    Ok(Range { candidacy, replay })
+    Ok((range.ordered(), canonical))
 }
 
 /// Sub-select parts of the spool, by its index and any inventory it
@@ -845,35 +807,34 @@ fn selected<'py>(
                 continue;
             }
             let read = as_held(&names, &name, &v)?;
-            let range = match coord_range(py, &names, &name, (&v, &read)) {
+            let (range, canonical) = match coord_range(py, &names, &name, (&v, &read)) {
                 Ok(r) => r,
                 Err(e) => {
                     failed.get_or_insert(e);
                     continue;
                 }
             };
-            let undated = matches!(range.candidacy.family, Family::Str | Family::Dur);
+            let undated = matches!(range.family, Family::Str | Family::Dur);
             if filter && undated && name == "time" && names.durations(&name) != Some(true) {
                 times = Some(v.clone());
             }
             if filter {
                 spec.preds.push(Pred::Coord(CoordPred {
                     name: Arc::from(name.as_str()),
-                    test: CoordTest::Overlap(range.candidacy),
+                    test: CoordTest::Overlap(range.clone()),
                 }));
             }
-            sel.push((Arc::from(name.as_str()), Sel::Range(range.replay)));
+            sel.push((Arc::from(name.as_str()), Sel::Range(range)));
             let numeric = names
                 .meta
                 .coords
                 .iter()
                 .any(|c| *c.name == *name && &*c.kind == "num");
-            let canonical = if numeric {
-                python!(py, "dasrust._borrowed", "_canonical_range")?.call1((&v,))?
+            let value = if numeric && !canonical.is_none() {
+                canonical
             } else {
-                none(py)
+                v
             };
-            let value = if canonical.is_none() { v } else { canonical };
             flags.push(bare(&value)?);
             stated.set_item(&k, value)?;
         }

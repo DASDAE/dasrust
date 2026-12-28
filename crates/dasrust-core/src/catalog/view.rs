@@ -1004,6 +1004,7 @@ mod tests {
             native: Span {
                 lo: Some(Bound::Num(lo)),
                 hi: Some(Bound::Num(hi)),
+                ..Span::default()
             },
             by_unit: None,
             times: None,

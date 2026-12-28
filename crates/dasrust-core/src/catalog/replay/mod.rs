@@ -171,6 +171,7 @@ pub fn windowed(
             native: Span {
                 lo: Some(lo.clone()),
                 hi: Some(hi.clone()),
+                ..Span::default()
             },
             by_unit: None,
             times: None,
@@ -496,7 +497,11 @@ mod tests {
         };
         let range = CoordRange {
             family,
-            native: Span { lo, hi },
+            native: Span {
+                lo,
+                hi,
+                ..Span::default()
+            },
             by_unit: None,
             times: None,
         };

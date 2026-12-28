@@ -435,13 +435,13 @@ impl Patterns {
         match query {
             Query::Equal(text) => labels.texts.push(text.clone()),
             Query::Glob(text) => match is_pattern(text) {
-                true => labels.patterns.push(Glob::unix(text)),
+                true => labels.patterns.push(Glob::parse(text)),
                 false => labels.texts.push(text.clone()),
             },
             Query::In(items) | Query::Labels(Labels::Text(items)) => {
                 labels.texts.clone_from(items);
                 let globs = items.iter().filter(|text| is_pattern(text));
-                labels.patterns.extend(globs.map(|text| Glob::unix(text)));
+                labels.patterns.extend(globs.map(|text| Glob::parse(text)));
             }
             Query::Range(_) | Query::Value(_) | Query::Labels(_) => return None,
         }

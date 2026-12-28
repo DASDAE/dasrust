@@ -289,15 +289,7 @@ fn query_json(query: &Query) -> Json {
         // a label a Python caller could not pass as a str, which would be
         // read as a glob, is passed as the glob of it alone
         Query::Equal(label) => Json::str(literal_glob(label)),
-        // a pattern dascore reads otherwise is under a tag of its own:
-        // dascore's ids hold no `$` key but its tags
-        Query::Glob(label) if unix_only(label) => tagged("$glob", Json::str(label.as_str())),
         Query::Glob(label) => Json::str(label.as_str()),
-        Query::In(labels) | Query::Labels(Labels::Text(labels))
-            if labels.iter().any(|l| unix_only(l)) =>
-        {
-            tagged("$glob", texts(labels))
-        }
         Query::In(labels) => texts(labels),
         Query::Labels(Labels::Text(labels)) => {
             let held = StringCoord::of_labels(labels);
@@ -318,12 +310,6 @@ pub(crate) fn column_json(labels: &Column) -> Json {
     let descr = labels.dtype().descr(false);
     let held = array_json(&descr, labels.len(), &labels.to_bytes());
     tagged("$array", held)
-}
-
-/// Whether a pattern may hold a `[!...]`, which SQLite, and so dascore,
-/// reads as a set holding `!`.
-fn unix_only(pattern: &str) -> bool {
-    pattern.contains("[!")
 }
 
 /// The glob that matches this text alone, each character of a glob's in a
@@ -405,16 +391,12 @@ mod tests {
             query_json(&Query::Equal("A*[1]?".into())),
             Json::str("A[*][[]1][?]")
         );
-        // a list is dascore's list, but for what dascore reads otherwise
+        // a list is dascore's list
         let text = |labels: &[&str]| Json::List(labels.iter().map(|&l| Json::str(l)).collect());
-        assert_eq!(query_json(&listed(&["A", "B*"])), text(&["A", "B*"]));
+        assert_eq!(query_json(&listed(&["A", "[!B]*"])), text(&["A", "[!B]*"]));
         assert_ne!(id(label()), id(listed(&["A*"])));
-        let globs = tagged("$glob", text(&["A", "[!B]"]));
-        assert_eq!(query_json(&listed(&["A", "[!B]"])), globs);
-        let array = Query::Labels(Labels::Text(vec!["A".into(), "[!B]".into()]));
-        assert_eq!(query_json(&array), globs);
         let glob = Query::Glob("[!B]".into());
-        assert_eq!(query_json(&glob), tagged("$glob", Json::str("[!B]")));
+        assert_eq!(query_json(&glob), Json::str("[!B]"));
     }
 
     #[test]

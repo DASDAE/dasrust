@@ -190,8 +190,8 @@ pub fn known(rel: &Relation, column: usize, i: usize) -> Option<Arc<NumericCoord
         ticks => Some(ticks),
     };
     let bounds = (
-        self::end(&end(ends.0, -pad), col.family),
-        self::end(&end(ends.1, pad), col.family),
+        self::end(&end(ends.0, -pad), col.family, false),
+        self::end(&end(ends.1, pad), col.family, false),
     );
     let span = span_of(&whole, select::select_range(&whole, bounds, false, None))?;
     (!span.is_empty()).then(|| index::slice_runs(&whole, span).ok())?
@@ -219,9 +219,10 @@ fn span_of(coord: &NumericCoord, chosen: Result<(Chosen, Indexer)>) -> Option<Sp
     }
 }
 
-/// A bound of a range as the core takes it.
-fn end(b: &Option<Bound>, family: Family) -> End {
+/// A bound of a range as the core takes it, a whole number where `whole`.
+fn end(b: &Option<Bound>, family: Family, whole: bool) -> End {
     match b {
+        Some(Bound::Num(x)) if whole => End::Value(Num::PyInt(*x as i128)),
         None => End::Open,
         Some(Bound::Ticks(t)) => End::Value(Num::ns(*t, family == Family::Dur)),
         Some(Bound::Num(x)) => End::Value(Num::PyFloat(*x)),
@@ -260,7 +261,11 @@ fn bounds(sel: &Sel, family: Family, units: Option<&str>) -> Option<((End, End),
     match sel {
         Sel::Range(range) => {
             let span = range.span_for(family, units)?;
-            Some(((end(&span.lo, family), end(&span.hi, family)), false))
+            let [lo, hi] = span.whole;
+            Some((
+                (end(&span.lo, family, lo), end(&span.hi, family, hi)),
+                false,
+            ))
         }
         Sel::Relative(lo, hi) => {
             let time = matches!(family, Family::Time | Family::Dur);

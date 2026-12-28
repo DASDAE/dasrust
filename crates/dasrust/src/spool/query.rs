@@ -42,6 +42,14 @@ pub(crate) enum Step {
 }
 
 impl Step {
+    /// Its coordinate at position `k`, selected alone, as `Selection::alone`.
+    pub fn alone(&self, k: usize) -> Step {
+        match self {
+            Step::Values(ranges) => Step::Values(vec![ranges[k].clone()]),
+            Step::Samples(samples) => Step::Samples(vec![samples[k].clone()]),
+        }
+    }
+
     /// The patch this selection makes of a member, by the coordinates it
     /// names that the patch holds (`apply_exact_residuals`).
     pub fn apply(&self, patch: &Patch) -> Result<Patch> {

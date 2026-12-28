@@ -54,7 +54,7 @@ pub trait Sources {
 
     /// Whether rows stating equal coordinates load equal ones, as a plan's
     /// outputs may not.
-    fn shares(&self) -> bool;
+    fn shares(&self) -> Result<bool, Self::Error>;
 }
 
 /// How a plan takes its rows along a dimension.
@@ -112,14 +112,19 @@ impl<P, S: Sources> Frames<P, S> {
 
     /// Row `i`'s coordinate `name` as it loads, read at most once, `told`
     /// where the plan says it read it.
-    fn read(&mut self, i: usize, name: &str, told: bool) -> Result<Option<Coord>, S::Error> {
+    pub(super) fn read(
+        &mut self,
+        i: usize,
+        name: &str,
+        told: bool,
+    ) -> Result<Option<Coord>, S::Error> {
         let Some(at) = self.over.index_rows[i] else {
             return Ok(None);
         };
         let place = (at, name.to_string());
         if !self.held.contains_key(&place) {
             let index = &self.over.index;
-            let shared = (self.sources.shares()).then(|| source(index, at, name, &self.residuals));
+            let shared = (self.sources.shares()?).then(|| source(index, at, name, &self.residuals));
             let first = match shared.flatten() {
                 Some(key) => self.alike.entry(key).or_insert(place.clone()).clone(),
                 None => place.clone(),
@@ -408,8 +413,8 @@ mod tests {
             Ok(vec![false; rel.len()])
         }
 
-        fn shares(&self) -> bool {
-            self.shares
+        fn shares(&self) -> CoreResult<bool> {
+            Ok(self.shares)
         }
     }
 
@@ -599,8 +604,8 @@ mod tests {
                 Ok(vec![false; rel.len()])
             }
 
-            fn shares(&self) -> bool {
-                false
+            fn shares(&self) -> CoreResult<bool> {
+                Ok(false)
             }
         }
 

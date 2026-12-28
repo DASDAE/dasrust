@@ -3,7 +3,8 @@
 //! coordinates, which say nothing of the samples a selection leaves, and
 //! rows are planned together by those identities. So a cut coordinate takes
 //! the identity of the labels left, where the row tells them, its patch is
-//! at hand or its source was read already. No file is read for it.
+//! at hand or its source was read already. A file is read for it only where
+//! a plan's labels of no step are cut again.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -113,7 +114,8 @@ impl<P, S: Sources> Frames<P, S> {
     /// What row `i` loads of the coordinates in the columns `on`, all those
     /// it holds along `axis`: as the row tells them, where it tells each one
     /// the selections go by; else as its patch at hand, or its source where
-    /// the plan read it, does.
+    /// the plan read it, does. The labels of a plan's row which state no step
+    /// along `axis` are read where nothing else tells them.
     fn loads(
         &mut self,
         i: usize,
@@ -149,6 +151,15 @@ impl<P, S: Sources> Frames<P, S> {
                 let def = held.and_then(|e| definition(&e.coord, usize::MAX).ok());
                 out.extend(def.map(|def| (c, def)));
             }
+        }
+        // the ends of a plan's labels don't tell which of them it still holds
+        let own = on.iter().copied().find(|&c| named(c) == axis);
+        let own = own.filter(|&c| !out.contains_key(&c) && rel.coords[c].step.is_blank(i));
+        if let Some(c) = own
+            && !self.sources.shares()?
+        {
+            let read = self.read(i, axis, true)?.filter(|x| !no_labels(x));
+            out.extend(read.and_then(|x| Some((c, definition(&x, usize::MAX).ok()?))));
         }
         Ok(out)
     }
@@ -330,8 +341,8 @@ mod tests {
             Ok(vec![false; rel.len()])
         }
 
-        fn shares(&self) -> bool {
-            true
+        fn shares(&self) -> CoreResult<bool> {
+            Ok(true)
         }
     }
 

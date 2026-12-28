@@ -8,7 +8,7 @@ use super::cells::{self, Key, factorized};
 use super::output::Conflict;
 use crate::err;
 use crate::error::Result;
-use crate::relation::Relation;
+use crate::relation::{CoordCol, Relation};
 
 /// The refusal of a conflict, by the dimension and the column in conflict.
 pub const CONFLICT: &str = "Cannot merge on dim {} because {} holds conflicting values. \
@@ -40,7 +40,8 @@ pub fn column_values(rel: &Relation, column: &str, dim: &str, framed: bool) -> V
 /// `positions`, each in the partition `row_part` gives it. A rider a row
 /// holds unknown states what the first of its partition to state it does, as
 /// loading compares the labels, and where none does only that it is held
-/// (`_state_unknown_riders`).
+/// (`_state_unknown_riders`). One value off the row's dimensions states no
+/// step: it has one only if it was cut from several (`_with_single_steps`).
 pub fn partition_codes(
     rel: &Relation,
     column: &str,
@@ -48,7 +49,12 @@ pub fn partition_codes(
     (positions, row_part): (&[usize], &[usize]),
 ) -> Vec<i64> {
     let values = column_values(rel, column, dim, false);
-    let mut keys: Vec<&Key> = positions.iter().map(|&i| &values[i]).collect();
+    let stepped = column.strip_suffix("_step");
+    let read = |&i: &usize| match stepped.is_some_and(|name| lone(rel, name, dim, i)) {
+        true => &Key::Missing,
+        false => &values[i],
+    };
+    let mut keys: Vec<&Key> = positions.iter().map(read).collect();
     let name = coordinate_of(column).filter(|n| rel.coords_named(n).next().is_some());
     let Some(name) = name else {
         return factorized(keys);
@@ -78,6 +84,14 @@ pub fn partition_codes(
         };
     }
     factorized(keys)
+}
+
+/// Whether row `i` holds one value of the coordinate `name`, neither one of
+/// its dimensions nor riding `dim`.
+fn lone(rel: &Relation, name: &str, dim: &str, i: usize) -> bool {
+    let one =
+        |c: &CoordCol| !c.lies_on(i, dim) && c.lo.get(i).is_some_and(|x| c.hi.get(i) == Some(x));
+    !rel.has_dim(i, name) && rel.coords_named(name).any(|c| c.held(i) && one(c))
 }
 
 /// The coordinate an envelope column belongs to.
@@ -203,5 +217,23 @@ mod tests {
         let codes = |column: &str| partition_codes(&rel, column, "x", parts);
         assert_eq!(codes("r_min"), [0, 0, 1, 2]);
         assert_eq!(codes("r_max"), [0, 0, 1, 1]);
+    }
+
+    #[test]
+    fn one_value_beside_the_dimensions_states_no_step() {
+        let row = |lo: f64, hi: f64, step: f64| [("x", 0.0, 9.0, 1.0, 10), ("r", lo, hi, step, 1)];
+        let rows = [row(5.0, 5.0, 2.0), row(5.0, 5.0, 1.0), row(5.0, 7.0, 1.0)];
+        let mut rel = numeric(&[(1, 0, &rows[0]), (2, 1, &rows[1]), (3, 2, &rows[2])]);
+        rel.rows.dims = strings([Some("x"); 3]);
+        let on = |rel: &Relation| {
+            let parts = (&[0, 1, 2][..], &[0, 0, 0][..]);
+            partition_codes(rel, "r_step", "x", parts)
+        };
+        rel.coords[1].dims = strings([Some("y"); 3]);
+        assert_eq!(on(&rel), [0, 0, 1]);
+        // a dimension of one label keeps the step it states
+        rel.rows.dims = strings([Some("x,r"); 3]);
+        rel.coords[1].dims = strings([Some("r"); 3]);
+        assert_eq!(on(&rel), [0, 1, 1]);
     }
 }

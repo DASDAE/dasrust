@@ -975,6 +975,37 @@ class TestDeviations:
         _same_members(rust, _python([patch], _stepped([cut, later])).value[1])
         assert list(rust[1][0]["coords"]["y"]["values"]) == [0.0, 5.0]
 
+    @pytest.mark.parametrize("last", [{"depth": (1, 3)}, {"x": (1, 2)}])
+    def test_a_rider_read_keeps_the_gap_a_flag_left(self, last):
+        """A rider read after other selections hides no gap a flag left in the
+        dimension beside it, across which no merge joins.
+        """
+
+        def patch(start, flag):
+            coords = {
+                "x": np.arange(5.0),
+                "depth": ("x", np.array([0.0, 1, 3, 7, 9])),
+                "time": np.arange(4.0) + start,
+                "good": ("time", np.array(flag)),
+            }
+            data = np.arange(20.0).reshape(5, 4) + 100 * start
+            return dasrust.Patch(data=data, coords=coords, dims=("x", "time"))
+
+        patches = [patch(0, [1, 1, 0, 1]), patch(4, [1, 1, 1, 1])]
+        steps = [{"good": (1, 1)}, {"x": (0, 3)}, last]
+        spool = dasrust.spool(patches)
+        for step in steps:
+            spool = spool.select(**step)
+        after = [("merge", "time")]
+        merged = RUST.spool(patches, _stepped(steps), False, "iter", None, after)
+        for got, want in zip(merged[1], spool.chunk(time=None), strict=True):
+            np.testing.assert_array_equal(got["data"], want.data)
+            for name, coord in got["coords"].items():
+                np.testing.assert_array_equal(coord["values"], want.get_array(name))
+        times = [list(x["coords"]["time"]["values"]) for x in merged[1]]
+        assert times == [[0, 1], [3, 4, 5, 6, 7]]
+        _same_members(RUST.spool(patches, _stepped(steps)), list(spool))
+
     def test_read_traces_select_by_their_codes(self):
         """Read traces select by their text coordinates, members lazy until
         loaded (dascore#1833).

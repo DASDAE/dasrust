@@ -17,6 +17,7 @@ use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
+use super::super::labels::planned;
 use super::assembly::output_coord;
 use super::{Over, Planned, Source, State, residuals};
 use crate::errors::host;
@@ -77,15 +78,8 @@ impl Sources for Reads<'_, '_> {
         })
     }
 
-    fn shares(&self) -> bool {
-        fn plans(s: &State) -> bool {
-            match &s.source {
-                Source::Plan(_) => true,
-                Source::Union(u) => u.parts.iter().any(|(part, _)| plans(part.get())),
-                _ => false,
-            }
-        }
-        !plans(self.s)
+    fn shares(&self) -> CoreResult<bool> {
+        planned(self.py, self.s).map(|x| !x).map_err(host)
     }
 }
 

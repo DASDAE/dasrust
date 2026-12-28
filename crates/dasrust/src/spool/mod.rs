@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dasrust_core::assemble::{Trim, over};
 use dasrust_core::catalog::live::SCHEME;
-use dasrust_core::catalog::replay::SourceRuns;
+use dasrust_core::catalog::replay::loaded::{dimensions, dims_of};
+use dasrust_core::catalog::replay::{Selection, SourceRuns};
 use dasrust_core::catalog::residual::trimmed_by;
 use dasrust_core::catalog::view::{Memory, Meta, Spec, View, meta_of};
 use dasrust_core::coords::Coord;
@@ -47,6 +48,9 @@ pub(crate) use planning::Planning;
 pub(crate) use texts::{Held, Texts};
 
 use query::{Narrowing, Step};
+
+/// Selections, as a view replays them and as its members take them.
+type Taken = (Vec<Selection>, Vec<Step>);
 
 /// The refusal of `update` on a spool made from another.
 const DERIVED: &str = "update() is only allowed on a root spool, and this one was made from \
@@ -646,14 +650,59 @@ impl Spool {
         if snapped.is_empty() {
             return Ok(self.clone());
         }
+        if let Some((first, (log, steps))) = self.beside(&rows, &bounded) {
+            let out = first.resolving(&bounded)?;
+            let mut spec = out.0.view.spec.clone();
+            spec.log.extend(log);
+            let steps = [&out.0.steps[..], &steps[..]].concat();
+            return Ok(out.over(out.0.view.narrowed(spec), steps));
+        }
         let view = &self.0.view;
         let trimmed = trimmed_by(&view.spec.log, &rows);
         let cands = view.ordered()?;
-        let restated = identity(&rows, &cands, &trimmed, &token(), &snapped);
+        let restated = identity(
+            &rows,
+            &cands,
+            &trimmed,
+            &token(),
+            &snapped,
+            &Default::default(),
+        );
         let source = Restated {
             spool: self.clone(),
         };
         Ok(Spool::based(Arc::new(source), restated).on(self.1))
+    }
+
+    /// This spool without the selections beside what stating `names` reads,
+    /// and those (`_selections_beside`): the rows restated state no gap a
+    /// selection leaves, so one on another dimension is made on them instead.
+    /// None where there is none.
+    fn beside(&self, rows: &Relation, names: &[&str]) -> Option<(Spool, Taken)> {
+        let spec = &self.0.view.spec;
+        let names: Vec<Arc<str>> = names.iter().map(|n| Arc::from(*n)).collect();
+        let read = dimensions(rows, &names, &spec.log);
+        let (mut first, mut later): (Taken, Taken) = Default::default();
+        for (selection, step) in spec.log.iter().zip(&self.0.steps) {
+            for (k, (name, _)) in selection.coords.iter().enumerate() {
+                let to = match dims_of(rows, name).is_disjoint(&read) {
+                    true => &mut later,
+                    false => &mut first,
+                };
+                to.0.push(selection.alone(k));
+                to.1.push(step.alone(k));
+            }
+        }
+        if later.0.is_empty() {
+            return None;
+        }
+        let spec = Spec {
+            preds: spec.preds.clone(),
+            log: first.0,
+            order: None,
+            ids: Some(Arc::new(rows.rows.patch_row.values().to_vec())),
+        };
+        Some((self.over(self.0.view.with(spec), first.1), later))
     }
 
     fn narrowed(&self, narrowing: Narrowing) -> Spool {

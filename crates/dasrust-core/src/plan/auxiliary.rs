@@ -507,6 +507,13 @@ pub fn aux(
             });
         }
     }
+    let edges = ["start", "stop"].map(|end| format!("{dim}_{end}"));
+    for (held, _) in out.iter_mut().zip(placed).filter(|(_, p)| p.regridded) {
+        // two names are the bounds of cells only together
+        if edges.iter().all(|e| held.iter().any(|h| *h.name == **e)) {
+            held.retain(|h| !edges.iter().any(|e| *h.name == **e));
+        }
+    }
     (out, refused)
 }
 
@@ -538,10 +545,11 @@ mod tests {
         );
     }
 
-    /// An output with every sample recorded.
+    /// An output with every sample recorded, its labels as they were.
     const WHOLE: Placed = Placed {
         held: 1,
         size: 1,
+        regridded: false,
     };
 
     fn fed(row: usize) -> Fed {
@@ -569,6 +577,30 @@ mod tests {
             let dtypes: Vec<_> = dtypes.iter().map(|d| Arc::from(*d)).collect();
             assert_eq!(drops_filled(&dtypes), dropped, "{dtypes:?}");
         }
+    }
+
+    #[test]
+    fn a_grid_discards_the_bounds_of_cells_only_together() {
+        let mut rel = riders();
+        for c in rel.coords.iter_mut() {
+            match &*c.name {
+                "rider" => c.name = Arc::from("x_start"),
+                "_private" => c.name = Arc::from("x_stop"),
+                _ => {}
+            }
+        }
+        let seen = |rel: &Relation, regridded| -> Vec<String> {
+            let placed = Placed { regridded, ..WHOLE };
+            let outputs = [(Some(Arc::from("x,z")), vec![fed(0)])];
+            let mode = (false, Conflict::Raise);
+            let (mut held, _) = aux(rel, &outputs, "x", &HashSet::new(), mode, &[placed]);
+            let names = held.remove(0).into_iter().map(|h| h.name.to_string());
+            names.collect()
+        };
+        assert_eq!(seen(&rel, false), ["x_start", "x_stop"]);
+        assert!(seen(&rel, true).is_empty());
+        rel.coords.retain(|c| &*c.name != "x_stop");
+        assert_eq!(seen(&rel, true), ["x_start"]);
     }
 
     fn riders() -> Relation {

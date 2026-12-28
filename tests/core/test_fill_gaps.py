@@ -5,6 +5,7 @@ and `select` with explicit windows, each compared with dascore at the pin.
 
 import pickle
 import shutil
+import warnings
 
 import dascore
 import numpy as np
@@ -428,3 +429,70 @@ class TestSelectionBesideAFill:
 
         found = self._check(make, tmp_path, where, {"good": (4000, 4002)})
         assert found == [[4000, 4001, 4002]]
+
+
+CELLED = {
+    "joined": lambda s: s.chunk(x=None),
+    "filled": lambda s: s.fill_gaps(x=None),
+    "windows": lambda s: s.chunk(x=2),
+    "one_each": lambda s: s.fill_gaps(x=None).chunk(x=1),
+    "again": lambda s: s.chunk(x=None).select(x=(0, 2)).chunk(x=None),
+}
+
+
+class TestCellBounds:
+    """The contents state `x_start` and `x_stop`, the bounds of cells, where
+    the patches hold them (DASDAE/dascore#2041).
+    """
+
+    @staticmethod
+    def _cells(dc, start, kind=float):
+        """A patch of three cells, each a half either way of its label."""
+        x = np.arange(start, start + 3).astype(kind)
+        return _line(dc, x, x_start=x - 0.5, x_stop=x + 0.5)
+
+    @staticmethod
+    def _stated(spool):
+        """Whether each patch holds the bounds, as its contents state."""
+        held = ["x_start" in p.coords.coord_map for p in spool]
+        contents = spool.get_contents()
+        for name in ("x_start_min", "x_stop_max"):
+            column = contents[name].notna().tolist() if name in contents else None
+            assert (column or [False] * len(held)) == held
+        return held
+
+    @pytest.mark.parametrize("where", ["memory", "files"])
+    @pytest.mark.parametrize("kind", [int, float])
+    @pytest.mark.parametrize("starts", [(0, 3), (0, 5), (0, 3, 9), (0,)])
+    @pytest.mark.parametrize("make", CELLED)
+    def test_stated_where_held(self, make, starts, kind, where, tmp_path):
+        """A selection by them finds the loaded patches' samples or is refused."""
+
+        def run(dc):
+            patches = [self._cells(dc, x, kind) for x in starts]
+            spool = CELLED[make](_held(dc, patches, where, tmp_path))
+            held = self._stated(spool)
+            if any(held):
+                found = _data(spool.select(x_start=(0, 4)))
+                assert found == _data(dc.spool(list(spool)).select(x_start=(0, 4)))
+                return held, found
+            with pytest.raises(InvalidSpoolQueryError, match="x_start"):
+                spool.select(x_start=(0, 4))
+            return held
+
+        assert both(run).error is None
+
+    def test_labels_kept_by_a_tolerance(self):
+        """Uneven patches a tolerance joins keep their labels and cells."""
+
+        def run(dc):
+            patches = [
+                _line(dc, x, x_start=x - 0.5, x_stop=x + 0.5)
+                for x in (np.array([0, 1.2, 2.1, 3.4]), np.array([5.0, 6.3, 7.1]))
+            ]
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                joined = dc.spool(patches).chunk(x=None, tolerance=3)
+            return joined.get_contents(), "x_start" in joined[0].coords.coord_map
+
+        assert both(run).error is None

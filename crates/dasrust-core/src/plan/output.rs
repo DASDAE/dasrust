@@ -223,21 +223,25 @@ pub struct Placed {
     /// gives the others its value.
     pub held: i64,
     pub size: i64,
+    /// Its labels are set anew, which discards the bounds of its cells.
+    pub regridded: bool,
 }
 
 impl Plan {
     /// How each output's samples lie on its grid, its `members` as `grouped`
     /// gives them. One without a grid keeps its labels as recorded, so nothing
-    /// is filled there.
+    /// is filled there; a fill's output of one recorded sample, cut from a
+    /// longer stretch, loads as it was.
     pub fn placed(&self, members: &[Vec<&Member>]) -> Vec<Placed> {
         let placed = |(o, members): (&Output, &Vec<&Member>)| {
-            let size = match &o.stretch {
-                Some(Stretch::Exact { size, .. }) => *size,
-                Some(Stretch::Float { size, .. }) => *size,
+            let (size, count) = match &o.stretch {
+                Some(Stretch::Exact { grid, size, .. }) => (*size, grid.count),
+                Some(Stretch::Float { grid, size, .. }) => (*size, grid.count),
                 Some(Stretch::Labels) | None => {
                     return Placed {
                         held: 1,
                         size: 1,
+                        regridded: false,
                     };
                 }
             };
@@ -247,7 +251,12 @@ impl Plan {
                     .sum(),
                 false => size,
             };
-            Placed { held, size }
+            let kept = self.fill && held > 0 && size == 1 && count > 1;
+            Placed {
+                held,
+                size,
+                regridded: !kept,
+            }
         };
         self.outputs.iter().zip(members).map(placed).collect()
     }
@@ -403,17 +412,19 @@ pub(crate) mod tests {
         }
         .coalesced();
         assert_eq!(plan.members.len(), 4);
-        let seen = |plan: &Plan| -> Vec<(i64, i64)> {
+        let seen = |plan: &Plan| -> Vec<(i64, i64, bool)> {
             let placed = plan.placed(&plan.grouped());
-            let each = placed.iter().map(|p| (p.held, p.size));
+            let each = placed.iter().map(|p| (p.held, p.size, p.regridded));
             each.collect()
         };
-        assert_eq!(seen(&plan), [(5, 6), (1, 1), (0, 1), (1, 1)]);
+        let kept = (1, 1, false);
+        assert_eq!(seen(&plan), [(5, 6, true), kept, (0, 1, true), kept]);
         // a merge has no sample its members lack
         let plan = Plan {
             fill: false,
             ..plan
         };
-        assert_eq!(seen(&plan), [(6, 6), (1, 1), (1, 1), (1, 1)]);
+        let whole = (1, 1, true);
+        assert_eq!(seen(&plan), [(6, 6, true), whole, whole, kept]);
     }
 }

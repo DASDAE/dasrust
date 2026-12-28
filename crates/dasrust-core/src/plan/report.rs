@@ -7,6 +7,7 @@ use super::along::{self, Item, Origin, Read, Units};
 use super::cells::{Key, cell_codes_of, group_codes, values};
 use super::framing;
 use super::seams::{GAP, SeamInput, Tolerance, seams};
+use crate::catalog::frame::coordinate_names;
 use crate::coords::lattice::Label;
 use crate::error::{Arg, Error, Kind, Result};
 use crate::relation::{Family, Relation};
@@ -357,12 +358,10 @@ pub fn report(
         .filter(|g| columns.contains(g))
         .cloned()
         .collect();
-    // the frame has a units column for a coordinate some row holds
-    let held = cands
-        .coords_named(name)
-        .any(|c| (0..cands.len()).any(|i| c.held(i)));
+    // the frame has a units column for a coordinate whose envelope it states
+    let stated = coordinate_names(cands);
     let mut extras = vec!["dims".to_string()];
-    if held {
+    if stated.iter().any(|(x, stated)| *stated && **x == *name) {
         extras.push(format!("{name}_units"));
     }
     for extra in extras {

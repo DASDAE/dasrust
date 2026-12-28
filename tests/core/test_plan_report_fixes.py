@@ -80,6 +80,18 @@ class TestBooleans:
 
         assert isinstance(both(run).error, ParameterError)
 
+    @pytest.mark.parametrize("name", ["time", "distance"])
+    @pytest.mark.parametrize("verb", ["get_gaps", "get_coverage"])
+    def test_reports_of_a_name_with_columns(self, name, verb):
+        """Time and distance have columns in any case, and no rows to report."""
+
+        def run(dc):
+            coords = {"x": np.arange(4), name: ("x", np.arange(4) % 2 == 0)}
+            spool = dc.spool(dc.Patch(np.arange(4), coords, ("x",)))
+            return getattr(spool, verb)(name)
+
+        assert len(both(run).value) == 0
+
     def test_no_group_of_its_ends(self):
         """Nor does it group a chunk."""
 

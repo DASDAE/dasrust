@@ -719,11 +719,11 @@ Positions follow each count. dascore's `s[0:1]` holds none, `s[[1]]` holds B, `s
 
 Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_a_range_in_units_drops_rows_without_units`.
 
-### A span on uneven dates is refused as the spool is counted
+### A span on uneven labels is refused as the spool is counted
 
-A span on dates needs `relative=True`; `select(time=(np.timedelta64(2, "s"), None))` without it raises `TypeError` as the spool is read, in both. dascore's `len` finds it too where the index states the dates' step or their runs, and gives 0 for dates in no step, as 0, 2, 5 and 9 s. dasrust's `len` raises for all.
+A span on dates, or on numbers named `time`, needs `relative=True`; `select(time=(np.timedelta64(2, "s"), None))` without it raises `TypeError` as the spool is read, in both. dascore's `len` finds it too where the index states the labels' step or their runs, and gives 0 for labels in no step, as 0, 2, 5 and 9 s. dasrust's `len` raises for all.
 
-Test: `tests/core/test_deviations.py::TestSpoolSelection::test_a_span_on_uneven_dates`.
+Test: `tests/core/test_deviations.py::TestSpoolSelection::test_a_span_on_uneven_labels`.
 
 ### `unselect` of a spool that windows emptied takes any name
 
@@ -865,9 +865,15 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_one_sample_of_what
 
 ### Overlapping windows of overlapping windows are cut
 
-Labels at 1024 Hz are half a nanosecond off the ticks they are rounded to, and windows of overlapping windows, which go by the rounded step, can miss a sample in both libraries. Where no sample is left to join, as in `chunk(time=0.0049, overlap=0.0039)` and then `chunk(time=0.0059, overlap=0.0039)` of 58 samples, dascore raises `CoordMergeError` as it reads the patch. dasrust gives the windows, without those samples, and its contents can state ends a sample late.
+Labels at 1024 Hz are half a nanosecond off the ticks they are rounded to, and windows of overlapping windows, which go by the rounded step, can miss a sample in both libraries. Where no sample is left to join, as in `chunk(time=0.004882812, overlap=0.00390625, keep_partial=True)` and then `chunk(time=0.005859375, overlap=0.00390625, keep_partial=True)` of 58 samples, dascore raises `CoordMergeError` as it reads the patch. dasrust gives the windows, without those samples, and its contents can state ends a sample late.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_windows_of_overlapping_windows`.
+
+### Windows of windows of every nth sample can round otherwise
+
+A selection on a second coordinate can leave every nth sample of a patch. After it, a range in time and windows, the samples left are counted from the first of them, whose part of a nanosecond dasrust and dascore round otherwise. Where the step is no whole number of nanoseconds, windows cut from those windows can then differ by a nanosecond at their ends, and by the sample there: of 29 labels at 1024 Hz, every third from the second on, `chunk(time=19 / 1024, keep_partial=True).chunk(time=5 / 1024, keep_partial=True)` gives the samples 9 and 12 in one window in dascore, and 9 alone in dasrust. dasrust loses the sample.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_windows_of_windows_of_every_third_sample`.
 
 ### A lone sample between two integer steps is chunked
 

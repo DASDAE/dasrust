@@ -423,11 +423,12 @@ class TestMissingDependencyCounts:
 class TestSpoolSelection:
     """Selections replayed onto a spool's rows where dasrust differs."""
 
-    def test_a_span_on_uneven_dates(self):
+    @pytest.mark.parametrize("dtype", ["M8[s]", "int64", "float64"])
+    def test_a_span_on_uneven_labels(self, dtype):
         """Dasrust refuses to count them, dascore only to read them."""
 
         def picked(dc):
-            time = np.array([0, 2, 5, 9], "M8[s]")
+            time = np.array([0, 2, 5, 9]).astype(dtype)
             patch = dc.Patch(np.zeros(4), coords={"time": time}, dims=("time",))
             return dc.spool([patch]).select(time=(np.timedelta64(2, "s"), None))
 
@@ -1010,6 +1011,23 @@ class TestPlanAccidents:
             windows(dascore)
         held = windows(dasrust)
         assert held[:3] == [[0, 1, 2, 3, 4], [3, 4, 5, 6], [4, 5, 6, 8]]
+
+    def test_windows_of_windows_of_every_third_sample(self):
+        """The last sample of a window lies a nanosecond past its end."""
+
+        def held(dc):
+            k = np.arange(29)
+            start = np.datetime64("2024-01-01", "ns")
+            time = dc.get_coord(start=start, step=Fraction(1, 1024), shape=(29,))
+            coords = {"time": time, "quality": ("time", k % 3)}
+            spool = dc.spool(dc.Patch(k, coords, ("time",))).select(quality=(0, 0))
+            spool = spool.select(time=(start + np.timedelta64(976562, "ns"), None))
+            for count in (19, 5):
+                spool = spool.chunk(time=count / 1024, keep_partial=True)
+            return [p.data.tolist() for p in spool]
+
+        assert held(dascore) == [[3, 6], [9, 12], [15], [18, 21], [24, 27]]
+        assert held(dasrust) == [[3, 6], [9], [15], [18, 21], [24, 27]]
 
     def test_a_lone_integer_beside_two_steps(self):
         """Dascore divides by the step of a lone sample between two steps."""

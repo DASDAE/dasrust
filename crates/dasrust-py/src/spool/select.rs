@@ -1081,7 +1081,7 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
     let numpys = given.is_instance(python!(py, "numpy", "timedelta64")?)?;
     let amount = if duration {
         match seconds_ticks(py, x) {
-            Some(t) if numpys => Amount::Duration(t),
+            Some(_) if numpys => Amount::Duration(crate::convert::num_in(x)?),
             // text and Python's durations are offsets on times alone, as a
             // quantity of no unit that a coordinate of numbers has: a patch
             // of those refuses them as it loads

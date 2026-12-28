@@ -243,7 +243,7 @@ pub fn relative_end(r: &Rel, time: bool, units: Option<&str>) -> Option<End> {
                 End::Value(Num::ns((*ticks)?, true))
             }
             // a numeric coordinate takes a duration as its patch does
-            (Amount::Duration(t), _) => End::Value(Num::ns(*t, true)),
+            (Amount::Duration(t), _) => End::Value(*t),
             (Amount::Quantity { by_unit, .. }, false) => {
                 let units = units?;
                 let (_, m) = by_unit.iter().find(|(u, _)| &**u == units)?;

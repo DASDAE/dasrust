@@ -149,6 +149,17 @@ class TestRoundedSteps:
 
         both(run)
 
+    @pytest.mark.parametrize("rate", [300, 44_100, 48_000])
+    def test_windows_of_windows_of_a_range(self, rate):
+        """Windows of windows, after a range and a rider, hold every sample."""
+
+        def run(dc):
+            spool = dc.spool(_clock(dc, 41, 84, rate, _third)).select(r=(0, 2))
+            ranged = spool.select(x=(_ticks(rate, (43, 43))[0][0], None))
+            return _held(ranged.chunk(x=38.6 / rate).chunk(x=16 / rate))
+
+        both(run)
+
     @pytest.mark.parametrize("dtype", ["float32", "float64"])
     def test_windows_of_a_chunked_cut(self, dtype):
         """A plan states a window's ends a little past its labels."""

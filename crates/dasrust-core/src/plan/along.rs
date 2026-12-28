@@ -309,7 +309,7 @@ pub fn prepared(
 
 /// Each row's samples counted from where `origins` says: its source's
 /// first label, in the row's units where a plan restated it in others
-/// (`_in_row_units`); a label of its own, on the grid the row states; or
+/// (`_in_row_units`); a label of its own, and the grid's phase there; or
 /// nowhere.
 fn originate(
     read: &mut Read,
@@ -321,7 +321,14 @@ fn originate(
     for &i in rows {
         match &origins[i] {
             Origin::Unplaced => read.source_lo[i] = None,
-            Origin::Label(b, _) => read.source_lo[i] = labelled(b),
+            Origin::Label(b, grid) => {
+                read.source_lo[i] = labelled(b);
+                // the row's own grid counts from its source's first label
+                let stride = |g: &Terms| (g.num, g.den);
+                if grid.as_ref().map(stride) == read.grid[i].as_ref().map(stride) {
+                    read.grid[i] = *grid;
+                }
+            }
             // only numbers are spelled per unit
             Origin::Source if read.family == Some(Family::Num) => {
                 if let (Some(from), Some(to)) = (&read.source_units[i], &read.units[i])

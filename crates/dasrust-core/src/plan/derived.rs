@@ -10,6 +10,7 @@ use arrow_array::types::UInt8Type;
 use arrow_array::{Array, BooleanArray, Int64Array, PrimitiveArray, StringArray, UInt32Array};
 
 use crate::catalog::replay::known;
+use crate::catalog::replay::loaded::Cut;
 use crate::coords::float_grid::FloatTerms;
 use crate::coords::request::{Summary, summary_coord};
 use crate::coords::run::Run;
@@ -219,12 +220,17 @@ impl Parents<'_> {
         {
             return def;
         }
-        Def {
-            step: parent.step.clone(),
-            run_count: parent.run_count,
-            runs: parent.runs.clone(),
-            ..def
-        }
+        in_runs(def, parent)
+    }
+}
+
+/// `def` holding the runs of `parent`, whose labels it states the ends of.
+fn in_runs(def: Def, parent: &Def) -> Def {
+    Def {
+        step: parent.step.clone(),
+        run_count: parent.run_count,
+        runs: parent.runs.clone(),
+        ..def
     }
 }
 
@@ -258,13 +264,16 @@ fn exact(rel: &Relation, column: usize, i: usize, stale: bool) -> Option<Terms> 
 /// own as the frame shows them (a family the frame does not show states
 /// none), its definitions' identities dropped on the dimensions `trimmed`.
 /// `cands` are the rows the frame's families are decided on; `snapped`
-/// gives rows the definitions of coordinates read as they load.
+/// gives rows the definitions of coordinates read as they load, and `cut`
+/// the rows of which every coordinate cut along some of the dimensions is
+/// among those: the others hold all their sources do there.
 pub fn identity(
     rel: &Relation,
     cands: &Relation,
     trimmed: &HashSet<String>,
     token: &str,
     snapped: &HashMap<(usize, Arc<str>), Def>,
+    cut: &Cut,
 ) -> Relation {
     let n = rel.len();
     let mut defs = Defs::default();
@@ -290,7 +299,8 @@ pub fn identity(
             } else {
                 ""
             };
-            let stale = dims.split(',').any(|d| trimmed.contains(d));
+            let whole = cut.get(dims).is_some_and(|rows| !rows.contains(&i));
+            let stale = !whole && dims.split(',').any(|d| trimmed.contains(d));
             let key = (!stale).then(|| def.key.clone());
             let units = c.units.is_valid(i).then(|| Arc::from(c.units.value(i)));
             // a coordinate without values, or one a selection emptied:
@@ -325,7 +335,11 @@ pub fn identity(
                     .flatten(),
                 float: def.float.zip(def.len),
             };
-            codes[i] = Some(defs.code(stated.def_of(!(rides && stale))));
+            let stated = stated.def_of(!(rides && stale));
+            codes[i] = Some(defs.code(match def.run_count.unwrap_or(1) > 1 {
+                true => in_runs(stated, def),
+                false => stated,
+            }));
         }
         if codes.iter().any(Option::is_some) {
             let mut out = c.clone();
@@ -1575,7 +1589,7 @@ mod tests {
         ]);
         let none = HashSet::new();
         let marks = |rel: &Relation| {
-            let whole = identity(rel, rel, &none, "t", &HashMap::new());
+            let whole = identity(rel, rel, &none, "t", &HashMap::new(), &Cut::new());
             let parents = Parents {
                 rel,
                 rows: vec![Some(0), Some(1)],

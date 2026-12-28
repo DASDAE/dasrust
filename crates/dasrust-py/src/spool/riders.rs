@@ -7,7 +7,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dasrust_core::assemble::frames::Sources;
-use dasrust_core::catalog::replay::labels::cuts;
+use dasrust_core::catalog::replay::Selection;
+use dasrust_core::catalog::replay::loaded::{dimensions, dims_of, wanted};
+use dasrust_core::catalog::residual::Residuals;
+use dasrust_core::catalog::view::Spec;
 use dasrust_core::coords::Coord;
 use dasrust_core::index::union::Origin;
 use dasrust_core::plan::derived::identity;
@@ -20,7 +23,7 @@ use super::chunk::Reads;
 use super::labels::{names_labels, planned};
 use super::select::Names;
 use super::union::{of_parts, token};
-use super::{Source, state};
+use super::{Source, State, spool_of, state};
 use crate::errors::{Raised, dascore};
 
 /// The names of coordinates some row states unknown, sorted.
@@ -67,27 +70,85 @@ pub fn spool_load_coords<'py>(
         true => unresolved(&rows),
         false => names.iter().map(|n| Arc::from(n.as_str())).collect(),
     };
-    let unknown = |name: Arc<str>| {
-        let unknown = rows.unknown(&name);
-        let lost: Vec<usize> = (0..rows.len()).filter(|&i| unknown[i]).collect();
-        (name, lost)
-    };
-    let mut lost: Vec<(Arc<str>, Vec<usize>)> = names.into_iter().map(unknown).collect();
-    // a dimension that labels cut states what it held before
-    for (dims, rows) in cuts(&rows, s.get().given.log()) {
-        lost.extend(dims.split(',').map(|dim| (dim.into(), rows.clone())));
+    if let Some((first, later)) = beside(py, s.get(), &rows, &names)? {
+        // what the others cut can wait until these are stated
+        let out = loaded(&spool_of(spool, first)?, names)?;
+        return apply(&out, later);
     }
+    loaded(spool, names)
+}
+
+/// A state's selections, as its view replays them and as its loads take them.
+type Taken = (Vec<Selection>, Residuals);
+
+/// The state without the selections beside what stating `names` reads, and
+/// those (`_selections_beside`): the rows restated state no gap a selection
+/// leaves, so one on another dimension is made on them instead. None where
+/// there is none.
+fn beside(
+    py: Python<'_>,
+    s: &State,
+    rows: &Relation,
+    names: &[Arc<str>],
+) -> PyResult<Option<(State, Taken)>> {
+    let log = &s.view.spec.log;
+    let read = dimensions(rows, names, log);
+    if read.is_empty() {
+        return Ok(None);
+    }
+    let first = |name: &str| !dims_of(rows, name).is_disjoint(&read);
+    let later = |name: &str| !first(name);
+    let part = |keep: &dyn Fn(&str) -> bool| -> Taken {
+        let each = |s: &Selection| (0..s.coords.len()).map(|k| s.alone(k)).collect::<Vec<_>>();
+        let each = log.iter().flat_map(each).filter(|s| keep(&s.coords[0].0));
+        (each.collect(), s.given.alone(keep))
+    };
+    let later = part(&later);
+    if later.0.is_empty() {
+        return Ok(None);
+    }
+    let (log, given) = part(&first);
+    let spec = Spec {
+        preds: s.view.spec.preds.clone(),
+        log,
+        order: None,
+        ids: Some(Arc::new(rows.rows.patch_row.values().to_vec())),
+    };
+    Ok(Some((s.derive(py, spec, Some(given)), later)))
+}
+
+/// The spool with more selections made on the rows it presents.
+fn apply<'py>(spool: &Bound<'py, PyAny>, (log, given): Taken) -> PyResult<Bound<'py, PyAny>> {
+    let s = state(spool)?;
+    let s = s.get();
+    let mut spec = s.view.spec.clone();
+    spec.log.extend(log);
+    spool_of(spool, s.narrowed(spool.py(), spec, s.given.then(&given)))
+}
+
+/// `load_coords` of a spool whose selections all cut what it reads.
+fn loaded<'py>(spool: &Bound<'py, PyAny>, names: Vec<Arc<str>>) -> PyResult<Bound<'py, PyAny>> {
+    let py = spool.py();
+    let s = state(spool)?;
+    let rows = s.get().framed_rows(py)?;
+    let (wanted, mut cut) = wanted(&rows, &names, s.get().given.log());
     let limit = crate::py::max_index_runs(py)?;
     let mut reads = Reads::new(py, s.get());
     let mut snapped: HashMap<(usize, Arc<str>), Def> = HashMap::new();
     let mut kept = vec![true; rows.len()];
-    for (name, lost) in &lost {
+    for (name, lost) in &wanted {
         for &i in lost {
+            if snapped.contains_key(&(i, name.clone())) {
+                continue;
+            }
             let read = reads.coords(&rows, i, name, true).raised(py)?;
             let def = match read.as_ref().and_then(|m| m.entry(name)).map(|e| &e.coord) {
                 Some(Coord::Numeric(c)) => Def::of_numeric(c, limit).raised(py)?,
                 Some(Coord::Text(t)) => Def::of_text(t),
-                None => continue,
+                None => {
+                    cut.remove(&**name);
+                    continue;
+                }
             };
             kept[i] &= def.len != Some(0);
             snapped.insert((i, name.clone()), def);
@@ -99,7 +160,7 @@ pub fn spool_load_coords<'py>(
     reads.warn()?;
     let dims = s.get().residuals(py)?.trimmed_by(&rows);
     let cands = s.get().engine(py, |v| v.ordered())?;
-    let rel = identity(&rows, &cands, &dims, &token(), &snapped);
+    let rel = identity(&rows, &cands, &dims, &token(), &snapped, &cut);
     let origins = (0..rows.len()).map(|row| Origin { part: 0, row }).collect();
     let out = of_parts(
         &spool.get_type(),

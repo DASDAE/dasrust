@@ -90,7 +90,14 @@ fn part_of<'py>(py: Python<'py>, s: &Bound<'py, State>) -> PyResult<Taken<'py>> 
         // no longer describe (`_trimmed_dims`)
         let dims = state.residuals(py)?.trimmed_by(&rel);
         let cands = state.engine(py, |v| v.ordered())?;
-        let restated = identity(&rel, &cands, &dims, &token(), &Default::default());
+        let restated = identity(
+            &rel,
+            &cands,
+            &dims,
+            &token(),
+            &Default::default(),
+            &Default::default(),
+        );
         return Ok((restated, rel, None, PyDict::new(py)));
     }
     // a table moves in its sources' order

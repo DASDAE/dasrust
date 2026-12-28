@@ -138,7 +138,14 @@ pub fn spool_snap_coords<'py>(
     }
     let dims = s.get().residuals(py)?.trimmed_by(&rows);
     let cands = s.get().engine(py, |v| v.ordered())?;
-    let rel = identity(&rows, &cands, &dims, &token(), &snapped);
+    let rel = identity(
+        &rows,
+        &cands,
+        &dims,
+        &token(),
+        &snapped,
+        &Default::default(),
+    );
     let origins = (0..rows.len()).map(|row| Origin { part: 0, row }).collect();
     let snap = PyTuple::new(
         py,

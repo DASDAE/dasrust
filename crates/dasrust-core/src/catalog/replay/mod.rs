@@ -12,6 +12,7 @@
 pub mod hints;
 mod kept;
 pub mod labels;
+pub mod loaded;
 mod rebuild;
 mod runs;
 
@@ -96,6 +97,15 @@ impl Selection {
     /// Whether it trims rows nothing marks as trimmed.
     fn cuts_unmarked(&self) -> bool {
         self.samples || self.coords.iter().any(|(_, s)| matches!(s, Sel::Opaque))
+    }
+
+    /// Its coordinate at position `k`, selected alone.
+    pub fn alone(&self, k: usize) -> Selection {
+        Selection {
+            coords: vec![self.coords[k].clone()],
+            bare: vec![self.bare[k]],
+            ..*self
+        }
     }
 
     /// The coordinates it names, in the order given.

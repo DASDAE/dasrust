@@ -109,6 +109,15 @@ impl Residuals {
         Residuals::new(kept.collect())
     }
 
+    /// Those of the coordinates `keep` names, each coordinate selected alone.
+    pub fn alone(&self, keep: impl Fn(&str) -> bool) -> Residuals {
+        let each = self.iter().flat_map(|(s, given)| {
+            let one = |k: usize| (s.alone(k), vec![given[k].clone()]);
+            (0..given.len()).map(one).collect::<Vec<_>>()
+        });
+        Residuals::new(each.filter(|(s, _)| keep(&s.coords[0].0)).collect())
+    }
+
     /// Whether a selection is by samples or relative, which resolves
     /// against each whole patch.
     pub fn local(&self) -> bool {
@@ -234,6 +243,20 @@ mod tests {
         let rest = every.unlabelled();
         assert!(!rest.by_label() && rest.value_ranges_on("time"));
         assert_eq!(rest.names().collect::<Vec<_>>(), ["time"]);
+    }
+
+    #[test]
+    fn coordinates_selected_alone_keep_their_values() {
+        let both = one(&[("time", true, true), ("x", false, false)], false, false);
+        let every = Residuals::new(vec![both, one(&[("time", true, true)], true, false)]);
+        let names = |r: &Residuals| r.names().map(String::from).collect::<Vec<_>>();
+        let apart = every.alone(|_| true);
+        assert_eq!((apart.len(), names(&apart)), (3, names(&every)));
+        let times = every.alone(|name| name == "time");
+        assert_eq!(names(&times), ["time", "time"]);
+        assert!(!times.log()[0].samples && times.log()[1].samples);
+        let x = every.alone(|name| name == "x");
+        assert!(!x.iter().next().unwrap().1[0].plain);
     }
 
     #[test]

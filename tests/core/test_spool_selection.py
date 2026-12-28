@@ -318,6 +318,20 @@ class TestCounterpart:
 
         both(run)
 
+    @pytest.mark.parametrize("size", [2, 10, -2])
+    @pytest.mark.parametrize("unit", ["ps", "ns", "ms"])
+    def test_a_span_on_dates(self, unit, size):
+        """An offset on dates is of nanoseconds, whatever unit it came in."""
+        start = np.timedelta64(size, "ms").astype(f"m8[{unit}]")
+
+        def run(dc):
+            time = np.datetime64("2024-01-01", "ns") + np.arange(8) * 1_000_000
+            spool = _spool(dc, {"time": time}, ("time",))
+            spool = spool.select(time=(start, None), relative=True)
+            return seen(spool), seen(spool.chunk(time=0.002, keep_partial=True))
+
+        both(run)
+
     @pytest.mark.parametrize("whole", ["patch", "spool"])
     @pytest.mark.parametrize("dtype", ["i4", "i8", "u8", "f8"])
     @pytest.mark.parametrize("ends", [(0, None), (None, 0), (0, 2)])

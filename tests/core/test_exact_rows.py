@@ -235,6 +235,72 @@ def test_an_emptied_window(rate):
     assert both(left).value[0] == [[11], []]
 
 
+def _rounded(dc, rate, size, falling=False, to=np.round):
+    """A patch whose labels are its times taken to whole nanoseconds."""
+    k = np.arange(size)[:: -1 if falling else 1]
+    time = START + to(k * 1e9 / rate).astype("m8[ns]")
+    return dc.Patch(k * 1.0, {"time": time}, ("time",))
+
+
+def _samples(spool):
+    """The samples of each patch."""
+    return [p.data.tolist() for p in spool]
+
+
+@pytest.mark.parametrize("falling", [False, True])
+@pytest.mark.parametrize("rate", [1024, 2048, 4096])
+class TestRoundedLabels:
+    """
+    Windows of labels rounded to nanoseconds, each of which can lie on an
+    exact step of its own, keep every sample in the next plan
+    (DASDAE/dascore#2037).
+    """
+
+    def test_a_fill_of_windows(self, rate, falling):
+        """
+        No sample gives way to the fill value. (At 1024 Hz some windows of
+        five or more fit no exact step, and stay patches of their own.)
+        """
+
+        def filled(dc):
+            spool = dc.spool(_rounded(dc, rate, 26, falling))
+            cut = [spool.chunk(time=x / rate, keep_partial=True) for x in range(2, 9)]
+            return [_samples(x.fill_gaps(time=None)) for x in cut]
+
+        for patches in both(filled).value:
+            held = np.concatenate(patches)
+            assert sorted(held[~np.isnan(held)]) == list(range(26))
+
+    def test_windows_of_windows(self, rate, falling):
+        """Each sample is in one of them."""
+
+        def windows(dc):
+            spool = dc.spool(_rounded(dc, rate, 26, falling))
+            out = []
+            for first, then in itertools.product(range(2, 9), (2, 3, 5)):
+                cut = spool.chunk(time=first / rate, keep_partial=True)
+                cut = cut.chunk(time=then / rate, keep_partial=True)
+                out.append(_samples(cut))
+            return out
+
+        for patches in both(windows).value:
+            assert sorted(itertools.chain(*patches)) == list(range(26))
+
+
+def test_overlapping_windows_of_overlapping_windows():
+    """Windows of rounded labels, six samples long, that miss none."""
+
+    def windows(dc):
+        spool = dc.spool(_rounded(dc, 1024, 58))
+        for length in (0.004882812, 0.005859375):
+            spool = spool.chunk(time=length, overlap=0.00390625, keep_partial=True)
+        return _samples(spool)
+
+    held = both(windows).value
+    assert held[:2] == [[0, 1, 2, 3, 4, 5], [2, 3, 4, 5, 6, 7]]
+    assert set(itertools.chain(*held)) == set(range(58))
+
+
 def test_segments_between_grids():
     """Patches joined at no whole step apart are found by each label."""
 

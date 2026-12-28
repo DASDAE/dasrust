@@ -842,12 +842,6 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_reversed_relativ
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_relative_range_to_the_last_integer`.
 
-### Overlapping windows of overlapping windows are cut
-
-Labels at 1024 Hz are half a nanosecond off the ticks they are rounded to, and windows of overlapping windows, which go by the rounded step, can miss a sample in both libraries. Where no sample is left to join, as in `chunk(time=0.004882812, overlap=0.00390625, keep_partial=True)` and then `chunk(time=0.005859375, overlap=0.00390625, keep_partial=True)` of 58 samples, dascore raises `CoordMergeError` as it reads the patch. dasrust gives the windows, without those samples, and its contents can state ends a sample late.
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_windows_of_overlapping_windows`.
-
 ### A cut of windows of a file with a hole keeps the last sample
 
 `chunk(time=0.03, keep_partial=True).chunk(time=0.004, keep_partial=True).cut(time=...)` of a directory with one file at 1024 Hz that has a hole can lose the last sample in dascore, though its `get_contents` states it: dascore counts the labels of a window in whole nanoseconds from where it starts, which can be half a nanosecond early. Of the same patch in memory it keeps all, as dasrust does of both.

@@ -894,22 +894,6 @@ class TestPlanAccidents:
         with pytest.raises(CoordError):
             left(dascore)
 
-    def test_overlapping_windows_of_overlapping_windows(self):
-        """Windows that miss a sample by a nanosecond: dascore refuses."""
-
-        def windows(dc):
-            ticks = np.round(np.arange(58) * 1e9 / 1024).astype("m8[ns]")
-            time = np.datetime64("2024-01-01", "ns") + ticks
-            spool = dc.spool(dc.Patch(np.arange(58), {"time": time}, ("time",)))
-            for length in (0.004882812, 0.005859375):
-                spool = spool.chunk(time=length, overlap=0.00390625, keep_partial=True)
-            return [p.data.tolist() for p in spool]
-
-        with pytest.raises(dascore.exceptions.CoordMergeError):
-            windows(dascore)
-        held = windows(dasrust)
-        assert held[:3] == [[0, 1, 2, 3, 4], [3, 4, 5, 6], [4, 5, 6, 8]]
-
     def test_a_cut_of_windows_of_a_file_with_a_hole(self, tmp_path):
         """The last sample of a file dascore counts from a window's start."""
         start = np.datetime64("2024-01-01", "ns")

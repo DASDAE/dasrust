@@ -712,7 +712,10 @@ mod tests {
         let trimmed = trimmed.iter().map(|s| String::from(*s)).collect();
         let (mut held, refused) = aux(rel, &outputs, dim, &trimmed, mode, &[WHOLE]);
         assert!(refused.is_none());
-        held.pop().unwrap()
+        let mut held = held.pop().unwrap();
+        // the relation's private coordinate is stated beside the rider
+        held.retain(|h| &*h.name == "rider");
+        held
     }
 
     #[test]

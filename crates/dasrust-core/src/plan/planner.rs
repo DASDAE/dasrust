@@ -12,6 +12,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use super::grids::{Grid, GridRows, fit_grids};
+use crate::coords::exact_grid::ExactGrid;
 use crate::coords::float_grid::FloatGrid;
 use crate::coords::intervals::{Refusal, aligned, get_intervals};
 use crate::coords::lattice::{
@@ -383,6 +384,8 @@ pub struct Cut {
     /// Windows start at whole multiples of the distance between them, not
     /// from the first label of their stretch.
     pub align: bool,
+    /// The two count samples, along the positions of a stretch's grid.
+    pub counted: bool,
 }
 
 impl Cut {
@@ -937,8 +940,15 @@ impl<T: Label> Planner<T> {
                 let (firsts, lasts) = match cuts {
                     None => (vec![0], vec![grid.count() - 1]),
                     Some(cuts) => {
-                        plan.sub_sample[part] = below(cuts[part].length, step)?;
-                        match self.grid_windows(grid, cuts[part], keep) {
+                        let cut = cuts[part];
+                        let found = if cut.counted {
+                            let places = ExactGrid::new(0, 1, 1, grid.count(), 0, 0)?;
+                            self.grid_windows(&Grid::Exact(places), cut, keep)
+                        } else {
+                            plan.sub_sample[part] = below(cut.length, step)?;
+                            self.grid_windows(grid, cut, keep)
+                        };
+                        match found {
                             Ok(Some(x)) => x,
                             Ok(None) => continue,
                             Err(e) => {

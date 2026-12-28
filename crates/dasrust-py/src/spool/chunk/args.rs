@@ -27,7 +27,7 @@ use super::union::token;
 use super::{Planned, Source, State, spool_of, state};
 use crate::convert::numpy;
 use crate::errors::{Raised, dascore, deferred, host, to_py_with, warn_with};
-use crate::py::{Maybe, none};
+use crate::py::{Maybe, is_int, none};
 
 /// A number as numpy reads it, with its strength (NEP 50).
 pub fn num_of(value: &Bound<'_, PyAny>) -> PyResult<Option<Num>> {
@@ -235,7 +235,7 @@ impl Host for PyHost<'_> {
 ///
 /// See <https://dascore.org/api/dascore/core/spool/Spool.html#chunk>.
 #[pyfunction]
-#[pyo3(signature = (spool, overlap = None, keep_partial = None, snap_coords = Maybe::Omitted, tolerance = None, conflict = Maybe::Omitted, group = None, on_missing_dim = Maybe::Omitted, max_shift = None, **kwargs))]
+#[pyo3(signature = (spool, overlap = None, keep_partial = None, snap_coords = Maybe::Omitted, tolerance = None, conflict = Maybe::Omitted, group = None, on_missing_dim = Maybe::Omitted, max_shift = None, samples = None, **kwargs))]
 #[expect(clippy::too_many_arguments)]
 pub fn spool_chunk<'py>(
     spool: &Bound<'py, PyAny>,
@@ -247,13 +247,14 @@ pub fn spool_chunk<'py>(
     group: Option<Bound<'py, PyAny>>,
     on_missing_dim: Maybe<'py>,
     max_shift: Option<Bound<'py, PyAny>>,
+    samples: Option<Bound<'py, PyAny>>,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let given = (overlap, keep_partial, snap_coords, tolerance, conflict);
     chunked(
         spool,
         given,
-        (group, on_missing_dim, max_shift, kwargs),
+        (group, on_missing_dim, max_shift, samples, kwargs),
         false,
     )
 }
@@ -262,7 +263,7 @@ pub fn spool_chunk<'py>(
 ///
 /// See <https://dascore.org/api/dascore/core/spool/Spool.html#chunk_plan>.
 #[pyfunction]
-#[pyo3(signature = (spool, overlap = None, keep_partial = None, snap_coords = Maybe::Omitted, tolerance = None, conflict = Maybe::Omitted, group = None, on_missing_dim = Maybe::Omitted, max_shift = None, **kwargs))]
+#[pyo3(signature = (spool, overlap = None, keep_partial = None, snap_coords = Maybe::Omitted, tolerance = None, conflict = Maybe::Omitted, group = None, on_missing_dim = Maybe::Omitted, max_shift = None, samples = None, **kwargs))]
 #[expect(clippy::too_many_arguments)]
 pub fn spool_chunk_plan<'py>(
     spool: &Bound<'py, PyAny>,
@@ -274,13 +275,14 @@ pub fn spool_chunk_plan<'py>(
     group: Option<Bound<'py, PyAny>>,
     on_missing_dim: Maybe<'py>,
     max_shift: Option<Bound<'py, PyAny>>,
+    samples: Option<Bound<'py, PyAny>>,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let given = (overlap, keep_partial, snap_coords, tolerance, conflict);
     chunked(
         spool,
         given,
-        (group, on_missing_dim, max_shift, kwargs),
+        (group, on_missing_dim, max_shift, samples, kwargs),
         true,
     )
 }
@@ -299,6 +301,7 @@ type Rest<'a, 'py> = (
     Option<Bound<'py, PyAny>>,
     Maybe<'py>,
     Option<Bound<'py, PyAny>>,
+    Option<Bound<'py, PyAny>>,
     Option<&'a Bound<'py, PyDict>>,
 );
 
@@ -306,7 +309,7 @@ type Rest<'a, 'py> = (
 fn chunked<'py>(
     spool: &Bound<'py, PyAny>,
     (overlap, keep_partial, snap_coords, tolerance, conflict): Given<'py>,
-    (group, on_missing_dim, max_shift, kwargs): Rest<'_, 'py>,
+    (group, on_missing_dim, max_shift, samples, kwargs): Rest<'_, 'py>,
     diagnose: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
@@ -329,6 +332,7 @@ fn chunked<'py>(
                 .into(),
         ));
     }
+    let samples = samples.map_or(Ok(false), |x| x.is_truthy())?;
     let s = state(spool)?;
     if kwargs.len() != 1 {
         return Err(param(format!(
@@ -367,6 +371,7 @@ fn chunked<'py>(
             max_shift: Some(max_shift),
             group,
             on_missing_dim,
+            samples,
             fill: Some(Fill {
                 value: held(py, merge.fill.as_ref().expect("a fill's value")),
                 rows: fill.rows(py)?,
@@ -389,6 +394,7 @@ fn chunked<'py>(
         max_shift,
         group,
         on_missing_dim,
+        samples,
         fill: None,
         diagnose,
     };
@@ -406,6 +412,8 @@ pub struct Options<'py> {
     pub max_shift: Option<Bound<'py, PyAny>>,
     pub group: Option<Bound<'py, PyAny>>,
     pub on_missing_dim: Maybe<'py>,
+    /// The length and overlap count samples.
+    pub samples: bool,
     pub fill: Option<Fill<'py>>,
     /// A plan dascore's `chunk_plan` reports.
     pub diagnose: bool,
@@ -471,6 +479,7 @@ pub fn plan_chunk<'py>(
         max_shift,
         group,
         on_missing_dim,
+        samples,
         fill,
         diagnose,
     }: Options<'py>,
@@ -501,6 +510,16 @@ pub fn plan_chunk<'py>(
              overlap are not supported."
                 .into(),
         ));
+    }
+    if samples {
+        let lengths = [Some(&value), overlap.as_ref()];
+        for x in lengths.into_iter().flatten().filter(|x| !x.is_none()) {
+            let duration = python!(py, "dascore.utils.time", "is_timedelta64")?.call1((x,))?;
+            // numpy counts a timedelta64 among its integers
+            if !is_int(x)? || duration.is_truthy()? {
+                return Err(param("When samples==True values must be integers.".into()));
+            }
+        }
     }
     if !merge {
         let timedelta = python!(py, "dascore.utils.time", "is_timedelta64")?.call1((&value,))?;
@@ -557,6 +576,13 @@ pub fn plan_chunk<'py>(
             && python!(py, "dascore.units", "is_data_size")?
                 .call1((&value,))?
                 .is_truthy()?,
+        samples: match samples && !merge {
+            true => {
+                let overlap = overlap.as_ref().filter(|o| !o.is_none());
+                Some((value.extract()?, overlap.map(|o| o.extract()).transpose()?))
+            }
+            false => None,
+        },
         trimmed: &trimmed,
         fill: fill.is_some(),
     };
@@ -597,6 +623,7 @@ pub fn plan_chunk<'py>(
         fill_value: fill.as_ref().map(|f| f.value.clone()),
         conflict: conflict.clone(),
         on_missing_dim: on_missing_dim.clone(),
+        samples,
         sampling,
     });
     let (rel, collapsing) = (made.rows.clone(), made.raw);
@@ -654,6 +681,7 @@ pub fn merge_plan<'py>(
         labels: &Default::default(),
         per_partition: false,
         data_size: false,
+        samples: None,
         trimmed,
         fill: false,
     };

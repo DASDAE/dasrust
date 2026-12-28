@@ -57,6 +57,8 @@ pub struct Args<'a> {
     pub per_partition: bool,
     /// The length is a data size.
     pub data_size: bool,
+    /// The length and overlap count samples: these, each one a window apart.
+    pub samples: Option<(i64, Option<i64>)>,
     /// The dimensions a view's selections trim, whose identities are stale.
     pub trimmed: &'a [String],
     /// A fill (`Spool.fill_gaps`): the seams `tolerance` joins are filled,
@@ -637,12 +639,28 @@ fn cuts<T: Label>(
     if args.merge {
         return Ok((None, vec![], None));
     }
+    if let Some((length, overlap)) = args.samples {
+        let cut = Cut {
+            length: Num::i64(length),
+            overlap: overlap.map(Num::i64),
+            align: false,
+            counted: true,
+        };
+        let uneven = planner.grids.iter().position(|g| !g.is_some());
+        let deferred = uneven.map(|part| {
+            let msg = "{} is not evenly sampled, so chunk can't count its samples. Use \
+                       Spool.snap_coords to put the labels on a grid.";
+            (part, Error::coord(msg.replace("{}", &py_repr(args.name))))
+        });
+        return Ok((Some(vec![cut; n_parts]), vec![], deferred));
+    }
     if !args.per_partition {
         let (length, overlap) = host.lengths(&PartInfo { units: None, kind })?;
         let cut = Cut {
             length: plain(length),
             overlap: overlap.map(plain),
             align: args.align,
+            counted: false,
         };
         return Ok((Some(vec![cut; n_parts]), vec![], None));
     }
@@ -665,6 +683,7 @@ fn cuts<T: Label>(
             length: Num::i64(1),
             overlap: None,
             align: false,
+            counted: false,
         });
     }
     Ok((Some(cuts), sizes, deferred))
@@ -883,6 +902,18 @@ fn no_segments<T: Label>(
         let msg = "Could not chunk. No segments with sufficient length found.";
         return Error::text(Kind::NoOutput, msg);
     }
+    if let Some((length, _)) = args.samples {
+        let longest = planner.grids.iter().map(Grid::count).max().unwrap_or(0);
+        let longest = format!("{longest} samples");
+        return err!(
+            NoOutput,
+            TOO_SHORT,
+            py_repr(name),
+            longest,
+            length,
+            " samples"
+        );
+    }
     // the longest stretch, in the partition's own unit: numpy's argmax, so
     // the first stepless one where any is
     let mut best: Option<(usize, f64)> = None;
@@ -985,6 +1016,7 @@ fn part_cut<T: Label>(
         length,
         overlap,
         align: false,
+        counted: false,
     };
     Ok((cut, size))
 }

@@ -134,6 +134,8 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `[!...]` in a pattern matches one character outside the class, as `[^...]` does and as in DASCore after 1.0.0b1 (DASDAE/dascore#2054): `select(station="AB0[!1]")` keeps `AB02`. It kept `AB01`.
 - `uint64` labels that start past the greatest int64 are held as they are, without a step, as in DASCore.
 - Fixed: a range along uneven labels, or along evenly spaced floats, up to 2**64 keeps them all. It kept none or one.
+- `chunk` and `chunk_plan` take `samples=True`, as in DASCore after 1.0.0b1 (DASDAE/dascore#2056): the length and `overlap` are whole numbers of samples, `spool.chunk(time=500, overlap=100, samples=True)`, so that every full window holds the same number of them.
+- A range of text on a coordinate that every patch holds as text, `select(station=("A", "C"))`, is refused when the spool selects, as in DASCore. It was refused as the patches loaded.
 
 ### Rust API
 

@@ -26,6 +26,7 @@ pub struct Asked<'py> {
     pub fill_value: Option<Bound<'py, PyAny>>,
     pub conflict: Bound<'py, PyAny>,
     pub on_missing_dim: Bound<'py, PyAny>,
+    pub samples: bool,
     /// The sampling tolerance in effect: a fill's joins any steps.
     pub sampling: f64,
 }
@@ -81,6 +82,7 @@ fn params<'py>(
     out.set_item("fill_value", asked.fill_value)?;
     out.set_item("conflict", asked.conflict)?;
     out.set_item("on_missing_dim", asked.on_missing_dim)?;
+    out.set_item("samples", asked.samples)?;
     out.set_item("group", PyTuple::new(py, &plan.group)?)?;
     out.set_item("sampling_group_tolerance", asked.sampling)?;
     if plan.sizes.is_empty() {

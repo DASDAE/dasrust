@@ -222,8 +222,7 @@ fn no_offsets(py: Python<'_>, name: &str, operation: &str) -> PyErr {
     dascore(py, "InvalidSpoolQueryError", msg)
 }
 
-/// Whether a selector is a range of anything but text (`number_ranges`); one
-/// of text filters rows, and is refused as they load.
+/// Whether a selector is a range of anything but text (`number_ranges`).
 pub(super) fn number_range(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     if !is_range(value)? {
         return Ok(false);
@@ -713,8 +712,12 @@ fn selected<'py>(
     if !(samples || relative) {
         for (k, v) in coords.iter() {
             let name: String = k.extract()?;
-            if names.is_text(&name) && number_range(&v)? {
-                return Err(no_offsets(py, &name, "range"));
+            if names.is_text(&name) && is_range(&v)? {
+                return Err(match number_range(&v)? {
+                    true => no_offsets(py, &name, "range"),
+                    // as on a patch
+                    false => crate::string::no_range(py),
+                });
             }
         }
     }

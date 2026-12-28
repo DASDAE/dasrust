@@ -81,6 +81,7 @@ pub(crate) fn planned(
         labels: &HashMap::new(),
         per_partition: windows.as_ref().is_some_and(|w| w.in_units),
         data_size: windows.as_ref().is_some_and(|w| w.data_size),
+        samples: None,
         trimmed: &trimmed,
         fill: false,
     };

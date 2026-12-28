@@ -218,7 +218,12 @@ fn open_range(args: &Bound<'_, PyAny>) -> PyResult<bool> {
             return Ok(true);
         }
     }
-    Err(refused(py, &format!("range selection. {TEXT_SELECTORS}")))
+    Err(no_range(py))
+}
+
+/// The refusal of a range along labels of text.
+pub fn no_range(py: Python<'_>) -> PyErr {
+    refused(py, &format!("range selection. {TEXT_SELECTORS}"))
 }
 
 /// The error string coordinates raise for numeric operations.

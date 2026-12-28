@@ -328,14 +328,14 @@ fn reached<'py>(
             }
         }
     }
-    let half = match half {
-        Some(h) => h.call_method1("__truediv__", (2,))?,
-        None => python!(py, "numpy", "nan")?.clone(),
-    };
-    let mut keep = vec![];
-    for (lo, hi, _) in &ends {
+    // members of one sample each state no step
+    let mut keep = vec![false; ends.len()];
+    if let Some(half) = half {
+        let half = half.call_method1("__truediv__", (2,))?;
         let (low, high) = (start.sub(&half)?, stop.add(&half)?);
-        keep.push(hi.ge(low)? && lo.le(high)?);
+        for (kept, (lo, hi, _)) in keep.iter_mut().zip(&ends) {
+            *kept = hi.ge(&low)? && lo.le(&high)?;
+        }
     }
     if !keep.iter().any(|&x| x) {
         let gap = |lo: &Bound<'py, PyAny>| lo.sub(&start)?.call_method0("__abs__");

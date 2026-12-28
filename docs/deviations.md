@@ -871,7 +871,7 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_fill_of_every_nt
 
 ### Overlapping windows of overlapping windows are cut
 
-Labels at 1024 Hz are half a nanosecond off the ticks they are rounded to. Of overlapping windows of such a patch dascore states the rounded step alone, so windows cut from them again (`chunk(time=0.0049, overlap=0.0039)`, then `chunk(time=0.0059, overlap=0.0039)`) can miss a sample by a nanosecond. The patch then raises `CoordMergeError`, or comes without the sample and ends elsewhere than its contents say, also where a rider thinned the samples. dasrust's windows keep the step that was rounded, and the patches hold every sample.
+Labels at 1024 Hz are half a nanosecond off the ticks they are rounded to. Of overlapping windows of such a patch dascore states the rounded step alone, so windows cut from them again (`chunk(time=0.0049, overlap=0.0039)`, then `chunk(time=0.0059, overlap=0.0039)`) can miss a sample by a nanosecond. The patch then raises `CoordMergeError`, or comes without the sample and ends elsewhere than its contents say, also where a rider thinned the samples. dasrust's overlapping windows keep the step that was rounded, and the patches hold every sample.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_windows_of_overlapping_windows`.
 

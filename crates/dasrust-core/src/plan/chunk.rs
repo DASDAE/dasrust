@@ -447,9 +447,12 @@ fn plan_as<T: Label>(
             .map(|&c| dtype_codes[c as usize].clone())
             .collect();
         let own = by_output.get(&id).map_or(&[][..], Vec::as_slice);
+        let overlap = cuts.as_ref().and_then(|cuts| cuts[p].overlap);
+        let overlaps = overlap.is_some_and(|x| x.as_f64() > 0.0);
         let (step, exact) = match stretch {
             Some(Stretch::Labels) => match inferred(&planner, &planned, own, time) {
-                Some((step, exact)) => (Some(step), exact),
+                // only windows that overlap state the grid their step rounds
+                Some((step, exact)) => (Some(step), exact.filter(|_| overlaps)),
                 None => (None, None),
             },
             _ => (step, exact),

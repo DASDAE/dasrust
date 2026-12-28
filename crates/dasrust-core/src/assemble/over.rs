@@ -214,9 +214,10 @@ impl Collapsing<'_> {
     /// selection on a coordinate riding the dimension trims them as they
     /// load, which their members' envelopes do not say; one of times goes by
     /// the outputs' labels, which their members' may be a tick off; and
-    /// members of no step were joined where they overlapped, which their trims no longer
-    /// do, unless a concatenation trimmed none and no selection along the
-    /// dimension, the view's or one `before` an output's plan, cuts them.
+    /// members of no step were joined where they overlapped, which their
+    /// trims no longer do, unless a concatenation trimmed none and no
+    /// selection along the dimension, the view's or one `before` an output's
+    /// plan, cuts them.
     pub fn collapsed(
         &self,
         name: &str,

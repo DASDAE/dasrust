@@ -20,6 +20,7 @@ import h5py
 import numpy as np
 import pandas as pd
 import pytest
+from dascore.exceptions import CoordMergeError
 from dascore.io.pickle.core import PickleIO
 from dascore.utils.downloader import fetch
 from pydantic_core import ValidationError
@@ -901,6 +902,32 @@ class TestPlanAccidents:
 
         assert found(dasrust) == list(range(4, 30))
         assert found(dascore) == [k for k in range(4, 30) if k % 3]
+
+    def test_overlapping_windows_of_overlapping_windows(self):
+        """
+        Pieces whose labels round a step of half a tick: dascore counts them
+        by the rounded step, and refuses where it then misses one.
+        """
+
+        def windows(dc):
+            ticks = np.round(np.arange(58) * 1e9 / 1024).astype("m8[ns]")
+            time = np.datetime64("2024-01-01", "ns") + ticks
+            spool = dc.spool(dc.Patch(np.arange(58), {"time": time}, ("time",)))
+            for length in (0.004882812, 0.005859375):
+                spool = spool.chunk(time=length, overlap=0.00390625, keep_partial=True)
+            return spool
+
+        with pytest.raises(CoordMergeError):
+            list(windows(dascore))
+        spool = windows(dasrust)
+        firsts = [*range(0, 54, 2), *range(1, 54, 2)]
+        held = [list(range(k, min(k + 6, 57 + k % 2))) for k in firsts]
+        assert [p.data.tolist() for p in spool] == held
+        ends = [(x.min(), x.max()) for x in (p.get_array("time") for p in spool)]
+        contents = spool.get_contents()
+        assert ends == list(
+            zip(contents["time_min"], contents["time_max"], strict=True)
+        )
 
     def test_a_lone_integer_beside_two_steps(self):
         """Dascore divides by the step of a lone sample between two steps."""

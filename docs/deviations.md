@@ -839,6 +839,12 @@ A selection on a second coordinate can leave a stretch of a patch (`select(quali
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_one_sample_of_what_a_flag_kept`.
 
+### Overlapping windows of overlapping windows are cut
+
+Labels at 1024 Hz are half a nanosecond off the ticks they are rounded to. Of overlapping windows of such a patch dascore states the rounded step alone, so windows cut from them again (`chunk(time=0.0049, overlap=0.0039)`, then `chunk(time=0.0059, overlap=0.0039)`) can miss a sample by a nanosecond. The patch then raises `CoordMergeError`, or comes without the sample and ends elsewhere than its contents say, also where a rider thinned the samples. dasrust's windows keep the step that was rounded, and the patches hold every sample.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_windows_of_overlapping_windows`.
+
 ### A lone sample between two integer steps is chunked
 
 A patch of one label beside patches of two close steps is planned at the step between theirs, 100.5 beside integers 100 and 101 apart. dascore's `chunk` of a given length and `keep_partial=True` then raises `ZeroDivisionError`; dasrust's gives the sample as a window of its own.

@@ -9,10 +9,11 @@ use std::collections::HashMap;
 use super::along::{self, Item, Read, Units};
 use crate::coords::build::labelled;
 use crate::coords::lattice::Label;
+use crate::coords::run::Run;
 use crate::coords::summary::summary;
 use crate::error::Result;
 use crate::relation::Relation;
-use crate::relation::defs::Bound;
+use crate::relation::defs::{Bound, Terms};
 use crate::values::{Column, DType, FloatTy, Num};
 
 /// The rows stating no step along `name`, on one of their dimensions,
@@ -143,8 +144,12 @@ pub fn placed<T: Label>(held: &Held<T>, first: T, start: T, end: T) -> Option<(T
 
 /// The step an output's members' labels infer, as the index states the
 /// step of the patch that loads (`_inferred_steps`): each member's labels
-/// from `lo` to `hi`, in the order they load, joined.
-pub fn inferred_step<T: Label>(members: &[(&Held<T>, T, T)], time: bool) -> Option<Bound> {
+/// from `lo` to `hi`, in the order they load, joined. Beside a time step
+/// rounded to a tick, the grid it rounds.
+pub fn inferred_step<T: Label>(
+    members: &[(&Held<T>, T, T)],
+    time: bool,
+) -> Option<(Bound, Option<Terms>)> {
     // joined as numpy joins them, in the dtype their dtypes promote to
     let dtype = DType::promote_all(members.iter().map(|(held, ..)| &held.dtype))?;
     let mut values = vec![];
@@ -153,12 +158,17 @@ pub fn inferred_step<T: Label>(members: &[(&Held<T>, T, T)], time: bool) -> Opti
     }
     let column = Column::from_nums(&dtype, values)?;
     let coord = labelled(&column, None, usize::MAX).ok()?;
-    let step = summary(coord.numeric()?, 0).ok()?.step?;
+    let coord = coord.numeric()?;
+    let step = summary(coord, 0).ok()?.step?;
     if step.is_null() {
         return None;
     }
+    let grid = match coord.grid() {
+        Some(Run::Exact(g)) if time && g.den > 1 => Some(Terms::of(g, g.count)),
+        _ => None,
+    };
     Some(match time {
-        true => Bound::Ticks(step.ns_ticks()?),
-        false => Bound::Num(step.as_f64()),
+        true => (Bound::Ticks(step.ns_ticks()?), grid),
+        false => (Bound::Num(step.as_f64()), None),
     })
 }

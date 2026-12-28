@@ -842,6 +842,12 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_reversed_relativ
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_relative_range_to_the_last_integer`.
 
+### A plan after a range goes by the labels a merge moved
+
+A merge puts patches whose labels are rounded to nanoseconds on one grid, which can move a label by some nanoseconds: `chunk(time=None)` of two samples at 4096 Hz and eight more labels them 244,141 ns apart. A range then selects by these labels, but dascore plans what follows it over the patches as they were before the merge, so `spool.chunk(time=None).select(time=(x, x)).chunk(time=None)`, `x` a label of the merged patch, is empty, and a wider range loses its first or last sample. dasrust plans over the merged patches there and keeps the samples and labels that the range selected.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_plans_after_a_range_of_labels_a_merge_moved`.
+
 ### A cut of windows of a file with a hole keeps the last sample
 
 `chunk(time=0.03, keep_partial=True).chunk(time=0.004, keep_partial=True).cut(time=...)` of a directory with one file at 1024 Hz that has a hole can lose the last sample in dascore, though its `get_contents` states it: dascore counts the labels of a window in whole nanoseconds from where it starts, which can be half a nanosecond early. Of the same patch in memory it keeps all, as dasrust does of both.

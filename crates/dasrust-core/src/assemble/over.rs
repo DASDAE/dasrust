@@ -212,8 +212,9 @@ impl Collapsing<'_> {
     /// (`collapse_working_df`); with the selections each member then
     /// takes. None where the plan is made over the outputs instead: a
     /// selection on a coordinate riding the dimension trims them as they
-    /// load, which their members' envelopes do not say; and members of no
-    /// step were joined where they overlapped, which their trims no longer
+    /// load, which their members' envelopes do not say; one of times goes by
+    /// the outputs' labels, which their members' may be a tick off; and
+    /// members of no step were joined where they overlapped, which their trims no longer
     /// do, unless a concatenation trimmed none and no selection along the
     /// dimension, the view's or one `before` an output's plan, cuts them.
     pub fn collapsed(
@@ -233,6 +234,9 @@ impl Collapsing<'_> {
         }
         let cut = before || self.view.names().any(|n| n == name);
         if plan.unstepped() && (plan.mode != Mode::Concat || cut) {
+            return Ok(None);
+        }
+        if self.view.names().any(|n| n == name) && plan.moves_times() {
             return Ok(None);
         }
         let m = members(plan, &presented, self.log)?;
@@ -279,7 +283,8 @@ mod tests {
     use super::*;
     use crate::catalog::replay::Sel;
     use crate::catalog::residual::Given;
-    use crate::plan::output::Member;
+    use crate::coords::exact_grid::ExactGrid;
+    use crate::plan::output::{Member, Stretch};
     use crate::relation::codec::tests::numeric;
     use crate::relation::defs::{Bound, RunRow};
     use crate::relation::{Bounds, Family, strings};
@@ -414,6 +419,25 @@ mod tests {
         assert!(of(&raised, (&none, &none, &none), (false, false)).eligible("x"));
         let dropped = concat(Conflict::Drop);
         assert!(!of(&dropped, (&none, &none, &none), (false, false)).eligible("x"));
+    }
+
+    #[test]
+    fn a_grid_moves_the_times_it_holds_no_label_for() {
+        let mut chunk = plan(Mode::Chunk, Conflict::Raise);
+        let grid = ExactGrid::new(0, 7, 2, 9, 0, 0).unwrap();
+        let (first, size, dtype) = (0, 9, Arc::from("datetime64[ns]"));
+        let stretch = Stretch::Exact {
+            grid,
+            first,
+            size,
+            dtype,
+        };
+        chunk.stretches[1] = Some(stretch);
+        for (lo, hi, moves) in [(3, 28, false), (4, 28, true), (3, 27, true)] {
+            let member = &mut chunk.members[1][0];
+            (member.lo, member.hi) = (Bound::Ticks(lo), Bound::Ticks(hi));
+            assert_eq!(chunk.moves_times(), moves);
+        }
     }
 
     #[test]

@@ -177,6 +177,25 @@ impl Planned {
         self.members.iter().flatten().any(|m| m.step.is_none())
     }
 
+    /// Whether an output labels times off where its members end: its
+    /// stretch's grid holds no such label.
+    pub fn moves_times(&self) -> bool {
+        let off = |grid: &ExactGrid, m: &Member| {
+            [&m.lo, &m.hi].into_iter().any(|end| match end {
+                Bound::Ticks(x) if grid.num != 0 => {
+                    let x = i128::from(*x);
+                    grid.tick(grid.index_of(x, true)) != x
+                }
+                _ => false,
+            })
+        };
+        let mut outputs = self.stretches.iter().zip(&self.members);
+        outputs.any(|(stretch, members)| match stretch {
+            Some(Stretch::Exact { grid, .. }) => members.iter().any(|m| off(grid, m)),
+            _ => false,
+        })
+    }
+
     /// Whether an output's labels run down: a member steps down, or the grid
     /// they are a slice of does, which members of one sample, stating no
     /// step, do not tell.

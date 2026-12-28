@@ -800,6 +800,12 @@ pub fn order_values(
     let labels = coord.labels()?;
     let probes = onto_grid(coord, values)?;
     labels.meets(&probes)?;
+    let falls = !coord.sorted()? && coord.reverse_sorted()?;
+    if (falls || coord.sorted()?)
+        && let Some(inds) = labels.places(&probes, falls)
+    {
+        return Ok(inds);
+    }
     let held = probes.isin(labels);
     let missing: Vec<Num> = probes
         .nums()
@@ -906,6 +912,41 @@ mod tests {
     use super::*;
     use crate::coords::exact_grid::ExactGrid;
     use crate::values::CoordDType;
+    use crate::values::column::Values;
+
+    #[test]
+    fn places_are_those_the_general_search_finds() {
+        // every request over few labels, held or not, repeated in either or not
+        for falls in [false, true] {
+            for labels in [vec![1, 2, 4, 5, 7, 8], vec![1, 2, 2, 5, 7, 7], vec![3]] {
+                let mut labels: Vec<i64> = labels;
+                if falls {
+                    labels.reverse();
+                }
+                let held = Column::I64(Values::owned(labels.clone()));
+                for code in 0..9_i64.pow(4) {
+                    let asked: Vec<i64> = (0..4).map(|k| code / 9_i64.pow(k) % 9).collect();
+                    let once = |v: &i64| labels.iter().filter(|x| *x == v).count() == 1;
+                    let probes = Column::I64(Values::owned(asked.clone()));
+                    let found = held.places(&probes, falls);
+                    assert_eq!(found.is_some(), asked.iter().all(once));
+                    if let Some(found) = found {
+                        assert_eq!(found, value_index(&held, &probes, falls));
+                    }
+                }
+            }
+        }
+        // a NaN is held by none, nor is another dtype looked up here
+        let floats = Column::F64(Values::owned(vec![1.0, 2.0, f64::NAN]));
+        assert_eq!(
+            floats.places(&Column::F64(Values::owned(vec![f64::NAN])), false),
+            None
+        );
+        assert_eq!(
+            floats.places(&Column::F32(Values::owned(vec![1.0])), false),
+            None
+        );
+    }
 
     #[test]
     fn crossed_bounds_swap_unless_relative() {

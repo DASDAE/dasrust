@@ -789,6 +789,56 @@ impl Column {
         alike!(Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64)
     }
 
+    /// Where each probe sits in these sorted (falling if `descending`)
+    /// values, all of one dtype; None unless each is held exactly once.
+    pub fn places(&self, probes: &Column, descending: bool) -> Option<Vec<i64>> {
+        fn found<T: Native>(
+            held: &Values<T>,
+            probes: &Values<T>,
+            descending: bool,
+        ) -> Option<Vec<i64>> {
+            let n = held.len();
+            let is = |i: usize, v: T| i < n && held.get(i) == v;
+            let (mut at, mut stride) = (0_usize, 0_usize);
+            let mut out = Vec::with_capacity(probes.len());
+            for v in probes.iter() {
+                // values asked for at even distances are found without a search
+                let mut next = at.wrapping_add(stride);
+                if !is(next, v) {
+                    let (mut lo, mut hi) = (0, n);
+                    while lo < hi {
+                        let mid = (lo + hi) / 2;
+                        let x = held.get(mid);
+                        if if descending { x > v } else { x < v } {
+                            lo = mid + 1;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    next = lo;
+                }
+                if !is(next, v) || is(next.wrapping_sub(1), v) || is(next + 1, v) {
+                    return None;
+                }
+                stride = next.wrapping_sub(at);
+                at = next;
+                out.push(next as i64);
+            }
+            Some(out)
+        }
+        macro_rules! alike {
+            ($($v:ident),*) => {
+                match (self, probes) {
+                    (Column::Time(a, s), Column::Time(b, t))
+                        if s == t && b.iter().all(|x| x != NAT) => found(a, b, descending),
+                    $((Column::$v(a), Column::$v(b)) => found(a, b, descending),)*
+                    _ => None,
+                }
+            };
+        }
+        alike!(Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64)
+    }
+
     /// `np.nanmin` (`np.nanmax` when `upper`) of a non-empty column; its
     /// first value where all are null.
     pub fn nan_extreme(&self, upper: bool) -> Num {

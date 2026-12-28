@@ -119,6 +119,8 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Labels far from zero must lie less than half a step apart to be nearly equal, besides being close for their size, as in DASCore after 1.0.0b1 (DASDAE/dascore#1985). Two windows 10 s apart in epoch seconds were equal, so `one - two` subtracted samples of different times. Labels that differ by rounding alone, or are held in single precision in one patch, are matched, and those of the second patch are read in the units of the first.
 - A spool written with `write(spool, path, "pickle")` can be read back (#142).
 - The patches that `chunk`, `cut` and `concatenate` make of files are named by their content (`get_patch_name`), as in DASCore after 1.0.0b1 (DASDAE/dascore#1966). Every window of one file had that file's name, so that patches written to files of their default names took each other's place.
+- `Patch.order` finds many labels faster where the coordinate is sorted: every second of a million times, over ten channels, takes 0.04 s, where it took 0.28 s.
+- Fixed: `Patch.order` along falling whole numbers at the limits of their dtype (-128 of int8, or uint64 near 2**64) gives the labels asked for, as in DASCore. It left some out, or repeated others.
 
 ### Rust API
 

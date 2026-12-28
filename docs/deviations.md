@@ -105,6 +105,12 @@ Tests: `tests/core/test_deviations.py::TestPast64Bits`.
 
 Tests: `tests/core/test_matched_labels.py::TestAlign::test_dates_and_whole_numbers`, `::TestAlign::test_durations_and_uint64`, `::TestPatches::test_equal_grids`, `::TestPatches::test_finer_than_nanoseconds`.
 
+### Falling whole numbers at the limits of their dtype are ordered by in any byte order
+
+`order` along falling labels such as `2**64 - 1, 2**64 - 4, ...` finds the labels asked for. So does dascore, but where the request is of another byte order than the labels (`>u8` beside `<u8`) it searches them as rounded float64s, and gives labels that were not asked for.
+
+Test: `tests/core/test_deviations.py::TestUnsignedPastInt64::test_order_in_another_byte_order`.
+
 ## Units
 
 ### A rounded exponent is spelled in the units' own order

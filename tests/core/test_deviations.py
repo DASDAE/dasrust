@@ -1051,6 +1051,18 @@ class TestUnsignedPastInt64:
         assert ours.values.tolist() == wanted
         assert (int(ours.min()), int(ours.max())) == (min(wanted), max(wanted))
 
+    def test_order_in_another_byte_order(self):
+        """Falling labels near 2**64 are found in either byte order."""
+        labels = np.uint64(2**64 - 1) - np.arange(0, 12, 3, dtype="uint64")
+
+        def order(dc, dtype):
+            wanted = labels[[2, 0]].astype(dtype)
+            return np.asarray(dc.get_coord(data=labels).order(wanted)[1]).tolist()
+
+        assert order(dascore, "<u8") == order(dasrust, "<u8") == [2, 0]
+        assert order(dasrust, ">u8") == [2, 0]
+        assert order(dascore, ">u8") != [2, 0]
+
 
 class TestRecordLabels:
     """Labels of a structured dtype."""

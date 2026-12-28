@@ -2,13 +2,14 @@
 //! and opens again; any other spool pickles its presented rows, with the
 //! definitions and side rows they reference, and what loads them: the
 //! directory they are files of, the live patches they name, or a union's
-//! parts. A restored view's membership is fixed, as its rows are. A plan's
+//! parts. A restored view's membership is fixed, as its rows are, and it
+//! knows the names its base knew, of rows left out too. A plan's
 //! parent and a union's parts carry their rows too, so their directory
 //! reopens no index, as dascore's plans and unions carry theirs.
 
 use std::sync::Arc;
 
-use dasrust_core::catalog::view::{Memory, Spec, View};
+use dasrust_core::catalog::view::{AttrMeta, CoordMeta, Memory, Meta, Spec, View};
 use dasrust_core::index::base::Directory;
 use dasrust_core::index::conn::Fresh;
 use dasrust_core::index::union::Origin;
@@ -27,7 +28,7 @@ use dasrust_core::assemble;
 /// The layout of a pickle of rows: raised with any change to what it holds
 /// or how its relation and plan are encoded, so a pickle of another layout
 /// is refused rather than misread.
-const ROWS_FORMAT: u32 = 3;
+const ROWS_FORMAT: u32 = 4;
 
 /// What restores a pickled spool.
 fn restorer(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
@@ -38,6 +39,59 @@ fn restorer(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 fn rows<'py>(py: Python<'py>, s: &State) -> PyResult<Bound<'py, PyBytes>> {
     let rel = s.engine(py, |v| v.realized())?;
     Ok(PyBytes::new(py, &codec::encode(&rel)))
+}
+
+/// The attrs and coordinates a pickled base knew, as Python values.
+type Names = (
+    Vec<(String, String, String, Option<String>)>,
+    Vec<(String, String, Option<String>, Option<bool>, Option<String>)>,
+);
+
+/// The names the base of a state knows, by which a spool of any of its rows
+/// is sorted and selected from.
+fn names(py: Python<'_>, s: &State) -> PyResult<Names> {
+    let meta = s.engine(py, |v| v.base.meta())?;
+    let text = |x: &Arc<str>| x.to_string();
+    let attrs = (meta.attrs.iter()).map(|a| {
+        (
+            text(&a.name),
+            text(&a.kind),
+            text(&a.column),
+            a.units.as_ref().map(text),
+        )
+    });
+    let coords = meta.coords.iter().map(|c| {
+        let (units, dtype) = (c.units.as_ref().map(text), c.dtype.as_ref().map(text));
+        (text(&c.name), text(&c.kind), units, c.relative, dtype)
+    });
+    Ok((attrs.collect(), coords.collect()))
+}
+
+/// The metadata `names` states.
+fn meta_of((attrs, coords): Names) -> Meta {
+    let attr = |(name, kind, column, units): (String, String, String, Option<String>)| AttrMeta {
+        name: name.into(),
+        kind: kind.into(),
+        column: column.into(),
+        units: units.map(Arc::from),
+    };
+    let coord = |(name, kind, units, relative, dtype): (
+        String,
+        String,
+        Option<String>,
+        _,
+        Option<String>,
+    )| CoordMeta {
+        name: name.into(),
+        kind: kind.into(),
+        units: units.map(Arc::from),
+        relative,
+        dtype: dtype.map(Arc::from),
+    };
+    Meta {
+        attrs: attrs.into_iter().map(attr).collect(),
+        coords: coords.into_iter().map(coord).collect(),
+    }
 }
 
 /// How a directory or file was opened, to open it again as it was: its
@@ -214,6 +268,7 @@ fn nested<'py>(
             rows(py, &held)?.into_any(),
             as_tuple(py, &held.given)?.into_any(),
             source(py, cls, &held, true)?,
+            names(py, &held)?.into_pyobject(py)?.into_any(),
         ],
     )
 }
@@ -241,6 +296,7 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
         rows(py, s)?,
         as_tuple(py, &s.given)?,
         source(py, &cls, s, false)?,
+        names(py, s)?,
     );
     reduced(spool, args.into_pyobject(py)?.into_any())
 }
@@ -311,6 +367,7 @@ fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResul
     let rel = relation(&args.get_item(0)?)?;
     let residuals = residuals_of(py, &args.get_item(1)?.cast_into::<PyTuple>()?)?;
     let given = args.get_item(2)?;
+    let meta = meta_of(args.get_item(3)?.extract()?);
     let tag: String = given.get_item(0)?.extract()?;
     let (mut resolver, mut snap) = (None, None);
     let source = match tag.as_str() {
@@ -374,7 +431,7 @@ fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResul
     // the rows are what they were: a membership, which a root never is
     let ids: Vec<i64> = rel.rows.patch_row.values().to_vec();
     let view = View::new(
-        Arc::new(Memory::of(rel)),
+        Arc::new(Memory::of(rel).knowing(meta)),
         Spec {
             ids: Some(Arc::new(ids)),
             ..Spec::default()

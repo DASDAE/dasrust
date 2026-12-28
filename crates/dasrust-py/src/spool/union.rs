@@ -1,7 +1,6 @@
 //! `+` and `==`. A union holds its parts' rows in one relation and loads
-//! each through the part it came from; a part whose view a table transfer
-//! would lose (a selection log, a sort, an order its index does not keep)
-//! enters as a plan of its presented rows. Equality compares the
+//! each through the part it came from; a part whose selections trim, which
+//! its rows do not say, enters as a plan of its presented rows. Equality compares the
 //! presented rows with provenance left out, then what each row loads,
 //! reading no file (`Spool._loads`).
 
@@ -80,7 +79,7 @@ fn part_of<'py>(py: Python<'py>, s: &Bound<'py, State>) -> PyResult<Taken<'py>> 
     let state = s.get();
     state.check(py)?;
     // a view, or a spool baked into one, moves the rows its frame presents
-    let lossy = state.engine(py, |v| v.lossy())?;
+    let lossy = state.trims(py)?;
     let rel = match state.is_view() || lossy {
         false => state.engine(py, |v| v.realized())?,
         true => state.framed_rows(py)?,
@@ -100,11 +99,9 @@ fn part_of<'py>(py: Python<'py>, s: &Bound<'py, State>) -> PyResult<Taken<'py>> 
         );
         return Ok((restated, rel, None, PyDict::new(py)));
     }
-    // a table moves in its sources' order
-    let rows = Arc::new(rel.take(&rel.in_source_order()));
     let root = root_of(state);
-    let held = decodes(py, state, &rows, root.as_deref())?;
-    Ok(((*rows).clone(), rows, root, held))
+    let held = decodes(py, state, &rel, root.as_deref())?;
+    Ok(((*rel).clone(), rel, root, held))
 }
 
 /// The folder a state's relative paths are under, as `as_posix()` spells
@@ -235,7 +232,7 @@ fn presented(py: Python<'_>, parts: &[(Py<State>, Arc<Relation>)]) -> PyResult<V
     let shown: Vec<_> = parts
         .iter()
         .map(|(p, _)| {
-            let lossy = p.get().engine(py, |v| v.lossy())?;
+            let lossy = p.get().trims(py)?;
             let own = match lossy {
                 true => p.get().stamped(py),
                 false => p.get().presented(py),
@@ -627,7 +624,7 @@ fn row_loads<'py>(
             let (part, rows) = &u.parts[origin.part];
             let part = part.get();
             // a part entering as a plan of its rows loads them as they are
-            let presented = match part.engine(py, |v| v.lossy())? {
+            let presented = match part.trims(py)? {
                 true => &part.engine(py, |v| v.realized())?,
                 false => rows,
             };

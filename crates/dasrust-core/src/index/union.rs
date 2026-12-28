@@ -1,10 +1,10 @@
-//! Several relations as one (`PatchCatalog.union`): their rows in source
-//! order, coordinate and attr columns unified by name and kind, the defs
-//! tables merged by key with each part's codes remapped, the side tables
-//! beside the rows they serve. The same source keeps one entry, at its
-//! first place: two records of one revision merge patch by patch, the
-//! later one's metadata winning, and a later revision replaces an
-//! earlier one whole.
+//! Several relations as one (`PatchCatalog.union`): the rows of each in
+//! their order, coordinate and attr columns unified by name and kind, the
+//! defs tables merged by key with each part's codes remapped, the side
+//! tables beside the rows they serve. The same patch keeps one entry, at
+//! its first place: two records of a source of one revision merge patch by
+//! patch, the later one's metadata winning, and a later revision replaces
+//! an earlier one whole.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -54,18 +54,18 @@ pub fn path_of(part: &Part<'_>, i: usize) -> String {
 
 /// The rows a union keeps, in its order, each with its stated path.
 fn kept(parts: &[Part<'_>]) -> Vec<(Origin, String)> {
-    // a source's patches by key, in first-occurrence order
+    // a source's patches by key
     struct Source {
         stat: (Option<i64>, Option<i64>),
-        patches: Vec<(String, Origin)>,
+        patches: HashMap<String, Origin>,
     }
-    let mut order: Vec<String> = vec![];
     let mut sources: HashMap<String, Source> = HashMap::new();
+    // where each patch is first met
+    let mut places: HashMap<(String, String), usize> = HashMap::new();
     for (p, part) in parts.iter().enumerate() {
         let r = &part.rel.rows;
         // a part's rows of one source form one record
-        let mut records: Vec<(String, Source)> = vec![];
-        let mut slot: HashMap<String, usize> = HashMap::new();
+        let mut records: HashMap<String, Source> = HashMap::new();
         for i in 0..part.rel.len() {
             let path = path_of(part, i);
             let stat = (
@@ -73,41 +73,31 @@ fn kept(parts: &[Part<'_>]) -> Vec<(Origin, String)> {
                 r.size_bytes.is_valid(i).then(|| r.size_bytes.value(i)),
             );
             let key = r.source_patch_key.value(i).to_string();
-            let origin = Origin { part: p, row: i };
-            match slot.get(&path) {
-                Some(&k) => records[k].1.patches.push((key, origin)),
-                None => {
-                    slot.insert(path.clone(), records.len());
-                    let patches = vec![(key, origin)];
-                    records.push((path, Source { stat, patches }));
-                }
-            }
+            let next = places.len();
+            places.entry((path.clone(), key.clone())).or_insert(next);
+            let patches = HashMap::new();
+            let record = records.entry(path).or_insert(Source { stat, patches });
+            let twice = record.patches.insert(key, Origin { part: p, row: i });
+            assert!(twice.is_none(), "a part lists a patch once");
         }
         for (path, new) in records {
             match sources.get_mut(&path) {
-                None => {
-                    order.push(path.clone());
+                Some(old) if old.stat == new.stat => old.patches.extend(new.patches),
+                _ => {
                     sources.insert(path, new);
-                }
-                Some(old) if old.stat != new.stat => *old = new,
-                Some(old) => {
-                    for (key, origin) in new.patches {
-                        match old.patches.iter_mut().find(|(k, _)| *k == key) {
-                            Some(slot) => slot.1 = origin,
-                            None => old.patches.push((key, origin)),
-                        }
-                    }
                 }
             }
         }
     }
-    order
-        .into_iter()
-        .flat_map(|path| {
-            let s = sources.remove(&path).expect("listed");
-            s.patches.into_iter().map(move |(_, o)| (o, path.clone()))
-        })
-        .collect()
+    let mut out = vec![];
+    for (path, source) in sources {
+        for (key, origin) in source.patches {
+            let patch = (path.clone(), key);
+            out.push((places[&patch], origin, patch.0));
+        }
+    }
+    out.sort_unstable_by_key(|(place, ..)| *place);
+    out.into_iter().map(|(_, o, path)| (o, path)).collect()
 }
 
 /// The union of the parts, and each of its rows' origin; an attr's values
@@ -118,16 +108,6 @@ pub fn union(parts: &[Part<'_>], host: &mut dyn Host) -> Result<(Relation, Vec<O
     let n = rows.len();
     let origins: Vec<Origin> = rows.iter().map(|(o, _)| *o).collect();
     let at = |o: &Origin| (parts[o.part].rel, o.row);
-    // sources number in order; a row's id is its place
-    let mut ordinals: Vec<i64> = Vec::with_capacity(n);
-    for (k, (_, path)) in rows.iter().enumerate() {
-        let next = match ordinals.last() {
-            Some(&last) if rows[k - 1].1 == *path => last,
-            Some(&last) => last + 1,
-            None => 0,
-        };
-        ordinals.push(next);
-    }
     let pick_str = |f: fn(&Rows) -> &StringArray| -> StringArray {
         StringArray::from_iter(origins.iter().map(|o| {
             let (rel, i) = at(o);
@@ -149,12 +129,13 @@ pub fn union(parts: &[Part<'_>], host: &mut dyn Host) -> Result<(Relation, Vec<O
         }))
     };
     let out_rows = Rows {
+        // a row's id is its place, by which alone the union lists its rows
         patch_row: Int64Array::from_iter_values(1..=n as i64),
         resolver: PrimitiveArray::<UInt8Type>::from_iter_values(origins.iter().map(|o| {
             let (rel, i) = at(o);
             rel.rows.resolver.value(i)
         })),
-        ordinal: Int64Array::from(ordinals),
+        ordinal: Int64Array::from(vec![0; n]),
         source_path: StringArray::from_iter_values(rows.iter().map(|(_, p)| p.as_str())),
         source_format: pick_str(|r| &r.source_format),
         source_version: pick_str(|r| &r.source_version),
@@ -372,4 +353,49 @@ fn attrs_of(parts: &[Part<'_>], origins: &[Origin], host: &mut dyn Host) -> Resu
         })
         .collect();
     Ok(cols)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relation::codec::tests::numeric;
+
+    /// `n` patches of one file.
+    fn file(n: usize) -> Relation {
+        let mut rel = numeric(&(1..=n as i64).map(|k| (k, 0, &[][..])).collect::<Vec<_>>());
+        rel.rows.source_path = StringArray::from(vec!["a.h5"; n]);
+        rel.rows.source_patch_key = StringArray::from_iter_values((0..n).map(|k| k.to_string()));
+        rel
+    }
+
+    #[test]
+    fn a_later_record_wins_at_the_first_place() {
+        let rel = file(3);
+        let back = rel.take(&[2, 1]);
+        let part = |rel| Part { rel, root: None };
+        let rows: Vec<_> = kept(&[part(&back), part(&rel)])
+            .into_iter()
+            .map(|(o, _)| (o.part, o.row))
+            .collect();
+        assert_eq!(rows, [(1, 2), (1, 1), (1, 0)]);
+    }
+
+    #[test]
+    fn the_patches_of_one_file_join_in_linear_time() {
+        let time = |n| {
+            let rel = file(n);
+            let part = || Part {
+                rel: &rel,
+                root: None,
+            };
+            let once = || {
+                let start = std::time::Instant::now();
+                assert_eq!(kept(&[part(), part()]).len(), n);
+                start.elapsed()
+            };
+            (0..3).map(|_| once()).min().unwrap()
+        };
+        let (few, many) = (time(1_000), time(16_000));
+        assert!(many < few * 64, "{few:?} {many:?}");
+    }
 }

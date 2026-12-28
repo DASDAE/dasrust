@@ -136,6 +136,9 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: a range along uneven labels, or along evenly spaced floats, up to 2**64 keeps them all. It kept none or one.
 - `chunk` and `chunk_plan` take `samples=True`, as in DASCore after 1.0.0b1 (DASDAE/dascore#2056): the length and `overlap` are whole numbers of samples, `spool.chunk(time=500, overlap=100, samples=True)`, so that every full window holds the same number of them.
 - A range of text on a coordinate that every patch holds as text, `select(station=("A", "C"))`, is refused when the spool selects, as in DASCore. It was refused as the patches loaded.
+- A sorted spool keeps the order asked for last, as in DASCore after 1.0.0b1 (DASDAE/dascore#2058): `spool.sort("tag")[::-1]` runs from the last tag to the first, and positions, `spool.sort("tag")[[3, 0]]`, come in their order. Both came sorted again.
+- A sum of spools lists the patches of each in its order, and a patch that is in both once, at its first place, as in DASCore (DASDAE/dascore#2058); the patches of a view whose selections trim them count as patches of its own. A sorted or reversed spool lost its order in a sum or gave its patches twice.
+- A pickled spool knows the names of the attrs and coordinates of the spool it was selected from, so one that a selection left empty can still be sorted and selected from, as in DASCore (DASDAE/dascore#2058).
 
 ### Rust API
 

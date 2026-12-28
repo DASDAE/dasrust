@@ -1133,10 +1133,12 @@ fn by_position<'py>(
     load::presented(py, &one, &rel, 0).map(|p| Some(Some(p)))
 }
 
-/// A spec keeping these ids, in this order, over the state's own.
+/// A spec keeping these ids, in this order and no sort's, over the state's
+/// own.
 pub(super) fn with_ids(s: &State, ids: Vec<i64>) -> Spec {
     let mut spec = s.view.spec.clone();
     spec.ids = Some(Arc::new(ids));
+    spec.order = None;
     spec
 }
 

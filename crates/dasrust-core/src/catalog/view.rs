@@ -355,22 +355,6 @@ impl View {
         Ok(self.matched.get_or_init(|| rel).clone())
     }
 
-    /// Whether the view's rows, moved as a table, lose what it presents
-    /// (a union part's `lossy`): its selections or sort, or a default order
-    /// its sources' order differs from.
-    pub fn lossy(&self) -> Result<bool> {
-        if !self.spec.log.is_empty() || self.spec.order.is_some() {
-            return Ok(true);
-        }
-        if self.base.default_order().is_none() {
-            return Ok(false);
-        }
-        let rel = self.matched()?;
-        let ids = &rel.rows.patch_row;
-        let sources = rel.in_source_order().into_iter().map(|i| ids.value(i));
-        Ok(sources.ne(ids.values().iter().copied()))
-    }
-
     /// The rows the view presents: the matches with the log replayed.
     pub fn realized(&self) -> Result<Arc<Relation>> {
         if let Some(out) = self.realized.get() {
@@ -650,6 +634,11 @@ impl Memory {
         }
     }
 
+    /// This base knowing the names of a base its rows are of.
+    pub fn knowing(self, meta: Meta) -> Memory {
+        Memory { meta, ..self }
+    }
+
     /// This base presenting its rows in `order` where no sort is given.
     pub fn ordered(self, order: Option<Order>) -> Memory {
         Memory { order, ..self }
@@ -901,74 +890,18 @@ mod tests {
     use crate::relation::defs::RunRow;
     use arrow_array::StringArray;
 
-    /// A memory base whose rows present by `x`, as an index's by time.
-    struct Sorted(Memory);
-
-    impl Base for Sorted {
-        fn meta(&self) -> Result<Meta> {
-            self.0.meta()
-        }
-
-        fn candidates(&self, preds: &[Pred], ids: Option<&[i64]>) -> Result<Relation> {
-            self.0.candidates(preds, ids)
-        }
-
-        fn variants(&self) -> Result<Variants> {
-            self.0.variants()
-        }
-
-        fn default_order(&self) -> Option<Order> {
-            Some(Order::Coord("x".into(), true))
-        }
-
-        fn holds_runs(&self, name: &str) -> Result<bool> {
-            self.0.holds_runs(name)
-        }
-    }
-
-    /// Three rows along `x`, their sources in the order given.
-    fn rows(ordinals: [i64; 3]) -> Relation {
+    /// Three rows along `x`.
+    fn rows() -> Relation {
         numeric(&[
-            (1, ordinals[0], &[("x", 0.0, 1.0, 1.0, 2)]),
-            (2, ordinals[1], &[("x", 2.0, 3.0, 1.0, 2)]),
-            (3, ordinals[2], &[("x", 4.0, 5.0, 1.0, 2)]),
+            (1, 0, &[("x", 0.0, 1.0, 1.0, 2)]),
+            (2, 1, &[("x", 2.0, 3.0, 1.0, 2)]),
+            (3, 2, &[("x", 4.0, 5.0, 1.0, 2)]),
         ])
     }
 
     #[test]
-    fn a_table_loses_a_sort_or_a_presentation_its_sources_do_not_follow() {
-        let view = |base: Arc<dyn Base>, spec| View::new(base, spec).lossy().unwrap();
-        let memory = || Arc::new(Memory::of(rows([0, 1, 2])));
-        assert!(!view(memory(), Spec::default()));
-        let sort = Spec {
-            order: Some(Order::Coord("x".into(), false)),
-            ..Spec::default()
-        };
-        assert!(view(memory(), sort));
-        // any selection: the sources do not say what it kept
-        let selected = Spec {
-            log: vec![Selection {
-                coords: vec![],
-                samples: false,
-                relative: false,
-                bare: vec![],
-            }],
-            ..Spec::default()
-        };
-        assert!(view(memory(), selected));
-        // rows with no order of their own keep their sources' order
-        let unordered = Arc::new(Memory::of(rows([2, 0, 1])));
-        assert!(!view(unordered, Spec::default()));
-        let sorted = |o| Arc::new(Sorted(Memory::of(rows(o))));
-        assert!(!view(sorted([0, 1, 2]), Spec::default()));
-        assert!(view(sorted([2, 0, 1]), Spec::default()));
-        // ties on the ordinal follow the ids
-        assert!(!view(sorted([0, 0, 1]), Spec::default()));
-    }
-
-    #[test]
     fn a_view_keeping_nothing_is_empty() {
-        let memory = Arc::new(Memory::of(rows([0, 1, 2])));
+        let memory = Arc::new(Memory::of(rows()));
         assert!(
             !View::new(memory.clone(), Spec::default())
                 .is_empty()
@@ -1087,7 +1020,7 @@ mod tests {
             log: vec![select("x", Sel::Range(between), false, false)],
             ..Spec::default()
         };
-        let narrow = View::new(Arc::new(Memory::of(rows([0, 1, 2]))), spec);
+        let narrow = View::new(Arc::new(Memory::of(rows())), spec);
         assert_eq!(narrow.len().unwrap(), 0);
     }
 
@@ -1377,8 +1310,8 @@ mod tests {
     fn ranges_narrower_than_a_step_may_empty_a_row() {
         let may = |rel, log| view(rel, log).ranges_may_empty().unwrap();
         let x = |lo, hi| vec![select("x", range(lo, hi), false, false)];
-        assert!(may(rows([0, 1, 2]), x(0.2, 0.8)));
-        assert!(!may(rows([0, 1, 2]), x(0.5, 4.5)));
+        assert!(may(rows(), x(0.2, 0.8)));
+        assert!(!may(rows(), x(0.5, 4.5)));
         // with no step only ranges that do not meet do
         let nan = f64::NAN;
         let odd = || numeric(&[(1, 0, &[("x", 0.0, 4.0, nan, 5)])]);
@@ -1386,7 +1319,7 @@ mod tests {
         assert!(may(odd(), [x(1.0, 1.0), x(2.0, 2.0)].concat()));
         // a sample range is no value range
         let samples = select("x", Sel::Samples(Some(1), Some(2)), true, false);
-        assert!(!may(rows([0, 1, 2]), vec![samples]));
+        assert!(!may(rows(), vec![samples]));
         // ranges on a dimension and a coordinate riding it trim each other
         let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5), ("y", 0.0, 4.0, 1.0, 5)])]);
         rel.coords[1].dims = StringArray::from(vec![Some("x")]);

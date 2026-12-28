@@ -116,7 +116,7 @@ pub fn planned(py: Python<'_>, s: &State) -> PyResult<bool> {
     };
     for (part, _) in &u.parts {
         let part = part.get();
-        if u.restated || part.engine(py, |v| v.lossy())? || planned(py, part)? {
+        if u.restated || part.trims(py)? || planned(py, part)? {
             return Ok(true);
         }
     }
@@ -138,6 +138,11 @@ impl State {
         }
         let stated = self.unlabelled.get().expect("set above");
         Ok(stated.as_ref().unwrap_or(&self.given))
+    }
+
+    /// Whether its selections trim what it loads, which its rows do not say.
+    pub fn trims(&self, py: Python<'_>) -> PyResult<bool> {
+        Ok(!self.residuals(py)?.is_empty())
     }
 
     /// The distinct texts an attr holds, for a pattern to search.

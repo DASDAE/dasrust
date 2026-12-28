@@ -175,4 +175,4 @@ class TestRestore:
         tag, parts, origins, *rest = args[5]
         tampered = (tag, parts, [(9, 0), *origins[1:]], *rest)
         with pytest.raises(ValueError, match="no pickled spool"):
-            restore(*args[:5], tampered)
+            restore(*args[:5], tampered, *args[6:])

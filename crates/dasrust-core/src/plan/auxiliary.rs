@@ -9,12 +9,13 @@ use std::sync::Arc;
 use arrow_array::Array;
 
 use super::derived::Stated;
-use super::output::Conflict;
+use super::output::{Conflict, Placed};
 use crate::catalog::replay::windowed;
 use crate::coords::float_grid::FloatTerms;
 use crate::error::{Error, Result};
 use crate::relation::defs::{Bound, Def, Terms};
 use crate::relation::{Bounds, CoordCol, Family, Relation};
+use crate::values::DType;
 
 /// One member of an output, as the description reads it.
 pub struct Fed {
@@ -266,10 +267,24 @@ fn joined_step(cells: &[Cell]) -> Result<Option<Bound>> {
     Ok(Some(step))
 }
 
+/// Whether a rider joined of these dtypes can hold no NaN or NaT; whole
+/// numbers beside floats join to floats.
+fn drops_filled(dtypes: &[Arc<str>]) -> bool {
+    let named: Vec<_> = dtypes.iter().map(|d| DType::named(d)).collect();
+    let number = |d: &Option<DType>| d.as_ref().is_some_and(|d| d.is_int() || d.is_float());
+    let named = match !named.is_empty() && named.iter().all(number) {
+        true => vec![DType::promote_all(named.iter().flatten())],
+        false => named,
+    };
+    named
+        .iter()
+        .any(|d| !d.as_ref().is_some_and(|d| "fcMm".contains(d.kind())))
+}
+
 /// The coordinates each output holds off its dimensions. `outputs` gives
 /// each output's dimensions and members; `dim` is the plan's dimension,
-/// `trimmed` the dimensions the parent's selections trim; `filled`, a
-/// fill's samples held and size by output. A rider's step past an i64,
+/// `trimmed` the dimensions the parent's selections trim; `placed`, how
+/// each output's samples lie on its grid. A rider's step past an i64,
 /// which dascore's plan refuses, is returned beside them.
 pub fn aux(
     rel: &Relation,
@@ -277,7 +292,7 @@ pub fn aux(
     dim: &str,
     trimmed: &HashSet<String>,
     (concat, conflict): (bool, Conflict),
-    filled: Option<&[(f64, f64)]>,
+    placed: &[Placed],
 ) -> (Vec<Vec<Held>>, Option<Error>) {
     let mut out: Vec<Vec<Held>> = outputs.iter().map(|_| vec![]).collect();
     let mut refused = None;
@@ -375,8 +390,11 @@ pub fn aux(
             let windowed = cells.iter().any(|c| c.windowed);
             // windows of the plan's own coordinate hold parts of its source's
             let mut keep = keys.len() == 1 && !stale && !windowed && !unknown && &*name != dim;
+            // a filled sample gives a rider NaN or NaT, and no label
+            let recorded = placed[j].held;
+            let filled = rides && recorded < placed[j].size;
             if rides {
-                keep &= (single && !modified) || all_null;
+                keep &= ((single && !modified) || all_null) && !filled;
             }
             let steps = distinct(cells.iter().map(|c| c.step.clone()));
             // a lone member's rider keeps the grid its row states, and so
@@ -435,28 +453,19 @@ pub fn aux(
                     unit = cells[0].units.clone();
                 }
             }
-            if rides && let Some(filled) = filled {
-                // a filled sample gives a rider NaN or NaT, and no label
-                let (held, size) = filled[j];
-                let fills = |d: &str| {
-                    ["float", "complex", "datetime64", "timedelta64"]
-                        .iter()
-                        .any(|k| d.starts_with(k))
+            if filled {
+                let dtype = |f: &Fed| {
+                    let c = rel.coords_named(&name).find(|c| c.held(f.row))?;
+                    let stated = c.dtype.is_valid(f.row);
+                    stated.then(|| Arc::from(c.dtype.value(f.row)))
                 };
-                let lacks = fed.iter().any(|f| {
-                    rel.coords_named(&name)
-                        .find(|c| c.held(f.row))
-                        .is_some_and(|c| c.dtype.is_valid(f.row) && !fills(c.dtype.value(f.row)))
-                });
-                if held < size && lacks {
+                if drops_filled(&fed.iter().filter_map(dtype).collect::<Vec<_>>()) {
                     continue;
                 }
-                if held.is_nan() || held <= 0.0 {
+                if recorded == 0 {
                     (lo, hi) = (None, None);
                 }
-                if held.is_nan() || size.is_nan() || held < size {
-                    step = None;
-                }
+                step = None;
             }
             let key = keep
                 .then(|| cells.iter().find_map(|c| c.key.clone()))
@@ -466,7 +475,7 @@ pub fn aux(
             // samples
             let shared = alike && cells.iter().all(|c| c.float == cells[0].float);
             let float = cells.iter().find_map(|c| c.float);
-            let float = float.filter(|_| keep || shared);
+            let float = float.filter(|_| (keep || shared) && !filled);
             let dtypes = distinct(cells.iter().map(|c| c.dtype.clone()));
             // the family the stated values are of, output by output
             let family = cells
@@ -496,6 +505,13 @@ pub fn aux(
                 dims: dims.clone(),
                 def,
             });
+        }
+    }
+    let edges = ["start", "stop"].map(|end| format!("{dim}_{end}"));
+    for (held, _) in out.iter_mut().zip(placed).filter(|(_, p)| p.regridded) {
+        // two names are the bounds of cells only together
+        if edges.iter().all(|e| held.iter().any(|h| *h.name == **e)) {
+            held.retain(|h| !edges.iter().any(|e| *h.name == **e));
         }
     }
     (out, refused)
@@ -529,6 +545,13 @@ mod tests {
         );
     }
 
+    /// An output with every sample recorded, its labels as they were.
+    const WHOLE: Placed = Placed {
+        held: 1,
+        size: 1,
+        regridded: false,
+    };
+
     fn fed(row: usize) -> Fed {
         Fed {
             row,
@@ -537,6 +560,47 @@ mod tests {
             modified: false,
             ranged: false,
         }
+    }
+
+    #[test]
+    fn a_fill_drops_what_joins_to_no_nan() {
+        for (dtypes, dropped) in [
+            (&["int64"][..], true),
+            (&["int64", "float32"], false),
+            (&["int64", "uint64"], false),
+            (&["int64", "uint8"], true),
+            (&["bool", "float64"], true),
+            (&["datetime64[ns]"], false),
+            (&["str"], true),
+            (&[], false),
+        ] {
+            let dtypes: Vec<_> = dtypes.iter().map(|d| Arc::from(*d)).collect();
+            assert_eq!(drops_filled(&dtypes), dropped, "{dtypes:?}");
+        }
+    }
+
+    #[test]
+    fn a_grid_discards_the_bounds_of_cells_only_together() {
+        let mut rel = riders();
+        for c in rel.coords.iter_mut() {
+            match &*c.name {
+                "rider" => c.name = Arc::from("x_start"),
+                "_private" => c.name = Arc::from("x_stop"),
+                _ => {}
+            }
+        }
+        let seen = |rel: &Relation, regridded| -> Vec<String> {
+            let placed = Placed { regridded, ..WHOLE };
+            let outputs = [(Some(Arc::from("x,z")), vec![fed(0)])];
+            let mode = (false, Conflict::Raise);
+            let (mut held, _) = aux(rel, &outputs, "x", &HashSet::new(), mode, &[placed]);
+            let names = held.remove(0).into_iter().map(|h| h.name.to_string());
+            names.collect()
+        };
+        assert_eq!(seen(&rel, false), ["x_start", "x_stop"]);
+        assert!(seen(&rel, true).is_empty());
+        rel.coords.retain(|c| &*c.name != "x_stop");
+        assert_eq!(seen(&rel, true), ["x_start"]);
     }
 
     fn riders() -> Relation {
@@ -580,7 +644,7 @@ mod tests {
             "x",
             &HashSet::new(),
             (false, Conflict::Raise),
-            None,
+            &[WHOLE; 2],
         );
         assert!(refused.is_none());
         assert_eq!(held.len(), 2);
@@ -639,7 +703,7 @@ mod tests {
     ) -> Vec<Held> {
         let outputs = [(Some(Arc::from("x,z")), members)];
         let trimmed = trimmed.iter().map(|s| String::from(*s)).collect();
-        let (mut held, refused) = aux(rel, &outputs, dim, &trimmed, mode, None);
+        let (mut held, refused) = aux(rel, &outputs, dim, &trimmed, mode, &[WHOLE]);
         assert!(refused.is_none());
         held.pop().unwrap()
     }

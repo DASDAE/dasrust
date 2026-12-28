@@ -127,12 +127,16 @@ pub struct Member {
 
 /// What a chunk plan says of a member (`_describe_pieces`): why it starts
 /// where it does, how far its stretch's grid moved its labels at most, in
-/// steps, and how many of its samples an earlier row's overlap dropped.
+/// steps, how many of its samples an earlier row's overlap dropped, and how
+/// many it holds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Record {
     pub reason: Reason,
     pub shift: f64,
     pub dropped: i64,
+    /// How many positions of its output's slice of the grid it holds
+    /// samples at.
+    pub held: i64,
 }
 
 /// Why a member starts where it does: where its row's kept samples do, as
@@ -212,7 +216,51 @@ pub struct Plan {
     pub fill: bool,
 }
 
+/// How an output's samples lie on the grid its labels are set to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placed {
+    /// The positions its members hold samples at, and those it has: a fill
+    /// gives the others its value.
+    pub held: i64,
+    pub size: i64,
+    /// Its labels are set anew, which discards the bounds of its cells.
+    pub regridded: bool,
+}
+
 impl Plan {
+    /// How each output's samples lie on its grid, its `members` as `grouped`
+    /// gives them. One without a grid keeps its labels as recorded, so nothing
+    /// is filled there; a fill's output of one recorded sample, cut from a
+    /// longer stretch, loads as it was.
+    pub fn placed(&self, members: &[Vec<&Member>]) -> Vec<Placed> {
+        let placed = |(o, members): (&Output, &Vec<&Member>)| {
+            let (size, count) = match &o.stretch {
+                Some(Stretch::Exact { grid, size, .. }) => (*size, grid.count),
+                Some(Stretch::Float { grid, size, .. }) => (*size, grid.count),
+                Some(Stretch::Labels) | None => {
+                    return Placed {
+                        held: 1,
+                        size: 1,
+                        regridded: false,
+                    };
+                }
+            };
+            let held = match self.fill {
+                true => (members.iter().filter_map(|m| m.record))
+                    .map(|r| r.held)
+                    .sum(),
+                false => size,
+            };
+            let kept = self.fill && held > 0 && size == 1 && count > 1;
+            Placed {
+                held,
+                size,
+                regridded: !kept,
+            }
+        };
+        self.outputs.iter().zip(members).map(placed).collect()
+    }
+
     /// The plan with each output's consecutive members cut from one row's
     /// runs read as one member spanning them (`coalesce_runs`).
     pub fn coalesced(mut self) -> Plan {
@@ -222,6 +270,9 @@ impl Plan {
                 Some(last) if last.output == m.output && last.row == m.row => {
                     last.lo = super::concat::min_bound(&last.lo, &m.lo);
                     last.hi = super::concat::max_bound(&last.hi, &m.hi);
+                    if let (Some(all), Some(more)) = (&mut last.record, &m.record) {
+                        all.held += more.held;
+                    }
                 }
                 _ => out.push(m),
             }
@@ -308,5 +359,72 @@ pub(crate) mod tests {
         assert_eq!(rows(&plan.members_by_output()), [vec![1], vec![0, 2]]);
         let borrowed: Vec<usize> = plan.grouped()[1].iter().map(|m| m.row).collect();
         assert_eq!(borrowed, [0, 2]);
+    }
+    fn recorded(output: i64, row: usize, held: i64) -> Member {
+        let record = Record {
+            reason: Reason::Window,
+            shift: 0.0,
+            dropped: 0,
+            held,
+        };
+        Member {
+            record: Some(record),
+            ..member(output, row)
+        }
+    }
+
+    #[test]
+    fn a_fill_counts_what_its_members_hold() {
+        let grid = Linspace {
+            origin: 0.0,
+            step: 1.0,
+            count: 9,
+        };
+        let slice = |first, size| {
+            Some(Stretch::Float {
+                grid,
+                first,
+                size,
+                dtype: Arc::from("float64"),
+            })
+        };
+        let stretches = [slice(0, 6), slice(6, 1), slice(7, 1), Some(Stretch::Labels)];
+        let outputs = stretches
+            .into_iter()
+            .enumerate()
+            .map(|(i, stretch)| Output {
+                stretch,
+                ..output(i as i64, 0)
+            });
+        // two segments of row 0 on either side of a missing sample
+        let members = vec![
+            recorded(0, 0, 2),
+            recorded(0, 0, 3),
+            recorded(1, 0, 1),
+            recorded(2, 0, 0),
+            recorded(3, 1, 0),
+        ];
+        let plan = Plan {
+            outputs: outputs.collect(),
+            members,
+            fill: true,
+            ..Default::default()
+        }
+        .coalesced();
+        assert_eq!(plan.members.len(), 4);
+        let seen = |plan: &Plan| -> Vec<(i64, i64, bool)> {
+            let placed = plan.placed(&plan.grouped());
+            let each = placed.iter().map(|p| (p.held, p.size, p.regridded));
+            each.collect()
+        };
+        let kept = (1, 1, false);
+        assert_eq!(seen(&plan), [(5, 6, true), kept, (0, 1, true), kept]);
+        // a merge has no sample its members lack
+        let plan = Plan {
+            fill: false,
+            ..plan
+        };
+        let whole = (1, 1, true);
+        assert_eq!(seen(&plan), [(6, 6, true), whole, whole, kept]);
     }
 }

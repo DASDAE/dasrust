@@ -687,23 +687,6 @@ class TestPlanAccidents:
         assert patch.get_coord("time") == want.get_coord("time")
         np.testing.assert_array_equal(patch.data, want.data)
 
-    def test_fill_over_kinds(self):
-        """A view of a fill over numbers and durations (spool chain 856):
-        dascore's raises as it loads, dasrust's loads.
-        """
-        case, steps = spool_chain(856)
-
-        def viewed(dc):
-            spool = build_spool(dc, case, None)
-            rng = np.random.default_rng(3)
-            for step in steps[:4]:
-                spool, _ = _step(dc, spool, step, rng, None)
-            return [p.shape for p in spool]
-
-        with pytest.raises(TypeError, match="NaTType"):
-            viewed(dascore)
-        assert viewed(dasrust)
-
     @pytest.mark.parametrize("verb", ["cut", "select"])
     def test_windows_after_positions_of_a_fill(self, verb):
         """Eight of ten filled samples: windows of all leave dascore six."""
@@ -1365,20 +1348,6 @@ class TestPlanContents:
             return spool.get_contents(), list(spool)
 
         both(holed)
-
-    @pytest.mark.parametrize("riders", [float, str])
-    def test_a_patch_of_one_sample_of_a_fill(self, riders):
-        """Dascore states a rider of one sample as unknown, or not at all."""
-
-        def lows(dc):
-            coords = {"x": np.array([4.0]), "r": ("x", np.array([3]).astype(riders))}
-            spool = dc.spool([dc.Patch(np.zeros(1), coords=coords, dims=("x",))])
-            filled = spool.fill_gaps(x=None)
-            assert "r" in filled[0].coords.coord_map
-            return filled.get_contents().get("r_min", pd.Series(dtype=object)).tolist()
-
-        assert lows(dasrust) == [riders(3)]
-        assert pd.isnull(lows(dascore)).all()
 
     @pytest.mark.parametrize("dtype", ["float32", "float64"])
     def test_a_cut_of_float32_labels(self, dtype):

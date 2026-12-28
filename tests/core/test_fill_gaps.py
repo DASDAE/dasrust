@@ -5,10 +5,12 @@ and `select` with explicit windows, each compared with dascore at the pin.
 
 import pickle
 import shutil
+import warnings
 
 import dascore
 import numpy as np
 import pytest
+from dascore.exceptions import InvalidSpoolQueryError
 
 import dasrust
 from boundary import both
@@ -303,3 +305,194 @@ class TestReviewMv2:
             return _seen(dc.spool([patch]).fill_gaps("time"))
 
         both(run)
+
+
+START = np.datetime64("2024-01-01", "ns")
+
+
+def _line(dc, x, **on_x):
+    """A patch along x, its data counting its samples."""
+    coords = {"x": np.asarray(x)} | {k: ("x", np.asarray(v)) for k, v in on_x.items()}
+    return dc.Patch(np.arange(float(len(x))), coords=coords, dims=("x",))
+
+
+def _held(dc, patches, where, root):
+    """A spool of the patches, in memory or of their files."""
+    if where == "memory":
+        return dc.spool(patches)
+    folder = root / dc.__name__
+    folder.mkdir()
+    for k, patch in enumerate(patches):
+        dc.write(patch, folder / f"{k}.h5", "DASDAE")
+    return dc.spool(folder).update(progress=None)
+
+
+def _data(spool):
+    """The samples of each patch that holds some."""
+    return [p.data.tolist() for p in spool if p.size]
+
+
+@pytest.mark.parametrize("where", ["memory", "files"])
+class TestSelectionBesideAFill:
+    """A selection by a coordinate along the filled dimension keeps the samples
+    it keeps of the loaded patches (DASDAE/dascore#2035).
+    """
+
+    def _check(self, spools, root, where, asked, fill=None):
+        """The samples a selection of the filled spool keeps, in both."""
+
+        def run(dc):
+            filled = _held(dc, spools(dc), where, root).fill_gaps(x=fill)
+            found = filled.select(**asked)
+            assert _data(found) == _data(dc.spool(list(filled)).select(**asked))
+            return _data(found)
+
+        return both(run).value
+
+    @pytest.mark.parametrize("kind", [int, float])
+    @pytest.mark.parametrize("fall", [False, True])
+    def test_times_rounded_to_nanoseconds(self, where, kind, fall, tmp_path):
+        """The times of 1024 Hz, uneven once rounded, lose no sample."""
+        k = np.arange(16)
+        x = START + np.round(k * 1e9 / 1024).astype("m8[ns]")
+        x = x[::-1] if fall else x
+        make = lambda dc: [_line(dc, x, good=k.astype(kind))]  # noqa
+        assert self._check(make, tmp_path, where, {"good": (3, 9)}) == [
+            [3, 4, 5, 6, 7, 8, 9]
+        ]
+
+    @pytest.mark.parametrize("kind", [int, float])
+    def test_a_patch_with_a_hole(self, where, kind, tmp_path):
+        """A patch whose labels state no step has nothing filled."""
+        x = np.r_[0:5, 8:12].astype(float)
+        make = lambda dc: [_line(dc, x, good=(x % 2).astype(kind))]  # noqa
+        assert self._check(make, tmp_path, where, {"good": (1, 1)}) == [[1, 3, 6, 8]]
+
+    @pytest.mark.parametrize("flag", [3, 3.0, "a"])
+    def test_a_single_sample(self, where, flag, tmp_path):
+        """A patch of one sample is found by its flag."""
+        make = lambda dc: [_line(dc, [4.0], good=[flag])]  # noqa
+        asked = {"good": flag if flag == "a" else (3, 3)}
+        assert self._check(make, tmp_path, where, asked) == [[0]]
+
+    @pytest.mark.parametrize("first", [0, 20])
+    def test_a_range_to_a_single_time(self, where, first, tmp_path):
+        """A range of times keeps a patch of one sample, which has no step."""
+
+        def make(dc):
+            second = np.timedelta64(1, "s")
+            return [_line(dc, START + k * second) for k in (np.arange(8), np.r_[23])]
+
+        asked = {"x": (START + np.timedelta64(first, "s"), None)}
+        found = self._check(make, tmp_path, where, asked, fill=4)
+        assert found == ([[0, 1, 2, 3, 4, 5, 6, 7]] if first == 0 else []) + [[0]]
+
+    def test_over_a_filled_gap(self, where, tmp_path):
+        """A range over a filled gap keeps what was recorded, not the fill."""
+
+        def make(dc):
+            parts = np.arange(3.0), np.arange(5.0, 8.0)
+            return [_line(dc, x, depth=2 * x) for x in parts]
+
+        assert self._check(make, tmp_path, where, {"depth": (2, 12)}) == [[1, 2, 0, 1]]
+
+    def test_whole_numbers_beside_floats(self, where, tmp_path):
+        """A flag of whole numbers that joins to floats outlives a fill."""
+
+        def make(dc):
+            flags = np.array([1, 0, 1]), np.array([1.0, 0.0, 1.0])
+            return [
+                _line(dc, x + np.arange(3.0), good=g) for x, g in zip((0, 5), flags)
+            ]
+
+        assert self._check(make, tmp_path, where, {"good": (1, 1)}) == [[0, 2, 0, 2]]
+
+    def test_whole_numbers_over_a_gap(self, where, tmp_path):
+        """A flag of whole numbers holds no NaN, so a filled gap drops it."""
+
+        def run(dc):
+            parts = np.arange(3.0), np.arange(5.0, 8.0)
+            patches = [_line(dc, x, good=np.ones(3, int)) for x in parts]
+            filled = _held(dc, patches, where, tmp_path).fill_gaps(x=None)
+            assert "good" not in filled[0].coords.coord_map
+            return filled.select(good=(1, 1))
+
+        assert isinstance(both(run).error, InvalidSpoolQueryError)
+
+    def test_a_fractional_rate(self, where, tmp_path):
+        """Every sample of 44100 Hz counts, though its step is rounded."""
+
+        def make(dc):
+            x = dc.get_coord(start=START, step=(1, 44100), shape=(4410,))
+            coords = {"x": x, "good": ("x", np.arange(4410))}
+            return [dc.Patch(np.arange(4410.0), coords=coords, dims=("x",))]
+
+        found = self._check(make, tmp_path, where, {"good": (4000, 4002)})
+        assert found == [[4000, 4001, 4002]]
+
+
+CELLED = {
+    "joined": lambda s: s.chunk(x=None),
+    "filled": lambda s: s.fill_gaps(x=None),
+    "windows": lambda s: s.chunk(x=2),
+    "one_each": lambda s: s.fill_gaps(x=None).chunk(x=1),
+    "again": lambda s: s.chunk(x=None).select(x=(0, 2)).chunk(x=None),
+}
+
+
+class TestCellBounds:
+    """The contents state `x_start` and `x_stop`, the bounds of cells, where
+    the patches hold them (DASDAE/dascore#2041).
+    """
+
+    @staticmethod
+    def _cells(dc, start, kind=float):
+        """A patch of three cells, each a half either way of its label."""
+        x = np.arange(start, start + 3).astype(kind)
+        return _line(dc, x, x_start=x - 0.5, x_stop=x + 0.5)
+
+    @staticmethod
+    def _stated(spool):
+        """Whether each patch holds the bounds, as its contents state."""
+        held = ["x_start" in p.coords.coord_map for p in spool]
+        contents = spool.get_contents()
+        for name in ("x_start_min", "x_stop_max"):
+            column = contents[name].notna().tolist() if name in contents else None
+            assert (column or [False] * len(held)) == held
+        return held
+
+    @pytest.mark.parametrize("where", ["memory", "files"])
+    @pytest.mark.parametrize("kind", [int, float])
+    @pytest.mark.parametrize("starts", [(0, 3), (0, 5), (0, 3, 9), (0,)])
+    @pytest.mark.parametrize("make", CELLED)
+    def test_stated_where_held(self, make, starts, kind, where, tmp_path):
+        """A selection by them finds the loaded patches' samples or is refused."""
+
+        def run(dc):
+            patches = [self._cells(dc, x, kind) for x in starts]
+            spool = CELLED[make](_held(dc, patches, where, tmp_path))
+            held = self._stated(spool)
+            if any(held):
+                found = _data(spool.select(x_start=(0, 4)))
+                assert found == _data(dc.spool(list(spool)).select(x_start=(0, 4)))
+                return held, found
+            with pytest.raises(InvalidSpoolQueryError, match="x_start"):
+                spool.select(x_start=(0, 4))
+            return held
+
+        assert both(run).error is None
+
+    def test_labels_kept_by_a_tolerance(self):
+        """Uneven patches a tolerance joins keep their labels and cells."""
+
+        def run(dc):
+            patches = [
+                _line(dc, x, x_start=x - 0.5, x_stop=x + 0.5)
+                for x in (np.array([0, 1.2, 2.1, 3.4]), np.array([5.0, 6.3, 7.1]))
+            ]
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                joined = dc.spool(patches).chunk(x=None, tolerance=3)
+            return joined.get_contents(), "x_start" in joined[0].coords.coord_map
+
+        assert both(run).error is None

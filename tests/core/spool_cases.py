@@ -749,6 +749,16 @@ def _by_durations(ran) -> bool:
     return any(isinstance(x, np.timedelta64) for x in ends)
 
 
+def _count_accident(ran, step) -> bool:
+    """
+    Whether a step takes positions after a range in units, under which dascore
+    counts rows without units until the spool is read (docs/deviations.md).
+    """
+    ranges = [x for s in ran if s[0] == "select" for x in s[1].values()]
+    ends = [x for r in ranges if isinstance(r, tuple) for x in r]
+    return step[0] == "index" and any(hasattr(x, "units") for x in ends)
+
+
 def _emptied_durations(ran, spool) -> bool:
     """Whether a spool is one of those which dascore fails to show."""
     if isinstance(spool, dascore.Patch) or not _by_durations(ran):
@@ -772,6 +782,7 @@ def run_spool_chain(dc, case, steps, root=None):
             or _lazy_accident(done, step)
             or _fill_accident(case, done, step)
             or _windows_accident(case, ran, step)
+            or _count_accident(ran, step)
             # looks for the patches to leave out, which may be none
             or (step[0] == "unselect" and _by_durations(ran))
         ):

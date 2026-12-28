@@ -54,10 +54,12 @@ def _spool(dc, kind, root=None):
 def _plan(plan):
     """
     What a plan states: its frames, dimension, value and parameters; of
-    dascore's outputs, the public columns (docs/deviations.md).
+    dascore's outputs, the public columns, and of its members those dasrust
+    holds too (docs/deviations.md).
     """
     outputs = plan.outputs[[x for x in plan.outputs if not x.startswith("_")]]
-    members = plan.members.drop(columns=f"_{plan.dim}_source_envelope", errors="ignore")
+    private = [f"_{plan.dim}_source_envelope", "_held"]
+    members = plan.members.drop(columns=private, errors="ignore")
     return outputs, members, plan.dim, plan.value, plan.params
 
 
@@ -334,6 +336,8 @@ class TestEdges:
         theirs, ours = (list(x.outputs) for x in plans)
         assert [x for x in theirs if not x.startswith("_")] == ours
         assert {"_time_stretch", "_dtype"} <= set(theirs)
+        theirs, ours = (set(x.members) for x in plans)
+        assert theirs - ours == {"_held"} and ours <= theirs
 
     def test_snap_coords_warns(self):
         """snap_coords is ignored, with a warning."""

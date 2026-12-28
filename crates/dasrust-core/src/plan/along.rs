@@ -323,10 +323,13 @@ fn originate(
             Origin::Unplaced => read.source_lo[i] = None,
             Origin::Label(b, grid) => {
                 read.source_lo[i] = labelled(b);
-                // the row's own grid counts from its source's first label
-                let stride = |g: &Terms| (g.num, g.den);
-                if grid.as_ref().map(stride) == read.grid[i].as_ref().map(stride) {
-                    read.grid[i] = *grid;
+                // the row's own grid counts from its source's first label; one
+                // of whole ticks states no terms
+                let (den, phase) = grid.map_or((1, 0), |g| (g.den, g.first_phase()));
+                if let Some(own) = &mut read.grid[i]
+                    && own.den % den == 0
+                {
+                    own.start_at(phase * (own.den / den));
                 }
             }
             // only numbers are spelled per unit

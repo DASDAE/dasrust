@@ -994,6 +994,39 @@ class TestPlanAccidents:
         assert found(dasrust) == list(range(4, 30))
         assert found(dascore) == [k for k in range(4, 30) if k % 3]
 
+    @pytest.mark.parametrize(
+        "plan", [{"time": None}, {"time": 0.04, "keep_partial": True}]
+    )
+    @pytest.mark.parametrize("files", [False, True])
+    def test_a_fill_of_every_nth_sample(self, files, plan, tmp_path):
+        """
+        A fill keeps every sample a rider left, on its label; dascore's loses
+        some where they start at another part of a nanosecond than the patch.
+        """
+        time = (
+            np.datetime64("2024-01-01", "ns") + (np.arange(1, 25) * 10**9 + 150) // 300
+        )
+        rider = np.arange(1, 25) % 2
+
+        def filled(dc):
+            coords = {"time": time, "r": ("time", rider)}
+            patch = dc.Patch(np.arange(1.0, 25), coords, ("time",))
+            spool = dc.spool(patch)
+            if files:
+                folder = tmp_path / dc.__name__
+                folder.mkdir()
+                dc.write(patch, folder / "0.h5", "DASDAE")
+                spool = dc.spool(folder).update()
+            left = spool.select(r=(0, 0)).chunk(**plan)
+            (patch,) = left.fill_gaps(time=None)
+            kept = ~np.isnan(patch.data)
+            return patch.get_array("time")[kept], patch.data[kept]
+
+        labels, data = filled(dasrust)
+        assert data.tolist() == list(range(2, 25, 2))
+        np.testing.assert_array_equal(labels, time[1::2])
+        assert len(filled(dascore)[1]) < 12
+
     def test_overlapping_windows_of_overlapping_windows(self):
         """
         Pieces whose labels round a step of half a tick: dascore counts them

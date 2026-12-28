@@ -45,7 +45,7 @@ pub fn unemptied<'a, 'py>(
     let s = s.get();
     let mut frames = Frames::new(over, s.residuals(py)?, Reads::new(py, s));
     let told = |n: &str| enveloped(py, s, n).map_err(host);
-    frames.unemptied(name, told).raised(py)?;
+    frames.unemptied(name, false, told).raised(py)?;
     if !name.is_empty() {
         frames.beside(name).raised(py)?;
     }

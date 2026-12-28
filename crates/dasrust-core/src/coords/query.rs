@@ -1,10 +1,8 @@
 //! Questions a coordinate answers: its range, sample counts, the next index
 //! of a value, and whether two coordinates are equal.
 
-use std::cmp::Ordering;
-use std::sync::Arc;
-
-use crate::coords::numeric::NumericCoord;
+use crate::coords::build::allowance;
+use crate::coords::numeric::{NumericCoord, promote_error};
 use crate::coords::run::Run;
 use crate::coords::select::{self, Bound};
 use crate::err;
@@ -445,9 +443,13 @@ fn values_equal(a: &Column, b: &Column) -> bool {
 fn all_close(a: &Column, b: &Column) -> bool {
     let n = a.len().min(b.len());
     // np.isclose refuses times, so they compare with ==, where NaT is
-    // unequal and no instant equals a duration or a number
+    // unequal, no instant equals a duration or a number, and a whole number
+    // is a duration of as many ticks, but for uint64's, which numpy compares
+    // with none
     if a.dtype().is_time() || b.dtype().is_time() {
-        if a.dtype().kind() != b.dtype().kind() {
+        let kinds = [a.dtype().kind(), b.dtype().kind()];
+        let dates = kinds.iter().filter(|x| **x == 'M').count();
+        if dates == 1 || DType::promote(&a.dtype(), &b.dtype()).is_none() {
             return n == 0;
         }
         return crate::pool::all(n, |i| a.get(i).num_eq(b.get(i)));
@@ -479,18 +481,19 @@ pub fn is_close(x: Num, y: Num) -> bool {
     (p - q).abs() <= 1e-8 + 1e-5 * q.abs()
 }
 
-/// `approx_equal`: shape, blanks by `==`, equal grid runs, else
-/// `all_close`, whose answer is a numpy bool (the second value says so).
-pub fn approx_equal(a: &Arc<NumericCoord>, b: &Arc<NumericCoord>) -> Result<(bool, bool)> {
-    if Arc::ptr_eq(a, b) {
-        return Ok((true, false));
+/// `approx_equal`: shape, blanks by `==`, equal grid runs, else labels
+/// `all_close` and, where one is a float, less than half a step apart; two
+/// whole numbers must be equal.
+pub fn approx_equal(a: &NumericCoord, b: &NumericCoord) -> Result<bool> {
+    if std::ptr::eq(a, b) {
+        return Ok(true);
     }
     if a.shape != b.shape {
-        return Ok((false, false));
+        return Ok(false);
     }
     match (a.is_blank(), b.is_blank()) {
-        (true, true) => return Ok((equal(a, b)?, false)),
-        (true, false) | (false, true) => return Ok((false, false)),
+        (true, true) => return equal(a, b),
+        (true, false) | (false, true) => return Ok(false),
         _ => {}
     }
     let grids = a.runs().iter().chain(b.runs()).all(Run::is_grid);
@@ -498,9 +501,142 @@ pub fn approx_equal(a: &Arc<NumericCoord>, b: &Arc<NumericCoord>) -> Result<(boo
         && a.runs_count() == b.runs_count()
         && a.runs().iter().zip(b.runs()).all(|(x, y)| same_run(x, y))
     {
-        return Ok((true, false));
+        return Ok(true);
     }
-    Ok((all_close(a.labels()?, b.labels()?), true))
+    let (la, lb) = (a.labels()?, b.labels()?);
+    if !all_close(la, lb) {
+        return Ok(false);
+    }
+    let kinds = [la.dtype(), lb.dtype()];
+    if kinds.iter().any(|x| !matches!(x.kind(), 'f' | 'i' | 'u')) {
+        return Ok(true);
+    }
+    let Some(width) = common_float(&kinds[0], &kinds[1]).filter(|_| kinds.iter().any(is_float))
+    else {
+        return Ok(la.array_equal(lb, false));
+    };
+    let (xs, ys) = (la.f64_values(), lb.f64_values());
+    let gaps = xs.iter().zip(ys.iter()).map(|(x, y)| gap(*x, *y, width));
+    let off = gaps.filter(|x| *x > 0.0).fold(0.0, f64::max);
+    if off == 0.0 {
+        return Ok(true);
+    }
+    let step = least_step(a, b)?;
+    Ok(if step > 0.0 {
+        off < in_width(step / 2.0, width)
+    } else {
+        off <= in_width(label_slack(a, b)?, width)
+    })
+}
+
+fn is_float(dtype: &DType) -> bool {
+    dtype.kind() == 'f'
+}
+
+/// The float type numpy computes with two dtypes in, one of them a float's.
+fn common_float(a: &DType, b: &DType) -> Option<FloatTy> {
+    match DType::promote(a, b)? {
+        DType::Float(width) => Some(width),
+        _ => None,
+    }
+}
+
+/// A float64 as a float type holds it.
+fn in_width(x: f64, width: FloatTy) -> f64 {
+    match width {
+        FloatTy::F32 => f64::from(x as f32),
+        FloatTy::F64 => x,
+    }
+}
+
+/// `|x - y|`, computed in a float type.
+fn gap(x: f64, y: f64, width: FloatTy) -> f64 {
+    in_width(in_width(x, width) - in_width(y, width), width).abs()
+}
+
+/// The least step of two coordinates, the least distance of two labels
+/// standing in for the step of one that has none; 0 for no such distance
+/// (`_least_step`).
+fn least_step(a: &NumericCoord, b: &NumericCoord) -> Result<f64> {
+    let mut least = f64::INFINITY;
+    let mut take = |x: f64| {
+        if x.abs() > 0.0 {
+            least = least.min(x.abs());
+        }
+    };
+    for coord in [a, b] {
+        if let Some(step) = coord.step {
+            take(step.as_f64());
+            continue;
+        }
+        let sorted = coord.labels()?.sorted();
+        if sorted.dtype() == DType::Bool {
+            // numpy's difference of False and True
+            let both = !sorted.is_empty() && !sorted.get(0).num_eq(sorted.get(sorted.len() - 1));
+            take(f64::from(both));
+            continue;
+        }
+        for k in 1..sorted.len() {
+            take((sorted.get(k) - sorted.get(k - 1))?.as_f64());
+        }
+    }
+    Ok(if least.is_finite() { least } else { 0.0 })
+}
+
+/// How far apart the float labels of two coordinates may be and be the
+/// same: twice the float allowance in the coarser type, and never more than
+/// half a step; 0 where neither holds floats (`_label_slack`).
+fn label_slack(a: &NumericCoord, b: &NumericCoord) -> Result<f64> {
+    let labels = [a.labels()?, b.labels()?];
+    let floats = labels.iter().filter_map(|x| match x.dtype() {
+        DType::Float(width) => Some(width),
+        _ => None,
+    });
+    let Some(coarser) = floats.min_by_key(|x| x.nmant()) else {
+        return Ok(0.0);
+    };
+    let mut largest = f64::NEG_INFINITY;
+    for column in labels {
+        for x in column.f64_values().iter().filter(|x| x.is_finite()) {
+            largest = largest.max(x.abs());
+        }
+    }
+    if largest < 0.0 {
+        return Ok(0.0);
+    }
+    let step = least_step(a, b)?;
+    let slack = 2.0 * allowance(largest, step, coarser);
+    Ok(if step > 0.0 {
+        slack.min(step / 2.0)
+    } else {
+        slack
+    })
+}
+
+/// Labels, each one that lies within the slack of one of the others' moved
+/// onto the nearest of them.
+fn onto_nearest(labels: &Column, others: &Column, slack: f64) -> Option<Column> {
+    let width = common_float(&labels.dtype(), &others.dtype())?;
+    let middle = match others.dtype() {
+        DType::Float(width) => width,
+        _ => FloatTy::F64,
+    };
+    let mut near = others.sorted().f64_values().into_owned();
+    near.retain(|x| !x.is_nan());
+    near.dedup();
+    let middles: Vec<f64> = (near.windows(2))
+        .map(|x| in_width(in_width(x[0] + x[1], middle) / 2.0, middle))
+        .collect();
+    let slack = in_width(slack, width);
+    let labels = labels.f64_values();
+    let moved = labels.iter().map(|&x| {
+        let k = middles.partition_point(|m| *m < x);
+        match near.get(k) {
+            Some(y) if gap(*y, x, width) < slack => *y,
+            _ => x,
+        }
+    });
+    Some(Column::floats(moved.collect(), width))
 }
 
 /// Where the labels two coordinates both hold sit in one of them, in the
@@ -513,15 +649,16 @@ pub enum Overlap {
 }
 
 /// `align_to(other)`: None where the coordinates are equal, or a blank's
-/// length broadcasts against the other's; else where the labels both hold
-/// sit in each (unordered labels with numpy's argsort).
+/// length broadcasts against the other's; else where the labels both hold,
+/// float ones to within their slack, sit in each (unordered labels with
+/// numpy's argsort).
 pub fn align(
     a: &NumericCoord,
     b: &NumericCoord,
     argsort: Option<&[i64]>,
     other_argsort: Option<&[i64]>,
 ) -> Result<Option<(Overlap, Overlap)>> {
-    if equal(a, b)? {
+    if equal(a, b)? && approx_equal(a, b)? {
         return Ok(None);
     }
     if a.ndim() != 1 {
@@ -538,10 +675,18 @@ pub fn align(
     if let Some(found) = grid_overlap(a, b) {
         return Ok(Some(found));
     }
-    a.labels()?.meets(b.labels()?)?;
-    let common = intersect(a.labels()?, b.labels()?);
-    let first = select::order_values(a, &common, argsort)?;
-    let second = select::order_values(b, &common, other_argsort)?;
+    let (la, lb) = (a.labels()?, b.labels()?);
+    let dtypes = [la.dtype(), lb.dtype()];
+    let dates = dtypes.iter().filter(|x| x.kind() == 'M').count();
+    if dates == 1 || DType::promote(&dtypes[0], &dtypes[1]).is_none() {
+        return Err(promote_error(&dtypes));
+    }
+    la.meets(lb)?;
+    let slack = label_slack(a, b)?;
+    let moved = (slack > 0.0).then(|| onto_nearest(la, lb, slack)).flatten();
+    let moved = moved.as_ref().unwrap_or(la);
+    let first = in_order(a, &moved.isin(lb), argsort)?;
+    let second = in_order(b, &lb.isin(moved), other_argsort)?;
     Ok(Some((
         Overlap::Positions(first),
         Overlap::Positions(second),
@@ -579,33 +724,33 @@ fn grid_overlap(a: &NumericCoord, b: &NumericCoord) -> Option<(Overlap, Overlap)
     Some((Overlap::Positions(first), Overlap::Positions(second)))
 }
 
-/// `np.intersect1d(a, b)`: the sorted unique values both hold.
-fn intersect(a: &Column, b: &Column) -> Column {
-    let dtype = DType::promote(&a.dtype(), &b.dtype()).unwrap_or(DType::F64);
-    let sort = |c: &Column| {
-        let mut v: Vec<Num> = c
-            .nums()
-            .filter(|x| !x.is_null())
-            .map(|x| x.cast(dtype.num_ty().unwrap_or(NumTy::F64)))
-            .collect();
-        v.sort_by(|x, y| x.compare(*y).unwrap_or(Ordering::Equal));
-        v.dedup_by(|x, y| x.num_eq(*y));
-        v
-    };
-    let (left, right) = (sort(a), sort(b));
-    let common: Vec<Num> = left
-        .into_iter()
-        .filter(|x| {
-            right
-                .binary_search_by(|y| y.compare(*x).unwrap_or(Ordering::Equal))
-                .is_ok()
-        })
-        .collect();
-    Column::from_nums(&dtype, common).expect("numeric")
+/// Where the marked labels sit, in rising order, repeated ones as they come;
+/// each label is marked wherever it is.
+fn in_order(coord: &NumericCoord, marks: &[bool], argsort: Option<&[i64]>) -> Result<Vec<i64>> {
+    let marked = (0..marks.len() as i64).filter(|k| marks[*k as usize]);
+    if coord.sorted()? {
+        return Ok(marked.collect());
+    }
+    if coord.reverse_sorted()? {
+        let labels = coord.labels()?;
+        let label = |k: &i64| labels.get(*k as usize);
+        let mut at: Vec<i64> = marked.rev().collect();
+        for repeated in at.chunk_by_mut(|i, j| label(i).num_eq(label(j))) {
+            repeated.reverse();
+        }
+        return Ok(at);
+    }
+    // unordered: numpy's own argsort, from the edge
+    let argsort =
+        argsort.ok_or_else(|| Error::assertion("an unordered order needs numpy's argsort"))?;
+    let marked = argsort.iter().filter(|k| marks[**k as usize]);
+    Ok(marked.copied().collect())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::coords::exact_grid::ExactGrid;
     use crate::values::CoordDType;
@@ -669,13 +814,9 @@ mod tests {
     }
 
     #[test]
-    fn equal_grids_are_equal_as_a_python_bool() {
-        // approx_equal of two equal grids answers before all_close does
+    fn equal_grids_are_approximately_equal() {
         let (a, b) = (grid(0, 3, 2, 1, 5), grid(0, 3, 2, 1, 5));
-        assert_eq!(
-            approx_equal(&Arc::new(a), &Arc::new(b)).unwrap(),
-            (true, false)
-        );
+        assert!(approx_equal(&a, &b).unwrap());
     }
 
     #[test]
@@ -703,10 +844,10 @@ mod tests {
             let num = (1 + draw(4 * den)) * if draw(4) == 0 { -1 } else { 1 };
             let a = grid(draw(40) - 20, num, den, draw(den), 1 + draw(30) as i64);
             let b = grid(draw(40) - 20, num, den, draw(den), 1 + draw(30) as i64);
-            let common = intersect(a.labels().unwrap(), b.labels().unwrap());
+            let (la, lb) = (a.labels().unwrap(), b.labels().unwrap());
             let want = (
-                select::order_values(&a, &common, None).unwrap(),
-                select::order_values(&b, &common, None).unwrap(),
+                in_order(&a, &la.isin(lb), None).unwrap(),
+                in_order(&b, &lb.isin(la), None).unwrap(),
             );
             if let Some((p, q)) = grid_overlap(&a, &b) {
                 fast += 1;

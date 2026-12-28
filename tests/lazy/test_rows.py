@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from dascore.exceptions import PatchError
 from dascore.extensions import LazyBackend, Recipe, reading_onto
+from dascore.warnings import DASCoreWarning
 
 import dasrust
 from boundary import assert_same, both, run
@@ -146,7 +147,8 @@ class TestRowsChanged:
     def test_a_file_indexed_again(self, folder):
         """A file rewritten and indexed again is a new row."""
         patch = _merged(folder)
-        path = _write(folder, 3, scale=2)
+        with pytest.warns(DASCoreWarning, match="Replaced another patch"):
+            path = _write(folder, 3, scale=2)
         later = os.stat(path).st_mtime_ns + 10**9
         os.utime(path, ns=(later, later))
         dasrust.spool(folder).update(progress=None)
@@ -174,7 +176,8 @@ class TestRowsChanged:
             spool = dc.spool(folder).update(progress=None)
             with reading_onto(LazyBackend()):
                 (patch,) = spool.chunk(time=None)
-            path = _write(folder, 5, scale=3)
+            with pytest.warns(DASCoreWarning, match="Replaced another patch"):
+                path = _write(folder, 5, scale=3)
             later = os.stat(path).st_mtime_ns + 10**9
             os.utime(path, ns=(later, later))
             return np.asarray(patch.data)

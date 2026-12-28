@@ -783,18 +783,20 @@ class TestDeviations:
     @pytest.mark.parametrize("patches", [[], [dasrust.get_example_patch()]])
     def test_an_empty_spool_selects_as_an_empty_spool(self, patches):
         """A spool of no patches, or a merge of what a selection left none
-        of, holds no names, and dascore refuses each asked of it
-        (DASDAE/dascore#1862); the Rust API gives an empty spool.
+        of, takes any name in both (DASDAE/dascore#1999); one that a selection
+        emptied, and a group by any name, only in the Rust API.
         """
         none = [({"tag": "none"}, False)] if patches else []
         python = dasrust.spool(patches)
         python = (python.select(tag="none") if patches else python).chunk(time=None)
         refused = dasrust.exceptions.InvalidSpoolQueryError
         asked = {"time": (START, None)}
-        with pytest.raises(refused):
-            python.select(**asked)
-        with pytest.raises(refused):
-            python.select(time=(0, 2), samples=True)
+        assert len(python.select(**asked)) == 0
+        assert len(python.select(time=(0, 2), samples=True)) == 0
+        if patches:
+            with pytest.raises(refused):
+                dasrust.spool(patches).select(tag="none").select(nope=1)
+            assert RUST.spool(patches, [*none, ({"nope": (0, 1)}, False)])[0] == 0
         with pytest.raises(refused):
             python.chunk(time=None, group="tag")
         for step in [
@@ -817,14 +819,32 @@ class TestDeviations:
     @pytest.mark.parametrize("items", [["0", "1"], [0, 1], [], ["0"], [0, 1, 2]])
     def test_items_on_a_coordinate_are_no_range(self, items):
         """A list on a coordinate of no text is its range's ends to dascore,
-        which takes two and refuses others; the Rust API refuses it as both
-        refuse a set.
+        which takes two numbers and refuses others; the Rust API refuses it as
+        both refuse a set.
         """
         python = _python(_traces(0), [({"channel": items}, False)])
-        assert (python.error is None) == (len(items) == 2)
+        assert (python.error is None) == (items == [0, 1])
         said = re.escape(f"does not select along 'channel' by {items}. Numbers, times")
         with pytest.raises(dasrust.exceptions.InvalidSpoolQueryError, match=said):
             RUST.spool(_traces(0), [({"channel": items}, False)])
+
+    @pytest.mark.parametrize(
+        "ends", [(0, 2), (None, 2.5), (np.datetime64(1, "ns"), None)]
+    )
+    def test_no_range_on_text(self, ends):
+        """A range on a coordinate every patch holds as text is refused at
+        select, as dasrust and dascore refuse it.
+        """
+        texts = {"s": np.array(["AX", "B", "AY"])}
+        patches = [
+            dasrust.Patch(np.arange(3.0), coords, ("s",))
+            for coords in (texts, {"s": np.arange(3.0)})
+        ]
+        _assert_spool(patches[:1], {"s": ends}, message=False)
+        with pytest.raises(dasrust.exceptions.InvalidSpoolQueryError):
+            RUST.spool(patches[:1], [({"s": ends}, False)])
+        if ends[0] == 0:
+            _assert_spool(patches, {"s": ends})
 
     def test_numbers_select_times_no_member_left_holds(self):
         """The refusal is judged on the members a selection kept: where none
@@ -881,9 +901,9 @@ class TestDeviations:
             ({"source_id": "FDSN:*_S01*"}, True),
             ({"component": "BHZ"}, True),
             ({"component": ["BHZ", "HHZ"]}, True),
-            ({"component": {"BHZ", "HH*"}}, False),
-            ({"location": ["0?", "1*"]}, False),
-            ({"location": ["00", "1?", "x"]}, False),
+            ({"component": {"BHZ", "HH*"}}, True),
+            ({"location": ["0?", "1*"]}, True),
+            ({"location": ["00", "1?", "x"]}, True),
             ({"source_id": "FDSN:*_S0[!1]*"}, False),
             ({"location": ""}, True),
             ({"source_id": "FDSN:??_S0[^1]*", "component": "?HZ"}, True),
@@ -894,8 +914,7 @@ class TestDeviations:
         """Text on a text coordinate keeps the members holding a label it
         matches (dascore#1833), as `fnmatch` reads it, and a later
         selection narrows them. dascore keeps the same but for its other
-        reading of patterns: it refuses a set, and takes the items of a
-        list as they are. The traces' network and station are attrs too,
+        reading of `[!...]`. The traces' network and station are attrs too,
         which a name selects first.
         """
         patches = _traces(0, count=40)
@@ -973,9 +992,10 @@ class TestDeviations:
     @pytest.mark.parametrize(
         ("query", "kept"),
         [
-            ({"AB01", "CD*"}, ["AB01"]),
-            (["AB01", "CD*"], ["AB01"]),
-            (["A?0[!1]", 7], []),
+            ({"AB01", "CD*"}, ["AB01", "CD01"]),
+            (["AB01", "CD*"], ["AB01", "CD01"]),
+            (np.array(["AB0?", "x"]), ["AB01", "AB02"]),
+            (["A?0[!1]", 7], ["AB01"]),
             ("AB0[!1]", ["AB01"]),
             ("AB0[^1]", ["AB02"]),
         ],
@@ -983,8 +1003,7 @@ class TestDeviations:
     def test_attr_text_follows_one_glob_rule(self, query, kept):
         """A string is a Unix-style pattern and a set or list matches where
         any of its patterns does (dascore#1833), as `fnmatch` reads them;
-        dascore keeps `kept`, a list's items as text and `[!...]` as a set
-        holding `!`.
+        dascore keeps `kept`, `[!...]` being a set holding `!`.
         """
         stations = ["AB01", "AB02", "CD01"]
         patches = [

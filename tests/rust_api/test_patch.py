@@ -14,7 +14,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from dascore.exceptions import CoordError
 from dascore.utils.downloader import fetch
 
 import dasrust
@@ -99,11 +98,11 @@ OWN_WORDS = {
     "Filter not stable due to": "The filter is not stable",
     "requires at least one filter limit": "pass_filter needs a limit",
     "Low filter param must be": "The low limit of a filter, .*, must be below",
-    "filter critical frequencies must be": "must lie between 0 and .*, half the",
     "w0 should be such that": "must lie above 0 and no higher than half",
     "possible filter bounds are": "must lie between 0 and .*, half the sampling",
     "possible filter values are": "must lie between 0, left out, and .*, half the",
     "division by zero": "must not be 0|would leave no sample|^division by zero$",
+    "a sampling period or number of samples must be": "would leave no sample",
     "invalid number of data points": "takes a positive number of samples",
     "Cannot use units on dimension  because": "Cannot use units on dimension .+ bec",
     "to_units are not specified": "and these have none. Give a plain number",
@@ -376,6 +375,25 @@ class TestSelectText:
         for query in ["SEP", ["B01", "ANMO"], "A*", "nope", "[S]?P", (None, None)]:
             _assert_same(*_both(_selected({"station": query}), patch))
 
+    @pytest.mark.parametrize(
+        "query",
+        [
+            ["AB*"],
+            ["AB01", "CD*"],
+            ["AB0[^1]", "nope", "A?"],
+            np.array(["AB0?", "A*"]),
+            ["A*"],
+            "A[*]",
+        ],
+    )
+    def test_patterns_among_labels(self, query):
+        """An item selects the labels it equals, and those it matches."""
+        labels = ["AB01", "AB02", "CD01", "A*", "A?", "AB01"]
+        patch = dasrust.Patch(
+            data=np.arange(6.0), coords={"station": labels}, dims=("station",)
+        )
+        _assert_same(*_both(_selected({"station": query}), patch))
+
 
 class TestSelectBySample:
     """Samples, as `select(samples=True)` reads them."""
@@ -477,8 +495,10 @@ class TestSelectByArray:
             if python.error is not None:
                 _assert_words(rust.error, python.error)
 
-    def test_text_is_no_pattern(self):
-        """Labels that a patch gives select themselves alone."""
+    def test_text_is_a_pattern_too(self):
+        """Labels that a patch gives select themselves, and what they match
+        as patterns.
+        """
         patch = dasrust.Patch(
             data=np.arange(4.0),
             coords={"channel": ["A*", "AB", "A[1]", "A1"]},
@@ -487,7 +507,7 @@ class TestSelectByArray:
         labels = np.array(["A*", "A[1]"])
         rust, python = _both(_selected({"channel": labels}), patch)
         _assert_same(rust, python)
-        assert rust.value["data"].tolist() == [0.0, 2.0]
+        assert rust.value["data"].tolist() == [0.0, 1.0, 2.0, 3.0]
 
     @pytest.mark.parametrize("name", ["channel", "station", "time"])
     @pytest.mark.parametrize("dtype", ["f8", "i8", "U1", "M8[ns]", "m8[ns]"])
@@ -793,22 +813,16 @@ class TestDeviations:
     @pytest.mark.parametrize(
         ("query", "kept"),
         [
-            ({"AB01"}, None),
-            (frozenset({"AB02", "nope"}), None),
-            (["AB*"], 0),
-            (["AB01", "CD*"], [0, 3]),
-            (["AB0[^1]"], 0),
             ("AB0[!1]", [0, 3]),
             ("[!A]*", [0, 1, 3]),
+            (["CD*", "AB0[!1]"], [0, 2, 3]),
+            (np.array(["AB0[!1]"]), [0, 3]),
         ],
     )
     def test_text_follows_one_glob_rule(self, query, kept):
-        """A string is a Unix-style pattern and a set or list matches where
-        any of its patterns does (dascore#1833), as `fnmatch` reads them,
-        `[^...]` as `[!...]`.
-        dascore keeps `kept`: it refuses a set (None), takes a list's items
-        as text, so keeps no label by patterns, and reads `[!...]` as a set
-        holding `!`.
+        """A pattern is Unix-style, as `fnmatch` reads it: `[!...]` is one
+        character outside the set, as `[^...]` is. dascore keeps `kept`,
+        reading it as a set holding `!`, so the ids differ too.
         """
         stations = ["AB01", "AB02", "CD01", "AB01"]
         patch = dasrust.Patch(
@@ -821,7 +835,6 @@ class TestDeviations:
             dims=("channel", "time"),
         )
         patterns = [query] if isinstance(query, str) else query
-        patterns = [p.replace("[^", "[!") for p in patterns]
         wanted = [s for s in stations if any(fnmatchcase(s, p) for p in patterns)]
         rust, python = _both(_selected({"station": query}), patch)
         _, exact = _both(_selected({"station": sorted(set(wanted))}), patch)
@@ -831,12 +844,10 @@ class TestDeviations:
             np.testing.assert_array_equal(
                 rust.value["coords"][name]["values"], coord.values
             )
-        if kept is None:
-            assert isinstance(python.error, CoordError)
-            return
         held = python.value.coords.get_array("channel")
-        assert list(held) == ([] if kept == 0 else kept)
+        assert list(held) == kept
         assert list(held) != list(exact.value.coords.get_array("channel"))
+        assert rust.value["attrs"]["data_id"] != python.value.attrs.data_id
 
     def test_update_attrs_takes_values_unvalidated(self):
         """Attrs are kept as given, where dascore validates them, the data's

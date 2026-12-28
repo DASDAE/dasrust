@@ -7,70 +7,39 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 
-use super::along::Read;
+use crate::catalog::frame::coordinate_names;
 use crate::coords::lattice::Label;
 use crate::relation::{AttrValues, Relation, Texts};
 
-/// `np.searchsorted(array, key, side="right")` with numpy's own binary
-/// search, which a block of a non-monotonic array answers as numpy does.
-fn search_right(array: &[f64], key: f64) -> usize {
-    // numpy orders NaN last: key < x  <=>  key < x or (x is NaN and key is not)
-    let less = |a: f64, b: f64| a < b || (b.is_nan() && !a.is_nan());
-    let (mut lo, mut hi) = (0usize, array.len());
-    while lo < hi {
-        let mid = lo + ((hi - lo) >> 1);
-        if less(key, array[mid]) {
-            hi = mid;
-        } else {
-            lo = mid + 1;
-        }
-    }
-    lo
-}
-
-/// Label rows whose steps are within a relative tolerance
-/// (`chunk_plan._sampling_group`): orientation first, then magnitude
-/// against each group's smallest; unknown steps share one group.
-fn sampling_group(step: &[f64], tolerance: f64) -> Vec<i64> {
-    let n = step.len();
-    let sign: Vec<f64> = step
-        .iter()
-        .map(|&x| {
-            if x.is_nan() {
-                f64::NAN
-            } else if x > 0.0 {
-                1.0
-            } else if x < 0.0 {
-                -1.0
-            } else {
-                0.0
-            }
-        })
-        .collect();
-    let mag: Vec<f64> = step.iter().map(|x| x.abs()).collect();
-    let cmp = |a: f64, b: f64| match a.partial_cmp(&b) {
-        Some(x) => x,
-        None => a.is_nan().cmp(&b.is_nan()),
-    };
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| cmp(sign[a], sign[b]).then_with(|| cmp(mag[a], mag[b])));
-    let sorted_sign: Vec<f64> = order.iter().map(|&i| sign[i]).collect();
-    let sorted_mag: Vec<f64> = order.iter().map(|&i| mag[i]).collect();
-    let mut labels = vec![0i64; n];
-    let (mut label, mut i) = (0i64, 0usize);
-    while i < n {
-        let j = if sorted_mag[i].is_nan() {
-            n
-        } else {
-            let block_end = search_right(&sorted_sign, sorted_sign[i]);
-            let bound = sorted_mag[i] * (1.0 + tolerance);
-            search_right(&sorted_mag[..block_end], bound).max(i + 1)
+/// Label rows whose steps are within a relative tolerance, those of each
+/// `base` code apart (`chunk_plan._sampling_group`): orientation first, then
+/// magnitude against each group's smallest; unknown steps share one group.
+fn sampling_group(base: &[i64], step: &[f64], tolerance: f64) -> Vec<i64> {
+    // unknown steps come last
+    let key = |i: usize| {
+        let sign = match step[i] {
+            x if x.is_nan() => 2,
+            x => (x > 0.0) as i8 - (x < 0.0) as i8,
         };
-        for &row in &order[i..j] {
-            labels[row] = label;
+        (base[i], sign)
+    };
+    let mut order: Vec<usize> = (0..step.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (x, y) = (step[a].abs(), step[b].abs());
+        (key(a).cmp(&key(b))).then_with(|| x.partial_cmp(&y).unwrap_or(Ordering::Equal))
+    });
+    let mut labels = vec![0i64; step.len()];
+    let (mut label, mut open): (i64, Option<usize>) = (0, None);
+    for &i in &order {
+        let joins = open.is_some_and(|first| {
+            let limit = step[first].abs() * (1.0 + tolerance);
+            key(first) == key(i) && (step[i].is_nan() || step[i].abs() <= limit)
+        });
+        if !joins {
+            label += open.is_some() as i64;
+            open = Some(i);
         }
-        label += 1;
-        i = j;
+        labels[i] = label;
     }
     labels
 }
@@ -101,7 +70,7 @@ pub fn cell_codes_of<T: Label>(
     patch_rows: &[i64],
 ) -> Vec<i64> {
     let n = base.len();
-    let mut samp = sampling_group(step, tolerance);
+    let mut samp = sampling_group(base, step, tolerance);
     let mut lone: Vec<bool> = (0..n)
         .map(|i| step[i].is_nan() && start[i] == stop[i])
         .collect();
@@ -299,7 +268,7 @@ fn text_key(texts: &mut Texts, s: Option<&str>) -> Key {
 
 /// The names of the frame's columns a group may name: `dims` (dascore
 /// plans over its frame without the source columns), each shown
-/// coordinate's envelope columns, and the attrs it frames.
+/// coordinate's envelope columns (booleans have none), and the attrs it frames.
 pub fn frame_columns(rel: &Relation, cands: &Relation) -> Vec<String> {
     let mut out = vec!["dims".to_string()];
     for name in ["time", "distance"] {
@@ -307,13 +276,11 @@ pub fn frame_columns(rel: &Relation, cands: &Relation) -> Vec<String> {
             out.push(format!("{name}{end}"));
         }
     }
-    for col in &cands.coords {
-        if (0..cands.len()).any(|i| col.held(i)) {
-            for end in ["_min", "_max", "_step"] {
-                let column = format!("{}{end}", col.name);
-                if !out.contains(&column) {
-                    out.push(column);
-                }
+    for (name, _) in coordinate_names(cands).iter().filter(|(_, stated)| *stated) {
+        for end in ["_min", "_max", "_step"] {
+            let column = format!("{name}{end}");
+            if !out.contains(&column) {
+                out.push(column);
             }
         }
     }
@@ -379,6 +346,10 @@ pub fn envelope_values(
             *slot = match b {
                 crate::relation::Bounds::Num(a) => Key::num(a.value(i)),
                 crate::relation::Bounds::Ticks(a) => Key::Ticks(a.value(i), true),
+                // a blank label is a label, though a group's missing value
+                crate::relation::Bounds::Str(a) if riding.is_some() => {
+                    Key::Str(Arc::from(a.value(i)))
+                }
                 crate::relation::Bounds::Str(a) => Key::text(Some(a.value(i))),
             };
         }
@@ -453,46 +424,11 @@ pub fn ngroup(keys: &[Vec<Key>]) -> Vec<i64> {
         .collect()
 }
 
-/// The columns deciding a cell, beside the kind: the dims, the definition
-/// of every other dimension, and the dimension's units (`_cell_columns`).
-pub fn structure(rel: &Relation, read: &Read, positions: &[usize]) -> Vec<Vec<Key>> {
-    let r = &rel.rows;
-    let mut others: Vec<String> = vec![];
-    for i in 0..rel.len() {
-        if r.dims.is_valid(i) {
-            for d in r.dims.value(i).split(',') {
-                if d != &*read.name && !others.iter().any(|x| x == d) {
-                    others.push(d.to_string());
-                }
-            }
-        }
-    }
-    others.sort();
-    positions
-        .iter()
-        .map(|&i| {
-            let mut key = vec![Key::text(r.dims.is_valid(i).then(|| r.dims.value(i)))];
-            for d in &others {
-                let mut columns = rel.coords.iter();
-                let column = columns.position(|c| *c.name == **d && c.held(i));
-                key.push(match column.and_then(|c| rel.identity(c, i)) {
-                    Some(k) => Key::Str(k),
-                    None => Key::Missing,
-                });
-            }
-            key.push(match &read.units[i] {
-                Some(u) => Key::Str(u.clone()),
-                None => Key::Missing,
-            });
-            key
-        })
-        .collect()
-}
-
-/// What a concatenation partitions by beside the kind: the dims, and each
-/// other dimension's identity where it is a dimension of the row, its
-/// envelope where it states none.
-pub fn structure_of(rel: &Relation, name: &str, positions: &[usize]) -> Vec<Vec<Key>> {
+/// What tells the rows of a group from others beside their kind: the dims,
+/// and each other dimension's identity, its envelope where it states none
+/// (`_dim_key`). A coordinate of that name that is no dimension of the row
+/// is `conflict`'s to judge.
+fn structure(rel: &Relation, name: &str, positions: &[usize]) -> Vec<Vec<Key>> {
     let r = &rel.rows;
     let mut others: Vec<String> = vec![];
     for i in 0..rel.len() {
@@ -505,26 +441,47 @@ pub fn structure_of(rel: &Relation, name: &str, positions: &[usize]) -> Vec<Vec<
         }
     }
     others.sort();
+    let ends: Vec<_> = (others.iter())
+        .map(|d| ["_min", "_max", "_step"].map(|end| values(rel, &format!("{d}{end}"), true)))
+        .collect();
     positions
         .iter()
         .map(|&i| {
             let dims = r.dims.is_valid(i).then(|| r.dims.value(i));
             let mut key = vec![Key::text(dims)];
-            for d in &others {
+            for (d, ends) in others.iter().zip(&ends) {
                 let is_dim = dims.is_some_and(|x| x.split(',').any(|y| y == d));
                 if !is_dim {
                     key.push(Key::Str(Arc::from("")));
                     continue;
                 }
-                let col = rel.coords_named(d).find(|c| c.held(i));
-                key.push(match col {
-                    Some(c) => Key::Str(rel.defs.get(c.def.value(i)).identity()),
-                    None => Key::Missing,
-                });
+                let column = rel.coords.iter().position(|c| *c.name == **d && c.held(i));
+                match column.and_then(|c| rel.identity(c, i)) {
+                    Some(id) => key.push(Key::Str(id)),
+                    None => key.extend(ends.iter().map(|x| x[i].clone())),
+                }
             }
             key
         })
         .collect()
+}
+
+/// The groups of the rows at `positions`, alike in the attrs `group`, in
+/// structure, and in the units along `name`, where given (`_group_codes`):
+/// each plans as it would alone.
+pub fn group_codes(
+    rel: &Relation,
+    name: &str,
+    positions: &[usize],
+    group: &[Vec<Key>],
+    units: Option<&[Option<Arc<str>>]>,
+) -> Vec<i64> {
+    let mut keys = structure(rel, name, positions);
+    for (key, &i) in keys.iter_mut().zip(positions) {
+        key.extend(group.iter().map(|v| v[i].clone()));
+        key.extend(units.map(|u| Key::text(u[i].as_deref())));
+    }
+    ngroup(&keys)
 }
 
 /// The first of each set of the `n` rows alike in these key columns, and

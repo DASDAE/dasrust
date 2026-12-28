@@ -27,6 +27,7 @@ SOURCE = {
     "narrow",
     "offsets",
     "path",
+    "planned",
     "source",
     "version",
 }

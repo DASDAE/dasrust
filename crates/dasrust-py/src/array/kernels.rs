@@ -720,9 +720,8 @@ fn savgol_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult
 }
 
 /// The engine's step for `hampel_filter`: scipy's rank filter of the whole
-/// window in the reflect mode, or, approximately, dascore's moving median
-/// along each axis in turn (bottleneck's where it is installed); the
-/// threshold a Python number or a float64 scalar.
+/// window in the reflect mode, or, approximately, along each axis in turn;
+/// the threshold a Python number or a float64 scalar.
 fn hampel_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
     let py = processor.py();
     let Some(size) = sizes_of(plan)? else {
@@ -736,14 +735,7 @@ fn hampel_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult
         None => return Ok(None),
     };
     let medians = match processor.getattr("approximate")?.is_truthy()? {
-        true => {
-            let engine = python!(py, "dasrust._borrowed", "has_engine")?;
-            let trailing = engine.call1(("bottleneck",))?.is_truthy()?;
-            Medians::Separable {
-                sizes: size,
-                trailing,
-            }
-        }
+        true => Medians::Separable(size),
         false => Medians::Whole(Median {
             size,
             mode: Mode::Reflect,

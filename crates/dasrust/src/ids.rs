@@ -16,7 +16,7 @@ use dasrust_core::values::ids::{Json, h};
 
 use crate::attrs::{Attrs, Value};
 use crate::coords::{Labels, column};
-use crate::select::{End, Query, Samples, is_pattern};
+use crate::select::{End, Query, Samples};
 
 /// The attrs with the data id `id` makes of theirs, as they are where they
 /// hold none.
@@ -56,7 +56,7 @@ pub(crate) fn select_operation(queries: &[(&str, Query)]) -> String {
     let params = (queries.iter())
         .map(|(name, query)| (name.to_string(), query_json(query)))
         .collect();
-    operation("select", params)
+    versioned("select", "1.1", params)
 }
 
 /// The id of `select(samples=True, **queries)`, a range spelled as a
@@ -72,7 +72,7 @@ pub(crate) fn iselect_operation(queries: &[(&str, Samples)]) -> String {
         .map(|(name, s)| (name.to_string(), samples(s)))
         .collect();
     params.push(("samples".into(), tagged("$bool", Json::Bool(true))));
-    operation("select", params)
+    versioned("select", "1.1", params)
 }
 
 /// The id of `transpose(*dims)`, `...` standing for the dimensions not
@@ -287,12 +287,17 @@ fn query_json(query: &Query) -> Json {
     match query {
         Query::Range(r) => Json::List(vec![end(r.start), end(r.stop)]),
         // a label a Python caller could not pass as a str, which would be
-        // read as a glob, is passed as a list of it
-        Query::Equal(label) if is_pattern(label) => Json::List(vec![Json::str(label.as_str())]),
-        Query::Equal(label) | Query::Glob(label) => Json::str(label.as_str()),
-        // a list of patterns, which dascore's list would match as text, under
-        // a tag of its own: dascore's ids hold no `$` key but its tags
-        Query::In(labels) if labels.iter().any(|l| is_pattern(l)) => tagged("$glob", texts(labels)),
+        // read as a glob, is passed as the glob of it alone
+        Query::Equal(label) => Json::str(literal_glob(label)),
+        // a pattern dascore reads otherwise is under a tag of its own:
+        // dascore's ids hold no `$` key but its tags
+        Query::Glob(label) if unix_only(label) => tagged("$glob", Json::str(label.as_str())),
+        Query::Glob(label) => Json::str(label.as_str()),
+        Query::In(labels) | Query::Labels(Labels::Text(labels))
+            if labels.iter().any(|l| unix_only(l)) =>
+        {
+            tagged("$glob", texts(labels))
+        }
         Query::In(labels) => texts(labels),
         Query::Labels(Labels::Text(labels)) => {
             let held = StringCoord::of_labels(labels);
@@ -313,6 +318,25 @@ pub(crate) fn column_json(labels: &Column) -> Json {
     let descr = labels.dtype().descr(false);
     let held = array_json(&descr, labels.len(), &labels.to_bytes());
     tagged("$array", held)
+}
+
+/// Whether a pattern may hold a `[!...]`, which SQLite, and so dascore,
+/// reads as a set holding `!`.
+fn unix_only(pattern: &str) -> bool {
+    pattern.contains("[!")
+}
+
+/// The glob that matches this text alone, each character of a glob's in a
+/// set of its own.
+fn literal_glob(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '*' | '?' | '[' => out.extend(['[', c, ']']),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn texts(labels: &[String]) -> Json {
@@ -371,19 +395,26 @@ mod tests {
     }
 
     #[test]
-    fn a_label_spelled_as_a_glob_is_a_list_of_it() {
+    fn text_is_spelled_as_dascore_reads_it_alike() {
         let id = |query: Query| select_operation(&[("station", query)]);
         let label = || Query::Equal("A*".into());
         let listed = |labels: &[&str]| Query::In(labels.iter().map(|&l| l.into()).collect());
         assert_ne!(id(label()), id(Query::Glob("A*".into())));
         assert_eq!(id(Query::Equal("A".into())), id(Query::Glob("A".into())));
-        // a list of text is dascore's list; one holding a pattern is not
+        assert_eq!(
+            query_json(&Query::Equal("A*[1]?".into())),
+            Json::str("A[*][[]1][?]")
+        );
+        // a list is dascore's list, but for what dascore reads otherwise
         let text = |labels: &[&str]| Json::List(labels.iter().map(|&l| Json::str(l)).collect());
-        assert_eq!(query_json(&listed(&["A", "B"])), text(&["A", "B"]));
-        assert_eq!(query_json(&label()), text(&["A*"]));
+        assert_eq!(query_json(&listed(&["A", "B*"])), text(&["A", "B*"]));
         assert_ne!(id(label()), id(listed(&["A*"])));
-        let globs = tagged("$glob", text(&["A", "B*"]));
-        assert_eq!(query_json(&listed(&["A", "B*"])), globs);
+        let globs = tagged("$glob", text(&["A", "[!B]"]));
+        assert_eq!(query_json(&listed(&["A", "[!B]"])), globs);
+        let array = Query::Labels(Labels::Text(vec!["A".into(), "[!B]".into()]));
+        assert_eq!(query_json(&array), globs);
+        let glob = Query::Glob("[!B]".into());
+        assert_eq!(query_json(&glob), tagged("$glob", Json::str("[!B]")));
     }
 
     #[test]

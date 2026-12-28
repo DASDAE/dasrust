@@ -329,6 +329,10 @@ pub fn identity(
         }
         if codes.iter().any(Option::is_some) {
             let mut out = c.clone();
+            // a coordinate read as it loads states its own dtype
+            let read = |i: usize| snapped.get(&(i, c.name.clone()))?.dtype.clone();
+            let stated = |(i, x): (usize, Option<&str>)| read(i).or(x.map(Arc::from));
+            out.dtype = strings(c.dtype.iter().enumerate().map(stated));
             out.def = UInt32Array::from(codes);
             coords.push(out);
         }
@@ -620,9 +624,15 @@ pub fn outputs(
         let modified = m.modified || (concat && rel.rows.modified.value(m.row));
         fed_of(rel, m, modified, ranged)
     };
-    let fed = members
-        .iter()
-        .map(|held| held.iter().map(|m| read(m)).collect())
+    // the member an output loads first leads: a descending one's top
+    let fed = (members.iter().zip(&plan.outputs))
+        .map(|(held, o)| {
+            let mut fed: Vec<_> = held.iter().map(|m| read(m)).collect();
+            if fed.last().is_some_and(|m| m.row == o.first) {
+                fed.reverse();
+            }
+            fed
+        })
         .collect();
     // the first data units any member states, which loading converts the
     // others to: a concatenation's, and a chunk's under a policy which does
@@ -740,7 +750,9 @@ fn fill_held(plan: &Plan) -> Vec<(f64, f64)> {
         let step = m.step.as_ref().map_or(f64::NAN, |s| num(s).abs());
         let width = span(&low, &high);
         if width >= 0.0 {
-            out[j].0 += (width / step).round_ties_even() + 1.0;
+            // one sample is held whatever its step, which it may not state
+            let steps = if width == 0.0 { 0.0 } else { width / step };
+            out[j].0 += steps.round_ties_even() + 1.0;
         }
     }
     out

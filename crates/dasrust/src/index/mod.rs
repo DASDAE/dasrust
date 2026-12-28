@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use dasrust_core::catalog::made::{Row, last_time};
 use dasrust_core::catalog::view::Memory;
 use dasrust_core::error::{Error as CoreError, Kind};
-use dasrust_core::index::base::Directory;
+use dasrust_core::index::base::{Directory, writable};
 use dasrust_core::index::conn::{Fresh, Metadata, outdated};
 use dasrust_core::index::map;
 use dasrust_core::index::sync;
@@ -562,25 +562,6 @@ fn decoded(bytes: Vec<u8>) -> PathBuf {
     {
         PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
     }
-}
-
-/// Whether a file can be made in `dir`, as dasrust's Python probes it.
-fn writable(dir: &Path) -> bool {
-    let nanos = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
-        .map_or(0, |d| d.as_nanos());
-    let probe = dir.join(format!(
-        "._dasrust_write_test_{}_{nanos}",
-        std::process::id()
-    ));
-    let made = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe);
-    let ok = made.is_ok();
-    if ok {
-        let _ = std::fs::remove_file(&probe);
-    }
-    ok
 }
 
 /// dascore's default `directory_index_map_dir`: its cache folder, where

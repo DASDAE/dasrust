@@ -3,6 +3,7 @@
 //! coordinate they hold in several, each part planned as a spool of it
 //! alone would be.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::relation::{Bounds, CoordCol, Family, Relation};
@@ -41,9 +42,10 @@ fn kind(rel: &Relation, name: &str, i: usize, which: usize) -> Option<Kind> {
 
 /// `rows` in parts, each holding the rows alike in the kind of every
 /// coordinate whose min, max or step they show in several kinds (a row's
-/// kind is that of the first of the three it states), in order of each
-/// part's first row. One part where no coordinate is held so.
-pub fn parts(rel: &Relation, rows: &[usize]) -> Vec<Vec<usize>> {
+/// kind is that of the first of the three it states, else the one kind the
+/// rows of its group, by `codes`, state), in order of each part's first row.
+/// One part where no coordinate is held so.
+pub fn parts(rel: &Relation, rows: &[usize], codes: impl FnOnce() -> Vec<i64>) -> Vec<Vec<usize>> {
     let mut names: Vec<&Arc<str>> = vec![];
     for c in &rel.coords {
         if !names.contains(&&c.name) {
@@ -59,13 +61,31 @@ pub fn parts(rel: &Relation, rows: &[usize]) -> Vec<Vec<usize>> {
             })
         })
         .collect();
+    if mixed.is_empty() {
+        return vec![rows.to_vec()];
+    }
+    let codes = codes();
+    let kinds: Vec<Vec<Option<Kind>>> = mixed
+        .iter()
+        .map(|name| {
+            let own = |&i: &usize| (0..3).find_map(|which| kind(rel, name, i, which));
+            let mut kinds: Vec<Option<Kind>> = rows.iter().map(own).collect();
+            // each group's first kind, None where it states several
+            let mut one: HashMap<i64, Option<Kind>> = HashMap::new();
+            for (k, code) in kinds.iter().zip(&codes).filter(|(k, _)| k.is_some()) {
+                let first = one.entry(*code).or_insert(*k);
+                *first = first.filter(|x| Some(*x) == *k);
+            }
+            for (k, code) in kinds.iter_mut().zip(&codes) {
+                *k = k.or_else(|| one.get(code).copied().flatten());
+            }
+            kinds
+        })
+        .collect();
     let mut keys: Vec<Vec<Option<Kind>>> = vec![];
     let mut out: Vec<Vec<usize>> = vec![];
-    for &i in rows {
-        let key: Vec<Option<Kind>> = mixed
-            .iter()
-            .map(|name| (0..3).find_map(|which| kind(rel, name, i, which)))
-            .collect();
+    for (at, &i) in rows.iter().enumerate() {
+        let key: Vec<Option<Kind>> = kinds.iter().map(|k| k[at]).collect();
         match keys.iter().position(|k| *k == key) {
             Some(p) => out[p].push(i),
             None => {
@@ -73,9 +93,6 @@ pub fn parts(rel: &Relation, rows: &[usize]) -> Vec<Vec<usize>> {
                 out.push(vec![i]);
             }
         }
-    }
-    if out.is_empty() {
-        out.push(vec![]);
     }
     out
 }

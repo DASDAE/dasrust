@@ -9,6 +9,7 @@ import dascore
 import numpy as np
 import pytest
 from dascore.utils.time import to_timedelta64
+from dascore.warnings import DASCoreWarning
 
 from boundary import both
 
@@ -135,7 +136,8 @@ class TestChangedMember:
                 at(dascore, 10.15 * num).io.write(folder / f"{num}.h5", "dasdae")
             spool = dc.spool(folder).update(progress=None)
             chunked, windows = spool.chunk(time=None), spool.chunk(time=4 * ms)
-            at(dascore, 12.15).io.write(folder / "1.h5", "dasdae")
+            with pytest.warns(DASCoreWarning, match="Replaced another patch"):
+                at(dascore, 12.15).io.write(folder / "1.h5", "dasdae")
             return [chunked[0].get_array("time")] + [
                 x.get_array("time") for x in windows
             ]
@@ -159,7 +161,8 @@ class TestChangedMember:
                 at(dascore, 10.15 * num).io.write(folder / f"{num}.h5", "dasdae")
             files = dc.spool(folder).update(progress=None)
             chunked = (files + dc.spool([at(dc, 20.3)])).chunk(time=None)
-            at(dascore, 12.15).io.write(folder / "1.h5", "dasdae")
+            with pytest.warns(DASCoreWarning, match="Replaced another patch"):
+                at(dascore, 12.15).io.write(folder / "1.h5", "dasdae")
             return chunked[0].get_array("time")
 
         both(rewritten)

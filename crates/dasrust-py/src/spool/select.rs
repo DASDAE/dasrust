@@ -11,7 +11,7 @@ use dasrust_core::catalog::pred::{
 };
 use dasrust_core::catalog::replay::{Amount, Offset, Rel, Sel, Selection};
 use dasrust_core::catalog::residual::Residuals;
-use dasrust_core::catalog::view::Meta;
+use dasrust_core::catalog::view::{CoordMeta, Meta};
 use dasrust_core::index::records::Value as Coerced;
 use dasrust_core::relation::defs::Bound as End;
 use dasrust_core::relation::{Family, Kind};
@@ -23,7 +23,7 @@ use pyo3::types::{PyCFunction, PyDict, PyFloat, PySet, PyString, PyTuple};
 use super::labels::names_labels;
 use super::report::{convert, convertible};
 use super::residuals::residual;
-use super::{State, spool_of, state};
+use super::{Source, State, spool_of, state};
 use crate::errors::dascore;
 use crate::helpers::{is_collection, is_range};
 use crate::py::none;
@@ -60,6 +60,30 @@ impl Names {
         })
     }
 
+    /// Whether they are those of a spool that has no patches and can get
+    /// none, as a folder can: it knows no name, so none is misspelt.
+    fn of_none(&self, spool: &Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(self.meta.attrs.is_empty()
+            && self.meta.coords.is_empty()
+            && !matches!(state(spool)?.get().source, Source::Directory(_))
+            && spool.is_empty()?)
+    }
+
+    /// The names, those a call asks about among them where the spool can
+    /// have no patches.
+    pub(super) fn taking(
+        mut self,
+        spool: &Bound<'_, PyAny>,
+        (attrs, coords): (Option<&Bound<'_, PyAny>>, Option<&Bound<'_, PyAny>>),
+        kwargs: &Bound<'_, PyDict>,
+    ) -> PyResult<Names> {
+        if self.of_none(spool)? {
+            self.coords = requested((attrs, coords), kwargs)?;
+            self.attrs.clone_from(&self.coords);
+        }
+        Ok(self)
+    }
+
     pub(super) fn attr_set<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
         let names: Vec<&str> = self
             .attrs
@@ -80,6 +104,43 @@ impl Names {
         PySet::new(py, text.map(|c| &*c.name))
     }
 
+    /// A text coordinate's selector as `select` reads it, a list of two
+    /// numbers as a range; refused where `select` refuses it.
+    pub(super) fn coord_query<'py>(
+        name: &Bound<'py, PyAny>,
+        value: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = name.py();
+        let (one, asked) = (PyDict::new(py), PyDict::new(py));
+        one.set_item(name, value)?;
+        asked.set_item("_coords", one)?;
+        let labels = PyCFunction::new_closure(py, None, None, |_, _| true)?;
+        let known = (PySet::empty(py)?, PySet::new(py, [name])?, labels);
+        python!(py, "dasrust._borrowed", "resolve_query")?
+            .call(known, Some(&asked))?
+            .getattr("coords")?
+            .get_item(name)
+    }
+
+    /// Whether every patch that holds a coordinate holds it as text.
+    pub(super) fn is_text(&self, name: &str) -> bool {
+        let mut held = (self.meta.coords.iter())
+            .filter(|c| &*c.name == name)
+            .peekable();
+        held.peek().is_some() && held.all(|c| &*c.kind == "str")
+    }
+
+    /// Whether a coordinate is held as durations alone; None where text or
+    /// both kinds are held, or nothing.
+    fn durations(&self, name: &str) -> Option<bool> {
+        let mut held = self.meta.coords.iter().filter(|c| &*c.name == name);
+        let is = |c: &CoordMeta| {
+            (&*c.kind != "str").then(|| &*c.kind == "time" && c.relative == Some(true))
+        };
+        let first = is(held.next()?)?;
+        held.all(|c| is(c) == Some(first)).then_some(first)
+    }
+
     /// The names, with the attrs an inventory could state besides.
     pub(super) fn widened(&self, selectable: &Bound<'_, PyAny>) -> PyResult<Names> {
         let mut attrs = self.attrs.clone();
@@ -95,6 +156,73 @@ impl Names {
             meta: self.meta.clone(),
         })
     }
+}
+
+/// The names a call asks about (`requested_selector_names`).
+fn requested(
+    (attrs, coords): (Option<&Bound<'_, PyAny>>, Option<&Bound<'_, PyAny>>),
+    kwargs: &Bound<'_, PyDict>,
+) -> PyResult<Vec<String>> {
+    let names = python!(
+        kwargs.py(),
+        "dascore.extensions",
+        "requested_selector_names"
+    )?;
+    let names = names.call1((attrs, coords, kwargs))?;
+    names.try_iter()?.map(|x| x?.extract()).collect()
+}
+
+/// Any names asked of a spool without patches leave it as it is; a malformed
+/// query is refused.
+fn of_no_patches<'py>(
+    spool: &Bound<'py, PyAny>,
+    (attrs, coords): (Option<&Bound<'py, PyAny>>, Option<&Bound<'py, PyAny>>),
+    whole: bool,
+    kwargs: &Bound<'py, PyDict>,
+    names: Vec<String>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = spool.py();
+    let names = PySet::new(py, names)?;
+    let call = PyDict::new(py);
+    call.set_item("_attrs", attrs)?;
+    call.set_item("_coords", coords)?;
+    call.set_item("kwargs", kwargs)?;
+    let split = python!(py, "dascore.extensions", "resolve_selector_namespaces")?
+        .call((&names, &names), Some(&call))?;
+    let looks = python!(py, "dasrust._borrowed", "looks_explicit")?;
+    let mut explicit = false;
+    for side in split.try_iter()? {
+        for value in side?.call_method0("values")?.try_iter()? {
+            explicit |= looks.call1((value?,))?.is_truthy()?;
+        }
+    }
+    if explicit && !whole {
+        let msg = "Explicit ranges require samples=False and relative=False.";
+        return Err(dascore(py, "ParameterError", msg));
+    }
+    if explicit {
+        super::windows::parsed(&split.get_item(1)?.cast_into()?)?;
+    }
+    Ok(spool.clone())
+}
+
+/// The refusal of an operation text has no values for (`_reject_string_coords`).
+fn no_offsets(py: Python<'_>, name: &str, operation: &str) -> PyErr {
+    let msg = format!(
+        "String coordinate '{name}' does not support {operation} selection. Pass a label, a \
+         pattern such as 'HH*', or an array of labels; samples=True selects by position."
+    );
+    dascore(py, "InvalidSpoolQueryError", msg)
+}
+
+/// Whether a selector is a range of anything but text (`number_ranges`); one
+/// of text filters rows, and is refused as they load.
+pub(super) fn number_range(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    if !is_range(value)? {
+        return Ok(false);
+    }
+    let mut ends = value.try_iter()?;
+    Ok(!ends.any(|x| x.is_ok_and(|x| x.is_instance_of::<PyString>())))
 }
 
 fn value_of(v: Coerced) -> Value {
@@ -148,6 +276,11 @@ fn attr_pred(
         v.cast::<PyString>()
             .is_ok_and(|v| v.to_str().is_ok_and(|t| t.contains(['*', '?', '['])))
     };
+    let as_glob = |v: &Bound<'_, PyAny>| -> PyResult<AttrTest> {
+        let pattern: String = v.extract()?;
+        let glob = Glob::parse(&pattern);
+        Ok(AttrTest::Glob(pattern.into(), glob))
+    };
     let test = if value.is_instance(python!(py, "re", "Pattern")?)? {
         AttrTest::Pattern(super::labels::attr_pattern(s, name, value)?)
     } else if is_range(value)? {
@@ -175,10 +308,7 @@ fn attr_pred(
         }
     } else if glob(value) {
         match kinds.contains(&Kind::Str) {
-            true => {
-                let pattern: String = value.extract()?;
-                AttrTest::Glob(Arc::from(pattern.as_str()), Glob::parse(&pattern))
-            }
+            true => as_glob(value)?,
             false => AttrTest::Nothing,
         }
     } else {
@@ -187,8 +317,11 @@ fn attr_pred(
             true => value.try_iter()?.collect::<PyResult<Vec<_>>>()?,
             false => vec![value.clone()],
         };
-        let mut items = vec![];
+        let (mut items, mut globs) = (vec![], vec![]);
         for v in &values {
+            if listed && glob(v) && kinds.contains(&Kind::Str) {
+                globs.push(as_glob(v)?);
+            }
             let typed = coerce_scalar(v, &kinds)?;
             if kinds.contains(&typed.kind) {
                 let v = to_target_unit(py, &typed, unit_of(typed.kind), name)?;
@@ -201,7 +334,11 @@ fn attr_pred(
         match (listed, items.is_empty()) {
             (_, true) => AttrTest::Nothing,
             (false, false) => AttrTest::Eq(items.remove(0)),
-            (true, false) => AttrTest::In(items),
+            (true, false) if globs.is_empty() => AttrTest::In(items),
+            (true, false) => {
+                globs.push(AttrTest::In(items));
+                AttrTest::Any(globs)
+            }
         }
     };
     Ok(AttrPred {
@@ -303,16 +440,60 @@ fn stored_units(py: Python<'_>, names: &Names, name: &str) -> PyResult<Vec<Optio
     Ok(out)
 }
 
+/// A bound that must be readable as a date (`to_datetime64`).
+fn dated(bound: &Bound<'_, PyAny>) -> PyResult<()> {
+    python!(bound.py(), "dascore", "to_datetime64")?.call1((bound,))?;
+    Ok(())
+}
+
+/// The text among a range's bounds must tell dates.
+fn dated_texts(range: &Bound<'_, PyAny>) -> PyResult<()> {
+    for bound in range.try_iter()? {
+        let bound = bound?;
+        if bound.is_instance_of::<PyString>() {
+            dated(&bound)?;
+        }
+    }
+    Ok(())
+}
+
+/// A selector as the coordinate's kinds read it: on durations alone,
+/// numbers, text and time quantities are durations; on dates and numbers
+/// alone, text that tells no date is refused.
+fn as_held<'py>(
+    names: &Names,
+    name: &str,
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if is_range(value)? {
+        match names.durations(name) {
+            Some(true) => return as_durations(value),
+            Some(false) => dated_texts(value)?,
+            None => {}
+        }
+    }
+    Ok(value.clone())
+}
+
+/// Refuse the bounds of a range on `time` that tell no date.
+pub(super) fn dates_told(range: &Bound<'_, PyAny>) -> PyResult<()> {
+    for bound in range.try_iter()? {
+        let bound = bound?;
+        if !bound.hasattr("units")? {
+            dated(&bound)?;
+        }
+    }
+    Ok(())
+}
+
+/// A selector as a range; `read` is `value` as `as_held` gives it.
 fn coord_range(
     py: Python<'_>,
     names: &Names,
     name: &str,
-    value: &Bound<'_, PyAny>,
+    (value, read): (&Bound<'_, PyAny>, &Bound<'_, PyAny>),
 ) -> PyResult<Range> {
     let held = || names.meta.coords.iter().filter(|c| &*c.name == name);
-    // On durations alone, numbers, text and time quantities are durations.
-    let durations =
-        held().next().is_some() && held().all(|c| &*c.kind == "time" && c.relative == Some(true));
     let mut kinds: Vec<Kind> = vec![];
     for kind in held().filter_map(|c| Kind::parse(&c.kind)) {
         if !kinds.contains(&kind) {
@@ -327,21 +508,7 @@ fn coord_range(
     if timed && !kinds.contains(&Kind::Num) {
         kinds.push(Kind::Num);
     }
-    let value = match durations && is_range(value)? {
-        true => as_durations(value)?,
-        false => value.clone(),
-    };
-    let bounds = range_bounds(&value, &kinds, Target::Own)?;
-    if name == "time" && bounds.kind == Kind::Str && !durations && !kinds.contains(&Kind::Str) {
-        // text that tells no time, which dascore refuses on `time` alone
-        let read = python!(py, "dascore", "to_datetime64")?;
-        let ends: (Bound<'_, PyAny>, Bound<'_, PyAny>) = value.extract()?;
-        for end in [ends.0, ends.1] {
-            if end.is_instance_of::<PyString>() {
-                read.call1((end,))?;
-            }
-        }
-    }
+    let bounds = range_bounds(read, &kinds, Target::Own)?;
     let family = match bounds.kind {
         // dascore's clause builder has no column for booleans
         Kind::Bool => return Err(pyo3::exceptions::PyKeyError::new_err("bool")),
@@ -396,6 +563,16 @@ fn coord_range(
     if compatible.is_empty() && !stored.contains(&None) {
         let msg = format!("Coordinate '{name}' has no units compatible with '{first}'.");
         return Err(dascore(py, "UnitError", msg));
+    }
+    // a quantity is no date, which dascore says of dates alone
+    let alone = timed && names.durations(name) != Some(true);
+    if name == "time" && alone && !held().any(|c| &*c.kind == "num") {
+        for bound in value.try_iter()? {
+            let bound = bound?;
+            if bound.hasattr("units")? {
+                dated(&bound)?;
+            }
+        }
     }
     // each side's bound with the units it carries, in (lo, hi) order
     let mut sides: Vec<(bool, &Coerced, Option<&str>)> = vec![];
@@ -526,6 +703,13 @@ fn selected<'py>(
     let s = s.get();
     let names = Names::of(py, s)?;
     let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
+    if names.of_none(spool)? {
+        let asked = requested((_attrs, _coords), &kwargs)?;
+        if asked.iter().any(|x| x != "source_path") {
+            let whole = !(samples || relative);
+            return of_no_patches(spool, (_attrs, _coords), whole, &kwargs, asked);
+        }
+    }
     if let Some(found) = super::windows::of(py, &names, (_attrs, _coords), &kwargs)? {
         return super::windows::select(
             spool,
@@ -560,6 +744,14 @@ fn selected<'py>(
             let shown = py_list(&labelled);
             let msg = format!("samples=True and relative=True can't select {shown} by label.");
             return Err(dascore(py, "InvalidSpoolQueryError", msg));
+        }
+    }
+    if !(samples || relative) {
+        for (k, v) in coords.iter() {
+            let name: String = k.extract()?;
+            if names.is_text(&name) && number_range(&v)? {
+                return Err(no_offsets(py, &name, "range"));
+            }
         }
     }
     let mut spec = s.view.spec.clone();
@@ -603,10 +795,8 @@ fn selected<'py>(
                 .filter(|c| *c.name == *name)
                 .map(|c| &*c.kind)
                 .collect();
-            if !kinds.is_empty() && kinds.iter().all(|k| *k == "str") {
-                let msg =
-                    format!("String coordinate '{name}' does not support relative selection.");
-                return Err(dascore(py, "InvalidSpoolQueryError", msg));
+            if names.is_text(&name) {
+                return Err(no_offsets(py, &name, "relative"));
             }
             let not_str = kinds.contains(&"str");
             let units = relative_units(py, &names, &name, &v)?;
@@ -635,7 +825,7 @@ fn selected<'py>(
         }
         return spool_of(spool, out);
     }
-    let mut residuals = s.given.clone();
+    let (mut residuals, mut times) = (s.given.clone(), None);
     if !coords.is_empty() {
         let stated = PyDict::new(py);
         let (mut sel, mut flags) = (vec![], vec![]);
@@ -652,13 +842,18 @@ fn selected<'py>(
                 stated.set_item(&k, v)?;
                 continue;
             }
-            let range = match coord_range(py, &names, &name, &v) {
+            let read = as_held(&names, &name, &v)?;
+            let range = match coord_range(py, &names, &name, (&v, &read)) {
                 Ok(r) => r,
                 Err(e) => {
                     failed.get_or_insert(e);
                     continue;
                 }
             };
+            let undated = matches!(range.candidacy.family, Family::Str | Family::Dur);
+            if filter && undated && name == "time" && names.durations(&name) != Some(true) {
+                times = Some(v.clone());
+            }
             if filter {
                 spec.preds.push(Pred::Coord(CoordPred {
                     name: Arc::from(name.as_str()),
@@ -690,6 +885,7 @@ fn selected<'py>(
         residuals = residuals.then(&Residuals::new(vec![added]));
     }
     let mut out = s.narrowed(py, spec, residuals);
+    out.undated.extend(times.map(Bound::unbind));
     if let Some(e) = failed {
         out.failed
             .get_or_insert_with(|| e.value(py).clone().into_any().unbind());
@@ -851,6 +1047,14 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
             amount: Amount::Quantity { ticks, by_unit },
         }));
     }
+    let given = x;
+    let read = match x.is_instance_of::<PyString>() {
+        true => python!(py, "dascore", "to_timedelta64")?.call1((x,)),
+        false => Ok(x.clone()),
+    };
+    let Ok(x) = &read else {
+        return Ok(Rel::Unresolved);
+    };
     let isnull = python!(py, "pandas", "isnull")?.call1((x,))?;
     if isnull.is_instance_of::<pyo3::types::PyBool>() && isnull.is_truthy()? {
         return Ok(Rel::Open);
@@ -867,9 +1071,17 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
     if duration && calendar(py, x)? {
         return Ok(Rel::Unresolved);
     }
+    let numpys = given.is_instance(python!(py, "numpy", "timedelta64")?)?;
     let amount = if duration {
         match seconds_ticks(py, x) {
-            Some(t) => Amount::Duration(t),
+            Some(_) if numpys => Amount::Duration(crate::convert::num_in(x)?),
+            // text and Python's durations are offsets on times alone, as a
+            // quantity of no unit that a coordinate of numbers has: a patch
+            // of those refuses them as it loads
+            Some(t) => Amount::Quantity {
+                ticks: Some(t),
+                by_unit: vec![],
+            },
             None => return Ok(Rel::Unresolved),
         }
     } else if x.is_instance(&python!(py, "numbers", "Real")?.clone())? {

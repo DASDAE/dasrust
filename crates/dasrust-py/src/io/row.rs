@@ -110,7 +110,7 @@ fn cut<'py>(
         .call_method("select_indexers", (), Some(&kwargs))?
         .extract::<(Bound<'py, PyAny>, Bound<'py, PyDict>)>()?;
     if kept.getattr("size")?.extract::<usize>()? == 0 {
-        let msg = "No patch remained after applying load filters; the requested range may have \
+        let msg = "No patch remained after applying load filters. The requested range may have \
                    trimmed it to nothing.";
         return Err(crate::errors::dascore(py, "MissingPatchError", msg));
     }

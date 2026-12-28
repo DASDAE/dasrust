@@ -82,7 +82,7 @@ fn emptied(patch: &Patch, asked: &[(Arc<str>, Query)]) -> bool {
 
 /// dascore's message for a member whose read its hints cut to nothing
 /// (`_select_patch_from_spool`), which a read of every member skips.
-const EMPTIED: &str = "No patch remained after applying load filters; the requested range may \
+const EMPTIED: &str = "No patch remained after applying load filters. The requested range may \
                        have trimmed it to nothing.";
 
 /// Whether an error is a member's read cut to nothing by its hints, as a

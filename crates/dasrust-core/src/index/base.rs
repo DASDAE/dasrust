@@ -48,6 +48,28 @@ pub struct Directory {
     seen: AtomicI64,
 }
 
+/// Whether a file can be made in `dir`, probed with one made and removed, as
+/// dasrust's Python probes it. Probes made at once have files of their own:
+/// a clock's nanosecond can be the same for two.
+pub fn writable(dir: &Path) -> bool {
+    static PROBES: AtomicU64 = AtomicU64::new(0);
+    let nanos = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+        .map_or(0, |d| d.as_nanos());
+    let probe = dir.join(format!(
+        "._dasrust_write_test_{}_{nanos}_{}",
+        std::process::id(),
+        PROBES.fetch_add(1, Ordering::Relaxed)
+    ));
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe);
+    if made.is_ok() {
+        let _ = std::fs::remove_file(&probe);
+    }
+    made.is_ok()
+}
+
 /// No `data_version` seen yet.
 const UNSEEN: i64 = i64::MIN;
 
@@ -232,20 +254,7 @@ impl Directory {
             return Ok(false);
         }
         let folder = conn.path.parent().unwrap_or(Path::new("."));
-        let nanos = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
-            .map_or(0, |d| d.as_nanos());
-        let probe = folder.join(format!(
-            "._dasrust_write_test_{}_{nanos}",
-            std::process::id()
-        ));
-        let made = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&probe);
-        if made.is_ok() {
-            let _ = std::fs::remove_file(&probe);
-        }
-        Ok(made.is_ok())
+        Ok(writable(folder))
     }
 
     /// Close the index file; every view of the base then refuses its reads.
@@ -509,6 +518,17 @@ pub fn variants(coords: &[CoordMeta]) -> Variants {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_directory_probed_by_many_at_once_is_writable() {
+        let dir = crate::tempdir::Dir::new("probed");
+        let probed = || (0..20_000).filter(|_| !writable(dir.path())).count();
+        let refused: usize = std::thread::scope(|scope| {
+            let all: Vec<_> = (0..8).map(|_| scope.spawn(probed)).collect();
+            all.into_iter().map(|one| one.join().unwrap()).sum()
+        });
+        assert_eq!(refused, 0);
+    }
 
     #[test]
     fn a_rebuilt_index_hands_out_no_patch_row_its_last_version_did() {

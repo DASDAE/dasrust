@@ -1,5 +1,6 @@
 //! `Spool.snap_coords`: each patch snapped alone as it loads. The rows a
-//! snap moves state the snapped coordinate, read from their sources now;
+//! snap moves state the snapped coordinate, and what lies along it where it
+//! turns round, read from their sources now;
 //! the view is a one-part union of the rows, which snaps each patch it
 //! loads.
 
@@ -27,6 +28,23 @@ pub(super) fn left_to_dascore(what: &str, step: &str) -> PyErr {
         "dasrust does not {what}. Take this step with dascore: \
          dasrust.spool(list(dascore.spool(list(spool)).{step}))."
     ))
+}
+
+/// The names a snap's `(names, options)` gives a patch of these dimensions:
+/// those it has, none naming every one; None where it leaves it as it is.
+pub(super) fn names<'py>(
+    snap: &Bound<'py, PyTuple>,
+    dims: &Bound<'py, PyAny>,
+) -> PyResult<Option<Bound<'py, PyTuple>>> {
+    let given: Vec<String> = snap.get_item(0)?.extract()?;
+    let mut held = vec![];
+    for name in &given {
+        if dims.contains(name)? {
+            held.push(name);
+        }
+    }
+    let some = given.is_empty() || !held.is_empty();
+    some.then(|| PyTuple::new(snap.py(), held)).transpose()
 }
 
 /// Lazily snap each patch alone, as `Patch.snap_coords` does as it loads.
@@ -69,21 +87,31 @@ pub fn spool_snap_coords<'py>(
     let columns = frame.getattr("columns")?;
     for dim in &names {
         let column = format!("{dim}_step");
-        if !columns.contains(&column)? {
+        let has = |i| rows.has_dim(i, dim);
+        if !columns.contains(&column)? || (!rows.is_empty() && !(0..rows.len()).any(has)) {
             let msg = format!("Coordinate '{dim}' is not a dimension of this spool.");
             return Err(dascore(py, "CoordError", msg));
         }
         // the steps are read as floats, which refuses a column of objects
         // holding times
-        let steps = frame.get_item(&column)?;
+        let stating = snapping::stating(&rows, dim);
+        let mut steps = frame.get_item(&column)?;
+        if stating.len() < rows.len() {
+            steps = steps.getattr("iloc")?.get_item(stating.clone())?;
+            steps = steps.call_method0("infer_objects")?;
+        }
         if steps.getattr("dtype")?.str()?.to_str()? == "object" {
             python!(py, "dascore.utils.time", "to_float")?
                 .call1((steps.call_method0("to_numpy")?,))?;
         }
-        for i in snapping::moving(&rows, dim, every) {
+        for i in stating {
+            if !snapping::moving(&rows, dim, i, every) {
+                continue;
+            }
+            let riders = snapping::riders(&rows, dim, i, reverse);
             // a row planning recovers no coordinate of is refused as
             // dascore's snap of nothing is
-            let manager = read_coords(py, s.get(), &rows, i, dim, false)?;
+            let manager = read_coords(py, s.get(), &rows, i, dim, !riders.is_empty())?;
             let manager = manager.unwrap_or_else(|| none(py));
             // warned as the patches load
             let done = crate::py::within(
@@ -92,15 +120,20 @@ pub fn spool_snap_coords<'py>(
             )?;
             let done = done.get_item(0)?;
             let done = done.cast::<crate::manager::Manager>()?;
-            let entries = &done.get().inner.entries;
-            let Some(entry) = entries.iter().find(|e| *e.name == **dim) else {
-                continue;
-            };
-            let def = match &entry.coord {
-                Coord::Numeric(c) => Def::of_numeric(c, limit).raised(py)?,
-                Coord::Text(t) => Def::of_text(t),
-            };
-            snapped.insert((i, Arc::from(dim.as_str())), def);
+            for entry in &done.get().inner.entries {
+                let own = entry.name == *dim;
+                if !own && !riders.iter().any(|r| **r == *entry.name) {
+                    continue;
+                }
+                let def = match &entry.coord {
+                    Coord::Numeric(c) => Def::of_numeric(c, limit).raised(py)?,
+                    Coord::Text(t) => Def::of_text(t),
+                };
+                // a rider of no label states what it did
+                if own || def.len != Some(0) {
+                    snapped.insert((i, entry.name.as_str().into()), def);
+                }
+            }
         }
     }
     let dims = s.get().residuals(py)?.trimmed_by(&rows);

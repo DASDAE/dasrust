@@ -4,10 +4,10 @@
 //! gap is each seam that opens a stretch.
 
 use super::along::{self, Item, Origin, Read, Units};
-use super::cells::{Key, cell_codes_of, ngroup, structure, values};
-use super::cut::holds_text;
+use super::cells::{Key, cell_codes_of, group_codes, values};
 use super::framing;
 use super::seams::{GAP, SeamInput, Tolerance, seams};
+use crate::catalog::frame::coordinate_names;
 use crate::coords::lattice::Label;
 use crate::error::{Arg, Error, Kind, Result};
 use crate::relation::{Family, Relation};
@@ -197,9 +197,9 @@ impl Report {
 }
 
 /// The planner's rows with their steps, lone samples planned at their
-/// cell's step (`_adopt_lone_steps`): each item's step, and whether it was
-/// adopted.
-pub fn adopt(items: &[Item], cells: &[i64]) -> (Vec<f64>, Vec<bool>) {
+/// cell's step (`_adopt_lone_steps`), of whole nanoseconds along a `time`:
+/// each item's step, and whether it was adopted.
+pub fn adopt(items: &[Item], cells: &[i64], time: bool) -> (Vec<f64>, Vec<bool>) {
     let mut steps: Vec<f64> = items.iter().map(|x| x.env.step).collect();
     let mut adopted = vec![false; items.len()];
     if !steps.iter().any(|x| x.is_nan()) {
@@ -220,11 +220,8 @@ pub fn adopt(items: &[Item], cells: &[i64]) -> (Vec<f64>, Vec<bool>) {
             }
             v.sort_by(|a, b| a.order(*b));
             let m = v.len();
-            if m % 2 == 1 {
-                v[m / 2]
-            } else {
-                (v[m / 2 - 1] + v[m / 2]) / 2.0
-            }
+            let middle = (v[(m - 1) / 2] + v[m / 2]) / 2.0;
+            if time { middle.trunc() } else { middle }
         })
         .collect();
     for (k, &c) in cells.iter().enumerate() {
@@ -247,16 +244,13 @@ pub fn cell_labels<T: Label>(
 ) -> Vec<i64> {
     let positions: Vec<usize> = items.iter().map(|x| x.pos).collect();
     let group_values: Vec<Vec<Key>> = group.iter().map(|g| values(rel, g, false)).collect();
-    let kinds: Vec<Vec<Key>> = positions
-        .iter()
-        .map(|&i| group_values.iter().map(|v| v[i].clone()).collect())
-        .collect();
-    let kind = ngroup(&kinds);
-    let mut keys = structure(rel, read, &positions);
-    for (k, key) in keys.iter_mut().enumerate() {
-        key.insert(0, Key::Ticks(kind[k], false));
-    }
-    let base = ngroup(&keys);
+    let base = group_codes(
+        rel,
+        &read.name,
+        &positions,
+        &group_values,
+        Some(&read.units),
+    );
     let step: Vec<f64> = items.iter().map(|x| to_float(read, x.env.step)).collect();
     let start: Vec<T> = items.iter().map(|x| along::ends::<T>(&x.env).0).collect();
     let stop: Vec<T> = items.iter().map(|x| along::ends::<T>(&x.env).1).collect();
@@ -350,15 +344,9 @@ pub fn report(
     };
     let origins = vec![origin; rel.len()];
     let along = (name, &origins[..]);
-    if holds_text(rel, name) {
-        return Err(Error::parameter(format!(
-            "Gaps and coverage are measured between numbers or times, but the dimension {} holds \
-             text.",
-            py_repr(name)
-        )));
-    }
-    let usable = (raise, "dimension", "gap reporting");
-    let (read, parts) = framing::by_kind(rel, &present, along, units, usable)?;
+    let what = "Gaps and coverage are measured between";
+    let usable = (raise, "dimension", "gap reporting", what);
+    let (read, parts) = framing::by_kind(rel, &present, along, &group, units, usable)?;
     // each kind's rows report as a spool of their own
     let mut passes = vec![];
     for part in parts {
@@ -370,12 +358,10 @@ pub fn report(
         .filter(|g| columns.contains(g))
         .cloned()
         .collect();
-    // the frame has a units column for a coordinate some row holds
-    let held = cands
-        .coords_named(name)
-        .any(|c| (0..cands.len()).any(|i| c.held(i)));
+    // the frame has a units column for a coordinate whose envelope it states
+    let stated = coordinate_names(cands);
     let mut extras = vec!["dims".to_string()];
-    if held {
+    if stated.iter().any(|(x, stated)| *stated && **x == *name) {
         extras.push(format!("{name}_units"));
     }
     for extra in extras {
@@ -436,7 +422,7 @@ fn cells(
     } else {
         cell_labels::<f64>(rel, read, &items, group, args.sampling_tolerance)
     };
-    let (steps, _) = adopt(&items, &codes);
+    let (steps, _) = adopt(&items, &codes, ticks);
     // cells by their least envelope, then what they state
     let n_cells = codes.iter().map(|&c| c + 1).max().unwrap_or(0) as usize;
     let mut members: Vec<Vec<usize>> = vec![vec![]; n_cells];

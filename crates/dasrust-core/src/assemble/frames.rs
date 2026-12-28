@@ -110,11 +110,13 @@ impl<P, S: Sources> Frames<P, S> {
 
     /// Leave out the rows the selections emptied, which hold nothing to
     /// plan along `planned` (`_drop_emptied`): one holding a selected
-    /// coordinate of no step is judged by its labels. `enveloped` tells the
-    /// names whose untrimmed first labels the rows keep besides.
+    /// coordinate of no step is judged by its labels, but along `planned`
+    /// where `cut` is to tell it, as in a report. `enveloped` tells the names
+    /// whose untrimmed first labels the rows keep besides.
     pub fn unemptied(
         &mut self,
         planned: &str,
+        cut: bool,
         mut enveloped: impl FnMut(&str) -> Result<bool, S::Error>,
     ) -> Result<(), S::Error> {
         let (mut selected, mut known) = (vec![], vec![]);
@@ -130,7 +132,8 @@ impl<P, S: Sources> Frames<P, S> {
         let mut keep = emptied::kept(&self.over.working, along, &known);
         let marked = self.over.working.rows.emptied.clone();
         for (i, name) in emptied::stepless(&self.over.working, &selected) {
-            if !marked.value(i) && self.read(i, name)?.is_some_and(|c| no_labels(&c)) {
+            let told = cut && name == planned;
+            if !told && !marked.value(i) && self.read(i, name)?.is_some_and(|c| no_labels(&c)) {
                 keep[i] = false;
             }
         }
@@ -207,7 +210,9 @@ impl<P, S: Sources> Frames<P, S> {
     /// them, each with whether a selection cut it; a collapse's member none
     /// cut may be a part of its output, and takes only the runs. A row left
     /// in one piece is marked trimmed, as its segments are where rows are
-    /// cut into them.
+    /// cut into them. A row whose step says it all keeps the exact grid the
+    /// index states, but not beside one read with a grid of its own, as the
+    /// index's may be of closer samples than are left (`with_runs`).
     fn restate(
         &mut self,
         name: &str,
@@ -220,9 +225,16 @@ impl<P, S: Sources> Frames<P, S> {
         let mut modified: Vec<bool> = rel.rows.modified.values().iter().collect();
         for col in rel.coords.iter_mut().filter(|c| &*c.name == name) {
             let (mut parts, mut owned) = (vec![], vec![]);
+            let mut held = vec![];
             for (i, coord, cut) in told.iter().filter(|t| col.held(t.0)) {
+                held.push((i, loaded(coord, defs.get(col.def.value(*i)))?, cut));
+            }
+            let gridded = held.iter().any(|(_, read, _)| read.terms.is_some());
+            for (i, mut read, cut) in held {
                 let own = defs.get(col.def.value(*i));
-                let read = loaded(coord, own)?;
+                if !gridded {
+                    read.terms = own.terms;
+                }
                 let (def, to) = match raw && !cut {
                     true => {
                         let mut def = own.clone();
@@ -245,8 +257,8 @@ impl<P, S: Sources> Frames<P, S> {
 
 /// The definition of a coordinate as a row loads it, listing its runs, be
 /// it one, under the identity the row states; the order of its labels is
-/// what the index says of its source's, and so is its exact grid unless it
-/// is one run whose own step has a fraction of a tick.
+/// what the index says of its source's, and an exact grid states itself only
+/// where a step cannot.
 fn loaded(coord: &NumericCoord, own: &Def) -> CoreResult<Def> {
     let mut def = Def::of_numeric(coord, usize::MAX)?;
     def.key = own.key.clone();
@@ -258,7 +270,7 @@ fn loaded(coord: &NumericCoord, own: &Def) -> CoreResult<Def> {
             step: def.step.clone().filter(|_| def.exact),
         });
     }
-    def.terms = def.terms.filter(|t| t.1 > 1).or(own.terms);
+    def.terms = def.terms.filter(|t| t.1 > 1);
     def.direction = own.direction;
     Ok(def)
 }
@@ -410,17 +422,17 @@ mod tests {
     #[test]
     fn rows_of_no_step_are_judged_by_their_labels() {
         let mut empty = frames(Some(&[]), true);
-        empty.unemptied("x", |_| Ok(false)).unwrap();
+        empty.unemptied("x", false, |_| Ok(false)).unwrap();
         assert_eq!(empty.over.working.rows.patch_row.values(), &[3]);
         // one read tells two rows holding equal coordinates
         assert_eq!(empty.sources.asked, [(0, true)]);
         let mut apart = frames(Some(&[2.0, 5.0]), false);
-        apart.unemptied("x", |_| Ok(false)).unwrap();
+        apart.unemptied("x", false, |_| Ok(false)).unwrap();
         assert_eq!(apart.over.working.len(), 3);
         assert_eq!(apart.sources.asked, [(0, true), (1, true)]);
         // a source which no longer tells leaves its row
         let mut gone = frames(None, true);
-        gone.unemptied("x", |_| Ok(false)).unwrap();
+        gone.unemptied("x", false, |_| Ok(false)).unwrap();
         assert_eq!(gone.over.working.len(), 3);
     }
 

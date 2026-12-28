@@ -96,8 +96,8 @@ def test_native_readers_in_two_contexts():
     [["1", "2"], [" 1", "2"], ["1_0", "2"], ["nan", "inf"], ["1", "r"], ["0x1", "2"]],
 )
 def test_numeric_text_among_numbers(text):
-    """Text that parses as floats is TypeError, other text ValueError, as
-    dascore's frame casts it (item 12).
+    """Text beside numbers is refused, whether or not it parses as floats
+    (item 12).
     """
 
     def chunk(dc):

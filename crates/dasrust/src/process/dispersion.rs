@@ -169,9 +169,9 @@ impl Patch {
             );
             return Err(refused(Kind::Parameter, message));
         }
-        let (places, spacing) = places(held, distance, options.source_distance.as_ref())?;
         let samples = held.coord(time)?.length()?;
         let step = step(held, time, samples)?;
+        let (places, spacing) = places(held, distance, options.source_distance.as_ref())?;
         let labels = column(phase_velocities)?;
         let velocities = checked(&labels)?;
         let grid = Grid::of(samples, step, options)?;
@@ -200,7 +200,7 @@ impl Patch {
         let held = op.held(self.shape()).saturating_add(copied);
         roomy(&op.shape(self.shape()), 1, held)?;
         let made = dtype_of(self.data().float()?);
-        let mut call = Call::new("dispersion_phase_shift", "1.3")
+        let mut call = Call::new("dispersion_phase_shift", "1.4")
             .given("phase_velocities", Arg::Labels(labels))
             .option(
                 "approx_resolution",
@@ -360,24 +360,22 @@ fn hertz(amount: &Amount) -> Result<f64> {
     }
 }
 
-/// The step of a dimension of times, in seconds.
+/// The step of a dimension of times, in seconds, which numbers without units
+/// are.
 fn step(coords: &CoordManager, time: &str, samples: usize) -> Result<f64> {
-    let held = numbers(coords.coord(time)?, time)?;
-    // lags are also written as seconds
-    let seconds = time == "lag_time" && matches!(held.units.as_deref(), None | Some("s"));
-    if !held.is_time() && !seconds {
-        let message = format!(
-            "Coordinate {time} holds no times: give it dates or durations; a lag_time may also \
-             hold numbers of seconds."
-        );
-        return Err(refused(Kind::Type, message));
+    let held = coords.coord(time)?;
+    if held.numeric().is_none() {
+        even(coords, time, "dispersion_phase_shift")?;
     }
+    let held = numbers(held, time)?;
     if samples < 2 {
         let message = format!("dispersion_phase_shift needs two or more samples along {time}.");
         return Err(refused(Kind::Parameter, message));
     }
     even(coords, time, "dispersion_phase_shift")?;
-    Ok(steps(coords, &[time.to_string()])?[0].as_f64())
+    let units = held.units.as_deref().filter(|_| !held.is_time());
+    let unit = measured(units, ("s", "second' ([time])"), ("the times", time))?;
+    Ok(steps(coords, &[time.to_string()])?[0].as_f64() * unit)
 }
 
 /// The velocities as numbers, refused unless they are positive and increase.
@@ -399,6 +397,26 @@ fn checked(velocities: &Column) -> Result<Vec<f64>> {
     Ok(velocities)
 }
 
+/// How much of `to` the units of labels are, one where they have none; `shown`
+/// is the end of dascore's refusal of a number of no unit.
+fn measured(
+    units: Option<&str>,
+    (to, shown): (&str, &str),
+    (what, dim): (&str, &str),
+) -> Result<f64> {
+    let Some(units) = units else {
+        return Ok(1.0);
+    };
+    let unread = || pints_along(what, dim);
+    let (_, read) = units::times(Number::Int(1), units).ok_or_else(unread)?;
+    if read.is_empty() {
+        let message = format!("Cannot convert from 'dimensionless' (dimensionless) to '{shown}");
+        return Err(refused(Kind::Unit, message));
+    }
+    let read = bounds::converted((Number::Float(1.0), units), Some(to));
+    Ok(read.ok_or_else(unread)??.float())
+}
+
 /// Where the traces lie along the line, in metres, or how far from the
 /// source, and the median step along the line from each to the next.
 fn places(
@@ -415,16 +433,7 @@ fn places(
         Ok(read.ok_or_else(|| pints_along("a place", dim))??.float())
     };
     let units = coord.units.as_deref();
-    if let Some(units) = units {
-        let read = units::times(Number::Int(1), units);
-        let (_, read) = read.ok_or_else(|| pints_along("the places", dim))?;
-        if read.is_empty() {
-            let message =
-                "Cannot convert from 'dimensionless' (dimensionless) to 'meter' ([length])";
-            return Err(refused(Kind::Unit, message));
-        }
-    }
-    let unit = metres(Number::Float(1.0), units)?;
+    let unit = measured(units, ("m", "meter' ([length])"), ("the places", dim))?;
     let source = source.map(|source| match source.parts() {
         (number, None) => metres(number, units),
         (number, stated) => metres(number, stated),

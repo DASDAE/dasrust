@@ -27,7 +27,9 @@ use super::built::{built, put};
 use super::call::Call;
 use super::interpolate::numbers;
 use super::rate::{even, fractional};
-use super::spectrum::{complexes, forward, scaled_by, steps, unheld, whole};
+use super::spectrum::{
+    SPECTRUM, complexes, forward, halved, scaled_by, steps, transformed_dims, unheld,
+};
 use super::units::pints;
 use super::window::{held, stride, window};
 use super::{PLACED, by_float, fits, refused, roomy};
@@ -157,7 +159,7 @@ impl Patch {
         let attrs = self.stacked_attrs(dim, &op)?;
         let made = dtype_of(windowed(self.data())?.complex());
         stackable(self.shape())?;
-        let call = Call::new("stft", "2.2")
+        let call = Call::new("stft", "2.3")
             .given(dim, given)
             .option("taper_window", options.taper.name(), "hann")
             .option("overlap", options.overlap.as_ref(), Some(&half()))
@@ -192,7 +194,10 @@ impl Patch {
             });
         }
         let ft_dim = forward(&dim);
-        whole(held, &ft_dim, std::slice::from_ref(&ft_dim))?;
+        let (noted, own) = (attrs.get("_stft_real_after"), [ft_dim.clone()]);
+        if let Some(why) = halved(held, noted, &ft_dim, &own) {
+            return Err(refused(Kind::Patch, format!("{why}.")));
+        }
         let taper = held.entry(&format!("_tile_analysis_{dim}"));
         let detrended = attrs.get("_stft_detrended") == Some(&Value::Bool(true));
         let (Some(taper), false) = (taper, detrended) else {
@@ -269,7 +274,7 @@ impl Patch {
         let private: Vec<&str> = private.iter().map(String::as_str).collect();
         attrs = attrs.without(&private);
         attrs = attrs.restated("data_type", kind.unwrap_or_else(|| "".into()));
-        let call = Call::new("istft", "2.1");
+        let call = Call::new("istft", "2.2");
         self.processed(&attrs, restored, &call, made, move |data| {
             blended(data, &op, &places, &order)
         })
@@ -281,12 +286,16 @@ impl Patch {
         let mut attrs = (self.attrs_along(std::iter::once(&dim.to_string()), false)?)
             .noted(&format!("_tile_stride_{dim}"), (op.stride as i64).into())
             .noted("_stft_detrended", false.into())
-            .noted("_stft_real", dim.into());
+            .noted("_stft_real", dim.into())
+            .noted(
+                "_stft_real_after",
+                transformed_dims(self.coords()).join(",").as_str().into(),
+            );
         if let Some(kind) = kind {
             attrs = attrs.noted("_pre_stft_data_type", kind);
         }
         let attrs = attrs.noted(&format!("_stft_mfft_{dim}"), (op.nfft as i64).into());
-        Ok(attrs.restated("data_type", "fourier_transform".into()))
+        Ok(attrs.restated("data_type", SPECTRUM.into()))
     }
 }
 
@@ -334,7 +343,7 @@ fn stacked(
     frequencies: Vec<f64>,
 ) -> Result<CoordManager> {
     let ft_dim = forward(dim);
-    unheld(coords, &ft_dim)?;
+    unheld(coords, &ft_dim, Kind::Parameter)?;
     let coord = numeric(coords, dim)?;
     let starts = windows::starts(coord.len()?, op.size, op.stride);
     let starts = starts.ok_or_else(|| refused(Kind::Parameter, "No windows to cut."))?;

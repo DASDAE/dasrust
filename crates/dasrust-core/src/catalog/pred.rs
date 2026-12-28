@@ -126,11 +126,12 @@ impl CoordRange {
 /// The labels a text coordinate is selected by.
 #[derive(Clone, Debug)]
 pub enum Labels {
-    /// Any of these.
-    Among(Vec<Arc<str>>),
-    /// Those a glob matches: the text before its first wildcard, which they
-    /// all begin with, and it compiled.
-    Glob(Arc<str>, Glob),
+    /// Any of these texts, and those one of the globs matches: the text
+    /// before its first wildcard, which they all begin with, and it compiled.
+    Any {
+        texts: Vec<Arc<str>>,
+        globs: Vec<(Arc<str>, Glob)>,
+    },
     /// Those a pattern matches, its matches being asked of the rows of one
     /// label.
     Pattern(Arc<Matches>),
@@ -139,9 +140,19 @@ pub enum Labels {
 impl Labels {
     /// A label, or a glob.
     pub fn of(text: &str) -> Labels {
-        match text.find(['*', '?', '[']) {
-            Some(at) => Labels::Glob(text[..at].into(), Glob::parse(text)),
-            None => Labels::Among(vec![text.into()]),
+        let globs: Vec<_> = globs([text]).collect();
+        let texts = match globs.is_empty() {
+            true => vec![text.into()],
+            false => vec![],
+        };
+        Labels::Any { texts, globs }
+    }
+
+    /// Those that equal one of these texts, or that one matches as a glob.
+    pub fn among(texts: &[String]) -> Labels {
+        Labels::Any {
+            texts: texts.iter().map(|x| x.as_str().into()).collect(),
+            globs: globs(texts.iter().map(String::as_str)).collect(),
         }
     }
 
@@ -152,16 +163,29 @@ impl Labels {
             return true;
         };
         match self {
-            Labels::Among(labels) => labels.iter().any(|x| (lo..=hi).contains(&&**x)),
-            Labels::Glob(_, glob) if lo == hi => glob.matches(lo),
-            Labels::Glob(start, _) => {
-                let size = start.chars().count();
-                let begins = |x: &str| x.chars().take(size).cmp(start.chars());
-                begins(lo).is_le() && begins(hi).is_ge()
+            Labels::Any { texts, globs } => {
+                let near = |(start, glob): &(Arc<str>, Glob)| {
+                    if lo == hi {
+                        return glob.matches(lo);
+                    }
+                    let size = start.chars().count();
+                    let begins = |x: &str| x.chars().take(size).cmp(start.chars());
+                    begins(lo).is_le() && begins(hi).is_ge()
+                };
+                texts.iter().any(|x| (lo..=hi).contains(&&**x)) || globs.iter().any(near)
             }
             Labels::Pattern(found) => lo != hi || found.texts.contains(lo),
         }
     }
+}
+
+/// Those of these texts that are globs, each with the text before its first
+/// wildcard.
+fn globs<'a>(texts: impl IntoIterator<Item = &'a str>) -> impl Iterator<Item = (Arc<str>, Glob)> {
+    texts.into_iter().filter_map(|text| {
+        let at = text.find(['*', '?', '['])?;
+        Some((text[..at].into(), Glob::parse(text)))
+    })
 }
 
 /// A coordinate candidacy predicate.
@@ -431,7 +455,10 @@ mod tests {
 
     #[test]
     fn labels_lie_where_the_ends_of_a_coordinate_leave_room() {
-        let some = |labels: &[&str]| Labels::Among(labels.iter().map(|&x| x.into()).collect());
+        let some = |labels: &[&str]| {
+            let labels: Vec<String> = labels.iter().map(|&x| x.into()).collect();
+            Labels::among(&labels)
+        };
         let pattern = Labels::Pattern(Arc::new(Matches {
             texts: HashSet::from([Arc::from("HHZ")]),
             finder: Arc::new(()),
@@ -442,6 +469,7 @@ mod tests {
             (some(&["B", "HHZ"]), "HHZ", ("HH", "HI"), ("C", "HHN")),
             (Labels::of("HH*"), "HHZ", ("A", "HHA"), ("HI", "Z")),
             (Labels::of("*Z"), "HHZ", ("A", "B"), ("a", "a")),
+            (some(&["B", "HH*"]), "HHZ", ("A", "HHA"), ("HI", "Z")),
             (pattern, "HHZ", ("A", "B"), ("HHN", "HHN")),
         ] {
             assert!(lie(&labels, alone, alone), "{labels:?}");
@@ -451,5 +479,7 @@ mod tests {
             assert!(labels.may_lie(None, None), "{labels:?}");
         }
         assert!(!some(&[]).may_lie(Some("A"), Some("Z")));
+        // a listed glob is a label too, though it matches no such text
+        assert!(lie(&some(&["[A]"]), "[A]", "[A]") && !lie(&Labels::of("[A]"), "[A]", "[A]"));
     }
 }

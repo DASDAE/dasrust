@@ -79,8 +79,8 @@ pub enum Query {
     Range(Range),
     /// Text labels equal to this one, `*`, `?` and `[` as themselves.
     Equal(String),
-    /// Text labels any of these match, each a pattern as `Glob` reads one,
-    /// kept in the coordinate's order.
+    /// Text labels that equal any of these, or that one matches as a pattern
+    /// as `Glob` reads one, kept in the coordinate's order.
     In(Vec<String>),
     /// Text labels a Unix-style pattern matches: `*` any run, `?` any one
     /// character, `[...]` one of a set, and `[!...]` or `[^...]` one outside
@@ -93,7 +93,7 @@ pub enum Query {
     /// patch's coordinates refuse it.
     Value(Value),
     /// The labels equal to one of these, in the coordinate's order, text as
-    /// `Equal` reads it; or of bools, the labels where one is true, which
+    /// `In` reads it; or of bools, the labels where one is true, which
     /// takes as many as the coordinate has: what dascore reads an array as.
     Labels(Labels),
 }
@@ -417,8 +417,9 @@ fn matching(t: &Arc<StringCoord>, query: &Query) -> Result<(Coord, Picked)> {
 
 /// What a text query matches labels by (dascore#1833): labels equal to its
 /// text, and patterns, a label matching where any does. A string holding
-/// `*`, `?` or `[` is a pattern, any other its own text; `Equal` and an
-/// array's items are their text whatever they hold.
+/// `*`, `?` or `[` is a pattern, any other its own text; an item of a list or
+/// an array that is a pattern is its own text besides, and `Equal` is its
+/// text whatever it holds.
 pub(crate) struct Patterns {
     texts: Vec<String>,
     patterns: Vec<Glob>,
@@ -433,19 +434,18 @@ impl Patterns {
         };
         match query {
             Query::Equal(text) => labels.texts.push(text.clone()),
-            Query::Glob(text) => labels.add(text),
-            Query::In(items) => items.iter().for_each(|text| labels.add(text)),
-            Query::Labels(Labels::Text(items)) => labels.texts.clone_from(items),
+            Query::Glob(text) => match is_pattern(text) {
+                true => labels.patterns.push(Glob::unix(text)),
+                false => labels.texts.push(text.clone()),
+            },
+            Query::In(items) | Query::Labels(Labels::Text(items)) => {
+                labels.texts.clone_from(items);
+                let globs = items.iter().filter(|text| is_pattern(text));
+                labels.patterns.extend(globs.map(|text| Glob::unix(text)));
+            }
             Query::Range(_) | Query::Value(_) | Query::Labels(_) => return None,
         }
         Some(labels)
-    }
-
-    fn add(&mut self, text: &str) {
-        match is_pattern(text) {
-            true => self.patterns.push(Glob::unix(text)),
-            false => self.texts.push(text.to_string()),
-        }
     }
 
     /// Whether a label matches.
@@ -457,12 +457,7 @@ impl Patterns {
     /// Which of a coordinate's labels match.
     pub(crate) fn mask(&self, t: &StringCoord) -> Vec<bool> {
         let probes: Vec<Vec<u8>> = self.texts.iter().map(|l| l.as_bytes().to_vec()).collect();
-        let mut mask = t.isin(&probes);
-        for pattern in &self.patterns {
-            let matched = t.glob(pattern);
-            mask.iter_mut().zip(matched).for_each(|(m, p)| *m |= p);
-        }
-        mask
+        t.among(&probes, &self.patterns)
     }
 }
 
@@ -916,7 +911,7 @@ mod tests {
         let numbers = labels(Labels::Int(vec![1]));
         assert_eq!(numbers.unwrap_err().kind(), Some(Kind::Coord));
         let patterns = Labels::Text(vec!["S*".into()]);
-        assert!(labels(patterns).unwrap().is_empty());
+        assert_eq!(labels(patterns).unwrap(), ["SEP", "SEP"]);
         assert!(labels(Labels::Float(vec![])).unwrap().is_empty());
         let at = Samples::Positions(vec![2, 1, 2, -1, length as i64]);
         let (out, _) = iselect_indexers(&cm, &[("station", at)]).unwrap();

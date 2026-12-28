@@ -44,18 +44,13 @@ pub fn arrow(file: &File) -> D<Answer> {
     }
 }
 
-/// `_detect_mseed_v2_header`, but its codes are any printable ASCII, blank
-/// or not, as they are read, and its first record may hold no samples.
+/// `_detect_mseed_v2_header`, but its first record may hold no samples. The
+/// codes may be any, and tell nothing.
 fn mseed_v2(h: &[u8]) -> bool {
     if h.len() < 48 || !h[..6].iter().all(u8::is_ascii_digit) {
         return false;
     }
-    // the station, and the channel and the network
-    let mut codes = h[8..13].iter().chain(&h[15..20]);
-    if !b"DRQM".contains(&h[6])
-        || !matches!(h[7], 0 | 32)
-        || !codes.all(|c| matches!(c, b' '..=b'~'))
-    {
+    if !b"DRQM".contains(&h[6]) || !matches!(h[7], 0 | 32) {
         return false;
     }
     // the numbers are big-endian or, as some writers store them, little-endian
@@ -101,21 +96,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_version_2_header_has_printable_codes() {
+    fn a_version_2_header_has_any_codes() {
         let mut head = *b"000001D STA  00HHZXX\x07\xe8\0\x21\x04\x05\x06\0\x03\x15\0\x64\
                           \0\x64\0\x01\0\0\0\x01\0\0\0\0\0\x40\0\x30";
         assert!(mseed_v2(&head));
         // no samples, as of a record of blockettes alone
         head[30..32].fill(0);
         head[44..46].fill(0);
-        for codes in [b"B-12 00HHZXX", b"     00   xx", b"STA  00H Z  "] {
+        for codes in [
+            b"B-12 00HHZXX",
+            b"     00   xx",
+            b"STA  00H Z  ",
+            b"ST\0\0\x0000HHZ\0\0",
+            b"\xc4B1  00HHZXX",
+        ] {
             head[8..20].copy_from_slice(codes);
             assert!(mseed_v2(&head), "{codes:?}");
         }
-        for at in [8, 12, 15, 19] {
-            let mut head = head;
-            head[at] = 0;
-            assert!(!mseed_v2(&head), "{at}");
-        }
+        // the numbers tell, as the day of the year
+        head[22..24].fill(0);
+        assert!(!mseed_v2(&head));
     }
 }

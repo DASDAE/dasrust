@@ -272,19 +272,8 @@ fn partitions(
             format!("{unit}|{}", family_text(rel, read, i))
         })
         .collect();
-    let kinds: Vec<Vec<Key>> = {
-        let groups: Vec<Vec<Key>> = group.iter().map(|g| values(rel, g, true)).collect();
-        present
-            .iter()
-            .map(|&i| groups.iter().map(|v| v[i].clone()).collect())
-            .collect()
-    };
-    let kind = ngroup(&kinds);
-    let mut keys = super::cells::structure_of(rel, name, present);
-    for (k, key) in keys.iter_mut().enumerate() {
-        key.insert(0, Key::Ticks(kind[k], false));
-    }
-    let base = ngroup(&keys);
+    let groups: Vec<Vec<Key>> = group.iter().map(|g| values(rel, g, true)).collect();
+    let base = super::cells::group_codes(rel, name, present, &groups, None);
     // a row stating no spelling follows the one its base's stated rows share
     let n = present.len();
     let mut spelled = spelling.clone();

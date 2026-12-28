@@ -50,10 +50,13 @@ def _labels(rng, held):
     """What selects labels: some there, others not."""
     a, b = (_pick(rng, held) for _ in range(2))
     kinds = ["one", "one", "list", "array", "glob", "glob", "pattern", "pattern"]
+    kinds += ["globs", "set"]
     return {
         "one": _pick(rng, [a, a, a, "ZZZ"]),
         "list": _pick(rng, [[a], [a, b], [a, "ZZZ"], [f"{a}*", b], []]),
         "array": np.array([a, b]),
+        "globs": _pick(rng, [list, np.array])([a, _pick(rng, GLOBS)]),
+        "set": {a, _pick(rng, GLOBS)},
         "glob": _pick(rng, GLOBS),
         "pattern": re.compile(_pick(rng, PATTERNS), _pick(rng, [0, re.IGNORECASE])),
     }[_pick(rng, kinds)]

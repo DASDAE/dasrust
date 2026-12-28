@@ -163,7 +163,7 @@ pub(crate) fn undimensioned(name: &str) -> Error {
 /// Whether two managers are equal, as dascore's `==` compares them: the
 /// same dimensions, in any order, and public coordinates of the same names
 /// (no leading underscore), each pair equal as dascore's `approx_equal` has
-/// it: numbers and times to rounding, whatever their units, text exactly.
+/// it: floats to rounding, whatever their units, all others exactly.
 pub fn same_coords(a: &CoordManager, b: &CoordManager) -> Result<bool> {
     Ok(reshape::equals(a, b)?)
 }

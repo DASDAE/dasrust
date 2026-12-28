@@ -26,7 +26,7 @@ use super::call::{Arg, Call};
 use super::grown::about_zero;
 use super::interpolate::numbers;
 use super::rate::{even, fractional};
-use super::spectrum::{steps, unheld};
+use super::spectrum::{real_again, steps, unheld};
 use super::units::{pints, with_units};
 use super::{PLACED, by_float, refused, roomy, working};
 use crate::attrs::{Attrs, Value};
@@ -37,7 +37,8 @@ use crate::patch::Patch;
 
 /// The traces `Patch::correlate` correlates all others with, by their
 /// labels along the source dimension, or by their positions where
-/// `Correlate::samples` is set, as it has to be along text (`seed_id`).
+/// `Correlate::samples` is set, as it has to be along text (`seed_id`) for
+/// any but all of them.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Sources {
@@ -183,7 +184,7 @@ impl Patch {
         let (index, labels) = chosen(held, dim, &sources, stated, options.samples)?;
         let kept = most.map_or(length, |most| length.min(2 * most + 1));
         let coords = lagged(held, dim, lag, kept, labels)?;
-        let attrs = self.lagged_attrs(lag, options.normalize)?;
+        let attrs = real_again(self.lagged_attrs(lag, options.normalize)?, self);
         let op = Lags {
             axis,
             source_axis,
@@ -209,7 +210,7 @@ impl Patch {
         )?;
         let lag_dim = options.lag_dim.as_deref().map_or(Arg::Null, Arg::from);
         let max_lag = Arg::from(options.max_lag.as_ref());
-        let call = Call::new("correlate", "1.3")
+        let call = Call::new("correlate", "1.5")
             .given(dim, given)
             .option("samples", options.samples, false)
             .option("lag_dim", lag_dim, Arg::Null)
@@ -266,6 +267,21 @@ fn chosen(
     counted: bool,
 ) -> Result<(Vec<usize>, Coord)> {
     let coord = coords.coord(dim)?;
+    let Some((given, units)) = stated else {
+        let n = coord.length()?;
+        let labels = match (counted, coord) {
+            (true, _) => (Column::i64s((0..n as i64).collect()), None),
+            (false, Coord::Text(_)) => return Ok(((0..n).collect(), coord.clone())),
+            (false, _) => {
+                let coord = numbers(coord, dim)?;
+                let values = alike(coord, coord.labels()?)?;
+                let labels = Column::from_nums(&promoted_dtype(&values), values);
+                (labels.expect("labels of one dtype"), coord.units.clone())
+            }
+        };
+        let labels = labelled(&labels.0, labels.1, MAX_INDEX_RUNS)?;
+        return Ok(((0..n).collect(), labels));
+    };
     if !coord.sorted()? {
         let message = format!(
             "correlate finds its sources along rising labels, and those of {dim} are not. Put \
@@ -273,8 +289,8 @@ fn chosen(
         );
         return Err(refused(Kind::Coord, message));
     }
-    let (index, labels, units) = match stated {
-        Some((given, units)) if counted => {
+    let (index, labels, units) = match counted {
+        true => {
             // as numpy casts it, what is no integer out of any bounds
             let cast = |at: f64| if at.is_nan() { i64::MIN } else { at as i64 };
             let at: Vec<i64> = given.nums().map(|at| cast(at.as_f64())).collect();
@@ -288,9 +304,8 @@ fn chosen(
             })?;
             (index, given, units)
         }
-        stated => {
+        false => {
             let coord = coord.numeric().ok_or_else(|| unnumbered(dim))?;
-            let given = stated.map(|(given, _)| given);
             let (index, labels) = labelled_so(coord, dim, sources, given)?;
             (index, labels, coord.units.clone())
         }
@@ -326,11 +341,10 @@ fn labelled_so(
     coord: &NumericCoord,
     dim: &str,
     sources: &Sources,
-    given: Option<Column>,
+    given: Column,
 ) -> Result<(Vec<i64>, Column)> {
-    let given = match (sources, given) {
-        (_, None) => coord.labels()?.clone(),
-        (Sources::One(amount), _) => {
+    let given = match sources {
+        Sources::One(amount) => {
             let number = match percent(amount) {
                 Some(percent) => {
                     // in float64, as dascore has it of an array of sources
@@ -343,16 +357,12 @@ fn labelled_so(
             };
             Column::from_nums(&number.dtype(), [number]).expect("a number")
         }
-        (_, Some(given)) => given,
+        _ => given,
     };
     if given.is_empty() {
         return Ok((vec![], given));
     }
-    let mut values = vec![];
-    for value in given.nums() {
-        let value = timed(coord, value)?;
-        values.push(compatible(coord, Bound::Value(value), false)?.unwrap_or(value));
-    }
+    let values = alike(coord, &given)?;
     let labels = Column::from_nums(&promoted_dtype(&values), values.iter().copied());
     let (low, high) = (coord.min()?, coord.max()?);
     let index = next_index(coord, Next::Values(values.clone()), false, false);
@@ -372,6 +382,16 @@ fn labelled_so(
     Ok((index, labels.expect("labels of one dtype")))
 }
 
+/// Labels of sources as those a coordinate is searched for: times in
+/// nanoseconds.
+fn alike(coord: &NumericCoord, given: &Column) -> Result<Vec<Num>> {
+    let alike = |value| {
+        let value = timed(coord, value)?;
+        Ok(compatible(coord, Bound::Value(value), false)?.unwrap_or(value))
+    };
+    given.nums().map(alike).collect()
+}
+
 /// The refusal of a source that is not along its dimension.
 fn sourceless(dim: &str, asked: Num, reach: String) -> Error {
     let asked = CoreArg::Num(asked).text(false);
@@ -379,9 +399,9 @@ fn sourceless(dim: &str, asked: Num, reach: String) -> Error {
     refused(Kind::Value, message)
 }
 
-/// A source along times as a time of their kind, a plain number in seconds,
+/// A number given along times as a time of their kind, a plain number in seconds,
 /// of an instant since 1970 (`get_compatible_values`).
-fn timed(coord: &NumericCoord, value: Num) -> Result<Num> {
+pub(super) fn timed(coord: &NumericCoord, value: Num) -> Result<Num> {
     let delta = |dtype: &DType| match dtype {
         DType::Time(ty) => Some(ty.delta),
         _ => None,
@@ -423,8 +443,8 @@ fn lagged(
         .map(Input::of)
         .collect();
     let (source, name) = (format!("source_{dim}"), format!("lag_{lag}"));
-    unheld(coords, &source)?;
-    unheld(coords, &name)?;
+    unheld(coords, &source, Kind::CoordData)?;
+    unheld(coords, &name, Kind::CoordData)?;
     put(&mut inputs, nested(&source, vec![source.clone()], sources));
     let lags = lags(numbers(coords.coord(lag)?, lag)?, length)?;
     put(&mut inputs, nested(&name, vec![name.clone()], lags));

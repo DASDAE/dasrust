@@ -66,7 +66,7 @@ def on_grid(patch, dim, row):
     return out
 
 
-def joined_managers(managers, dim, options, down):
+def joined_managers(managers, dim, options):
     """Join recovered coordinates, concatenated without options, without a warning."""
     if len(managers) == 1:
         return managers[0]
@@ -75,7 +75,7 @@ def joined_managers(managers, dim, options, down):
             return concatenated_coords(managers, dim)
     _, options = _split_coord_merge_kwargs(options)
     options["warn"] = False
-    return _engine.get_coord_manager(merged_coord(dim, managers, options, down))
+    return _engine.get_coord_manager(merged_coord(dim, managers, options))
 
 
 def finished_coords(coords, dim, row, grid, name):
@@ -86,7 +86,7 @@ def finished_coords(coords, dim, row, grid, name):
     """
     coords = on_stretch_grid(coords, dim, row)
     current = coords.coord_map.get(dim)
-    if grid is not None and current is not None and not grid == current:
+    if grid is not None and current is not None and len(grid) != len(current):
         riding = [
             name for name, dims in coords.dim_map.items() if name != dim and dim in dims
         ]
@@ -100,11 +100,8 @@ def finished_coords(coords, dim, row, grid, name):
     return _engine.get_coord_manager(held, coords.dims)
 
 
-def snapped(snap, coords):
+def snapped(coords, names, kwargs):
     """Snap held dimension labels, leaving warnings for the patch load."""
-    names, kwargs = snap
-    dims = coords.dims
-    names = [name for name in (names or dims) if name in dims]
     with suppress_warnings(UserWarning):
         out = coords.snap(*names, **kwargs)
     return out[0]
@@ -171,7 +168,7 @@ def _cut_window(patch, dim, window, units, numeric, file):
     patch = patch.select(**{dim: (lo, hi)})
     if before > 0 and (1 if axis is None else patch.shape[axis]) == 0 and file:
         raise MissingPatchError(
-            "No patch remained after applying load filters; the requested range "
+            "No patch remained after applying load filters. The requested range "
             "may have trimmed it to nothing."
         )
     return patch

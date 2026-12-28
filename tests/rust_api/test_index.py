@@ -1045,7 +1045,7 @@ USES = {
 
 
 # The version of the index both write.
-VERSION = 10
+VERSION = 11
 
 
 class TestSchema:

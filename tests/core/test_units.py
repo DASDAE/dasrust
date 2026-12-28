@@ -442,6 +442,64 @@ OTHERWISE = [
 ]
 
 
+class TestEquality:
+    """Patches, their metadata and coordinates are equal in the same units."""
+
+    UNITS = (None, "m", "ft", "100 cm", "meter", "degC", "m*s", "s*m")
+
+    @pytest.mark.parametrize("first", UNITS)
+    @pytest.mark.parametrize("second", UNITS)
+    def test_units_of_labels(self, first, second):
+        """Of a dimension, or of what rides it, but not of a private one."""
+
+        def compared(dc, name):
+            made = []
+            for units in (first, second):
+                labels = dc.get_coord(data=np.arange(5.0), units=units)
+                coords = {"distance": np.arange(5.0), "depth": ("distance", np.ones(5))}
+                coords |= {name: labels if name == "distance" else ("distance", labels)}
+                made.append(dc.Patch(np.arange(5.0), coords, ("distance",)))
+            one, two = made
+            metas = [dc.PatchMeta(coords=p.coords, dtype=p.dtype) for p in made]
+            return [
+                *(one == two, one.equals(two), one.equals(two, close=True)),
+                *(one.coords == two.coords, one.coords.equals(two.coords)),
+                metas[0] == metas[1],
+            ]
+
+        for name in ("distance", "depth"):
+            same = both(compared, name).value
+            matched = du.units_match(first, second)
+            assert same == [matched] * 6
+        assert both(compared, "_hidden").value == [True] * 6
+
+    @pytest.mark.parametrize(
+        "first, second, same", [("nmile", "nmi", False), ("2 m", "2.0 m", True)]
+    )
+    def test_units_compared_as_text(self, first, second, same):
+        """Where dascore compares the quantities (docs/deviations.md)."""
+
+        def equal(dc):
+            one, two = (
+                dc.get_coord(data=np.arange(4.0), units=u) for u in (first, second)
+            )
+            patches = [dc.Patch(np.arange(4.0), {"x": x}, ("x",)) for x in (one, two)]
+            return patches[0] == patches[1]
+
+        assert (equal(dascore), equal(dasrust)) == (same, not same)
+
+    @pytest.mark.parametrize("units", [None, "ft", "m"])
+    def test_sums_take_a_missing_unit_for_any(self, units):
+        """An operator converts, or lets the labels without units match."""
+
+        def summed(dc):
+            coords = {"distance": np.arange(5.0)}
+            patch = dc.Patch(np.arange(5.0), coords, ("distance",))
+            return patch.set_units(distance="m") + patch.set_units(distance=units)
+
+        both(summed)
+
+
 class TestHeld:
     """A coordinate's units are what dascore reads the units argument as,
     which its spelling may read back otherwise: `nmile` (nanomile) is

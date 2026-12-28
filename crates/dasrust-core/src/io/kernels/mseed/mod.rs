@@ -116,7 +116,6 @@ fn patch(parsed: &Parsed, group: &Group, limit: usize) -> Result<Patch> {
     let publication = (segment.publication).filter(|_| stated.all(|p| p == segment.publication));
     let fields = [
         ("data_type", Some(Field::Text(String::new()))),
-        ("sample_rate", Some(Field::Float(first.rate))),
         ("sample_type", Some(Field::Text(first.kind.code().into()))),
         (
             "mseed_publication_version",

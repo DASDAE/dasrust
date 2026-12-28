@@ -881,8 +881,6 @@ class TestRates:
             raw = stated(one, factor, multiplier, actual)
             (patch,) = dasrust.read(write(tmp_path / "x.mseed", raw))
             assert patch.get_coord("time").step_exact == 1 / Fraction(rate)
-            if actual is not None:
-                assert patch.attrs["sample_rate"] == np.float32(actual)
 
     def test_blockette_100(self, tmp_path):
         """Another rate in a blockette 100 is the record's."""
@@ -906,7 +904,6 @@ class TestRates:
         raw = obspy_written("steim2", 20_000, rate=rate)
         (patch,) = dasrust.read(write(tmp_path / "x.mseed", raw))
         assert patch.get_coord("time").step_exact == 1 / Fraction(rate)
-        assert patch.attrs["sample_rate"] == np.float32(rate)
 
     @pytest.mark.parametrize(
         "stated, period",
@@ -1626,7 +1623,6 @@ class TestDrift:
             (patch,) = dasrust.read(path)
             stated = np.timedelta64(10, "ms")
             assert (patch.coords.step("time") == stated) == (abs(drift) <= 0.2)
-            assert patch.attrs.sample_rate == 100.0
         (joined,) = dasrust.spool(tmp_path).update().chunk(time=None)
         assert joined.shape == (1, 40_000)
         np.testing.assert_array_equal(joined.data[0], np.tile(np.arange(20_000), 2))
@@ -1695,24 +1691,21 @@ class TestDrift:
 
     @pytest.mark.parametrize("drift", DRIFTS)
     def test_written_again(self, tmp_path, drift):
-        """It is read back as it was, at the rate the recorder stated, but for
-        the drift of one sample and the rounding of version 2 to microseconds,
-        each time it is written. A clock that drifts by 250 parts in a million
-        is written at the rate of its labels, which version 2 rounds, and is
-        read back from it within a fifth of a sample.
+        """It is written at the rate of its labels, whatever attr names another,
+        and is one patch of the same samples when it is read back: from version
+        3 at its times, however often, and from version 2, which rounds the
+        rate, within a fifth and a hundredth of a sample.
         """
         drifting(tmp_path / "x.mseed", drift, list(range(400, 20_001, 400)))
         (there,) = dasrust.read(tmp_path / "x.mseed")
-        far = abs(drift) == 5
-        for version in (2, 3):
-            back = there
+        named = there.update_attrs(sample_rate=100.0)
+        for version, most in ((2, 0.21 * ms(10)), (3, 1)):
+            back = named
             for k in range(3):
-                each = abs(drift) / 20_000 * ms(10) + 501
-                most = 0.21 * ms(10) if far and version == 2 else (k + 1) * each
                 again = tmp_path / f"{version}_{k}.mseed"
                 _engine._rust_api.write_mseed(back, again, version=version)
                 (back,) = dasrust.read(again)
-                assert (back.attrs.sample_rate == 100.0) == (not far)
+                assert "sample_rate" not in back.attrs.model_dump()
                 np.testing.assert_array_equal(there.data, back.data)
                 off = there.get_array("time") - back.get_array("time")
                 assert np.abs(off.astype("int64")).max() <= most

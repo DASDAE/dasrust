@@ -13,6 +13,7 @@ use crate::manager::build::{Form, Input};
 use crate::manager::index::{Item, Key, index_coord};
 use crate::manager::update::{self, Update};
 use crate::manager::{CoordManager, Entry};
+use crate::units;
 use crate::values::text::{py_ints, py_list, py_repr, py_tuple};
 
 /// A manager of these entries with the dims and scalar flag of `cm`.
@@ -569,8 +570,15 @@ fn approx_equal(a: &Coord, b: &Coord) -> Result<bool> {
     }
 }
 
+/// Whether two coordinates state the same units, or neither any: as text
+/// where the core leaves them to pint.
+fn units_match(a: &Coord, b: &Coord) -> bool {
+    let (a, b) = (a.units().map(|u| &**u), b.units().map(|u| &**u));
+    a == b || units::matched(a, b) == Some(true)
+}
+
 /// `equals`: dimensions as sets, the scalar flag, the public coordinates
-/// and dimensions by name, each approximately equal.
+/// and dimensions by name, each approximately equal, in the same units.
 pub fn equals(a: &CoordManager, b: &CoordManager) -> Result<bool> {
     let set = |names: &[String]| {
         let mut out = names.to_vec();
@@ -594,7 +602,8 @@ pub fn equals(a: &CoordManager, b: &CoordManager) -> Result<bool> {
         return Ok(false);
     }
     for name in &names {
-        if !approx_equal(a.coord(name)?, b.coord(name)?)? {
+        let (x, y) = (a.coord(name)?, b.coord(name)?);
+        if !units_match(x, y) || !approx_equal(x, y)? {
             return Ok(false);
         }
     }

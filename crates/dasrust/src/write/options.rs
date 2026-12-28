@@ -21,9 +21,7 @@ pub struct Mseed {
     pub encoding: Coding,
     /// The longest record, in bytes, 4096 by default: every record's
     /// length in version 2, a power of two from 256 to 131,072; up to 10
-    /// MiB in version 3. In version 2 the records of a trace whose clock
-    /// drifted from the rate stated may be of a shorter length, as each
-    /// then has room for fewer samples (`Patch::write_mseed`).
+    /// MiB in version 3.
     pub record_length: usize,
     /// The publication version; None, the default, for each patch's
     /// `mseed_publication_version` attr, or without one 1 in version 3 and

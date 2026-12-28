@@ -67,7 +67,7 @@ Good to know:
 - `chunk(time=None)` joins the files of a recording without cutting windows: `spool.select(station="ANMO", channel="*Z").chunk(time=None)`.
 - A patch from files is read again by each method. Call `load()` first if you use it more than once.
 - Write what you process to a new file, as DASDAE (`.h5`): in a file that exists, a patch of the same traces and times takes the place of the old one. miniSEED and SAC files are written by the Rust API only.
-- After `decimate` or `resample`, the rate is in `patch.get_coord("time").step`. An attribute such as `sample_rate` stays as the recorder stated it.
+- After `decimate` or `resample`, the rate is in `patch.get_coord("time").step`. An attribute that states a rate stays as it was.
 - `chunk` joins patches whose sampling steps differ by less than 5 % on their mean step, and labels can move by many samples. `with dc.config_context(sampling_group_tolerance=0.01):` makes it 1 %, and the Rust API's `max_drift` limits how far labels move.
 - Where patches overlap, `chunk` keeps the samples of the one that starts first and leaves the later one's out, also where they lie between the first one's labels.
 

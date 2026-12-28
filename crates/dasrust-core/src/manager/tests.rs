@@ -297,6 +297,34 @@ fn equality_ignores_dimension_order_and_privates() {
 }
 
 #[test]
+fn equality_asks_for_the_same_units() {
+    let held = |units: Option<&str>| {
+        let coord = labelled(int_store(&[0, 1, 2], false), units);
+        CoordManager::new(names(&["x"]), vec![entry("x", &["x"], coord)], false).unwrap()
+    };
+    for (a, b, same) in [
+        (None, None, true),
+        (Some("m"), Some("m"), true),
+        (Some("m"), Some("meter"), true),
+        (Some("degC"), Some("degC"), true),
+        (Some("m"), Some("ft"), false),
+        (Some("m"), Some("100 cm"), false),
+        (Some("m"), None, false),
+    ] {
+        assert_eq!(
+            reshape::equals(&held(a), &held(b)).unwrap(),
+            same,
+            "{a:?} {b:?}"
+        );
+        assert_eq!(
+            reshape::equals(&held(b), &held(a)).unwrap(),
+            same,
+            "{b:?} {a:?}"
+        );
+    }
+}
+
+#[test]
 fn cell_edges_ride_their_dimension_alone() {
     let entries = vec![
         entry("time", &["time"], ints(&[0, 5, 10])),

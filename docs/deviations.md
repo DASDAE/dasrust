@@ -165,6 +165,12 @@ A dasrust patch's `equals` given a dascore one is False whatever they hold, sinc
 
 Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_equals_across_libraries`.
 
+### Equality takes labels' units by their text
+
+Labels are in the same units where the text of their units is one, or the units core reads both as the same. dascore compares the quantities, which differ in two rare cases: `nmile`, a nanomile, is spelled `nmi`, a nautical mile, so coordinates in the two are equal here and not in dascore; and the core reads no magnitude but one, so `2 m` and `2.0 m` are equal in dascore and not here.
+
+Test: `tests/core/test_units.py::TestEquality::test_units_compared_as_text`.
+
 ### A patch function hands dasrust's spool back as it is
 
 A function made with `patch_function` (dascore's, which dasrust forwards) that returns a dasrust spool hands that spool back as it is, its members keeping the ids they were made with, where dascore stamps each member of a spool of its own with an id derived from the input's, the call's and its position. dascore keeps another package's spool as it is (#1755), and dasrust leaves the decorator dascore's (decided 2026-11-26).
@@ -592,7 +598,7 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_half_a_merged_spectr
 
 ### Steps and rates keep the fractions of a nanosecond
 
-The Rust API's methods reckon with the exact step of a dimension of times, 976562.5 ns at 1024 Hz. dascore's do too, but for `pass_filter` and `notch_filter`, which take the step the coordinate shows, rounded to whole nanoseconds: their corners are off by 5e-7 of themselves at 1024 Hz and 4e-5 at 204.8 kHz. A filtered sample of noise differs by at most 3e-7 of the largest at 300 Hz, 1.4e-6 at 1024 Hz and 1e-4 at 204.8 kHz. The edges of `stft`'s windows are the exact grid's in the Rust API, and those that meet share theirs. Steps of whole nanoseconds give dascore's answers.
+The Rust API's methods reckon with the exact step of a dimension of times, 976562.5 ns at 1024 Hz. dascore's do too, but for `pass_filter` and `notch_filter`, which take the step the coordinate shows, rounded to whole nanoseconds: their corners are off by 5e-7 of themselves at 1024 Hz and 4e-5 at 204.8 kHz. A filtered sample of noise differs by at most 3e-7 of the largest at 300 Hz, 1.4e-6 at 1024 Hz and 1e-4 at 204.8 kHz. The edges of `stft`'s windows are the exact grid's in the Rust API, and those that meet share theirs. Windows an earlier dascore made, cut to a single frequency, are inverted by the exact step, up to the same part off. Steps of whole nanoseconds give dascore's answers.
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_rates_of_no_whole_nanosecond`; `tests/rust_api/test_process.py::TestAsDascore::test_spectra_of_no_whole_nanosecond`.
 
@@ -991,7 +997,7 @@ Tests: `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
 
 ### An older index that cannot be written is as none
 
-An older index is built again; a newer one is refused, as in dascore (`InvalidIndexError`: "Spool index version 11 was written by a newer dasrust, which this version (index version 10) cannot read. Upgrade dasrust, or give this version its own index."). In a folder that cannot be written, where dascore raises `sqlite3.OperationalError`, an older one is as none: the index is kept where that of a folder without one is, in dascore's index map, until the folder holds one this version reads.
+An older index is built again; a newer one is refused, as in dascore (`InvalidIndexError`: "Spool index version 12 was written by a newer dasrust, which this version (index version 11) cannot read. Upgrade dasrust, or give this version its own index."). In a folder that cannot be written, where dascore raises `sqlite3.OperationalError`, an older one is as none: the index is kept where that of a folder without one is, in dascore's index map, until the folder holds one this version reads.
 
 Tests: `tests/rust_api/test_index.py::TestSchema`, `tests/core/test_spool_corners.py::TestIndexRefusals`.
 
@@ -1074,7 +1080,7 @@ After 1.0.0b1 dascore steps a MiniSEED trace by the simple fraction its rate, a 
 
 Where that has too many digits for a grid, as 99.99923456789012 Hz has, it steps by a fraction near it, of a denominator up to 10^8 in nanoseconds where that will do, so that files of the rate can be joined. dascore's is another fraction near it, whose denominator is larger. Either is less than a nanosecond off by the last sample; a label, which is the whole nanosecond before its time, may then be the one beside.
 
-Of a trace both read, `step_exact` is other than dascore's where the rate stated is not the decimal of its double, or has too many digits, and so are the time coordinate's id and the patch's. The labels are dascore's to a nanosecond, but where a blockette 100 states the rate in single precision: dascore counts by the double of it, up to 6 parts in 10^8 off (3 ms over a day at 99.98 Hz). The `sample_rate` attr is dascore's, the rate in floating point.
+Of a trace both read, `step_exact` is other than dascore's where the rate stated is not the decimal of its double, or has too many digits, and so are the time coordinate's id and the patch's. The labels are dascore's to a nanosecond, but where a blockette 100 states the rate in single precision: dascore counts by the double of it, up to 6 parts in 10^8 off (3 ms over a day at 99.98 Hz).
 
 Test: `tests/io/test_mseed.py::TestRates`.
 
@@ -1087,7 +1093,7 @@ dasrust joins them as it reads: a record goes on the recording of its source, ra
 The patch has the first record's start, and one of two steps:
 
 - The step the file states, where the last record ends within a fifth of a step (the default `max_shift`) of where that step puts it. An ordinary file keeps its exact rate, and a label is off its record's start by what the clock has drifted since the recording's start.
-- Else the even step from the first record's start to the last record's end. A clock that drifts evenly by 5 samples in a file has its labels on its records' starts, where the stated step would leave the last ones 5 samples off, as ObsPy's are. A single jump in the records' starts is spread over the recording, its labels off by less than the jump. The attr `sample_rate` keeps the stated rate.
+- Else the even step from the first record's start to the last record's end. A clock that drifts evenly by 5 samples in a file has its labels on its records' starts, where the stated step would leave the last ones 5 samples off, as ObsPy's are. A single jump in the records' starts is spread over the recording, its labels off by less than the jump.
 
 Of 87,000 recordings in files of seismic networks, 21 had the second kind. A recording that needs a fitted step takes that of an earlier one of the file with the same start, rate and number of samples, where it puts its last record's end within a fifth of a step: the channels of one digitizer, as the stations along a fibre and the components of a seismometer, have one step. dascore's patches keep each record's own start.
 
@@ -1097,7 +1103,7 @@ Nor does a patch have a channel twice. Where a file holds a channel twice over t
 
 Files are never joined by a read: that is `chunk`'s, within its tolerance. It joins the files of a drifting recording as it joins dascore's patches of them, with no sample lost, and labels within 0.4 of a sample where the files drift alike. Two files that drift in opposite directions by 0.6 of a sample each were the worst measured, 0.59 of a sample off at their seam.
 
-The Rust API's `write_mseed` writes such a patch again by its records, at the rate the recorder stated, the patch's `sample_rate`, where the clock drifted from it by less than 200 parts in a million: each starts at its time, and is short enough that no sample in it is more than a fifth of a step off. Read back, its labels are where they were, to a microsecond or so, where the step is fitted again, and up to a fifth of a sample off where the first of the two rules keeps the rate stated.
+The Rust API's `write_mseed` writes such a patch again in version 2 by its records, each within a hundredth of a step of its times, at the rate of its labels. Read back, its labels may be about a fifth of a sample off, by the first of the two rules; version 3 holds the step fitted, and gives them back to some nanoseconds.
 
 Records are taken in the file's order: where two windows of one recording overlap, and their records could go on either, each goes on the one whose last record is the last before it in the file. Records in no order of time, which follow none before them, are joined by their times after.
 

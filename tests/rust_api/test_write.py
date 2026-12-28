@@ -264,8 +264,6 @@ class TestMseed:
             first = lib.read(source)[0]
             near = case in NEAR["miniSEED", 2] and version == 2
             same(read, first, near=near)
-            if not near:
-                assert read.attrs.sample_rate == first.attrs.sample_rate
             # a file states a publication version where its patch has none
             if (held := dict(first.attrs).get(PUBLICATION)) is not None:
                 assert dict(read.attrs)[PUBLICATION] == held

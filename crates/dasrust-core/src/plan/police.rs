@@ -157,8 +157,9 @@ pub fn carried(
 /// gives column `c`'s values factorized per row (a missing value one code
 /// like any other), asked for one column at a time, `owned[p][c]` whether
 /// partition `p`'s dims own column `c`, `raises(c)` whether a conflict on
-/// any other column `c` is refused. Returns the first conflict that raises, as `(partition, column)` in output order, and whether each
-/// column (outer) is carried by each partition (inner).
+/// any other column `c` is refused. Returns the first conflict that raises,
+/// as `(partition, column)` in output order, and whether each column (outer)
+/// is carried by each partition (inner).
 fn police(
     row_part: &[usize],
     n_parts: usize,

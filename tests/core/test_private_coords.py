@@ -119,6 +119,8 @@ def test_a_dimension(chain, where, tmp_path):
     "joined",
     [
         lambda s: s.concatenate(time=None),
+        lambda s: s[:1].concatenate(time=None),
+        lambda s: s.concatenate(time=1),
         lambda s: s.chunk(time=None, conflict="keep_first"),
     ],
 )
@@ -131,3 +133,12 @@ def test_one_that_joining_dropped(joined):
     assert "_flag" not in spool[0].coords.coord_map
     with pytest.raises(InvalidSpoolQueryError, match="'_flag' is neither"):
         spool.select(_flag=(1, 1))
+
+
+def test_a_concatenation_of_one_beside_another():
+    """The patch that lost it leaves the selection, and the rest still merge."""
+    lone = dasrust.spool([_patch(dasrust, 0, [1, 1, 0])]).concatenate(time=None)
+    both = lone + dasrust.spool([_patch(dasrust, 4, [1, 1, 0])])
+    chosen = both.select(_flag=(1, 1))
+    for spool in (chosen, chosen.chunk(time=None), chosen.fill_gaps(time=None)):
+        assert [p.shape for p in spool] == [(2, 4)]

@@ -85,7 +85,9 @@ pub fn typed_value(value: &Bound<'_, PyAny>) -> PyResult<Option<Typed>> {
         let time = python!(py, "dascore", "to_datetime64")?.call1((value,))?;
         return Ok(Some(Typed::plain(Kind::Time, Value::Ticks(ticks(&time)?))));
     }
-    if value.is_instance(python!(py, "numpy", "timedelta64")?)? {
+    if value.is_instance(python!(py, "numpy", "timedelta64")?)?
+        || value.is_instance(python!(py, "pandas", "Timedelta")?)?
+    {
         let span = python!(py, "dascore", "to_timedelta64")?.call1((value,))?;
         return Ok(Some(Typed::plain(Kind::Dur, Value::Ticks(ticks(&span)?))));
     }

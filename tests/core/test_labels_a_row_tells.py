@@ -123,6 +123,56 @@ class TestRoundedSteps:
 
         both(run)
 
+    @pytest.mark.parametrize("first", [T0, np.timedelta64(0, "ns")])
+    @pytest.mark.parametrize("kw", [{"x": None}, {"x": np.timedelta64(250, "ns")}])
+    def test_a_lone_sample_beside_two_steps(self, first, kw):
+        """It is planned at the step between theirs, in whole nanoseconds."""
+
+        def run(dc):
+            parts = [[0, 100, 200], [5000, 5101, 5202], [5303], [9000]]
+            ticks = [first + np.array(x, "m8[ns]") for x in parts]
+            spool = dc.spool(
+                [dc.Patch(np.arange(len(x)), {"x": x}, ("x",)) for x in ticks]
+            )
+            return _seen(spool.chunk(**kw))
+
+        both(run)
+
+    def test_windows_of_windows(self):
+        """Windows whose steps round up and down, the last of one sample."""
+
+        def run(dc):
+            ticks = np.round(np.arange(79, 125) * 1e9 / 1024) + 97_656
+            patch = dc.Patch(np.arange(46), {"x": T0 + ticks.astype("m8[ns]")}, ("x",))
+            windows = dc.spool(patch).chunk(x=0.004882812, keep_partial=True)
+            return _seen(windows.chunk(x=0.055664062, keep_partial=True))
+
+        both(run)
+
+    @pytest.mark.parametrize("rate", [300, 1024, 2048, 44_100])
+    @pytest.mark.parametrize("overlap", [None, 4])
+    def test_equal_windows_of_windows(self, rate, overlap):
+        """Windows, overlapping or not, cut again at their own length."""
+
+        def run(dc):
+            ticks = np.round(np.arange(26) * 1e9 / rate).astype("m8[ns]")
+            spool = dc.spool(dc.Patch(np.arange(26), {"x": T0 + ticks}, ("x",)))
+            shared = overlap and overlap / rate
+            return _seen(spool.chunk(x=5 / rate, overlap=shared).chunk(x=5 / rate))
+
+        both(run)
+
+    @pytest.mark.parametrize("rate", [300, 44_100, 48_000])
+    def test_windows_of_windows_of_a_range(self, rate):
+        """Windows of windows, after a range and a rider, hold every sample."""
+
+        def run(dc):
+            spool = dc.spool(_clock(dc, 41, 84, rate, _third)).select(r=(0, 2))
+            ranged = spool.select(x=(_ticks(rate, (43, 43))[0][0], None))
+            return _held(ranged.chunk(x=38.6 / rate).chunk(x=16 / rate))
+
+        both(run)
+
     @pytest.mark.parametrize("dtype", ["float32", "float64"])
     def test_windows_of_a_chunked_cut(self, dtype):
         """A plan states a window's ends a little past its labels."""
@@ -188,6 +238,39 @@ class TestSamplesARiderLeft:
             return _held(within.chunk(x=2 / rate))
 
         both(run)
+
+    @pytest.mark.parametrize(
+        ("rate", "every", "size", "kept"),
+        [(1024, 2, 77, 0), (44_100, 4, 20, 1), (48_000, 3, 77, 0)],
+    )
+    def test_plans_of_two_files(self, rate, every, size, kept, tmp_path):
+        """What a rider left of two files of a clock meets as in memory."""
+
+        def parts(dc):
+            for k in np.arange(size), np.arange(size, size + 42):
+                x = T0 + np.round(k * 1e9 / rate).astype("m8[ns]")
+                yield dc.Patch(k, {"x": x, "r": ("x", k % every)}, ("x",))
+
+        def planned(spool):
+            left = spool.select(r=(kept, kept))
+            plans = [
+                left.chunk(x=None),
+                left.chunk(x=9 * every / rate),
+                left.fill_gaps(x=None),
+                left.concatenate(x=None),
+            ]
+            ends = ["x_min", "x_max", "x_step"]
+            return [(_held(x), x.get_contents()[ends]) for x in plans]
+
+        def files(dc):
+            folder = tmp_path / dc.__name__
+            folder.mkdir()
+            for k, part in enumerate(parts(dc)):
+                dc.write(part, folder / f"{k}.h5", "DASDAE")
+            return planned(dc.spool(folder).update())
+
+        both(files)
+        both(lambda dc: planned(dc.spool(list(parts(dc)))))
 
 
 class TestOtherUnits:

@@ -915,8 +915,7 @@ mod tests {
             id(Query::In(vec!["A*".into()])),
         );
         let array = id(Query::Labels(Labels::Text(vec!["A*".into()])));
-        assert_eq!(array.0, literal.0);
-        assert_ne!(array.1, pattern.1);
+        assert_eq!(array.0, pattern.0);
         assert_eq!(
             (literal.0, pattern.0),
             (vec![0.0, 2.0], vec![0.0, 2.0, 3.0])

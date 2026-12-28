@@ -489,6 +489,10 @@ impl<T: Label> Planner<T> {
                 else {
                     return Ok(None);
                 };
+                if g.num == 0 {
+                    // a lone sample, whose step its ticks do not state
+                    return Ok(Some((vec![0], vec![count - 1])));
+                }
                 // an integer label is in a window from the first tick at or past its edge
                 let index = |x: Num| -> i64 {
                     let whole = if float {

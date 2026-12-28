@@ -20,7 +20,7 @@ mod table;
 mod terms;
 mod tree;
 
-use num::Num::{self, Int};
+use num::Num::{self, Float, Int};
 use registry::Unit;
 use terms::Terms;
 
@@ -126,8 +126,9 @@ pub fn matched(a: Option<&str>, b: Option<&str>) -> Option<bool> {
 }
 
 /// dascore's `conversion_factors(from, to)`: `(mult1, add, mult2)`
-/// converting values as `(x * mult1 + add) * mult2`, each the int or float
-/// pint gives; `Some(None)` where there is nothing to convert.
+/// converting values as `(x * mult1 + add) * mult2`: `add` the int or float
+/// pint gives, the others floats; `Some(None)` where there is nothing to
+/// convert.
 pub fn factors(from: Option<&str>, to: Option<&str>) -> Option<Option<[Num; 3]>> {
     let to = units_of(to)?;
     let Some((from_mag, from)) = units_of(from)? else {
@@ -139,7 +140,7 @@ pub fn factors(from: Option<&str>, to: Option<&str>) -> Option<Option<[Num; 3]>>
         return Some(None);
     }
     let factor = root::factor(&from, &to)?;
-    let mult = Int(1).mul(factor)?.mul(from_mag)?;
+    let mult = Float(1.0).mul(factor)?.mul(from_mag)?;
     let add = from_mag.mul(Int(0))?.mul(factor)?;
     Some(Some([mult, add, Int(1).div(to_mag)?]))
 }

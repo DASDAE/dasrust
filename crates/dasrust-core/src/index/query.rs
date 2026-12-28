@@ -9,6 +9,7 @@ use crate::catalog::view::AttrMeta;
 use crate::index::schema::quote;
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Kind};
+use crate::values::ids::Json;
 
 /// The joins every candidate query reads through.
 pub const FROM: &str = "FROM patches p JOIN sources s ON s.source_row = p.source_row \
@@ -162,7 +163,24 @@ fn lower_attr(out: &mut Where, pred: &AttrPred, attrs: &[AttrMeta]) {
         },
         AttrTest::Any(tests) => {
             let mut branches = vec![];
+            let globs: Vec<Json> = (tests.iter())
+                .filter_map(|test| match test {
+                    AttrTest::Glob(p, _) => Some(Json::str(&**p)),
+                    _ => None,
+                })
+                .collect();
+            if let (false, Some(c)) = (globs.is_empty(), col(Kind::Str)) {
+                // one branch, since SQLite bounds how deep an OR may go
+                branches.push(format!(
+                    "EXISTS (SELECT 1 FROM json_each(?) g WHERE {c} GLOB g.value)"
+                ));
+                let globs = Json::List(globs).compact();
+                out.params.push(Param::Text(globs));
+            }
             for test in tests {
+                if let AttrTest::Glob(..) = test {
+                    continue;
+                }
                 let mut one = Where::default();
                 let pred = AttrPred {
                     name: pred.name.clone(),
@@ -473,10 +491,12 @@ mod tests {
         let among = AttrTest::In(vec![num(1.0), text.clone()]);
         let want = "(a.\"mark__str\" IN (?))".to_string();
         assert_eq!(lowered(among, &held("str")), (want, 1));
-        // any of several tests is each, its parameters in its place
+        // any of several tests is each, its parameters in its place, and the
+        // globs among them one
         let glob = AttrTest::Glob("t*".into(), Glob::parse("t*"));
         let any = AttrTest::Any(vec![AttrTest::In(vec![text]), glob, AttrTest::Eq(num(1.0))]);
-        let want = "(((a.\"mark__str\" IN (?))) OR (a.\"mark__str\" GLOB ?) OR (FALSE))";
+        let want = "(EXISTS (SELECT 1 FROM json_each(?) g WHERE a.\"mark__str\" GLOB g.value) \
+                    OR ((a.\"mark__str\" IN (?))) OR (FALSE))";
         assert_eq!(lowered(any, &held("str")), (want.to_string(), 2));
         assert_eq!(lowered(AttrTest::Any(vec![]), &held("str")).0, "FALSE");
     }

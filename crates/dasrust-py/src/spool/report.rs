@@ -249,6 +249,8 @@ fn run<'py>(
     let under = s.get().residuals(py)?;
     let rows = over::presented((rel, cands), under, dim, s.clone().unbind());
     let mut frames = Frames::new(rows, under, Reads::new(py, s.get()));
+    let told = |name: &str| enveloped(py, s.get(), name).map_err(host);
+    frames.unemptied(dim, true, told).raised(py)?;
     frames.beside(dim).raised(py)?;
     frames.cut(dim, false).raised(py)?;
     frames.sources.warn()?;

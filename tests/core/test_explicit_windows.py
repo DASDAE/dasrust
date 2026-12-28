@@ -377,3 +377,13 @@ class TestReviewMv3:
 
         both(lambda dc: WINDOWS[name](_gappy(dc, "memory", None)) is not None)
         both(run)
+
+
+def test_windows_on_a_spool_a_range_left_empty():
+    """A spool of no patches has no pieces."""
+
+    def cut(dc):
+        patch = dc.Patch(np.zeros(4), coords={"x": np.arange(4)}, dims=("x",))
+        return len(dc.spool([patch]).select(x=(50, 60)).select(x=[[1, 3]]))
+
+    assert both(cut).value == 0

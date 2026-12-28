@@ -20,6 +20,7 @@ import h5py
 import numpy as np
 import pandas as pd
 import pytest
+from dascore.exceptions import CoordError
 from dascore.io.pickle.core import PickleIO
 from dascore.utils.downloader import fetch
 from pydantic_core import ValidationError
@@ -28,8 +29,6 @@ import dasrust
 from boundary import assert_same, both, run, take_ledger
 from core.spool_cases import _step, build_spool, spool_chain
 from core.test_spool_positions import _spool
-
-LIBS = (dascore, dasrust)
 
 
 class TestEmpty:
@@ -164,7 +163,7 @@ def _snap_by_time(dc):
 
 def _int8_overflow(dc):
     """An int8 grid running past int8, which dascore's validator refuses."""
-    return dc.core.get_coord(start=np.int8(100), step=np.int8(100), shape=(3,))
+    return dc.core.get_coord(start=100, step=np.int8(100), shape=(3,))
 
 
 class TestIncidental:
@@ -334,7 +333,8 @@ class TestMissingDependencyCounts:
         monkeypatch.setattr(PickleIO, "scan", unavailable)
         source = tmp_path / "source"
         source.mkdir()
-        dascore.get_example_patch().io.write(source / "000.pkl", "PICKLE")
+        patch = dascore.get_example_patch().select(time=(0, 5), samples=True)
+        patch.io.write(source / "000.pkl", "PICKLE")
         for k in range(1, 600):
             shutil.copy(source / "000.pkl", source / f"{k:03}.pkl")
         for dc, count in ((dascore, 600), (dasrust, 500)):
@@ -422,6 +422,20 @@ class TestMissingDependencyCounts:
 
 class TestSpoolSelection:
     """Selections replayed onto a spool's rows where dasrust differs."""
+
+    @pytest.mark.parametrize("dtype", ["M8[s]", "int64", "float64"])
+    def test_a_span_on_uneven_labels(self, dtype):
+        """Dasrust refuses to count them, dascore only to read them."""
+
+        def picked(dc):
+            time = np.array([0, 2, 5, 9]).astype(dtype)
+            patch = dc.Patch(np.zeros(4), coords={"time": time}, dims=("time",))
+            return dc.spool([patch]).select(time=(np.timedelta64(2, "s"), None))
+
+        assert len(picked(dascore)) == 0
+        with pytest.raises(TypeError, match="float"):
+            len(picked(dasrust))
+        assert isinstance(both(lambda dc: list(picked(dc))).error, TypeError)
 
     def test_times_stay_times_beside_numbers(self):
         """
@@ -778,16 +792,19 @@ class TestPlanAccidents:
 
     @pytest.mark.parametrize("verb", ["cut", "select"])
     def test_windows_after_positions_of_a_fill(self, verb):
-        """Six of a filled patch's samples: windows of all leave dascore four."""
+        """Eight of ten filled samples: windows of all leave dascore six."""
 
         def cut(dc):
-            patch = dc.Patch(np.arange(8), coords={"x": np.arange(8)}, dims=("x",))
-            filled = dc.spool([patch]).fill_gaps(x=None, fill_value=-1)
+            patches = [
+                dc.Patch(x, coords={"x": x}, dims=("x",))
+                for x in (np.arange(4), np.arange(6, 10))
+            ]
+            filled = dc.spool(patches).fill_gaps(x=None, fill_value=-1)
             view = filled.select(x=(1, -1), samples=True)
             (whole,), (piece,) = view, getattr(view, verb)(x=[[0, 9]])
             return whole.data.tolist(), piece.data.tolist()
 
-        kept = [1, 2, 3, 4, 5, 6]
+        kept = [1, 2, 3, -1, -1, 6, 7, 8]
         assert cut(dasrust) == (kept, kept)
         assert cut(dascore) == (kept, kept[1:-1])
 
@@ -858,34 +875,6 @@ class TestPlanAccidents:
             )
         )
 
-    def test_a_cut_of_a_first_run(self):
-        """Channels 0 to 2 of patches that hold 10 to 12 too: dascore's cut
-        states them and loads all six.
-        """
-
-        def cut(dc):
-            channel = dc.get_coord(values=np.array([0.0, 1, 2, 10, 11, 12]), step=1.0)
-            patches = [
-                dc.Patch(
-                    data=np.arange(24.0).reshape(6, 4) + 100 * k,
-                    coords={"channel": channel, "time": np.arange(4.0) + 4 * k},
-                    dims=("channel", "time"),
-                )
-                for k in range(2)
-            ]
-            (row,) = (
-                (made := dc.spool(patches).cut(channel=[[0, 2]]))
-                .get_contents()[["channel_min", "channel_max"]]
-                .to_numpy()
-            )
-            return row.tolist(), made[0]
-
-        (theirs, whole), (ours, patch) = cut(dascore), cut(dasrust)
-        assert theirs == ours == [0, 2]
-        assert whole.get_array("channel").tolist() == [0, 1, 2, 10, 11, 12]
-        assert patch.get_array("channel").tolist() == [0, 1, 2]
-        np.testing.assert_array_equal(whole.data[:3], patch.data)
-
     @pytest.mark.parametrize("beside", [False, True])
     def test_a_chunk_beside_an_output_of_no_step(self, beside):
         """Whether dascore joins two patches depends on a third."""
@@ -909,6 +898,84 @@ class TestPlanAccidents:
         assert merged(dasrust) == [(6, 4)] * len(channels)
         assert merged(dascore) == ([(6, 8), (6, 4)] if beside else [(6, 4)] * 2)
 
+    def test_samples_beside_an_output_of_no_step(self):
+        """The contents say what a selection by samples left, as a patch does."""
+
+        def left(dc):
+            patches = [
+                dc.Patch(
+                    data=np.zeros((len(x), 3)),
+                    coords={"x": x, "time": np.arange(3) + 3 * k},
+                    dims=("x", "time"),
+                )
+                for k, x in enumerate([np.arange(5) * 0.1, np.array([20.0])])
+            ]
+            cut = dc.spool(patches).chunk(x=None).select(x=(1, 4), samples=True)
+            x = cut[0].get_array("x")
+            ends = cut.get_contents()[["x_min", "x_max"]].iloc[0].tolist()
+            return ends, [x[0], x[-1]]
+
+        ends, loaded = left(dasrust)
+        assert ends == loaded == both(lambda dc: left(dc)[1]).value
+        assert left(dascore)[0] == [0.0, 0.4]
+
+    def test_a_reversed_relative_range_of_files(self, tmp_path):
+        """Dascore's contents start a sample late once a range is reversed."""
+        start = np.datetime64("2024-01-01", "ns")
+        ms = np.timedelta64(1, "ms")
+
+        def left(dc):
+            folder = tmp_path / dc.__name__
+            folder.mkdir()
+            patch = dc.Patch(
+                np.arange(6), {"time": start + np.arange(6) * ms}, ("time",)
+            )
+            dc.write(patch, folder / "0.h5", "DASDAE")
+            cut = dc.spool(folder).update().select(time=(ms, 4 * ms), relative=True)
+            turned = cut.snap_coords(reverse=True)
+            ends = turned.get_contents()[["time_min", "time_max"]].iloc[0].tolist()
+            return ends, ((turned[0].get_array("time") - start) / ms).tolist()
+
+        (ends, loaded), (theirs, same) = left(dasrust), left(dascore)
+        assert loaded == same == [4, 3, 2, 1]
+        assert ends == [start + ms, start + 4 * ms]
+        assert theirs == [start + 2 * ms, start + 4 * ms]
+
+    def test_overlapping_patches_joined_twice(self):
+        """
+        A chunk leaves out what two patches hold twice; dascore's keeps it
+        after a range and two concatenations.
+        """
+
+        def joined(dc, times, ends=(1, 5)):
+            patches = [
+                dc.Patch(np.arange(4) + k, {"time": np.arange(4) + k}, ("time",))
+                for k in (0, 2)
+            ]
+            spool = dc.spool(patches).select(time=ends)
+            for _ in range(times):
+                spool = spool.concatenate(time=None)
+            (patch,) = spool.chunk(time=None)
+            return patch.get_array("time").tolist()
+
+        assert both(joined, 1).value == joined(dasrust, 2) == [1, 2, 3, 4, 5]
+        assert joined(dascore, 2) == [1, 2, 3, 2, 3, 4, 5]
+        assert both(joined, 2, (None, None)).value == list(range(6))
+
+    def test_a_relative_range_to_the_last_integer(self):
+        """Dascore passes the last int64 where it cuts a concatenation."""
+        last = np.iinfo("int64").max
+
+        def left(dc):
+            time = last - np.arange(4)[::-1]
+            spool = dc.spool(dc.Patch(np.arange(4), {"time": time}, ("time",)))
+            cut = spool.concatenate(time=None).select(time=(1, None), relative=True)
+            return [p.get_array("time").tolist() for p in cut]
+
+        assert left(dasrust) == [[last - 2, last - 1, last]]
+        with pytest.raises(CoordError):
+            left(dascore)
+
     def test_one_sample_of_what_a_flag_kept(self):
         """
         A range of one sample, planned again: dascore counts the stretch's
@@ -929,23 +996,51 @@ class TestPlanAccidents:
         assert found(dasrust) == list(range(4, 30))
         assert found(dascore) == [k for k in range(4, 30) if k % 3]
 
+    def test_overlapping_windows_of_overlapping_windows(self):
+        """Windows that miss a sample by a nanosecond: dascore refuses."""
 
-class TestPlanSamples:
-    """A plan row's sample range restated on its untrimmed coordinate."""
+        def windows(dc):
+            ticks = np.round(np.arange(58) * 1e9 / 1024).astype("m8[ns]")
+            time = np.datetime64("2024-01-01", "ns") + ticks
+            spool = dc.spool(dc.Patch(np.arange(58), {"time": time}, ("time",)))
+            for length in (0.004882812, 0.005859375):
+                spool = spool.chunk(time=length, overlap=0.00390625, keep_partial=True)
+            return [p.data.tolist() for p in spool]
 
-    def test_at_the_dtype_edge(self):
-        """An int8 coordinate ending at 127: dascore's rebuild wraps and
-        refuses; dasrust's selects.
-        """
+        with pytest.raises(dascore.exceptions.CoordMergeError):
+            windows(dascore)
+        held = windows(dasrust)
+        assert held[:3] == [[0, 1, 2, 3, 4], [3, 4, 5, 6], [4, 5, 6, 8]]
 
-        def selected(dc):
-            x = np.array([125, 126, 127], dtype="int8")
-            p = dc.Patch(data=np.zeros(3), coords={"x": x}, dims=("x",))
-            return dc.spool([p]).chunk(x=None).select(x=(0, 2), samples=True)[0]
+    def test_windows_of_windows_of_every_third_sample(self):
+        """The last sample of a window lies a nanosecond past its end."""
 
-        with pytest.raises(dascore.exceptions.CoordError):
-            selected(dascore)
-        assert selected(dasrust).get_array("x").tolist() == [125, 126]
+        def held(dc):
+            k = np.arange(29)
+            start = np.datetime64("2024-01-01", "ns")
+            time = dc.get_coord(start=start, step=Fraction(1, 1024), shape=(29,))
+            coords = {"time": time, "quality": ("time", k % 3)}
+            spool = dc.spool(dc.Patch(k, coords, ("time",))).select(quality=(0, 0))
+            spool = spool.select(time=(start + np.timedelta64(976562, "ns"), None))
+            for count in (19, 5):
+                spool = spool.chunk(time=count / 1024, keep_partial=True)
+            return [p.data.tolist() for p in spool]
+
+        assert held(dascore) == [[3, 6], [9, 12], [15], [18, 21], [24, 27]]
+        assert held(dasrust) == [[3, 6], [9], [15], [18, 21], [24, 27]]
+
+    def test_a_lone_integer_beside_two_steps(self):
+        """Dascore divides by the step of a lone sample between two steps."""
+
+        def windows(dc):
+            parts = [[0, 100, 200], [5000, 5101, 5202], [9000]]
+            patches = [dc.Patch(np.arange(len(x)), {"x": x}, ("x",)) for x in parts]
+            chunked = dc.spool(patches).chunk(x=250, keep_partial=True)
+            return [p.get_array("x").tolist() for p in chunked]
+
+        with pytest.raises(ZeroDivisionError):
+            windows(dascore)
+        assert windows(dasrust) == [[0, 100, 200], [5000, 5101, 5202], [9000]]
 
 
 class TestGlobs:
@@ -964,74 +1059,6 @@ class TestGlobs:
             assert bool(np.asarray(indexer)[0]) is want, dc.__name__
 
 
-class TestSingleSamplesDown:
-    """Windows of single samples cut from a descending dimension."""
-
-    @staticmethod
-    def spool(dc, source, path, rider=True, depth=False, tops=(4.0, 2.0, 1.0)):
-        """Patches of two samples, one and one, each sample its own label."""
-        patches = []
-        for labels in ([tops[0], tops[0] - 1], [tops[1]], [tops[2]]):
-            coords = {"distance": np.array(labels)}
-            if rider:
-                marks = np.array([f"m{x:g}" for x in labels])
-                coords["mark"] = ("distance", marks)
-            if depth:
-                coords["depth"] = ("distance", np.array(labels))
-            patches.append(dc.Patch(np.array(labels), coords, ("distance",)))
-        if source == "memory":
-            return dc.spool(patches)
-        for number, patch in enumerate(patches):
-            patch.io.write(path / f"{number}.h5", "DASDAE")
-        return dc.spool(path).update()
-
-    @pytest.mark.parametrize("rider", [True, False])
-    @pytest.mark.parametrize("source", ["memory", "directory"])
-    @pytest.mark.parametrize(
-        ("kwargs", "labels"),
-        [
-            ({"distance": 2.0}, [[4, 3], [2, 1]]),
-            ({"distance": 2.0, "overlap": 1.0}, [[4, 3], [3, 2], [2, 1]]),
-            ({"distance": None}, [[4, 3, 2, 1]]),
-        ],
-        ids=["windows", "overlapping", "whole"],
-    )
-    def test_samples_stay_with_their_labels(
-        self, tmp_path, source, rider, kwargs, labels
-    ):
-        """Data and riders run down with the labels."""
-        spool = self.spool(dasrust, source, tmp_path, rider).chunk(**kwargs)
-        found = [patch.get_array("distance").tolist() for patch in spool]
-        assert found == labels
-        for patch, held in zip(spool, labels, strict=True):
-            assert patch.data.tolist() == held
-            if rider:
-                assert patch.get_array("mark").tolist() == [f"m{x}" for x in held]
-
-    @pytest.mark.parametrize("source", ["memory", "directory"])
-    @pytest.mark.parametrize("name", ["distance", "depth"])
-    def test_selected(self, tmp_path, source, name):
-        """A selection of the windows, by their labels or by a rider's."""
-        spool = self.spool(dasrust, source, tmp_path, depth=True)
-        windows = spool.chunk(distance=2.0, conflict="drop")
-        (patch,) = windows.select(**{name: (1.5, 2.5)})
-        assert patch.data.tolist() == patch.get_array("distance").tolist() == [2]
-
-    @pytest.mark.parametrize("source", ["memory", "directory"])
-    def test_filled(self, tmp_path, source):
-        """Windows of a stretch whose gap was filled."""
-        spool = self.spool(dasrust, source, tmp_path, tops=(7.0, 3.0, 2.0))
-        windows = spool.fill_gaps(distance=5, fill_value=0.0).chunk(distance=2.0)
-        found = [(p.get_array("distance").tolist(), p.data.tolist()) for p in windows]
-        assert found == [([7, 6], [7, 6]), ([5, 4], [0, 0]), ([3, 2], [3, 2])]
-
-    def test_dascore_joins_them_upwards(self, tmp_path):
-        """Ascending samples under the descending labels."""
-        window = self.spool(dascore, "memory", tmp_path).chunk(distance=2.0)[1]
-        assert window.get_array("distance").tolist() == [2, 1]
-        assert window.data.tolist() == [1, 2]
-
-
 class TestStepPastU64:
     """A grid's Python-int step past u64."""
 
@@ -1041,6 +1068,15 @@ class TestStepPastU64:
         for dc, kind in ((dascore, "object"), (dasrust, "int64")):
             with pytest.raises(ValidationError, match=f"exceeds the {kind} range"):
                 dc.get_coord(start=0, step=step, shape=(2,))
+
+    @pytest.mark.parametrize("ends", [{"shape": (1,)}, {"shape": (2,)}, {"stop": 0}])
+    def test_the_least_step(self, ends):
+        """DASRust refuses it for one sample too, which dascore makes."""
+        given = {"start": np.int8(1), "step": -(1 << 127)} | ends
+        with pytest.raises(ValidationError, match="exceeds the int8 range"):
+            dasrust.get_coord(**given)
+        if ends != {"shape": (2,)}:
+            assert len(dascore.get_coord(**given)) == 1
 
     @pytest.mark.parametrize("read", ["values", "min", "max"])
     @pytest.mark.parametrize("step", [1 << 64, 1 << 70])
@@ -1076,6 +1112,23 @@ class TestUnsignedPastInt64:
             return dc.get_coord(data=labels).select((2**64, None))[0].values.tolist()
 
         assert selected(dascore) == labels.tolist() and selected(dasrust) == []
+
+    @pytest.mark.parametrize(
+        "start, step, count",
+        [(np.uint64(2**64 - 1), -1, 4), (np.int64(-(2**63)), 2**64 - 1, 2)],
+    )
+    def test_a_grid_at_the_ends(self, start, step, count):
+        """Dascore makes the grid, but not its labels."""
+        theirs, ours = (
+            dc.get_coord(start=start, step=step, shape=(count,))
+            for dc in (dascore, dasrust)
+        )
+        assert theirs.data_id == ours.data_id
+        with pytest.raises(OverflowError):
+            _ = theirs.values
+        wanted = [int(start) + k * step for k in range(count)]
+        assert ours.values.tolist() == wanted
+        assert (int(ours.min()), int(ours.max())) == (min(wanted), max(wanted))
 
 
 class TestRecordLabels:
@@ -1122,6 +1175,21 @@ class TestIntegerOverflow:
         )
         assert str(info.value) == said
         assert _shifted_past_int8(dascore)[-1] < 0
+
+    def test_a_span_on_numbers_past_nanoseconds(self):
+        """Dascore refuses it as the spool is counted, dasrust as it is read."""
+
+        def left(dc):
+            labels = {"x": 10_000_000_000 + np.arange(4)}
+            spool = dc.spool(dc.Patch(np.arange(4), labels, ("x",)))
+            return spool.select(x=(None, np.timedelta64(-2, "s")), relative=True)
+
+        with pytest.raises(OverflowError):
+            len(left(dascore))
+        assert len(left(dasrust)) == len(left(dasrust).get_contents()) == 1
+        for dc in (dascore, dasrust):
+            with pytest.raises(OverflowError):
+                list(left(dc))
 
     @pytest.mark.parametrize(
         "labels",
@@ -1206,16 +1274,6 @@ def _text(count):
     return np.array([f"c{i:03d}" for i in range(count)])
 
 
-def _split(dc, dim, labels=None):
-    """The example patch in two halves along `dim`, its labels replaced."""
-    patch = dc.get_example_patch()
-    if labels is not None:
-        patch = patch.update_coords(**{dim: labels(patch.coords.coord_size(dim))})
-    middle = patch.coords.coord_size(dim) // 2
-    cut = lambda span: patch.select(**{dim: span}, samples=True)  # noqa: E731
-    return [cut((0, middle)), cut((middle, None))]
-
-
 MB = dascore.units.get_quantity("MB")
 
 
@@ -1269,15 +1327,6 @@ INTERNAL = {
         lambda dc: _durations(dc, "10 seconds", "20 seconds"),
         dascore.exceptions.TimeOverflowError,
         [],
-    ),
-    "windows on a spool a range left empty": (
-        lambda dc: len(
-            dc.spool([dc.Patch(np.zeros(4), coords={"x": np.arange(4)}, dims=("x",))])
-            .select(x=(50, 60))
-            .select(x=[[1, 3]])
-        ),
-        KeyError,
-        0,
     ),
     "a text distance to xarray": (
         lambda dc: dc.spool(
@@ -1374,64 +1423,6 @@ class TestPast64Bits:
 class TestPlanContents:
     """Contents of chunked spools, which their patches agree on."""
 
-    @pytest.mark.parametrize(
-        ("other", "kept"),
-        [
-            (lambda x: x + 10, ["lat_step"]),
-            (lambda x: 10 + (x - 10) ** 2, ["lat_min", "lat_max"]),
-        ],
-        ids=["elsewhere", "between equal ends"],
-    )
-    @pytest.mark.filterwarnings("ignore:Attr.s. lat_max")
-    def test_a_dropped_rider_leaves_nothing(self, other, kept):
-        """A rider no patch holds: dascore's contents state some of it."""
-
-        def columns(dc):
-            first, second = _split(dc, "time")
-            lat = np.linspace(10, 11, first.shape[0])
-            first = first.update_coords(lat=("distance", lat))
-            second = second.update_coords(lat=("distance", other(lat)))
-            merged = dc.spool([first, second]).chunk(time=None, conflict="drop")
-            assert "lat" not in merged[0].coords.coord_map
-            return [x for x in merged.get_contents().columns if x.startswith("lat")]
-
-        assert [columns(dc) for dc in LIBS] == [kept, []]
-
-    def test_a_shared_duration_attr_is_stated(self):
-        """Merged patches keep a duration attr dascore's contents drop."""
-        span = np.timedelta64(1, "s")
-
-        def stated(dc):
-            spool = dc.spool([p.update_attrs(span=span) for p in _split(dc, "time")])
-            merged = spool.chunk(time=None)
-            assert merged[0].attrs.span is not None
-            contents = merged.get_contents()
-            return contents["span"].tolist() if "span" in contents else None
-
-        assert [stated(dc) for dc in (dascore, dasrust)] == [None, [span]]
-
-    @pytest.mark.parametrize("patches", [1, 2])
-    def test_a_cut_of_thinned_samples(self, patches):
-        """
-        A cut of every third sample: dascore's contents state the window, and
-        the labels of patches it joins are spread between its ends.
-        """
-
-        def cut(dc):
-            parts = [
-                dc.Patch(x, coords={"x": x, "flag": ("x", x % 3)}, dims=("x",))
-                for x in np.split(np.arange(30.0), patches)
-            ]
-            merged = dc.spool(parts).select(flag=(0, 0)).chunk(x=None)
-            out = merged.cut(x=[[5, 19]])
-            ends = out.get_contents()[["x_min", "x_max"]].values.tolist()
-            return ends, out[0].get_array("x").tolist(), out[0].data.tolist()
-
-        held = [6, 9, 12, 15, 18]
-        spread = [5, 8.5, 12, 15.5, 19]
-        assert cut(dasrust) == ([[6, 18]], held, held)
-        assert cut(dascore) == ([[5, 19]], held if patches == 1 else spread, held)
-
     def test_windows_after_an_uneven_run(self):
         """
         Windows of a patch whose second run is uneven state the last label
@@ -1450,6 +1441,74 @@ class TestPlanContents:
             return spool.get_contents(), list(spool)
 
         both(holed)
+
+    @pytest.mark.parametrize("riders", [float, str])
+    def test_a_patch_of_one_sample_of_a_fill(self, riders):
+        """Dascore states a rider of one sample as unknown, or not at all."""
+
+        def lows(dc):
+            coords = {"x": np.array([4.0]), "r": ("x", np.array([3]).astype(riders))}
+            spool = dc.spool([dc.Patch(np.zeros(1), coords=coords, dims=("x",))])
+            filled = spool.fill_gaps(x=None)
+            assert "r" in filled[0].coords.coord_map
+            return filled.get_contents().get("r_min", pd.Series(dtype=object)).tolist()
+
+        assert lows(dasrust) == [riders(3)]
+        assert pd.isnull(lows(dascore)).all()
+
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    def test_a_cut_of_float32_labels(self, dtype):
+        """Dascore leaves out a sample whose label single precision rounds."""
+        x = (np.arange(18) * 0.35).astype(dtype)
+        held = {}
+        for dc in (dascore, dasrust):
+            patches = [
+                dc.Patch(np.zeros(len(part)), coords={"x": part}, dims=("x",))
+                for part in (x[:8], x[7:])
+            ]
+            spool = dc.spool(patches)
+            (whole,) = spool.chunk(x=None).select(x=(1.2, 4.4))
+            assert whole.shape == (9,)
+            held[dc] = [p.shape[0] for p in spool.cut(x=[[1.2, 4.4]])]
+        assert held[dasrust] == [9]
+        assert held[dascore] == ([4, 4] if dtype == "float32" else [9])
+
+    @pytest.mark.parametrize("reverse", [True, False])
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    def test_a_reversed_snap_of_a_filled_float32(self, dtype, reverse):
+        """DASRust states the end the fill stated, dascore the patch's own."""
+        held, tops = {}, set()
+        for dc in (dascore, dasrust):
+            patches = [
+                dc.Patch(np.zeros(2), coords={"x": np.array(x, dtype)}, dims=("x",))
+                for x in ([2.45, 2.8], [3.5, 3.85])
+            ]
+            spool = dc.spool(patches).fill_gaps(x=None)
+            spool = spool.snap_coords("x", reverse=True) if reverse else spool
+            (patch,) = spool
+            top = float(patch.get_array("x").max())
+            tops.add(top)
+            stated = float(spool.get_contents()["x_max"].iloc[0]) == top
+            held[dc] = (stated, len(spool.select(x=(top, None))))
+        assert len(tops) == 1
+        float64 = dtype == "float64"
+        assert held[dasrust] == ((True, 1) if float64 else (False, 0))
+        assert held[dascore] == ((True, 1) if float64 or reverse else (False, 0))
+
+    def test_a_concatenation_of_steps_of_zero(self):
+        """Contents and gaps go by the step of the members, in dascore by none."""
+
+        def told(dc, *labels):
+            coords = [dc.get_coord(data=[label], step=0) for label in labels]
+            patches = [dc.Patch(np.zeros(1), {"z": z}, ("z",)) for z in coords]
+            joined = dc.spool(patches).concatenate(z=None)
+            assert joined[0].get_coord("z").step is None
+            return joined.get_contents()["z_step"][0], len(joined.get_gaps("z"))
+
+        assert told(dasrust, 3, 3) == (0, 0)
+        assert told(dasrust, 3, 4)[1] == 1
+        assert pd.isnull(told(dascore, 3, 3)[0])
+        assert told(dascore, 3, 4)[1] == 0
 
 
 class TestIndexWrites:

@@ -83,9 +83,9 @@ Test: `tests/core/test_xarray_and_indexer.py::TestDatetimeEnds`.
 
 ### A grid's Python-int step past u64 is refused in other words
 
-`get_coord(start=0, step=1 << 64, shape=(2,))` raises ValidationError in both, dascore's saying the grid "exceeds the object range" (numpy's dtype for an int past u64) where dasrust's says "the int64 range". A grid of one sample (`shape=(1,)`) builds in both; its `values`, `min` and `max` raise OverflowError in dascore ("Python int too large to convert to C long") and are its one label, `0`, in dasrust (R2b).
+`get_coord(start=0, step=1 << 64, shape=(2,))` raises ValidationError in both, dascore's saying the grid "exceeds the object range" (numpy's dtype for an int past u64) where dasrust's says "the int64 range". A grid of one sample (`shape=(1,)`) builds in both; its `values`, `min` and `max` raise OverflowError in dascore ("Python int too large to convert to C long") and are its one label, `0`, in dasrust (R2b). So do those of a grid that starts at the end of its 64-bit type, as `get_coord(start=np.uint64(2**64 - 1), step=-1, shape=(4,))` and `get_coord(start=np.int64(-(2**63)), step=2**64 - 1, shape=(2,))`; dasrust gives their labels. The step `-(1 << 127)`, the least that dasrust can read, is refused for one sample too.
 
-Tests: `tests/core/test_deviations.py::TestStepPastU64`.
+Tests: `tests/core/test_deviations.py::TestStepPastU64`, `::TestUnsignedPastInt64::test_a_grid_at_the_ends`.
 
 ### uint64 labels past an int64 are held as a grid
 
@@ -98,6 +98,12 @@ Tests: `tests/core/test_deviations.py::TestUnsignedPastInt64`, `tests/core/test_
 Cell edges moved with their labels past uint64 (`x = [0, 5]`, edges `x - 1` and `x + 20`, `update(x=np.array([2**64 - 10, 2**64 - 5], dtype=np.uint64))`) are an object array in dascore, which numpy makes of Python ints past both 64-bit types; dasrust holds no labels past uint64 and raises OverflowError ("Python int too large to convert to C long"). Edges moved wholly past int64 (`x = [2**63 - 100, 2**63 - 90, 2**63 - 80]`, edges `x - 1` and `x + 1`, moved by 200 as uint64) hold the same uint64 values in both, whose `min()` is numpy's `ulonglong` scalar in dascore and its `uint64` in dasrust, two names numpy keeps apart for the one 64-bit unsigned type. numpy casts a float of 2**64 or more, or +inf, to uint64 as 0 on x86, warning; dasrust casts it as 2**63 and compares bounds with labels exactly, so `get_coord(data=np.array([0, 1, 2], dtype=np.uint64)).select((2e19, None))` keeps all three labels in dascore and none in dasrust. A grid built back from its stop whose terms pass an i128 (`get_coord(stop=np.datetime64(0, "ns"), step=Fraction(2**120, 3), shape=(2,))`) is refused in both: by dascore's validator ("A grid of 2 samples ... exceeds the datetime64[ns] range."), and with OverflowError by dasrust, which counts its terms in an i128; a grid built from its start is refused in dascore's words.
 
 Tests: `tests/core/test_deviations.py::TestPast64Bits`.
+
+### Dates do not align with whole numbers or durations, nor durations with uint64
+
+`align_to` between a coordinate of dates and one of integers, booleans or durations, or of durations and one of uint64, raises `TypeError` at any length. So does an operator on two patches with such dimensions, unless they are evenly sampled with the same terms (two dates from 0 ns, 1 ns apart, and the integers 0 and 1): those are nearly equal in both libraries, and are not aligned. Labels less than a nanosecond apart (`m8[ps]`) stay distinct in dasrust: patches labelled 0, 2, 5 ps and 0, 2 ps add to samples at 0 and 2 ps, where dascore finds the first label twice. dascore finds the shared labels with `np.isin`, which refuses these dtypes for long coordinates but compares them for short ones: 1,000 dates and 100 integers raise numpy's `TypeError`, two of each share no label, so an operator raises `PatchCoordinateError`.
+
+Tests: `tests/core/test_matched_labels.py::TestAlign::test_dates_and_whole_numbers`, `::TestAlign::test_durations_and_uint64`, `::TestPatches::test_equal_grids`, `::TestPatches::test_finer_than_nanoseconds`.
 
 ## Units
 
@@ -267,7 +273,7 @@ Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_s
 
 ### An empty spool selects as an empty spool
 
-dascore judges the names of a selection by those that the spool's patches hold, so a spool of no patches refuses every name, with the message for a misspelt one (DASDAE/dascore#1862). A loop over days or stations then stops at the first one for which an earlier step left nothing. In the Rust API an empty spool gives an empty spool, whatever is asked of it, and so do a merge and a concatenation of an empty spool, whatever names they group by. A spool with patches refuses a name that none of them holds. The Python package does as dascore does.
+A spool that holds no patches gives an empty spool in the Rust API, whatever is asked of it, and so do a merge and a concatenation of one, whatever names they group by. A loop over days or stations then does not stop at the first one for which an earlier step left nothing. dascore, after 1.0.0b1 (DASDAE/dascore#1999), and the Python package select so from a spool made without patches, or emptied by windows; but one that another selection emptied, or a folder without patches, refuses a name that it does not know, and grouping by an unknown name is refused for all. A spool with patches refuses a name that none of them holds, in both.
 
 Tests: `tests/rust_api/test_spool.py::TestDeviations::test_an_empty_spool_selects_as_an_empty_spool`, and `crates/dasrust/tests/spool.rs::an_empty_spool_selects_and_merges_as_an_empty_spool`.
 
@@ -277,21 +283,15 @@ dascore reads a list on a spool's coordinate as a range's ends: `[0, 1]` selects
 
 Test: `tests/rust_api/test_spool.py::TestDeviations::test_items_on_a_coordinate_are_no_range`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
 
-### Text follows one glob rule
+### `[!...]` is one character outside a set
 
-Where the Rust API matches text, a string is a Unix-style glob pattern, one without `*`, `?` or `[` matching its own text, and a set or list of strings matches where any of its patterns does (DASDAE/dascore#1833). An array's items are text in both, so the labels a patch gives select themselves. dascore reads text otherwise, as does dasrust's Python:
+Where the Rust API matches text, a pattern is Unix-style: `[!...]` is one character outside the set, as `[^...]` is in both, where dascore and dasrust's Python read it as a set holding `!`, as SQLite does. `AB0[!1]` matches `AB01` there and `AB02` here. A selection by text that holds `[!` derives an id of its own, its text under a tag that dascore's ids do not hold (`{"$glob": ...}`). A selection by any other label, pattern or list of them derives the id of dascore's selection by the same label, pattern or list. An array (`Labels::Text`) keeps its texts and not its type, so it derives the id of dascore's `Patch.select` by the array in the narrowest type that holds them (`<U2` for "B" and "A*"), on a spool too, where dascore's and the Python package's read it as a list.
 
-- A set is refused on a text coordinate, of a patch ("String coordinates do not support selection by number.") and of a spool, where `["AB01"]` selects. The Rust API takes both.
-- A set's or a list's items are text, not patterns: `station=["AB*"]` keeps no channel of a patch there, and `["AB01", "CD*"]` keeps only `AB01`'s; on a spool's attrs, `station={"AB01", "CD*"}` selects only `AB01`.
-- `[!...]` is a set holding `!`, where the Rust API reads it as one character outside the set, as `[^...]` reads in both: `AB0[!1]` matches `AB01` there and `AB02` here.
-
-A list of text with no `*`, `?` or `[` means the same in both, and a selection by it derives dascore's id. A list holding a pattern does not, so its id is derived from its items under a tag of its own (`{"$glob": [...]}`, a key dascore's ids give no value): `["A*"]` and the literal `Query::Equal("A*")`, which dascore's `["A*"]` is, take different labels and derive different ids.
-
-Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`, and `crates/dasrust/src/patch.rs::tests::a_literal_and_a_pattern_derive_their_own_ids`.
+Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`, and `crates/dasrust/src/ids.rs::tests::text_is_spelled_as_dascore_reads_it_alike`.
 
 ### A member that holds none of the labels asked for is left out
 
-Text on a spool's text coordinate keeps the members that hold a label it matches, each trimmed to those labels as `Patch::select` trims it, so a spool of miniSEED traces selects by `station="AB*"` (DASDAE/dascore#1833). The Rust API reads the labels of a member that holds several, and leaves it out where none matches, by the rule above. dascore, after 1.0.0b1 (DASDAE/dascore#1877), and dasrust's Python read nothing to select: a member stays where its first and last labels leave room for a match, and loads as a patch of no samples where it holds none, until `load_coords` leaves it out. Text on a coordinate that no row holds as text is refused in both.
+Text on a spool's text coordinate keeps the members that hold a label it matches, each trimmed to those labels as `Patch::select` trims it, so a spool of miniSEED traces selects by `station="AB*"` (DASDAE/dascore#1833). The Rust API reads the labels of a member that holds several, and leaves it out where none matches. dascore, after 1.0.0b1 (DASDAE/dascore#1877), and dasrust's Python read nothing to select: a member stays where its first and last labels leave room for a match, and loads as a patch of no samples where it holds none, until `load_coords` leaves it out. Text on a coordinate that no row holds as text is refused in both.
 
 Tests: `tests/rust_api/test_spool.py::TestDeviations::test_text_selects_a_spools_text_coordinates`, `tests/rust_api/test_spool.py::TestDeviations::test_rows_of_several_labels_are_trimmed`, `tests/rust_api/test_spool.py::TestDeviations::test_read_traces_select_by_their_codes`, and `crates/dasrust/tests/spool.rs::text_selects_text_coordinates_by_one_glob_rule`, `crates/dasrust/tests/spool.rs::rows_of_several_labels_are_trimmed_to_those_matching`.
 
@@ -333,7 +333,7 @@ Test: `tests/rust_api/test_index.py::TestMadeFromRows::test_a_file_changed_since
 
 ### A member left with no sample is skipped with no warning
 
-dascore's iteration of a spool skips each member whose read raises `MissingPatchError`, warning "Skipping patch at index k (see #583): …": one a selection left with no sample, and one whose file, rewritten in its format since the index was updated, no longer holds the patch its row names, which dascore's `spool[k]` gives as "No patch remained after applying load filters; the requested range may have trimmed it to nothing." The Rust API's `iter` and `load_all` skip the first, with no warning; its `get` gives `Kind::MissingPatch` with dascore's message. The second is an error in all three, `Kind::MissingPatch` too, with the file and the patch it no longer holds, saying to update the spool. The Python package raises `PatchError` for one of a miniSEED file, and else does as dascore. A file of another format now, or one of several patches where the index recorded its one with no key, is missing in neither library: dascore raises, its reader of the recorded format refusing the file or "Patch could not be uniquely resolved after applying load filters.", and the Rust API gives `Error::Declined`, saying what the file holds and what its index recorded.
+dascore's iteration of a spool skips each member whose read raises `MissingPatchError`, warning "Skipping patch at index k (see #583): …": one a selection left with no sample, and one whose file, rewritten in its format since the index was updated, no longer holds the patch its row names, which dascore's `spool[k]` gives as "No patch remained after applying load filters. …" The Rust API's `iter` and `load_all` skip the first, with no warning; its `get` gives `Kind::MissingPatch` with dascore's message. The second is an error in all three, `Kind::MissingPatch` too, with the file and the patch it no longer holds, saying to update the spool. The Python package raises `PatchError` for one of a miniSEED file, and else does as dascore. A file of another format now, or one of several patches where the index recorded its one with no key, is missing in neither library: dascore raises, its reader of the recorded format refusing the file or "Patch could not be uniquely resolved after applying load filters.", and the Rust API gives `Error::Declined`, saying what the file holds and what its index recorded.
 
 Tests: `tests/rust_api/test_index.py::TestSelect::test_a_member_a_selection_empties`, `::test_a_member_its_file_no_longer_holds`, `::test_a_member_of_a_rewritten_file` and `::test_a_member_whose_file_is_of_another_format`.
 
@@ -343,20 +343,15 @@ dascore's `chunk(group=...)` takes attrs, and refuses another name no patch hold
 
 Tests: `crates/dasrust/tests/merge.rs::stations_merge_apart_by_their_labels`, `::patches_of_several_stations_merge_by_all_their_labels`, `::stations_merge_again_after_a_selection_by_samples` and `::labels_and_attrs_group_together`, `crates/dasrust/tests/index.rs::files_of_several_stations_merge_by_their_labels`.
 
-### Each group merges as it does alone
+### Each group merges in its own units
 
-The Rust API merges each group of a spool's patches as a spool of that group alone: those alike in the attrs that part them (or in what `Merge::group` names), in their dimensions, and in the labels of each dimension but the merged one. dascore plans over all patches at once, and a patch that can join none of a group's still decides how those merge (DASDAE/dascore#1870):
-
-- One at 10.2 Hz keeps two others apart, at 10 and 9.6 Hz, which join without it: dascore counts as one rate those up to 5 % below the highest, here the other group's.
-- One with a dimension `depth` keeps others apart that hold a coordinate `depth` along time.
-- One whose coordinate `aux` is text, where others hold numbers, changes the order of the others' outputs, and can hide a conflict that they are refused for without it.
-- One in kilometres is labelled in the metres of another group's.
+The Rust API merges each group of a spool's patches as a spool of that group alone: those alike in the attrs that part them (or in what `Merge::group` names), in their dimensions, and in the labels of each dimension but the merged one. dascore does too, but for the units along the merged dimension: patches in kilometres are labelled in the metres of another group's. The type of the labels is decided over all groups in both: where one patch holds them as floats, whole numbers of another group are merged as floats too, onto one grid where they alone would keep each label.
 
 What a spool's contents leave out is left out for every group: an attr named like a column of another patch's coordinate, `aux_min` beside a coordinate `aux`, keeps no patches apart.
 
 Whole stretches come in the order of their first labels, then of their patches in the spool, each with all of its windows. dascore puts all outputs that hold a coordinate as numbers before or after those that hold it as text, also where all patches are of one group.
 
-Tests: `tests/rust_api/test_merge.py::TestDeviations::test_a_group_merges_as_it_does_alone` and `::test_a_conflict_is_refused_beside_another_group`, `tests/rust_api/test_merge.py::TestSeeded::test_spool_cases`, `tests/rust_api/test_merge.py::TestWindows::test_seeded` and `::test_the_windows_of_a_stretch_stay_together`, `crates/dasrust/tests/merge_random.rs::each_group_merges_as_it_does_alone`.
+Tests: `tests/rust_api/test_merge.py::TestDeviations::test_a_group_merges_as_it_does_alone`, `tests/rust_api/test_merge.py::TestSeeded::test_spool_cases`, `tests/rust_api/test_merge.py::TestWindows::test_seeded` and `::test_the_windows_of_a_stretch_stay_together`, `crates/dasrust/tests/merge_random.rs::each_group_merges_as_it_does_alone`.
 
 ### The step of one label parts no patches
 
@@ -366,7 +361,7 @@ Tests: `tests/rust_api/test_merge.py::TestDeviations::test_the_step_of_one_label
 
 ### A merge bounds how far it moves labels, but along time
 
-`chunk` joins members whose steps are within 5 % of each other where each starts within a fifth of a step of where the one before it ends, and lays their labels on one even grid, whatever that moves them by: 1,000 samples at 99 Hz after 1,000 at 100 Hz make one patch, labels up to 5 samples off (#75). The Rust API plans the same along `time` by default. Under `Merge::max_drift` it joins a member only where one step keeps every label of the whole stretch within that many steps of its own. A member that this alone keeps apart leaves out what it recorded twice, the labels a fifth of a step or less past the end before it.
+`chunk` joins members whose steps are within 5 % of each other where each starts within a fifth of a step of where the one before it ends, and lays their labels on one even grid, whatever that moves them by: 1,000 samples at 99 Hz after 1,000 at 100 Hz make one patch, labels up to 5 samples off, and it warns where a label moves by more than a step (#75). The Rust API plans the same along `time` by default, without the warning. Under `Merge::max_drift` it joins a member only where one step keeps every label of the whole stretch within that many steps of its own. A member that this alone keeps apart leaves out what it recorded twice, the labels a fifth of a step or less past the end before it.
 
 Along every other dimension the bound is `max_shift` by default, a fifth of a step: a clock may drift, a cable does not. Of 1,000 channels 1 m apart and 1,000 that follow 1.04 m apart, dascore labels the one at 1,000 m 1,019.99 m; the Rust API gives two patches. So integers 25 and then 26 apart stay two patches, and a `tolerance` bridges a gap of a sample or more only with a `max_drift` that allows what this moves. `max_drift(f64::INFINITY)` is dascore's rule. The rule goes by the name `time`: dates along a dimension of another name have the bound.
 
@@ -400,12 +395,6 @@ Tests: `tests/rust_api/test_concatenate.py::TestDeviations`.
 `dft` pads the samples, and notes beside the spectrum which there were, for `idft` to take the padding off. dascore's `concatenate` drops all such notes, so the inverse of padded spectra joined along `distance` ends with samples that are padding. `Spool::concatenate` keeps those that every member holds alike, as `merge` does in both, and the inverse has the samples there were. Where the members' notes differ they are dropped, as in dascore, and so is every coordinate along `distance` whose name begins with `_`. dascore's history names `drop_private_coords()` where it drops one of the first member's; the Rust API's does not.
 
 Tests: `tests/rust_api/test_process.py::TestAsDascore::test_padded_spectra_joined`; `tests/rust_api/test_process.py::TestAsDascore::test_spectra_of_other_padding_joined`; `tests/rust_api/test_concatenate.py::TestAsPython::test_private_labels_along_the_dimension`.
-
-### A window of single samples runs down a descending dimension
-
-A patch of one sample states no step, so where such patches join others down a descending dimension, the direction is the whole stretch's alone. dascore joins the samples of a window that holds only single ones from the lowest label up and puts the descending labels over them (DASDAE/dascore#1843): `distance` of `[4, 3]`, `[2]` and `[1]` in windows of 2 gives the second window the labels `[2, 1]` and the samples of `[1, 2]`, those of a coordinate along the dimension too. The Python package and the Rust API join them down as the grid runs, the first member's attrs and history that of the top label; such a window's data id is not dascore's. Where a member of the window states its step, or no length is given, all three give the same attrs.
-
-Tests: `tests/core/test_deviations.py::TestSingleSamplesDown` and `crates/dasrust/tests/merge.rs::windows_of_single_samples_run_down_their_grid`.
 
 ### A merge declines an output whose members it would convert
 
@@ -672,7 +661,7 @@ Test: `tests/core/test_deviations.py::TestIncidental`.
 
 ### Integer overflow raises
 
-numpy wraps integer arithmetic past its type, silently on arrays and with a RuntimeWarning on scalars, and dascore computes on the wrapped values. dasrust raises OverflowError instead ("add overflows int8; convert the coordinate, with its units, to int64 first"; `coord.update(data=coord.data.astype("int64"))` keeps the units, where an array given to `update_coords` has none) wherever it computes on numbers as numpy would: a coordinate's start, stop and step, the spacings it infers its grid from (`np.diff` of its labels), its labels shifted by `update`, relative selections, and durations scaled by floats past int64 (which numpy makes NaT). Times added, subtracted or multiplied by integers past int64 raise numpy's own OverflowError ("Overflow in datetime64 + timedelta64 addition") in both. The boundary comparator counts such a refusal in its ledger and does not compare it with dascore's wrapped result.
+numpy wraps integer arithmetic past its type, silently on arrays and with a RuntimeWarning on scalars, and dascore computes on the wrapped values. dasrust raises OverflowError instead ("add overflows int8; convert the coordinate, with its units, to int64 first"; `coord.update(data=coord.data.astype("int64"))` keeps the units, where an array given to `update_coords` has none) wherever it computes on numbers as numpy would: a coordinate's start, stop and step, the spacings it infers its grid from (`np.diff` of its labels), its labels shifted by `update`, relative selections, and durations scaled by floats past int64 (which numpy makes NaT). Times added, subtracted or multiplied by integers past int64 raise numpy's own OverflowError ("Overflow in datetime64 + timedelta64 addition") in both. The boundary comparator counts such a refusal in its ledger and does not compare it with dascore's wrapped result. A spool of whole numbers that pass an int64 as nanoseconds counts and shows the patches of a relative range by a duration in seconds (`select(x=(None, np.timedelta64(-2, "s")), relative=True)` of numbers from 10,000,000,000) and raises OverflowError as they are read; dascore's raises it already from `len` and `get_contents`.
 
 Test: `tests/core/test_deviations.py::TestIntegerOverflow`.
 
@@ -697,7 +686,6 @@ Some calls fail in dascore inside a Python or numpy operation on a value dascore
 - text labels with text cell edges, a limit cleared (`cm.update(x_min=None)`): TypeError subtracting numpy strings in dascore; dasrust returns the manager;
 - a dimension given anew beside its limit (`get_coord_manager({"time": t}, dims=("time",)).update(time=("time", np.arange(3)), time_min=2)`): AttributeError ("'numpy.ndarray' object has no attribute 'update'") in dascore; dasrust returns the manager; and text edges given beside a limit: the same AttributeError there, CoordError ("String coordinates do not support limit updates.") here;
 - the patches or contents of a spool whose `time` is durations, of which a range keeps none (`select(time=(a, b))` past them all, whose `len` is 0), and its `len` after a slice or a second range: TypeError ("float() argument must be a string or a real number, not 'datetime.timedelta'"), or TimeOverflowError for bounds of text, in dascore; dasrust lists none, as both libraries do for numbers and datetimes;
-- explicit windows on a spool of which a range keeps no patch (`select(x=(50, 60)).select(x=[[1, 3]])`): KeyError ("'x_min'") in dascore as the pieces are counted; dasrust has no pieces;
 - a spool of a text `distance` to xarray: ValueError ("could not convert string to float: 'c000'") in dascore; PatchConversionError here, its refusal of labels no row states a step for;
 - a chunk by data size beside a text dimension (`chunk(time=1 * MB)`): TypeError ("operation 'sub' not supported for dtype 'str' with dtype 'str'") in dascore; ChunkError here ("the sample count of another dimension cannot be determined from its envelope");
 - a cut of patches whose dimensions all hold text (`cut(channel=[[None, None]])`): ValueError ("min() iterable argument is empty") in dascore; ParameterError here, which says that a cut joins patches along dimensions of numbers or times;
@@ -715,12 +703,6 @@ Where some patches of a spool hold a coordinate as numbers and others hold it as
 
 Test: `tests/core/test_deviations.py::TestSpoolSelection::test_times_stay_times_beside_numbers`.
 
-### A plan row's sample range at an integer dtype's edge restates
-
-A sample range on a plan's rows is restated as values on the row's untrimmed coordinate. Where that coordinate's last label is its dtype's largest, dascore rebuilds it with a stop one step past, which wraps, and raises `CoordError` ("Sign of step must match sign of stop - start"); dasrust rebuilds it without the overflow and selects the samples.
-
-Test: `tests/core/test_deviations.py::TestPlanSamples`.
-
 ### Positions are of the rows a selection keeps
 
 A value range after a sample range, or one landing in a hole between a coordinate's runs, drops rows the candidates keep, and both libraries' `len` and iteration leave them out. So does a range in units over rows holding its coordinate without units, which dascore counts as the next entry says. dascore 1.0.0b1's slices, integer arrays, boolean masks and `split` still count the dropped rows, taking positions from its index's candidates (`PatchCatalog.ordered_rows`): of patches A, B and C with B dropped, `s[1:2]` and `s[[1]]` hold none, `split(size=1)` gives an empty spool between A and C, and a mask of two raises IndexError (DASDAE/dascore#1832). dasrust's positions are of the rows `len` counts (decided 2026-12-19), so `s[1:2]` and `s[[1]]` hold C.
@@ -731,11 +713,23 @@ Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_positions_follow
 
 ### A range in units counts rows without units by their samples
 
-A range in units keeps the candidates that hold its coordinate without units, and the replay compares their numbers with the range's. Where no row holds a coordinate in runs, dascore 1.0.0b1 counts those candidates until the spool is first read, as its count (`PatchCatalog.__len__`) replays only after a sample range, for runs, or for a range that may hold no sample; with runs anywhere in the base, it counts the kept rows from the start. Of patches A, B and C without units, `x` from 0, 20 and 25, `x=(20 * m, 29 * m)` drops A, and dascore counts 3, then 2; its suite pins that refinement (`tests/test_io/test_index/test_bounded.py::TestBoundedMetadata::test_unitless_quantity_filter`). dasrust replays to count, so `len` is 2 before and after reading (decided 2026-12-19).
+A range in units keeps the candidates that hold its coordinate without units, and the replay compares their numbers with the range's. Where no row holds a coordinate in runs, dascore 1.0.0b1 counts those candidates until the spool is first read, as its count (`PatchCatalog.__len__`) replays only after a sample range, for runs, or for a range that may hold no sample; with runs anywhere in the base, it counts the kept rows from the start. Of patches A, B and C without units, `x` from 0, 20 and 25, `x=(20 * m, 29 * m)` drops A, and dascore counts 3, then 2; its suite pins that refinement (`tests/test_io/test_index/test_bounded.py::TestBoundedMetadata::test_unitless_quantity_filter`). dasrust replays to count, so `len` is 2 before and after reading (decided 2026-12-19; DASDAE/dascore#2019, open).
 
 Positions follow each count. dascore's `s[0:1]` holds none, `s[[1]]` holds B, `split(size=1)` gives an empty spool before B and C, a mask of two raises ParameterError and one of three holds B and C. dasrust's `s[0:1]` holds B, `s[[1]]` holds C, `split(size=1)` gives B and C, a mask of two holds them and one of three raises ParameterError.
 
 Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_a_range_in_units_drops_rows_without_units`.
+
+### A span on uneven labels is refused as the spool is counted
+
+A span on dates, or on numbers named `time`, needs `relative=True`; `select(time=(np.timedelta64(2, "s"), None))` without it raises `TypeError` as the spool is read, in both. dascore's `len` finds it too where the index states the labels' step or their runs, and gives 0 for labels in no step, as 0, 2, 5 and 9 s. dasrust's `len` raises for all.
+
+Test: `tests/core/test_deviations.py::TestSpoolSelection::test_a_span_on_uneven_labels`.
+
+### `unselect` of a spool that windows emptied takes any name
+
+A spool emptied by windows (`select(x=[[90, 91]])`) takes any name in `select` in both libraries, and gives an empty spool (DASDAE/dascore#1999). dascore's `unselect` still asks the names of the patches that the windows were taken of, and refuses any other, and those of coordinates; dasrust's gives an empty spool, as both do for `spool([])`.
+
+Test: `tests/core/test_spool_selection.py::TestNoPatches::test_any_name`.
 
 ## Spools
 
@@ -765,9 +759,33 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_over_kinds`.
 
 ### Positions counted on a filled spool cut it once
 
-A selection by samples of a filled spool, and then windows, loses samples in dascore, which cuts by the positions twice: `fill_gaps(x=None, fill_value=-1).select(x=(1, -1), samples=True)` of a patch of eight samples holds six, and its `cut(x=[[0, 9]])` or `select(x=[[0, 9]])` four. dasrust's hold the six.
+A selection by samples of a filled spool, and then windows, loses samples in dascore where samples were filled, as it cuts by the positions twice: `fill_gaps(x=None, fill_value=-1).select(x=(1, -1), samples=True)` of samples 0 to 3 and 6 to 9 holds eight, and its `cut(x=[[0, 9]])` or `select(x=[[0, 9]])` six (DASDAE/dascore#1923). dasrust's hold the eight.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_windows_after_positions_of_a_fill`.
+
+### A patch of one sample in a filled spool states its riders
+
+dascore's contents of a filled spool count no sample of a patch that holds one, as it states no step. A coordinate along the filled dimension is then stated as of unknown range where the patch stands alone, and is left out, as one the fill dropped, where it is text or whole numbers, though the patch holds it. dasrust counts the sample and states the coordinate.
+
+Test: `tests/core/test_deviations.py::TestPlanContents::test_a_patch_of_one_sample_of_a_fill`.
+
+### A cut keeps a sample whose single-precision label is rounded
+
+Labels of 0.35 times whole numbers, held as float32 in two patches that share a sample, are joined by dascore's `chunk` with every sample, but its `cut(x=[[1.2, 4.4]])` splits the piece where they meet and leaves out the sample at 2.8. dasrust gives one piece of nine samples, as both do for float64 and for a selection of the joined patch.
+
+Test: `tests/core/test_deviations.py::TestPlanContents::test_a_cut_of_float32_labels`.
+
+### A reversed snap of a fill states the end the fill stated
+
+The contents of a spool that `fill_gaps` filled along float32 labels state its patches' last label from the fill's grid, which can differ in the last digit from the label that the patch holds, in both. For patches at 2.45 and 2.8, and at 3.5 and 3.85, the row ends at 3.8499997 and the patch at 3.8499999. After `snap_coords("x", reverse=True)` dascore's contents state the patch's label, where dasrust's keep the fill's. A selection from the patch's last label on, `select(x=(top, None))`, then finds the patch in dascore, but not in dasrust; before the snap neither finds it. The patches agree, and so do the contents for float64.
+
+Test: `tests/core/test_deviations.py::TestPlanContents::test_a_reversed_snap_of_a_filled_float32`.
+
+### A concatenation of coordinates that state a step of 0 keeps the step
+
+A coordinate can state a step of 0 (`get_coord(data=[3], step=0)`; an array of equal labels states none). Where two patches with such a dimension are concatenated along it, the joined patch has no step in both libraries. dascore's contents and reports then know of no step either: `get_contents` states none, and `get_gaps` finds no gap between labels that differ. dasrust goes by the members' step: where all labels are equal `get_contents` states 0, and labels 3 and 4 have a gap between them in `get_gaps`, which `get_coverage` counts too. Patches whose coordinate states no step agree.
+
+Test: `tests/core/test_deviations.py::TestPlanContents::test_a_concatenation_of_steps_of_zero`.
 
 ### Explicit windows' pieces are planned once
 
@@ -815,23 +833,29 @@ Tests: `tests/core/test_xarray_and_indexer.py::TestSpoolToXarray::test_memory` (
 
 Test: `tests/core/test_chunk_plan.py::TestEdges::test_public_columns`.
 
-### A rider a drop removed leaves nothing in the contents
-
-Patches merged with `conflict="drop"` whose rider differs (two time halves of the example patch, `lat` on `distance` of other values in each) hold no `lat` in either. dascore's contents of them keep `lat_step`, the first patch's step, or, where the riders differ only between equal ends, `lat_min` and `lat_max`, as attributes: loading such a patch warns that they collide with the contents' columns. So the contents describe a coordinate no patch holds. dasrust's state no `lat` column.
-
-Test: `tests/core/test_deviations.py::TestPlanContents::test_a_dropped_rider_leaves_nothing`.
-
-### A cut that reaches a patch's first run leaves out its other runs
-
-A cut (`Spool.cut`) parts patches where a dimension has a hole, as channels 0 to 2 and 10 to 12 with a step of 1 do. Where its windows reach only the first of two runs (`cut(channel=[[0, 2]])`), dascore's patches still hold all six channels, though the contents state 0 to 2, unless the cut joins its pieces along that dimension first, as it does where the patches start in more places there than along any other. dasrust's patches hold the three channels the window asks for.
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_cut_of_a_first_run`.
-
 ### Every output of a chunk along float labels keeps its grid
 
-A chunk along a dimension of evenly spaced floats states each output's own part of the grid, which tells labels that differ in their last digits. Where one output has no step, dascore's others lose theirs, and a later plan compares them by their ends and step alone. So whether it joins two patches may depend on a third one: with it `chunk(channel=None).chunk(time=None)` joins them in dascore, and without it not. dasrust's outputs keep their grids, and those two stay apart in both cases. The generated cases of `tests/core/cut_cases.py` make no second plan after such a chunk.
+A chunk along a dimension of evenly spaced floats states each output's own part of the grid, which tells labels that differ in their last digits. Where one output has no step, dascore's others lose theirs, and a later plan compares them by their ends and step alone. So whether it joins two patches may depend on a third one: with it `chunk(channel=None).chunk(time=None)` joins them in dascore, and without it not. dasrust's outputs keep their grids, and those two stay apart in both cases. The generated cases of `tests/core/cut_cases.py` make no second plan after such a chunk. A selection by samples after such a chunk leaves the same samples in both, but only dasrust's contents state their ends: of labels 0 to 0.4 beside a patch of one label, `chunk(x=None).select(x=(1, 4), samples=True)` leaves 0.1 to 0.3, and dascore's contents say 0 to 0.4.
 
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_chunk_beside_an_output_of_no_step`.
+Tests: `tests/core/test_deviations.py::TestPlanAccidents::test_a_chunk_beside_an_output_of_no_step`, `::test_samples_beside_an_output_of_no_step`.
+
+### A reversed range of a file states its first label
+
+After a relative range of a directory's files, dascore's contents of `snap_coords(reverse=True)` start a sample late: `select(time=(1 ms, 4 ms), relative=True)` of samples 1 ms apart is said to start at 2 ms, where the patch holds 4, 3, 2 and 1 ms in both. dasrust's contents start at 1 ms.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_reversed_relative_range_of_files`.
+
+### Overlapping patches joined twice are chunked without the overlap
+
+Of patches labelled 0 to 3 and 2 to 5, `select(time=(1, 5))`, two calls of `concatenate(time=None)` and `chunk(time=None)` give the labels 1, 2, 3, 2, 3, 4, 5 in dascore; after one `concatenate` 1 to 5 once each, and without the range 0 to 5. dasrust leaves out what both patches hold in every case.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_patches_joined_twice`.
+
+### A relative range of a concatenation reaches the last int64
+
+`concatenate(time=None).select(time=(1, None), relative=True)` of whole numbers that end at the last int64 raises `CoordError` in dascore, and gives the samples in dasrust.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_relative_range_to_the_last_integer`.
 
 ### A range of one sample of a selected stretch keeps it
 
@@ -839,17 +863,23 @@ A selection on a second coordinate can leave a stretch of a patch (`select(quali
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_one_sample_of_what_a_flag_kept`.
 
-### A cut of thinned samples ends at the samples it holds
+### Overlapping windows of overlapping windows are cut
 
-A selection on a second coordinate can leave every third sample of a patch (`select(flag=(0, 0))`). Merged and then cut (`chunk(distance=None).cut(distance=[[5, 19]])`), such samples at 6, 9, … 18 m state the window's ends in dascore's contents, 5 to 19 m, though the patch holds no sample there. Where the cut joins patches, dascore spreads labels that are no whole numbers between those ends too: 5, 8.5, 12, 15.5, 19 m. dasrust's contents state the first and the last sample held, and its labels stay as they are.
+Labels at 1024 Hz are half a nanosecond off the ticks they are rounded to, and windows of overlapping windows, which go by the rounded step, can miss a sample in both libraries. Where no sample is left to join, as in `chunk(time=0.004882812, overlap=0.00390625, keep_partial=True)` and then `chunk(time=0.005859375, overlap=0.00390625, keep_partial=True)` of 58 samples, dascore raises `CoordMergeError` as it reads the patch. dasrust gives the windows, without those samples, and its contents can state ends a sample late.
 
-Test: `tests/core/test_deviations.py::TestPlanContents::test_a_cut_of_thinned_samples`.
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_windows_of_overlapping_windows`.
 
-### A duration attr the merged patches keep is in their contents
+### Windows of windows of every nth sample can round otherwise
 
-Patches sharing an attr of a duration (`span=np.timedelta64(1, "s")`) merge with it in both, and a spool of them states it in its contents; dascore's contents of the chunked spool leave its column out, so a `select(span=...)` there is refused as naming no attribute. dasrust's contents state it, as they do before the chunk.
+A selection on a second coordinate can leave every nth sample of a patch. After it, a range in time and windows, the samples left are counted from the first of them, whose part of a nanosecond dasrust and dascore round otherwise. Where the step is no whole number of nanoseconds, windows cut from those windows can then differ by a nanosecond at their ends, and by the sample there: of 29 labels at 1024 Hz, every third from the second on, `chunk(time=19 / 1024, keep_partial=True).chunk(time=5 / 1024, keep_partial=True)` gives the samples 9 and 12 in one window in dascore, and 9 alone in dasrust. dasrust loses the sample.
 
-Test: `tests/core/test_deviations.py::TestPlanContents::test_a_shared_duration_attr_is_stated`.
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_windows_of_windows_of_every_third_sample`.
+
+### A lone sample between two integer steps is chunked
+
+A patch of one label beside patches of two close steps is planned at the step between theirs, 100.5 beside integers 100 and 101 apart. dascore's `chunk` of a given length and `keep_partial=True` then raises `ZeroDivisionError`; dasrust's gives the sample as a window of its own.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_lone_integer_beside_two_steps`.
 
 ### A member made from its index row does not repeat a dropped value's warning
 
@@ -907,9 +937,15 @@ Test: `tests/lazy/test_deviations.py::TestZeroWidthText`.
 
 ### A lazy array pickles as its array
 
-dascore's `LazyArray` cannot be pickled (its recipe table holds a `mappingproxy`). dasrust's reads its recipe once and pickles the array it holds, which unpickles as a filled `LazyArray`, so a patch carries its data across processes.
+dascore's `LazyArray` pickles, and is deep-copied, unread, and reads its file when the copy is asked for data. dasrust's reads its recipe once and pickles the array it holds, which unpickles as a filled `LazyArray`: the patches a dasrust spool hands out are unread where dascore's hold their data, so theirs too stand without the file. Such a patch then states the backend it computes on, `dasrust` for `lazy[dasrust]`. A spool set to `"lazy"` hands out dascore's array, which pickles as in dascore.
 
-Test: `tests/lazy/test_deviations.py::TestPickling::test_pickles_where_dascore_refuses`.
+Test: `tests/lazy/test_deviations.py::TestPickling::test_pickles_what_dascore_leaves_in_the_file`.
+
+### A spool written as pickle holds its patches
+
+`write(spool, path, "pickle")` of a spool of files writes, in dascore, where the files are, so the pickle cannot be read once they are gone. dasrust writes the patches with their data. (`pickle.dumps(spool)` keeps the paths, as dascore's does.)
+
+Test: `tests/core/test_pickled_spools.py`.
 
 ### dasrust's lazy array is described unread without its pending count
 

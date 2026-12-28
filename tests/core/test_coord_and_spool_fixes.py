@@ -73,7 +73,9 @@ class TestDurationSelections:
             path = tmp_path / dc.__name__
             path.mkdir(exist_ok=True)
             for i, patch in enumerate(patches):
-                patch.io.write(path / f"p{i}.h5", "DASDAE")
+                file = path / f"p{i}.h5"
+                file.unlink(missing_ok=True)  # of an earlier run
+                patch.io.write(file, "DASDAE")
             return dc.spool(patches), dc.spool(path).update()
 
         return make

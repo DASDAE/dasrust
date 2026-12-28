@@ -138,6 +138,10 @@ pub struct State {
     /// A selector dascore judges only once the rows are asked for, which
     /// failed; every read of the rows raises it.
     pub failed: Option<Py<PyAny>>,
+    /// The ranges on `time` that tell no date. dascore reads a range by the
+    /// patches left, as dates where there is none, so these fail where the
+    /// spool is found empty.
+    pub undated: Vec<Py<PyAny>>,
     /// The attr name sets a collision warning was given for, per base.
     warned: Arc<Mutex<Vec<Vec<String>>>>,
     /// Whether a view was made of the base, after which dascore's catalog
@@ -185,6 +189,9 @@ impl State {
         if let Some(pending) = &self.pending {
             visit.call(&pending.0)?;
         }
+        for range in &self.undated {
+            visit.call(range)?;
+        }
         visit.call(&self.failed)
     }
 }
@@ -211,6 +218,7 @@ impl State {
             indexer: Arc::new(OnceLock::new()),
             runs: Arc::default(),
             failed: None,
+            undated: vec![],
             warned: Arc::new(Mutex::new(vec![])),
             viewed: Arc::new(AtomicBool::new(false)),
             is_view: false,
@@ -238,10 +246,15 @@ impl State {
 
     /// The failure a selector left for the rows, raised now.
     pub fn check(&self, py: Python<'_>) -> PyResult<()> {
-        match &self.failed {
-            Some(e) => Err(PyErr::from_value(e.bind(py).clone())),
-            None => Ok(()),
+        if let Some(e) = &self.failed {
+            return Err(PyErr::from_value(e.bind(py).clone()));
         }
+        if !self.undated.is_empty() && self.engine(py, |v| v.matched())?.is_empty() {
+            for range in &self.undated {
+                select::dates_told(range.bind(py))?;
+            }
+        }
+        Ok(())
     }
 
     /// dascore's `FileResolver` of a directory, under the decode its index
@@ -298,6 +311,7 @@ impl State {
             indexer: self.indexer.clone(),
             runs: self.runs.clone(),
             failed: self.failed.as_ref().map(|e| e.clone_ref(py)),
+            undated: self.undated.iter().map(|r| r.clone_ref(py)).collect(),
             warned: self.warned.clone(),
             viewed: self.viewed.clone(),
             is_view: true,

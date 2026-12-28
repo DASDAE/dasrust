@@ -1,12 +1,15 @@
 """Selections replayed onto a spool's rows, against dascore."""
 
+import datetime
 import re
 
 import numpy as np
+import pandas as pd
 import pytest
-from dascore.exceptions import InvalidSpoolQueryError
+from dascore.exceptions import CoordError, InvalidSpoolQueryError, ParameterError
 from dascore.units import get_quantity, get_unit
 
+import dasrust
 from boundary import both
 from core.rider_cases import (
     materialize,
@@ -15,6 +18,8 @@ from core.rider_cases import (
     run_rider_chain,
     seen,
 )
+
+S = get_quantity("s")
 
 
 def _spool(dc, coords, dims=("x",), **attrs):
@@ -196,16 +201,240 @@ class TestCounterpart:
 
         assert isinstance(both(run).error, InvalidSpoolQueryError)
 
-    @pytest.mark.parametrize("ends", [("2024-13-01", None), (None, "noon")])
+    @pytest.mark.parametrize(
+        "ends",
+        [
+            ("2024-13-01", None),
+            (None, "noon"),
+            (np.datetime64("1970-01-01"), "2024-02-30"),
+            ("3000-01-01", ...),
+        ],
+    )
+    @pytest.mark.parametrize("name", ["time", "origin"])
     @pytest.mark.parametrize("kind", ["M8[ns]", "m8[ns]", "f8"])
-    def test_text_that_tells_no_time(self, kind, ends):
-        """Text that cannot be read as one is refused as a range of `time`."""
+    def test_text_that_tells_no_time(self, kind, name, ends):
+        """Text that cannot be read as one is refused as a range of times, by
+        the selection itself.
+        """
+        read = set()
+
+        def run(dc):
+            labels = {name: np.arange(6).astype(kind)}
+            spool = _spool(dc, labels, dims=(name,)).select(**{name: ends})
+            read.add(dc.__name__)
+            return seen(spool)
+
+        assert both(run).error is not None or (name, kind) == ("origin", "m8[ns]")
+        assert len(read) in ((0, 2) if kind == "m8[ns]" else (0,))
+
+    @pytest.mark.parametrize("name", ["time", "origin"])
+    @pytest.mark.parametrize("other", [None, "m8[ns]", "f8"])
+    @pytest.mark.parametrize(
+        "ends",
+        [("noon", None), ("2 s", None), ("noon", 2 * S), (2 * S, None), (2, 3 * S)],
+    )
+    def test_no_dates(self, name, other, ends):
+        """Neither text that tells no date nor a span of seconds is one."""
+        read = set()
+
+        def run(dc):
+            kinds = ["M8[ns]", other] if other else ["M8[ns]"]
+            spools = [
+                _spool(dc, {name: np.arange(4).astype(x)}, (name,)) for x in kinds
+            ]
+            spool = spools[0] + spools[1] if other else spools[0]
+            spool = spool.select(**{name: ends})
+            read.add(dc.__name__)
+            return len(spool)
+
+        both(run)
+        assert len(read) != 1, "one library refuses where the other reads"
+
+    @pytest.mark.parametrize("held", ["dates", "numbers", "both"])
+    @pytest.mark.parametrize(
+        "ends",
+        [
+            (np.timedelta64(2, "s"), None),
+            (None, np.timedelta64(2, "D")),
+            (np.timedelta64(1500, "ms"), np.timedelta64(2, "s")),
+        ],
+    )
+    def test_a_span_without_relative(self, ends, held):
+        """A forgotten `relative=True` is an error, not an empty spool, once
+        the spool is read.
+        """
+        read = set()
+
+        def run(dc):
+            days = np.datetime64("2024-01-01", "ns") + np.arange(4) * 86_400 * 10**9
+            dates = _spool(dc, {"time": days}, ("time",))
+            numbers = _spool(dc, {"time": np.arange(4.0)}, ("time",))
+            spool = {"dates": dates, "numbers": numbers, "both": dates + numbers}[held]
+            spool = spool.select(time=ends)
+            read.add(dc.__name__)
+            return len(spool)
+
+        assert isinstance(both(run).error, TypeError)
+        assert len(read) == 2, "refused by the selection itself"
+
+    @pytest.mark.parametrize("ends", [(np.timedelta64(2, "s"), None), ("noon", None)])
+    @pytest.mark.parametrize(
+        "then",
+        [
+            lambda spool: spool.select(tag="dates"),
+            lambda spool: spool.sort("tag").select(tag="numbers"),
+            lambda spool: spool.select(time=("2200-01-01", None)),
+            lambda spool: spool.unselect(tag="spans"),
+            lambda spool: spool[0:0],
+            lambda spool: spool.select(tag="spans"),
+        ],
+        ids=["select", "sort", "dates", "unselect", "position", "kept"],
+    )
+    def test_a_span_judged_by_the_chain(self, ends, then):
+        """It fails where any later step leaves no patch, once that is read."""
+
+        def run(dc):
+            kinds = {"dates": "M8[s]", "numbers": "i8", "spans": "m8[s]", "text": "U2"}
+            spool = dc.spool([])
+            for name, kind in kinds.items():
+                labels = {"time": np.arange(6).astype(kind)}
+                spool = spool + _spool(dc, labels, ("time",), tag=name)
+            return seen(then(spool.select(time=ends)))
+
+        both(run)
+
+    @pytest.mark.parametrize("dtype", ["i4", "i8", "u8"])
+    @pytest.mark.parametrize("size", [-2, 2])
+    @pytest.mark.parametrize("unit", ["ns", "s"])
+    @pytest.mark.parametrize("side", [0, 1])
+    def test_a_span_on_whole_numbers(self, side, unit, size, dtype):
+        """An offset by a duration takes the numbers for its own unit."""
+        ends = [None, None]
+        ends[side] = np.timedelta64(size, unit)
+
+        def run(dc):
+            spool = _spool(dc, {"time": np.arange(6).astype(dtype)}, ("time",))
+            return seen(spool.select(time=tuple(ends), relative=True))
+
+        both(run)
+
+    @pytest.mark.parametrize("size", [2, 10, -2])
+    @pytest.mark.parametrize("unit", ["ps", "ns", "ms"])
+    def test_a_span_on_dates(self, unit, size):
+        """An offset on dates is of nanoseconds, whatever unit it came in."""
+        start = np.timedelta64(size, "ms").astype(f"m8[{unit}]")
+
+        def run(dc):
+            time = np.datetime64("2024-01-01", "ns") + np.arange(8) * 1_000_000
+            spool = _spool(dc, {"time": time}, ("time",))
+            spool = spool.select(time=(start, None), relative=True)
+            return seen(spool), seen(spool.chunk(time=0.002, keep_partial=True))
+
+        both(run)
+
+    @pytest.mark.parametrize("whole", ["patch", "spool"])
+    @pytest.mark.parametrize("dtype", ["i4", "i8", "u8", "f8"])
+    @pytest.mark.parametrize("ends", [(0, None), (None, 0), (0, 2)])
+    def test_a_date_is_no_offset(self, ends, dtype, whole):
+        """A date with `relative=True` on labels of numbers is an error."""
+        ends = [None if x is None else np.datetime64(x, "s") for x in ends]
+
+        def run(dc):
+            spool = _spool(dc, {"x": np.arange(4).astype(dtype)})
+            held = spool if whole == "spool" else spool[0]
+            return seen(held.select(x=tuple(ends), relative=True))
+
+        assert isinstance(both(run).error, TypeError)
+
+    @pytest.mark.parametrize("chained", [False, True])
+    @pytest.mark.parametrize("tag", ["dates", "numbers", "spans", "none"])
+    @pytest.mark.parametrize(
+        "ends, relative",
+        [
+            ((np.timedelta64(2, "s"), None), False),
+            ((2 * S, None), False),
+            (("noon", None), False),
+            (("2 s", None), True),
+            ((None, "-7 s"), True),
+            ((pd.Timedelta("2s"), None), True),
+        ],
+    )
+    def test_rows_left_out(self, tag, chained, ends, relative):
+        """Patches that another term leaves out have no say in it."""
+
+        def run(dc):
+            kinds = {"dates": "M8[s]", "numbers": "i8", "spans": "m8[s]"}
+            spool = dc.spool([])
+            for name, kind in kinds.items():
+                labels = {"time": np.arange(6).astype(kind)}
+                spool = spool + _spool(dc, labels, ("time",), tag=name)
+            if chained:
+                spool = spool.select(tag=tag).select(time=ends, relative=relative)
+            else:
+                spool = spool.select(tag=tag, time=ends, relative=relative)
+            return seen(spool)
+
+        both(run)
+
+    @pytest.mark.parametrize(
+        "ends",
+        [
+            ("2 s", None),
+            (None, "-1 s"),
+            ("bob", None),
+            (pd.Timedelta("2s"), None),
+            (None, datetime.timedelta(seconds=-2)),
+        ],
+    )
+    @pytest.mark.parametrize("kind", ["i8", "f8"])
+    def test_an_offset_by_text_on_numbers(self, kind, ends):
+        """The patch is counted, and refuses text or a duration as it loads."""
+
+        def run(dc):
+            spool = _spool(dc, {"x": np.arange(6).astype(kind)})
+            spool = spool.select(x=ends, relative=True)
+            with pytest.raises(TypeError):
+                list(spool)
+            return len(spool)
+
+        assert both(run).value == 1
+
+    @pytest.mark.parametrize("labels", [np.array([]), np.full(3, np.nan)])
+    @pytest.mark.parametrize("start", ["noon", np.datetime64("3000-01-01"), 1.0])
+    def test_no_labels(self, labels, start):
+        """A patch without labels says so, whatever it is asked for."""
+
+        def run(dc):
+            data = np.zeros(len(labels))
+            patch = dc.Patch(data=data, coords={"x": labels}, dims=("x",))
+            return patch.select(x=(start, None))
+
+        assert isinstance(both(run).error, CoordError)
+
+    @pytest.mark.parametrize(
+        "other", [np.array(["aa", "b"]), np.arange(2, dtype="m8[ns]")]
+    )
+    @pytest.mark.parametrize("name", ["time", "origin"])
+    def test_text_beside_other_kinds(self, name, other):
+        """Text that is no date may name what another patch holds."""
+
+        def run(dc):
+            dates = np.datetime64("2024-01-01", "ns") + np.arange(2)
+            spools = [_spool(dc, {name: x}, dims=(name,)) for x in (dates, other)]
+            return seen((spools[0] + spools[1]).select(**{name: ("aa", None)}))
+
+        both(run)
+
+    @pytest.mark.parametrize("start", ["1.5 s", "-1 seconds", "bob", "nat", "1 year"])
+    @pytest.mark.parametrize("kind", ["M8[s]", "m8[s]", "f8"])
+    def test_offsets_in_text(self, kind, start):
+        """An offset written as text states the labels that it leaves."""
 
         def run(dc):
             spool = _spool(dc, {"time": np.arange(6).astype(kind)}, dims=("time",))
-            return seen(spool.select(time=ends))
+            return seen(spool.select(time=(start, None), relative=True))
 
-        assert both(run).error is not None
+        both(run)
 
     @pytest.mark.parametrize("then", [None, (0, 2)])
     def test_negative_percents_count_from_the_end(self, then):
@@ -281,6 +510,119 @@ def _chain(dc, spool, steps, show=True):
         if show:
             out.append((len(spool), spool.get_contents()))
     return out, seen(spool)
+
+
+def _windowed(dc):
+    """A spool that windows left no piece of, its rows read."""
+    spool = _spool(dc, {"x": np.arange(6)}).select(x=[[90, 91], [95, 96]])
+    assert len(spool) == 0
+    return spool
+
+
+# Spools that have no patches and can get none.
+WITHOUT_PATCHES = {
+    "made so": lambda dc: dc.spool([]),
+    "chunked": lambda dc: dc.spool([]).chunk(time=1),
+    "joined": lambda dc: dc.spool([]) + dc.spool([]),
+    "windows": _windowed,
+    "with an inventory": lambda dc: dc.spool([]).attach_inventory(
+        dc.examples.inventory_patch_pair()[1]
+    ),
+}
+
+
+@pytest.mark.parametrize("made", WITHOUT_PATCHES)
+class TestNoPatches:
+    """A spool that can have no patches knows no names, so it takes any."""
+
+    @pytest.mark.parametrize("verb", ["select", "unselect"])
+    @pytest.mark.parametrize(
+        "query",
+        [
+            {"station": "a*"},
+            {"time": ("2024-01-01", None), "station": ["a", "b"]},
+            {"x": [[0, 1], [2, 3]]},
+            {"_attrs": {"station": 1}},
+            {"_attrs": "x", "x": 2},
+            {"source_path": "a"},
+        ],
+    )
+    def test_any_name(self, made, verb, query):
+        """The spool given is empty, and takes a name again."""
+
+        def run(dc):
+            spool = getattr(WITHOUT_PATCHES[made](dc), verb)(**query)
+            return len(spool), list(spool), len(spool.select(nope=1))
+
+        # dascore's unselect asks the names the windows were taken of
+        alone = made == "windows" and verb == "unselect"
+        assert (run(dasrust) if alone else both(run).value)[0] == 0
+
+    @pytest.mark.parametrize("flag", ["samples", "relative"])
+    def test_offsets(self, made, flag):
+        """Positions and offsets of any name too, but no explicit ranges."""
+
+        def run(dc, ends):
+            return len(WITHOUT_PATCHES[made](dc).select(x=ends, **{flag: True}))
+
+        assert both(run, (0, 2)).value == 0
+        assert isinstance(both(run, [[0, 1], [2, 3]]).error, ParameterError)
+
+    @pytest.mark.parametrize("verb", ["select", "unselect"])
+    @pytest.mark.parametrize(
+        "query",
+        [
+            {"_attrs": {"x": 1}, "_coords": {"x": (0, 1)}},
+            {"_attrs": {"x": 1}, "x": 2},
+            {"_attrs": "x"},
+            {"_coords": {"x": [[0, 1, 2]]}},
+            {"_coords": {"x": [[0, 1], [2]]}},
+        ],
+    )
+    def test_malformed(self, made, verb, query):
+        """A name given twice or without a value is refused still, and so are
+        windows of other than two ends.
+        """
+
+        def run(dc):
+            return len(getattr(WITHOUT_PATCHES[made](dc), verb)(**query))
+
+        if made == "windows" and verb == "unselect":
+            with pytest.raises(InvalidSpoolQueryError):
+                run(dasrust)
+        else:
+            assert both(run).error is not None
+
+
+def test_unlike_numbers_of_windows():
+    """Windows along two coordinates go in pairs, on an empty spool too."""
+    query = {"x": [[0, 1]], "y": [[0, 1], [2, 3]]}
+    out = both(lambda dc: len(dc.spool([]).select(_coords=query)))
+    assert isinstance(out.error, ParameterError)
+
+
+class TestKnownNames:
+    """A folder may get patches, and a selection leaves the names known."""
+
+    @pytest.mark.parametrize("verb", ["select", "unselect"])
+    @pytest.mark.parametrize("made", ["folder", "index", "selected", "selected twice"])
+    def test_unknown_name(self, made, verb, tmp_path):
+        """A name that none states is refused, though no patch is left."""
+
+        def run(dc):
+            if made in ("folder", "index"):
+                folder = tmp_path / dc.__name__
+                folder.mkdir(exist_ok=True)
+                spool = dc.spool(folder).update(progress=None)
+                if made == "index":
+                    spool = dc.spool(index=spool.indexer.index_path)
+            else:
+                spool = _spool(dc, {"x": np.arange(6)}, tag="a").select(tag="b")
+                spool = spool if made == "selected" else spool.select(x=(1, 2))
+            assert len(spool) == 0
+            return len(getattr(spool, verb)(nope="a"))
+
+        assert isinstance(both(run).error, InvalidSpoolQueryError)
 
 
 class TestChained:

@@ -8,6 +8,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
+from dascore.exceptions import InvalidSpoolQueryError, ParameterError
 from dascore.units import get_quantity, m
 
 from boundary import both
@@ -60,6 +61,46 @@ class TestDescendingPhase:
             return dc.spool([_patch(dc, coord, "time")]).select(time=window)
 
         both(selected)
+
+
+class TestBooleans:
+    """A coordinate of booleans has no envelope columns."""
+
+    @pytest.mark.parametrize("name", ["x", "flag"])
+    @pytest.mark.parametrize("verb", ["get_gaps", "get_coverage"])
+    def test_reports_refuse_it(self, name, verb):
+        """As a dimension or along one, it can't be reported on."""
+
+        def run(dc):
+            flags = np.array([True, False])
+            along = {"x": {"x": flags}, "flag": {"d": [1, 2], "flag": ("d", flags)}}
+            coords = along[name]
+            patch = dc.Patch(np.arange(2), coords, (next(iter(coords)),))
+            return getattr(dc.spool(patch), verb)(name)
+
+        assert isinstance(both(run).error, ParameterError)
+
+    @pytest.mark.parametrize("name", ["time", "distance"])
+    @pytest.mark.parametrize("verb", ["get_gaps", "get_coverage"])
+    def test_reports_of_a_name_with_columns(self, name, verb):
+        """Time and distance have columns in any case, and no rows to report."""
+
+        def run(dc):
+            coords = {"x": np.arange(4), name: ("x", np.arange(4) % 2 == 0)}
+            spool = dc.spool(dc.Patch(np.arange(4), coords, ("x",)))
+            return getattr(spool, verb)(name)
+
+        assert len(both(run).value) == 0
+
+    def test_no_group_of_its_ends(self):
+        """Nor does it group a chunk."""
+
+        def run(dc):
+            coords = {"x": [1, 2], "flag": ("x", np.array([True, False]))}
+            spool = dc.spool(dc.Patch(np.arange(2), coords, ("x",)))
+            return spool.chunk(x=None, group=("flag_min",))
+
+        assert isinstance(both(run).error, InvalidSpoolQueryError)
 
 
 class TestReports:

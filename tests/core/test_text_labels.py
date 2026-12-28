@@ -73,9 +73,11 @@ class TestStations:
             ({"channel": "HH?", "station": "BBB"}, ["BBB"]),
             ({"station": "ZZZ"}, []),
             ({"station": []}, []),
-            # a label in a list is no glob
-            ({"station": ["AAA", "C*"]}, ["AAA"]),
-            ({"station": {"AAA"}}, InvalidSpoolQueryError),
+            ({"station": ["AAA", "C*"]}, ["AAA", "CCC"]),
+            ({"station": np.array(["?B?"])}, ["BBB"]),
+            ({"station": {"AAA", "[C]*"}}, ["AAA", "CCC"]),
+            ({"station": {"AAA", 5}}, InvalidSpoolQueryError),
+            ({"station": (0, 5)}, InvalidSpoolQueryError),
             ({"station": 5}, InvalidSpoolQueryError),
             # a range is taken, and refused as the patch loads
             ({"station": ("AAA", "AAA")}, CoordError),
@@ -128,7 +130,10 @@ class TestSelected:
     @pytest.mark.parametrize("where", WHERE)
     @pytest.mark.parametrize(
         "labels",
-        ["BB", "BC", "C", "B*", ["AA", "D"], ["B", "C"], re.compile("[AD]"), "?", "E"],
+        [
+            *("BB", "BC", "C", "B*", ["AA", "D"], ["B", "C"], re.compile("[AD]")),
+            *("?", "E", ["?", "BB"], {"A*"}, np.array(["E*", "C?"]), ["[B]"]),
+        ],
     )
     def test_kept(self, tmp_path, labels, where):
         """A patch of several labels stays where its ends leave room for one."""
@@ -191,8 +196,10 @@ class TestSelected:
     @pytest.mark.parametrize(
         "query",
         [
-            {"s": {"BB"}},
+            {"s": {"BB", 3}},
             {"s": 3},
+            {"s": (0, 3)},
+            {"s": (0, 3), "relative": True},
             {"s": np.array([True, False])},
             {"s": np.array([["BB"]])},
             {"s": ["BB", 3, "D"]},
@@ -238,6 +245,68 @@ class TestSelected:
         """Random labels in chains with other selections, then a plan."""
         patches, where, steps = label_chain(case)
         both(run_label_chain, patches, where, steps, tmp_path)
+
+
+class TestAttrs:
+    """Attrs of text selected by lists that hold globs."""
+
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    @pytest.mark.parametrize(
+        ("query", "kept"),
+        [
+            ({"mark": ["AAA", "C*"]}, 2),
+            ({"mark": {"?B?", "[AC]*"}}, 3),
+            ({"mark": np.array(["AAA", "B"])}, 1),
+            ({"mark": ["ZZZ", "b*"]}, 0),
+            ({"mark": ["AA[*]", "x"]}, 0),
+            # more globs than SQLite lets one OR join
+            ({"mark": ["A*", *(f"{k}*" for k in range(2000))]}, 1),
+            ({"data_units": ["m*s"]}, 1),
+            ({"data_units": ["m*"]}, 3),
+        ],
+    )
+    def test_listed(self, tmp_path, query, kept, where):
+        """An item selects what it equals, and what it matches."""
+        files = tmp_path / "files"
+        files.mkdir()
+        built = _built(dascore, ALONE, ALONE, ALONE)
+        for k, (patch, units) in enumerate(zip(built, ["m*s", "m/s", "m"])):
+            attrs = {"mark": STATIONS[k], "data_units": units}
+            patch.update_attrs(**attrs).io.write(files / f"{k}.h5", "DASDAE")
+
+        def run(dc):
+            spool = dc.spool(files).update(progress=None)
+            spool = dc.spool(list(spool)) if where == "memory" else spool
+            return [p.attrs.mark for p in spool.select(**query)]
+
+        assert len(both(run).value) == kept
+
+
+class TestCoordinate:
+    """A coordinate of text, asked alone."""
+
+    LABELS = ("AA", "AB", "B", "A*", "", "É")
+
+    @pytest.mark.parametrize("shape", [(6,), (2, 3)])
+    @pytest.mark.parametrize(
+        "query",
+        [
+            *(["A*"], ["[A]*", "B"], {"A*", "É"}, frozenset(), {"AA", 3}, {"AA", None}),
+            *(np.array(["?"]), np.array(["A*", None, "B"], object), "A[*]", (0, 1)),
+        ],
+    )
+    def test_selected(self, query, shape):
+        """Labels that equal or match any item; a number is refused."""
+        labels = np.array(self.LABELS).reshape(shape)
+        both(lambda dc: dc.get_coord(data=labels).select(query))
+
+    @pytest.mark.parametrize("value", ["B", 0, None, np.nan])
+    @pytest.mark.parametrize("labels", [["A", "B"], ["B", "A"]])
+    def test_next_index(self, labels, value):
+        """Text has no next label, sorted or not; positions have one."""
+        make = lambda dc: dc.get_coord(data=np.array(labels))  # noqa: E731
+        both(lambda dc: make(dc).get_next_index(value))
+        both(lambda dc: make(dc).get_next_index(1, samples=True))
 
 
 def _built(dc, *specs):

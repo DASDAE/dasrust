@@ -66,13 +66,18 @@ class TestCache:
 class TestPickling:
     """A lazy array pickles as the array it holds."""
 
-    def test_pickles_where_dascore_refuses(self):
-        """A TypeError from dascore's; dasrust's carries its array across."""
-        recipe = Recipe.from_source(ArraySource.full((4, 3), 2.0))
-        with pytest.raises(TypeError):
-            pickle.dumps(DascoreLazyArray(recipe))
-        back = pickle.loads(pickle.dumps(LazyArray(recipe)))
-        assert np.array_equal(np.asarray(back), np.full((4, 3), 2.0))
+    def test_pickles_what_dascore_leaves_in_the_file(self, tmp_path):
+        """The file gone, dascore's pickled array finds none; dasrust's has its own."""
+        patch, path = dascore.get_example_patch(), tmp_path / "a.h5"
+        dascore.write(patch, path, "DASDAE")
+        recipe = Recipe.from_source(dascore.read(path)[0]._source)
+        lazy = [cls(recipe) for cls in (DascoreLazyArray, LazyArray)]
+        theirs, ours = pickle.loads(pickle.dumps(lazy))
+        assert np.array_equal(np.asarray(theirs), patch.data)
+        path.unlink()
+        with pytest.raises(FileNotFoundError):
+            np.asarray(theirs)
+        assert np.array_equal(np.asarray(ours), patch.data)
 
 
 class TestRowsReadLazily:

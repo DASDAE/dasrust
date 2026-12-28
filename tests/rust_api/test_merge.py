@@ -374,7 +374,7 @@ class TestMerged:
     def test_text_dimensions_are_refused(self):
         """Text labels along the merged dimension are refused alike."""
         patches = [_channels(0, 2).update_coords(channel=["a", "b"])]
-        _assert_refused(patches, TypeError, "channel")
+        _assert_refused(patches, dasrust.exceptions.ParameterError, "channel")
 
     def test_codes(self):
         """Equal codes join however wide they were stored, and others are
@@ -1390,7 +1390,7 @@ class TestDeviations:
     @pytest.mark.parametrize("case", BESIDE)
     def test_a_group_merges_as_it_does_alone(self, case):
         """A patch of another group changes nothing of how others merge, nor
-        their order, nor its own units; in dascore it does (DASDAE/dascore#1870).
+        their order, nor its own units, which dascore takes from the others.
         """
         own, other = BESIDE[case]
         dim, patches = own[0].dims[-1], [*own, other.update_attrs(tag="other")]
@@ -1400,7 +1400,8 @@ class TestDeviations:
         coords = [p.get_coord(dim) for p in _python(patches, dim)]
         found = [(c.min(), c.units, len(c)) for c in coords]
         coords = [p.get_coord(dim) for p in alone]
-        assert found != [(c.min(), c.units, len(c)) for c in coords]
+        same = found == [(c.min(), c.units, len(c)) for c in coords]
+        assert same is (case != "units")
 
     @pytest.mark.parametrize("stepped", [0, 1])
     def test_the_step_of_one_label_parts_nothing(self, stepped):
@@ -1462,15 +1463,11 @@ class TestDeviations:
         assert [merge(**way)[0] for way, _ in ways] == [count for _, count in ways]
 
     def test_a_conflict_is_refused_beside_another_group(self):
-        """Members that disagree are refused, which another group's patch
-        hides in dascore (DASDAE/dascore#1870).
-        """
+        """Members that disagree are refused, whatever another group holds."""
         own = [_aux(_trace(0, 10)), _trace(10, 10), _aux(_trace(20, 10))]
         _assert_refused(own, CoordMergeError)
         patches = [*own, _aux(_trace(600, 10, tag="other"), text=True)]
-        assert len(_python(patches)) == 4
-        with pytest.raises(CoordMergeError, match="aux_min"):
-            _rust(patches)
+        _assert_refused(patches, CoordMergeError)
 
     @HISTORIES
     @pytest.mark.parametrize("units", [("m", "ft"), ("ft", "m"), ("km", "m")])

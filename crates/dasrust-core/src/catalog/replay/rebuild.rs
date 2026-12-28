@@ -95,7 +95,13 @@ fn sized(col: &CoordCol, i: usize, def: &Def, falling: bool) -> Option<Arc<Numer
         true => (hi, lo),
         false => (lo, hi),
     };
-    let stop = Some((stop + step).ok()?);
+    // an integer dtype need not hold a step, nor the label one past its last
+    let wide = |x: Num| match x {
+        Num::Int(x, _) => Num::PyInt(x),
+        x => x,
+    };
+    let step = wide(step);
+    let stop = Some((wide(stop) + step).ok()?);
     let range = Range::new(Some(start), stop, Some(Step::Num(step)), None);
     build::range_coord(&range, units, None).ok().map(Arc::new)
 }
@@ -236,8 +242,9 @@ pub fn relative_end(r: &Rel, time: bool, units: Option<&str>) -> Option<End> {
             (Amount::Number { ticks, .. }, true) | (Amount::Quantity { ticks, .. }, true) => {
                 End::Value(Num::ns((*ticks)?, true))
             }
+            (Amount::Duration(t), true) => End::Value(Num::ns(t.ns_ticks()?, true)),
             // a numeric coordinate takes a duration as its patch does
-            (Amount::Duration(t), _) => End::Value(Num::ns(*t, true)),
+            (Amount::Duration(t), false) => End::Value(*t),
             (Amount::Quantity { by_unit, .. }, false) => {
                 let units = units?;
                 let (_, m) = by_unit.iter().find(|(u, _)| &**u == units)?;

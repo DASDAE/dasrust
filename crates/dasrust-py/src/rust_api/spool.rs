@@ -252,7 +252,7 @@ fn instances(patches: &Bound<'_, PyList>) -> PyResult<Vec<Patch>> {
 }
 
 /// A spool selector as a Rust query: a str a glob where it holds `*`, `?`
-/// or `[`, else a label; text in a list or set labels; a pair a range; any
+/// or `[`, else a label; text in a list or set `In`; a pair a range; any
 /// other value an attr's.
 fn spool_query_in(value: &Bound<'_, PyAny>) -> PyResult<Query> {
     if let Ok(text) = value.cast::<PyString>() {

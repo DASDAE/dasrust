@@ -11,7 +11,7 @@ use arrow_array::Array;
 use crate::coords::float_grid::FloatGrid;
 use crate::coords::lattice::{Label, Lattice};
 use crate::err;
-use crate::error::{Error, Kind, Result};
+use crate::error::Result;
 use crate::relation::defs::{Bound, RunRow, Terms};
 use crate::relation::{Bounds, CoordCol, Def, Family, Relation, Texts};
 use crate::values::DType;
@@ -230,18 +230,6 @@ fn source(def: &Def) -> Option<Env> {
     }
 }
 
-/// Whether Python's `float` reads the text: a decimal or `inf`/`nan`
-/// spelling, signed, among whitespace, its digits maybe grouped by `_`.
-fn reads_as_float(text: &str) -> bool {
-    let t = text.trim();
-    let b = t.as_bytes();
-    let grouped = (0..b.len()).all(|k| {
-        b[k] != b'_'
-            || (k > 0 && k + 1 < b.len() && b[k - 1].is_ascii_digit() && b[k + 1].is_ascii_digit())
-    });
-    grouped && t.replace('_', "").parse::<f64>().is_ok()
-}
-
 /// The refusal of rows without the dimension, by how many they are, what the
 /// dimension is to the caller, its name, how many hold it off their
 /// dimensions, and the first of them.
@@ -259,49 +247,10 @@ pub fn usable(
     dim_label: &str,
     operation: &str,
 ) -> Result<Vec<usize>> {
-    // dascore's planning frame reads text bounds as no dtype of numpy's,
-    // and casts a column of text and other labels to float, its starts
-    // before its ends: the first text that is no float is its error
-    let family = |i: usize| read.row_family[i].filter(|_| read.is_dim[i]);
-    let text: Vec<usize> = rows
-        .iter()
-        .copied()
-        .filter(|&i| family(i) == Some(Family::Str))
-        .collect();
-    if !text.is_empty() {
-        if rows
-            .iter()
-            .any(|&i| family(i).is_some_and(|f| f != Family::Str))
-        {
-            let held = |i: usize, end: fn(&CoordCol) -> &Bounds| {
-                rel.coords_named(&read.name).find_map(|c| match end(c) {
-                    Bounds::Str(v) if c.held(i) && v.is_valid(i) => Some(v.value(i)),
-                    _ => None,
-                })
-            };
-            let ends: [fn(&CoordCol) -> &Bounds; 2] = [|c| &c.lo, |c| &c.hi];
-            let unread = ends.iter().find_map(|&end| {
-                (text.iter())
-                    .filter_map(|&i| held(i, end))
-                    .find(|t| !reads_as_float(t))
-            });
-            if let Some(t) = unread {
-                return Err(Error::text(
-                    Kind::Value,
-                    format!("could not convert string to float: {}", py_repr(t)),
-                ));
-            }
-        }
-        return Err(Error::text(
-            Kind::Type,
-            format!(
-                "{operation} along text labels ({}) is not supported",
-                py_repr(&read.name)
-            ),
-        ));
-    }
     let n = rel.len();
-    let null: Vec<bool> = (0..n).map(|i| read.env[i].is_none()).collect();
+    // text states its ends, though none to plan along
+    let text = |i: usize| read.row_family[i] == Some(Family::Str);
+    let null: Vec<bool> = (0..n).map(|i| read.env[i].is_none() && !text(i)).collect();
     let not_dim: Vec<bool> = (0..n).map(|i| !read.is_dim[i]).collect();
     let bad: Vec<usize> = rows
         .iter()
@@ -360,7 +309,7 @@ pub fn prepared(
 
 /// Each row's samples counted from where `origins` says: its source's
 /// first label, in the row's units where a plan restated it in others
-/// (`_in_row_units`); a label of its own, on the grid the row states; or
+/// (`_in_row_units`); a label of its own, and the grid's phase there; or
 /// nowhere.
 fn originate(
     read: &mut Read,
@@ -372,7 +321,14 @@ fn originate(
     for &i in rows {
         match &origins[i] {
             Origin::Unplaced => read.source_lo[i] = None,
-            Origin::Label(b, _) => read.source_lo[i] = labelled(b),
+            Origin::Label(b, grid) => {
+                read.source_lo[i] = labelled(b);
+                // the row's own grid counts from its source's first label
+                let stride = |g: &Terms| (g.num, g.den);
+                if grid.as_ref().map(stride) == read.grid[i].as_ref().map(stride) {
+                    read.grid[i] = *grid;
+                }
+            }
             // only numbers are spelled per unit
             Origin::Source if read.family == Some(Family::Num) => {
                 if let (Some(from), Some(to)) = (&read.source_units[i], &read.units[i])

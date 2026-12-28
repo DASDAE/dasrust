@@ -3,10 +3,8 @@ Positions of spools whose replay drops rows their candidates keep.
 
 A value range after a sample range, or one landing in a hole between a
 coordinate's runs, drops rows only the replay sees. Positions are of the rows
-kept, as `len` counts them (docs/deviations.md), so slices, masks, integer
-arrays and splits hold the patches iteration gives. Where dascore agrees
-with itself (a whole window, an unselect, a window of no kept rows, windows
-of those), the two libraries agree.
+kept, as `len` counts them, so slices, masks, integer arrays and splits hold
+the patches iteration gives, in both libraries.
 """
 
 import pickle
@@ -47,7 +45,7 @@ EMPTIED = {
         [((8, None), True), ((0, 4), False)],
     ),
     "in a hole": ({"B": [range(0, 3), range(10, 13)]}, [((4, 6), False)]),
-    # a range between two samples, whose rows dascore's positions replay too
+    # a range between two samples
     "between samples": ({"A": range(0, 10)}, [((1.2, 1.7), False)]),
 }
 # B, dropped, presented before C, kept: windows of a whole window.
@@ -174,7 +172,7 @@ class TestPicked:
         "s[np.array([1])]": (lambda s: s[np.array([1])], [1]),
         "mask of the last": (lambda s: s[np.array([False, True])], [1]),
         "mask of both": (lambda s: s[np.array([True, True])], [0, 1]),
-        # past the kept rows, where dascore's window holds C
+        # past the kept rows
         "s[2:]": (lambda s: s[2:], []),
     }
     SPLITS: ClassVar[dict] = {
@@ -207,6 +205,19 @@ class TestPicked:
             run(lambda: rows.astype(object)), run(lambda: contents.astype(object))
         )
 
+    @pytest.mark.parametrize("op", [*OPS, *SPLITS])
+    @pytest.mark.parametrize(("route", "kind"), CASES)
+    def test_as_dascore(self, route, kind, op, root):
+        """Each pick and split is dascore's, its contents too."""
+
+        def picked(dc):
+            spool = _spool(dc, route, kind, root)
+            if op in self.SPLITS:
+                return list(self.SPLITS[op][0](spool))
+            return self.OPS[op][0](spool)
+
+        both(picked)
+
     @pytest.mark.parametrize("counted", [False, True])
     @pytest.mark.parametrize("op", OPS)
     @pytest.mark.parametrize(("route", "kind"), CASES)
@@ -232,8 +243,7 @@ class TestPicked:
 
 class TestChained:
     """
-    Windows of windows frame on the rows dascore's do, in its order: where
-    dascore agrees with itself, members, `len` and contents are its.
+    Windows of windows are dascore's: members, `len` and contents.
     """
 
     WHOLE: ClassVar[dict] = {
@@ -272,9 +282,8 @@ class TestChained:
 
 class TestEmptied:
     """
-    Windows of a spool whose replay dropped every row: of the rows dropped,
-    they list none where dascore's do, and of none, they raise where
-    dascore's raise.
+    Windows of a spool whose replay dropped every row list none, or raise
+    where dascore's raise.
     """
 
     WINDOWS: ClassVar[dict] = {

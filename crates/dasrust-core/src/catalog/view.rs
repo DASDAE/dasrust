@@ -14,7 +14,6 @@ use arrow_array::Array;
 
 use crate::catalog::names::sanitize;
 use crate::catalog::order::{Order, Variants, sorted};
-use crate::catalog::positions::Positions;
 use crate::catalog::pred::{CoordRange, Pred, mask, patterns};
 use crate::catalog::replay::{Sel, Selection, SourceRuns, labels, replay};
 use crate::error::Result;
@@ -588,18 +587,9 @@ impl View {
         Ok(false)
     }
 
-    /// Whether dascore's index takes positions from its replay too: a
-    /// relative bound, or a range that may hold no sample
-    /// (`_drops_sql_rows`).
-    fn replays_positions(&self) -> Result<bool> {
-        let relative = self.spec.log.iter().any(|s| s.relative && !s.samples);
-        Ok(relative || self.ranges_may_empty()?)
-    }
-
     /// The row ids in presentation order: the realized rows' where they
     /// are read already or the replay may drop some, else the matches'.
-    /// No matches give none, without a replay, unless dascore's positions
-    /// come from its replay.
+    /// No matches give none, without a replay.
     pub fn ordered_ids(&self) -> Result<Vec<i64>> {
         if let Some(kept) = self.kept_ids()? {
             return Ok(kept.to_vec());
@@ -607,28 +597,11 @@ impl View {
         if let Some(rel) = self.realized.get() {
             return Ok(rel.rows.patch_row.values().to_vec());
         }
-        let replay =
-            self.drops_rows()? && (!self.matched()?.is_empty() || self.replays_positions()?);
-        let rel = match replay {
+        let rel = match self.drops_rows()? && !self.matched()?.is_empty() {
             true => self.realized()?,
             false => self.matched()?,
         };
         Ok(rel.rows.patch_row.values().to_vec())
-    }
-
-    /// The view's positions: its presented rows, and its matches where the
-    /// replay drops some that dascore's index counts.
-    pub fn positions(&self) -> Result<Positions> {
-        let kept = self.ordered_ids()?;
-        let mut counted = None;
-        if self.drops_rows()? {
-            let matched = self.matched()?;
-            let ids = matched.rows.patch_row.values();
-            if ids.len() != kept.len() && !self.replays_positions()? {
-                counted = Some(ids.to_vec());
-            }
-        }
-        Ok(Positions::new(kept, counted))
     }
 
     /// How many patches the view holds: its realized rows when it has
@@ -1149,46 +1122,34 @@ mod tests {
 
     #[test]
     fn positions_are_of_the_rows_counted() {
-        let positions = |v: &View| v.positions().unwrap();
-        let counted = Some(vec![1, 2, 3]);
+        let held = |v: &View| (v.ordered_ids().unwrap(), v.len().unwrap());
         // five samples on, the second row starts past the range
         let samples = select("x", Sel::Samples(Some(5), None), true, false);
-        let after = view(
-            three(),
-            vec![samples, select("x", range(0.0, 9.0), false, false)],
-        );
-        let kept = Positions::new(vec![1, 3], counted.clone());
-        assert_eq!((positions(&after), after.len().unwrap()), (kept.clone(), 2));
+        let after = [samples, select("x", range(0.0, 9.0), false, false)];
+        assert_eq!(held(&view(three(), after.to_vec())), (vec![1, 3], 2));
         // a range in the hole between the second row's runs drops it
         let rel = holed(three(), 1, "x", [(5.0, 7.0), (12.0, 14.0)]);
         let hole = view(rel, vec![select("x", range(8.0, 11.0), false, false)]);
-        assert_eq!((positions(&hole), hole.len().unwrap()), (kept, 2));
+        assert_eq!(held(&hole), (vec![1, 3], 2));
+        // one between two samples drops them all
+        let narrow = view(three(), vec![select("x", range(0.2, 0.8), false, false)]);
+        assert_eq!(held(&narrow), (vec![], 0));
         // a range wider than a step, on rows of one run, keeps the candidates
         let plain = view(three(), vec![select("x", range(0.5, 12.5), false, false)]);
-        let all = Positions::new(vec![1, 2, 3], None);
-        assert_eq!((positions(&plain), plain.len().unwrap()), (all, 3));
+        assert_eq!(held(&plain), (vec![1, 2, 3], 3));
         assert!(!plain.is_realized());
-    }
-
-    #[test]
-    fn positions_replayed_by_dascore_count_only_the_kept() {
-        // a range between two samples, which dascore's positions replay
-        let narrow = view(three(), vec![select("x", range(0.2, 0.8), false, false)]);
-        let none = Positions::new(vec![], None);
-        assert_eq!(narrow.positions().unwrap(), none);
-        // no matches replay nothing, unless dascore's positions do
+        // no matches replay nothing
         let nothing = Pred::Attr(AttrPred {
             name: "tag".into(),
             test: AttrTest::Nothing,
         });
-        let samples = select("x", Sel::Samples(Some(5), None), true, false);
         let spec = Spec {
             preds: vec![nothing],
-            log: vec![samples, select("x", range(0.0, 9.0), false, false)],
+            log: after.to_vec(),
             ..Spec::default()
         };
         let empty = View::new(Arc::new(Memory::of(three())), spec);
-        assert_eq!(empty.positions().unwrap(), none);
+        assert!(empty.ordered_ids().unwrap().is_empty());
         assert!(!empty.is_realized());
     }
 
@@ -1203,7 +1164,7 @@ mod tests {
             rel.clone(),
             vec![select("x", range(0.5, 12.5), false, false)],
         );
-        assert_eq!(on_x.positions().unwrap().kept(), [1, 2]);
+        assert_eq!(on_x.ordered_ids().unwrap(), [1, 2]);
         assert_eq!(on_x.len().unwrap(), 2);
         assert!(!on_x.is_realized());
         let on_y = view(rel, vec![select("y", range(4.0, 5.0), false, false)]);

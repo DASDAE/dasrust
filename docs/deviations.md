@@ -708,14 +708,6 @@ Where some patches of a spool hold a coordinate as numbers and others hold it as
 
 Test: `tests/core/test_deviations.py::TestSpoolSelection::test_times_stay_times_beside_numbers`.
 
-### Positions are of the rows a selection keeps
-
-A value range after a sample range, or one landing in a hole between a coordinate's runs, drops rows the candidates keep, and both libraries' `len` and iteration leave them out. dascore 1.0.0b1's slices, integer arrays, boolean masks and `split` still count the dropped rows, taking positions from its index's candidates (`PatchCatalog.ordered_rows`): of patches A, B and C with B dropped, `s[1:2]` and `s[[1]]` hold none, `split(size=1)` gives an empty spool between A and C, and a mask of two raises IndexError (DASDAE/dascore#1832). dasrust's positions are of the rows `len` counts (decided 2026-12-19), so `s[1:2]` and `s[[1]]` hold C.
-
-A slice or `split` window also holds the dropped rows dascore's same window over its candidates holds, in the candidates' order. They replay to nothing, so where dascore's windows agree with its iteration, as `s[:]`, `split(count=1)`, `unselect` and windows of those do, dasrust's hold the same patches and the same contents. A window of no kept rows lists none where dascore's holds dropped rows and raises where dascore's holds none; one past the kept rows, where dascore's holds kept rows only, holds a dropped row and lists none, as its positions say.
-
-Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_positions_follow_the_selection`, `tests/core/test_spool_positions.py`.
-
 ### `unselect` of a spool that windows emptied takes any name
 
 A spool emptied by windows (`select(x=[[90, 91]])`) takes any name in `select` in both libraries, and gives an empty spool (DASDAE/dascore#1999). dascore's `unselect` still asks the names of the patches that the windows were taken of, and refuses any other, and those of coordinates; dasrust's gives an empty spool, as both do for `spool([])`.
@@ -820,7 +812,7 @@ Tests: `tests/core/test_xarray_and_indexer.py::TestSpoolToXarray::test_memory` (
 
 ### A chunk plan's outputs hold dascore's public columns
 
-`Spool.chunk_plan(...).outputs` states the envelope and step along the dimension, the columns each output carries (as objects, a missing value null) and `output_id`, as dascore's do. dascore's also hold its relation's private columns (`_{dim}_def_key`, `_{dim}_grid`, `_{dim}_coord_dtype`, `_{dim}_units`, `_dtype`, `_{dim}_stretch`), its catalog's internals, which dasrust's relation does not hold in that form. The members hold dascore's columns but `_{dim}_source_envelope`, which dascore states for a member cut from its row's runs (CP1).
+`Spool.chunk_plan(...).outputs` states the envelope and step along the dimension, the columns each output carries (as objects, a missing value null) and `output_id`, as dascore's do. dascore's also hold its relation's private columns (`_{dim}_def_key`, `_{dim}_grid`, `_{dim}_coord_dtype`, `_{dim}_units`, `_dtype`, `_{dim}_stretch`), its catalog's internals, which dasrust's relation does not hold in that form. The members hold dascore's columns but two private ones: `_{dim}_source_envelope`, which dascore states for a member cut from its row's runs (CP1), and `_held`, the count of a member's samples in its output, which its fills read.
 
 Test: `tests/core/test_chunk_plan.py::TestEdges::test_public_columns`.
 

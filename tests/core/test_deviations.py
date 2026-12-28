@@ -27,7 +27,6 @@ from pydantic_core import ValidationError
 import dasrust
 from boundary import assert_same, both, run, take_ledger
 from core.spool_cases import _step, build_spool, spool_chain
-from core.test_spool_positions import _spool
 
 
 class TestEmpty:
@@ -442,30 +441,6 @@ class TestSpoolSelection:
         kept = [pd.Timestamp(time[1]), pd.Timestamp(time[4])]
         assert ends(dascore) == [x.value for x in kept]
         assert ends(dasrust) == kept
-
-    @pytest.mark.parametrize("kind", ["numbers", "durations"])
-    @pytest.mark.parametrize("route", ["after samples", "in a hole"])
-    def test_positions_follow_the_selection(self, route, kind):
-        """
-        Positions are of the patches a range keeps, A and C, after a sample
-        range or in a hole between runs, where dascore's count the B it
-        dropped (DASDAE/dascore#1832).
-        """
-
-        def positions(dc):
-            stations = lambda s: [p.attrs.station for p in s]  # noqa: E731
-            fresh = lambda: _spool(dc, route, kind)  # noqa: E731
-            mask = run(lambda: stations(fresh()[np.array([True, True])]))
-            return (
-                len(fresh()),
-                stations(fresh()[1:2]),
-                stations(fresh()[[1]]),
-                [stations(w) for w in fresh().split(size=1)],
-                mask.value if mask.error is None else type(mask.error),
-            )
-
-        assert positions(dascore) == (2, [], [], [["A"], [], ["C"]], IndexError)
-        assert positions(dasrust) == (2, ["C"], ["C"], [["A"], ["C"]], ["A", "C"])
 
 
 @pytest.fixture

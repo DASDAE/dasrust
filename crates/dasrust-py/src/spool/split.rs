@@ -12,7 +12,6 @@ use pyo3::prelude::*;
 use super::{spool_of, state, with_ids};
 use crate::convert::numpy;
 use crate::errors::dascore;
-use dasrust_core::catalog::positions::Positions;
 use dasrust_core::pool::locked;
 
 /// What a split has left to give.
@@ -21,12 +20,10 @@ enum Left {
     /// The first spool is being found, which a second caller may not wait
     /// for, as a generator already executing refuses it.
     Starting,
-    /// The spool's positions, the steps of windows over its kept rows and
-    /// over those dascore's positions count, and how many were given.
+    /// The rows not given yet, in order, and how many a window takes.
     Windows {
-        positions: Positions,
-        steps: (usize, usize),
-        given: usize,
+        rows: std::vec::IntoIter<i64>,
+        step: usize,
     },
     Done,
 }
@@ -65,29 +62,17 @@ impl Split {
             return Err(dascore(py, "ParameterError", msg));
         }
         let int = python!(py, "builtins", "int")?;
-        let step_of = |length: usize| -> PyResult<usize> {
-            let step = match self.count {
-                Some(_) => numpy(py)?
-                    .getattr("ceil")?
-                    .call1((length.into_pyobject(py)?.div(given)?,))?,
-                None => given.clone(),
-            };
-            Ok(int.call1((step,))?.extract().unwrap_or(usize::MAX))
+        let step = match self.count {
+            Some(_) => numpy(py)?
+                .getattr("ceil")?
+                .call1((spool.len()?.into_pyobject(py)?.div(given)?,))?,
+            None => given.clone(),
         };
-        step_of(spool.len()?)?;
-        if spool.len()? == 0 {
-            return Ok(Left::Done);
-        }
-        let s = state(spool)?;
-        let positions = s.get().engine(py, |v| v.positions())?;
-        let steps = (
-            step_of(positions.kept().len())?,
-            step_of(positions.counted())?,
-        );
+        let step = int.call1((step,))?.extract().unwrap_or(usize::MAX);
+        let rows = state(spool)?.get().engine(py, |v| v.ordered_ids())?;
         Ok(Left::Windows {
-            positions,
-            steps,
-            given: 0,
+            rows: rows.into_iter(),
+            step,
         })
     }
 }
@@ -122,20 +107,8 @@ impl Split {
         let picked = {
             let mut left = locked(&self.left);
             match &mut *left {
-                Left::Windows {
-                    positions,
-                    steps,
-                    given,
-                } if given.saturating_mul(steps.0) < positions.kept().len() => {
-                    let k = *given;
-                    *given += 1;
-                    let window = |step: usize| {
-                        move |n: usize| {
-                            let start = k.saturating_mul(step).min(n);
-                            Ok::<_, PyErr>((start..start.saturating_add(step).min(n)).collect())
-                        }
-                    };
-                    positions.window(window(steps.0), window(steps.1), false)?
+                Left::Windows { rows, step } if rows.len() > 0 => {
+                    rows.by_ref().take(*step).collect()
                 }
                 _ => {
                     *left = Left::Done;

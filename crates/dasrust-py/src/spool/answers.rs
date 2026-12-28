@@ -400,18 +400,21 @@ pub fn unselect<'py>(
     let matched = state(&matched)?;
     matched.get().check(py)?;
     s.get().check(py)?;
-    let theirs = matched.get().engine(py, |v| v.positions())?;
+    let theirs = matched.get().engine(py, |v| v.ordered_ids())?;
+    let theirs: HashSet<i64> = theirs.into_iter().collect();
     if q.channels.is_empty() {
-        let ours = s.get().engine(py, |v| v.positions())?;
+        let ours = s.get().engine(py, |v| v.ordered_ids())?;
         resolution::unjudged(py, count)?;
-        return match ours.without(&theirs) {
-            Some(left) => spool_of(spool, s.get().derive(py, with_ids(s.get(), left), None)),
-            None => Ok(spool.clone()),
-        };
+        let left = ours.iter().copied().filter(|r| !theirs.contains(r));
+        let left: Vec<i64> = left.collect();
+        // none taken away leaves the spool whole
+        if left.len() == ours.len() {
+            return Ok(spool.clone());
+        }
+        return spool_of(spool, s.get().derive(py, with_ids(s.get(), left), None));
     }
-    let held: HashSet<i64> = theirs.kept().iter().copied().collect();
     // a patch the attrs never matched keeps every channel: one complement
-    let (out, more) = fiber::channels(spool, &channels, true, Some(&held))?;
+    let (out, more) = fiber::channels(spool, &channels, true, Some(&theirs))?;
     resolution::unjudged(py, count + more)?;
     Ok(out)
 }

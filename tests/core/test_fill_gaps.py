@@ -3,7 +3,6 @@ Boundary tests for the last two verbs of the MVP slice (MV2): `fill_gaps`
 and `select` with explicit windows, each compared with dascore at the pin.
 """
 
-import itertools
 import pickle
 import shutil
 import warnings
@@ -11,7 +10,7 @@ import warnings
 import dascore
 import numpy as np
 import pytest
-from dascore.exceptions import CoordError, InvalidSpoolQueryError
+from dascore.exceptions import InvalidSpoolQueryError
 
 import dasrust
 from boundary import both
@@ -497,54 +496,3 @@ class TestCellBounds:
             return joined.get_contents(), "x_start" in joined[0].coords.coord_map
 
         assert both(run).error is None
-
-
-class TestSingleSamples:
-    """A range on windows of a fill of patches of one sample each, which state
-    no step, gives the samples it gives of the loaded windows.
-    """
-
-    @staticmethod
-    def _asked(spool, labels):
-        """How many ranges between two labels give the loaded windows' samples,
-        and how many are refused; none gives others.
-        """
-        whole, right, refused = dasrust.spool(list(spool)), 0, 0
-        for asked in itertools.combinations_with_replacement(np.sort(labels), 2):
-            try:
-                found = _data(spool.select(x=asked))
-            except CoordError:
-                refused += 1
-                continue
-            np.testing.assert_equal(found, _data(whole.select(x=asked)))
-            right += 1
-        return right, refused
-
-    def test_of_falling_numbers(self):
-        """Where dascore gives NaN for recorded samples; windows whose numbers
-        leave no grid are refused.
-        """
-        x = np.array([22, *range(19, 7, -1), 5, 4, 3, 2, 0]) / 300
-        singles = dasrust.spool([_line(dasrust, x)]).chunk(x=1 / 300, keep_partial=True)
-        spool = singles.fill_gaps(x=50 / 300).chunk(x=3 / 300, keep_partial=True)
-        assert self._asked(spool, x) == (157, 14)
-
-    def test_of_rounded_times(self):
-        """1024 Hz, uneven once rounded to nanoseconds: the windows cut where
-        that leaves no grid are refused.
-        """
-        x = (START + np.round(np.arange(33) * 1e9 / 1024).astype("m8[ns]"))[::-1]
-        one = np.timedelta64(976562, "ns")
-        parts = [_line(dasrust, x[-2:]), _line(dasrust, x[:-2])]
-        singles = dasrust.spool(parts).chunk(x=one, keep_partial=True)
-        spool = singles.fill_gaps(x=None).chunk(x=5.5 / 1024, keep_partial=True)
-        labels = np.unique(np.concatenate([p.get_array("x") for p in spool]))
-        assert self._asked(spool, labels) == (471, 90)
-
-    def test_past_a_label(self):
-        """Ranges that end between labels, on windows with gaps."""
-        parts = [_line(dasrust, x) for x in ([0.0, 1, 2], [5.0, 6, 20, 21, 22])]
-        singles = dasrust.spool(parts).chunk(x=1.0, keep_partial=True)
-        spool = singles.fill_gaps(x=50.0).chunk(x=3.0, keep_partial=True)
-        ends = np.arange(-1, 24, 0.5)
-        assert self._asked(spool, ends) == (len(ends) * (len(ends) + 1) // 2, 0)

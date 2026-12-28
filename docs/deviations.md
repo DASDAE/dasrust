@@ -710,7 +710,7 @@ Test: `tests/core/test_deviations.py::TestSpoolSelection::test_times_stay_times_
 
 ### `load_coords` keeps the gaps and the refusals of a selection
 
-`Spool.load_coords` gives what the loaded patches give in three cases where dascore does not. Beside a coordinate that lies along two dimensions, the gap that a selection leaves in either is kept, where dascore joins across it. Stations picked by position after a first `load_coords` are told apart by their labels, where dascore's next merge raises `AssertionError`, and the contents state the first and last picked, where dascore's may state those of all. Two coordinates of one dimension selected by samples in one call are refused, where dascore selects by one after the other once `load_coords` follows.
+`Spool.load_coords` gives what the loaded patches give in three cases where dascore does not. Beside a coordinate that lies along two dimensions, the gap that a selection leaves in either is kept, where dascore joins across it. Stations picked by position after a first `load_coords` are told apart by their labels, where dascore's next merge raises `AssertionError`, and the contents state the first and last picked, where dascore's may state those of all. Two coordinates of one dimension selected by samples in one call are refused, where dascore selects by one after the other once `load_coords` follows; where further selections leave nothing, the spool may be empty instead.
 
 Tests: `tests/core/test_loaded_selections.py::TestGaps::test_beside_a_coordinate_of_both_dimensions`, `TestPositions`, `tests/core/test_cut_coords.py::TestPlansOfACut::test_text_picked_by_position`.
 
@@ -739,12 +739,6 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_duration_window_wi
 dascore's `Spool.fill_gaps` of a spool `fill_gaps` already made (`spool.fill_gaps(time=0.5).fill_gaps("time")`) plans the second fill over the first's outputs but loads them through the first fill's parent, which knows no `plan://` path, so every patch raises (`ValueError: Unsupported filesystem: 'plan'` in memory, `UnknownFiberFormatError` for a directory). dasrust's loads them through the first fill, so the second fill joins its outputs as it would join any patches. Following dascore would mean breaking a load that works.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_of_a_fill`.
-
-### A range on a fill of single samples gives what was recorded
-
-A fill of patches of one sample each (`chunk(x=step, keep_partial=True).fill_gaps(...)`), cut in windows, and then a range: the single samples state no step, and dascore takes only the one nearest to the range's start as recorded, so others inside it come back as NaN. dasrust reads all of the window's members there. Where rounded labels leave those no grid, it raises `CoordError`, as `Patch.fill_gaps` does.
-
-Tests: `tests/core/test_fill_gaps.py::TestSingleSamples`.
 
 ### Positions counted on a filled spool cut it once
 

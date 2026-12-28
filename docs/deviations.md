@@ -719,6 +719,12 @@ Positions follow each count. dascore's `s[0:1]` holds none, `s[[1]]` holds B, `s
 
 Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_a_range_in_units_drops_rows_without_units`.
 
+### A span on uneven dates is refused as the spool is counted
+
+A span on dates needs `relative=True`; `select(time=(np.timedelta64(2, "s"), None))` without it raises `TypeError` as the spool is read, in both. dascore's `len` finds it too where the dates are evenly sampled, and gives 0 where they are not. dasrust's `len` raises for either.
+
+Test: `tests/core/test_deviations.py::TestSpoolSelection::test_a_span_on_uneven_dates`.
+
 ### `unselect` of a spool that windows emptied takes any name
 
 A spool emptied by windows (`select(x=[[90, 91]])`) takes any name in `select` in both libraries, and gives an empty spool (DASDAE/dascore#1999). dascore's `unselect` still asks the names of the patches that the windows were taken of, and refuses any other, and those of coordinates; dasrust's gives an empty spool, as both do for `spool([])`.

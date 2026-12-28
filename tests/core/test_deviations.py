@@ -421,6 +421,19 @@ class TestMissingDependencyCounts:
 class TestSpoolSelection:
     """Selections replayed onto a spool's rows where dasrust differs."""
 
+    def test_a_span_on_uneven_dates(self):
+        """Dasrust refuses to count them, dascore only to read them."""
+
+        def picked(dc):
+            time = np.array([0, 2, 5, 9], "M8[s]")
+            patch = dc.Patch(np.zeros(4), coords={"time": time}, dims=("time",))
+            return dc.spool([patch]).select(time=(np.timedelta64(2, "s"), None))
+
+        assert len(picked(dascore)) == 0
+        with pytest.raises(TypeError, match="float"):
+            len(picked(dasrust))
+        assert isinstance(both(lambda dc: list(picked(dc))).error, TypeError)
+
     def test_times_stay_times_beside_numbers(self):
         """
         Where a pattern leaves the patch holding `x` as times and drops the

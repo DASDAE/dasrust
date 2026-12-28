@@ -11,7 +11,7 @@ use dasrust_core::catalog::pred::{
 };
 use dasrust_core::catalog::replay::{Amount, Offset, Rel, Sel, Selection};
 use dasrust_core::catalog::residual::Residuals;
-use dasrust_core::catalog::view::{CoordMeta, Meta, Spec};
+use dasrust_core::catalog::view::{CoordMeta, Meta};
 use dasrust_core::index::records::Value as Coerced;
 use dasrust_core::relation::defs::Bound as End;
 use dasrust_core::relation::{Family, Kind};
@@ -475,13 +475,8 @@ fn as_held<'py>(
     Ok(value.clone())
 }
 
-/// Refuse the bounds of a range on `time` that tell no date, where the whole
-/// selection leaves no patch: dascore reads the bounds by the patches left,
-/// and as dates where there is none.
-fn dates_told(py: Python<'_>, s: &State, spec: &Spec, range: &Bound<'_, PyAny>) -> PyResult<()> {
-    if !s.engine(py, |v| v.with(spec.clone()).matched())?.is_empty() {
-        return Ok(());
-    }
+/// Refuse the bounds of a range on `time` that tell no date.
+pub(super) fn dates_told(range: &Bound<'_, PyAny>) -> PyResult<()> {
     for bound in range.try_iter()? {
         let bound = bound?;
         if !bound.hasattr("units")? {
@@ -830,10 +825,10 @@ fn selected<'py>(
         }
         return spool_of(spool, out);
     }
-    let mut residuals = s.given.clone();
+    let (mut residuals, mut times) = (s.given.clone(), None);
     if !coords.is_empty() {
         let stated = PyDict::new(py);
-        let (mut sel, mut flags, mut times) = (vec![], vec![], None);
+        let (mut sel, mut flags) = (vec![], vec![]);
         for (k, v) in coords.iter() {
             let name: String = k.extract()?;
             if names_labels(&v)? {
@@ -880,9 +875,6 @@ fn selected<'py>(
             flags.push(bare(&value)?);
             stated.set_item(&k, value)?;
         }
-        if let (Some(range), None) = (times, &failed) {
-            failed = dates_told(py, s, &spec, &range).err();
-        }
         spec.log.push(Selection {
             coords: sel,
             samples: false,
@@ -893,6 +885,7 @@ fn selected<'py>(
         residuals = residuals.then(&Residuals::new(vec![added]));
     }
     let mut out = s.narrowed(py, spec, residuals);
+    out.undated.extend(times.map(Bound::unbind));
     if let Some(e) = failed {
         out.failed
             .get_or_insert_with(|| e.value(py).clone().into_any().unbind());

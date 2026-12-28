@@ -60,6 +60,25 @@ fn clamped((num, den): (i128, i128), (low, high): (f64, f64)) -> i128 {
     }
 }
 
+/// Row `row`'s own fractional grid from the label `first` on, up it or down
+/// it by `sign`: `size` samples of it, each labelled as the row labels it.
+pub fn own_grid(
+    lat: &Lattice,
+    row: usize,
+    (first, sign): (i128, i64),
+    size: i64,
+) -> Result<ExactGrid> {
+    let own = ExactGrid::new(
+        lat.base_i[row].into(),
+        lat.stride_i[row].into(),
+        lat.den[row].into(),
+        size,
+        0,
+        lat.phase[row].into(),
+    )?;
+    own.sliced(own.index_of(first, sign > 0), sign.into(), size)
+}
+
 /// Fit each stretch's grid from its kept rows (`chunk_plan._fit_grids`).
 ///
 /// The grid starts at the stretch's first label. Its step is the roundest
@@ -250,17 +269,9 @@ pub fn fit_grids<T: Label>(
         let origin = begin.signed(sign).as_i128();
         let sign_i = sign as i128;
         let mut grid = ExactGrid::new(origin, sign_i * fnum, fden, size, 0, 0)?;
-        if pick == Some(top) && lat.den[top] > 1 && sign > 0 {
+        if pick == Some(top) && lat.den[top] > 1 {
             // a stretch on its first row's own fractional grid keeps its phase
-            let own = ExactGrid::new(
-                lat.base_i[top] as i128,
-                lat.stride_i[top] as i128,
-                lat.den[top] as i128,
-                size,
-                0,
-                lat.phase[top] as i128,
-            )?;
-            grid = own.sliced(own.index_of(origin, true), 1, size)?;
+            grid = own_grid(lat, top, (origin, sign), size)?;
         }
         grids.push(Grid::Exact(grid));
     }
@@ -313,5 +324,30 @@ impl Grid {
 
     pub fn is_some(&self) -> bool {
         !matches!(self, Grid::None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rows_own_grid_labels_as_the_row_does_either_way() {
+        // 300 Hz counted from 17 ns, a third of a tick on
+        let lat = Lattice::new(
+            vec![17],
+            vec![10_000_000],
+            vec![3],
+            vec![1],
+            vec![3_333_333.0],
+        );
+        let row = ExactGrid::new(17, 10_000_000, 3, 9, 0, 1).unwrap();
+        for (sign, from) in [(1, 2), (-1, 6)] {
+            let grid = own_grid(&lat, 0, (row.tick(from), sign), 5).unwrap();
+            assert_eq!(grid.count, 5);
+            for k in 0..5 {
+                assert_eq!(grid.tick(k), row.tick(from + i128::from(sign) * k));
+            }
+        }
     }
 }

@@ -301,6 +301,58 @@ def test_overlapping_windows_of_overlapping_windows():
     assert set(itertools.chain(*held)) == set(range(58))
 
 
+@pytest.mark.parametrize("where", ["memory", "file"])
+@pytest.mark.parametrize("rate", [300, 1024, 44100])
+class TestFallingTime:
+    """Plans along falling time count on the exact grid of their source."""
+
+    SIZE = 7
+
+    def _spool(self, dc, rate, where, tmp_path):
+        """One patch along falling time."""
+        patch = _rounded(dc, rate, self.SIZE, falling=True, to=np.floor)
+        if where == "memory":
+            return dc.spool(patch)
+        folder = tmp_path / dc.__name__
+        folder.mkdir()
+        dc.write(patch, folder / "falling.h5", "DASDAE")
+        return dc.spool(folder).update(progress=None)
+
+    def test_ranges_of_a_fill(self, rate, where, tmp_path):
+        """From any label to any other: the samples between, by their labels."""
+        time = _rounded(dascore, rate, self.SIZE, True, np.floor).get_array("time")
+        pairs = list(itertools.combinations_with_replacement(range(self.SIZE), 2))
+
+        def found(dc):
+            spool = self._spool(dc, rate, where, tmp_path).fill_gaps(time=None)
+            views = [spool.select(time=(time[b], time[a])) for a, b in pairs]
+            return [
+                [(p.data.tolist(), p.get_array("time").tolist()) for p in view]
+                for view in views
+            ]
+
+        samples = np.arange(self.SIZE)[::-1] * 1.0
+        held = [samples[a : b + 1].tolist() for a, b in pairs]
+        labels = [time[a : b + 1].tolist() for a, b in pairs]
+        expected = [[x] for x in zip(held, labels, strict=True)]
+        assert both(found).value == expected
+
+    def test_windows(self, rate, where, tmp_path):
+        """Each sample is in one window, under its own label."""
+        time = _rounded(dascore, rate, self.SIZE, True, np.floor).get_array("time")
+
+        def windows(dc):
+            spool = self._spool(dc, rate, where, tmp_path)
+            cut = [spool.chunk(time=x / rate, keep_partial=True) for x in range(1, 6)]
+            return [_seen(x) for x in cut]
+
+        for _rows, patches in both(windows).value:
+            held = [k for data, *_ in patches for k in data]
+            assert held == list(range(self.SIZE))[::-1]
+            labels = np.concatenate([labels for _, labels, _ in patches])
+            assert (labels == time).all()
+
+
 def test_segments_between_grids():
     """Patches joined at no whole step apart are found by each label."""
 

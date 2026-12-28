@@ -1,13 +1,12 @@
 """
 Positions of spools whose replay drops rows their candidates keep.
 
-A value range after a sample range, one landing in a hole between a
-coordinate's runs, or one in units over rows without units, drops rows
-only the replay sees. Positions are of the rows kept, as `len` counts them
-(docs/deviations.md), so slices, masks, integer arrays and splits hold the
-patches iteration gives. Where dascore agrees with itself (a whole window,
-an unselect, a window of no kept rows, windows of those), the two
-libraries agree.
+A value range after a sample range, or one landing in a hole between a
+coordinate's runs, drops rows only the replay sees. Positions are of the rows
+kept, as `len` counts them (docs/deviations.md), so slices, masks, integer
+arrays and splits hold the patches iteration gives. Where dascore agrees
+with itself (a whole window, an unselect, a window of no kept rows, windows
+of those), the two libraries agree.
 """
 
 import pickle
@@ -311,7 +310,12 @@ class TestEmptied:
     @pytest.mark.parametrize("window", WINDOWS)
     @pytest.mark.parametrize("route", EMPTIED)
     def test_durations(self, route, window, root):
-        """Those of durations list none, where dascore fails (docs/deviations.md)."""
-        spool = self.WINDOWS[window](_spool(dasrust, route, "durations", root, EMPTIED))
-        assert list(spool) == []
-        assert spool.get_contents().empty
+        """Those of durations list none."""
+
+        def left(dc):
+            spool = _spool(dc, route, "durations", root, EMPTIED)
+            spool = self.WINDOWS[window](spool)
+            return list(spool), spool.get_contents()
+
+        patches, contents = both(left).value
+        assert patches == [] and contents.empty

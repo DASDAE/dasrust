@@ -497,6 +497,7 @@ pub fn decode(bytes: &[u8]) -> Result<Relation, Malformed> {
                 min: r.bound()?,
                 max: r.bound()?,
                 step: r.bound()?,
+                grid: None,
             });
         }
         defs.code(Def {

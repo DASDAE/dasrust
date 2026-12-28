@@ -291,7 +291,8 @@ fn plan_as<T: Label>(
         .iter()
         .map(|x| x.env.ticks.and_then(|t| t.2))
         .collect();
-    let lattice = along::lattice::<T>(read, &positions, &low, (&steps, &stated), &known, &firsts);
+    let grids: Vec<_> = items.iter().map(|x| x.grid).collect();
+    let lattice = along::lattice::<T>(&grids, &low, (&steps, &stated), &known, &firsts);
     let narrow: Vec<bool> = positions
         .iter()
         .map(|&i| read.coord_dtype[i].as_deref() == Some("float32"))
@@ -352,7 +353,7 @@ fn plan_as<T: Label>(
         joined: judged.joined,
         narrow,
         dtype: Some(dtype),
-        grid: Some(positions.iter().map(|&i| read.grid[i]).collect()),
+        grid: Some(grids),
         // a grid counts in its file's units, which a row may not state in
         recorded: positions
             .iter()
@@ -514,7 +515,7 @@ fn plan_as<T: Label>(
                 Some(e) => {
                     let ticks = e.ticks.map(|(lo, _, _)| Bound::Ticks(lo));
                     let first = ticks.unwrap_or(Bound::Num(e.lo));
-                    Origin::Label(first, read.grid[items[k].pos])
+                    Origin::Label(first, items[k].grid)
                 }
                 None => Origin::Unplaced,
             }),

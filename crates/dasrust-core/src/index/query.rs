@@ -292,13 +292,17 @@ fn lower_coord(out: &mut Where, pred: &CoordPred, span: Option<i64>) {
                     }
                 }
                 Some(units) => {
-                    let mut branches = vec!["cd.units IS NULL".to_string()];
-                    for (unit, span) in units {
+                    let mut branches = vec![];
+                    // rows without units compare with the bounds' SI values
+                    let unitless = [("cd.units IS NULL", None, &range.native)];
+                    let stated = units
+                        .iter()
+                        .map(|(u, span)| ("cd.units = ?", Some(u), span));
+                    for (is, unit, span) in unitless.into_iter().chain(stated) {
                         let (c, p) = span_clauses(span, range.family);
-                        let mut all = vec!["cd.units = ?".to_string()];
-                        all.extend(c);
+                        let all = [vec![is.to_string()], c].concat();
                         branches.push(format!("({})", all.join(" AND ")));
-                        params.push(Param::Text(unit.to_string()));
+                        params.extend(unit.map(|u| Param::Text(u.to_string())));
                         params.extend(p);
                     }
                     conditions.push(format!("({})", branches.join(" OR ")));
@@ -415,28 +419,34 @@ mod tests {
              VALUES (1, 'time', 'time', 1)",
         )
         .unwrap();
-        let range = CoordRange {
-            family: Family::Num,
-            native: Span {
-                lo: Some(Bound::Num(5.0)),
-                hi: Some(Bound::Num(20.0)),
-            },
-            by_unit: None,
-            times: None,
+        let span = |lo, hi| Span {
+            lo: Some(Bound::Num(lo)),
+            hi: Some(Bound::Num(hi)),
         };
-        let pred = Pred::Coord(CoordPred {
-            name: "time".into(),
-            test: CoordTest::Overlap(range),
-        });
-        let cond = lower(&[pred], &[], Some(0));
-        let sql = format!("SELECT p.patch_row {FROM}WHERE {}", cond.sql());
-        let mut stmt = conn.prepare(&sql).unwrap();
-        let rows: Vec<i64> = stmt
-            .query_map(rusqlite::params_from_iter(cond.params.iter()), |r| r.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(rows, [1]);
+        let kept = |native, by_unit| -> Vec<i64> {
+            let range = CoordRange {
+                family: Family::Num,
+                native,
+                by_unit,
+                times: None,
+            };
+            let pred = Pred::Coord(CoordPred {
+                name: "time".into(),
+                test: CoordTest::Overlap(range),
+            });
+            let cond = lower(&[pred], &[], Some(0));
+            let sql = format!("SELECT p.patch_row {FROM}WHERE {}", cond.sql());
+            let mut stmt = conn.prepare(&sql).unwrap();
+            stmt.query_map(rusqlite::params_from_iter(cond.params.iter()), |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(kept(span(5.0, 20.0), None), [1]);
+        // of a range in units, a row without any is held to the bare numbers
+        let in_units = || Some(vec![("ms".into(), span(0.0, 1.0))]);
+        assert_eq!(kept(span(5.0, 20.0), in_units()), [1]);
+        assert!(kept(span(11.0, 20.0), in_units()).is_empty());
     }
 
     #[test]

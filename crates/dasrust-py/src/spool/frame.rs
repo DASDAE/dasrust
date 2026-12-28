@@ -227,6 +227,8 @@ pub struct Rels<'a> {
     pub cands: &'a Relation,
     pub matched: &'a Relation,
     pub replayed: bool,
+    /// There are no candidates, and the times held are durations.
+    pub durations: bool,
 }
 
 /// Each presented row's part where a replay splits the frame by kind
@@ -482,11 +484,15 @@ pub fn frame<'py>(py: Python<'py>, rels: &Rels<'_>) -> PyResult<(Bound<'py, PyAn
     // the hot envelopes: absolute times and numeric distances
     let mut at: HashMap<String, usize> = HashMap::new();
     for (name, family) in [("time", Family::Time), ("distance", Family::Num)] {
-        let shown = if nc == 0 && family == Family::Num {
+        let mut shown = if nc == 0 && family == Family::Num {
             vec![written(py, std::iter::empty(), "int64")?; 3]
         } else {
             cached(py, rel, name, family)?
         };
+        if rels.durations && family == Family::Time {
+            // blank ends, as dates would refuse durations
+            shown[..2].fill(object_series(py, vec![])?);
+        }
         for (suffix, column) in ["_min", "_max", "_step"].iter().zip(shown) {
             at.insert(format!("{name}{suffix}"), cols.len());
             cols.push((format!("{name}{suffix}"), column));

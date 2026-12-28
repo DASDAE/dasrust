@@ -691,7 +691,6 @@ Some calls fail in dascore inside a Python or numpy operation on a value dascore
 
 - text labels with text cell edges, a limit cleared (`cm.update(x_min=None)`): TypeError subtracting numpy strings in dascore; dasrust returns the manager;
 - a dimension given anew beside its limit (`get_coord_manager({"time": t}, dims=("time",)).update(time=("time", np.arange(3)), time_min=2)`): AttributeError ("'numpy.ndarray' object has no attribute 'update'") in dascore; dasrust returns the manager; and text edges given beside a limit: the same AttributeError there, CoordError ("String coordinates do not support limit updates.") here;
-- the patches or contents of a spool whose `time` is durations, of which a range keeps none (`select(time=(a, b))` past them all, whose `len` is 0), and its `len` after a slice or a second range: TypeError ("float() argument must be a string or a real number, not 'datetime.timedelta'"), or TimeOverflowError for bounds of text, in dascore; dasrust lists none, as both libraries do for numbers and datetimes;
 - a spool of a text `distance` to xarray: ValueError ("could not convert string to float: 'c000'") in dascore; PatchConversionError here, its refusal of labels no row states a step for;
 - a chunk by data size beside a text dimension (`chunk(time=1 * MB)`): TypeError ("operation 'sub' not supported for dtype 'str' with dtype 'str'") in dascore; ChunkError here ("the sample count of another dimension cannot be determined from its envelope");
 - a cut of patches whose dimensions all hold text (`cut(channel=[[None, None]])`): ValueError ("min() iterable argument is empty") in dascore; ParameterError here, which says that a cut joins patches along dimensions of numbers or times;
@@ -699,7 +698,7 @@ Some calls fail in dascore inside a Python or numpy operation on a value dascore
 
 Failing as dascore does would mean failing inside dasrust's own code where it has no such operation.
 
-Tests: `tests/core/test_deviations.py::TestInternalRefusals`, `tests/core/test_spool_positions.py::TestEmptied::test_durations`, `tests/test_kernel_corners.py::TestLazyRefusals::test_negative_shapes`.
+Tests: `tests/core/test_deviations.py::TestInternalRefusals`, `tests/test_kernel_corners.py::TestLazyRefusals::test_negative_shapes`.
 
 ## Spool selection
 
@@ -711,25 +710,11 @@ Test: `tests/core/test_deviations.py::TestSpoolSelection::test_times_stay_times_
 
 ### Positions are of the rows a selection keeps
 
-A value range after a sample range, or one landing in a hole between a coordinate's runs, drops rows the candidates keep, and both libraries' `len` and iteration leave them out. So does a range in units over rows holding its coordinate without units, which dascore counts as the next entry says. dascore 1.0.0b1's slices, integer arrays, boolean masks and `split` still count the dropped rows, taking positions from its index's candidates (`PatchCatalog.ordered_rows`): of patches A, B and C with B dropped, `s[1:2]` and `s[[1]]` hold none, `split(size=1)` gives an empty spool between A and C, and a mask of two raises IndexError (DASDAE/dascore#1832). dasrust's positions are of the rows `len` counts (decided 2026-12-19), so `s[1:2]` and `s[[1]]` hold C.
+A value range after a sample range, or one landing in a hole between a coordinate's runs, drops rows the candidates keep, and both libraries' `len` and iteration leave them out. dascore 1.0.0b1's slices, integer arrays, boolean masks and `split` still count the dropped rows, taking positions from its index's candidates (`PatchCatalog.ordered_rows`): of patches A, B and C with B dropped, `s[1:2]` and `s[[1]]` hold none, `split(size=1)` gives an empty spool between A and C, and a mask of two raises IndexError (DASDAE/dascore#1832). dasrust's positions are of the rows `len` counts (decided 2026-12-19), so `s[1:2]` and `s[[1]]` hold C.
 
 A slice or `split` window also holds the dropped rows dascore's same window over its candidates holds, in the candidates' order. They replay to nothing, so where dascore's windows agree with its iteration, as `s[:]`, `split(count=1)`, `unselect` and windows of those do, dasrust's hold the same patches and the same contents. A window of no kept rows lists none where dascore's holds dropped rows and raises where dascore's holds none; one past the kept rows, where dascore's holds kept rows only, holds a dropped row and lists none, as its positions say.
 
 Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_positions_follow_the_selection`, `tests/core/test_spool_positions.py`.
-
-### A range in units counts rows without units by their samples
-
-A range in units keeps the candidates that hold its coordinate without units, and the replay compares their numbers with the range's. Where no row holds a coordinate in runs, dascore 1.0.0b1 counts those candidates until the spool is first read, as its count (`PatchCatalog.__len__`) replays only after a sample range, for runs, or for a range that may hold no sample; with runs anywhere in the base, it counts the kept rows from the start. Of patches A, B and C without units, `x` from 0, 20 and 25, `x=(20 * m, 29 * m)` drops A, and dascore counts 3, then 2; its suite pins that refinement (`tests/test_io/test_index/test_bounded.py::TestBoundedMetadata::test_unitless_quantity_filter`). dasrust replays to count, so `len` is 2 before and after reading (decided 2026-12-19; DASDAE/dascore#2019, open).
-
-Positions follow each count. dascore's `s[0:1]` holds none, `s[[1]]` holds B, `split(size=1)` gives an empty spool before B and C, a mask of two raises ParameterError and one of three holds B and C. dasrust's `s[0:1]` holds B, `s[[1]]` holds C, `split(size=1)` gives B and C, a mask of two holds them and one of three raises ParameterError.
-
-Tests: `tests/core/test_deviations.py::TestSpoolSelection::test_a_range_in_units_drops_rows_without_units`.
-
-### A span on uneven labels is refused as the spool is counted
-
-A span on dates, or on numbers named `time`, needs `relative=True`; `select(time=(np.timedelta64(2, "s"), None))` without it raises `TypeError` as the spool is read, in both. dascore's `len` finds it too where the index states the labels' step or their runs, and gives 0 for labels in no step, as 0, 2, 5 and 9 s. dasrust's `len` raises for all.
-
-Test: `tests/core/test_deviations.py::TestSpoolSelection::test_a_span_on_uneven_labels`.
 
 ### `unselect` of a spool that windows emptied takes any name
 
@@ -851,23 +836,11 @@ After a relative range of a directory's files, dascore's contents of `snap_coord
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_reversed_relative_range_of_files`.
 
-### Overlapping patches joined twice are chunked without the overlap
-
-Of patches labelled 0 to 3 and 2 to 5, `select(time=(1, 5))`, two calls of `concatenate(time=None)` and `chunk(time=None)` give the labels 1, 2, 3, 2, 3, 4, 5 in dascore; after one `concatenate` 1 to 5 once each, and without the range 0 to 5. dasrust leaves out what both patches hold in every case.
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_patches_joined_twice`.
-
 ### A relative range of a concatenation reaches the last int64
 
 `concatenate(time=None).select(time=(1, None), relative=True)` of whole numbers that end at the last int64 raises `CoordError` in dascore, and gives the samples in dasrust.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_relative_range_to_the_last_integer`.
-
-### A range of one sample of a selected stretch keeps it
-
-A selection on a second coordinate can leave a stretch of a patch (`select(quality=(1, 1))`). Where the step is no whole number of nanoseconds, as at 300 Hz, dascore counts the stretch's labels from its own first one, but by the rounding of the patch's first, so that some lie a nanosecond off. A range of one sample of the merged stretch (`chunk(time=None).select(time=(t, t))`) is then taken for empty when it is planned again, by `chunk` or `cut`, at every third label. dasrust finds each.
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_one_sample_of_what_a_flag_kept`.
 
 ### Overlapping windows of overlapping windows are cut
 
@@ -875,11 +848,17 @@ Labels at 1024 Hz are half a nanosecond off the ticks they are rounded to, and w
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_windows_of_overlapping_windows`.
 
-### Windows of windows of every nth sample can round otherwise
+### A cut of windows of a file with a hole keeps the last sample
 
-A selection on a second coordinate can leave every nth sample of a patch. After it, a range in time and windows, the samples left are counted from the first of them, whose part of a nanosecond dasrust and dascore round otherwise. Where the step is no whole number of nanoseconds, windows cut from those windows can then differ by a nanosecond at their ends, and by the sample there: of 29 labels at 1024 Hz, every third from the second on, `chunk(time=19 / 1024, keep_partial=True).chunk(time=5 / 1024, keep_partial=True)` gives the samples 9 and 12 in one window in dascore, and 9 alone in dasrust. dasrust loses the sample.
+`chunk(time=0.03, keep_partial=True).chunk(time=0.004, keep_partial=True).cut(time=...)` of a directory with one file at 1024 Hz that has a hole can lose the last sample in dascore, though its `get_contents` states it: dascore counts the labels of a window in whole nanoseconds from where it starts, which can be half a nanosecond early. Of the same patch in memory it keeps all, as dasrust does of both.
 
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_windows_of_windows_of_every_third_sample`.
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_cut_of_windows_of_a_file_with_a_hole`.
+
+### Uneven times of two kinds are joined after a range
+
+`select(time=(None, 3.8)).concatenate(time=None)` of a patch whose `time` is numbers and one whose `time` is durations, both in no step, raises `TypeError` ("'DatetimeArray' with dtype datetime64[s] does not support operation 'sum'") in dascore where the range cuts neither. dasrust joins each kind apart, as both libraries do without the range, or where it cuts them.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_uneven_times_of_two_kinds_joined`.
 
 ### A lone sample between two integer steps is chunked
 

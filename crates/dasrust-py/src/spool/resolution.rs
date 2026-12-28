@@ -34,6 +34,7 @@ pub fn framed<'py>(
         cands: &cands,
         matched: &sub,
         replayed: false,
+        durations: false,
     };
     Ok(frame(py, &rels)?.0)
 }

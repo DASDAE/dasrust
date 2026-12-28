@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use arrow_array::Array;
+use dasrust_core::assemble::collapse::on_segments;
 use dasrust_core::assemble::{self, Merge};
 use dasrust_core::catalog::residual::Residuals;
 use dasrust_core::catalog::view::{Memory, Spec, View};
@@ -21,7 +22,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use super::chunk::{Over, Planned, presented, read_coord};
-use super::report::{PyUnits, enveloped};
+use super::report::PyUnits;
 use super::union::token;
 use super::{Source, State, spool_of, state};
 use crate::errors::{Raised, dascore, host};
@@ -241,12 +242,7 @@ fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> P
     let made = pieces(py, s.get(), over, &names, found, |_, _, _| Ok(()))?;
     let (over, made) = (made.over, made.cut);
     let policed = dasrust_core::plan::police::policed(&over.columns, &names[0]);
-    // a trimmed row's samples are placed only where its frame says from what
-    let origin = match enveloped(py, s.get(), &names[0])? {
-        true => Origin::Source,
-        false => Origin::Unplaced,
-    };
-    let origins = vec![origin; made.rows.len()];
+    let origins = vec![Origin::Source; made.rows.len()];
     let plan = windows::plan(&made.rel, (&names[0], &origins), &made.first, policed);
     let at = (&over, made.rows.as_slice());
     let trims = (names[0].as_str(), made.later(), &made.trimmed);
@@ -335,18 +331,23 @@ pub(super) fn layer(
     let conflict = with.conflict.unwrap_or(Conflict::Raise);
     let pick = |v: &[bool]| rows.iter().map(|&i| v[i]).collect::<Vec<_>>();
     let ranged = over.ranged.as_deref().map(pick);
+    let origins: Vec<_> = rows.iter().map(|&i| over.origins[i].clone()).collect();
     let parents = derived::Parents {
         rel: &over.index,
         rows: rows.iter().map(|&i| over.index_rows[i]).collect(),
     };
     let mut stale: HashSet<String> = stale.clone();
     stale.extend(over.trimmed(s.get().residuals(py)?));
+    let kept = ranged.as_deref();
     let outputs = derived::outputs(
-        (&rel, &parents),
+        (
+            &on_segments(&rel, &name, &origins, kept.filter(|_| over.raw)),
+            &parents,
+        ),
         &plan,
         &name,
         &stale,
-        ranged.as_deref(),
+        kept,
         &token(),
         conflict,
     )
@@ -361,7 +362,7 @@ pub(super) fn layer(
             dim: name,
             raw: over.raw,
             ranged,
-            origins: rows.iter().map(|&i| over.origins[i].clone()).collect(),
+            origins,
             restated: pick(&over.restated),
             stretches: plan.outputs.iter().map(|o| o.stretch.clone()).collect(),
             members,

@@ -195,11 +195,8 @@ fn envelope(lo: &Bounds, hi: &Bounds, step: &Bounds, i: usize) -> Option<Env> {
     }
 }
 
-/// The step of the one run of several a row's envelope leaves it.
+/// The step of the one run, of those listed, a row's envelope leaves it.
 fn lone_step(def: &Def, col: &CoordCol, i: usize) -> Option<Bound> {
-    if def.run_count.unwrap_or(1) < 2 {
-        return None;
-    }
     let (lo, hi) = (col.lo.get(i)?, col.hi.get(i)?);
     let mut kept = def.runs.iter().filter(|r| r.inside(&lo, &hi).is_some());
     let one = kept.next()?;
@@ -324,10 +321,7 @@ fn originate(
             Origin::Label(b, grid) => {
                 read.source_lo[i] = labelled(b);
                 // the row's own grid counts from its source's first label
-                let stride = |g: &Terms| (g.num, g.den);
-                if grid.as_ref().map(stride) == read.grid[i].as_ref().map(stride) {
-                    read.grid[i] = *grid;
-                }
+                read.grid[i] = grid.or(read.grid[i]);
             }
             // only numbers are spelled per unit
             Origin::Source if read.family == Some(Family::Num) => {
@@ -554,18 +548,17 @@ pub fn ends<T: Label>(e: &Env) -> (T, T) {
 /// grid starts), a zero stride else; an exact fractional grid's terms.
 /// `steps` are the rows' steps as planned (lone samples adopted), their
 /// ticks where a row states them (`Env::ticks`), and `firsts` each row's
-/// source start where it states one: a segment its run's, so two segments
-/// of one relation row keep their own.
+/// source start where it states one, on the grid in `grids`: a segment its
+/// run's, so two segments of one relation row keep their own.
 pub fn lattice<T: Label>(
-    read: &Read,
-    rows: &[usize],
+    grids: &[Option<Terms>],
     lows: &[T],
     steps: (&[f64], &[Option<i64>]),
     known: &[bool],
     firsts: &[Option<Env>],
 ) -> Lattice {
     let (steps, stated) = steps;
-    let m = rows.len();
+    let m = lows.len();
     // an unknown step is none: its width is zero
     let width: Vec<f64> = steps
         .iter()
@@ -577,7 +570,6 @@ pub fn lattice<T: Label>(
         let mut den = vec![1i64; m];
         let mut phase = vec![0i64; m];
         for k in 0..m {
-            let i = rows[k];
             let (b, on) = match (known[k], firsts[k]) {
                 (true, _) => (lows[k].as_i128() as i64, true),
                 (false, Some(s)) => (ends::<i64>(&s).0, true),
@@ -590,7 +582,7 @@ pub fn lattice<T: Label>(
                 _ if on && w.is_finite() && w % 1.0 == 0.0 => w as i64,
                 _ => 0,
             };
-            if let Some(g) = read.grid[i]
+            if let Some(g) = grids[k]
                 && g.den > 1
                 && on
             {
@@ -627,6 +619,8 @@ pub struct Item {
     pub own: Env,
     /// Where its samples count from, where known.
     pub source: Option<Env>,
+    /// The exact grid they count on from there, where it states one.
+    pub grid: Option<Terms>,
     pub modified: bool,
     /// It is one segment of a row cut at its runs.
     pub segment: bool,
@@ -660,6 +654,7 @@ pub fn items(
                 env,
                 own,
                 source: read.source_lo[i],
+                grid: read.grid[i],
                 modified: trimmed,
                 segment: false,
             });
@@ -675,7 +670,8 @@ pub fn items(
                 pos: i,
                 env: own,
                 own,
-                source: origin(def, run).counted(def).0.as_ref().and_then(labelled),
+                source: origin(run).counted(def).0.as_ref().and_then(labelled),
+                grid: run.grid,
                 modified: trimmed || modified,
                 segment: true,
             });
@@ -702,14 +698,26 @@ pub fn segments<'a>(
     def.runs.iter().filter_map(inside)
 }
 
-/// Where a segment's samples count from, its run's first label on the grid
-/// its definition states: nowhere where the run's step is rounded off its
-/// spacing, unless the run is the whole coordinate, whose grid that is.
-pub fn origin(def: &Def, run: &RunRow) -> Origin {
-    let (whole, grid) = (def.run_count.unwrap_or(1) == 1, def.grid());
-    let stated = whole && grid.is_some_and(|g| g.den > 1);
-    let first = run.min.clone().filter(|_| stated || run.exact());
-    first.map_or(Origin::Unplaced, |x| Origin::Label(x, grid))
+/// Where a segment's samples count from, its run's first label on its own
+/// grid: nowhere where the run's step is rounded off its spacing and its
+/// coordinate was not read.
+pub fn origin(run: &RunRow) -> Origin {
+    let first = run
+        .min
+        .clone()
+        .filter(|_| run.grid.is_some() || run.exact());
+    first.map_or(Origin::Unplaced, |x| Origin::Label(x, run.grid))
+}
+
+/// Where the samples of a row listing runs count from, taken in one piece:
+/// its first run's first label, on a grid only where that run is alone.
+/// None for a row listing none.
+pub fn whole_origin(def: &Def) -> Option<Origin> {
+    let first = origin(def.runs.first()?);
+    Some(match first {
+        Origin::Label(x, _) if def.runs.len() > 1 => Origin::Label(x, None),
+        first => first,
+    })
 }
 
 /// The envelope of labels from one bound to another, `step` apart.
@@ -751,6 +759,7 @@ fn respelled(cut: &mut [Item], (from, to): (&str, &str), units: &mut dyn Units) 
     let first = convert(&|x| x.source.map_or(f64::NAN, |e| e.lo))?;
     for (k, x) in cut.iter_mut().enumerate() {
         (x.env.lo, x.env.hi, x.env.step) = (lo[k], hi[k], up[k] - lo[k]);
+        x.grid = None;
         if let Some(e) = x.source.as_mut() {
             e.lo = first[k];
         }

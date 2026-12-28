@@ -22,8 +22,8 @@ use super::{Over, Planned, Source, State, residuals};
 use crate::errors::host;
 
 /// The coordinates a plan reads from the sources of the rows a spool
-/// presents (`Spool._read_coord`): the names read, and the files they were
-/// read from.
+/// presents (`Spool._read_coord`): the names read, and the files the plan
+/// says they were read from.
 pub struct Reads<'a, 'py> {
     py: Python<'py>,
     s: &'a State,
@@ -44,8 +44,8 @@ impl Sources for Reads<'_, '_> {
         name: &str,
         told: bool,
     ) -> CoreResult<Option<Arc<CoordManager>>> {
+        self.names.insert(name.to_string());
         if told {
-            self.names.insert(name.to_string());
             files_read(self.py, (self.s, rel, i), name, false, &mut self.files).map_err(host)?;
         }
         let read = read_coords(self.py, self.s, rel, i, name, false);

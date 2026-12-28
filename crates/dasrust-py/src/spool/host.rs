@@ -538,6 +538,7 @@ pub(super) fn coord(c: &Bound<'_, PyAny>) -> PyResult<Coord> {
                 min,
                 max,
                 step,
+                grid: None,
             })
         })
         .collect::<PyResult<_>>()?;

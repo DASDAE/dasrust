@@ -111,7 +111,7 @@ pub(super) fn values(meta: &Meta, held: &Meta, queries: &[(&str, Query)]) -> Res
     for (name, range) in ranges {
         let candidacy = names.coord_range(name, &range)?;
         let name: Arc<str> = Arc::from(name);
-        sel.push((name.clone(), Sel::Range(ordered(&candidacy))));
+        sel.push((name.clone(), Sel::Range(candidacy.clone())));
         preds.push(Pred::Coord(CoordPred {
             name: name.clone(),
             test: CoordTest::Overlap(candidacy),
@@ -261,6 +261,9 @@ impl<'a> Names<'a> {
         if self.coords.binary_search(&name).is_ok() {
             return Ok(Side::Coord);
         }
+        if self.meta.coords.iter().any(|c| &*c.name == name) {
+            return Err(refused(pred::flags_refused(&py_list(&[name]))));
+        }
         let mut message = format!(
             "{} is neither an attribute nor a coordinate of this spool. Attributes: {}; \
              coordinates: {}.",
@@ -366,7 +369,8 @@ impl<'a> Names<'a> {
             },
             by_unit: None,
             times: None,
-        })
+        }
+        .ordered())
     }
 }
 
@@ -386,23 +390,6 @@ fn shaped(name: &str, query: &Query) -> Result<Option<Range>> {
 
 /// An array in a message.
 const AN_ARRAY: &str = "an array";
-
-/// A duration range's ends in order for the replay: dascore keeps the
-/// members its overlap keeps for reversed ends, and `Patch.select` then
-/// takes the samples between them.
-fn ordered(range: &CoordRange) -> CoordRange {
-    let Span { lo, hi } = &range.native;
-    match (range.family, lo, hi) {
-        (Family::Dur, Some(Bound::Ticks(a)), Some(Bound::Ticks(b))) if a > b => CoordRange {
-            native: Span {
-                lo: hi.clone(),
-                hi: lo.clone(),
-            },
-            ..range.clone()
-        },
-        _ => range.clone(),
-    }
-}
 
 /// A range's one kind, and its ends typed (None open).
 struct Ends {

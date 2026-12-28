@@ -1257,6 +1257,7 @@ mod tests {
                     min: Some(Bound::Num((i * 10) as f64)),
                     max: Some(Bound::Num((i * 10 + 1) as f64)),
                     step: Some(Bound::Num(1.0)),
+                    grid: None,
                 })
                 .collect();
             let mut parent = rel.defs.get(rel.coords[0].def.value(0)).clone();

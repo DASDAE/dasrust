@@ -677,9 +677,24 @@ def _fill_accident(case, done, step) -> bool:
     Whether a step fills a spool holding times of several kinds, a view of
     whose outputs dascore cannot load (docs/deviations.md).
     """
+    return step[0] == "fill" and len(_kinds(case, done)) > 1
+
+
+def _kinds(case, done) -> set[str]:
+    """The kinds of times a spool holds."""
     kind = lambda family: family[:8] if "64" in family else "number"  # noqa
-    kinds = {kind(p["time"][0]) for p, _ in _held(case, done)}
-    return step[0] == "fill" and len(kinds) > 1
+    return {kind(p["time"][0]) for p, _ in _held(case, done)}
+
+
+def _joined_accident(case, done, step, spool) -> bool:
+    """
+    Whether a step joins times of several kinds after a range, which dascore
+    refuses where none has a step (docs/deviations.md).
+    """
+    ranged = any(s[0] == "select" and isinstance(s[1].get("time"), tuple) for s in done)
+    if step[0] != "concatenate" or not ranged or len(_kinds(case, done)) < 2:
+        return False
+    return bool(spool.get_contents()["time_step"].isna().all())
 
 
 def _windows_accident(case, ran, step) -> bool:
@@ -739,36 +754,6 @@ def _labels(spec, dim):
     return np.arange(spec["counts"][dim])
 
 
-def _by_durations(ran) -> bool:
-    """
-    Whether the steps run hold a range of durations, under which dascore fails
-    to count or to show a spool of no patches (docs/deviations.md).
-    """
-    ranges = [s[1].get("time") for s in ran if s[0] == "select"]
-    ends = [x for r in ranges if isinstance(r, tuple) for x in r]
-    return any(isinstance(x, np.timedelta64) for x in ends)
-
-
-def _count_accident(ran, step) -> bool:
-    """
-    Whether a step takes positions after a range in units, under which dascore
-    counts rows without units until the spool is read (docs/deviations.md).
-    """
-    ranges = [x for s in ran if s[0] == "select" for x in s[1].values()]
-    ends = [x for r in ranges if isinstance(r, tuple) for x in r]
-    return step[0] == "index" and any(hasattr(x, "units") for x in ends)
-
-
-def _emptied_durations(ran, spool) -> bool:
-    """Whether a spool is one of those which dascore fails to show."""
-    if isinstance(spool, dascore.Patch) or not _by_durations(ran):
-        return False
-    try:
-        return len(spool) == 0
-    except TypeError:
-        return True
-
-
 def run_spool_chain(dc, case, steps, root=None):
     """Build the case's spool with dc and run the chain; every step's result."""
     spool = build_spool(dc, case, root)
@@ -781,17 +766,12 @@ def run_spool_chain(dc, case, steps, root=None):
             _plan_accident(case, done, step)
             or _lazy_accident(done, step)
             or _fill_accident(case, done, step)
+            or _joined_accident(case, done, step, spool)
             or _windows_accident(case, ran, step)
-            or _count_accident(ran, step)
-            # looks for the patches to leave out, which may be none
-            or (step[0] == "unselect" and _by_durations(ran))
         ):
             out.append(_seen(spool))
             continue
         after, report = _step(dc, spool, step, rng, root)
-        if report is None and _emptied_durations([*ran, step], after):
-            out.append(0)
-            continue
         ran.append(step)
         spool = after
         out.append(_seen(spool) if report is None else report)
@@ -910,9 +890,6 @@ def run_update_chain(dc, case, steps, root):
                 after = spool.sort(args)
             else:
                 after = _index(spool, args, rng)
-            if _emptied_durations([*ran, step], after):
-                out.append(0)
-                continue
             spool = after
             ran.append(step)
         out.append(_read_now(spool))

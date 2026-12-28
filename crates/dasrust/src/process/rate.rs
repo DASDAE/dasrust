@@ -1,8 +1,11 @@
 //! How a dimension is sampled, as dascore reads it: its rate, its step or
 //! labels as numbers, and what is said of one sampled otherwise.
 
+use std::sync::Arc;
+
 use dasrust_core::coords::Coord;
 use dasrust_core::coords::exact_grid::ExactGrid;
+use dasrust_core::coords::index::{Slice, sliced};
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::run::Run;
 use dasrust_core::error::Kind;
@@ -96,6 +99,15 @@ pub(super) fn even(coords: &CoordManager, dim: &str, caller: &str) -> Result<()>
         true => Ok(()),
         false => Err(refused(Kind::Coord, uneven(dim, coord, caller))),
     }
+}
+
+/// The labels in the other order.
+pub(super) fn turned(coord: &Arc<NumericCoord>) -> Result<Arc<NumericCoord>> {
+    let back = Slice {
+        step: Some(-1),
+        ..Slice::ALL
+    };
+    Ok(sliced(coord, back)?)
 }
 
 /// `_refuse_segments`: `caller` would compute across the segments of a

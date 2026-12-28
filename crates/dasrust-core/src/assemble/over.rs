@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::Planned;
-use super::collapse::{members, numbered, with_output_runs};
+use super::collapse::{members, numbered, on_segments, with_output_runs};
 use crate::catalog::replay::Selection;
 use crate::catalog::replay::hints::hintable;
 use crate::catalog::residual::Residuals;
@@ -114,8 +114,10 @@ impl<P> Over<P> {
             rel: &self.index,
             rows: self.index_rows.clone(),
         };
-        let (rows, ranged) = ((&*self.rel, &parents), self.ranged.as_deref());
-        let outputs = derived::outputs(rows, plan, dim, stale, ranged, token, conflict)?;
+        let ranged = self.ranged.as_deref();
+        let rel = on_segments(&self.rel, dim, &self.origins, ranged.filter(|_| self.raw));
+        let outputs =
+            derived::outputs((&rel, &parents), plan, dim, stale, ranged, token, conflict)?;
         let planned = Planned {
             mode: plan.mode,
             count,
@@ -280,7 +282,7 @@ mod tests {
     use crate::plan::output::Member;
     use crate::relation::codec::tests::numeric;
     use crate::relation::defs::{Bound, RunRow};
-    use crate::relation::strings;
+    use crate::relation::{Bounds, Family, strings};
 
     /// One value selection on each of `names`, plain or bearing units.
     fn on(names: &[&str], plain: bool, samples: bool) -> Residuals {
@@ -467,7 +469,21 @@ mod tests {
             on(&["x"], true, false),
         );
         let c = of(&plan, (&outer, &parent, &view), (false, false));
-        // the outputs presented in reverse, each its own runs
+        let over = c.collapsed("x", in_runs(), false).unwrap().unwrap();
+        // the carried selections, not the parent's, then the view's: plain
+        // ranges on the dimension, so the members keep theirs
+        assert_eq!(over.outer.names().collect::<Vec<_>>(), ["x", "x"]);
+        assert_eq!(over.ranged, Some(vec![true, false]));
+        assert_eq!(over.rel.rows.patch_row.values(), &[1, 2]);
+        assert_eq!(over.index_rows, [Some(1), Some(0)]);
+        // the dimensions they trim are their own selections', whatever the
+        // view's
+        let none = Residuals::default();
+        assert_eq!(over.trimmed(&none), HashSet::from(["x".to_string()]));
+    }
+
+    /// The outputs of `plan` in reverse, each stating three runs.
+    fn in_runs() -> Arc<Relation> {
         let mut presented = numeric(&[
             (2, 0, &[("x", 5.0, 9.0, 1.0, 5)]),
             (1, 1, &[("x", 0.0, 4.0, 1.0, 5)]),
@@ -477,6 +493,7 @@ mod tests {
             min: Some(Bound::Num(lo)),
             max: Some(Bound::Num(hi)),
             step: None,
+            grid: None,
         };
         let defs = Arc::make_mut(&mut presented.defs);
         for (k, def) in defs.items.iter_mut().enumerate() {
@@ -484,27 +501,35 @@ mod tests {
             def.runs = vec![run(k + 2, 0.0, 6.0), run(1, 7.0, 7.0), run(3, 8.0, 9.0)];
             def.run_count = Some(3);
         }
-        let presented = Arc::new(presented);
-        let over = c.collapsed("x", presented, false).unwrap().unwrap();
-        // the carried selections, not the parent's, then the view's: plain
-        // ranges on the dimension, so the members keep theirs
-        assert_eq!(over.outer.names().collect::<Vec<_>>(), ["x", "x"]);
-        assert_eq!(over.ranged, Some(vec![true, false]));
-        assert_eq!(over.rel.rows.patch_row.values(), &[1, 2]);
-        assert_eq!(over.index_rows, [Some(1), Some(0)]);
-        // they are planned by the runs they reach of their outputs', and
-        // kept by their own
+        Arc::new(presented)
+    }
+
+    #[test]
+    fn members_of_no_step_are_planned_by_the_runs_they_reach() {
+        let none = Residuals::default();
         let runs = |rel: &Relation, i: usize| -> Vec<i64> {
             let col = rel.coords_named("x").next().unwrap();
             let def = rel.defs.get(col.def.value(i));
             def.runs.iter().map(|r| r.count).collect()
         };
-        assert_eq!(runs(&over.working, 0), [3]);
-        assert_eq!(runs(&over.working, 1), [2, 1, 3]);
-        assert!(runs(&over.rel, 0).is_empty());
-        // the dimensions they trim are their own selections', whatever the
-        // view's
-        let none = Residuals::default();
-        assert_eq!(over.trimmed(&none), HashSet::from(["x".to_string()]));
+        for (step, reached) in [
+            // of their outputs', and are kept by their own
+            (None, [vec![3], vec![2, 1, 3]]),
+            // one stating a step is one segment
+            (Some(Bound::Num(1.0)), [vec![], vec![]]),
+        ] {
+            let mut plan = plan(Mode::Concat, Conflict::Raise);
+            plan.members
+                .iter_mut()
+                .for_each(|m| m[0].step = step.clone());
+            Arc::make_mut(&mut plan.rows).coords[0].step =
+                Bounds::of(Family::Num, vec![step.clone(); 2]);
+            let c = of(&plan, (&none, &none, &none), (false, false));
+            let over = c.collapsed("x", in_runs(), false).unwrap().unwrap();
+            for (i, reached) in reached.into_iter().enumerate() {
+                assert_eq!(runs(&over.working, i), reached);
+                assert!(runs(&over.rel, i).is_empty());
+            }
+        }
     }
 }

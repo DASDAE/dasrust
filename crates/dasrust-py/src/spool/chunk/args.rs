@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dasrust_core::assemble::Merge;
+use dasrust_core::assemble::frames::Taken;
 use dasrust_core::catalog::residual::Residuals;
 use dasrust_core::catalog::view::{Memory, Spec, View};
 use dasrust_core::error::Result as PlanResult;
@@ -441,7 +442,7 @@ impl Rows {
         let py = s.py();
         // re-chunking the plan's own dimension plans over its members
         let mut frames = over(py, s, name)?;
-        frames.cut(name, false).raised(py)?;
+        frames.cut(name, Taken::Exact).raised(py)?;
         let labels = match windows {
             true => frames.labels(name).raised(py)?,
             false => HashMap::new(),

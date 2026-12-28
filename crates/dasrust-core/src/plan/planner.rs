@@ -1171,18 +1171,19 @@ impl<T: Label> Planner<T> {
             // only time labels state a grid `grid_fits` reads
             return Ok(out);
         }
-        let (kept, mut on) = (&self.kept, HashMap::new());
+        let kept = &self.kept;
+        let mut on: Vec<Option<OnGrid>> = grids.iter().map(|_| None).collect();
         for (&row, (&first, &stride)) in
             (kept.rows.iter()).zip(kept.lat.base_i.iter().zip(&kept.lat.stride_i))
         {
             // (no stride where nothing says where a row's samples start)
-            if let Some(grid) = grids[row].filter(|_| stride != 0) {
-                on.insert(self.rows.patch_row[row], OnGrid::of(&grid, first));
-            }
+            on[row] = grids[row]
+                .filter(|_| stride != 0)
+                .and_then(|g| OnGrid::of(&g, first));
         }
         let members = Members {
             out: plan.m_out.clone(),
-            pid: plan.m_row.iter().map(|&r| self.rows.patch_row[r]).collect(),
+            row: plan.m_row.clone(),
             lo: plan.m_lo.iter().map(|x| x.as_i128()).collect(),
             hi: plan.m_hi.iter().map(|x| x.as_i128()).collect(),
         };
@@ -1207,19 +1208,31 @@ pub struct OnGrid {
 }
 
 impl OnGrid {
-    /// A grid, by the least label of the coordinate it counts.
-    pub fn of(grid: &Terms, least: i64) -> OnGrid {
+    /// A grid, by the least label of the coordinate it counts; None for a
+    /// single sample's of no step.
+    pub fn of(grid: &Terms, least: i64) -> Option<OnGrid> {
         let den = i128::from(grid.den);
-        OnGrid {
+        (grid.num != 0).then(|| OnGrid {
             num: i128::from(grid.num),
             den,
             ideal: i128::from(least) * den + i128::from(grid.first_phase()),
-        }
+        })
     }
 
     /// What rows on one lattice share.
     fn kind(&self) -> (i128, i128, i128) {
         (self.num, self.den, self.ideal.rem_euclid(self.num.abs()))
+    }
+
+    /// The grid of the samples labelled from `low` to `high`.
+    pub fn part(&self, low: i128, high: i128) -> Terms {
+        let (first, last) = self.span(low, high);
+        Terms {
+            num: self.num as i64,
+            den: self.den as i64,
+            phase: (self.ideal + first * self.num).rem_euclid(self.den) as i64,
+            count: (last - first + 1) as i64,
+        }
     }
 
     /// The first and last sample labelled from `low` to `high`
@@ -1235,10 +1248,11 @@ impl OnGrid {
     }
 }
 
-/// A plan's members: each one's output, source and trim, in ticks.
+/// A plan's members: each one's output, row and trim, in ticks.
+#[derive(Default)]
 pub struct Members {
     pub out: Vec<i64>,
-    pub pid: Vec<i64>,
+    pub row: Vec<usize>,
     pub lo: Vec<i128>,
     pub hi: Vec<i128>,
 }
@@ -1249,50 +1263,39 @@ pub struct Members {
 /// over the output would cut on a drifting lattice. A grid's labels are
 /// `(ideal + k * num) // den` ticks; members on one lattice share num,
 /// den and ideal origin modulo num. A grid counts only where the output's
-/// members hold every sample; `rows` gives each source's, the row saying
+/// members hold every sample once; `rows` gives each row's, where it says
 /// where its samples start.
 pub fn carry_grids(
-    rows: &HashMap<i64, OnGrid>,
+    rows: &[Option<OnGrid>],
     members: &Members,
     out_id: &[i64],
     starts: &[i128],
     stops: &[i128],
 ) -> Vec<Option<Terms>> {
-    let n = out_id.len();
     let index: HashMap<i64, usize> = out_id.iter().enumerate().map(|(i, &x)| (x, i)).collect();
-    let mut first: Vec<Option<i64>> = vec![None; n];
-    let mut kinds: Vec<Vec<Option<(i128, i128, i128)>>> = vec![vec![]; n];
-    let mut held = vec![0i128; n];
-    for i in 0..members.out.len() {
-        let Some(&o) = index.get(&members.out[i]) else {
-            continue;
-        };
-        let pid = members.pid[i];
-        first[o].get_or_insert(pid);
-        let kind = rows.get(&pid).map(OnGrid::kind);
-        if !kinds[o].contains(&kind) {
-            kinds[o].push(kind);
-        }
-        if let Some(on) = rows.get(&pid) {
-            let (k0, k1) = on.span(members.lo[i], members.hi[i]);
-            held[o] += k1 - k0 + 1;
+    let mut held: Vec<Vec<usize>> = vec![vec![]; out_id.len()];
+    for (i, id) in members.out.iter().enumerate() {
+        if let Some(&o) = index.get(id) {
+            held[o].push(i);
         }
     }
-    (0..n)
-        .map(|o| {
-            let on = (first[o].and_then(|pid| rows.get(&pid))).filter(|_| kinds[o].len() == 1)?;
-            let OnGrid { num, den, ideal } = *on;
-            let (k0, k1) = on.span(starts[o], stops[o]);
-            let count = k1 - k0 + 1;
-            // a fill the members do not hold is padded on whole ticks, off the grid
-            (count == held[o]).then(|| Terms {
-                num: num as i64,
-                den: den as i64,
-                phase: (ideal + k0 * num).rem_euclid(den) as i64,
-                count: count as i64,
-            })
-        })
-        .collect()
+    let carried = |(o, held): (usize, &mut Vec<usize>)| {
+        let on = |i: &usize| rows[members.row[*i]].as_ref();
+        let first = held.first().and_then(on)?;
+        let alike = |i| on(i).is_some_and(|x| x.kind() == first.kind());
+        if !held.iter().all(alike) {
+            return None;
+        }
+        held.sort_by_key(|&i| (members.lo[i], members.hi[i]));
+        let apart = |w: &[usize]| members.hi[w[0]] < members.lo[w[1]];
+        let count = |i: &usize| first.part(members.lo[*i], members.hi[*i]).count;
+        let grid = first.part(starts[o], stops[o]);
+        // a fill the members do not hold is padded on whole ticks, off the grid,
+        // and joined patches that overlap hold some samples twice
+        let whole = grid.count == held.iter().map(count).sum::<i64>();
+        (whole && held.windows(2).all(apart)).then_some(grid)
+    };
+    held.iter_mut().enumerate().map(carried).collect()
 }
 
 #[cfg(test)]

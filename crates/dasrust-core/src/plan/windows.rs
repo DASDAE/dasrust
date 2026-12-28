@@ -5,7 +5,6 @@
 //! one output of a chunk plan, its row's other dimensions narrowed in the
 //! piece's own row.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::{Array, BooleanArray};
@@ -250,19 +249,18 @@ fn sliced_grids(
         (Bound::Ticks(a), Bound::Ticks(b)) => Some((a as i128, b as i128)),
         _ => None,
     };
-    let mut rows = HashMap::new();
-    for (k, origin) in origins.iter().enumerate() {
-        let Some(col) = rel.coords_named(name).find(|c| c.held(k)) else {
-            continue;
-        };
+    let on = |(k, origin): (usize, &Origin)| {
+        let col = rel.coords_named(name).find(|c| c.held(k))?;
         let counted = match rel.rows.modified.value(k) {
             true => origin.counted(rel.defs.get(col.def.value(k))),
             false => (col.lo.get(k), col.grid(k)),
         };
-        if let (Some(Bound::Ticks(least)), Some(grid)) = counted {
-            rows.insert(rel.rows.patch_row.value(k), OnGrid::of(&grid, least));
+        match counted {
+            (Some(Bound::Ticks(least)), Some(grid)) => OnGrid::of(&grid, least),
+            _ => None,
         }
-    }
+    };
+    let rows: Vec<Option<OnGrid>> = origins.iter().enumerate().map(on).collect();
     // each piece is its one member's output
     let on: Vec<(usize, (i128, i128))> = members
         .iter()
@@ -271,10 +269,7 @@ fn sliced_grids(
         .collect();
     let picked = Members {
         out: on.iter().map(|&(k, _)| members[k].output).collect(),
-        pid: on
-            .iter()
-            .map(|&(k, _)| rel.rows.patch_row.value(members[k].row))
-            .collect(),
+        row: on.iter().map(|&(k, _)| members[k].row).collect(),
         lo: on.iter().map(|&(_, (lo, _))| lo).collect(),
         hi: on.iter().map(|&(_, (_, hi))| hi).collect(),
     };

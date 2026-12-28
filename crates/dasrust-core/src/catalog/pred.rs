@@ -76,7 +76,7 @@ pub struct AttrPred {
 }
 
 /// Inclusive bounds in a row's own units.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Span {
     pub lo: Option<Bound>,
     pub hi: Option<Bound>,
@@ -99,7 +99,34 @@ pub struct CoordRange {
     pub times: Option<Span>,
 }
 
+impl Span {
+    /// The bounds with the lesser first, where both are given.
+    pub fn ordered(self) -> Span {
+        match self {
+            Span {
+                lo: Some(a),
+                hi: Some(b),
+            } if a > b => Span {
+                lo: Some(b),
+                hi: Some(a),
+            },
+            other => other,
+        }
+    }
+}
+
 impl CoordRange {
+    /// The range as a load orders its bounds: durations, and those in units.
+    pub fn ordered(mut self) -> CoordRange {
+        if self.family == Family::Dur || self.by_unit.is_some() {
+            self.native = self.native.ordered();
+        }
+        for (_, span) in self.by_unit.iter_mut().flatten() {
+            *span = std::mem::take(span).ordered();
+        }
+        self
+    }
+
     /// The bounds that apply to a row holding the coordinate in `family`
     /// and these units, None where the row cannot match.
     pub fn span_for(&self, family: Family, units: Option<&str>) -> Option<&Span> {
@@ -121,6 +148,15 @@ impl CoordRange {
             Some(u) => by_unit.iter().find(|(x, _)| &**x == u).map(|(_, s)| s),
         }
     }
+}
+
+/// The refusal to select a spool by coordinates whose labels are booleans.
+pub fn flags_refused(names: &str) -> String {
+    format!(
+        "A spool cannot select by {names}: the labels are booleans. Select on each patch, as by \
+         spool.map(lambda p: p.select(...)), or store the labels as 0 and 1 and select a range \
+         of them, such as (1, 1)."
+    )
 }
 
 /// The labels a text coordinate is selected by.
@@ -332,18 +368,10 @@ fn coord_mask(rel: &Relation, pred: &CoordPred) -> Vec<bool> {
             }
             let units = col.units.is_valid(i).then(|| col.units.value(i));
             *keep = match &pred.test {
-                // a unit-bearing range leaves rows without units to the
-                // replay, as SQL does
-                CoordTest::Overlap(range) => match range.span_for(col.family, units) {
-                    _ if range.family == col.family
-                        && range.by_unit.is_some()
-                        && units.is_none_or(str::is_empty) =>
-                    {
-                        true
-                    }
-                    Some(span) => overlaps(col, i, span),
-                    None => false,
-                },
+                CoordTest::Overlap(range) => {
+                    let span = range.span_for(col.family, units);
+                    span.is_some_and(|span| overlaps(col, i, span))
+                }
                 CoordTest::Labels(labels) => {
                     col.family == Family::Str && labels.may_lie(col.lo.text(i), col.hi.text(i))
                 }
@@ -412,6 +440,30 @@ mod tests {
             finder: Arc::new(()),
         };
         assert_eq!(format!("{matches:?}"), r#"Matches { texts: {"abc"}, .. }"#);
+    }
+
+    #[test]
+    fn ranges_of_durations_or_in_units_order_their_bounds() {
+        let span = |lo, hi| Span {
+            lo: Some(Bound::Num(lo)),
+            hi: Some(Bound::Num(hi)),
+        };
+        let ordered = |family, by_unit| {
+            let native = span(3.0, 1.0);
+            let times = None;
+            CoordRange {
+                family,
+                native,
+                by_unit,
+                times,
+            }
+            .ordered()
+        };
+        assert_eq!(ordered(Family::Num, None).native, span(3.0, 1.0));
+        assert_eq!(ordered(Family::Dur, None).native, span(1.0, 3.0));
+        let both = ordered(Family::Num, Some(vec![("km".into(), span(30.0, 10.0))]));
+        assert_eq!(both.native, span(1.0, 3.0));
+        assert_eq!(both.by_unit, Some(vec![("km".into(), span(10.0, 30.0))]));
     }
 
     /// An attr predicate on `name`, as the sample's rows hold it.

@@ -72,6 +72,9 @@ pub struct RunRow {
     pub min: Option<Bound>,
     pub max: Option<Bound>,
     pub step: Option<Bound>,
+    /// The exact grid its labels count on, where its coordinate was read:
+    /// the index states only a rounded step.
+    pub grid: Option<Terms>,
 }
 
 impl RunRow {
@@ -334,6 +337,7 @@ mod of_coords {
                     min: bound(lo),
                     max: bound(hi),
                     step: step.and_then(bound),
+                    grid: None,
                 })
                 .collect();
             let step = s.step.and_then(bound);
@@ -421,6 +425,7 @@ mod tests {
             min: Some(Bound::Ticks(min)),
             max: Some(Bound::Ticks(max)),
             step,
+            grid: None,
         };
         let ends = |a, b| Some((Bound::Ticks(a), Bound::Ticks(b)));
         for step in [10, -10] {
@@ -451,6 +456,7 @@ mod tests {
             min: Some(Bound::Num(0.0)),
             max: Some(Bound::Num(1.0)),
             step: Some(Bound::Num(0.4)),
+            grid: None,
         };
         assert!(floats.exact() && !floats.places());
     }

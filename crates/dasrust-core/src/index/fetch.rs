@@ -430,6 +430,7 @@ fn runs(conn: &Conn, defs: &mut Defs, by_row: &HashMap<i64, u32>) -> Result<()> 
             min,
             max,
             step,
+            grid: None,
         };
         defs.items[code as usize].runs.push(run);
     }

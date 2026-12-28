@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use dasrust_core::assemble::Planned;
+use dasrust_core::assemble::frames::Taken;
 use dasrust_core::coords::Coord;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::build::{Input, get_coord_manager};
@@ -75,12 +76,13 @@ pub(super) fn planned(
     let conflict = options.conflict.policy();
     let kinds: Vec<String> = KINDS.iter().map(|kind| kind.to_string()).collect();
     let mut frames = planning.frames;
-    frames.cut(dim, true)?;
+    frames.cut(dim, Taken::Whole)?;
     let stale = frames.stale();
     let mut over = frames.over;
     over.working = lone_labels(&over.working, dim);
     let args = concat::Args {
         index: (&over.index, &over.index_rows),
+        origins: &over.origins,
         name: dim,
         count: options.count,
         conflict,

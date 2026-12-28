@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 use dasrust_core::assemble::Merge;
+use dasrust_core::assemble::frames::Taken;
 use dasrust_core::plan::along::Origin;
 use dasrust_core::plan::cells::{Key, envelope_values};
 use dasrust_core::plan::cut::{self, Parts, STAMPS, Stamp};
@@ -777,7 +778,7 @@ fn segmented(
 ) -> PyResult<(Over, Parts)> {
     let mut parts = Parts::from([(names[0].clone(), HashSet::new())]);
     for x in names {
-        frames.cut(x, false).raised(py)?;
+        frames.cut(x, Taken::Segments).raised(py)?;
         let over = &mut frames.over;
         let segments = cut::segments(&over.working, x);
         if segments.iter().all(|(_, c)| c.is_none()) {

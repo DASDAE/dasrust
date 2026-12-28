@@ -829,9 +829,27 @@ Test: `tests/core/test_chunk_plan.py::TestEdges::test_public_columns`.
 
 ### Every output of a chunk along float labels keeps its grid
 
-A chunk along a dimension of evenly spaced floats states each output's own part of the grid, which tells labels that differ in their last digits. Where one output has no step, dascore's others lose theirs, and a later plan compares them by their ends and step alone. So whether it joins two patches may depend on a third one: with it `chunk(channel=None).chunk(time=None)` joins them in dascore, and without it not. dasrust's outputs keep their grids, and those two stay apart in both cases. The generated cases of `tests/core/cut_cases.py` make no second plan after such a chunk.
+A chunk along a dimension of evenly spaced floats states each output's own part of the grid, which tells labels that differ in their last digits. Where one output has no step, dascore's others lose theirs, and a later plan compares them by their ends and step alone. So whether it joins two patches may depend on a third one: with it `chunk(channel=None).chunk(time=None)` joins them in dascore, and without it not. dasrust's outputs keep their grids, and those two stay apart in both cases. The generated cases of `tests/core/cut_cases.py` make no second plan after such a chunk. A selection by samples after such a chunk leaves the same samples in both, but only dasrust's contents state their ends: of labels 0 to 0.4 beside a patch of one label, `chunk(x=None).select(x=(1, 4), samples=True)` leaves 0.1 to 0.3, and dascore's contents say 0 to 0.4.
 
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_chunk_beside_an_output_of_no_step`.
+Tests: `tests/core/test_deviations.py::TestPlanAccidents::test_a_chunk_beside_an_output_of_no_step`, `::test_samples_beside_an_output_of_no_step`.
+
+### A reversed range of a file states its first label
+
+After a relative range of a directory's files, dascore's contents of `snap_coords(reverse=True)` start a sample late: `select(time=(1 ms, 4 ms), relative=True)` of samples 1 ms apart is said to start at 2 ms, where the patch holds 4, 3, 2 and 1 ms in both. dasrust's contents start at 1 ms.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_reversed_relative_range_of_files`.
+
+### Overlapping patches joined twice are chunked without the overlap
+
+Of patches labelled 0 to 3 and 2 to 5, `select(time=(1, 5))`, two calls of `concatenate(time=None)` and `chunk(time=None)` give the labels 1, 2, 3, 2, 3, 4, 5 in dascore; after one `concatenate`, or without the range, 1 to 5 once each. dasrust leaves out what both patches hold in every case.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_patches_joined_twice`.
+
+### A relative range of a concatenation reaches the last int64
+
+`concatenate(time=None).select(time=(1, None), relative=True)` of whole numbers that end at the last int64 raises `CoordError` in dascore, and gives the samples in dasrust.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_relative_range_to_the_last_integer`.
 
 ### A range of one sample of a selected stretch keeps it
 

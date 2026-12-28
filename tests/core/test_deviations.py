@@ -20,7 +20,7 @@ import h5py
 import numpy as np
 import pandas as pd
 import pytest
-from dascore.exceptions import CoordMergeError
+from dascore.exceptions import CoordError, CoordMergeError
 from dascore.io.pickle.core import PickleIO
 from dascore.utils.downloader import fetch
 from pydantic_core import ValidationError
@@ -882,6 +882,83 @@ class TestPlanAccidents:
 
         assert merged(dasrust) == [(6, 4)] * len(channels)
         assert merged(dascore) == ([(6, 8), (6, 4)] if beside else [(6, 4)] * 2)
+
+    def test_samples_beside_an_output_of_no_step(self):
+        """The contents say what a selection by samples left, as a patch does."""
+
+        def left(dc):
+            patches = [
+                dc.Patch(
+                    data=np.zeros((len(x), 3)),
+                    coords={"x": x, "time": np.arange(3) + 3 * k},
+                    dims=("x", "time"),
+                )
+                for k, x in enumerate([np.arange(5) * 0.1, np.array([20.0])])
+            ]
+            cut = dc.spool(patches).chunk(x=None).select(x=(1, 4), samples=True)
+            x = cut[0].get_array("x")
+            ends = cut.get_contents()[["x_min", "x_max"]].iloc[0].tolist()
+            return ends, [x[0], x[-1]]
+
+        ends, loaded = left(dasrust)
+        assert ends == loaded == both(lambda dc: left(dc)[1]).value
+        assert left(dascore)[0] == [0.0, 0.4]
+
+    def test_a_reversed_relative_range_of_files(self, tmp_path):
+        """Dascore's contents start a sample late once a range is reversed."""
+        start = np.datetime64("2024-01-01", "ns")
+        ms = np.timedelta64(1, "ms")
+
+        def left(dc):
+            folder = tmp_path / dc.__name__
+            folder.mkdir()
+            patch = dc.Patch(
+                np.arange(6), {"time": start + np.arange(6) * ms}, ("time",)
+            )
+            dc.write(patch, folder / "0.h5", "DASDAE")
+            cut = dc.spool(folder).update().select(time=(ms, 4 * ms), relative=True)
+            turned = cut.snap_coords(reverse=True)
+            ends = turned.get_contents()[["time_min", "time_max"]].iloc[0].tolist()
+            return ends, ((turned[0].get_array("time") - start) / ms).tolist()
+
+        (ends, loaded), (theirs, same) = left(dasrust), left(dascore)
+        assert loaded == same == [4, 3, 2, 1]
+        assert ends == [start + ms, start + 4 * ms]
+        assert theirs == [start + 2 * ms, start + 4 * ms]
+
+    def test_overlapping_patches_joined_twice(self):
+        """
+        A chunk leaves out what two patches hold twice; dascore's keeps it
+        after a range and two concatenations.
+        """
+
+        def joined(dc, times):
+            patches = [
+                dc.Patch(np.arange(4) + k, {"time": np.arange(4) + k}, ("time",))
+                for k in (0, 2)
+            ]
+            spool = dc.spool(patches).select(time=(1, 5))
+            for _ in range(times):
+                spool = spool.concatenate(time=None)
+            (patch,) = spool.chunk(time=None)
+            return patch.get_array("time").tolist()
+
+        assert both(joined, 1).value == joined(dasrust, 2) == [1, 2, 3, 4, 5]
+        assert joined(dascore, 2) == [1, 2, 3, 2, 3, 4, 5]
+
+    def test_a_relative_range_to_the_last_integer(self):
+        """Dascore passes the last int64 where it cuts a concatenation."""
+        last = np.iinfo("int64").max
+
+        def left(dc):
+            time = last - np.arange(4)[::-1]
+            spool = dc.spool(dc.Patch(np.arange(4), {"time": time}, ("time",)))
+            cut = spool.concatenate(time=None).select(time=(1, None), relative=True)
+            return [p.get_array("time").tolist() for p in cut]
+
+        assert left(dasrust) == [[last - 2, last - 1, last]]
+        with pytest.raises(CoordError):
+            left(dascore)
 
     def test_one_sample_of_what_a_flag_kept(self):
         """

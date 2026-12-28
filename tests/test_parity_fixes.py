@@ -30,6 +30,18 @@ class TestDescendingWithUnsigned:
 
         both(order)
 
+    def test_order_at_the_least(self):
+        """A falling coordinate that ends on its dtype's least value keeps
+        every label asked for.
+        """
+
+        def order(dc):
+            labels = np.array([-1, -5, -128], dtype="int8")
+            patch = dc.Patch(data=np.arange(3), coords={"x": labels}, dims=("x",))
+            return patch.order(x=labels[[2, 0]])
+
+        both(order)
+
 
 class TestTransformsPastTheFloat:
     """A transform the engine overflows is numpy's."""

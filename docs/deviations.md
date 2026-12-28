@@ -863,15 +863,9 @@ A selection on a second coordinate can leave a stretch of a patch (`select(quali
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_one_sample_of_what_a_flag_kept`.
 
-### A fill keeps every sample that a selection left
-
-A selection on a second coordinate can leave every nth sample of a patch. After windows or a merge of these, dascore's `fill_gaps` can lose real samples at rates whose step is no whole number of nanoseconds: of the labels 1 to 6 at 300 Hz, `select(quality=(0, 0))`, `chunk(time=None)` and `fill_gaps(time=None)` give the second and the fourth, and not the sixth. Inside a patch the fill value stands in place of the sample, without a warning. It counts from the first label left, with the part of a nanosecond of the first label there was, so a sample's label can come out a nanosecond off. dasrust takes the part that the label has, and keeps every sample.
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_fill_of_every_nth_sample`.
-
 ### Overlapping windows of overlapping windows are cut
 
-Labels at 1024 Hz are half a nanosecond off the ticks they are rounded to. Of overlapping windows of such a patch dascore states the rounded step alone, so windows cut from them again (`chunk(time=0.0049, overlap=0.0039)`, then `chunk(time=0.0059, overlap=0.0039)`) can miss a sample by a nanosecond. The patch then raises `CoordMergeError`, or comes without the sample and ends elsewhere than its contents say, also where a rider thinned the samples. dasrust's overlapping windows keep the step that was rounded, and the patches hold every sample.
+Labels at 1024 Hz are half a nanosecond off the ticks they are rounded to, and windows of overlapping windows, which go by the rounded step, can miss a sample in both libraries. Where no sample is left to join, as in `chunk(time=0.0049, overlap=0.0039)` and then `chunk(time=0.0059, overlap=0.0039)` of 58 samples, dascore raises `CoordMergeError` as it reads the patch. dasrust gives the windows, without those samples, and its contents can state ends a sample late.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_windows_of_overlapping_windows`.
 

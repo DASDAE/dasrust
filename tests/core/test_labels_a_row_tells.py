@@ -150,13 +150,15 @@ class TestRoundedSteps:
         both(run)
 
     @pytest.mark.parametrize("rate", [300, 1024, 2048, 44_100])
-    def test_equal_windows_of_windows(self, rate):
-        """Windows cut again at their own length, without an overlap."""
+    @pytest.mark.parametrize("overlap", [None, 4])
+    def test_equal_windows_of_windows(self, rate, overlap):
+        """Windows, overlapping or not, cut again at their own length."""
 
         def run(dc):
             ticks = np.round(np.arange(26) * 1e9 / rate).astype("m8[ns]")
             spool = dc.spool(dc.Patch(np.arange(26), {"x": T0 + ticks}, ("x",)))
-            return _seen(spool.chunk(x=5 / rate).chunk(x=5 / rate))
+            shared = overlap and overlap / rate
+            return _seen(spool.chunk(x=5 / rate, overlap=shared).chunk(x=5 / rate))
 
         both(run)
 

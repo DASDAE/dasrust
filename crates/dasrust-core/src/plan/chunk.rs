@@ -447,15 +447,9 @@ fn plan_as<T: Label>(
             .map(|&c| dtype_codes[c as usize].clone())
             .collect();
         let own = by_output.get(&id).map_or(&[][..], Vec::as_slice);
-        let overlap = cuts.as_ref().and_then(|cuts| cuts[p].overlap);
-        let overlaps = overlap.is_some_and(|x| x.as_f64() > 0.0);
-        let (step, exact) = match stretch {
-            Some(Stretch::Labels) => match inferred(&planner, &planned, own, time) {
-                // only windows that overlap state the grid their step rounds
-                Some((step, exact)) => (Some(step), exact.filter(|_| overlaps)),
-                None => (None, None),
-            },
-            _ => (step, exact),
+        let step = match stretch {
+            Some(Stretch::Labels) => inferred(&planner, &planned, own, time),
+            _ => step,
         };
         let members: Vec<usize> = own.iter().map(|&m| planned.m_row[m]).collect();
         let float = float_of(stretch.as_ref(), &members, &planner.rows.recorded);
@@ -739,13 +733,13 @@ fn stretch_of(
 }
 
 /// The step that an output's `members` infer by the labels read from their
-/// sources, and the grid it rounds; None where not each holds some.
+/// sources; None where not each holds some.
 fn inferred<T: Label>(
     planner: &Planner<T>,
     planned: &super::planner::Plan<T>,
     members: &[usize],
     time: bool,
-) -> Option<(Bound, Option<Terms>)> {
+) -> Option<Bound> {
     let held = members.iter().map(|&m| {
         let labels = planner.rows.labels[planned.m_row[m]].as_ref()?;
         Some((labels, planned.m_lo[m], planned.m_hi[m]))

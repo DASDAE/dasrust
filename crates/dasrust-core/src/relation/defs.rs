@@ -173,12 +173,6 @@ impl Terms {
         (last + i128::from(self.phase)).rem_euclid(i128::from(self.den)) as i64
     }
 
-    /// Give the grid's first label the phase `first`.
-    pub fn start_at(&mut self, first: i64) {
-        let last = i128::from(self.num.min(0)) * i128::from(self.count - 1);
-        self.phase = (i128::from(first) - last).rem_euclid(i128::from(self.den)) as i64;
-    }
-
     /// The terms of a grid, its count given.
     pub fn of(grid: &ExactGrid, count: i64) -> Terms {
         let narrow = |x: i128| x as i64;

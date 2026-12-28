@@ -17,7 +17,7 @@ use crate::plan::along::Origin;
 use crate::plan::output::Member;
 use crate::plan::planner::OnGrid;
 use crate::relation::defs::{Bound, Def, RunRow, Terms};
-use crate::relation::{Bounds, Family, Relation};
+use crate::relation::{Bounds, CoordCol, Family, Relation};
 
 /// The rows a re-plan of a plan's dimension plans over, and what is known
 /// of each: per row, where its samples count from; whether its envelope is
@@ -114,7 +114,7 @@ fn segment_of(own: &Def, origin: &Origin) -> Option<(OnGrid, (i64, i64))> {
     let span = i128::from(grid.count - 1) * i128::from(grid.num).abs();
     let last = (span + i128::from(grid.first_phase())) / i128::from(grid.den);
     let last = i64::try_from(i128::from(*first) + last).ok()?;
-    Some((OnGrid::of(grid, *first), (*first, last)))
+    Some((OnGrid::of(grid, *first)?, (*first, last)))
 }
 
 /// The definition `own` with the labels of one grid in place of its own.
@@ -145,21 +145,24 @@ pub fn on_segments<'a>(
     let Some(ranged) = ranged else {
         return Cow::Borrowed(rel);
     };
-    let mut out = rel.clone();
-    let defs = Arc::make_mut(&mut out.defs);
-    for col in out.coords.iter_mut().filter(|c| &*c.name == name) {
+    let mut out = Cow::Borrowed(rel);
+    let named = |(_, c): &(usize, &CoordCol)| &*c.name == name;
+    for (at, col) in rel.coords.iter().enumerate().filter(named) {
         let mut told = vec![];
         for j in (0..rel.len()).filter(|&j| ranged[j] && rel.rows.modified.value(j) && col.held(j))
         {
             let own = rel.defs.get(col.def.value(j));
             if let Some((grid, (lo, hi))) = segment_of(own, &origins[j]) {
                 let part = grid.part(lo.into(), hi.into());
-                told.push((j, defs.own(on_grid(own, part, (lo, hi), col.step.get(j)))));
+                let def = on_grid(own, part, (lo, hi), col.step.get(j));
+                told.push((j, Arc::make_mut(&mut out.to_mut().defs).own(def)));
             }
         }
-        col.recode(&told);
+        if !told.is_empty() {
+            out.to_mut().coords[at].recode(&told);
+        }
     }
-    Cow::Owned(out)
+    out
 }
 
 /// The members with a view's selections replayed onto them, each on the
@@ -199,6 +202,9 @@ fn replayed<'a>(
     }
     rel.defs = defs;
     let mut out = unclipped(rel, log);
+    if was.is_empty() {
+        return out;
+    }
     // a member still loads by its source's labels
     let from = out.rows.ordinal.values().iter().enumerate();
     for col in out.coords.iter_mut().filter(|c| &*c.name == name) {

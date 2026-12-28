@@ -31,7 +31,7 @@ class TestRangesInUnits:
         "bounds",
         [
             ("3 m", "6 m"),
-            ("6 m", "3 m"),
+            ("6 m", 3),
             ("1 km", "3 km"),
             (2000, "1 m"),
             ("1 km", 3),
@@ -52,7 +52,16 @@ class TestRangesInUnits:
             slices = [[p.data.tolist() for p in fresh()[k : k + 1]] for k in range(3)]
             return _counted(fresh()), slices
 
-        both(kept)
+        assert both(kept).error is None
+
+    def test_reversed_quantities(self):
+        """Two in units are refused where they are reversed."""
+
+        def picked(dc):
+            ends = tuple(map(dc.get_quantity, ("6 m", "3 m")))
+            return len(dc.spool([_along(dc, 0.0)]).select(x=ends))
+
+        assert isinstance(both(picked).error, InvalidSpoolQueryError)
 
     def test_from_a_directory(self, tmp_path):
         """The index of a directory compares them too."""
@@ -95,7 +104,7 @@ class TestDurations:
             ]
             return _counted(then(dc.spool(made).select(time=ends)))
 
-        both(kept)
+        assert both(kept).error is None
 
 
 @pytest.mark.parametrize("dtype", ["M8[s]", "int64", "float64"])
@@ -121,6 +130,16 @@ class TestFlags:
         }
         coords = {"time": np.arange(6.0)} | flags
         return dc.spool([dc.Patch(np.arange(6), coords=coords, dims=("time",))])
+
+    def test_ranges_with_no_label_between(self):
+        """Two that meet where no sample lies leave a patch of none."""
+
+        def left(dc):
+            time = np.array([0.0, 2.0, 5.0, 9.0])
+            spool = dc.spool([dc.Patch(np.arange(4), {"time": time}, ("time",))])
+            return _counted(spool.select(time=(3, None)).select(time=(None, 4)))
+
+        assert both(left).value[:2] == (1, [[]])
 
     def test_ranges_that_do_not_meet(self):
         """They leave nothing, though the labels state no step."""

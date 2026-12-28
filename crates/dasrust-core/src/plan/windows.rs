@@ -256,7 +256,7 @@ fn sliced_grids(
             false => (col.lo.get(k), col.grid(k)),
         };
         match counted {
-            (Some(Bound::Ticks(least)), Some(grid)) => Some(OnGrid::of(&grid, least)),
+            (Some(Bound::Ticks(least)), Some(grid)) => OnGrid::of(&grid, least),
             _ => None,
         }
     };

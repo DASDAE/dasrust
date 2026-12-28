@@ -195,11 +195,8 @@ fn envelope(lo: &Bounds, hi: &Bounds, step: &Bounds, i: usize) -> Option<Env> {
     }
 }
 
-/// The step of the one run of several a row's envelope leaves it.
+/// The step of the one run, of those listed, a row's envelope leaves it.
 fn lone_step(def: &Def, col: &CoordCol, i: usize) -> Option<Bound> {
-    if def.run_count.unwrap_or(1) < 2 {
-        return None;
-    }
     let (lo, hi) = (col.lo.get(i)?, col.hi.get(i)?);
     let mut kept = def.runs.iter().filter(|r| r.inside(&lo, &hi).is_some());
     let one = kept.next()?;

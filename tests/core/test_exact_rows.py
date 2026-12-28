@@ -5,6 +5,8 @@ grid, as in dascore (DASDAE/dascore#2002).
 """
 
 import itertools
+import sys
+import warnings
 from fractions import Fraction
 
 import dascore
@@ -23,7 +25,7 @@ def _patch(dc, rate, size=SIZE, **on_time):
     """A patch at a rate, counting its samples."""
     time = dc.get_coord(start=START, step=Fraction(1, rate), shape=(size,))
     coords = {"time": time} | {k: ("time", v) for k, v in on_time.items()}
-    return dc.Patch(np.arange(size), coords=coords, dims=("time",))
+    return dc.Patch(np.arange(float(size)), coords=coords, dims=("time",))
 
 
 def _labels(rate, size=SIZE):
@@ -117,7 +119,8 @@ class TestSegments:
                 _seen(spool.fill_gaps(time=None)),
             ]
 
-        both(cut)
+        first, *_rest, filled = both(cut).value
+        assert first[1] and [len(data) for data, *_ in filled[1]] == [SIZE]
 
 
 @pytest.mark.parametrize("rate", RATES)
@@ -147,6 +150,27 @@ class TestInTurn:
         whole = both(joined).value[0][0]
         assert whole["time_step"].notna().all()
 
+    @pytest.mark.parametrize("last", [97, 159])
+    @pytest.mark.parametrize("then", [97, 128])
+    @pytest.mark.parametrize("times", [1, 2])
+    def test_a_segment_of_each(self, rate, last, then, times):
+        """So are the segments that a range left of patches with holes."""
+        labels = _labels(rate, 231)
+
+        def joined(dc):
+            whole = _patch(dc, rate, 231)
+            cuts = ((0, 64), (96, then)), ((then, 160), (200, 231))
+            parts = []
+            for spans in cuts:
+                held = [whole.select(time=x, samples=True) for x in spans]
+                parts += dc.spool(held).concatenate(time=None)
+            spool = dc.spool(parts).select(time=(labels[96], labels[last]))
+            for _ in range(times):
+                spool = spool.concatenate(time=None)
+            return _seen(spool), _seen(spool.chunk(time=20 / rate, keep_partial=True))
+
+        assert both(joined).value[0][0]["time_step"].notna().all()
+
     def test_not_where_they_overlap(self, rate):
         """Joined patches that hold samples twice state no one grid."""
 
@@ -159,6 +183,22 @@ class TestInTurn:
 
         rows = both(lapped).value[0][0]
         assert rows["time_step"].isna().all()
+
+
+@pytest.mark.parametrize("beside", [False, True])
+def test_a_sample_of_no_step(beside):
+    """One whose grid states a step of nothing is joined, on no grid."""
+
+    def seen(dc):
+        runs = (dascore.core.coords.Grid(0, 0, 2, 1, phase=1),)
+        time = dc.get_coord(runs=runs, dtype="datetime64[ns]")
+        parts = [dc.Patch(np.zeros(1), {"time": time}, ("time",))]
+        parts += [_patch(dc, 1024, 8)] * beside
+        spool = dc.spool(parts).concatenate(time=None)
+        return _seen(spool), _seen(spool.chunk(time=1, keep_partial=True))
+
+    held = both(seen).value[0][1]
+    assert [len(data) for data, *_ in held] == [1 + 8 * beside]
 
 
 @pytest.mark.parametrize("rate", RATES)
@@ -210,7 +250,51 @@ def test_segments_between_grids():
     assert both(found).value == [[[k]] for k in range(16)]
 
 
-def test_files_are_read_once(tmp_path):
+def _reads(call):
+    """How often a call of dasrust reads the coordinates of a source."""
+    count = 0
+
+    def note(frame, event, _):
+        nonlocal count
+        count += event == "call" and frame.f_code.co_name == "_select_manager"
+
+    sys.setprofile(note)
+    try:
+        call()
+    finally:
+        sys.setprofile(None)
+    return count
+
+
+@pytest.mark.parametrize(
+    "rate, query, count",
+    [(100, {}, 0), (1024, {}, 1), (100, {"q": (1, 1)}, 1), (1024, {"q": (1, 1)}, 2)],
+)
+def test_reads(rate, query, count, tmp_path):
+    """
+    A chunk reads what the index rounds once, and once more what a selection
+    on another dimension needs; it names both where it says that it read.
+    """
+    distance = np.arange(6.0)
+    coords = {"distance": distance, "q": ("distance", distance // 2 + 1)}
+    time = _patch(dascore, rate).get_coord("time")
+    time = dascore.core.concat_coords(time[:64], time[96:])
+    coords["time"] = time
+    patch = dascore.Patch(np.zeros((160, 6)), coords, ("time", "distance"))
+    patch.io.write(tmp_path / "holed.h5", "DASDAE")
+
+    def chunked(dc):
+        return len(dc.spool(tmp_path).select(**query).chunk(time=32 / rate))
+
+    dascore.spool(tmp_path).update(progress=None)
+    outcome = both(chunked)
+    assert (outcome.value, bool(outcome.warnings)) == (5, bool(query))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert _reads(lambda: chunked(dasrust)) == count
+
+
+def test_files_are_read(tmp_path):
     """
     A chunk reads the coordinate of a file whose steps the index rounds, in
     silence, and a cut leaves alone those that its windows miss.

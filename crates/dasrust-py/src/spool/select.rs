@@ -712,12 +712,14 @@ fn selected<'py>(
             found,
         );
     }
-    let mut flags = requested((_attrs, _coords), &kwargs)?;
-    flags.retain(|x| x != "source_path" && names.flags(x));
-    if !flags.is_empty() {
-        flags.sort();
-        let msg = flags_refused(&py_list(&flags));
-        return Err(dascore(py, "InvalidSpoolQueryError", msg));
+    if names.meta.coords.iter().any(|c| names.flags(&c.name)) {
+        let mut flags = requested((_attrs, _coords), &kwargs)?;
+        flags.retain(|x| x != "source_path" && names.flags(x));
+        if !flags.is_empty() {
+            flags.sort();
+            let msg = flags_refused(&py_list(&flags));
+            return Err(dascore(py, "InvalidSpoolQueryError", msg));
+        }
     }
     let (texts, asked) = (names.texts(py)?.unbind(), spool.clone().unbind());
     // an empty spool states no kind, so any coordinate takes labels

@@ -169,17 +169,19 @@ impl<P, S: Sources> Frames<P, S> {
 
     /// Give each row whose labels along `name` only its source tells the
     /// ends, step and runs it loads with (`_with_runs`): one a selection cut
-    /// where its runs place no label, and one of more runs than the index
-    /// holds. Of the latter only those a selection cut are read for rows taken
-    /// whole.
+    /// where its runs place no label, one of more runs than the index holds,
+    /// and one whose steps it rounds. Of the last two only those a selection
+    /// cut are read for rows taken whole.
     pub fn cut(&mut self, name: &str, taken: Taken) -> Result<(), S::Error> {
         let whole = taken == Taken::Whole;
         let rel = self.over.working.clone();
         let capped = unread_runs(&rel, name).into_iter();
         let capped = capped.filter(|&i| !whole || rel.rows.modified.value(i));
         let mut rows: BTreeMap<usize, Why> = capped.map(|i| (i, Why::Capped)).collect();
-        if taken == Taken::Exact {
-            rows.extend(rounded(&rel, name).into_iter().map(|i| (i, Why::Rounded)));
+        if taken != Taken::Segments {
+            let rounded = rounded(&rel, name).into_iter();
+            let rounded = rounded.filter(|&i| !whole || rel.rows.modified.value(i));
+            rows.extend(rounded.map(|i| (i, Why::Rounded)));
         }
         let planned = self.sources.cut_before(&self.over.index, name)?;
         let at = &self.over.index_rows;

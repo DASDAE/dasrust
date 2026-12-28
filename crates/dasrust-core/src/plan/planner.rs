@@ -1179,7 +1179,7 @@ impl<T: Label> Planner<T> {
             // (no stride where nothing says where a row's samples start)
             on[row] = grids[row]
                 .filter(|_| stride != 0)
-                .map(|g| OnGrid::of(&g, first));
+                .and_then(|g| OnGrid::of(&g, first));
         }
         let members = Members {
             out: plan.m_out.clone(),
@@ -1208,14 +1208,15 @@ pub struct OnGrid {
 }
 
 impl OnGrid {
-    /// A grid, by the least label of the coordinate it counts.
-    pub fn of(grid: &Terms, least: i64) -> OnGrid {
+    /// A grid, by the least label of the coordinate it counts; None for a
+    /// single sample's of no step.
+    pub fn of(grid: &Terms, least: i64) -> Option<OnGrid> {
         let den = i128::from(grid.den);
-        OnGrid {
+        (grid.num != 0).then(|| OnGrid {
             num: i128::from(grid.num),
             den,
             ideal: i128::from(least) * den + i128::from(grid.first_phase()),
-        }
+        })
     }
 
     /// What rows on one lattice share.

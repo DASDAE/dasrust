@@ -181,6 +181,12 @@ pub fn plan(
     )?;
     let data_units = values(rel, "data_units", true);
     let segment = whole_origins(rel, name);
+    for (i, grid) in read.grid.iter_mut().enumerate() {
+        // a row left one segment, or cut from one, counts on that one's
+        if let Origin::Label(_, Some(own)) = segment[i].as_ref().unwrap_or(&args.origins[i]) {
+            *grid = Some(*own);
+        }
+    }
     let grids = joined_grids(rel, &read, (&segment, args.origins), &rows_of);
     for (o, rows) in rows_of.iter().enumerate() {
         let first = rows[0];
@@ -300,16 +306,13 @@ fn joined_grids(
     let on = |i: usize| {
         let (low, ..) = ticks(i)?;
         let origin = segment[i].as_ref().unwrap_or(&origins[i]);
-        let grid = match origin {
-            Origin::Label(_, Some(grid)) => *grid,
-            _ => read.grid[i]?,
-        };
+        let grid = read.grid[i]?;
         let first = match rel.rows.modified.value(i) {
             true => origin.counted(def(i)?).0?,
             false => Bound::Ticks(low),
         };
         match first {
-            Bound::Ticks(first) => Some(OnGrid::of(&grid, first)),
+            Bound::Ticks(first) => OnGrid::of(&grid, first),
             _ => None,
         }
     };

@@ -830,23 +830,11 @@ After a relative range of a directory's files, dascore's contents of `snap_coord
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_reversed_relative_range_of_files`.
 
-### Overlapping patches joined twice are chunked without the overlap
-
-Of patches labelled 0 to 3 and 2 to 5, `select(time=(1, 5))`, two calls of `concatenate(time=None)` and `chunk(time=None)` give the labels 1, 2, 3, 2, 3, 4, 5 in dascore; after one `concatenate` 1 to 5 once each, and without the range 0 to 5. dasrust leaves out what both patches hold in every case.
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_patches_joined_twice`.
-
 ### A relative range of a concatenation reaches the last int64
 
 `concatenate(time=None).select(time=(1, None), relative=True)` of whole numbers that end at the last int64 raises `CoordError` in dascore, and gives the samples in dasrust.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_relative_range_to_the_last_integer`.
-
-### A range of one sample of a selected stretch keeps it
-
-A selection on a second coordinate can leave a stretch of a patch (`select(quality=(1, 1))`). Where the step is no whole number of nanoseconds, as at 300 Hz, dascore counts the stretch's labels from its own first one, but by the rounding of the patch's first, so that some lie a nanosecond off. A range of one sample of the merged stretch (`chunk(time=None).select(time=(t, t))`) is then taken for empty when it is planned again, by `chunk` or `cut`, at every third label. dasrust finds each.
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_one_sample_of_what_a_flag_kept`.
 
 ### Overlapping windows of overlapping windows are cut
 
@@ -854,11 +842,11 @@ Labels at 1024 Hz are half a nanosecond off the ticks they are rounded to, and w
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_overlapping_windows_of_overlapping_windows`.
 
-### Windows of windows of every nth sample can round otherwise
+### A cut of windows of a file with a hole keeps the last sample
 
-A selection on a second coordinate can leave every nth sample of a patch. After it, a range in time and windows, the samples left are counted from the first of them, whose part of a nanosecond dasrust and dascore round otherwise. Where the step is no whole number of nanoseconds, windows cut from those windows can then differ by a nanosecond at their ends, and by the sample there: of 29 labels at 1024 Hz, every third from the second on, `chunk(time=19 / 1024, keep_partial=True).chunk(time=5 / 1024, keep_partial=True)` gives the samples 9 and 12 in one window in dascore, and 9 alone in dasrust. dasrust loses the sample.
+`chunk(time=0.03, keep_partial=True).chunk(time=0.004, keep_partial=True).cut(time=...)` of a directory with one file at 1024 Hz that has a hole can lose the last sample in dascore, though its `get_contents` states it: dascore counts the labels of a window in whole nanoseconds from where it starts, which can be half a nanosecond early. Of the same patch in memory it keeps all, as dasrust does of both.
 
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_windows_of_windows_of_every_third_sample`.
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_cut_of_windows_of_a_file_with_a_hole`.
 
 ### A lone sample between two integer steps is chunked
 

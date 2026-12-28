@@ -99,7 +99,7 @@ pub fn segments(rel: &Relation, name: &str) -> Vec<(usize, Option<Segment>)> {
             continue;
         };
         out.extend(along::segments(col, def, i).map(|(run, (lo, hi))| {
-            let (step, origin) = (run.step.clone(), along::origin(def, run));
+            let (step, origin) = (run.step.clone(), along::origin(run));
             (
                 i,
                 Some(Segment {

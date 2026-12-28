@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use dasrust_core::assemble;
+use dasrust_core::assemble::frames::Taken;
 use dasrust_core::assemble::over::Over;
 use dasrust_core::error::{Error as CoreError, Kind, Result as CoreResult};
 use dasrust_core::plan::along::{Origin, Units};
@@ -54,7 +55,7 @@ pub(crate) fn planned(
     options.checked(dim)?;
     let windows = Windows::of(merge, dim)?;
     let Planning { mut frames, parent } = planning;
-    frames.cut(dim, false)?;
+    frames.cut(dim, Taken::Exact)?;
     // windows cut a row with no step by its labels
     let labels = match windows {
         Some(_) => frames.labels(dim)?,

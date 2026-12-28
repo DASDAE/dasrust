@@ -13,12 +13,13 @@ use super::over::Over;
 use crate::catalog::residual::Residuals;
 use crate::coords::Coord;
 use crate::coords::numeric::NumericCoord;
+use crate::coords::run::Run;
 use crate::error::{Error, Kind, Result as CoreResult};
 use crate::manager::CoordManager;
 use crate::plan::emptied;
 use crate::plan::labels::stepless_rows;
 use crate::plan::unseen::unseen;
-use crate::relation::defs::RunRow;
+use crate::relation::defs::{RunRow, Terms};
 use crate::relation::{Def, Relation, unread_runs};
 use crate::values::Column;
 use crate::values::text::py_repr;
@@ -56,6 +57,29 @@ pub trait Sources {
     fn shares(&self) -> bool;
 }
 
+/// How a plan takes its rows along a dimension.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Taken {
+    /// In one piece.
+    Whole,
+    /// Cut between their segments, as the index states them.
+    Segments,
+    /// Cut so, each segment on its exact grid: those whose steps the index
+    /// rounds are read.
+    Exact,
+}
+
+/// Why a row's coordinate is read.
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    /// The index holds not all its runs.
+    Capped,
+    /// Only its labels tell what a selection keeps.
+    Unseen,
+    /// The index rounds a run's step.
+    Rounded,
+}
+
 /// The rows of a plan, and what was read of their sources.
 pub struct Frames<P, S> {
     pub over: Over<P>,
@@ -86,8 +110,9 @@ impl<P, S: Sources> Frames<P, S> {
         self.over.trimmed(&self.residuals)
     }
 
-    /// Row `i`'s coordinate `name` as it loads, read at most once.
-    fn read(&mut self, i: usize, name: &str) -> Result<Option<Coord>, S::Error> {
+    /// Row `i`'s coordinate `name` as it loads, read at most once, `told`
+    /// where the plan says it read it.
+    fn read(&mut self, i: usize, name: &str, told: bool) -> Result<Option<Coord>, S::Error> {
         let Some(at) = self.over.index_rows[i] else {
             return Ok(None);
         };
@@ -101,7 +126,7 @@ impl<P, S: Sources> Frames<P, S> {
             };
             let found = match self.held.get(&first) {
                 Some(found) => found.clone(),
-                None => self.sources.coords(index, at, name, true)?,
+                None => self.sources.coords(index, at, name, told)?,
             };
             self.held.insert(place.clone(), found);
         }
@@ -133,7 +158,8 @@ impl<P, S: Sources> Frames<P, S> {
         let marked = self.over.working.rows.emptied.clone();
         for (i, name) in emptied::stepless(&self.over.working, &selected) {
             let told = cut && name == planned;
-            if !told && !marked.value(i) && self.read(i, name)?.is_some_and(|c| no_labels(&c)) {
+            if !told && !marked.value(i) && self.read(i, name, true)?.is_some_and(|c| no_labels(&c))
+            {
                 keep[i] = false;
             }
         }
@@ -144,34 +170,34 @@ impl<P, S: Sources> Frames<P, S> {
     /// Give each row whose labels along `name` only its source tells the
     /// ends, step and runs it loads with (`_with_runs`): one a selection cut
     /// where its runs place no label, and one of more runs than the index
-    /// holds. With `whole` rows are planned in one piece, so of the latter
-    /// only those a selection cut are read.
-    pub fn cut(&mut self, name: &str, whole: bool) -> Result<(), S::Error> {
+    /// holds. Of the latter only those a selection cut are read for rows taken
+    /// whole.
+    pub fn cut(&mut self, name: &str, taken: Taken) -> Result<(), S::Error> {
+        let whole = taken == Taken::Whole;
         let rel = self.over.working.clone();
         let capped = unread_runs(&rel, name).into_iter();
         let capped = capped.filter(|&i| !whole || rel.rows.modified.value(i));
-        let mut rows: BTreeMap<usize, bool> = capped.map(|i| (i, false)).collect();
+        let mut rows: BTreeMap<usize, Why> = capped.map(|i| (i, Why::Capped)).collect();
+        if taken == Taken::Exact {
+            rows.extend(rounded(&rel, name).into_iter().map(|i| (i, Why::Rounded)));
+        }
         let planned = self.sources.cut_before(&self.over.index, name)?;
         let at = &self.over.index_rows;
         let before = |i: usize| at[i].is_some_and(|k| planned[k]);
         let cut = unseen(&rel, name, &self.residuals, before);
-        rows.extend(cut.into_iter().map(|i| (i, true)));
+        rows.extend(cut.into_iter().map(|i| (i, Why::Unseen)));
         if rows.is_empty() {
             return Ok(());
         }
         let (mut keep, mut told) = (vec![true; rel.len()], vec![]);
-        for (i, unseen) in rows {
-            let found = match (unseen, self.over.index_rows[i]) {
-                (true, _) => self.read(i, name)?,
-                (false, Some(at)) => {
-                    let found = self.sources.coords(&self.over.index, at, name, false)?;
-                    named(found.as_deref(), name)
-                }
-                (false, None) => None,
-            };
-            match found {
+        for (i, why) in rows {
+            let unseen = why == Why::Unseen;
+            match self.read(i, name, unseen)? {
+                // patches overlap in it, whose segments only the index tells apart
+                Some(Coord::Numeric(coord))
+                    if why == Why::Rounded && !(coord.sorted()? || coord.reverse_sorted()?) => {}
                 Some(coord) if no_labels(&coord) => keep[i] = false,
-                Some(Coord::Numeric(coord)) => told.push((i, coord, unseen)),
+                Some(Coord::Numeric(coord)) => told.push((i, coord, why)),
                 Some(_) => {}
                 None if unseen => return Err(unavailable(name).into()),
                 None => {}
@@ -188,7 +214,7 @@ impl<P, S: Sources> Frames<P, S> {
     pub fn labels(&mut self, name: &str) -> Result<HashMap<usize, Column>, S::Error> {
         let mut out = HashMap::new();
         for i in stepless_rows(&self.over.working, name) {
-            if let Some(Coord::Numeric(coord)) = self.read(i, name)? {
+            if let Some(Coord::Numeric(coord)) = self.read(i, name, true)? {
                 out.insert(i, coord.labels()?.clone());
             }
         }
@@ -207,16 +233,14 @@ impl<P, S: Sources> Frames<P, S> {
     }
 
     /// The planned rows defined along `name` by the coordinates read for
-    /// them, each with whether a selection cut it; a collapse's member none
-    /// cut may be a part of its output, and takes only the runs. A row left
-    /// in one piece is marked trimmed, as its segments are where rows are
-    /// cut into them. A row whose step says it all keeps the exact grid the
-    /// index states, but not beside one read with a grid of its own, as the
-    /// index's may be of closer samples than are left (`with_runs`).
+    /// them, each with why it was; one read for its runs, as a collapse's
+    /// member that no selection cut, may be a part of what was read, and
+    /// takes only those. A row left in one piece is marked trimmed, as its
+    /// segments are where rows are cut into them.
     fn restate(
         &mut self,
         name: &str,
-        told: &[(usize, Arc<NumericCoord>, bool)],
+        told: &[(usize, Arc<NumericCoord>, Why)],
         whole: bool,
     ) -> CoreResult<()> {
         let raw = self.over.raw;
@@ -225,17 +249,11 @@ impl<P, S: Sources> Frames<P, S> {
         let mut modified: Vec<bool> = rel.rows.modified.values().iter().collect();
         for col in rel.coords.iter_mut().filter(|c| &*c.name == name) {
             let (mut parts, mut owned) = (vec![], vec![]);
-            let mut held = vec![];
-            for (i, coord, cut) in told.iter().filter(|t| col.held(t.0)) {
-                held.push((i, loaded(coord, defs.get(col.def.value(*i)))?, cut));
-            }
-            let gridded = held.iter().any(|(_, read, _)| read.terms.is_some());
-            for (i, mut read, cut) in held {
+            for (i, coord, why) in told.iter().filter(|t| col.held(t.0)) {
                 let own = defs.get(col.def.value(*i));
-                if !gridded {
-                    read.terms = own.terms;
-                }
-                let (def, to) = match raw && !cut {
+                let read = loaded(coord, own)?;
+                let runs_only = *why == Why::Rounded || (raw && *why == Why::Capped);
+                let (def, to) = match runs_only {
                     true => {
                         let mut def = own.clone();
                         (def.runs, def.run_count) = (read.runs, read.run_count);
@@ -268,11 +286,29 @@ fn loaded(coord: &NumericCoord, own: &Def) -> CoreResult<Def> {
             min: def.min.clone(),
             max: def.max.clone(),
             step: def.step.clone().filter(|_| def.exact),
+            grid: None,
         });
+    }
+    // (a grid on a coarse time unit floors a finer one)
+    if coord.num_dtype().tick_scale() == Some(1) {
+        for (row, run) in def.runs.iter_mut().zip(coord.runs()) {
+            if let Run::Exact(g) = run {
+                row.grid = Some(Terms::of(g, g.count));
+            }
+        }
     }
     def.terms = def.terms.filter(|t| t.1 > 1);
     def.direction = own.direction;
     Ok(def)
+}
+
+/// The rows of which a run states a step rounded off its spacing.
+fn rounded(rel: &Relation, name: &str) -> Vec<usize> {
+    let of = |i: usize| rel.coords_named(name).find(|c| c.held(i));
+    let runs = |i| of(i).map(|c| &rel.defs.get(c.def.value(i)).runs);
+    (0..rel.len())
+        .filter(|&i| runs(i).is_some_and(|r| r.iter().any(|r| !r.exact())))
+        .collect()
 }
 
 /// What tells apart the coordinates row `i`'s `name` is cut with, of a view
@@ -331,6 +367,7 @@ mod tests {
     use crate::manager::build::of_coords;
     use crate::relation::codec::tests::numeric;
     use crate::relation::defs::Bound;
+    use crate::relation::{CoordCol, Family};
     use crate::values::Store;
 
     /// Sources which tell these labels of every row, or nothing.
@@ -439,7 +476,7 @@ mod tests {
     #[test]
     fn cut_rows_state_the_labels_their_sources_tell() {
         let mut cut = frames(Some(&[2.0, 3.0, 4.0, 7.0]), true);
-        cut.cut("x", false).unwrap();
+        cut.cut("x", Taken::Segments).unwrap();
         let num = |x: f64| Some(Bound::Num(x));
         let rows = stated(&cut.over.working);
         assert_eq!(
@@ -457,9 +494,12 @@ mod tests {
         assert_eq!(cut.sources.asked.len(), 1);
         // none left: the row goes
         let mut empty = frames(Some(&[]), true);
-        empty.cut("x", false).unwrap();
+        empty.cut("x", Taken::Segments).unwrap();
         assert_eq!(empty.over.working.rows.patch_row.values(), &[3]);
-        let told = frames(None, true).cut("x", false).unwrap_err().to_string();
+        let told = frames(None, true)
+            .cut("x", Taken::Segments)
+            .unwrap_err()
+            .to_string();
         assert!(told.contains("Cannot tell which 'x' labels a selection keeps"));
     }
 
@@ -472,19 +512,19 @@ mod tests {
             rel.rows.modified = BooleanArray::from(vec![false, false, modified]);
             frames
         };
-        let asked = |modified: bool, whole: bool| {
+        let asked = |modified: bool, taken: Taken| {
             let mut frames = capped(Some(&[2.0, 5.0]), modified);
-            frames.cut("x", whole).unwrap();
+            frames.cut("x", taken).unwrap();
             let trimmed = frames.over.working.rows.modified.value(2);
             (frames.sources.asked, trimmed)
         };
         // into segments, or in one piece where a selection cut it
-        assert_eq!(asked(false, false), (vec![(2, false)], false));
-        assert_eq!(asked(false, true), (vec![], false));
-        assert_eq!(asked(true, true), (vec![(2, false)], true));
+        assert_eq!(asked(false, Taken::Segments), (vec![(2, false)], false));
+        assert_eq!(asked(false, Taken::Whole), (vec![], false));
+        assert_eq!(asked(true, Taken::Whole), (vec![(2, false)], true));
         // a source which no longer tells leaves it whole
         let mut gone = capped(None, false);
-        gone.cut("x", false).unwrap();
+        gone.cut("x", Taken::Segments).unwrap();
         assert_eq!(gone.over.working.len(), 3);
     }
 
@@ -498,7 +538,7 @@ mod tests {
             }
             let rel = Arc::make_mut(&mut raw.over.working);
             Arc::make_mut(&mut rel.defs).items[2].run_count = Some(70);
-            raw.cut("x", false).unwrap();
+            raw.cut("x", Taken::Segments).unwrap();
             stated(&raw.over.working)
         };
         let num = |x: f64| Some(Bound::Num(x));
@@ -506,5 +546,97 @@ mod tests {
         assert_eq!(rows(false), [whole(0), whole(0), whole(1)]);
         let left = (num(2.0), num(7.0), 1);
         assert_eq!(rows(true), [left.clone(), left, whole(1)]);
+    }
+
+    #[test]
+    fn a_row_of_rounded_steps_is_read_once_in_silence_and_takes_the_grids() {
+        use crate::coords::exact_grid::ExactGrid;
+        use crate::coords::run::Run;
+        use crate::values::{CoordDType, DType, TimeTy};
+
+        /// Samples 0 to 3 and 6 to 9 at three samples in ten ticks, or 2 to 5.
+        struct Split {
+            overlap: bool,
+            asked: Vec<bool>,
+        }
+
+        impl Split {
+            fn coord(&self) -> NumericCoord {
+                let time = DType::Time(TimeTy::ns(false));
+                let then = if self.overlap { 2 } else { 6 };
+                let part = |first| {
+                    let grid = ExactGrid::new(0, 10, 3, 20, 0, 0).unwrap();
+                    Run::Exact(grid.sliced(first, 1, 4).unwrap())
+                };
+                let dtype = Some(CoordDType::native(time.clone()));
+                crate::coords::build::from_runs(vec![part(0), part(then)], dtype, None, None)
+                    .unwrap()
+            }
+        }
+
+        impl Sources for Split {
+            type Error = Error;
+
+            fn coords(
+                &mut self,
+                _: &Relation,
+                _: usize,
+                _: &str,
+                told: bool,
+            ) -> CoreResult<Option<Arc<CoordManager>>> {
+                self.asked.push(told);
+                let held = vec![("x", None, Coord::Numeric(Arc::new(self.coord())))];
+                of_coords(held, &["x"], usize::MAX).map(Arc::new).map(Some)
+            }
+
+            fn at_hand(&mut self, _: &Relation, _: usize) -> CoreResult<Option<Arc<CoordManager>>> {
+                Ok(None)
+            }
+
+            fn cut_before(&self, rel: &Relation, _: &str) -> CoreResult<Vec<bool>> {
+                Ok(vec![false; rel.len()])
+            }
+
+            fn shares(&self) -> bool {
+                false
+            }
+        }
+
+        for (taken, overlap, read, gridded) in [
+            (Taken::Exact, false, vec![false], true),
+            (Taken::Segments, false, vec![], false),
+            (Taken::Whole, false, vec![], false),
+            // the segments of patches that overlap are told by the index alone
+            (Taken::Exact, true, vec![false], false),
+        ] {
+            let source = Split {
+                overlap,
+                asked: vec![],
+            };
+            let def = Def::of_numeric(&source.coord(), usize::MAX).unwrap();
+            assert!(def.runs.iter().all(|r| !r.exact() && r.grid.is_none()));
+            let mut rel = numeric(&[(1, 0, &[("x", 0.0, 9.0, 1.0, 8)])]);
+            let mut defs = crate::relation::defs::Defs::default();
+            let code = defs.code(def);
+            let col = &rel.coords[0];
+            let texts = |a: &arrow_array::StringArray| vec![Some(Arc::from(a.value(0)))];
+            let time = vec![Some(Arc::from("datetime64[ns]"))];
+            let (dims, name) = (texts(&col.dims), col.name.clone());
+            let col = CoordCol::of_defs(name, Family::Time, vec![Some(code)], dims, time, &defs);
+            (rel.coords, rel.defs) = (vec![col], Arc::new(defs));
+            let rel = Arc::new(rel);
+            let none = Residuals::default();
+            let over = presented((rel.clone(), rel), &none, "x", ());
+            let mut frames = Frames::new(over, &none, source);
+            frames.cut("x", taken).unwrap();
+            assert_eq!(frames.sources.asked, read);
+            let rel = &frames.over.working;
+            let runs = &rel.defs.get(rel.coords[0].def.value(0)).runs;
+            let grids: Vec<_> = runs
+                .iter()
+                .map(|r| r.grid.map(|g| (g.num, g.den)))
+                .collect();
+            assert_eq!(grids, vec![gridded.then_some((10, 3)); 2]);
+        }
     }
 }

@@ -906,12 +906,14 @@ mod tests {
                 min: num(3.5),
                 max: num(7.5),
                 step: num(2.0),
+                grid: None,
             },
             RunRow {
                 count: 1,
                 min: num(9.5),
                 max: num(9.5),
                 step: None,
+                grid: None,
             },
         ];
         let text = |s: &str| Some(Bound::Str(s.into()));

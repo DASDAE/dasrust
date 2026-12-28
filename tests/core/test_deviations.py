@@ -880,27 +880,6 @@ class TestPlanAccidents:
         assert ends == [start + ms, start + 4 * ms]
         assert theirs == [start + 2 * ms, start + 4 * ms]
 
-    def test_overlapping_patches_joined_twice(self):
-        """
-        A chunk leaves out what two patches hold twice; dascore's keeps it
-        after a range and two concatenations.
-        """
-
-        def joined(dc, times, ends=(1, 5)):
-            patches = [
-                dc.Patch(np.arange(4) + k, {"time": np.arange(4) + k}, ("time",))
-                for k in (0, 2)
-            ]
-            spool = dc.spool(patches).select(time=ends)
-            for _ in range(times):
-                spool = spool.concatenate(time=None)
-            (patch,) = spool.chunk(time=None)
-            return patch.get_array("time").tolist()
-
-        assert both(joined, 1).value == joined(dasrust, 2) == [1, 2, 3, 4, 5]
-        assert joined(dascore, 2) == [1, 2, 3, 2, 3, 4, 5]
-        assert both(joined, 2, (None, None)).value == list(range(6))
-
     def test_a_relative_range_to_the_last_integer(self):
         """Dascore passes the last int64 where it cuts a concatenation."""
         last = np.iinfo("int64").max
@@ -914,26 +893,6 @@ class TestPlanAccidents:
         assert left(dasrust) == [[last - 2, last - 1, last]]
         with pytest.raises(CoordError):
             left(dascore)
-
-    def test_one_sample_of_what_a_flag_kept(self):
-        """
-        A range of one sample, planned again: dascore counts the stretch's
-        labels from its own first, by the file's fraction of a tick.
-        """
-        start = np.datetime64("2024-01-01", "ns")
-
-        def found(dc):
-            time = dc.get_coord(start=start, step=Fraction(1, 300), shape=(30,))
-            flag = np.arange(30) > 3
-            coords = {"time": time, "flag": ("time", flag * 1)}
-            patch = dc.Patch(np.arange(30), coords=coords, dims=("time",))
-            kept = dc.spool(patch).select(flag=(1, 1)).chunk(time=None)
-            labels = enumerate(time.values[flag], start=4)
-            ranges = {k: kept.select(time=(x, x)) for k, x in labels}
-            return [k for k, one in ranges.items() if len(one.chunk(time=None))]
-
-        assert found(dasrust) == list(range(4, 30))
-        assert found(dascore) == [k for k in range(4, 30) if k % 3]
 
     def test_overlapping_windows_of_overlapping_windows(self):
         """Windows that miss a sample by a nanosecond: dascore refuses."""
@@ -951,22 +910,26 @@ class TestPlanAccidents:
         held = windows(dasrust)
         assert held[:3] == [[0, 1, 2, 3, 4], [3, 4, 5, 6], [4, 5, 6, 8]]
 
-    def test_windows_of_windows_of_every_third_sample(self):
-        """The last sample of a window lies a nanosecond past its end."""
+    def test_a_cut_of_windows_of_a_file_with_a_hole(self, tmp_path):
+        """The last sample of a file dascore counts from a window's start."""
+        start = np.datetime64("2024-01-01", "ns")
+        step = Fraction(1, 1024)
+        whole = dascore.get_coord(start=start, step=step, shape=(21,))
+        time = dascore.core.concat_coords(whole[:8], whole[12:])
+        patch = dascore.Patch(np.arange(17), {"time": time}, ("time",))
+        patch.io.write(tmp_path / "a.h5", "DASDAE")
 
-        def held(dc):
-            k = np.arange(29)
-            start = np.datetime64("2024-01-01", "ns")
-            time = dc.get_coord(start=start, step=Fraction(1, 1024), shape=(29,))
-            coords = {"time": time, "quality": ("time", k % 3)}
-            spool = dc.spool(dc.Patch(k, coords, ("time",))).select(quality=(0, 0))
-            spool = spool.select(time=(start + np.timedelta64(976562, "ns"), None))
-            for count in (19, 5):
-                spool = spool.chunk(time=count / 1024, keep_partial=True)
-            return [p.data.tolist() for p in spool]
+        def held(dc, length):
+            spool = dc.spool(tmp_path).update(progress=None)
+            for size in (0.03, length):
+                spool = spool.chunk(time=size, keep_partial=True)
+            ends = start + np.array([[1500, 21500]]).astype("m8[us]")
+            return [p.data.tolist() for p in spool.cut(time=ends)]
 
-        assert held(dascore) == [[3, 6], [9, 12], [15], [18, 21], [24, 27]]
-        assert held(dasrust) == [[3, 6], [9], [15], [18, 21], [24, 27]]
+        parts = [list(range(2, 8)), list(range(8, 17))]
+        assert both(held, 0.03).value == parts
+        assert held(dasrust, 0.004) == parts
+        assert held(dascore, 0.004) == [parts[0], parts[1][:-1]]
 
     def test_a_lone_integer_beside_two_steps(self):
         """Dascore divides by the step of a lone sample between two steps."""

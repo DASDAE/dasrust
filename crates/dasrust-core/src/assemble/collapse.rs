@@ -3,7 +3,8 @@
 //! dimension's envelope its window, in the units the plan states it in,
 //! restricted to the outputs a view presents and its selections replayed.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::{Array, BooleanArray, Float64Array, Int64Array, StringArray};
@@ -14,8 +15,9 @@ use crate::catalog::view::{Memory, Spec, View};
 use crate::error::Result;
 use crate::plan::along::Origin;
 use crate::plan::output::Member;
-use crate::relation::defs::{Bound, RunRow};
-use crate::relation::{Bounds, Relation};
+use crate::plan::planner::OnGrid;
+use crate::relation::defs::{Bound, Def, RunRow, Terms};
+use crate::relation::{Bounds, Family, Relation};
 
 /// The rows a re-plan of a plan's dimension plans over, and what is known
 /// of each: per row, where its samples count from; whether its envelope is
@@ -56,9 +58,13 @@ pub fn members(plan: &Planned, presented: &Relation, log: &[Selection]) -> Resul
     members.rows.ordinal = Int64Array::from_iter_values(0..members.len() as i64);
     let view = View::new(Arc::new(Memory::of(members)), Spec::default());
     let cands = view.ordered()?;
+    let origin_of = |k: usize| {
+        let own = windows[k].segment.as_ref();
+        own.unwrap_or(&plan.origins[picked[k]])
+    };
     let rel = match log {
         [] => cands.clone(),
-        _ => Arc::new(unclipped((*cands).clone(), log)),
+        _ => Arc::new(replayed(&cands, &plan.dim, origin_of, log)),
     };
     let at: Vec<usize> = (0..rel.len())
         .map(|j| rel.rows.ordinal.value(j) as usize)
@@ -93,6 +99,117 @@ pub fn members(plan: &Planned, presented: &Relation, log: &[Selection]) -> Resul
         restated,
         ranged,
     })
+}
+
+/// The grid of the segment a member was cut from and that segment's ends,
+/// where its source states another grid, or none.
+fn segment_of(own: &Def, origin: &Origin) -> Option<(OnGrid, (i64, i64))> {
+    let Origin::Label(Bound::Ticks(first), Some(grid)) = origin else {
+        return None;
+    };
+    let stated = own.terms.map(|(num, den, _)| (num, den));
+    if stated == Some((grid.num, grid.den)) {
+        return None;
+    }
+    let span = i128::from(grid.count - 1) * i128::from(grid.num).abs();
+    let last = (span + i128::from(grid.first_phase())) / i128::from(grid.den);
+    let last = i64::try_from(i128::from(*first) + last).ok()?;
+    Some((OnGrid::of(grid, *first), (*first, last)))
+}
+
+/// The definition `own` with the labels of one grid in place of its own.
+fn on_grid(own: &Def, grid: Terms, (lo, hi): (i64, i64), step: Option<Bound>) -> Def {
+    Def {
+        len: Some(grid.count),
+        exact: true,
+        min: Some(Bound::Ticks(lo)),
+        max: Some(Bound::Ticks(hi)),
+        step,
+        terms: Some((grid.num, grid.den, grid.phase)),
+        run_count: Some(1),
+        runs: vec![],
+        ..own.clone()
+    }
+}
+
+/// The rows of a collapse with those keeping their source's range on the
+/// segments they were cut from, where these were read: the riders of a
+/// member are described by what its window keeps of its segment
+/// (`_trim_to_member_windows`).
+pub fn on_segments<'a>(
+    rel: &'a Relation,
+    name: &str,
+    origins: &[Origin],
+    ranged: Option<&[bool]>,
+) -> Cow<'a, Relation> {
+    let Some(ranged) = ranged else {
+        return Cow::Borrowed(rel);
+    };
+    let mut out = rel.clone();
+    let defs = Arc::make_mut(&mut out.defs);
+    for col in out.coords.iter_mut().filter(|c| &*c.name == name) {
+        let mut told = vec![];
+        for j in (0..rel.len()).filter(|&j| ranged[j] && rel.rows.modified.value(j) && col.held(j))
+        {
+            let own = rel.defs.get(col.def.value(j));
+            if let Some((grid, (lo, hi))) = segment_of(own, &origins[j]) {
+                let part = grid.part(lo.into(), hi.into());
+                told.push((j, defs.own(on_grid(own, part, (lo, hi), col.step.get(j)))));
+            }
+        }
+        col.recode(&told);
+    }
+    Cow::Owned(out)
+}
+
+/// The members with a view's selections replayed onto them, each on the
+/// grid of its segment where its source states another, or none, as where a
+/// selection thinned it (`_with_segment_grids`).
+fn replayed<'a>(
+    cands: &Relation,
+    name: &str,
+    origin: impl Fn(usize) -> &'a Origin,
+    log: &[Selection],
+) -> Relation {
+    let mut rel = cands.clone();
+    let mut defs = rel.defs.clone();
+    let mut was: HashMap<(Family, i64), u32> = HashMap::new();
+    for col in rel.coords.iter_mut().filter(|c| &*c.name == name) {
+        let mut told = vec![];
+        for j in (0..cands.len()).filter(|&j| col.held(j)) {
+            let own = defs.get(col.def.value(j));
+            let member = cands.rows.ordinal.value(j);
+            let (Some(Bound::Ticks(lo)), Some(Bound::Ticks(hi))) = (col.lo.get(j), col.hi.get(j))
+            else {
+                continue;
+            };
+            let Some((grid, _)) = segment_of(own, origin(member as usize)) else {
+                continue;
+            };
+            let def = on_grid(
+                own,
+                grid.part(lo.into(), hi.into()),
+                (lo, hi),
+                col.step.get(j),
+            );
+            was.insert((col.family, member), col.def.value(j));
+            told.push((j, Arc::make_mut(&mut defs).own(def)));
+        }
+        col.recode(&told);
+    }
+    rel.defs = defs;
+    let mut out = unclipped(rel, log);
+    // a member still loads by its source's labels
+    let from = out.rows.ordinal.values().iter().enumerate();
+    for col in out.coords.iter_mut().filter(|c| &*c.name == name) {
+        let own = |(j, k): (usize, &i64)| {
+            let code = was.get(&(col.family, *k))?;
+            col.held(j).then_some((j, *code))
+        };
+        let told: Vec<(usize, u32)> = from.clone().filter_map(own).collect();
+        col.recode(&told);
+    }
+    out
 }
 
 /// The member rows `rows` (one per member, in member order) with the
@@ -191,7 +308,7 @@ pub fn numbered(rel: &Relation) -> Relation {
 /// The rows listing along `name` the runs they reach of the outputs holding
 /// them, each at its row of `index` (None where it is gone): a re-plan cuts
 /// a member where its output's seams are, a concatenation's segments say, or
-/// a chunk's not at all.
+/// a chunk's not at all, nor one stating a step, which is one segment.
 pub fn with_output_runs(
     mut rel: Relation,
     name: &str,
@@ -209,8 +326,10 @@ pub fn with_output_runs(
             let ends = col.lo.get(j).zip(col.hi.get(j));
             let reached = |r: &&RunRow| ends.as_ref().is_some_and(|(lo, hi)| r.reaches(lo, hi));
             let all = output.map_or(&[][..], |d| &d.runs);
-            let runs: Vec<RunRow> = all.iter().filter(reached).cloned().collect();
-            let run_count = output.and_then(|d| d.run_count);
+            let one = !all.is_empty() && !col.step.is_blank(j);
+            let reached = all.iter().filter(|_| !one).filter(reached);
+            let runs: Vec<RunRow> = reached.cloned().collect();
+            let run_count = output.and_then(|d| d.run_count).filter(|_| !one);
             if own.runs != runs || own.run_count.unwrap_or(1) != run_count.unwrap_or(1) {
                 let mut def = own.clone();
                 (def.runs, def.run_count) = (runs, run_count);

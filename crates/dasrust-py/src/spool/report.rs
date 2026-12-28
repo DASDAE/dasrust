@@ -2,6 +2,7 @@
 //! dascore's frames, each column built once in the dtype dascore's frames
 //! give it.
 
+use dasrust_core::assemble::frames::Taken;
 use dasrust_core::assemble::over;
 use dasrust_core::error::Result as PlanResult;
 use dasrust_core::plan::along::Units;
@@ -252,7 +253,7 @@ fn run<'py>(
     let told = |name: &str| enveloped(py, s.get(), name).map_err(host);
     frames.unemptied(dim, true, told).raised(py)?;
     frames.beside(dim).raised(py)?;
-    frames.cut(dim, false).raised(py)?;
+    frames.cut(dim, Taken::Segments).raised(py)?;
     frames.sources.warn()?;
     let over = frames.over;
     let (kinds, sampling) = config_kinds(py)?;

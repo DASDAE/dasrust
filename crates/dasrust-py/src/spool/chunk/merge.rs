@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use dasrust_core::assemble;
+use dasrust_core::assemble::frames::Taken;
 use dasrust_core::catalog::residual::Residuals;
 use dasrust_core::catalog::view::{Memory, Spec, View};
 use dasrust_core::plan::output::Conflict;
@@ -163,12 +164,13 @@ pub fn spool_concatenate<'py>(
     let group = group_of(group.as_ref())?;
     let conflict_kind = Conflict::named(&conflict.extract::<String>()?);
     let mut frames = over(py, &s, &name)?;
-    frames.cut(&name, true).raised(py)?;
+    frames.cut(&name, Taken::Whole).raised(py)?;
     frames.sources.warn()?;
     let stale = frames.stale();
     let over = frames.over;
     let args = concat::Args {
         index: (&over.index, &over.index_rows),
+        origins: &over.origins,
         name: &name,
         count,
         conflict: conflict_kind,

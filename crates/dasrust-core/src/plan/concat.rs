@@ -8,13 +8,14 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 
-use super::along::{self, Units};
+use super::along::{self, Origin, Units};
 use super::cells::{Key, ngroup, values};
 use super::framing;
 use super::output::{Conflict, Member, Mode, Output, Plan};
+use super::planner::{Members, OnGrid, carry_grids};
 use super::police;
 use crate::error::{Category, Error, Result, Warning, escape};
-use crate::relation::defs::{Bound, RunRow};
+use crate::relation::defs::{Bound, RunRow, Terms};
 use crate::relation::{Family, Relation};
 use crate::values::text::py_repr;
 
@@ -29,6 +30,8 @@ pub struct Args<'a> {
     /// The relation listing the runs of each row's coordinates, and its
     /// row there: an output keeps its members' whatever a selection left.
     pub index: (&'a Relation, &'a [Option<usize>]),
+    /// Per row: where its samples count from.
+    pub origins: &'a [Origin],
 }
 
 /// Refuse a new dimension whose envelope columns attrs already name on a
@@ -177,6 +180,8 @@ pub fn plan(
         args.conflict,
     )?;
     let data_units = values(rel, "data_units", true);
+    let segment = whole_origins(rel, name);
+    let grids = joined_grids(rel, &read, (&segment, args.origins), &rows_of);
     for (o, rows) in rows_of.iter().enumerate() {
         let first = rows[0];
         let dims = rel
@@ -194,11 +199,27 @@ pub fn plan(
         } else {
             None
         };
+        let grid = match &grids {
+            Some(grids) => {
+                // rounded steps cannot tell whether patches follow in turn
+                if rows
+                    .iter()
+                    .any(|&i| read.grid[i].is_some_and(|g| g.den > 1))
+                {
+                    let stated = read.env[first].and_then(|e| e.ticks?.2);
+                    step = grids[o].and(stated).map(Bound::Ticks);
+                }
+                grids[o]
+            }
+            None => None,
+        };
         if new_dim {
             (lo, hi, step) = (None, None, None);
         }
         let dtype = data_dtype(rel, rows, args.conflict, &data_units);
-        let runs = if has_envelope && !new_dim {
+        // (one segment on whole ticks has no others)
+        let one = matches!(step, Some(Bound::Ticks(_)));
+        let runs = if has_envelope && !new_dim && !one {
             segments(args.index, &read, rows, host)?
         } else {
             vec![]
@@ -217,7 +238,10 @@ pub fn plan(
             }
             _ => None,
         };
-        let members = rows.iter().map(|&i| member(rel, &read, o as i64, i));
+        let members = rows.iter().map(|&i| Member {
+            segment: segment[i].clone(),
+            ..member(rel, &read, o as i64, i)
+        });
         out.members.extend(members);
         out.outputs.push(Output {
             id: o as i64,
@@ -229,7 +253,7 @@ pub fn plan(
             lo,
             hi,
             step,
-            grid: None,
+            grid,
             float: None,
             stretch: None,
             dtype,
@@ -243,6 +267,70 @@ pub fn plan(
         });
     }
     Ok(out)
+}
+
+/// Where each row's samples count from, where its coordinate was read or
+/// lists runs (`along::whole_origin`).
+fn whole_origins(rel: &Relation, name: &str) -> Vec<Option<Origin>> {
+    let of = |i| {
+        let col = rel.coords_named(name).find(|c| c.held(i))?;
+        along::whole_origin(rel.defs.get(col.def.value(i)))
+    };
+    (0..rel.len()).map(of).collect()
+}
+
+/// The exact grid of each output whose rows follow in turn on one, where
+/// any row states a fractional one; None where none does.
+fn joined_grids(
+    rel: &Relation,
+    read: &along::Read,
+    (segment, origins): (&[Option<Origin>], &[Origin]),
+    rows_of: &[Vec<usize>],
+) -> Option<Vec<Option<Terms>>> {
+    let time = matches!(read.family, Some(Family::Time | Family::Dur));
+    let fractional = |g: &Option<Terms>| g.is_some_and(|g| g.den > 1);
+    if !time || !read.grid.iter().any(fractional) {
+        return None;
+    }
+    let def = |i: usize| {
+        let col = rel.coords_named(&read.name).find(|c| c.held(i))?;
+        Some(rel.defs.get(col.def.value(i)))
+    };
+    let ticks = |i: usize| read.env[i].and_then(|e| e.ticks);
+    let on = |i: usize| {
+        let (low, ..) = ticks(i)?;
+        let origin = segment[i].as_ref().unwrap_or(&origins[i]);
+        let grid = match origin {
+            Origin::Label(_, Some(grid)) => *grid,
+            _ => read.grid[i]?,
+        };
+        let first = match rel.rows.modified.value(i) {
+            true => origin.counted(def(i)?).0?,
+            false => Bound::Ticks(low),
+        };
+        match first {
+            Bound::Ticks(first) => Some(OnGrid::of(&grid, first)),
+            _ => None,
+        }
+    };
+    let rows: Vec<Option<OnGrid>> = (0..rel.len()).map(on).collect();
+    let mut members = Members::default();
+    let (mut starts, mut stops) = (vec![], vec![]);
+    for (o, held) in rows_of.iter().enumerate() {
+        let ends = |i: &usize| ticks(*i).map_or((0, 0), |(lo, hi, _)| (lo.into(), hi.into()));
+        let stated = held.iter().filter(|&&i| ticks(i).is_some()).map(ends);
+        starts.push(stated.clone().map(|e| e.0).min().unwrap_or(0));
+        stops.push(stated.map(|e| e.1).max().unwrap_or(0));
+        for i in held {
+            let (lo, hi) = ends(i);
+            members.out.push(o as i64);
+            members.row.push(*i);
+            members.lo.push(lo);
+            members.hi.push(hi);
+        }
+    }
+    let ids: Vec<i64> = (0..rows_of.len() as i64).collect();
+    Some(carry_grids(&rows, &members, &ids, &starts, &stops))
 }
 
 /// The partition of each present row: `chunk`'s, by kind, dims and the
@@ -648,6 +736,7 @@ fn segments(
             min: Some(low),
             max: Some(high),
             step: Some(step),
+            grid: None,
         });
     }
     Ok(if out.len() < 2 { vec![] } else { out })
@@ -670,6 +759,7 @@ fn converted(run: &RunRow, from: &str, to: &str, units: &mut dyn Units) -> Resul
         min: Some(Bound::Num(x[0])),
         max: Some(Bound::Num(x[1])),
         step,
+        grid: None,
     })
 }
 

@@ -616,14 +616,8 @@ fn judge_as<T: Label>(
         .iter()
         .map(|&k| items[k].env.ticks.and_then(|t| t.2))
         .collect();
-    let lattice = along::lattice::<T>(
-        read,
-        &positions,
-        &low,
-        (&cell_steps, &stated),
-        &known,
-        &firsts,
-    );
+    let grids: Vec<_> = sub.iter().map(|&k| items[k].grid).collect();
+    let lattice = along::lattice::<T>(&grids, &low, (&cell_steps, &stated), &known, &firsts);
     let patch_row: Vec<i64> = vec![0; m];
     let narrow: Vec<bool> = positions
         .iter()

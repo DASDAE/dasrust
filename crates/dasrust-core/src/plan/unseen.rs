@@ -94,6 +94,7 @@ mod tests {
             min: Some(Bound::Ticks(min)),
             max: Some(Bound::Ticks(max)),
             step: step.map(Bound::Ticks),
+            grid: None,
         }
     }
 

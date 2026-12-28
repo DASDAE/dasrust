@@ -1138,6 +1138,7 @@ mod tests {
                 min: Some(Bound::Num(lo)),
                 max: Some(Bound::Num(hi)),
                 step: Some(Bound::Num(1.0)),
+                grid: None,
             })
             .to_vec();
         Relation {
@@ -1228,6 +1229,7 @@ mod tests {
                 min: num(r.0),
                 max: num(r.1),
                 step: num(step),
+                grid: None,
             });
             Def {
                 key: format!("sum:x{step}{runs:?}").into(),
@@ -1415,13 +1417,13 @@ mod tests {
         let x = |lo, hi| vec![select("x", range(lo, hi), false, false)];
         assert!(may(rows([0, 1, 2]), x(0.2, 0.8)));
         assert!(!may(rows([0, 1, 2]), x(0.5, 4.5)));
-        // a sample range is no value range
-        let samples = select("x", Sel::Samples(Some(1), Some(2)), true, false);
         // with no step only ranges that do not meet do
         let nan = f64::NAN;
         let odd = || numeric(&[(1, 0, &[("x", 0.0, 4.0, nan, 5)])]);
         assert!(!may(odd(), x(1.0, 1.0)));
         assert!(may(odd(), [x(1.0, 1.0), x(2.0, 2.0)].concat()));
+        // a sample range is no value range
+        let samples = select("x", Sel::Samples(Some(1), Some(2)), true, false);
         assert!(!may(rows([0, 1, 2]), vec![samples]));
         // ranges on a dimension and a coordinate riding it trim each other
         let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5), ("y", 0.0, 4.0, 1.0, 5)])]);

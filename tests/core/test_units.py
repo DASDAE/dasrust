@@ -447,6 +447,19 @@ class TestEquality:
 
     UNITS = (None, "m", "ft", "100 cm", "meter", "degC", "m*s", "s*m")
 
+    def test_transpose(self):
+        """The dimensions' order counts, where the data are alike too."""
+
+        def compared(dc):
+            coords = {"x": np.arange(3.0), "y": np.arange(3.0)}
+            one = dc.Patch(np.ones((3, 3)), coords, ("x", "y"))
+            two = one.transpose()
+            metas = [dc.PatchMeta(coords=p.coords, dtype=p.dtype) for p in (one, two)]
+            same = [one == two, one.equals(two), one.equals(two, close=True)]
+            return [*same, metas[0] == metas[1], one == two.transpose()]
+
+        assert both(compared).value == [False, False, False, False, True]
+
     @pytest.mark.parametrize("first", UNITS)
     @pytest.mark.parametrize("second", UNITS)
     def test_units_of_labels(self, first, second):

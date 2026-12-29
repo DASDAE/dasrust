@@ -28,7 +28,7 @@ use super::call::Call;
 use super::interpolate::numbers;
 use super::rate::{even, fractional};
 use super::spectrum::{
-    SPECTRUM, complexes, forward, halved, scaled_by, steps, transformed_dims, unheld,
+    SPECTRUM, complexes, forward, halved, inverted, scaled_by, steps, transformed_dims, unheld,
 };
 use super::units::pints;
 use super::window::{held, stride, window};
@@ -219,7 +219,11 @@ impl Patch {
         fits(Some(nfft), &format!("The {nfft} samples of a transform"))?;
         let labels = held.coord(&source(&dim))?.clone();
         let restored = unstacked(held, &dim, labels.clone())?;
-        let bins = held.coord(&ft_dim)?.labels()?.f64_values().into_owned();
+        let freqs = held.coord(&ft_dim)?;
+        // in kHz, say, by now
+        let factor = inverted(freqs.units(), labels.units());
+        let bins = freqs.labels()?.f64_values().into_owned();
+        let bins: Vec<f64> = bins.iter().map(|f| f * factor).collect();
         let step = steps(&restored, std::slice::from_ref(&dim))?[0].as_f64();
         let step = match bins.get(1) {
             Some(apart) => scaled_by(restored.coord(&dim)?, step, *apart, nfft)?,
@@ -242,12 +246,16 @@ impl Patch {
             step: step.abs(),
             cycles: windows::frequencies(nfft, step).1,
         };
+        // close, as labels rounded to single precision are; even too, as one
+        // bin of many left out is as close (`np.allclose`)
         let first = (1..=op.cycles.len()).contains(&bins.len())
+            && freqs.numeric().is_some_and(|f| f.evenly_sampled())
             && (bins.iter().zip(&op.cycles))
-                .all(|(f, c)| (f * step - c).abs() < 1e-6 / nfft as f64);
+                .all(|(f, c)| (f * step - c).abs() <= 1e-8 + 1e-5 * (f * step).abs());
         if !first {
             return Err(uncut(
-                "has other frequencies than the first of those stft gave",
+                "has other frequencies than the first of those stft gave, or states another \
+                 unit than they are in",
             ));
         }
         let starts = held.coord(&format!("_tile_index_{dim}"))?;
@@ -274,7 +282,7 @@ impl Patch {
         let private: Vec<&str> = private.iter().map(String::as_str).collect();
         attrs = attrs.without(&private);
         attrs = attrs.restated("data_type", kind.unwrap_or_else(|| "".into()));
-        let call = Call::new("istft", "2.3");
+        let call = Call::new("istft", "2.4");
         self.processed(&attrs, restored, &call, made, move |data| {
             blended(data, &op, &places, &order)
         })

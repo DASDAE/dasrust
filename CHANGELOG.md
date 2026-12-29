@@ -141,6 +141,8 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - A pickled spool knows the names of the attrs and coordinates of the spool it was selected from, so one that a selection left empty can still be sorted and selected from, as in DASCore (DASDAE/dascore#2058).
 - Fixed: a plan over a pickled spool goes by the spool's selections, as without the pickle and as in DASCore. Windows cut from windows after a range and a pickle, `spool.chunk(time=4, keep_partial=True).select(time=(start, None))` say, began where the first window did, not at the start of the range.
 - Fixed: a range of a filled spool whose labels are in no step, `spool.fill_gaps(...).select(time=...)`, loads. It raised `ValueError: not enough values to unpack`, as in DASCore before DASDAE/dascore#2070.
+- `==` and `equals` of patches and of their metadata are False for a patch and its transpose, also where the data are alike, as in DASCore after 1.0.0b1 (DASDAE/dascore#2059).
+- Fixed: `Patch.istft` inverts windows whose frequencies were converted to another unit, such as kHz, or have none, as in DASCore after 1.0.0b1 (DASDAE/dascore#2059). It refused them.
 
 ### Rust API
 
@@ -242,6 +244,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - The `data_id` of a selection is another than before. A selection by a label, a pattern, or a list of these has the one that DASCore gives after 1.0.0b1 for the same list (DASDAE/dascore#1950); one by an array has that of the array in the narrowest type that holds its texts, which in Python keeps its own type, and which a spool there reads as a list.
 - `Spool::select` refuses a range of numbers on a coordinate that every patch holds as text, as the Python package does. It gave an empty spool.
 - miniSEED patches have no attribute `sample_rate`, and `write_mseed` states the rate of a patch's labels, whatever attr names another: 99.998 Hz for a recorder of 100 Hz whose clock loses 20 parts in a million.
+- Fixed: `istft` inverts windows whose frequencies were converted to another unit, such as kHz, have none, or were rounded to single precision, as in DASCore after 1.0.0b1 (DASDAE/dascore#2059). It refused them.
 - `same_coords` tells labels in different units apart, and units from none, as in DASCore after 1.0.0b1 (DASDAE/dascore#2053).
 - Joined spectra keep what `dft` noted of their samples where all members hold it alike, so their inverse has the samples' data type back, as in DASCore after 1.0.0b1 (DASDAE/dascore#2052).
 - Fixed: `whiten` takes a band over just two frequency steps, which the rounding of floats could refuse; `istft` refuses windows with no frequency left; and `idft` finds the step of a spectrum an earlier DASCore made where its frequencies were converted to kHz or another named unit, though not to one with a number, as `1000 Hz`.

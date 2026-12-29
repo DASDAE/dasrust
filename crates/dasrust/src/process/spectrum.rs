@@ -534,7 +534,7 @@ pub(super) fn scaled_by(coord: &Coord, step: f64, apart: f64, size: usize) -> Re
 
 /// What frequencies in `units` are multiplied by to be in one over those of
 /// their samples: 1 where either has none, or the core leaves them to pint.
-fn inverted(units: Option<&Arc<str>>, samples: Option<&Arc<str>>) -> f64 {
+pub(super) fn inverted(units: Option<&Arc<str>>, samples: Option<&Arc<str>>) -> f64 {
     let to = samples.and_then(|units| units::frequency(units));
     match units::factors(units.map(|units| &**units), to.as_deref()) {
         Some(Some([first, _, last])) => first.float() * last.float(),

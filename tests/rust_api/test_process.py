@@ -3258,6 +3258,44 @@ class TestAsDascore:
         held = magnitudes.new(data=magnitudes.data.astype("complex128"))
         _same_transform(got, held.istft().data)
 
+    @pytest.mark.parametrize("rate", [100, 1024, 48_000])
+    @pytest.mark.parametrize("unit", ["kHz", "1/minute", None])
+    @pytest.mark.parametrize("single", [False, True])
+    def test_windows_in_other_units(self, rate, unit, single):
+        """Frequencies converted, without a unit, or rounded to single
+        precision are inverted as they were.
+        """
+        patch, _ = self._sampled(rate)
+        windows = patch.stft(time=3000, samples=True)
+        change = windows.convert_units if unit else windows.set_units
+        windows = change(ft_time=unit)
+        if single:
+            labels = windows.get_array("ft_time").astype("float32")
+            windows = windows.update_coords(ft_time=labels).set_units(ft_time=unit)
+        for back in (RUST.istft(windows)["data"], np.asarray(windows.istft().data)):
+            _same_transform(back, np.asarray(patch.data))
+
+    @pytest.mark.parametrize("why", ["shifted", "uneven", "a label", "one", "unit"])
+    def test_windows_of_other_frequencies(self, why):
+        """Are refused, as by dascore, however near the labels are."""
+        n = 2**18 if why == "one" else 8
+        patch = dasrust.Patch(np.ones(n), {"t": np.arange(n)}, ("t",)).set_units(t="s")
+        windows = patch.stft(t=n, samples=True)
+        freqs = np.array(windows.get_array("ft_t"))
+        if why == "unit":
+            windows = windows.set_units(ft_t="kHz")
+        elif why == "one":
+            left = np.delete(np.arange(n // 2 + 1), -2)
+            windows = windows.select(ft_t=left, samples=True)
+        else:
+            freqs += 0.05 if why == "shifted" else 0
+            freqs[2] = {"uneven": 0.265, "a label": np.nan}.get(why, freqs[2])
+            windows = windows.update_coords(ft_t=freqs).set_units(ft_t="Hz")
+        rust, python = _both(_called("istft"), windows)
+        assert isinstance(python.error, CoordError)
+        assert isinstance(rust.error, CoordError)
+        assert "other frequencies" in str(rust.error)
+
     def test_windows_of_no_frequency(self):
         """Are refused, as by dascore."""
         none = NOISE.stft(time=8, samples=True).select(ft_time=(0, 0), samples=True)

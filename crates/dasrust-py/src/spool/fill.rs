@@ -239,11 +239,18 @@ pub fn load<'py>(
         Some(patch) => patch,
         None => assembled(py, planned, output, !one, (keep.as_deref(), learned))?,
     };
-    // members read whole that hold every sample of the grid leave no cell to
-    // fill, which whole numbers could not hold
+    // NaN is no whole number, so members of these that hold every sample of
+    // the grid are cut to it, and leave no cell to fill
     let mut patch = patch;
+    let value = planned.merge_py(py)?.as_any().get_item("fill_value")?;
+    let kind: String = patch
+        .getattr("data")?
+        .getattr("dtype")?
+        .getattr("kind")?
+        .extract()?;
+    let refused = "biu".contains(&kind) && value.ne(&value)?;
     let held = patch.call_method1("get_coord", (dim,))?;
-    if !one && !grid.is_none() && held.getattr("evenly_sampled")?.is_truthy()? {
+    if refused && !one && !grid.is_none() && held.getattr("evenly_sampled")?.is_truthy()? {
         let ends = PyDict::new(py);
         ends.set_item(dim, (grid.call_method0("min")?, grid.call_method0("max")?))?;
         let cut = patch.call_method("select", (), Some(&ends))?;

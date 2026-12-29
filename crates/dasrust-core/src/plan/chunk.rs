@@ -295,9 +295,16 @@ fn plan_as<T: Label>(
         .collect();
     let grids: Vec<_> = items.iter().map(|x| x.grid).collect();
     let lattice = along::lattice::<T>(&grids, &low, (&steps, &stated), &known, &firsts);
+    // a plan's row may state another dtype than the labels read for it have,
+    // which a fill counts from one end to the other
+    let read_in = |i: usize| {
+        let col = rel.coords_named(&read.name).find(|c| c.held(i))?;
+        let own = rel.defs.get(col.def.value(i)).dtype.as_deref();
+        own.filter(|_| args.fill && read.from[i].is_none())
+    };
     let narrow: Vec<bool> = positions
         .iter()
-        .map(|&i| read.coord_dtype[i].as_deref() == Some("float32"))
+        .map(|&i| [read.coord_dtype[i].as_deref(), read_in(i)].contains(&Some("float32")))
         .collect();
     let patch_row: Vec<i64> = positions
         .iter()

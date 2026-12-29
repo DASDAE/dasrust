@@ -115,3 +115,18 @@ def test_a_relative_range_of_joined_labels(last, splits, reverse, dtype):
             assert np.allclose(patch.get_array("x"), patch.data * 0.1, atol=2e-6)
         if not splits:
             _assert_labels(part, 0.1)
+
+
+@pytest.mark.parametrize("ends", [(1, None), (0, -1)])
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+def test_a_fill_keeps_every_sample_of_windows_cut_by_position(dtype, ends):
+    """The labels read for a row are known to the width they are stored in."""
+    parts = np.split(np.arange(61), [15])
+    joined = dasrust.spool(
+        [_patch(dasrust, x, 1e-5, 2, dtype) for x in parts]
+    ).concatenate(x=None)
+    part = joined.select(x=(1, None), samples=True)
+    part = part.chunk(x=4e-5, keep_partial=True).select(x=ends, samples=True)
+    want = [x for p in part for x in p.data.tolist()]
+    data = np.concatenate([p.data for p in part.fill_gaps(x=None, fill_value=-1)])
+    assert data[data >= 0].tolist() == want

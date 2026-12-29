@@ -797,13 +797,16 @@ fn selected<'py>(
             if kinds.contains(&"str") {
                 without.push(Family::Str);
             }
-            if by_duration(&v)? {
-                if names.one_kind(&name) == Some("num") {
-                    no_durations(&v, false)?;
-                }
-                without.push(Family::Num);
+            let numbers: &[Family] = match by_duration(&v)? {
+                true => &[Family::Num],
+                false => &[],
+            };
+            if !numbers.is_empty() && names.one_kind(&name) == Some("num") {
+                no_durations(&v, false)?;
             }
-            let units = relative_units(py, &names, &name, &v, &without)?;
+            without.extend(numbers);
+            // text states no units, and so refuses none
+            let units = relative_units(py, &names, &name, &v, numbers)?;
             spec.preds.push(Pred::Coord(CoordPred {
                 name: Arc::from(name.as_str()),
                 test: CoordTest::Exists { without, units },

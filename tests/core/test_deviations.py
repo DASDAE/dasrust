@@ -671,6 +671,28 @@ class TestPlanAccidents:
         both(lambda dc: [p.data for p in planned(dc)])
         both(lambda dc: planned(dc).get_contents())
 
+    @pytest.mark.parametrize("part", ["samples", "range"])
+    @pytest.mark.parametrize("step", [10, 10**9 / 1024])
+    def test_a_part_of_a_fill_of_no_gap(self, step, part):
+        """Dascore converts the fill value to whole numbers, though none is filled."""
+
+        def filled(dc, *numbers):
+            made = [
+                dc.Patch(x, {"x": np.floor(x * step).astype("i8")}, ("x",))
+                for x in numbers
+            ]
+            spool = dc.spool(made).fill_gaps(x=None)
+            if part == "samples":
+                return spool.select(x=(1, None), samples=True)
+            return spool.select(x=(step / 2, None))
+
+        with pytest.raises(dascore.exceptions.ParameterError, match="with nan"):
+            list(filled(dascore, np.arange(4)))
+        assert [p.data.tolist() for p in filled(dasrust, np.arange(4))] == [[1, 2, 3]]
+        for dc in (dascore, dasrust):
+            with pytest.raises(dascore.exceptions.ParameterError, match="with nan"):
+                list(filled(dc, np.arange(4), np.arange(6, 9)))
+
     @pytest.mark.parametrize("verb", ["cut", "select"])
     def test_windows_after_positions_of_a_fill(self, verb):
         """Eight of ten filled samples: windows of all leave dascore six."""

@@ -750,6 +750,12 @@ A selection by samples of a filled spool, and then windows, loses samples in das
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_windows_after_positions_of_a_fill`.
 
+### A part of a fill with nothing to fill keeps whole numbers
+
+Samples or a range selected from a filled spool of whole-number data raise "Cannot fill data of dtype int64 with nan" in dascore where the patch had no gap: `spool.fill_gaps(x=None).select(x=(1, None), samples=True)` of samples 0 to 3. The fill value is converted though no sample takes it. dasrust gives samples 1 to 3. Both raise where a gap would be filled.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_a_part_of_a_fill_of_no_gap`.
+
 ### A cut keeps a sample whose single-precision label is rounded
 
 Labels of 0.35 times whole numbers, held as float32 in two patches that share a sample, are joined by dascore's `chunk` with every sample, but its `cut(x=[[1.2, 4.4]])` splits the piece where they meet and leaves out the sample at 2.8. dasrust gives one piece of nine samples, as both do for float64 and for a selection of the joined patch.

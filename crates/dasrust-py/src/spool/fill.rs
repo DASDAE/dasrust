@@ -239,6 +239,18 @@ pub fn load<'py>(
         Some(patch) => patch,
         None => assembled(py, planned, output, !one, (keep.as_deref(), learned))?,
     };
+    // members read whole that hold every sample of the grid leave no cell to
+    // fill, which whole numbers could not hold
+    let mut patch = patch;
+    let held = patch.call_method1("get_coord", (dim,))?;
+    if !one && !grid.is_none() && held.getattr("evenly_sampled")?.is_truthy()? {
+        let ends = PyDict::new(py);
+        ends.set_item(dim, (grid.call_method0("min")?, grid.call_method0("max")?))?;
+        let cut = patch.call_method("select", (), Some(&ends))?;
+        if cut.call_method1("get_coord", (dim,))?.len()? == grid.len()? {
+            patch = cut;
+        }
+    }
     // fill_on_grid owns the lazy policy; only dasrust arrays need numpy views.
     let dasrust = patch
         .getattr("data")?

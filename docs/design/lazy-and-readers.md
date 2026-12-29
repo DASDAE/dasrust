@@ -134,7 +134,7 @@ For the engine `LazyArray`, a computing kernel receives `patch.data`, a plain re
 
 - A native job that meets something the kernel does not map (an unknown filter, a window past the stored extent, another dtype) declines that member alone, which is then read by dascore's reader inside the same fill.
 - An I/O error raises `OSError` from the fill.
-- Each stored source carries the `(mtime_ns, size)` its metadata were read under. The fill stats each distinct file once. If the stat changed (a miniSEED file under the kernel's keys may grow), a spool row's member falls back as dascore's `_sources_unchanged` does for index-fed merges. A patch whose own metadata came from that file raises `PatchError` saying the file changed after the patch was read from it and should be read again. This is a deviation (decisions).
+- Each stored source carries the `(mtime_ns, size)` its metadata were read under. The fill stats each distinct file once. If the stat changed (a miniSEED file under the kernel's keys may grow), the patch, of that file alone or joined of several, raises `PatchError` saying the file changed after the patch was read from it and should be read again. This is a deviation (decisions).
 
 ### 4.3 Why it is fast
 
@@ -322,7 +322,7 @@ Every case runs through `boundary.both` (dascore vs dasrust) and, for native for
 - Results byte-identical with 1 and N threads, and gzip and shuffle chunks inflated on the pool equal to the crate's read.
 - Strided memory sources fill as numpy copies them.
 - A Python thread makes progress during a 1 GB fill (GIL released).
-- A file changed after metadata were read (stat check and fallback).
+- A file changed after metadata were read (stat check and refusal).
 - A declined window read by dascore inside a native fill.
 
 **Patch integration**

@@ -66,7 +66,7 @@ impl RowIndex for Directory {
                     chunk_rows: r.get::<_, Option<i64>>(10).ok().flatten().unwrap_or(0),
                 });
                 let stat = match (r.get::<_, Option<i64>>(4)?, r.get::<_, Option<i64>>(5)?) {
-                    (Some(mtime_ns), Some(size)) if layout.is_some() => Some(Stat {
+                    (Some(mtime_ns), Some(size)) => Some(Stat {
                         mtime_ns,
                         size: size as u64,
                     }),

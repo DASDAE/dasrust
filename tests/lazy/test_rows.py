@@ -17,7 +17,7 @@ from dascore.extensions import LazyBackend, Recipe, reading_onto
 from dascore.warnings import DASCoreWarning
 
 import dasrust
-from boundary import assert_same, both, run
+from boundary import both
 from dasrust.lazy.array import LazyArray
 
 STEP = np.timedelta64(10, "ms")
@@ -162,10 +162,10 @@ class TestRowsChanged:
         dasrust.spool(folder).update(progress=None)
         assert np.array_equal(patch.data, _expected())
 
-    def test_a_file_rewritten_alike_reads_its_new_data(self, tmp_path):
+    def test_a_file_rewritten_alike_is_refused(self, tmp_path):
         """
-        Rewritten after the merge was made, the index not updated: the new
-        samples, as dascore reads them when it reads lazily.
+        Rewritten after the merge was made, the index not updated: dascore's
+        lazy merge reads the new samples under the old labels.
         """
 
         def rewritten(dc):
@@ -182,4 +182,6 @@ class TestRowsChanged:
             os.utime(path, ns=(later, later))
             return np.asarray(patch.data)
 
-        assert_same(run(rewritten, dascore), run(rewritten, dasrust), provenance=False)
+        assert not np.array_equal(rewritten(dascore), _expected())
+        with pytest.raises(PatchError, match="changed after the patch was read"):
+            rewritten(dasrust)

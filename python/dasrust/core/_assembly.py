@@ -36,13 +36,13 @@ def _aligned(patches, dim):
     return aligned, dims
 
 
-def _order(patches, dim, reverse):
-    minima = []
-    for patch in patches:
-        coord = patch.get_coord(dim)
-        reverse |= bool(coord.reverse_sorted)
-        minima.append(coord.min())
-    return sorted(range(len(patches)), key=minima.__getitem__, reverse=reverse)
+def _order(patches, dim, down):
+    """The order the members' labels are joined in, and whether that runs down."""
+    coords = [patch.get_coord(dim) for patch in patches]
+    # one label states no direction, whichever way its file's ran
+    if running := [coord for coord in coords if len(coord) > 1]:
+        down = any(coord.reverse_sorted for coord in running)
+    return sorted(range(len(coords)), key=lambda k: coords[k].min(), reverse=down), down
 
 
 def _offsets(patches, order, axis):
@@ -58,10 +58,13 @@ def prepare_merge(dim, patches, streamed, down):
     aligned, dims = _aligned(patches, dim)
     axis = dims.index(dim)
     _refuse_mixed([p._data for p in aligned], "Merging patches")
-    order = _order(aligned, dim, down)
+    order, down = _order(aligned, dim, down)
     data = yield _engine.assembly_join, ([aligned[k] for k in order], axis, streamed)
-    # labels go as the data does, whatever order the plan had them in
+    # labels go as the data does; one alone that runs up would turn a falling join
     coords = [aligned[k].coords for k in order]
+    for k, coord in enumerate(coords):
+        if len(coord.coord_map[dim]) == 1:
+            coords[k] = coord.sort(dim, reverse=down)[0]
     attrs = [p.attrs for p in aligned]
     yield SimpleNamespace(
         first=patches[0],

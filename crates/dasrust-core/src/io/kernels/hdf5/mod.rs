@@ -123,7 +123,7 @@ mod tests {
     use super::*;
     use crate::io::kernels::{Failure, Natives, kernel};
     use crate::lazy::fill::Readers;
-    use crate::lazy::source::{OnChange, Stored, stat_of};
+    use crate::lazy::source::{Stored, stat_of};
     use crate::values::DType;
 
     #[test]
@@ -159,7 +159,6 @@ mod tests {
             dtype: dtype_of(&data).unwrap(),
             layout: None,
             stat: Some(file.stat),
-            on_change: OnChange::Refuse,
             plain: None,
         };
         for formats in [
@@ -219,7 +218,6 @@ mod tests {
                 chunk_rows: 3,
             }),
             stat: stat_of(&path),
-            on_change: OnChange::Refuse,
             plain: None,
         };
         let natives = Natives::new(vec![("PRODML".into(), "2.1".into())]);
@@ -269,7 +267,6 @@ mod tests {
             dtype: CoordDType { dtype, big_endian },
             layout: None,
             stat: None,
-            on_change: OnChange::Refuse,
             plain: Some(crate::lazy::source::Plain {
                 layout: Layout {
                     offsets: vec![10],

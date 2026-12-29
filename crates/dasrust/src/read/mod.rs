@@ -17,7 +17,7 @@ use dasrust_core::io::file::File;
 use dasrust_core::io::kernels::found::{self, Constant, Ctx, NameSet, Named, Snap, Warned};
 use dasrust_core::io::kernels::{self, Files, Kernel};
 use dasrust_core::lazy::recipe::Recipe;
-use dasrust_core::lazy::source::{OnChange, Source, Stat, Stored};
+use dasrust_core::lazy::source::{Source, Stat, Stored};
 use dasrust_core::units::{self};
 use dasrust_core::values::ids::read::{Ids, Origin, SnapNames, read_operation, stamp};
 use dasrust_core::values::tolerance::MAX_SHIFT;
@@ -473,7 +473,6 @@ pub(crate) fn array(
         dtype: dtype_named(dtype)?,
         layout: None,
         stat: Some(stat),
-        on_change: OnChange::Refuse,
         plain: None,
     })
 }

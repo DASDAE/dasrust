@@ -8,7 +8,7 @@ use dasrust_core::error::Error;
 use dasrust_core::lazy::block::Block;
 use dasrust_core::lazy::jobs::Read;
 use dasrust_core::lazy::recipe::Recipe;
-use dasrust_core::lazy::source::{Constant, Layout, OnChange, Source, Stat, Stored};
+use dasrust_core::lazy::source::{Constant, Layout, Source, Stat, Stored};
 use dasrust_core::values::CoordDType;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
@@ -183,7 +183,6 @@ pub(super) fn recipe_of(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
                 dtype,
                 layout,
                 stat,
-                on_change: OnChange::Refuse,
                 plain: None,
             })
         });
@@ -278,7 +277,6 @@ pub(super) fn source_recipe(data: &Bound<'_, PyAny>) -> PyResult<Option<Recipe>>
         plain: None,
         layout,
         stat,
-        on_change: OnChange::Refuse,
     };
     let starts = windows.iter().map(|w| w.0).collect();
     Ok(Some(Recipe::of_source(

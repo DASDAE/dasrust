@@ -17,7 +17,7 @@ use super::coalesce::coalesce;
 use super::jobs::{self, Native, Piece, RUN_BYTES, Task, for_rows};
 use super::output;
 use super::recipe::Recipe;
-use super::source::{OnChange, Source, Stat, Stored, changed, grown, stat_from};
+use super::source::{Source, Stat, Stored, changed, grown, stat_from};
 use super::validate::validate;
 use crate::error::{Error, Kind};
 use crate::kernels::dense::{Dense, advise_huge};
@@ -368,7 +368,7 @@ fn check_stats(block: &Block) -> Result<(), Error> {
         let Source::Stored(stored) = block.source_of(m) else {
             continue;
         };
-        let Some(stat) = stored.stat.filter(|_| stored.on_change == OnChange::Refuse) else {
+        let Some(stat) = stored.stat else {
             continue;
         };
         let measured = seen

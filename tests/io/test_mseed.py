@@ -1149,6 +1149,18 @@ class TestRecordings:
         grown = held(half + parts[0] + parts[1] + rest)
         assert len(two) == len(grown) == 3 and two.items() <= grown.items()
 
+    def test_a_joined_file_that_grew(self, tmp_path):
+        """A patch joined of files reads its samples where one grew since."""
+        later = station("A", count=100, start=START + ms(9000))
+        for num in range(2):
+            raw = station("A", count=100, seed=num, start=START + ms(1000 * num))
+            write(tmp_path / f"{num}.mseed", raw)
+        spool = dasrust.spool(tmp_path).update(progress=None)
+        expected = np.concatenate([patch.data for patch in spool], axis=1)
+        (whole,) = spool.chunk(time=None)
+        write(tmp_path / "1.mseed", raw + later)
+        np.testing.assert_array_equal(whole.data, expected)
+
     @pytest.mark.parametrize(
         "encodings", ["steim2 float32 steim1", "float32 float64", "steim2 text"]
     )

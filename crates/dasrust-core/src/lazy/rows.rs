@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use super::columns::{Coded, Ints};
-use super::source::{Layout, OnChange, Stat, Stored};
+use super::source::{Layout, Stat, Stored};
 use crate::error::{Error, Kind, Result};
 use crate::values::CoordDType;
 
@@ -55,8 +55,7 @@ impl std::fmt::Debug for Rows {
 impl Rows {
     /// The stored arrays of sources `codes`, each `samples[i]` samples of
     /// `ndim` dimensions, as their rows state them now: refused where a row
-    /// is gone or no longer holds such an array. A file is read as it is
-    /// now, as the index's other members are. Their origin ids are read
+    /// is gone or no longer holds such an array. Their origin ids are read
     /// where `ids`.
     pub fn stored(
         &self,
@@ -93,7 +92,6 @@ impl Rows {
                 dtype: self.dtype.get(code).clone(),
                 layout: found.layout,
                 stat: found.stat,
-                on_change: OnChange::Reread,
                 plain: None,
             });
         }

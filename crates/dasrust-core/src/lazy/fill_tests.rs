@@ -12,7 +12,7 @@ use super::cases::{Case, Dense, MapHost, Rng, case, dt, evaluate, memory, step, 
 use super::fill::{Dest, Host, Place, Readers, Strided, fill, prepare};
 use super::jobs::{RUN_BYTES, Task};
 use super::recipe::Recipe;
-use super::source::{Layout, Memory, OnChange, Source, Stat, Stored};
+use super::source::{Layout, Memory, Source, Stat, Stored};
 use super::validate::validate;
 use crate::error::{Error, Kind};
 use crate::values::{CoordDType, DType, IntTy};
@@ -301,15 +301,14 @@ fn coalescing_reads_abutting_windows_once() {
 }
 
 #[test]
-fn a_changed_file_refuses_a_patch_and_rereads_a_row() {
+fn a_changed_file_is_refused() {
     let dir = std::env::temp_dir().join(format!("dasrust-lazy-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("changed.bin");
     std::fs::write(&path, b"one").unwrap();
     let path_text = path.to_str().unwrap().to_string();
-    let recipe_for = |on_change| {
+    let recipe = {
         let mut source = stored(&path_text);
-        source.on_change = on_change;
         source.stat = Some(Stat {
             mtime_ns: 0,
             size: 3,
@@ -334,7 +333,7 @@ fn a_changed_file_refuses_a_patch_and_rereads_a_row() {
     let mut host = MapHost::default();
     host.arrays
         .insert(path_text.clone(), Dense::build(vec![2], |i| i[0]));
-    match filled(&recipe_for(OnChange::Refuse), &mut host) {
+    match filled(&recipe, &mut host) {
         Err(e) => {
             assert_eq!(e.kind, Kind::Patch);
             assert!(e.message().contains("changed after the patch was read"));
@@ -342,9 +341,6 @@ fn a_changed_file_refuses_a_patch_and_rereads_a_row() {
         other => panic!("expected a refusal, got {:?}", other.map(|d| d.values)),
     }
     assert_eq!(host.reads, 0);
-    let read = filled(&recipe_for(OnChange::Reread), &mut host).unwrap();
-    assert_eq!(read.values, vec![0, 1]);
-    assert_eq!(host.reads, 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

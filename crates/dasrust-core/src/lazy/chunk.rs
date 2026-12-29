@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use super::block::{Block, Member};
 use super::columns::{Coded, Ints, Texts};
 use super::rows::Rows;
-use super::source::{Layout, OnChange, Plain, Source, Stat, Stored};
+use super::source::{Layout, Plain, Source, Stat, Stored};
 use crate::error::Result;
 use crate::values::CoordDType;
 
@@ -111,7 +111,6 @@ pub struct Stores {
     pub dtype: Coded<CoordDType>,
     pub layouts: Option<Layouts>,
     pub stats: Option<Stats>,
-    pub on_change: Coded<OnChange>,
     /// The rows the engine found plain, by row, in order.
     pub plain: Vec<(usize, Plain)>,
 }
@@ -130,7 +129,6 @@ impl Stores {
             dtype: Coded::of(rows.iter().map(|s| s.dtype.clone())),
             layouts: Layouts::of(rows.iter().map(|s| s.layout.as_ref())),
             stats: Stats::of(rows.iter().map(|s| s.stat)),
-            on_change: Coded::of(rows.iter().map(|s| s.on_change)),
             plain: rows
                 .iter()
                 .enumerate()
@@ -158,7 +156,6 @@ impl Stores {
             dtype: self.dtype.get(r).clone(),
             layout: self.layouts.as_ref().and_then(|l| l.get(r)),
             stat: self.stats.as_ref().and_then(|s| s.get(r)),
-            on_change: *self.on_change.get(r),
             plain,
         }
     }
@@ -181,7 +178,6 @@ impl Stores {
                     + s.size.heap_bytes()
                     + s.stated.as_ref().map_or(0, Ints::heap_bytes)
             })
-            + self.on_change.heap_bytes()
             + self.plain.capacity() * size_of::<(usize, Plain)>()
     }
 }
@@ -470,7 +466,6 @@ mod tests {
                         size: 10 * i as u64,
                     }),
                 };
-                row.on_change = [OnChange::Refuse, OnChange::Reread][i % 2];
                 row.plain = (i == 7).then(|| Plain {
                     layout: Layout {
                         offsets: vec![64],
@@ -491,13 +486,8 @@ mod tests {
         let stores = Stores::of(&rows.iter().collect::<Vec<_>>());
         for (r, row) in rows.iter().enumerate() {
             let back = stores.get(r, true);
-            let same = (
-                &back.path,
-                &back.key,
-                &back.layout,
-                back.stat,
-                back.on_change,
-            ) == (&row.path, &row.key, &row.layout, row.stat, row.on_change);
+            let same = (&back.path, &back.key, &back.layout, back.stat)
+                == (&row.path, &row.key, &row.layout, row.stat);
             assert!(same && back.plain == row.plain, "row {r}: {back:?}");
         }
         // the bytes held count at least every row's offsets and plain entry

@@ -28,7 +28,7 @@ use dasrust_core::lazy::laid::Laid;
 use dasrust_core::values::ids::{blake, read::derive};
 
 use dasrust_core::lazy::rows::Rows;
-use dasrust_core::lazy::source::{Layout, OnChange, Stat, Stored, grown, stat_of};
+use dasrust_core::lazy::source::{Layout, Stat, Stored, grown, stat_of};
 use dasrust_core::manager::CoordManager;
 use dasrust_core::plan::output::{Member, Mode};
 use dasrust_core::relation::defs::Bound as Edge;
@@ -717,9 +717,10 @@ fn row_attrs<'py>(
 /// only their rows of it (`index_rows`), read when the array is filled, and
 /// those of several, their rows' columns; or where a member holds text,
 /// which the engine does not hold lazily, the array dascore's recipe reads
-/// now (`Recipe.load`). A lazy member reads its file as it is when filled,
-/// as dascore's merge does. None where a member's axes differ from the
-/// first's, a source changed, or a file did not hold what its row states.
+/// now (`Recipe.load`). A lazy member whose file is another when filled is
+/// refused, its labels being of the one measured. None where a member's axes
+/// differ from the first's, a source changed, or a file did not hold what its
+/// row states.
 fn data<'py>(
     py: Python<'py>,
     (dirs, index_rows): (&[Arc<Directory>], &[i64]),
@@ -789,12 +790,11 @@ fn data<'py>(
             key: Arc::from(text(&r.source_patch_key, i).unwrap_or("")),
             origin_id: Arc::from(held(ids, i).unwrap_or("")),
             dtype,
-            stat: layout.as_ref().map(|_| Stat {
+            stat: Some(Stat {
                 mtime_ns,
                 size: size as u64,
             }),
             layout,
-            on_change: OnChange::Reread,
             plain: None,
         };
         sources.push(source);

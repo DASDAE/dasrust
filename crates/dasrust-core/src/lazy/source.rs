@@ -113,16 +113,6 @@ pub struct Plain {
     pub identity: Identity,
 }
 
-/// What a fill does when a stored source's file is not what its metadata
-/// were read from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OnChange {
-    /// A patch's own source: the patch no longer describes the file.
-    Refuse,
-    /// A spool row's member: the reader reads the file as it is now.
-    Reread,
-}
-
 /// Byte offsets of the stored array's rows, `chunk_rows` rows at each.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
@@ -141,7 +131,6 @@ pub struct Stored {
     pub dtype: CoordDType,
     pub layout: Option<Layout>,
     pub stat: Option<Stat>,
-    pub on_change: OnChange,
     /// The rows the engine found where the source states no layout; never
     /// shown to dascore.
     pub plain: Option<Plain>,

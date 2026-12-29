@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::block::{Block, Member, NEW_AXIS};
 use super::recipe::Recipe;
-use super::source::{Constant, Memory, OnChange, Source, Stored};
+use super::source::{Constant, Memory, Source, Stored};
 use crate::values::{CoordDType, DType, Num};
 
 /// SplitMix64: seeded, so every failure names its case.
@@ -172,7 +172,6 @@ pub fn stored(path: &str) -> Stored {
         dtype: dt("<i8"),
         layout: None,
         stat: None,
-        on_change: OnChange::Refuse,
         plain: None,
     }
 }

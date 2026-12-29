@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use dasrust_core::io::detect::steps::{Found, walk};
 use dasrust_core::io::h5::File;
 use dasrust_core::lazy::recipe::Recipe;
-use dasrust_core::lazy::source::{OnChange, Source, Stored};
+use dasrust_core::lazy::source::{Source, Stored};
 use dasrust_core::pool::locked;
 use dasrust_core::values::CoordDType;
 use pyo3::prelude::*;
@@ -244,7 +244,6 @@ impl Loader {
                 dtype: dtype.clone(),
                 layout: None,
                 stat: Some(self.file.stat),
-                on_change: OnChange::Refuse,
                 plain: None,
             };
             let recipe = Recipe::of_source(

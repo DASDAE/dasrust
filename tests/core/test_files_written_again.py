@@ -4,6 +4,7 @@ import pickle
 
 import numpy as np
 import pytest
+from dascore.exceptions import PatchError
 
 import dasrust
 
@@ -111,3 +112,73 @@ class TestFilesWrittenAgain:
         _write(folder, 1, [11])
         _write(folder, 2, [10])
         assert _seconds(spool)[-1] == [10.0, 11.0]
+
+    @pytest.mark.parametrize("units", [None, "m"])
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_one_sample_of_a_turned_file(self, tmp_path, units, nested):
+        """A window's one sample of a falling file turns no other round."""
+
+        def write(num, labels):
+            path = tmp_path / f"{num}.h5"
+            path.unlink(missing_ok=True)
+            x = dasrust.get_coord(values=np.array(labels, float), units=units)
+            data = np.array([labels, labels], float)
+            coords = {"y": [0.0, 1.0], "x": x, "rider": ("x", data[0])}
+            dasrust.write(dasrust.Patch(data, coords, ("y", "x")), path, "dasdae")
+
+        for num in range(2):
+            write(num, np.arange(4) + 4 * num)
+        spool = dasrust.spool(tmp_path).update()
+        spool = (spool.chunk(y=1) if nested else spool).chunk(x=5)
+        write(1, [7, 6, 5, 4])
+        for patch in spool:
+            assert patch.get_array("x").tolist() == [0.0, 1.0, 2.0, 3.0, 4.0]
+            assert patch.get_array("rider").tolist() == [0.0, 1.0, 2.0, 3.0, 4.0]
+            for row in np.moveaxis(patch.data, patch.get_axis("x"), -1):
+                assert row.tolist() == [0.0, 1.0, 2.0, 3.0, 4.0]
+
+    def test_files_turned_under_a_falling_plan(self, folder):
+        """Falling files written again as rising ones are joined rising."""
+        for num in range(3):
+            _write(folder, num, np.arange(10)[::-1] + 10 * num)
+        spool = dasrust.spool(folder).update().chunk(distance=1).chunk(time=None)
+        for num in range(3):
+            _write(folder, num, np.arange(10) + 10 * num)
+        assert _seconds(spool) == [list(range(30))]
+
+
+class TestPatchesMadeBefore:
+    """A patch made before its file is written again reads no other's samples."""
+
+    @staticmethod
+    def _write(folder, num, x):
+        """A file of samples that are their labels, no coordinate along them."""
+        path = folder / f"{num}.h5"
+        path.unlink(missing_ok=True)
+        x = np.asarray(x, float)
+        dasrust.write(dasrust.Patch(x, {"x": x}, ("x",)), path, "dasdae")
+
+    @pytest.fixture()
+    def spool(self, tmp_path):
+        """Three files of four labels each."""
+        for num in range(3):
+            self._write(tmp_path, num, np.arange(4) + 4 * num)
+        return dasrust.spool(tmp_path).update()
+
+    @pytest.mark.parametrize("labels", [[7, 6, 5, 4], [24, 25, 26, 27], None])
+    @pytest.mark.parametrize("window", [None, 5])
+    def test_refused(self, tmp_path, spool, labels, window):
+        """The data are refused where the file is another, or gone."""
+        first, *_ = spool.chunk(x=window)
+        if labels is None:
+            (tmp_path / "1.h5").unlink()
+        else:
+            self._write(tmp_path, 1, labels)
+        with pytest.raises(PatchError, match="the patch was read from it"):
+            np.asarray(first.data)
+
+    def test_other_files_read(self, tmp_path, spool):
+        """A window that reads none of the file is read."""
+        first, *_ = spool.chunk(x=4)
+        self._write(tmp_path, 1, [7, 6, 5, 4])
+        assert np.asarray(first.data).tolist() == [0.0, 1.0, 2.0, 3.0]

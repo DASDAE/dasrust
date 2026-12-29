@@ -239,33 +239,27 @@ pub fn plan(
 }
 
 /// Each piece's slice of its row's exact grid on `name`, where the row says
-/// where its samples start (`_carry_grids`); only times state one.
+/// where its samples start (`_carry_grids`); only times and whole numbers
+/// state one.
 fn sliced_grids(
     rel: &Relation,
     (name, origins): (&str, &[Origin]),
     members: &[Member],
 ) -> Vec<Option<Terms>> {
-    let ticks = |(lo, hi): (Bound, Bound)| match (lo, hi) {
-        (Bound::Ticks(a), Bound::Ticks(b)) => Some((a as i128, b as i128)),
-        _ => None,
-    };
     let on = |(k, origin): (usize, &Origin)| {
         let col = rel.coords_named(name).find(|c| c.held(k))?;
         let counted = match rel.rows.modified.value(k) {
             true => origin.counted(rel.defs.get(col.def.value(k))),
             false => (col.lo.get(k), col.grid(k)),
         };
-        match counted {
-            (Some(Bound::Ticks(least)), Some(grid)) => OnGrid::of(&grid, least),
-            _ => None,
-        }
+        OnGrid::of(&counted.1?, counted.0?.whole()?)
     };
     let rows: Vec<Option<OnGrid>> = origins.iter().enumerate().map(on).collect();
     // each piece is its one member's output
     let on: Vec<(usize, (i128, i128))> = members
         .iter()
         .enumerate()
-        .filter_map(|(k, m)| Some((k, ticks((m.lo.clone(), m.hi.clone()))?)))
+        .filter_map(|(k, m)| Some((k, (m.lo.whole()?.into(), m.hi.whole()?.into()))))
         .collect();
     let picked = Members {
         out: on.iter().map(|&(k, _)| members[k].output).collect(),

@@ -87,3 +87,26 @@ class TestWholeNumberGrids:
             one = spool.select(x=(label, label))
             assert _held(one.fill_gaps(x=None)) == [([number], [label])]
             assert _held(one.chunk(x=None)) == [([number], [label])]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("rounded", ROUNDED)
+@pytest.mark.parametrize("window", [None, WINDOW])
+def test_a_cut_keeps_the_labels(rounded, reverse, window):
+    """A cut's labels are its samples', and those a cut of times has."""
+    numbers = np.arange(16)[:: -1 if reverse else 1]
+    labels = ROUNDED[rounded](numbers)
+    ends = int(np.sort(labels)[1]), int(np.sort(labels)[13])
+    found = []
+    for kind in ("int64", "datetime64[ns]"):
+        spool = _spool(dasrust, numbers, labels.astype(kind))
+        if window is not None:
+            length = np.timedelta64(window, "ns") if kind != "int64" else window
+            spool = spool.chunk(x=length, keep_partial=True)
+        ((data, x),) = _held(spool.cut(x=[tuple(np.array(ends).astype(kind))]))
+        found.append((data, x))
+        inside = labels[(labels >= ends[0]) & (labels <= ends[1])]
+        # windows of labels rounded to the nearest start up to half a tick off
+        exact = window is None or rounded == "down"
+        assert np.abs(np.array(x) - inside).max() <= (0 if exact else 2)
+    assert found[0] == found[1]

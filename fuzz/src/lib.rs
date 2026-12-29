@@ -16,7 +16,7 @@ use dasrust_core::io::kernels::found::{Constant, Ctx, NameSet, Named, Snap};
 use dasrust_core::io::kernels::hdf5::dasdae;
 use dasrust_core::io::kernels::{self, Kernel, Natives};
 use dasrust_core::lazy::fill::Readers;
-use dasrust_core::lazy::source::{OnChange, Stored};
+use dasrust_core::lazy::source::Stored;
 use dasrust_core::manager::CoordManager;
 use dasrust_core::values::CoordDType;
 use dasrust_core::values::{DType, Opaque};
@@ -233,7 +233,6 @@ fn read_patch(
             dtype: dtype.clone(),
             layout: Some(layout.clone()),
             stat: Some(file.stat),
-            on_change: OnChange::Refuse,
             plain: None,
         };
         let natives = Natives::new(vec![(format.to_uppercase(), version.to_string())]);

@@ -1,6 +1,6 @@
 //! Several relations as one (`PatchCatalog.union`): the rows of each in
 //! their order, coordinate and attr columns unified by name and kind, the
-//! defs tables merged by key with each part's codes remapped, the side
+//! defs tables merged with each part's codes remapped, the side
 //! tables beside the rows they serve. The same patch keeps one entry, at
 //! its first place: two records of a source of one revision merge patch by
 //! patch, the later one's metadata winning, and a later revision replaces
@@ -150,7 +150,7 @@ pub fn union(parts: &[Part<'_>], host: &mut dyn Host) -> Result<(Relation, Vec<O
         emptied: pick_bool(|r| &r.emptied),
         attrs_complete: pick_bool(|r| &r.attrs_complete),
     };
-    // definitions by key, each part's codes remapped
+    // definitions of equal labels once, each part's codes remapped
     let mut defs = Defs::default();
     let remap: Vec<Vec<u32>> = parts
         .iter()

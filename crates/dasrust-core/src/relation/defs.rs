@@ -244,7 +244,8 @@ impl Def {
 /// What stands in a key between a source's labels and those left of them.
 const CUT: &str = " cut to ";
 
-/// The definitions, with their codes by key.
+/// The definitions, with the code of the last of each key. A key that names
+/// no labels says nothing of the runs: definitions of one may tell others.
 #[derive(Clone, Debug, Default)]
 pub struct Defs {
     pub items: Vec<Def>,
@@ -252,9 +253,12 @@ pub struct Defs {
 }
 
 impl Defs {
-    /// The code of a definition, adding it where new.
+    /// The code of a definition, adding it where the last of its key is of
+    /// other labels: where the key does not name them, any that differs.
     pub fn code(&mut self, def: Def) -> u32 {
-        if let Some(&code) = self.codes.get(&def.key) {
+        if let Some(&code) = self.codes.get(&def.key)
+            && (def.data_id().is_some() || *self.get(code) == def)
+        {
             return code;
         }
         let code = self.items.len() as u32;
@@ -411,6 +415,36 @@ mod of_coords {
 mod tests {
     use super::*;
     use crate::relation::codec::tests::numeric;
+
+    #[test]
+    fn definitions_are_shared_only_where_their_labels_are() {
+        let rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5)])]);
+        let def = rel.defs.get(0).clone();
+        let holed = |count| {
+            let run = |count, first: f64| RunRow {
+                count,
+                min: Some(Bound::Num(first)),
+                max: Some(Bound::Num(first + count as f64 - 1.0)),
+                step: Some(Bound::Num(1.0)),
+                grid: None,
+            };
+            Def {
+                run_count: Some(2),
+                runs: vec![run(count, 0.0), run(4 - count, count as f64 + 1.0)],
+                ..def.clone()
+            }
+        };
+        let mut defs = Defs::default();
+        let codes = [holed(1), holed(1), holed(2), def.clone(), def.clone()].map(|d| defs.code(d));
+        assert_eq!(codes, [0, 0, 1, 2, 2]);
+        assert_eq!(defs.items, [holed(1), holed(2), def.clone()]);
+        // a key of labels: the first tells them, however it does
+        let named = |def| Def {
+            key: "fp:labels".into(),
+            ..def
+        };
+        assert_eq!([named(holed(1)), named(def)].map(|d| defs.code(d)), [3, 3]);
+    }
 
     #[test]
     fn bounds_of_two_families_do_not_compare() {

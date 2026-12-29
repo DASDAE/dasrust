@@ -468,8 +468,7 @@ pub fn decode(bytes: &[u8]) -> Result<Relation, Malformed> {
         });
     }
     let mut defs = Defs::default();
-    let stated = r.len()?;
-    for _ in 0..stated {
+    for _ in 0..r.len()? {
         let key = Arc::from(r.str()?);
         let family = family_of(r.u8()?)?;
         let dtype = r.opt_str()?;
@@ -507,7 +506,7 @@ pub fn decode(bytes: &[u8]) -> Result<Relation, Malformed> {
                 grid: None,
             });
         }
-        defs.code(Def {
+        defs.own(Def {
             key,
             family,
             dtype,
@@ -538,7 +537,7 @@ pub fn decode(bytes: &[u8]) -> Result<Relation, Malformed> {
             },
         );
     }
-    if !r.0.is_empty() || defs.items.len() != stated {
+    if !r.0.is_empty() {
         return Err(Malformed);
     }
     let rel = Relation {

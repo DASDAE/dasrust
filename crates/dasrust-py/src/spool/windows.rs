@@ -346,7 +346,7 @@ pub(super) fn layer(
         ),
         &plan,
         &name,
-        &stale,
+        (&stale, &stale),
         kept,
         &token(),
         conflict,

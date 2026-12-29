@@ -194,8 +194,8 @@ pub struct Parents<'a> {
 impl Parents<'_> {
     /// A definition an output states off the plan's dimension, given the
     /// runs its members' coordinate holds in their parent: an output of
-    /// one parent row, one whose coordinate kept its identity, or one whose
-    /// members all hold the same runs, as read, holds the first's.
+    /// one parent row, or one whose coordinate kept its identity, holds
+    /// the first's runs.
     fn carried(
         &self,
         def: Def,
@@ -204,25 +204,18 @@ impl Parents<'_> {
         plan_dim: &str,
         ids: &[Option<usize>],
     ) -> Def {
+        let several = ids.len() > 1 && !def.key.starts_with("fp:");
         let Some(Some(first)) = ids.first() else {
             return def;
         };
-        if dims.split(',').any(|d| d == plan_dim) {
+        if several || dims.split(',').any(|d| d == plan_dim) {
             return def;
         }
-        let held = |i: usize| {
-            let column = self.rel.coords_named(name).find(|c| c.held(i))?;
-            Some(self.rel.defs.get(column.def.value(i)))
-        };
-        let Some(parent) = held(*first) else {
+        let held = self.rel.coords_named(name).find(|c| c.held(*first));
+        let Some(parent) = held.map(|c| self.rel.defs.get(c.def.value(*first))) else {
             return def;
         };
-        let alike = |id: &Option<usize>| {
-            id.and_then(held)
-                .is_some_and(|other| !other.runs.is_empty() && other.runs == parent.runs)
-        };
         if parent.run_count.unwrap_or(1) < 2
-            || !(def.key.starts_with("fp:") || ids[1..].iter().all(alike))
             || (parent.family, &parent.units) != (def.family, &def.units)
         {
             return def;
@@ -600,12 +593,13 @@ pub struct Row<'a> {
 /// length alone, one without values by the identity its members share; its
 /// other dimensions and attrs carried from its partition's first row. A
 /// concatenation's rider whose step passes an i64 is refused, as dascore's
-/// plan refuses it.
+/// plan refuses it. `trimmed` names the dimensions selections or the plan
+/// trim, `unnamed` those the rows still identify by what they held before.
 pub fn outputs(
     (rel, parents): (&Relation, &Parents<'_>),
     plan: &Plan,
     name: &str,
-    trimmed: &HashSet<String>,
+    (trimmed, unnamed): (&HashSet<String>, &HashSet<String>),
     ranged: Option<&[bool]>,
     token: &str,
     conflict: Conflict,
@@ -675,6 +669,7 @@ pub fn outputs(
         data_units: data_units.filter(|u| u.iter().any(Option::is_some)),
         parents,
         placed: plan.placed(&members),
+        unnamed,
     };
     match restate(rel, &plan.policed, &rows, name, trimmed, token, joined) {
         (out, None) => Ok(out),
@@ -763,6 +758,8 @@ struct Joined<'a> {
     parents: &'a Parents<'a>,
     /// How each output's samples lie on its grid.
     placed: Vec<Placed>,
+    /// The dimensions whose rows identify them as they were before a trim.
+    unnamed: &'a HashSet<String>,
 }
 
 /// Output rows as a relation: the planned dimension's definitions given,
@@ -851,6 +848,8 @@ fn restate(
                 dim
             };
             let stale = cdims.split(',').any(|d| trimmed.contains(d));
+            // the ends of labels don't tell them apart, so what does is kept
+            let told = c.only_labels(i) && !joined.unnamed.contains(dim);
             if !shown.contains(&c.family) {
                 let units = c.units.is_valid(i).then(|| Arc::from(c.units.value(i)));
                 if let Some(bare) = Stated::bare((!stale).then(|| def.key.clone()), units) {
@@ -873,9 +872,9 @@ fn restate(
                 lo: keep("_min").then(|| c.lo.get(i)).flatten(),
                 hi: keep("_max").then(|| c.hi.get(i)).flatten(),
                 step: keep("_step").then(|| c.step.get(i)).flatten(),
-                key: (!stale).then(|| def.key.clone()),
+                key: (!stale || told).then(|| def.identity()),
                 grid: exact(rel, column, i, stale),
-                float: def.float.zip(def.len),
+                float: def.float.zip(def.len).filter(|_| !c.step.is_blank(i)),
             };
             if stated.lo.is_none() && stated.hi.is_none() {
                 // no values stated: its identity alone, where it has one
@@ -1060,7 +1059,7 @@ mod tests {
             (&rel, &parents),
             &plan,
             "time",
-            &none,
+            (&none, &none),
             None,
             "t",
             Conflict::Raise,
@@ -1223,7 +1222,6 @@ mod tests {
             let mut rel = numeric(&[
                 (1, 0, &[("y", 0.0, 1.0, 1.0, 2)]),
                 (2, 0, &[("y", 0.0, 1.0, 1.0, 2)]),
-                (3, 0, &[("y", 0.0, 1.0, 1.0, 2)]),
             ]);
             let runs: Vec<_> = (0..count)
                 .map(|i| RunRow {
@@ -1244,27 +1242,22 @@ mod tests {
             parent.runs = runs;
             let mut defs = Defs::default();
             let code = defs.code(parent.clone());
-            let mut other = parent.clone();
-            other.key = Arc::from("fp:other");
-            other.runs[0].count = 1;
-            let other = defs.code(other);
             rel.coords = vec![CoordCol::of_defs(
                 Arc::from("y"),
                 Family::Num,
-                vec![Some(code), Some(code), Some(other)],
-                vec![Some(Arc::from("y")); 3],
-                vec![Some(Arc::from("float64")); 3],
+                vec![Some(code); 2],
+                vec![Some(Arc::from("y")); 2],
+                vec![Some(Arc::from("float64")); 2],
                 &defs,
             )];
             rel.defs = Arc::new(defs);
             let parents = Parents {
                 rel: &rel,
-                rows: vec![Some(0), Some(1), Some(2)],
+                rows: vec![Some(0), Some(1)],
             };
             for (identified, ids, dims, units_match, expected) in [
                 (false, vec![Some(0)], "y", true, true),
-                (false, vec![Some(0), Some(1)], "y", true, true),
-                (false, vec![Some(0), Some(2)], "y", true, false),
+                (false, vec![Some(0), Some(1)], "y", true, false),
                 (true, vec![Some(0), Some(1)], "y", true, true),
                 (true, vec![Some(0)], "x", true, false),
                 (true, vec![Some(0)], "y", false, false),
@@ -1407,7 +1400,7 @@ mod tests {
                 (&selected, &parents),
                 &plan,
                 "x",
-                &trimmed,
+                (&trimmed, &HashSet::new()),
                 None,
                 "check",
                 Conflict::Raise,
@@ -1532,7 +1525,7 @@ mod tests {
                 (&selected, &parents),
                 &plan,
                 "x",
-                &trimmed,
+                (&trimmed, &HashSet::new()),
                 None,
                 "check",
                 Conflict::Raise,
@@ -1571,7 +1564,7 @@ mod tests {
                 ..Default::default()
             };
             let of = (rel, &parents);
-            let joined = outputs(of, &plan, "x", &none, None, "t", Conflict::Raise);
+            let joined = outputs(of, &plan, "x", (&none, &none), None, "t", Conflict::Raise);
             [whole, joined.unwrap()].map(|out| {
                 let x = out.coords_named("x").next().unwrap();
                 x.complete.iter().flatten().collect::<Vec<_>>()
@@ -1663,7 +1656,7 @@ mod tests {
                 (&rel, &parents),
                 &plan,
                 "x",
-                &HashSet::new(),
+                (&HashSet::new(), &HashSet::new()),
                 None,
                 "t",
                 conflict,
@@ -1728,7 +1721,7 @@ mod tests {
                     (&rel, &parents),
                     &plan,
                     "x",
-                    &HashSet::new(),
+                    (&HashSet::new(), &HashSet::new()),
                     None,
                     "t",
                     Conflict::Raise,

@@ -144,9 +144,9 @@ class TestPlansOverSums:
         ],
     )
     def test_two_patches(self, sums, y1, hole, name):
-        """Patches of like holes join; others are planned each on its own."""
+        """Outputs of like holes join; others are planned each on its own."""
         start = -4 if "joined" in name else 0
-        if hole == 4:
+        if hole == 4 and name in ("outputs", "joined and output"):
             whole = np.arange(start, 4.0 + y1).tolist()
             assert self._held(sums[name].chunk(y=None)) == [(whole, 3)]
             return
@@ -193,3 +193,52 @@ class TestPlansOverSums:
         assert out.get_contents()["x_min"].tolist() == [10.0]
         assert _labels(out, "x") == [[10.0, 11.0, 12.0]]
         assert len(joined.select(x=(5, 7))) == 0
+
+
+class TestLabelsOfEqualEnds:
+    """A plan over a sum of outputs goes by the labels each holds, not their ends."""
+
+    ends = (1, 13)
+
+    @pytest.fixture(params=[False, True], ids=["memory", "files"])
+    def cut(self, request, tmp_path_factory):
+        """Make a spool of one patch of `labels` of x, its y from `y0`, and cut it."""
+
+        def make(labels, y0=0, **query):
+            y = np.arange(2.0) + y0
+            coords = {"x": np.array(labels, dtype=float), "y": y}
+            patch = dasrust.Patch(np.zeros((len(labels), 2)), coords, ("x", "y"))
+            spool = dasrust.spool(patch)
+            if request.param:
+                folder = tmp_path_factory.mktemp("cut")
+                dasrust.write(patch, folder / "0.h5", "dasdae")
+                spool = dasrust.spool(folder).update()
+            return spool.select(**(query or {"x": self.ends}))
+
+        return make
+
+    @staticmethod
+    def _held(spool):
+        """The labels each patch loads."""
+        return [
+            (patch.get_array("x").tolist(), patch.get_array("y").tolist())
+            for patch in spool
+        ]
+
+    def test_one_other_label(self, cut):
+        """Labels of one count and equal ends which differ in one."""
+        one, two = [1.0, 2.0, 4.0, 13.0], [1.0, 3.0, 4.0, 13.0]
+        spool = cut([0, *one]).chunk(y=2) + cut([0, *two]).chunk(y=2)
+        assert self._held(spool.chunk(y=2)) == [(one, [0, 1]), (two, [0, 1])]
+
+    def test_equal_labels_left(self, cut):
+        """What a selection removed says nothing of the labels left."""
+        left = [1.0, 2.0, 4.0, 13.0]
+        spool = cut([0, *left]).chunk(y=2) + cut([-1, 0, *left], 2).chunk(y=2)
+        assert self._held(spool.chunk(y=None)) == [(left, [0, 1, 2, 3])]
+
+    def test_an_even_rest(self, cut):
+        """An even stretch left of uneven labels is that of an even grid."""
+        left = np.arange(1.0, 14.0)
+        out = cut([-3, *left]).chunk(y=2) + cut([0, *left], 2).chunk(y=2)
+        assert self._held(out.chunk(y=None)) == [(left.tolist(), [0, 1, 2, 3])]

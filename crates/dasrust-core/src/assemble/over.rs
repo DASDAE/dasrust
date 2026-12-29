@@ -116,8 +116,16 @@ impl<P> Over<P> {
         };
         let ranged = self.ranged.as_deref();
         let rel = on_segments(&self.rel, dim, &self.origins, ranged.filter(|_| self.raw));
-        let outputs =
-            derived::outputs((&rel, &parents), plan, dim, stale, ranged, token, conflict)?;
+        let trimmed = (stale, &HashSet::new());
+        let outputs = derived::outputs(
+            (&rel, &parents),
+            plan,
+            dim,
+            trimmed,
+            ranged,
+            token,
+            conflict,
+        )?;
         let planned = Planned {
             mode: plan.mode,
             count,

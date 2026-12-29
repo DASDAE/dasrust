@@ -279,6 +279,13 @@ impl CoordCol {
         (self.lo, self.hi, self.step) = (lo, hi, step);
     }
 
+    /// Whether only its labels say what row `i` holds: text, or several of
+    /// no step.
+    pub fn only_labels(&self, i: usize) -> bool {
+        let (lo, hi) = (self.lo.get(i), self.hi.get(i));
+        lo.is_some() && (self.family == Family::Str || (self.step.is_blank(i) && lo != hi))
+    }
+
     /// Give rows other definitions, whose labels theirs still describe.
     pub fn recode(&mut self, rows: &[(usize, u32)]) {
         if rows.is_empty() {

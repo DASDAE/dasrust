@@ -4,6 +4,7 @@ import pytest
 
 from boundary import both
 from core.spool_cases import (
+    STATED_AS_LOADED,
     run_spool_chain,
     run_update_chain,
     spool_chain,
@@ -17,7 +18,8 @@ class TestSpoolChains:
     def test_seeded(self, spool_seed, tmp_path):
         """One spool case and up to six spool operations, through both."""
         case, steps = spool_chain(spool_seed)
-        both(run_spool_chain, case, steps, tmp_path)
+        unlike = STATED_AS_LOADED.get(spool_seed)
+        both(run_spool_chain, case, steps, tmp_path, unlike)
 
 
 # Seeds of the update chains, a fifth of the default spool chains.

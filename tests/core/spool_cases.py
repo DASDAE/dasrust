@@ -579,7 +579,7 @@ def _seen(spool, unlike=()):
         contents["source_path"] = paths.map(
             lambda x: _COPY.sub("/<copy>/", x) if isinstance(x, str) else x
         )
-    return len(spool), contents.drop(columns=list(unlike)), list(spool)
+    return len(spool), contents.drop(columns=list(unlike), errors="ignore"), list(spool)
 
 
 def _other(dc, seed, root):
@@ -691,19 +691,6 @@ def _joined_accident(case, done, step, spool) -> bool:
     return bool(spool.get_contents()["time_step"].isna().all())
 
 
-def _joined_range_accident(case, done, step) -> bool:
-    """
-    Whether a step cuts or fills numbers which a concatenation joined, whose
-    rows dascore's contents give the range's bounds, or no size
-    (docs/deviations.md).
-    """
-    if not any(s[0] == "concatenate" and "time" in s[1] for s in done):
-        return False
-    ranged = step[0] == "select" and isinstance(step[1].get("time"), tuple)
-    filled = step[0] == "fill" and _along(step) == "time"
-    return (ranged or filled) and "number" in _kinds(case, done)
-
-
 def _windows_accident(case, ran, step) -> bool:
     """
     Whether a step meets explicit windows' pieces where dasrust differs
@@ -761,12 +748,38 @@ def _labels(spec, dim):
     return np.arange(spec["counts"][dim])
 
 
-def run_spool_chain(dc, case, steps, root=None):
-    """Build the case's spool with dc and run the chain; every step's result."""
+# Columns of the contents that dasrust states as the patches hold them, after
+# a range or a fill of concatenated numbers, where dascore states the range's
+# bounds or nothing (docs/deviations.md): by seed, each with the result from
+# which on it differs.
+_RIDER = ("label_min", "label_max", "label_step")
+STATED_AS_LOADED = {
+    # the size of a filled concatenation
+    138: {"data_size": 2},
+    # the range's end; the ends of the coordinate riding along; and the path
+    # of the plan dascore makes anew to find those, once they are selected by
+    535: {"time_max": 3, **dict.fromkeys(_RIDER, 3), "source_path": 5},
+    # the rider's ends; and those of a patch left without samples
+    1527: dict.fromkeys(_RIDER, 4)
+    | dict.fromkeys(("time_min", "time_max", "time_step"), 6),
+}
+
+
+def run_spool_chain(dc, case, steps, root=None, unlike=None):
+    """
+    Build the case's spool with dc and run the chain; every step's result.
+    The columns `unlike` (STATED_AS_LOADED) are left out from where they
+    differ, and dasrust's are held against its patches there.
+    """
+    unlike = unlike or {}
+
+    def unlike_at(result):
+        return [name for name, at in unlike.items() if at <= result]
+
     spool = build_spool(dc, case, root)
     out = [_seen(spool)]
     rng = np.random.default_rng(len(steps))
-    ran, unlike = [], ()
+    ran = []
     for k, step in enumerate(steps):
         done = steps[:k]
         if (
@@ -775,29 +788,38 @@ def run_spool_chain(dc, case, steps, root=None):
             or _joined_accident(case, done, step, spool)
             or _windows_accident(case, ran, step)
         ):
-            out.append(_seen(spool, unlike))
+            out.append(_seen(spool, unlike_at(k + 1)))
             continue
-        if _joined_range_accident(case, done, step):
-            unlike = ("time_min", "time_max", "data_size")
         after, report = _step(dc, spool, step, rng, root)
         ran.append(step)
         spool = after
-        out.append(_seen(spool, unlike) if report is None else report)
+        out.append(_seen(spool, unlike_at(k + 1)) if report is None else report)
         if isinstance(spool, dascore.Patch):
             break
-        if dc is not dascore and _joined_range_accident(case, done, step):
-            _assert_states_what_loads(spool)
+        if dc is not dascore:
+            _assert_states([x for x, at in unlike.items() if at == k + 1], spool)
     return out
 
 
-def _assert_states_what_loads(spool):
-    """Along time the contents state the ends of the patches, and no other size."""
+def _assert_states(names, spool):
+    """The contents' columns `names` state what the spool's patches hold."""
     contents = spool.get_contents()
-    held = [p.get_array("time") for p in spool]
-    assert contents["time_min"].tolist() == [x.min() for x in held]
-    assert contents["time_max"].tolist() == [x.max() for x in held]
-    sizes = zip(contents["data_size"], (p.data.size for p in spool), strict=True)
-    assert all(pd.isna(stated) or stated == size for stated, size in sizes)
+    for name in names:
+        if name == "source_path":  # it names a plan, no patch
+            continue
+        held = [_held_value(name, patch) for patch in spool]
+        assert [None if pd.isna(x) else x for x in contents[name]] == held
+
+
+def _held_value(name, patch):
+    """What a patch holds of a contents column; None if nothing."""
+    if name == "data_size":
+        return patch.data.size
+    coord, what = name.split("_")
+    if not patch.data.size or coord not in patch.coords.coord_map:
+        return None
+    held = patch.get_coord(coord)
+    return held.step if what == "step" else getattr(held, what)()
 
 
 # --- updates after file edits ----------------------------------------------

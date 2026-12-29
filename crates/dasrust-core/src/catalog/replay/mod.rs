@@ -9,6 +9,7 @@
 //! labels, and one the row does not tell is held with no range. A range that
 //! ends in a hole between runs ends at the runs it reaches.
 
+pub mod codec;
 pub mod hints;
 mod kept;
 pub mod labels;
@@ -25,7 +26,7 @@ use arrow_array::{Array, BooleanArray};
 use crate::catalog::pred::{CoordRange, Span, overlaps};
 use crate::relation::defs::{Bound, RunRow, Terms};
 use crate::relation::{CoordCol, Relation, text_at};
-use crate::values::Num;
+use crate::values::TimeTy;
 use kept::{Cut, Kept, Shared};
 
 pub use rebuild::{Window, extremes, known, row_coord, stored_coord, stored_window};
@@ -73,7 +74,7 @@ pub enum Amount {
     Number { num: f64, ticks: Option<i64> },
     /// A duration in the unit it was given in, which whole numbers take
     /// for theirs.
-    Duration(Num),
+    Duration(i64, TimeTy),
     /// A quantity: in seconds' nanoseconds for a time coordinate, and its
     /// magnitude in each stored unit it converts to for a numeric one.
     Quantity {

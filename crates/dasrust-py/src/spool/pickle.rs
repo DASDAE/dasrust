@@ -1,6 +1,7 @@
 //! Pickling a spool. A root directory or file spool pickles as its path
-//! and opens again; any other spool pickles its presented rows, with the
-//! definitions and side rows they reference, and what loads them: the
+//! and opens again; any other spool pickles the rows it presents, with the
+//! definitions and side rows they reference, as they were before its
+//! selections cut them, and those, and what loads the rows: the
 //! directory they are files of, the live patches they name, or a union's
 //! parts. A restored view's membership is fixed, as its rows are, and it
 //! knows the names its base knew, of rows left out too. A plan's
@@ -9,6 +10,7 @@
 
 use std::sync::Arc;
 
+use dasrust_core::catalog::replay::codec as selections;
 use dasrust_core::catalog::view::{AttrMeta, CoordMeta, Memory, Meta, Spec, View};
 use dasrust_core::index::base::Directory;
 use dasrust_core::index::conn::Fresh;
@@ -33,12 +35,6 @@ const ROWS_FORMAT: u32 = 4;
 /// What restores a pickled spool.
 fn restorer(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     Ok(python!(py, "dasrust._engine", "spool_restore")?.clone())
-}
-
-/// The rows of a state, as bytes.
-fn rows<'py>(py: Python<'py>, s: &State) -> PyResult<Bound<'py, PyBytes>> {
-    let rel = s.engine(py, |v| v.realized())?;
-    Ok(PyBytes::new(py, &codec::encode(&rel)))
 }
 
 /// The attrs and coordinates a pickled base knew, as Python values.
@@ -262,15 +258,26 @@ fn nested<'py>(
     };
     let held = s.derive(py, spec, None);
     held.check(py)?;
-    PyTuple::new(
-        py,
-        [
-            rows(py, &held)?.into_any(),
-            as_tuple(py, &held.given)?.into_any(),
-            source(py, cls, &held, true)?,
-            names(py, &held)?.into_pyobject(py)?.into_any(),
-        ],
-    )
+    PyTuple::new(py, fields(py, cls, &held, true)?)
+}
+
+/// What `restored` takes of a state: its rows before its selections cut
+/// them, those as given, what loads the rows, the names its base knows, and
+/// the selections as they are replayed.
+fn fields<'py>(
+    py: Python<'py>,
+    cls: &Bound<'py, PyAny>,
+    s: &State,
+    within: bool,
+) -> PyResult<[Bound<'py, PyAny>; 5]> {
+    let rows = s.engine(py, |v| v.uncut())?;
+    Ok([
+        PyBytes::new(py, &codec::encode(&rows)).into_any(),
+        as_tuple(py, &s.given)?.into_any(),
+        source(py, cls, s, within)?,
+        names(py, s)?.into_pyobject(py)?.into_any(),
+        PyBytes::new(py, &selections::encode(&s.view.spec.log)).into_any(),
+    ])
 }
 
 /// Pickle the spool.
@@ -289,15 +296,8 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
         let args = (cls, "opened", opened_as(py, s, dir)?);
         return reduced(spool, args.into_pyobject(py)?.into_any());
     }
-    let args = (
-        &cls,
-        "rows",
-        ROWS_FORMAT,
-        rows(py, s)?,
-        as_tuple(py, &s.given)?,
-        source(py, &cls, s, false)?,
-        names(py, s)?,
-    );
+    let [rows, given, source, names, log] = fields(py, &cls, s, false)?;
+    let args = (cls, "rows", ROWS_FORMAT, rows, given, source, names, log);
     reduced(spool, args.into_pyobject(py)?.into_any())
 }
 
@@ -368,6 +368,8 @@ fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResul
     let residuals = residuals_of(py, &args.get_item(1)?.cast_into::<PyTuple>()?)?;
     let given = args.get_item(2)?;
     let meta = meta_of(args.get_item(3)?.extract()?);
+    let log = args.get_item(4)?.cast_into::<PyBytes>()?;
+    let log = selections::decode(log.as_bytes()).map_err(|_| malformed())?;
     let tag: String = given.get_item(0)?.extract()?;
     let (mut resolver, mut snap) = (None, None);
     let source = match tag.as_str() {
@@ -433,6 +435,7 @@ fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResul
     let view = View::new(
         Arc::new(Memory::of(rel).knowing(meta)),
         Spec {
+            log,
             ids: Some(Arc::new(ids)),
             ..Spec::default()
         },

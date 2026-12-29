@@ -366,6 +366,8 @@ pub(super) fn layer(
             restated: pick(&over.restated),
             stretches: plan.outputs.iter().map(|o| o.stretch.clone()).collect(),
             members,
+            left_unstepped: false,
+            left_moved: false,
         },
         parent: over.parent.clone_ref(py),
         outer: over.outer.clone(),

@@ -52,6 +52,10 @@ pub struct Planned {
     pub stretches: Vec<Option<Stretch>>,
     /// Each output's members, in plan order.
     pub members: Vec<Vec<Member>>,
+    /// Some member stated no step before `kept` left outputs out.
+    pub left_unstepped: bool,
+    /// Some output moved times before `kept` left outputs out.
+    pub left_moved: bool,
 }
 
 /// The options a plan's outputs merge with, as dascore's merge takes
@@ -172,13 +176,14 @@ impl Planned {
         Ok(out)
     }
 
-    /// Whether a member states no step along the dimension.
+    /// Whether a member states no step along the dimension, of the outputs
+    /// left out too.
     pub fn unstepped(&self) -> bool {
-        self.members.iter().flatten().any(|m| m.step.is_none())
+        self.left_unstepped || self.members.iter().flatten().any(|m| m.step.is_none())
     }
 
     /// Whether an output labels times off where its members end: its
-    /// stretch's grid holds no such label.
+    /// stretch's grid holds no such label. Of the outputs left out too.
     pub fn moves_times(&self) -> bool {
         let off = |grid: &ExactGrid, m: &Member| {
             [&m.lo, &m.hi].into_iter().any(|end| match end {
@@ -190,10 +195,11 @@ impl Planned {
             })
         };
         let mut outputs = self.stretches.iter().zip(&self.members);
-        outputs.any(|(stretch, members)| match stretch {
-            Some(Stretch::Exact { grid, .. }) => members.iter().any(|m| off(grid, m)),
-            _ => false,
-        })
+        self.left_moved
+            || outputs.any(|(stretch, members)| match stretch {
+                Some(Stretch::Exact { grid, .. }) => members.iter().any(|m| off(grid, m)),
+                _ => false,
+            })
     }
 
     /// Whether an output's labels run down: a member steps down, or the grid
@@ -274,6 +280,8 @@ impl Planned {
             restated: pick(&self.restated),
             stretches: self.stretches.clone(),
             members,
+            left_unstepped: self.unstepped(),
+            left_moved: self.moves_times(),
         }
     }
 }
@@ -344,6 +352,8 @@ impl Planned {
             .iter()
             .for_each(|o| put_origin(&mut w, Some(o)));
         flags(&mut w, &self.restated);
+        w.u8(u8::from(self.left_unstepped));
+        w.u8(u8::from(self.left_moved));
         w.u64(self.members.len() as u64);
         for held in &self.members {
             w.u64(held.len() as u64);
@@ -416,11 +426,10 @@ impl Planned {
             2 => Conflict::KeepFirst,
             _ => return Err(Malformed),
         };
-        let raw = r.u8()? == 1;
-        let flags = |r: &mut R<'_>| -> Read<Vec<bool>> {
-            (0..r.len()?).map(|_| Ok(r.u8()? == 1)).collect()
-        };
-        let ranged = if r.u8()? == 1 {
+        let raw = r.flag()?;
+        let flags =
+            |r: &mut R<'_>| -> Read<Vec<bool>> { (0..r.len()?).map(|_| r.flag()).collect() };
+        let ranged = if r.flag()? {
             Some(flags(&mut r)?)
         } else {
             None
@@ -429,6 +438,8 @@ impl Planned {
             .map(|_| origin(&mut r)?.ok_or(Malformed))
             .collect::<Read<Vec<Origin>>>()?;
         let restated = flags(&mut r)?;
+        let left_unstepped = r.flag()?;
+        let left_moved = r.flag()?;
         let mut members = vec![];
         for _ in 0..r.len()? {
             let mut held = vec![];
@@ -439,7 +450,7 @@ impl Planned {
                     lo: r.bound()?.ok_or(Malformed)?,
                     hi: r.bound()?.ok_or(Malformed)?,
                     step: r.bound()?,
-                    modified: r.u8()? == 1,
+                    modified: r.flag()?,
                     units: r.opt_str()?,
                     segment: origin(&mut r)?,
                     record: None,
@@ -512,6 +523,8 @@ impl Planned {
             restated,
             stretches,
             members,
+            left_unstepped,
+            left_moved,
         })
     }
 }
@@ -570,6 +583,8 @@ mod tests {
                 vec![member(0, 2.0, 1.0, true), member(1, 0.0, 1.0, false)],
                 vec![],
             ],
+            left_unstepped: false,
+            left_moved: false,
         }
     }
 
@@ -749,5 +764,24 @@ mod tests {
         assert_eq!(kept.rows.len(), 2);
         let none = plan.kept(&[1].into_iter().collect());
         assert_eq!((none.rows.len(), none.members[0].len()), (0, 0));
+        assert!(!none.unstepped());
+        // a member of no step it leaves out is remembered
+        let mut plan = planned();
+        plan.members[0][0].step = None;
+        let left = plan.kept(&[1].into_iter().collect());
+        assert!(Planned::decode(&left.encode()).unwrap().unstepped());
+        // and an output that moved times
+        let mut plan = planned();
+        let grid = ExactGrid::new(0, 7, 2, 9, 0, 0).unwrap();
+        let (first, size, dtype) = (0, 9, Arc::from("datetime64[ns]"));
+        plan.stretches[0] = Some(Stretch::Exact {
+            grid,
+            first,
+            size,
+            dtype,
+        });
+        plan.members[0][0].lo = Bound::Ticks(4);
+        let left = plan.kept(&[1].into_iter().collect());
+        assert!(Planned::decode(&left.encode()).unwrap().moves_times());
     }
 }

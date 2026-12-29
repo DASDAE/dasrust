@@ -243,9 +243,11 @@ pub fn relative_end(r: &Rel, time: bool, units: Option<&str>) -> Option<End> {
             (Amount::Number { ticks, .. }, true) | (Amount::Quantity { ticks, .. }, true) => {
                 End::Value(Num::ns((*ticks)?, true))
             }
-            (Amount::Duration(t), true) => End::Value(Num::ns(t.ns_ticks()?, true)),
+            (Amount::Duration(t, ty), true) => {
+                End::Value(Num::ns(Num::Time(*t, *ty).ns_ticks()?, true))
+            }
             // a numeric coordinate takes a duration as its patch does
-            (Amount::Duration(t), false) => End::Value(*t),
+            (Amount::Duration(t, ty), false) => End::Value(Num::Time(*t, *ty)),
             (Amount::Quantity { by_unit, .. }, false) => {
                 let units = units?;
                 let (_, m) = by_unit.iter().find(|(u, _)| &**u == units)?;

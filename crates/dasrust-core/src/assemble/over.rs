@@ -130,6 +130,8 @@ impl<P> Over<P> {
             restated: self.restated.clone(),
             stretches: plan.outputs.iter().map(|o| o.stretch.clone()).collect(),
             members: plan.members_by_output(),
+            left_unstepped: false,
+            left_moved: false,
         };
         Ok((planned, outputs))
     }
@@ -344,6 +346,8 @@ mod tests {
             restated: vec![false; 2],
             stretches: vec![None; 2],
             members: vec![vec![member(0, 0.0, 4.0)], vec![member(1, 5.0, 9.0)]],
+            left_unstepped: false,
+            left_moved: false,
         }
     }
 

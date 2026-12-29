@@ -144,6 +144,13 @@ impl R<'_> {
     pub(crate) fn u8(&mut self) -> Read<u8> {
         Ok(self.take(1)?[0])
     }
+    /// A flag: 0 or 1, and no other byte.
+    pub(crate) fn flag(&mut self) -> Read<bool> {
+        match self.u8()? {
+            x @ (0 | 1) => Ok(x == 1),
+            _ => Err(Malformed),
+        }
+    }
     pub(crate) fn len(&mut self) -> Read<usize> {
         usize::try_from(self.u64()?).map_err(|_| Malformed)
     }
@@ -152,14 +159,14 @@ impl R<'_> {
         String::from_utf8(self.take(n)?.to_vec()).map_err(|_| Malformed)
     }
     pub(crate) fn opt_str(&mut self) -> Read<Option<Arc<str>>> {
-        Ok(if self.u8()? == 1 {
+        Ok(if self.flag()? {
             Some(Arc::from(self.str()?))
         } else {
             None
         })
     }
     pub(crate) fn opt_i64(&mut self) -> Read<Option<i64>> {
-        Ok(if self.u8()? == 1 {
+        Ok(if self.flag()? {
             Some(self.i64()?)
         } else {
             None
@@ -167,7 +174,7 @@ impl R<'_> {
     }
     pub(crate) fn valid(&mut self) -> Read<Vec<bool>> {
         let n = self.len()?;
-        Ok(self.take(n)?.iter().map(|&x| x == 1).collect())
+        (0..n).map(|_| self.flag()).collect()
     }
     /// A column: its validity, then one value a row, null where invalid.
     fn column<T, A: From<Vec<Option<T>>>>(
@@ -190,7 +197,7 @@ impl R<'_> {
         self.column(Self::f64)
     }
     pub(crate) fn bools(&mut self) -> Read<BooleanArray> {
-        self.column(|r| Ok(r.u8()? == 1))
+        self.column(Self::flag)
     }
     pub(crate) fn codes(&mut self) -> Read<UInt32Array> {
         self.column(|r| u32::try_from(r.u64()?).map_err(|_| Malformed))
@@ -217,7 +224,7 @@ impl R<'_> {
     }
 }
 
-fn family_code(f: Family) -> u8 {
+pub(crate) fn family_code(f: Family) -> u8 {
     match f {
         Family::Num => 0,
         Family::Time => 1,
@@ -226,7 +233,7 @@ fn family_code(f: Family) -> u8 {
     }
 }
 
-fn family_of(x: u8) -> Read<Family> {
+pub(crate) fn family_of(x: u8) -> Read<Family> {
     Ok(match x {
         0 => Family::Num,
         1 => Family::Time,
@@ -468,14 +475,14 @@ pub fn decode(bytes: &[u8]) -> Result<Relation, Malformed> {
         let dtype = r.opt_str()?;
         let len = r.opt_i64()?;
         let units = r.opt_str()?;
-        let exact = r.u8()? == 1;
+        let exact = r.flag()?;
         let (min, max, step) = (r.bound()?, r.bound()?, r.bound()?);
-        let terms = if r.u8()? == 1 {
+        let terms = if r.flag()? {
             Some((r.i64()?, r.i64()?, r.i64()?))
         } else {
             None
         };
-        let float = if r.u8()? == 1 {
+        let float = if r.flag()? {
             Some(FloatTerms {
                 grid: Linspace {
                     origin: r.f64()?,
@@ -919,6 +926,13 @@ pub(crate) mod tests {
     fn unknown_tags_and_trailing_bytes_are_refused() {
         assert!(R(&[9]).bound().is_err());
         assert!(R(&[9]).bounds().is_err());
+        // one row, valid, and a flag that is neither 0 nor 1
+        let column = [&1u64.to_le_bytes()[..], &[1, 2]].concat();
+        assert!(R(&column).bools().is_err() && R(&column[..8]).valid().is_err());
+        for flag in [2, 255] {
+            let bytes = [&[flag][..], &[0; 8]].concat();
+            assert!(R(&bytes).opt_i64().is_err() && R(&bytes).opt_str().is_err());
+        }
         assert!(family_of(9).is_err());
         let bytes = encode(&every_kind());
         let mut longer = bytes.clone();

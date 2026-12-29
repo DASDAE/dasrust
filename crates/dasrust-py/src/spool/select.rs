@@ -15,6 +15,7 @@ use dasrust_core::catalog::view::{CoordMeta, Meta};
 use dasrust_core::index::records::Value as Coerced;
 use dasrust_core::relation::defs::Bound as End;
 use dasrust_core::relation::{Family, Kind};
+use dasrust_core::values::Num;
 use dasrust_core::values::glob::Glob;
 use dasrust_core::values::text::py_list;
 use pyo3::prelude::*;
@@ -1039,16 +1040,17 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
     }
     let numpys = given.is_instance(python!(py, "numpy", "timedelta64")?)?;
     let amount = if duration {
-        match seconds_ticks(py, x) {
-            Some(_) if numpys => Amount::Duration(crate::convert::num_in(x)?),
+        let numpy = numpys.then(|| crate::convert::num_in(x)).transpose()?;
+        match (seconds_ticks(py, x), numpy) {
+            (Some(_), Some(Num::Time(t, ty))) => Amount::Duration(t, ty),
             // text and Python's durations are offsets on times alone, as a
             // quantity of no unit that a coordinate of numbers has: a patch
             // of those refuses them as it loads
-            Some(t) => Amount::Quantity {
+            (Some(t), _) => Amount::Quantity {
                 ticks: Some(t),
                 by_unit: vec![],
             },
-            None => return Ok(Rel::Unresolved),
+            (None, _) => return Ok(Rel::Unresolved),
         }
     } else if x.is_instance(&python!(py, "numbers", "Real")?.clone())? {
         Amount::Number {

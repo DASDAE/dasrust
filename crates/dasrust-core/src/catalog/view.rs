@@ -372,6 +372,17 @@ impl View {
         Ok(self.realized.get_or_init(|| rel).clone())
     }
 
+    /// The rows the view presents, before its selections cut them.
+    pub fn uncut(&self) -> Result<Arc<Relation>> {
+        let (realized, matched) = (self.realized()?, self.matched()?);
+        if realized.len() == matched.len() {
+            return Ok(matched);
+        }
+        let at = matched.positions();
+        let kept = realized.rows.patch_row.values().iter().map(|id| at[id]);
+        Ok(Arc::new(matched.take(&kept.collect::<Vec<_>>())))
+    }
+
     /// Whether a read under the view's selections, `log`, is told its row's
     /// untrimmed envelopes, by which it trims and restates what it trimmed:
     /// not where some candidate lies off a selected coordinate's dimensions,

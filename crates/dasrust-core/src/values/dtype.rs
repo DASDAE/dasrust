@@ -398,7 +398,7 @@ impl DType {
         }
         let rest = &descr[1..];
         let kind = rest.chars().next()?;
-        let tail = &rest[1..];
+        let tail = rest.get(1..)?;
         let dtype = match kind {
             'b' if tail == "1" => DType::Bool,
             'i' | 'u' => {

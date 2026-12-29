@@ -1010,9 +1010,9 @@ fn restate(
 }
 
 /// Whether an exact grid's first and last labels are the tick bounds given
-/// (`grid_fits`): only times state one.
+/// (`grid_fits`): only times and whole numbers state one.
 fn grid_fits(grid: &Terms, lo: &Bound, hi: &Bound) -> bool {
-    let (Bound::Ticks(lo), Bound::Ticks(hi)) = (lo, hi) else {
+    let (Some(lo), Some(hi)) = (lo.whole(), hi.whole()) else {
         return false;
     };
     let Terms {
@@ -1021,7 +1021,7 @@ fn grid_fits(grid: &Terms, lo: &Bound, hi: &Bound) -> bool {
         phase,
         count,
     } = *grid;
-    let (start, end) = if num < 0 { (*hi, *lo) } else { (*lo, *hi) };
+    let (start, end) = if num < 0 { (hi, lo) } else { (lo, hi) };
     let step = (phase as i128 + (count as i128 - 1) * num as i128).div_euclid(den as i128);
     start as i128 + step == end as i128
 }

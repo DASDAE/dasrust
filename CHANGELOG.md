@@ -147,6 +147,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - A range of durations on labels that are dates or numbers is refused by `select` of a coordinate, a patch and a spool with a `ParameterError` that names `relative=True` for dates, as in DASCore after 1.0.0b1 (DASDAE/dascore#2076). So is a duration as a length or an overlap of `chunk` along numbers. They gave other errors, or for a spool one only as it was read.
 - Fixed: `chunk` takes a `datetime.timedelta` as its length and overlap, as in DASCore after 1.0.0b1 (DASDAE/dascore#2076). It raised `TypeError`.
 - Fixed: dates select nothing from a spool that a selection left only durations, and durations nothing from one left only dates, as in DASCore after 1.0.0b1 (DASDAE/dascore#2076). They could raise `TypeError`.
+- Fixed: whole-number labels rounded from a fractional step, such as nanoseconds at 1024 Hz, keep their samples in a fill of windows, `spool.chunk(x=...).fill_gaps(x=None)`, and in a plan over a range of one label, as in DASCore after 1.0.0b1 (DASDAE/dascore#2070). The fill made some of them NaN, and the range lost its sample.
 
 ### Rust API
 

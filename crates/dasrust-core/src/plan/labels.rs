@@ -142,8 +142,8 @@ pub fn placed<T: Label>(held: &Held<T>, first: T, start: T, end: T) -> Option<(T
 }
 
 /// The step an output's members' labels infer, as the index states the
-/// step of the patch that loads, and the exact grid behind a step of times,
-/// which rounded places the samples off their labels
+/// step of the patch that loads, and the exact grid behind a rounded one,
+/// which places the samples off their labels
 /// (`_with_inferred_steps`): each member's labels from `lo` to `hi`, in the
 /// order they load, joined.
 pub fn inferred_step<T: Label>(
@@ -163,15 +163,14 @@ pub fn inferred_step<T: Label>(
     if step.is_null() {
         return None;
     }
-    Some(match time {
-        true => {
-            let count = i64::try_from(found.len).ok()?;
-            let on = |(num, den, phase): (i128, i128, i128)| {
-                let narrow = |x| i64::try_from(x).ok();
-                Terms::stated(narrow(num)?, narrow(den)?, narrow(phase)?, count)
-            };
-            (Bound::Ticks(step.ns_ticks()?), found.terms.and_then(on))
-        }
-        false => (Bound::Num(step.as_f64()), None),
-    })
+    let count = i64::try_from(found.len).ok()?;
+    let on = |(num, den, phase): (i128, i128, i128)| {
+        let narrow = |x| i64::try_from(x).ok();
+        Terms::stated(narrow(num)?, narrow(den)?, narrow(phase)?, count)
+    };
+    let step = match time {
+        true => Bound::Ticks(step.ns_ticks()?),
+        false => Bound::Num(step.as_f64()),
+    };
+    Some((step, found.terms.and_then(on)))
 }

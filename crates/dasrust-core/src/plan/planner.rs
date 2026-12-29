@@ -1177,8 +1177,8 @@ impl<T: Label> Planner<T> {
         let Some(grids) = self.rows.grid.as_ref() else {
             return Ok(out);
         };
-        if fitted.iter().all(|&x| x) || !self.kinds.time {
-            // only time labels state a grid `grid_fits` reads
+        if fitted.iter().all(|&x| x) || !T::TICKS {
+            // only whole labels state a grid `grid_fits` reads
             return Ok(out);
         }
         let kept = &self.kept;

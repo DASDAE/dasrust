@@ -60,27 +60,31 @@ pub fn stepless<'a>(rel: &Relation, names: &[&'a str]) -> Vec<(usize, &'a str)> 
 /// label of the lattice its step lays from `origin` (`_holds_no_sample`).
 fn holds_none(rel: &Relation, col: &CoordCol, i: usize, origin: &Origin) -> bool {
     let (base, grid) = origin.counted(rel.defs.get(col.def.value(i)));
-    match (&col.lo, &col.hi, &col.step, &base) {
-        (Bounds::Ticks(lo), Bounds::Ticks(hi), Bounds::Ticks(step), Some(Bound::Ticks(base))) => {
-            if !(lo.is_valid(i) && hi.is_valid(i) && step.is_valid(i)) {
-                return false;
-            }
-            let (lo, hi, width) = (lo.value(i), hi.value(i), step.value(i).unsigned_abs());
-            if i128::from(hi) - i128::from(lo) >= 2 * i128::from(width) {
-                return false; // an envelope two steps wide holds a sample
-            }
-            let (mut stride, mut den, mut phase) = (width as i64, 1, 0);
-            if let Some(g) = grid.filter(|g| g.den > 1) {
-                stride = g.num.abs();
-                den = g.den;
-                phase = g.first_phase();
-            }
-            let first = tick_label(lo, *base, stride.max(1), den, phase, false);
-            let last = hi
-                .checked_add(1)
-                .and_then(|x| tick_label(x, *base, stride.max(1), den, phase, true));
-            stride > 0 && matches!((first, last), (Some(f), Some(l)) if f > l)
+    // whole numbers on a fractional grid are placed as times are
+    let on_grid = |b: &Bounds| match b {
+        Bounds::Num(_) if grid.is_none_or(|g| g.den == 1) => None,
+        _ => b.get(i)?.whole(),
+    };
+    let (lo, hi, step) = (on_grid(&col.lo), on_grid(&col.hi), on_grid(&col.step));
+    let first = base.as_ref().and_then(Bound::whole);
+    if let (Some(lo), Some(hi), Some(step), Some(base)) = (lo, hi, step, first) {
+        let width = step.unsigned_abs();
+        if i128::from(hi) - i128::from(lo) >= 2 * i128::from(width) {
+            return false; // an envelope two steps wide holds a sample
         }
+        let (mut stride, mut den, mut phase) = (width as i64, 1, 0);
+        if let Some(g) = grid.filter(|g| g.den > 1) {
+            stride = g.num.abs();
+            den = g.den;
+            phase = g.first_phase();
+        }
+        let first = tick_label(lo, base, stride.max(1), den, phase, false);
+        let last = hi
+            .checked_add(1)
+            .and_then(|x| tick_label(x, base, stride.max(1), den, phase, true));
+        return stride > 0 && matches!((first, last), (Some(f), Some(l)) if f > l);
+    }
+    match (&col.lo, &col.hi, &col.step, &base) {
         (Bounds::Num(lo), Bounds::Num(hi), Bounds::Num(step), Some(Bound::Num(base))) => {
             if !(lo.is_valid(i) && hi.is_valid(i) && step.is_valid(i)) {
                 return false;

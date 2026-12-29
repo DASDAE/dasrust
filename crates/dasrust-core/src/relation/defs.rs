@@ -59,6 +59,16 @@ impl Bound {
         if self < other { other } else { self }
     }
 
+    /// Its ticks, or the whole number it is, where a double holds each one.
+    pub fn whole(&self) -> Option<i64> {
+        let exact = |x: f64| x.fract() == 0.0 && x.abs() < 2.0f64.powi(53);
+        match self {
+            Bound::Ticks(x) => Some(*x),
+            Bound::Num(x) if exact(*x) => Some(*x as i64),
+            _ => None,
+        }
+    }
+
     /// The lesser bound; this one where they do not compare.
     pub fn min(self, other: Bound) -> Bound {
         if self > other { other } else { self }

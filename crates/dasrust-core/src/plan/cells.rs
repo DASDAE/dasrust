@@ -426,8 +426,9 @@ pub fn ngroup(keys: &[Vec<Key>]) -> Vec<i64> {
 
 /// What tells the rows of a group from others beside their kind: the dims,
 /// and each other dimension's identity, its envelope and runs where it
-/// states none (`_dim_key`). A coordinate of that name that is no dimension
-/// of the row is `conflict`'s to judge.
+/// states none (`_dim_key`). A row that lists no runs goes with the first of
+/// its envelope: its holes, if any, are not known. A coordinate of that name
+/// that is no dimension of the row is `conflict`'s to judge.
 fn structure(rel: &Relation, name: &str, positions: &[usize]) -> Vec<Vec<Key>> {
     let r = &rel.rows;
     let mut others: Vec<String> = vec![];
@@ -444,25 +445,41 @@ fn structure(rel: &Relation, name: &str, positions: &[usize]) -> Vec<Vec<Key>> {
     let ends: Vec<_> = (others.iter())
         .map(|d| ["_min", "_max", "_step"].map(|end| values(rel, &format!("{d}{end}"), true)))
         .collect();
+    let mut first: HashMap<(usize, Vec<Key>), Key> = HashMap::new();
+    let runs = |column: Option<usize>, i: usize| {
+        let runs = &rel.defs.get(rel.coords[column?].def.value(i)).runs;
+        let ends: Vec<_> = runs.iter().map(|r| (r.count, &r.min, &r.max)).collect();
+        (!runs.is_empty()).then(|| Key::Str(format!("{ends:?}").into()))
+    };
+    let column = |d: &str, i: usize| (rel.coords.iter()).position(|c| *c.name == *d && c.held(i));
+    for &i in positions {
+        for (k, (d, ends)) in others.iter().zip(&ends).enumerate() {
+            if let Some(runs) = runs(column(d, i), i) {
+                let ends = ends.iter().map(|x| x[i].clone()).collect();
+                first.entry((k, ends)).or_insert(runs);
+            }
+        }
+    }
     positions
         .iter()
         .map(|&i| {
             let dims = r.dims.is_valid(i).then(|| r.dims.value(i));
             let mut key = vec![Key::text(dims)];
-            for (d, ends) in others.iter().zip(&ends) {
+            for (k, (d, ends)) in others.iter().zip(&ends).enumerate() {
                 let is_dim = dims.is_some_and(|x| x.split(',').any(|y| y == d));
                 if !is_dim {
                     key.push(Key::Str(Arc::from("")));
                     continue;
                 }
-                let column = rel.coords.iter().position(|c| *c.name == **d && c.held(i));
+                let column = column(d, i);
                 match column.and_then(|c| rel.identity(c, i)) {
                     Some(id) => key.push(Key::Str(id)),
                     None => {
-                        key.extend(ends.iter().map(|x| x[i].clone()));
-                        let runs = column.map(|c| &rel.defs.get(rel.coords[c].def.value(i)).runs);
-                        let runs = runs.filter(|r| !r.is_empty());
-                        key.push(runs.map_or(Key::Missing, |r| Key::Str(format!("{r:?}").into())));
+                        let ends = ends.iter().map(|x| x[i].clone()).collect();
+                        let ends = (k, ends);
+                        let runs = runs(column, i).or_else(|| first.get(&ends).cloned());
+                        key.extend(ends.1);
+                        key.push(runs.unwrap_or(Key::Missing));
                     }
                 }
             }

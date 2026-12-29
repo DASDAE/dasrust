@@ -91,10 +91,11 @@ impl RunRow {
     /// Whether its step, if it states one, is its labels' true spacing, not
     /// a rounded one (`_exact`).
     pub fn exact(&self) -> bool {
-        match (&self.min, &self.max, &self.step) {
-            (Some(Bound::Ticks(min)), Some(Bound::Ticks(max)), Some(Bound::Ticks(step))) => {
-                let span = i128::from(*max) - i128::from(*min);
-                i128::from(self.count - 1) * i128::from(*step).abs() == span
+        let whole = |b: &Option<Bound>| b.as_ref().and_then(Bound::whole);
+        match (whole(&self.min), whole(&self.max), whole(&self.step)) {
+            (Some(min), Some(max), Some(step)) => {
+                let span = i128::from(max) - i128::from(min);
+                i128::from(self.count - 1) * i128::from(step).abs() == span
             }
             _ => true,
         }

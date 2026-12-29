@@ -764,7 +764,7 @@ Test: `tests/core/test_deviations.py::TestPlanContents::test_a_reversed_snap_of_
 
 ### A range of a concatenation of one patch states the labels it leaves
 
-Where `concatenate` makes an output of one patch whose labels are in floating point, dascore's contents after a range along them give the range's bounds: of the labels 0, 1/3, 2/3 and on, `spool.concatenate(x=1).select(x=(None, 0.3), relative=True)` states 0.3 as the end. dasrust states 0, the end of the patch, which is the same in both. After `fill_gaps` of such an output whose labels were given as an array, dascore states no `data_size` if the patches were concatenated with `conflict="drop"` or `"keep_first"`; dasrust states it.
+Where `concatenate` makes an output of one patch whose labels are in floating point, dascore's contents after a range along them give the range's bounds: of the labels 0, 1/3, 2/3 and on, `spool.concatenate(x=1).select(x=(None, 0.3), relative=True)` states 0.3 as the end. dasrust states 0, the end of the patch, which is the same in both. The same holds for whole-number labels rounded from a fractional step, once a later `concatenate` or `chunk` has joined the range. After `fill_gaps` of such an output whose labels were given as an array, dascore states no `data_size` if the patches were concatenated with `conflict="drop"` or `"keep_first"`; dasrust states it.
 
 Tests: `tests/core/test_deviations.py::TestPlanContents::test_a_range_of_one_concatenated_patch` and `test_the_size_of_a_filled_concatenation`.
 

@@ -1245,6 +1245,17 @@ impl OnGrid {
         }
     }
 
+    /// The least and greatest of the labels from `low` to `high`, which
+    /// stay where none lies between them.
+    pub fn labels(&self, low: i128, high: i128) -> (i128, i128) {
+        let (first, last) = self.span(low, high);
+        let at = |k: i128| (self.ideal + k * self.num).div_euclid(self.den);
+        match first <= last {
+            true => (at(first).min(at(last)), at(first).max(at(last))),
+            false => (low, high),
+        }
+    }
+
     /// The first and last sample labelled from `low` to `high`
     /// (`_lattice_span`).
     fn span(&self, low: i128, high: i128) -> (i128, i128) {

@@ -187,7 +187,7 @@ pub fn plan(
             *grid = Some(*own);
         }
     }
-    let grids = joined_grids(rel, &read, (&segment, args.origins), &rows_of);
+    let grids = joined_grids(rel, &mut read, (&segment, args.origins), &rows_of);
     for (o, rows) in rows_of.iter().enumerate() {
         let first = rows[0];
         let dims = rel
@@ -212,8 +212,14 @@ pub fn plan(
                     .iter()
                     .any(|&i| read.grid[i].is_some_and(|g| g.den > 1))
                 {
-                    let stated = read.env[first].and_then(|e| e.ticks?.2);
-                    step = grids[o].and(stated).map(Bound::Ticks);
+                    let stated = read.env[first].and_then(|e| match e.ticks {
+                        Some((.., s)) => s.map(Bound::Ticks),
+                        None => (!e.step.is_nan()).then_some(Bound::Num(e.step)),
+                    });
+                    // (numbers then keep the step their rows share)
+                    if grids[o].is_some() || !matches!(stated, Some(Bound::Num(_))) {
+                        step = grids[o].and(stated);
+                    }
                 }
                 grids[o]
             }
@@ -224,7 +230,8 @@ pub fn plan(
         }
         let dtype = data_dtype(rel, rows, args.conflict, &data_units);
         // (one segment on whole ticks has no others)
-        let one = matches!(step, Some(Bound::Ticks(_)));
+        let ticks = matches!(step, Some(Bound::Ticks(_)));
+        let one = ticks || grid.is_some();
         let runs = if has_envelope && !new_dim && !one {
             segments(args.index, &read, rows, host)?
         } else {
@@ -267,7 +274,9 @@ pub fn plan(
             float,
             stretch: None,
             dtype,
-            coord_dtype: float.and(read.coord_dtype[first].clone()),
+            // that of times is their family's
+            coord_dtype: (read.coord_dtype[first].clone())
+                .filter(|_| float.is_some() || (grid.is_some() && !ticks)),
             units,
             carried: (0..out.policed.len()).map(|c| keeps[c][o]).collect(),
             size,
@@ -290,46 +299,70 @@ fn whole_origins(rel: &Relation, name: &str) -> Vec<Option<Origin>> {
 }
 
 /// The exact grid of each output whose rows follow in turn on one, where
-/// any row states a fractional one; None where none does.
+/// any row states a fractional one; None where none does. Rows of whole
+/// numbers on one then state their first and last labels, for the bounds of
+/// the range that cut them; one with a label just outside its ends, where
+/// positions counted by a rounded step may have left them, counts on none, nor
+/// does one that holds a part of its grid's samples, as a flag leaves it.
 fn joined_grids(
     rel: &Relation,
-    read: &along::Read,
+    read: &mut along::Read,
     (segment, origins): (&[Option<Origin>], &[Origin]),
     rows_of: &[Vec<usize>],
 ) -> Option<Vec<Option<Terms>>> {
-    let time = matches!(read.family, Some(Family::Time | Family::Dur));
     let fractional = |g: &Option<Terms>| g.is_some_and(|g| g.den > 1);
-    if !time || !read.grid.iter().any(fractional) {
+    if !read.grid.iter().any(fractional) {
         return None;
     }
     let def = |i: usize| {
         let col = rel.coords_named(&read.name).find(|c| c.held(i))?;
         Some(rel.defs.get(col.def.value(i)))
     };
-    let ticks = |i: usize| read.env[i].and_then(|e| e.ticks);
+    let ends = |read: &along::Read, i: usize| {
+        let e = read.env[i]?;
+        match e.ticks {
+            Some((lo, hi, _)) => Some((lo, hi)),
+            None => Some((Bound::Num(e.lo).whole()?, Bound::Num(e.hi).whole()?)),
+        }
+    };
     let on = |i: usize| {
-        let (low, ..) = ticks(i)?;
+        let (low, _) = ends(read, i)?;
         let origin = segment[i].as_ref().unwrap_or(&origins[i]);
         let grid = read.grid[i]?;
         let first = match rel.rows.modified.value(i) {
-            true => origin.counted(def(i)?).0?,
-            false => Bound::Ticks(low),
+            true => origin.counted(def(i)?).0?.whole()?,
+            false => low,
         };
-        match first {
-            Bound::Ticks(first) => OnGrid::of(&grid, first),
-            _ => None,
-        }
+        OnGrid::of(&grid, first)
     };
-    let rows: Vec<Option<OnGrid>> = (0..rel.len()).map(on).collect();
+    let mut rows: Vec<Option<OnGrid>> = (0..rel.len()).map(on).collect();
+    for (i, row) in rows.iter_mut().enumerate() {
+        let stated = read.env[i].filter(|e| e.ticks.is_none());
+        let (Some(grid), Some(mut e)) = (&*row, stated) else {
+            continue;
+        };
+        let (lo, hi) = (e.lo as i128, e.hi as i128);
+        // (each step is rounded by half a tick at the most)
+        let held = grid.part(lo, hi).count;
+        let off = i128::from(held);
+        let own = read.grid[i].is_some_and(|g| (g.num as f64 / g.den as f64 - e.step).abs() < 1.0);
+        if own && held == grid.part(lo - off, hi + off).count {
+            let (first, last) = grid.labels(lo, hi);
+            (e.lo, e.hi) = (first as f64, last as f64);
+            read.env[i] = Some(e);
+        } else {
+            *row = None;
+        }
+    }
     let mut members = Members::default();
     let (mut starts, mut stops) = (vec![], vec![]);
     for (o, held) in rows_of.iter().enumerate() {
-        let ends = |i: &usize| ticks(*i).map_or((0, 0), |(lo, hi, _)| (lo.into(), hi.into()));
-        let stated = held.iter().filter(|&&i| ticks(i).is_some()).map(ends);
+        let ends = |&i: &usize| ends(read, i).map(|(lo, hi)| (i128::from(lo), i128::from(hi)));
+        let stated = held.iter().filter_map(ends);
         starts.push(stated.clone().map(|e| e.0).min().unwrap_or(0));
         stops.push(stated.map(|e| e.1).max().unwrap_or(0));
         for i in held {
-            let (lo, hi) = ends(i);
+            let (lo, hi) = ends(i).unwrap_or((0, 0));
             members.out.push(o as i64);
             members.row.push(*i);
             members.lo.push(lo);

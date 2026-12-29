@@ -110,3 +110,31 @@ def test_a_cut_keeps_the_labels(rounded, reverse, window):
         exact = window is None or rounded == "down"
         assert np.abs(np.array(x) - inside).max() <= (0 if exact else 2)
     assert found[0] == found[1]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("rounded", ROUNDED)
+@pytest.mark.parametrize("patches", [1, 2])
+@pytest.mark.parametrize("plan", ["concatenate", "chunk"])
+@pytest.mark.parametrize("ends", [(None, -1), (1, None)])
+@pytest.mark.parametrize("kept", [(0, -1), (1, None)])
+def test_positions_after_a_range_of_a_plan(rounded, reverse, patches, plan, ends, kept):
+    """Positions count the samples that the range left, in the next plan too."""
+    numbers = np.arange(8)[:: -1 if reverse else 1]
+    labels = ROUNDED[rounded](numbers)
+    parts = np.split(np.arange(8), patches)
+    spool = dasrust.spool(
+        [dasrust.Patch(numbers[p] * 1.0, {"x": labels[p]}, ("x",)) for p in parts]
+    )
+    ranged = getattr(spool, plan)(x=None).select(x=ends, relative=True)
+    left = np.delete(
+        numbers, np.argmax(labels) if ends[0] is None else np.argmin(labels)
+    )
+    want = left[slice(*kept)].tolist()
+    for out in (ranged, ranged.chunk(x=None)):
+        assert [data for data, _ in _held(out)] == [left.tolist()]
+        assert [data for data, _ in _held(out.select(x=kept, samples=True))] == [want]
+        if rounded == "down":  # contents of other labels may state the range's bound
+            assert out.get_contents()["x_max"].tolist() == [
+                labels[numbers == left.max()][0]
+            ]

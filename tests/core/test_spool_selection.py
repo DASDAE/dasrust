@@ -382,13 +382,11 @@ class TestCounterpart:
             ("2 s", None),
             (None, "-1 s"),
             ("bob", None),
-            (pd.Timedelta("2s"), None),
-            (None, datetime.timedelta(seconds=-2)),
         ],
     )
     @pytest.mark.parametrize("kind", ["i8", "f8"])
     def test_an_offset_by_text_on_numbers(self, kind, ends):
-        """The patch is counted, and refuses text or a duration as it loads."""
+        """The patch is counted, and refuses text as it loads."""
 
         def run(dc):
             spool = _spool(dc, {"x": np.arange(6).astype(kind)})
@@ -398,6 +396,19 @@ class TestCounterpart:
             return len(spool)
 
         assert both(run).value == 1
+
+    @pytest.mark.parametrize(
+        "ends", [(pd.Timedelta("2s"), None), (None, datetime.timedelta(seconds=-2))]
+    )
+    @pytest.mark.parametrize("kind", ["i8", "f8"])
+    def test_an_offset_by_a_duration_on_numbers(self, kind, ends):
+        """A duration is no offset along numbers, refused by the spool."""
+
+        def run(dc):
+            spool = _spool(dc, {"x": np.arange(6).astype(kind)})
+            return spool.select(x=ends, relative=True)
+
+        assert isinstance(both(run).error, ParameterError)
 
     @pytest.mark.parametrize("labels", [np.array([]), np.full(3, np.nan)])
     @pytest.mark.parametrize("start", ["noon", np.datetime64("3000-01-01"), 1.0])

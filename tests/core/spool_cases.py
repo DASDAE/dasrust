@@ -31,6 +31,7 @@ from pathlib import Path
 
 import dascore
 import numpy as np
+import pandas as pd
 from dascore.extensions import GapTolerance
 from dascore.units import get_quantity
 
@@ -564,10 +565,11 @@ def _index(spool, how, rng):
 _COPY = re.compile(r"/(dascore|dasrust)\d+/")
 
 
-def _seen(spool):
+def _seen(spool, unlike=()):
     """
     What a spool shows: its length, contents and patches, read in the chain.
-    Absolute paths (a union's) name each library's own copy, made one.
+    Absolute paths (a union's) name each library's own copy, made one. The
+    contents leave out the columns `unlike`, in which the libraries differ.
     """
     if isinstance(spool, dascore.Patch):
         return spool
@@ -577,7 +579,7 @@ def _seen(spool):
         contents["source_path"] = paths.map(
             lambda x: _COPY.sub("/<copy>/", x) if isinstance(x, str) else x
         )
-    return len(spool), contents, list(spool)
+    return len(spool), contents.drop(columns=list(unlike)), list(spool)
 
 
 def _other(dc, seed, root):
@@ -689,6 +691,19 @@ def _joined_accident(case, done, step, spool) -> bool:
     return bool(spool.get_contents()["time_step"].isna().all())
 
 
+def _joined_range_accident(case, done, step) -> bool:
+    """
+    Whether a step cuts or fills numbers which a concatenation joined, whose
+    rows dascore's contents give the range's bounds, or no size
+    (docs/deviations.md).
+    """
+    if not any(s[0] == "concatenate" and "time" in s[1] for s in done):
+        return False
+    ranged = step[0] == "select" and isinstance(step[1].get("time"), tuple)
+    filled = step[0] == "fill" and _along(step) == "time"
+    return (ranged or filled) and "number" in _kinds(case, done)
+
+
 def _windows_accident(case, ran, step) -> bool:
     """
     Whether a step meets explicit windows' pieces where dasrust differs
@@ -751,7 +766,7 @@ def run_spool_chain(dc, case, steps, root=None):
     spool = build_spool(dc, case, root)
     out = [_seen(spool)]
     rng = np.random.default_rng(len(steps))
-    ran = []
+    ran, unlike = [], ()
     for k, step in enumerate(steps):
         done = steps[:k]
         if (
@@ -760,15 +775,29 @@ def run_spool_chain(dc, case, steps, root=None):
             or _joined_accident(case, done, step, spool)
             or _windows_accident(case, ran, step)
         ):
-            out.append(_seen(spool))
+            out.append(_seen(spool, unlike))
             continue
+        if _joined_range_accident(case, done, step):
+            unlike = ("time_min", "time_max", "data_size")
         after, report = _step(dc, spool, step, rng, root)
         ran.append(step)
         spool = after
-        out.append(_seen(spool) if report is None else report)
+        out.append(_seen(spool, unlike) if report is None else report)
         if isinstance(spool, dascore.Patch):
             break
+        if dc is not dascore and _joined_range_accident(case, done, step):
+            _assert_states_what_loads(spool)
     return out
+
+
+def _assert_states_what_loads(spool):
+    """Along time the contents state the ends of the patches, and no other size."""
+    contents = spool.get_contents()
+    held = [p.get_array("time") for p in spool]
+    assert contents["time_min"].tolist() == [x.min() for x in held]
+    assert contents["time_max"].tolist() == [x.max() for x in held]
+    sizes = zip(contents["data_size"], (p.data.size for p in spool), strict=True)
+    assert all(pd.isna(stated) or stated == size for stated, size in sizes)
 
 
 # --- updates after file edits ----------------------------------------------

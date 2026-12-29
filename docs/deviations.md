@@ -708,7 +708,7 @@ Tests: `tests/core/test_deviations.py::TestInternalRefusals`, `tests/test_kernel
 
 ### Times stay times beside numbers of the same name
 
-Where some patches of a spool hold a coordinate as numbers and others hold it as times, and a pattern keeps only those of times (`select(tag=re.compile("b"))`), dascore's contents after a relative or sample selection give its ends as integers of nanoseconds (1704067201000000000). dasrust gives them as times, as both do before that selection.
+Where some patches of a spool hold a coordinate as numbers and others hold it as times, and a pattern keeps only those of times (`select(tag=re.compile("b"))`), dascore's contents after a relative selection by numbers, or a sample selection, give its ends as integers of nanoseconds (1704067201000000000). dasrust gives them as times, as both do before that selection.
 
 Test: `tests/core/test_deviations.py::TestSpoolSelection::test_times_stay_times_beside_numbers`.
 
@@ -761,6 +761,12 @@ Test: `tests/core/test_deviations.py::TestPlanContents::test_a_cut_of_float32_la
 The contents of a spool that `fill_gaps` filled along float32 labels state its patches' last label from the fill's grid, which can differ in the last digit from the label that the patch holds, in both. For patches at 2.45 and 2.8, and at 3.5 and 3.85, the row ends at 3.8499997 and the patch at 3.8499999. After `snap_coords("x", reverse=True)` dascore's contents state the patch's label, where dasrust's keep the fill's. The patches agree, and so do the contents for float64.
 
 Test: `tests/core/test_deviations.py::TestPlanContents::test_a_reversed_snap_of_a_filled_float32`.
+
+### A range of a concatenation of one patch states the labels it leaves
+
+Where `concatenate` makes an output of one patch whose labels are in floating point, dascore's contents after a range along them give the range's bounds: of the labels 0, 1/3, 2/3 and on, `spool.concatenate(x=1).select(x=(None, 0.3), relative=True)` states 0.3 as the end. dasrust states 0, the end of the patch, which is the same in both. After `fill_gaps` of such an output whose labels were given as an array, dascore states no `data_size` if the patches were concatenated with `conflict="drop"` or `"keep_first"`; dasrust states it.
+
+Tests: `tests/core/test_deviations.py::TestPlanContents::test_a_range_of_one_concatenated_patch` and `test_the_size_of_a_filled_concatenation`.
 
 ### A concatenation of coordinates that state a step of 0 keeps the step
 

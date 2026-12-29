@@ -435,7 +435,7 @@ class TestSpoolSelection:
                 for x, attrs in ((np.arange(5.0), {"tag": "a"}), (time, {"tag": "b"}))
             ]
             spool = dc.spool(made).select(tag=re.compile("b"))
-            spool = spool.select(x=(np.timedelta64(1, "s"), None), relative=True)
+            spool = spool.select(x=(1, None), relative=True)
             return spool.get_contents()[["x_min", "x_max"]].iloc[0].tolist()
 
         kept = [pd.Timestamp(time[1]), pd.Timestamp(time[4])]
@@ -1049,21 +1049,6 @@ class TestIntegerOverflow:
         assert str(info.value) == said
         assert _shifted_past_int8(dascore)[-1] < 0
 
-    def test_a_span_on_numbers_past_nanoseconds(self):
-        """Dascore refuses it as the spool is counted, dasrust as it is read."""
-
-        def left(dc):
-            labels = {"x": 10_000_000_000 + np.arange(4)}
-            spool = dc.spool(dc.Patch(np.arange(4), labels, ("x",)))
-            return spool.select(x=(None, np.timedelta64(-2, "s")), relative=True)
-
-        with pytest.raises(OverflowError):
-            len(left(dascore))
-        assert len(left(dasrust)) == len(left(dasrust).get_contents()) == 1
-        for dc in (dascore, dasrust):
-            with pytest.raises(OverflowError):
-                list(left(dc))
-
     @pytest.mark.parametrize(
         "labels",
         [
@@ -1295,6 +1280,30 @@ class TestPlanContents:
             return spool.get_contents(), list(spool)
 
         both(holed)
+
+    def test_a_range_of_one_concatenated_patch(self):
+        """The row states the labels left, where dascore's states the bounds."""
+
+        def seen(dc):
+            x = dc.get_coord(start=0.0, step=1 / 3, shape=6)
+            spool = dc.spool([dc.Patch(np.arange(6.0), {"x": x}, ("x",))])
+            spool = spool.concatenate(x=1).select(x=(None, 0.3), relative=True)
+            held = [p.get_array("x").tolist() for p in spool]
+            return held, spool.get_contents()["x_max"].tolist()
+
+        assert seen(dascore) == ([[0.0]], [0.3])
+        assert seen(dasrust) == ([[0.0]], [0.0])
+
+    def test_the_size_of_a_filled_concatenation(self):
+        """Dascore states none for labels of an array under a conflict policy."""
+
+        def size(dc):
+            patch = dc.Patch(np.arange(3.0), {"x": 3 + np.arange(3) / 3}, ("x",))
+            spool = dc.spool([patch]).concatenate(x=None, conflict="drop")
+            return spool.fill_gaps(x=None).get_contents()["data_size"].iloc[0]
+
+        assert size(dascore) is pd.NA
+        assert size(dasrust) == 3
 
     @pytest.mark.parametrize("dtype", ["float32", "float64"])
     def test_a_cut_of_float32_labels(self, dtype):

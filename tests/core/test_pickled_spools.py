@@ -227,7 +227,8 @@ class TestWhatAPickleHolds:
     @pytest.mark.parametrize("other", [b"<\xc3\xa9xxxxxxxxxxx", b"datetime64[ms]"])
     def test_a_damaged_duration(self, other):
         """A type that is none, or a date, is refused, without a panic."""
-        spool = dasrust.spool(_patches(dasrust))
+        x = np.arange(10) * np.timedelta64(1, "s")
+        spool = dasrust.spool(dasrust.Patch(np.arange(10.0), {"x": x}, ("x",)))
         spool = spool.select(x=(np.timedelta64(2, "s"), None), relative=True)
         damaged = pickle.dumps(spool).replace(b"timedelta64[s]", other)
         with pytest.raises(ValueError, match="no pickled spool"):

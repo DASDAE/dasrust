@@ -671,7 +671,6 @@ class TestPlanAccidents:
         both(lambda dc: [p.data for p in planned(dc)])
         both(lambda dc: planned(dc).get_contents())
 
-
     @pytest.mark.parametrize("verb", ["cut", "select"])
     def test_windows_after_positions_of_a_fill(self, verb):
         """Eight of ten filled samples: windows of all leave dascore six."""

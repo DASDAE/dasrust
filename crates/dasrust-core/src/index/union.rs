@@ -169,7 +169,7 @@ pub fn union(parts: &[Part<'_>], host: &mut dyn Host) -> Result<(Relation, Vec<O
         side.insert(k as i64 + 1, rel.side.get(rel.rows.patch_row.value(i)));
     }
     let coords = coords_of(parts, &origins, &remap);
-    let attrs = attrs_of(parts, &origins, host)?;
+    let attrs = attrs_of(parts, &origins, &by_source(parts, &rows), host)?;
     let rel = Relation {
         rows: out_rows,
         coords,
@@ -264,9 +264,38 @@ fn gather<'a, T: 'a>(
     })
 }
 
+/// The union's rows in the order an index of their records adds them: by
+/// source as the first part that holds it stores them, whatever order the
+/// part lists them in; each with that part.
+fn by_source(parts: &[Part<'_>], rows: &[(Origin, String)]) -> Vec<(usize, usize)> {
+    let mut stored: HashMap<String, (usize, i64, i64)> = HashMap::new();
+    for (p, part) in parts.iter().enumerate() {
+        let r = &part.rel.rows;
+        for i in 0..part.rel.len() {
+            let place = (p, r.ordinal.value(i), r.patch_row.value(i));
+            let first = stored.entry(path_of(part, i)).or_insert(place);
+            *first = place.min(*first);
+        }
+    }
+    let mut out: Vec<usize> = (0..rows.len()).collect();
+    out.sort_by_cached_key(|&k| {
+        let (origin, path) = &rows[k];
+        let ids = &parts[origin.part].rel.rows.patch_row;
+        (stored[path], ids.value(origin.row))
+    });
+    out.into_iter().map(|k| (k, stored[&rows[k].1].0)).collect()
+}
+
 /// The attr columns of a name and kind, in the order an index of the
-/// union's records would add them: each row's attrs in its part's order.
-fn attrs_of(parts: &[Part<'_>], origins: &[Origin], host: &mut dyn Host) -> Result<Vec<AttrCol>> {
+/// union's records would add them: each row's attrs in its part's order,
+/// the rows as `stored`, and all of a part at once whose rows don't say how
+/// its sources are stored, as a union's.
+fn attrs_of(
+    parts: &[Part<'_>],
+    origins: &[Origin],
+    stored: &[(usize, usize)],
+    host: &mut dyn Host,
+) -> Result<Vec<AttrCol>> {
     let mut keys: Vec<(Arc<str>, Kind)> = vec![];
     // each part's columns holding a value the union keeps
     let mut used: Vec<Vec<bool>> = parts
@@ -275,11 +304,17 @@ fn attrs_of(parts: &[Part<'_>], origins: &[Origin], host: &mut dyn Host) -> Resu
         .collect();
     for o in origins {
         for (c, a) in parts[o.part].rel.attrs.iter().enumerate() {
-            if !a.values.is_valid(o.row) {
-                continue;
-            }
-            used[o.part][c] = true;
-            if !keys.iter().any(|(n, k)| *n == a.name && *k == a.kind) {
+            used[o.part][c] |= a.values.is_valid(o.row);
+        }
+    }
+    let unsaid = |p: &Part<'_>| p.rel.rows.ordinal.iter().all(|x| x == Some(0));
+    let whole: Vec<bool> = parts.iter().map(unsaid).collect();
+    for &(k, first) in stored {
+        let Origin { part, row } = origins[k];
+        let at_once = whole[part] && first == part;
+        for (c, a) in parts[part].rel.attrs.iter().enumerate() {
+            let adds = a.values.is_valid(row) || (at_once && used[part][c]);
+            if adds && !keys.iter().any(|(n, k)| *n == a.name && *k == a.kind) {
                 keys.push((a.name.clone(), a.kind));
             }
         }

@@ -80,6 +80,14 @@ impl FloatGrid {
         self.parent.unwrap_or(self.count)
     }
 
+    /// The grid's last label, and the dtype its labels are computed in
+    /// (`_linspace_end`).
+    pub fn end(&self) -> Result<(Num, NumTy)> {
+        let total = Num::PyInt(self.total() as i128);
+        let last = ((self.origin + (self.step * total)?)? - self.step)?;
+        Ok((last, wide_float(self.origin, last)))
+    }
+
     /// The spacing between neighbouring labels.
     pub fn step(&self) -> Result<Num> {
         Ok((self.step * Num::PyInt(self.stride as i128))?)
@@ -105,8 +113,7 @@ impl FloatGrid {
         }
         // Match linspace's inferred floating dtype, rounding, and exact endpoint.
         let start = self.origin;
-        let last = ((start + (self.step * Num::PyInt(total as i128))?)? - self.step)?;
-        let wide = wide_float(start, last);
+        let (last, wide) = self.end()?;
         let delta = (last.cast(wide) - start.cast(wide))?;
         let spacing = (delta / Num::PyInt(total as i128 - 1))?;
         let flat = spacing.num_eq(Num::PyInt(0));

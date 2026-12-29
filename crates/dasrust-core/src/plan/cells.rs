@@ -425,9 +425,9 @@ pub fn ngroup(keys: &[Vec<Key>]) -> Vec<i64> {
 }
 
 /// What tells the rows of a group from others beside their kind: the dims,
-/// and each other dimension's identity, its envelope where it states none
-/// (`_dim_key`). A coordinate of that name that is no dimension of the row
-/// is `conflict`'s to judge.
+/// and each other dimension's identity, its envelope and runs where it
+/// states none (`_dim_key`). A coordinate of that name that is no dimension
+/// of the row is `conflict`'s to judge.
 fn structure(rel: &Relation, name: &str, positions: &[usize]) -> Vec<Vec<Key>> {
     let r = &rel.rows;
     let mut others: Vec<String> = vec![];
@@ -458,7 +458,12 @@ fn structure(rel: &Relation, name: &str, positions: &[usize]) -> Vec<Vec<Key>> {
                 let column = rel.coords.iter().position(|c| *c.name == **d && c.held(i));
                 match column.and_then(|c| rel.identity(c, i)) {
                     Some(id) => key.push(Key::Str(id)),
-                    None => key.extend(ends.iter().map(|x| x[i].clone())),
+                    None => {
+                        key.extend(ends.iter().map(|x| x[i].clone()));
+                        let runs = column.map(|c| &rel.defs.get(rel.coords[c].def.value(i)).runs);
+                        let runs = runs.filter(|r| !r.is_empty());
+                        key.push(runs.map_or(Key::Missing, |r| Key::Str(format!("{r:?}").into())));
+                    }
                 }
             }
             key

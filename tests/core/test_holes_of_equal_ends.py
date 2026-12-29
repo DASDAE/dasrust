@@ -72,3 +72,124 @@ class TestHolesOfEqualEnds:
         assert out.get_contents()["x_min"].tolist() == [5.0]
         assert _labels(out, "x") == [[5.0]]
         assert _labels(out, "z") == [[0.0, 1.0, 2.0]]
+
+
+class TestPlansOverSums:
+    """A plan over a sum of outputs joins the patches of like holes alone."""
+
+    @pytest.fixture(params=[4, 3], ids=["apart", "overlapping"])
+    def y1(self, request):
+        """Where the second patch's y starts; the first holds 0 to 3."""
+        return request.param
+
+    @pytest.fixture()
+    def ranged(self, tmp_path_factory):
+        """Make a spool of patches from y labels and holes, cut to equal ends."""
+
+        def make(*holes, files=False):
+            patches = [_patch(count, y0=y0) for count, y0 in holes]
+            spool = dasrust.spool(patches)
+            if files:
+                folder = tmp_path_factory.mktemp("ranged")
+                for i, patch in enumerate(patches):
+                    dasrust.write(patch, folder / f"{i}.h5", "dasdae")
+                spool = dasrust.spool(folder).update()
+            return spool.select(x=(1, 13))
+
+        return make
+
+    @staticmethod
+    def _held(spool):
+        """The y labels each patch loads, and the labels ahead of its hole in x."""
+        return [
+            (patch.get_array("y").tolist(), int((patch.get_array("x") < 6).sum()))
+            for patch in spool
+        ]
+
+    @pytest.fixture(params=[6, 4], ids=["other", "like"])
+    def hole(self, request):
+        """The labels ahead of the second patch's hole; the first has 4."""
+        return request.param
+
+    @pytest.fixture(params=[False, True], ids=["memory", "files"])
+    def sums(self, request, ranged, y1, hole):
+        """Sums of outputs and patches of the two holes."""
+
+        def of(*holes):
+            return ranged(*holes, files=request.param)
+
+        first, second, joined = of((4, 0)), of((hole, y1)), of((4, -4), (4, 0))
+        several = of((4, 0), (hole, y1), (4, 2 * y1))
+        halves = first.chunk(y=2)
+        return {
+            "outputs": halves + second.chunk(y=2),
+            "output and patch": halves + second,
+            "patch and output": first + second.chunk(y=2),
+            "joined and output": joined.chunk(y=None) + second.chunk(y=4),
+            "joined and patch": joined.chunk(y=None) + second,
+            "snapped and output": first.snap_coords("y") + second.chunk(y=4),
+            "three": several.chunk(y=2, keep_partial=True)
+            + several.chunk(y=4, keep_partial=True),
+        }
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "outputs",
+            "output and patch",
+            "patch and output",
+            "joined and output",
+            "joined and patch",
+            "snapped and output",
+        ],
+    )
+    def test_two_patches(self, sums, y1, hole, name):
+        """Patches of like holes join; others are planned each on its own."""
+        start = -4 if "joined" in name else 0
+        if hole == 4:
+            whole = np.arange(start, 4.0 + y1).tolist()
+            assert self._held(sums[name].chunk(y=None)) == [(whole, 3)]
+            return
+        first, second = np.arange(start, 4.0).tolist(), (np.arange(4.0) + y1).tolist()
+        assert self._held(sums[name].chunk(y=None)) == [(first, 3), (second, hole - 1)]
+        cuts = [
+            (y[i : i + 3], n)
+            for y, n in ((first, 3), (second, hole - 1))
+            for i in (0, 3)
+        ]
+        if start:
+            cuts.insert(2, (first[6:], 3))
+        cuts = [cut for cut in cuts if cut[0]]
+        assert self._held(sums[name].chunk(y=3.0, keep_partial=True)) == cuts
+
+    @pytest.mark.parametrize("hole", [6], indirect=True)
+    def test_three_patches(self, sums, y1):
+        """No patch joins one of another hole that lies between or over it."""
+        out = self._held(sums["three"].chunk(y=None))
+        assert {n for _, n in out} == {3, 5}
+        for y, n in out:
+            at = [0, 2 * y1] if n == 3 else [y1]
+            assert set(y) <= {x + i for x in at for i in range(4)}
+        assert {(x, n) for y, n in out for x in y} == {
+            (x + i, n) for x, n in ((0, 3), (y1, 5), (2 * y1, 3)) for i in range(4)
+        }
+
+    def test_joined_with_an_output_of_like_holes(self, ranged, hole):
+        """An output of two patches joins with one of the same hole."""
+        joined = ranged((hole, -4), (hole, 0)).chunk(y=None)
+        out = (joined + ranged((hole, 4)).chunk(y=4)).chunk(y=None)
+        assert self._held(out) == [(np.arange(-4.0, 8).tolist(), hole - 1)]
+
+    def test_overlapping_windows_lose_no_samples(self, ranged):
+        """Windows over patches of other holes hold what each patch holds."""
+        spool = ranged((4, 0)).chunk(y=4) + ranged((6, 2)).chunk(y=4)
+        expected = [([0.0, 1.0], 3), ([2.0, 3.0], 3), ([2.0, 3.0], 5), ([4.0, 5.0], 5)]
+        assert self._held(spool.chunk(y=2)) == expected
+
+    def test_a_range_of_joined_patches(self, spool_of):
+        """A range goes by the hole two joined patches both have."""
+        joined = spool_of(_patch(4), _patch(4, y0=4)).select(x=(1, 13)).chunk(y=None)
+        out = joined.select(x=(5, 12))
+        assert out.get_contents()["x_min"].tolist() == [10.0]
+        assert _labels(out, "x") == [[10.0, 11.0, 12.0]]
+        assert len(joined.select(x=(5, 7))) == 0

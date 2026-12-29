@@ -194,8 +194,8 @@ pub struct Parents<'a> {
 impl Parents<'_> {
     /// A definition an output states off the plan's dimension, given the
     /// runs its members' coordinate holds in their parent: an output of
-    /// one parent row, or one whose coordinate kept its identity, holds
-    /// the first's runs.
+    /// one parent row, one whose coordinate kept its identity, or one whose
+    /// members all hold the same runs, as read, holds the first's.
     fn carried(
         &self,
         def: Def,
@@ -204,18 +204,25 @@ impl Parents<'_> {
         plan_dim: &str,
         ids: &[Option<usize>],
     ) -> Def {
-        let several = ids.len() > 1 && !def.key.starts_with("fp:");
         let Some(Some(first)) = ids.first() else {
             return def;
         };
-        if several || dims.split(',').any(|d| d == plan_dim) {
+        if dims.split(',').any(|d| d == plan_dim) {
             return def;
         }
-        let held = self.rel.coords_named(name).find(|c| c.held(*first));
-        let Some(parent) = held.map(|c| self.rel.defs.get(c.def.value(*first))) else {
+        let held = |i: usize| {
+            let column = self.rel.coords_named(name).find(|c| c.held(i))?;
+            Some(self.rel.defs.get(column.def.value(i)))
+        };
+        let Some(parent) = held(*first) else {
             return def;
         };
+        let alike = |id: &Option<usize>| {
+            id.and_then(held)
+                .is_some_and(|other| !other.runs.is_empty() && other.runs == parent.runs)
+        };
         if parent.run_count.unwrap_or(1) < 2
+            || !(def.key.starts_with("fp:") || ids[1..].iter().all(alike))
             || (parent.family, &parent.units) != (def.family, &def.units)
         {
             return def;
@@ -1216,6 +1223,7 @@ mod tests {
             let mut rel = numeric(&[
                 (1, 0, &[("y", 0.0, 1.0, 1.0, 2)]),
                 (2, 0, &[("y", 0.0, 1.0, 1.0, 2)]),
+                (3, 0, &[("y", 0.0, 1.0, 1.0, 2)]),
             ]);
             let runs: Vec<_> = (0..count)
                 .map(|i| RunRow {
@@ -1236,22 +1244,27 @@ mod tests {
             parent.runs = runs;
             let mut defs = Defs::default();
             let code = defs.code(parent.clone());
+            let mut other = parent.clone();
+            other.key = Arc::from("fp:other");
+            other.runs[0].count = 1;
+            let other = defs.code(other);
             rel.coords = vec![CoordCol::of_defs(
                 Arc::from("y"),
                 Family::Num,
-                vec![Some(code); 2],
-                vec![Some(Arc::from("y")); 2],
-                vec![Some(Arc::from("float64")); 2],
+                vec![Some(code), Some(code), Some(other)],
+                vec![Some(Arc::from("y")); 3],
+                vec![Some(Arc::from("float64")); 3],
                 &defs,
             )];
             rel.defs = Arc::new(defs);
             let parents = Parents {
                 rel: &rel,
-                rows: vec![Some(0), Some(1)],
+                rows: vec![Some(0), Some(1), Some(2)],
             };
             for (identified, ids, dims, units_match, expected) in [
                 (false, vec![Some(0)], "y", true, true),
-                (false, vec![Some(0), Some(1)], "y", true, false),
+                (false, vec![Some(0), Some(1)], "y", true, true),
+                (false, vec![Some(0), Some(2)], "y", true, false),
                 (true, vec![Some(0), Some(1)], "y", true, true),
                 (true, vec![Some(0)], "x", true, false),
                 (true, vec![Some(0)], "y", false, false),

@@ -15,7 +15,7 @@ use crate::coords::select::{self, Bound as End, Chosen, Indexer};
 use crate::error::Result;
 use crate::relation::defs::{Bound, Def};
 use crate::relation::{CoordCol, Family, Relation};
-use crate::values::tolerance::READ_PAD;
+use crate::values::tolerance::{GRID_SNAP_RTOL, READ_PAD};
 use crate::values::{Column, CoordDType, DType, FloatTy, Num, NumTy, TimeTy, TimeUnit};
 
 /// A def's envelope ends and step, as the frame states them: no step
@@ -154,6 +154,14 @@ pub fn known(rel: &Relation, column: usize, i: usize) -> Option<Arc<NumericCoord
     let ends = (col.lo.get(i)?, col.hi.get(i)?);
     // a stretch of a coordinate of several, or one thinned, states its own step
     let own = def.exact && def.step.as_ref() == Some(&step);
+    let recorded = |g: &FloatGrid| def.float_grid().is_some_and(|d| d.same(g));
+    if let (false, Some(whole)) = (own, sized(col, i, def, true))
+        && let [Run::Float(g)] = whole.runs()
+        && recorded(g)
+        && let Some(left) = thinned(&whole, [&ends.0, &ends.1], &step)
+    {
+        return Some(left);
+    }
     let whole = match own {
         true => sized(col, i, def, true),
         false => {
@@ -171,7 +179,7 @@ pub fn known(rel: &Relation, column: usize, i: usize) -> Option<Arc<NumericCoord
     }?;
     let whole = counted(whole, col, i)?;
     if let ([Run::Float(g)], true) = (whole.runs(), whole.num_dtype().is_float())
-        && !(def.float_grid().is_some_and(|d| d.same(g)) || single(g))
+        && !(recorded(g) || single(g))
     {
         return None;
     }
@@ -195,6 +203,36 @@ pub fn known(rel: &Relation, column: usize, i: usize) -> Option<Arc<NumericCoord
     );
     let span = span_of(&whole, select::select_range(&whole, bounds, false, None))?;
     (!span.is_empty()).then(|| index::slice_runs(&whole, span).ok())?
+}
+
+/// The labels a row holds of `whole` where a selection left every n-th of
+/// them, `step` apart: those from one of its ends to the other. None where
+/// an end is no label of it, or n of them do not lead from one to the other.
+fn thinned(
+    whole: &Arc<NumericCoord>,
+    ends: [&Bound; 2],
+    step: &Bound,
+) -> Option<Arc<NumericCoord>> {
+    let (Bound::Num(step), Num::Float(own, _)) = (step, whole.step?) else {
+        return None;
+    };
+    let first = whole.index_values(&[0]).ok()?.get(0).as_f64();
+    let place = |end: &Bound| {
+        let Bound::Num(x) = end else { return None };
+        let at = ((x - first) / own).round() as i64;
+        let label = whole.index_values(&[at]).ok()?.get(0).as_f64();
+        let held = (0..whole.len().ok()? as i64).contains(&at);
+        (held && (label - x).abs() <= GRID_SNAP_RTOL * own.abs()).then_some(at)
+    };
+    let (a, b) = (place(ends[0])?, place(ends[1])?);
+    let every = (step / own).round() as i64;
+    let led = every > 1 && (b - a) % every == 0;
+    let span = Span {
+        start: a.min(b),
+        stop: a.max(b) + 1,
+        step: every,
+    };
+    led.then(|| index::slice_runs(whole, span).ok())?
 }
 
 /// Whether a float grid's labels need no rounding even in single precision,
@@ -396,6 +434,7 @@ pub fn extremes(coord: &NumericCoord) -> Option<(Bound, Bound)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::replay::tests::{grid, row};
     use crate::relation::codec::tests::numeric;
     use crate::relation::{Bounds, Defs};
     use crate::values::FloatTy;
@@ -544,6 +583,34 @@ mod tests {
             rel.coords[0].restate_ends(&[(0, nums(0.0, hi))]);
             rel.coords[0].step = Bounds::of(Family::Num, [Some(Bound::Num(2.0))]);
             assert_eq!(known(&rel, 0, 0).map(|x| x.len().unwrap()), held);
+        }
+    }
+
+    #[test]
+    fn a_thinned_row_tells_every_nth_label_of_the_recorded_grid() {
+        let mut rel = row(vec![("x", grid(0.0, 0.1, 13))]);
+        let whole = known(&rel, 0, 0).expect("the recorded labels");
+        let label = |k: i64| whole.index_values(&[k]).expect("a label").get(0).as_f64();
+        let nums = |lo: f64, hi: f64| (Bound::Num(lo), Bound::Num(hi));
+        for (every, first, last, held) in [(2, 3, 9, 4), (3, 1, 10, 4), (4, 0, 12, 4)] {
+            let step = Bound::Num(0.1 * f64::from(every));
+            rel.coords[0].step = Bounds::of(Family::Num, [Some(step)]);
+            rel.coords[0].restate_ends(&[(0, nums(label(first), label(last)))]);
+            let left = known(&rel, 0, 0).expect("the labels left");
+            let at: Vec<i64> = (0..held).map(|k| first + k * i64::from(every)).collect();
+            let of = whole.index_values(&at).expect("labels");
+            let told: Vec<f64> = left
+                .labels()
+                .expect("labels")
+                .nums()
+                .map(Num::as_f64)
+                .collect();
+            assert_eq!(told, of.nums().map(Num::as_f64).collect::<Vec<_>>());
+        }
+        // ends which are no labels, past the last, or no whole steps apart
+        for (lo, hi) in [(0.05, 0.85), (0.4, 1.6), (0.0, label(7))] {
+            rel.coords[0].restate_ends(&[(0, nums(lo, hi))]);
+            assert!(known(&rel, 0, 0).is_none(), "{lo} to {hi}");
         }
     }
 }

@@ -3,26 +3,33 @@
 //! and its runs; a row a selection cut then states the selection's bounds,
 //! or what it held before, not the ends of what it keeps.
 
+use crate::catalog::replay::known;
 use crate::catalog::residual::Residuals;
 use crate::relation::defs::{Bound, RunRow};
-use crate::relation::{Family, Relation};
+use crate::relation::{Family, Relation, text_at};
 
 /// The rows of `rel` a selection of `residuals` cut along `name`, one of
 /// their dimensions, where neither a step nor their runs place the labels
-/// kept; `before` tells the rows of a plan made after such a cut.
+/// kept; `before` tells the rows of a plan made after such a cut, and `raw`
+/// whether the rows are a plan's members, parts of what is read for them.
 pub fn unseen(
     rel: &Relation,
     name: &str,
-    residuals: &Residuals,
+    (residuals, raw): (&Residuals, bool),
     mut before: impl FnMut(usize) -> bool,
 ) -> Vec<usize> {
     let mut out = vec![];
+    let read = !raw && residuals.iter().next().is_some();
     // text has no runs to place
-    for col in (rel.coords_named(name)).filter(|c| c.family != Family::Str) {
+    let named = rel.coords.iter().enumerate();
+    for (c, col) in named.filter(|(_, c)| &*c.name == name && c.family != Family::Str) {
         for i in (0..rel.len()).filter(|&i| col.held(i)) {
-            let stepless = col.step.is_blank(i);
+            let blank = col.step.is_blank(i);
+            // the step of floats joined, say, does not tell them to the bit
+            let float = !blank && text_at(&col.dtype, i).starts_with("float");
+            let stepless = blank || (float && read && known(rel, c, i).is_none());
             let (ranged, blind) = cut(rel, (name, i), residuals, stepless);
-            let blind = blind || (stepless && before(i));
+            let blind = blind || (blank && before(i));
             if !(ranged || blind) || !rel.has_dim(i, name) || col.lo.is_blank(i) {
                 continue;
             }
@@ -152,7 +159,7 @@ mod tests {
     #[test]
     fn rows_a_selection_cut_unseen() {
         let rel = rows();
-        let of = |r: &Residuals| unseen(&rel, "x", r, |_| false);
+        let of = |r: &Residuals| unseen(&rel, "x", (r, false), |_| false);
         assert!(of(&Residuals::default()).is_empty());
         assert_eq!(of(&one("x", (false, false), false)), [0, 1]);
         // what rides the dimension, where it is held
@@ -161,7 +168,28 @@ mod tests {
             assert_eq!(of(&one("x", local, false)), [0, 1]);
             assert!(of(&one("x", local, true)).is_empty());
         }
-        assert_eq!(unseen(&rel, "x", &Residuals::default(), |i| i == 1), [1]);
-        assert!(unseen(&rel, "y", &one("y", (true, false), false), |_| true).is_empty());
+        assert_eq!(
+            unseen(&rel, "x", (&Residuals::default(), false), |i| i == 1),
+            [1]
+        );
+        assert!(
+            unseen(&rel, "y", (&one("y", (true, false), false), false), |_| {
+                true
+            })
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn floats_a_step_apart_are_seen_only_where_the_row_tells_them() {
+        let steps = [("x", 0.0, 0.4, 0.1, 5)];
+        let mut rel = numeric(&[(1, 0, &steps), (2, 1, &[("x", 0.0, 2.0, 0.5, 5)])]);
+        rel.rows.modified = arrow_array::BooleanArray::from(vec![true, true]);
+        rel.coords[0].dtype = crate::relation::strings([Some("float64"); 2]);
+        let range = one("x", (false, false), false);
+        let of = |r: &Residuals, raw| unseen(&rel, "x", (r, raw), |_| false);
+        assert_eq!(of(&range, false), [0]);
+        assert!(of(&range, true).is_empty());
+        assert!(of(&Residuals::default(), false).is_empty());
     }
 }

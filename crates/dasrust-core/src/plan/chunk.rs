@@ -17,7 +17,7 @@ use super::planner::{Cut, Kinds, Piece, Planner, Rows};
 use super::police;
 use super::report::{LabelKind, Tolerances, adopt, cell_labels};
 use super::seams::{self, SeamInput};
-use crate::coords::float_grid::{FloatGrid, FloatTerms};
+use crate::coords::float_grid::FloatTerms;
 use crate::coords::lattice::Label;
 use crate::err;
 use crate::error::{Arg, Category, Error, Kind, Result, Warning, escape};
@@ -472,7 +472,9 @@ fn plan_as<T: Label>(
             _ => (step, exact),
         };
         let members: Vec<usize> = own.iter().map(|&m| planned.m_row[m]).collect();
-        let float = float_of(stretch.as_ref(), &members, &planner.rows.recorded);
+        let float = float_of(stretch.as_ref(), &members, |k| {
+            along::float_terms(rel, read, items[k].pos)
+        });
         // a descending output loads its members from the top down, single
         // samples by the step they adopt
         let falls = |&k: &usize| planner.rows.step[k].is_some_and(|s| s.as_f64() < 0.0);
@@ -690,12 +692,11 @@ fn cuts<T: Label>(
 }
 
 /// The float grid labelling an output (`_float_slices`): its slice of its
-/// stretch's, or of the grid the index records for its one member, whose
-/// labels it keeps.
+/// stretch's, or of the grid its one member's lie on, which it keeps.
 fn float_of(
     stretch: Option<&Stretch>,
     members: &[usize],
-    recorded: &[Option<(FloatGrid, DType)>],
+    own: impl Fn(usize) -> Option<(FloatTerms, i64)>,
 ) -> Option<(FloatTerms, i64)> {
     if let Some(Stretch::Float {
         grid,
@@ -713,8 +714,7 @@ fn float_of(
         return (&**dtype == "float64").then_some((terms, *size));
     }
     let &[one] = members else { return None };
-    let (grid, dtype) = recorded[one].as_ref().filter(|_| stretch.is_none())?;
-    Some((FloatTerms::of(grid, dtype)?, grid.count))
+    own(one).filter(|_| stretch.is_none())
 }
 
 /// An output's slice of its stretch's grid, and the step and exact terms

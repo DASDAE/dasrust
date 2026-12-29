@@ -191,7 +191,7 @@ impl<P, S: Sources> Frames<P, S> {
         let planned = self.sources.cut_before(&self.over.index, name)?;
         let at = &self.over.index_rows;
         let before = |i: usize| at[i].is_some_and(|k| planned[k]);
-        let cut = unseen(&rel, name, &self.residuals, before);
+        let cut = unseen(&rel, name, (&self.residuals, self.over.raw), before);
         rows.extend(cut.into_iter().map(|i| (i, Why::Unseen)));
         if rows.is_empty() {
             return Ok(());

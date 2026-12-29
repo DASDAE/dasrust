@@ -95,3 +95,23 @@ def test_beside_durations(ends):
     out = [p for p in part.chunk(x=None) if p.get_array("x").dtype == "float64"]
     assert [p.data.tolist() for p in out] == want
     assert np.allclose(out[0].get_array("x"), out[0].data * 0.1, rtol=1e-14)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("splits", [[], [6], [5, 12]])
+@pytest.mark.parametrize("last", LAST)
+def test_a_relative_range_of_joined_labels(last, splits, reverse, dtype):
+    """Patches concatenated keep their labels under a range from their ends."""
+    order = -1 if reverse else 1
+    parts = [x[::order] for x in np.split(np.arange(19), splits)]
+    spool = dasrust.spool([_patch(dasrust, x, 0.1, 2, dtype) for x in parts])
+    joined = spool.select(flag=(0, 0)).concatenate(x=None)
+    for ends in ((0.1, None), (None, -0.1), (0.25, -0.31)):
+        part = joined.select(x=ends, relative=True)
+        out = LAST[last](part, 0.1)
+        assert _held(out) == _held(LAST[last](dasrust.spool(list(part)), 0.1))
+        for patch in out:
+            assert np.allclose(patch.get_array("x"), patch.data * 0.1, atol=2e-6)
+        if not splits:
+            _assert_labels(part, 0.1)

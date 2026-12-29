@@ -8,8 +8,10 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 
-use crate::coords::float_grid::FloatGrid;
+use crate::catalog::replay::known;
+use crate::coords::float_grid::{FloatGrid, FloatTerms};
 use crate::coords::lattice::{Label, Lattice};
+use crate::coords::run::Run;
 use crate::err;
 use crate::error::Result;
 use crate::relation::defs::{Bound, RunRow, Terms};
@@ -154,6 +156,18 @@ pub fn read(rel: &Relation, name: &str, families: &[Family]) -> Read {
         }
     }
     out
+}
+
+/// The float grid row `i`'s labels lie on, and how many it holds, where it
+/// tells them in the units it is read in.
+pub fn float_terms(rel: &Relation, read: &Read, i: usize) -> Option<(FloatTerms, i64)> {
+    let mut named = rel.coords.iter().enumerate();
+    let (column, _) = named.find(|(_, c)| *c.name == *read.name && c.held(i))?;
+    let coord = known(rel, column, i).filter(|_| read.from[i].is_none())?;
+    match coord.runs() {
+        [Run::Float(g)] => Some((FloatTerms::of(g, coord.num_dtype())?, g.count)),
+        _ => None,
+    }
 }
 
 /// The exact grid a row's samples count on: its source's where a range

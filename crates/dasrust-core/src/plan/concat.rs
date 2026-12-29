@@ -244,6 +244,10 @@ pub fn plan(
             }
             _ => None,
         };
+        let float = match rows.as_slice() {
+            [one] if step.is_some() => along::float_terms(rel, &read, *one),
+            _ => None,
+        };
         let members = rows.iter().map(|&i| Member {
             segment: segment[i].clone(),
             ..member(rel, &read, o as i64, i)
@@ -260,10 +264,10 @@ pub fn plan(
             hi,
             step,
             grid,
-            float: None,
+            float,
             stretch: None,
             dtype,
-            coord_dtype: None,
+            coord_dtype: float.and(read.coord_dtype[first].clone()),
             units,
             carried: (0..out.policed.len()).map(|c| keeps[c][o]).collect(),
             size,

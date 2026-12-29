@@ -320,9 +320,9 @@ fn lower_coord(out: &mut Where, pred: &CoordPred, span: Option<i64>) {
             }
         }
         CoordTest::Labels(_) => return,
-        CoordTest::Exists { not_str, units } => {
-            if *not_str {
-                conditions.push("cd.value_kind != 'str'".into());
+        CoordTest::Exists { without, units } => {
+            for family in without {
+                conditions.push(format!("cd.value_kind != '{}'", family.kind()));
             }
             if let Some(units) = units {
                 if units.is_empty() {

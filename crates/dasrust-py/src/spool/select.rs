@@ -25,7 +25,7 @@ use super::labels::names_labels;
 use super::report::{convert, convertible};
 use super::residuals::residual;
 use super::{Source, State, spool_of, state};
-use crate::edge::no_durations;
+use crate::edge::{is_duration, no_durations};
 use crate::errors::dascore;
 use crate::helpers::{is_collection, is_range};
 use crate::py::is_int;
@@ -428,10 +428,17 @@ fn stated(py: Python<'_>, units: Option<&str>) -> PyResult<Option<String>> {
     }
 }
 
-/// The units a coordinate is stored under, as the index states them.
-fn stored_units(py: Python<'_>, names: &Names, name: &str) -> PyResult<Vec<Option<String>>> {
+/// The units a coordinate is stored under in any but these families, as the
+/// index states them.
+fn stored_units(
+    py: Python<'_>,
+    names: &Names,
+    name: &str,
+    without: &[Family],
+) -> PyResult<Vec<Option<String>>> {
     let mut out = vec![];
-    for c in names.meta.coords.iter().filter(|c| &*c.name == name) {
+    let other = |c: &&CoordMeta| &*c.name == name && !without.iter().any(|x| x.kind() == &*c.kind);
+    for c in names.meta.coords.iter().filter(other) {
         let u = stated(py, c.units.as_deref())?;
         if !out.contains(&u) {
             out.push(u);
@@ -460,25 +467,36 @@ fn dated_texts(range: &Bound<'_, PyAny>) -> PyResult<()> {
 /// A selector as the coordinate's kinds read it: on durations alone,
 /// numbers, text and time quantities are durations; on dates and numbers
 /// alone, text that tells no date is refused, and a duration where they are
-/// all of one kind.
+/// all of one kind. Python's durations are numpy's.
 fn as_held<'py>(
     names: &Names,
     name: &str,
     value: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    if is_range(value)? {
-        match names.durations(name) {
-            Some(true) => return as_durations(value),
-            Some(false) => {
-                dated_texts(value)?;
-                if let Some(kind) = names.one_kind(name) {
-                    no_durations(value, kind == "time")?;
-                }
-            }
-            None => {}
-        }
+    if !is_range(value)? {
+        return Ok(value.clone());
     }
-    Ok(value.clone())
+    let value = match names.durations(name) {
+        Some(true) => as_durations(value)?,
+        Some(false) => {
+            dated_texts(value)?;
+            if let Some(kind) = names.one_kind(name) {
+                no_durations(value, kind == "time")?;
+            }
+            value.clone()
+        }
+        None => value.clone(),
+    };
+    let py = value.py();
+    let timedelta = python!(py, "datetime", "timedelta")?;
+    let ends = value.try_iter()?.map(|end| {
+        let end = end?;
+        match end.is_instance(timedelta)? {
+            true => python!(py, "dascore", "to_timedelta64")?.call1((end,)),
+            false => Ok(end),
+        }
+    });
+    Ok(PyTuple::new(py, ends.collect::<PyResult<Vec<_>>>()?)?.into_any())
 }
 
 /// Refuse the bounds of a range on `time` that tell no date.
@@ -559,7 +577,7 @@ fn coord_range<'py>(
     for other in &query_units[1..] {
         convert(py, &1.0f64.into_pyobject(py)?.into_any(), &first, other)?;
     }
-    let stored = stored_units(py, names, name)?;
+    let stored = stored_units(py, names, name, &[])?;
     let mut compatible: Vec<String> = vec![];
     for u in stored.iter().flatten() {
         if convertible(py, u, &first)? && !compatible.contains(u) {
@@ -780,11 +798,20 @@ fn selected<'py>(
             if names.is_text(&name) {
                 return Err(no_offsets(py, &name, "relative"));
             }
-            let not_str = kinds.contains(&"str");
-            let units = relative_units(py, &names, &name, &v)?;
+            let mut without = vec![];
+            if kinds.contains(&"str") {
+                without.push(Family::Str);
+            }
+            if by_duration(&v)? {
+                if names.one_kind(&name) == Some("num") {
+                    no_durations(&v, false)?;
+                }
+                without.push(Family::Num);
+            }
+            let units = relative_units(py, &names, &name, &v, &without)?;
             spec.preds.push(Pred::Coord(CoordPred {
                 name: Arc::from(name.as_str()),
-                test: CoordTest::Exists { not_str, units },
+                test: CoordTest::Exists { without, units },
             }));
             sel.push((
                 Arc::from(name.as_str()),
@@ -874,6 +901,19 @@ fn selected<'py>(
     spool_of(spool, out)
 }
 
+/// Whether a bound of a range is a duration, which is no offset along numbers.
+fn by_duration(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    if !is_range(value)? {
+        return Ok(false);
+    }
+    for bound in value.try_iter()? {
+        if is_duration(&bound?)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The units a relative range's bounds constrain its coordinate to: None
 /// for none, else the stored units compatible (empty: only unitless rows).
 fn relative_units(
@@ -881,12 +921,13 @@ fn relative_units(
     names: &Names,
     name: &str,
     value: &Bound<'_, PyAny>,
+    without: &[Family],
 ) -> PyResult<Option<Vec<Arc<str>>>> {
     if !is_range(value)? {
         return Ok(None);
     }
     let bounds = dimensional_bounds(value)?;
-    let stored = stored_units(py, names, name)?;
+    let stored = stored_units(py, names, name, without)?;
     if bounds.is_empty() || stored.is_empty() {
         return Ok(None);
     }
@@ -967,7 +1008,7 @@ fn relative_sel(
     if ends.len() != 2 {
         return Ok(Sel::Opaque);
     }
-    let stored = stored_units(py, names, name)?;
+    let stored = stored_units(py, names, name, &[])?;
     Ok(Sel::Relative(
         relative_end(py, &stored, &ends[0])?,
         relative_end(py, &stored, &ends[1])?,
@@ -1074,10 +1115,7 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
     } else {
         return Ok(Rel::Unresolved);
     };
-    Ok(Rel::Offset(Offset {
-        finite: num.is_finite(),
-        amount,
-    }))
+    Ok(Rel::Offset(Offset { finite: num.is_finite(), amount }))
 }
 
 /// Whether a residual value is a tuple of bounds without units, which a

@@ -292,13 +292,22 @@ pub fn bound<'py>(
 /// Whether a value is a duration that tells one, as a 0-D array holds it too.
 pub fn is_duration(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     let py = value.py();
+    let delta = numpy(py)?.getattr("timedelta64")?;
+    tells(value, &delta, python!(py, "datetime", "timedelta")?)
+}
+
+/// Whether a value, or a 0-D array's, is of one of two types and not null.
+fn tells(
+    value: &Bound<'_, PyAny>,
+    numpys: &Bound<'_, PyAny>,
+    pythons: &Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    let py = value.py();
     let held = match value.is_instance(numpy(py)?.getattr("ndarray")?.as_any())? {
         true if value.getattr("ndim")?.eq(0)? => value.get_item(PyTuple::empty(py))?,
         _ => value.clone(),
     };
-    let duration = held.is_instance(&numpy(py)?.getattr("timedelta64")?)?
-        || held.is_instance(python!(py, "datetime", "timedelta")?)?;
-    Ok(duration
+    Ok((held.is_instance(numpys)? || held.is_instance(pythons)?)
         && !python!(py, "pandas", "isnull")?
             .call1((held,))?
             .is_truthy()?)
@@ -306,16 +315,35 @@ pub fn is_duration(value: &Bound<'_, PyAny>) -> PyResult<bool> {
 
 /// Refuse a duration among a range's bounds along dates, or else numbers.
 pub fn no_durations(range: &Bound<'_, PyAny>, dates: bool) -> PyResult<()> {
+    let labels = match dates {
+        true => "dates; use relative=True to count from their minimum or maximum",
+        false => "numbers",
+    };
+    none_of(range, is_duration, "duration", labels)
+}
+
+/// Refuse a date among a range's bounds along durations.
+fn no_dates(range: &Bound<'_, PyAny>) -> PyResult<()> {
+    let is_date = |value: &Bound<'_, PyAny>| {
+        let py = value.py();
+        let stamp = numpy(py)?.getattr("datetime64")?;
+        tells(value, &stamp, python!(py, "datetime", "date")?)
+    };
+    none_of(range, is_date, "date", "durations")
+}
+
+/// Refuse a range by the first of its bounds that `is` finds.
+fn none_of<'py>(
+    range: &Bound<'py, PyAny>,
+    is: impl Fn(&Bound<'py, PyAny>) -> PyResult<bool>,
+    what: &str,
+    labels: &str,
+) -> PyResult<()> {
     for bound in range.try_iter()? {
         let bound = bound?;
-        if is_duration(&bound)? {
-            let labels = match dates {
-                true => "dates; use relative=True to count from their minimum or maximum",
-                false => "numbers",
-            };
+        if is(&bound)? {
             let bound = bound.repr()?;
-            let msg =
-                format!("The range bound {bound} is a duration, but the labels are {labels}.");
+            let msg = format!("The range bound {bound} is a {what}, but the labels are {labels}.");
             return Err(dascore(range.py(), "ParameterError", msg));
         }
     }
@@ -355,10 +383,13 @@ pub fn selection<'py>(
     }
     let pair = python!(py, "dasrust._borrowed", "sanitize_range_param")?.call1((args,))?;
     let read = relative && !blank;
-    if !(relative || blank) {
+    if !blank {
         let kind: String = coord.getattr("dtype")?.getattr("kind")?.extract()?;
-        if kind != "m" {
-            no_durations(&pair, kind == "M")?;
+        match kind.as_str() {
+            "m" => no_dates(&pair)?,
+            // an offset along dates is a duration
+            "M" if relative => {}
+            _ => no_durations(&pair, kind == "M")?,
         }
     }
     let ends = [

@@ -237,10 +237,10 @@ pub enum CoordTest {
     Overlap(CoordRange),
     /// Text, whose ends leave room for one of the labels.
     Labels(Labels),
-    /// The coordinate is held, in a family other than text where asked,
-    /// with units among these (null units always qualify) where given.
+    /// The coordinate is held, as none of these kinds, with units among
+    /// these (null units always qualify) where given.
     Exists {
-        not_str: bool,
+        without: Vec<Family>,
         units: Option<Vec<Arc<str>>>,
     },
 }
@@ -431,8 +431,8 @@ fn coord_mask(rel: &Relation, pred: &CoordPred) -> Vec<bool> {
                 CoordTest::Labels(labels) => {
                     col.family == Family::Str && labels.may_lie(col.lo.text(i), col.hi.text(i))
                 }
-                CoordTest::Exists { not_str, units: ok } => {
-                    !(*not_str && col.family == Family::Str)
+                CoordTest::Exists { without, units: ok } => {
+                    !without.contains(&col.family)
                         && match (ok, units) {
                             (None, _) | (Some(_), None) => true,
                             (Some(ok), Some(u)) => ok.iter().any(|x| &**x == u),

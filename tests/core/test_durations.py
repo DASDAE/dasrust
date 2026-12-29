@@ -1,6 +1,6 @@
 """
 Durations beside labels that are dates or numbers, as in dascore
-(DASDAE/dascore#2076).
+(DASDAE/dascore#2076, #2081).
 """
 
 from datetime import timedelta
@@ -72,7 +72,32 @@ class TestSelect:
             )
             assert out.error is None and len(out.value.data)
 
-    @pytest.mark.parametrize("spelt", ["numpy", "pandas", "one end"])
+    @pytest.mark.parametrize("spelt", SPELT)
+    @pytest.mark.parametrize("kind", LABELS)
+    def test_offsets(self, kind, spelt):
+        """A duration is no offset along numbers either, nor a date along any."""
+        for call in (
+            lambda dc: _patch(dc, kind).select(time=SPELT[spelt], relative=True).data,
+            lambda dc: _labels(
+                dc.spool([_patch(dc, kind)]).select(time=SPELT[spelt], relative=True)
+            ),
+        ):
+            error = both(call).error
+            if kind in {"integers", "floats"} and spelt != "null":
+                assert "are numbers" in str(error)
+
+    @pytest.mark.parametrize("relative", [False, True])
+    def test_dates_along_durations(self, relative):
+        """The error says what they are."""
+        for date in (DATE, pd.Timestamp(DATE), DATE.astype("M8[D]").item()):
+            error = both(
+                lambda dc, date=date: _patch(dc, "durations").select(
+                    time=(None, date), relative=relative
+                )
+            ).error
+            assert "is a date, but the labels are durations" in str(error)
+
+    @pytest.mark.parametrize("spelt", ["numpy", "pandas", "python", "one end"])
     @pytest.mark.parametrize("kind", LABELS)
     def test_spool(self, kind, spelt):
         """At the call, before a patch is read."""
@@ -91,11 +116,28 @@ class TestSelect:
         def held(dc):
             return dc.spool([_patch(dc, other, tag="a"), _patch(dc, "durations")])
 
-        for ends in (SPELT["numpy"], SPELT["pandas"]):
+        for ends in (SPELT["numpy"], SPELT["pandas"], SPELT["python"]):
             out = both(lambda dc, x=ends: _labels(held(dc).select(time=x)))
             assert out.error is None and len(out.value) == 1
             out = both(lambda dc, x=ends: _labels(held(dc)[:1].select(time=x)))
             assert out.error is None and out.value == []
+
+    def test_offsets_in_a_spool_of_three_kinds(self):
+        """They select from dates and durations, and leave out numbers."""
+
+        def held(dc):
+            kinds = ("durations", "dates", "integers", "floats")
+            return dc.spool([_patch(dc, kind, tag=kind) for kind in kinds])
+
+        second = SECONDS[1]
+        for ends in ((0 * second, 5 * second), (2 * second, -2 * second)):
+            for plan in (lambda s: s, lambda s: s.chunk(time=None)):
+                out = both(
+                    lambda dc, x=ends, plan=plan: _labels(
+                        plan(held(dc).select(time=x, relative=True))
+                    )
+                )
+                assert out.error is None and len(out.value) == 2
 
     def test_no_durations_left(self):
         """Dates select nothing from a spool that a range left only durations."""

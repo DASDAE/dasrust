@@ -205,35 +205,41 @@ fn directories(planned: &Planned, members: &[&Member]) -> Option<Vec<(Arc<Direct
 
 /// Whether a member of output `output` is a file whose size or age is no
 /// longer what its row recorded (`sources_unchanged`, not strict), and
-/// which has not only grown: its
-/// samples are not the ones the plan numbered. Each member of an index is
-/// measured on its own.
+/// which has not only grown, or is assembled from one: its samples are not
+/// the ones the plan numbered. Each file is measured on its own.
 pub fn changed(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<bool> {
-    let r = &planned.plan.rows.rows;
     let parent = planned.parent.get();
     for m in &planned.plan.members[output] {
-        let i = m.row;
-        // a member of no index, in memory or another plan's, is not measured
-        let Some((dir, _)) = located(parent, r.patch_row.value(i)) else {
-            continue;
-        };
-        let stated = (r.mtime_ns.is_valid(i), r.size_bytes.is_valid(i));
-        let Some(stored) = text(&r.source_path, i).filter(|_| stated == (true, true)) else {
-            continue;
-        };
-        let path = dir.file_path(stored);
-        let of = |column| text(column, i).unwrap_or("");
-        if !holds(
-            py,
-            &path,
-            (of(&r.source_format), of(&r.source_patch_key)),
-            r.mtime_ns.value(i),
-            r.size_bytes.value(i),
-        )? {
+        if row_changed(py, parent, &planned.plan.rows, m.row)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Whether what row `i` of a state loads from is such a file; a patch in
+/// memory is none.
+fn row_changed(py: Python<'_>, s: &State, rel: &Relation, i: usize) -> PyResult<bool> {
+    let r = &rel.rows;
+    let at = || (r.patch_row.value(i) - 1) as usize;
+    let dir = match &s.source {
+        Source::Directory(dir) => dir,
+        Source::Plan(planned) => return changed(py, planned, at()),
+        Source::Union(u) => {
+            let origin = u.origins[at()];
+            let (part, rows) = &u.parts[origin.part];
+            return row_changed(py, part.get(), rows, origin.row);
+        }
+        Source::Live(_) => return Ok(false),
+    };
+    let stated = r.mtime_ns.is_valid(i) && r.size_bytes.is_valid(i);
+    let Some(stored) = text(&r.source_path, i).filter(|_| stated) else {
+        return Ok(false);
+    };
+    let of = |column| text(column, i).unwrap_or("");
+    let named = (of(&r.source_format), of(&r.source_patch_key));
+    let (mtime_ns, size) = (r.mtime_ns.value(i), r.size_bytes.value(i));
+    Ok(!holds(py, &dir.file_path(stored), named, mtime_ns, size)?)
 }
 
 /// The index row `id` of a state is, with the index: its own, or through a

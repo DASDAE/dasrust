@@ -60,7 +60,8 @@ def prepare_merge(dim, patches, streamed, down):
     _refuse_mixed([p._data for p in aligned], "Merging patches")
     order = _order(aligned, dim, down)
     data = yield _engine.assembly_join, ([aligned[k] for k in order], axis, streamed)
-    coords = [p.coords for p in aligned]
+    # labels go as the data does, whatever order the plan had them in
+    coords = [aligned[k].coords for k in order]
     attrs = [p.attrs for p in aligned]
     yield SimpleNamespace(
         first=patches[0],

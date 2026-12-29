@@ -275,7 +275,8 @@ pub fn relative_end(r: &Rel, time: bool, units: Option<&str>) -> Option<End> {
         Rel::Open => End::Open,
         Rel::Percent(p) => End::Percent(*p),
         Rel::Unresolved => return None,
-        Rel::Offset(o) if time && !o.finite => End::Open,
+        Rel::Offset(o) if time && o.given.is_nan() => End::Open,
+        Rel::Offset(o) if time && o.given.is_infinite() => End::Value(Num::PyFloat(o.given)),
         Rel::Offset(o) => match (&o.amount, time) {
             (Amount::Number { num, .. }, false) => End::Value(Num::PyFloat(*num)),
             (Amount::Number { ticks, .. }, true) | (Amount::Quantity { ticks, .. }, true) => {

@@ -381,27 +381,22 @@ fn end_of(v: &Coerced) -> End {
 /// A bare number range's bounds on a coordinate held as times, in
 /// nanoseconds (`_numbers_on_times`): `Patch.select` reads a number on a
 /// datetime as seconds since 1970 and on a duration as seconds, the same
-/// count. A bound past what nanoseconds hold opens its side, or leaves no
-/// time inside the range (None), as its sign says; an infinity opens it.
+/// count. A bound past what nanoseconds hold, or an infinite one, opens its
+/// side, or leaves no time inside the range (None), as its sign says.
 fn numbers_on_times(py: Python<'_>, lo: Option<f64>, hi: Option<f64>) -> PyResult<Option<Span>> {
     let np = crate::convert::numpy(py)?;
     let to_timedelta = python!(py, "dascore.utils.time", "to_timedelta64")?;
     let mut ends = [None, None];
     for (k, (bound, side)) in [(lo, -1.0), (hi, 1.0)].into_iter().enumerate() {
-        let Some(bound) = bound else {
+        let Some(given) = bound else {
             continue;
         };
-        let bound = PyFloat::new(py, bound);
+        let bound = PyFloat::new(py, given);
         let duration = match to_timedelta.call1((&bound,)) {
-            Ok(d) => d,
-            Err(e) if e.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) => {
-                let sign: f64 = np.call_method1("sign", (&bound,))?.extract()?;
-                if sign == side {
-                    continue;
-                }
-                return Ok(None);
-            }
-            Err(e) => return Err(e),
+            Ok(d) if !given.is_infinite() => d,
+            Err(e) if !e.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) => return Err(e),
+            _ if given.signum() == side => continue,
+            _ => return Ok(None),
         };
         if np.call_method1("isnat", (&duration,))?.is_truthy()? {
             continue;
@@ -1065,7 +1060,7 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
             }
         }
         return Ok(Rel::Offset(Offset {
-            finite: magnitude.is_finite(),
+            given: magnitude,
             amount: Amount::Quantity { ticks, by_unit },
         }));
     }
@@ -1115,7 +1110,7 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
     } else {
         return Ok(Rel::Unresolved);
     };
-    Ok(Rel::Offset(Offset { finite: num.is_finite(), amount }))
+    Ok(Rel::Offset(Offset { given: num, amount }))
 }
 
 /// Whether a residual value is a tuple of bounds without units, which a

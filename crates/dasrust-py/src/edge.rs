@@ -266,6 +266,15 @@ pub fn bound<'py>(
         value = convert.call1((magnitude, coord.getattr("units")?, unit))?;
     }
     let array = value.is_instance(np.getattr("ndarray")?.as_any())?;
+    // no time is infinite: the engine reads which side such an end opens
+    let single = !array || value.getattr("ndim")?.eq(0)?;
+    if single
+        && let Ok(x) = value.extract::<f64>()
+        && x.is_infinite()
+        && time_like(&coord.getattr("dtype")?)?
+    {
+        return obj(py, x);
+    }
     let null = !array
         && (value.is(py.Ellipsis())
             || python!(py, "pandas", "isnull")?

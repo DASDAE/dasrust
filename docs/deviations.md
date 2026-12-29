@@ -75,6 +75,12 @@ dascore holds labels of a structured dtype (`np.array([(3, 4.0), (1, 2.0)], dtyp
 
 Test: `tests/core/test_deviations.py::TestRecordLabels`.
 
+### A range's ends and a grid's terms are one value each
+
+dascore compares an array given as an end of a range with the labels one by one, `coord.select((np.array([0.0, 4.5, 0.0]), None))` of three labels say (tested there since DASDAE/dascore#2090), and takes a quantity as the start or step of a coordinate, `get_coord(start=0.0, step=0.1 * m, shape=10)`, whose labels are then in metres. dasrust raises TypeError for both ("dasrust cannot read a ndarray as a number"); an array of one number is that number. A mask, `coord.select(coord.values >= ends)`, and `units="m"` do what they do.
+
+Tests: `tests/core/test_infinite_ends.py::test_one_value_an_end`.
+
 ### `datetime` ends make a datetime64 grid
 
 `get_coord(start=datetime.datetime(...), stop=..., step=datetime.timedelta(...))` builds the `datetime64[ns]` grid numpy's nanosecond scalars of the same instants give, and `timedelta` ends a `timedelta64[ns]` one; dascore keeps a grid of the Python objects (object dtype), whose labels print as Python's (decided 2026-11-26).

@@ -61,8 +61,9 @@ pub enum Rel {
 /// A relative end's offset, in what each row's family adds.
 #[derive(Clone, Debug)]
 pub struct Offset {
-    /// A time coordinate takes an infinite offset as no bound at all.
-    pub finite: bool,
+    /// The number it was given as, of which a time coordinate reads the
+    /// sign alone where it is infinite.
+    pub given: f64,
     pub amount: Amount,
 }
 

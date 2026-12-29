@@ -167,6 +167,39 @@ fn time_ns(value: Num) -> Result<Num> {
     }
 }
 
+/// 1 or -1 for an infinite end of a range along times, 0 for any other.
+fn infinite(end: Bound) -> i32 {
+    let (Bound::Value(Num::PyFloat(x)) | Bound::Percent(x)) = end else {
+        return 0;
+    };
+    match x.is_infinite() {
+        true => x.signum() as i32,
+        false => 0,
+    }
+}
+
+/// A range along times whose infinite ends are open on the side they point
+/// to; None where one leaves nothing on the other (`_without_infinite_ends`).
+fn finite((a, b): (Bound, Bound), relative: bool) -> Option<(Bound, Bound)> {
+    let signs = (infinite(a), infinite(b));
+    let reversed = signs.0 != signs.1 && (signs.0 == 1 || signs.1 == -1);
+    let closed = !matches!(a, Bound::Open) && !matches!(b, Bound::Open);
+    // absolute ends name an unordered interval
+    let ((a, b), signs) = match !relative && reversed && closed {
+        true => ((b, a), (signs.1, signs.0)),
+        false => ((a, b), signs),
+    };
+    (signs.0 != 1 && signs.1 != -1).then(|| (opened(a), opened(b)))
+}
+
+/// An end of a range along times, open where it is infinite.
+fn opened(end: Bound) -> Bound {
+    match infinite(end) {
+        0 => end,
+        _ => Bound::Open,
+    }
+}
+
 /// `select`: a range of values, a sample range, or an array of values,
 /// samples or a mask.
 pub fn select_range(
@@ -175,6 +208,13 @@ pub fn select_range(
     relative: bool,
     samples: Option<(Option<i64>, Option<i64>)>,
 ) -> Result<Selected> {
+    let (bounds, none) = match coord.is_time() {
+        false => (bounds, false),
+        true => match finite(bounds, relative) {
+            Some(bounds) => (bounds, false),
+            None => ((opened(bounds.0), opened(bounds.1)), true),
+        },
+    };
     if coord.is_blank() && (relative || samples.is_none()) {
         // unknown labels answer no value query, only one bounding nothing;
         // the bounds are read as absolute whatever `relative` says
@@ -190,6 +230,14 @@ pub fn select_range(
     }
     if let Some((start, stop)) = samples {
         return Ok((Chosen::Index, Indexer::Slice(Slice::new(start, stop))));
+    }
+    if none {
+        slice_tuple(coord, bounds, relative)?; // refuses a wrong end
+        let indexer = match coord.ndim() {
+            1 => Indexer::Slice(Slice::new(Some(0), Some(0))),
+            _ => Indexer::Mask(vec![false; coord.size()]),
+        };
+        return Ok((Chosen::Empty, indexer));
     }
     if coord.direction()? == 0 {
         return select_mask(coord, bounds, relative);

@@ -1007,7 +1007,7 @@ mod tests {
         rel.rows.data_size = arrow_array::Int64Array::from(vec![10, 2]);
         // five past each row's start: the shorter row holds none of it
         let five = Rel::Offset(Offset {
-            finite: true,
+            given: 5.0,
             amount: Amount::Number {
                 num: 5.0,
                 ticks: None,

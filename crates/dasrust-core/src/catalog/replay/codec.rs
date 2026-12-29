@@ -42,7 +42,7 @@ fn span(r: &mut R<'_>) -> Read<Span> {
 }
 
 fn put_rel(w: &mut W, x: &Rel) {
-    let Offset { finite, amount } = match x {
+    let Offset { given, amount } = match x {
         Rel::Open => return w.u8(0),
         Rel::Unresolved => return w.u8(1),
         Rel::Percent(x) => {
@@ -72,7 +72,7 @@ fn put_rel(w: &mut W, x: &Rel) {
             }
         }
     }
-    put_flag(w, *finite);
+    w.f64(*given);
 }
 
 fn rel(r: &mut R<'_>) -> Read<Rel> {
@@ -97,8 +97,8 @@ fn rel(r: &mut R<'_>) -> Read<Rel> {
         },
         _ => return Err(Malformed),
     };
-    let finite = r.flag()?;
-    Ok(Rel::Offset(Offset { finite, amount }))
+    let given = r.f64()?;
+    Ok(Rel::Offset(Offset { given, amount }))
 }
 
 fn put_sel(w: &mut W, x: &Sel) {
@@ -208,7 +208,7 @@ mod tests {
                 times,
             })
         };
-        let offset = |finite, amount| Rel::Offset(Offset { finite, amount });
+        let offset = |given, amount| Rel::Offset(Offset { given, amount });
         let ticks = Some(-4);
         let hours = TimeTy {
             delta: true,
@@ -221,13 +221,13 @@ mod tests {
             Sel::Samples(Some(-2), None),
             Sel::Relative(Rel::Open, Rel::Percent(12.5)),
             Sel::Relative(
-                offset(true, Amount::Duration(3, hours)),
-                offset(false, Amount::Number { num: 2.0, ticks }),
+                offset(6.0, Amount::Duration(3, hours)),
+                offset(f64::INFINITY, Amount::Number { num: 2.0, ticks }),
             ),
             Sel::Relative(
                 Rel::Unresolved,
                 offset(
-                    true,
+                    3.0,
                     Amount::Quantity {
                         ticks,
                         by_unit: vec![("ft".into(), 3.0)],

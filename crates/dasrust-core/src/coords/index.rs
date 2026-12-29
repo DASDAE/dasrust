@@ -367,7 +367,8 @@ pub fn blank_index(
 /// and no units; an axis counts from the end where negative.
 pub fn empty(coord: &NumericCoord, axes: Option<&[i64]>) -> Result<Arc<NumericCoord>> {
     let shape = emptied_shape(&coord.shape, axes)?;
-    let out = NumericCoord::blank(shape, None, None, None, None, Some(coord.dtype.clone()))?;
+    let (units, dtype) = (coord.units.clone(), Some(coord.dtype.clone()));
+    let out = NumericCoord::blank(shape, None, None, None, units, dtype)?;
     Ok(Arc::new(out))
 }
 

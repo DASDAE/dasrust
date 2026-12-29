@@ -508,9 +508,13 @@ fn bound(coord: &NumericCoord, end: End) -> Result<Bound> {
             | (End::Int(_) | End::Float(_), None)
     );
     if !fits {
+        let kind = match end {
+            End::Duration(_) => Kind::Parameter,
+            _ => Kind::Type,
+        };
         let (end, held) = (Arg::Num(value).text(false), coord.dtype.name());
         let message = format!("A range end of {end} does not select labels of {held}.");
-        return Err(Error::select(Kind::Type, message));
+        return Err(Error::select(kind, message));
     }
     Ok(Bound::Value(value))
 }
@@ -723,6 +727,11 @@ mod tests {
         assert_eq!(
             refused(select_indexers(&cm, &[("time", floats)])),
             Kind::Type
+        );
+        let durations = Range::new(End::Duration(0), End::Open).into();
+        assert_eq!(
+            refused(select_indexers(&cm, &[("time", durations)])),
+            Kind::Parameter
         );
     }
 

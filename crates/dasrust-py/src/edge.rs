@@ -289,6 +289,39 @@ pub fn bound<'py>(
         .call1((value, coord.getattr("dtype")?))
 }
 
+/// Whether a value is a duration that tells one, as a 0-D array holds it too.
+pub fn is_duration(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let py = value.py();
+    let held = match value.is_instance(numpy(py)?.getattr("ndarray")?.as_any())? {
+        true if value.getattr("ndim")?.eq(0)? => value.get_item(PyTuple::empty(py))?,
+        _ => value.clone(),
+    };
+    let duration = held.is_instance(&numpy(py)?.getattr("timedelta64")?)?
+        || held.is_instance(python!(py, "datetime", "timedelta")?)?;
+    Ok(duration
+        && !python!(py, "pandas", "isnull")?
+            .call1((held,))?
+            .is_truthy()?)
+}
+
+/// Refuse a duration among a range's bounds along dates, or else numbers.
+pub fn no_durations(range: &Bound<'_, PyAny>, dates: bool) -> PyResult<()> {
+    for bound in range.try_iter()? {
+        let bound = bound?;
+        if is_duration(&bound)? {
+            let labels = match dates {
+                true => "dates; use relative=True to count from their minimum or maximum",
+                false => "numbers",
+            };
+            let bound = bound.repr()?;
+            let msg =
+                format!("The range bound {bound} is a duration, but the labels are {labels}.");
+            return Err(dascore(range.py(), "ParameterError", msg));
+        }
+    }
+    Ok(())
+}
+
 /// A select argument as the engine reads it: an array (values in the
 /// coordinate's kind), a slice of samples, or two bounds. A blank queried
 /// by value is left for the engine to refuse.
@@ -322,6 +355,12 @@ pub fn selection<'py>(
     }
     let pair = python!(py, "dasrust._borrowed", "sanitize_range_param")?.call1((args,))?;
     let read = relative && !blank;
+    if !(relative || blank) {
+        let kind: String = coord.getattr("dtype")?.getattr("kind")?.extract()?;
+        if kind != "m" {
+            no_durations(&pair, kind == "M")?;
+        }
+    }
     let ends = [
         bound(coord, &pair.get_item(0)?, read)?,
         bound(coord, &pair.get_item(1)?, read)?,

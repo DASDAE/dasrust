@@ -26,6 +26,7 @@ use super::residuals::{erased, held};
 use super::union::token;
 use super::{Planned, Source, State, spool_of, state};
 use crate::convert::numpy;
+use crate::edge::is_duration;
 use crate::errors::{Raised, dascore, deferred, host, to_py_with, warn_with};
 use crate::py::{Maybe, is_int, none};
 
@@ -147,11 +148,16 @@ impl<'py> PyHost<'py> {
 }
 
 /// A length coerced as `_coerce_length_overlap` does: a duration for a
-/// time-like dimension, else the number as given, a duration still one.
+/// time-like dimension, else the number as given, one of no length still a
+/// duration.
 fn coerced(x: &Bound<'_, PyAny>, time: bool) -> PyResult<Num> {
     let py = x.py();
     let value = if time {
         python!(py, "dascore.utils.time", "to_timedelta64")?.call1((x,))?
+    } else if is_duration(x)? && x.is_truthy()? {
+        let msg = "A duration can't be a length or overlap along labels which are numbers; give \
+                   a number.";
+        return Err(dascore(py, "ParameterError", msg));
     } else {
         x.clone()
     };
@@ -162,6 +168,15 @@ fn coerced(x: &Bound<'_, PyAny>, time: bool) -> PyResult<Num> {
         Some(ns) if duration && !time => Num::Time(ns as i64, TimeTy::ns(true)),
         _ => num,
     })
+}
+
+/// A length, Python's durations as numpy's.
+fn numpys<'py>(x: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = x.py();
+    if x.is_instance(python!(py, "datetime", "timedelta")?)? && is_duration(&x)? {
+        return python!(py, "dascore.utils.time", "to_timedelta64")?.call1((x,));
+    }
+    Ok(x)
 }
 
 impl Host for PyHost<'_> {
@@ -494,8 +509,9 @@ pub fn plan_chunk<'py>(
     let value = if value.is(py.Ellipsis()) {
         none(py)
     } else {
-        value
+        numpys(value)?
     };
+    let overlap = overlap.map(numpys).transpose()?;
     let check = python!(py, "dasrust._borrowed", "_validate_quantity")?;
     check.call1(("chunk value", &value, &name))?;
     check.call1(("overlap", overlap.clone(), &name))?;

@@ -195,7 +195,7 @@ Tests: `tests/rust_api/test_process.py::TestAsDascore::test_alike`; `crates/dasr
 
 ### Labels of another kind are refused
 
-A range end whose kind is not the coordinate's (a time on numbers, a number on times), and an array of such labels, of text on either or of numbers or times on text, is refused as a `TypeError` (`Kind::Type`), where dascore converts some and selects, and takes others for labels the coordinate lacks. An `End` and `Labels` say their kind, so a caller states what it means. Times and durations are two kinds. An empty array selects nothing, whatever its kind, as in dascore.
+A range end whose kind is not the coordinate's (a time on numbers, a number on times), and an array of such labels, of text on either or of numbers or times on text, is refused as a `TypeError` (`Kind::Type`), where dascore converts some and selects, and takes others for labels the coordinate lacks. An `End` and `Labels` say their kind, so a caller states what it means. Times and durations are two kinds; a range of durations on dates or numbers is a `ParameterError` (`Kind::Parameter`), as in dascore. An empty array selects nothing, whatever its kind, as in dascore.
 
 Test: `tests/rust_api/test_patch.py::TestDeviations::test_labels_of_another_kind_are_refused`.
 

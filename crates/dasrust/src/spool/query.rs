@@ -352,6 +352,17 @@ impl<'a> Names<'a> {
         if let (Of::Num, Some(timed)) = (ends.kind, timed) {
             return Err(numbers_on_times(range, timed));
         }
+        if let (Of::Dur, Some(first)) = (ends.kind, held.first()) {
+            let other = |c: &&CoordMeta| c.kind == first.kind && c.relative != Some(true);
+            if held.iter().all(other) {
+                let labels = match &*first.kind {
+                    "time" => "dates",
+                    _ => "numbers",
+                };
+                let message = format!("{name} holds {labels}, which no duration selects.");
+                return Err(Error::select(Kind::Parameter, message));
+            }
+        }
         // the kinds a bound compares in: an envelope's
         let mut kinds: Vec<Of> = held.iter().filter_map(|c| Of::parse(&c.kind)).collect();
         if kinds.contains(&Of::Time) {

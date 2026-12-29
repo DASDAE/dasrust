@@ -6,7 +6,7 @@ dascore (DASDAE/dascore#2025).
 import dascore
 import numpy as np
 import pytest
-from dascore.exceptions import InvalidSpoolQueryError
+from dascore.exceptions import InvalidSpoolQueryError, ParameterError
 
 import dasrust
 from boundary import both
@@ -116,7 +116,7 @@ def test_a_span_on_uneven_labels(dtype):
         spool = dc.spool([dc.Patch(np.zeros(4), {"time": time}, ("time",))])
         return len(spool.select(time=(np.timedelta64(2, "s"), None)))
 
-    assert isinstance(both(count).error, TypeError)
+    assert isinstance(both(count).error, ParameterError)
 
 
 class TestFlags:

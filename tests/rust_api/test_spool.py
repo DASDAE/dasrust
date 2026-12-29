@@ -846,6 +846,26 @@ class TestDeviations:
         if ends[0] == 0:
             _assert_spool(patches, {"s": ends})
 
+    def test_durations_on_dates_or_numbers(self):
+        """Refused where every patch holds the one or the other, as dascore
+        refuses them; beside durations they select those.
+        """
+        labels = [
+            np.arange(4) * np.timedelta64(1, "s").astype("m8[ns]") + start
+            for start in (START, np.timedelta64(0, "ns"))
+        ]
+        dates, durations, numbers = (
+            dasrust.Patch(np.arange(4.0), {"time": x}, ("time",))
+            for x in (*labels, np.arange(4.0))
+        )
+        ends = (np.timedelta64(1, "s").astype("m8[ns]"), None)
+        for patch in (dates, numbers):
+            with pytest.raises(dasrust.exceptions.ParameterError):
+                dasrust.spool([patch]).select(time=ends)
+            with pytest.raises(dasrust.exceptions.ParameterError, match="no duration"):
+                RUST.spool([patch], [({"time": ends}, False)])
+            _assert_spool([patch, durations], {"time": ends})
+
     def test_numbers_select_times_no_member_left_holds(self):
         """The refusal is judged on the members a selection kept: where none
         holds times, numbers select the others' numbers, as in dascore.

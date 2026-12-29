@@ -25,6 +25,7 @@ use super::labels::names_labels;
 use super::report::{convert, convertible};
 use super::residuals::residual;
 use super::{Source, State, spool_of, state};
+use crate::edge::no_durations;
 use crate::errors::dascore;
 use crate::helpers::{is_collection, is_range};
 use crate::py::is_int;
@@ -147,6 +148,13 @@ impl Names {
         };
         let first = is(held.next()?)?;
         held.all(|c| is(c) == Some(first)).then_some(first)
+    }
+
+    /// The kind of label every patch that holds a coordinate holds it as.
+    fn one_kind(&self, name: &str) -> Option<&str> {
+        let mut held = self.meta.coords.iter().filter(|c| &*c.name == name);
+        let first = &*held.next()?.kind;
+        held.all(|c| &*c.kind == first).then_some(first)
     }
 
     /// The names, with the attrs an inventory could state besides.
@@ -451,7 +459,8 @@ fn dated_texts(range: &Bound<'_, PyAny>) -> PyResult<()> {
 
 /// A selector as the coordinate's kinds read it: on durations alone,
 /// numbers, text and time quantities are durations; on dates and numbers
-/// alone, text that tells no date is refused.
+/// alone, text that tells no date is refused, and a duration where they are
+/// all of one kind.
 fn as_held<'py>(
     names: &Names,
     name: &str,
@@ -460,7 +469,12 @@ fn as_held<'py>(
     if is_range(value)? {
         match names.durations(name) {
             Some(true) => return as_durations(value),
-            Some(false) => dated_texts(value)?,
+            Some(false) => {
+                dated_texts(value)?;
+                if let Some(kind) = names.one_kind(name) {
+                    no_durations(value, kind == "time")?;
+                }
+            }
             None => {}
         }
     }
@@ -818,8 +832,8 @@ fn selected<'py>(
                     continue;
                 }
             };
-            let undated = matches!(range.family, Family::Str | Family::Dur);
-            if filter && undated && name == "time" && names.durations(&name) != Some(true) {
+            let texts = matches!(range.family, Family::Str);
+            if filter && texts && name == "time" && names.durations(&name) != Some(true) {
                 times = Some(v.clone());
             }
             if filter {

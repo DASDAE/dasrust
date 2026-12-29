@@ -260,22 +260,22 @@ class TestCounterpart:
         ],
     )
     def test_a_span_without_relative(self, ends, held):
-        """A forgotten `relative=True` is an error, not an empty spool, once
-        the spool is read.
+        """A forgotten `relative=True` is an error, not an empty spool, where
+        the patches hold one kind.
         """
-        read = set()
 
         def run(dc):
             days = np.datetime64("2024-01-01", "ns") + np.arange(4) * 86_400 * 10**9
             dates = _spool(dc, {"time": days}, ("time",))
             numbers = _spool(dc, {"time": np.arange(4.0)}, ("time",))
             spool = {"dates": dates, "numbers": numbers, "both": dates + numbers}[held]
-            spool = spool.select(time=ends)
-            read.add(dc.__name__)
-            return len(spool)
+            return len(spool.select(time=ends))
 
-        assert isinstance(both(run).error, TypeError)
-        assert len(read) == 2, "refused by the selection itself"
+        out = both(run)
+        if held == "both":
+            assert out.error is None and out.value == 0
+        else:
+            assert isinstance(out.error, ParameterError)
 
     @pytest.mark.parametrize("ends", [(np.timedelta64(2, "s"), None), ("noon", None)])
     @pytest.mark.parametrize(

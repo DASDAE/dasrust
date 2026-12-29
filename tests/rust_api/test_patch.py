@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from dascore.exceptions import ParameterError
 from dascore.utils.downloader import fetch
 
 import dasrust
@@ -863,6 +864,13 @@ class TestDeviations:
         rust, python = _both(_selected(queries), _nslc_patch(0))
         assert isinstance(rust.error, TypeError)
         assert python.error is None
+
+    @pytest.mark.parametrize("name", ["channel", "time"])
+    def test_a_duration_on_dates_or_numbers(self, name):
+        """The one kind that dascore refuses too."""
+        ends = (np.timedelta64(1, "s"), None)
+        rust, python = _both(_selected({name: ends}), _nslc_patch(0))
+        assert type(rust.error) is type(python.error) is ParameterError
 
     def test_an_open_end_is_spelled_none(self):
         """A derived id spells an open end None, which dascore gives `...`

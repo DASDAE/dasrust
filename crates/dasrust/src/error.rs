@@ -278,16 +278,16 @@ mod tests {
         )
         .unwrap();
         let ends = [
-            (End::Int(0), "0"),
-            (End::Float(1.0), "1.0"),
-            (End::Duration(5), "5 nanoseconds"),
+            (End::Int(0), "0", "Type"),
+            (End::Float(1.0), "1.0", "Type"),
+            (End::Duration(5), "5 nanoseconds", "Parameter"),
         ];
-        for (end, shown) in ends {
+        for (end, shown, kind) in ends {
             let asked = [("time", Query::Range(Range::new(end, End::Open)))];
             let out = select_indexers(&coords, &asked).unwrap_err();
             let message =
                 format!("A range end of {shown} does not select labels of datetime64[ns].");
-            assert_eq!(out.to_string(), format!("Type: {message}"));
+            assert_eq!(out.to_string(), format!("{kind}: {message}"));
         }
     }
 }

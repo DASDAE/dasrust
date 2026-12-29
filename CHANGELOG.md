@@ -143,6 +143,9 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - Fixed: a range of a filled spool whose labels are in no step, `spool.fill_gaps(...).select(time=...)`, loads. It raised `ValueError: not enough values to unpack`, as in DASCore before DASDAE/dascore#2070.
 - `==` and `equals` of patches and of their metadata are False for a patch and its transpose, also where the data are alike, as in DASCore after 1.0.0b1 (DASDAE/dascore#2059).
 - Fixed: `Patch.istft` inverts windows whose frequencies were converted to another unit, such as kHz, or have none, as in DASCore after 1.0.0b1 (DASDAE/dascore#2059). It refused them.
+- A range of durations on labels that are dates or numbers is refused by `select` of a coordinate, a patch and a spool with a `ParameterError` that names `relative=True` for dates, as in DASCore after 1.0.0b1 (DASDAE/dascore#2076). So is a duration as a length or an overlap of `chunk` along numbers. They gave other errors, or for a spool one only as it was read.
+- Fixed: `chunk` takes a `datetime.timedelta` as its length and overlap, as in DASCore after 1.0.0b1 (DASDAE/dascore#2076). It raised `TypeError`.
+- Fixed: dates select nothing from a spool that a selection left only durations, and durations nothing from one left only dates, as in DASCore after 1.0.0b1 (DASDAE/dascore#2076). They could raise `TypeError`.
 
 ### Rust API
 
@@ -245,6 +248,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - `Spool::select` refuses a range of numbers on a coordinate that every patch holds as text, as the Python package does. It gave an empty spool.
 - miniSEED patches have no attribute `sample_rate`, and `write_mseed` states the rate of a patch's labels, whatever attr names another: 99.998 Hz for a recorder of 100 Hz whose clock loses 20 parts in a million.
 - Fixed: `istft` inverts windows whose frequencies were converted to another unit, such as kHz, have none, or were rounded to single precision, as in DASCore after 1.0.0b1 (DASDAE/dascore#2059). It refused them.
+- A range of durations on labels that are dates or numbers is refused with `Kind::Parameter`, by a spool where all its patches hold the one or the other, as in DASCore after 1.0.0b1 (DASDAE/dascore#2076). A patch refused it with `Kind::Type`, and a spool gave no patches.
 - `same_coords` tells labels in different units apart, and units from none, as in DASCore after 1.0.0b1 (DASDAE/dascore#2053).
 - Joined spectra keep what `dft` noted of their samples where all members hold it alike, so their inverse has the samples' data type back, as in DASCore after 1.0.0b1 (DASDAE/dascore#2052).
 - Fixed: `whiten` takes a band over just two frequency steps, which the rounding of floats could refuse; `istft` refuses windows with no frequency left; and `idft` finds the step of a spectrum an earlier DASCore made where its frequencies were converted to kHz or another named unit, though not to one with a number, as `1000 Hz`.

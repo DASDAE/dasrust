@@ -1344,6 +1344,20 @@ class TestPlanContents:
         assert held[dasrust] == [9]
         assert held[dascore] == ([4, 4] if dtype == "float32" else [9])
 
+    def test_the_step_of_whole_numbers_after_a_join(self):
+        """Whole numbers cut from joined rows and one more have a whole step."""
+        steps = {}
+        for dc in (dascore, dasrust):
+            parts = [np.arange(0, 3), np.arange(4, 7), np.arange(7, 12)]
+            spool = dc.spool([dc.Patch(x, {"x": x}, ("x",)) for x in parts])
+            joined = spool[:2].concatenate(x=None) + spool[2:]
+            cut = joined.cut(x=[[2, 9]])[1]
+            assert cut.get_array("x").tolist() == [4, 5, 6, 7, 8, 9]
+            steps[dc] = cut.get_coord("x").step
+        assert steps[dasrust] == steps[dascore] == 1
+        assert isinstance(steps[dasrust], int)
+        assert isinstance(steps[dascore], float)
+
     @pytest.mark.parametrize("reverse", [True, False])
     @pytest.mark.parametrize("dtype", ["float32", "float64"])
     def test_a_reversed_snap_of_a_filled_float32(self, dtype, reverse):

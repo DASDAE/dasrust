@@ -375,6 +375,9 @@ def test_a_cut_across_a_joined_gap(rider):
                 for a, b in ((0, 3), (4, 7), (7, 12))
             ]
         )
-        return _seen((spool[:2].concatenate(x=None) + spool[2:]).cut(x=[[2, 9]]))
+        cut = (spool[:2].concatenate(x=None) + spool[2:]).cut(x=[[2, 9]])
+        # labels given anew, as dascore states the first ones' step as a float
+        patches = [p.update_coords(x=p.get_array("x")) for p in cut]
+        return len(cut), cut.get_contents(), patches
 
     both(run)

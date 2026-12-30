@@ -762,6 +762,12 @@ Labels of 0.35 times whole numbers, held as float32 in two patches that share a 
 
 Test: `tests/core/test_deviations.py::TestPlanContents::test_a_cut_of_float32_labels`.
 
+### Whole numbers after a concatenation keep a whole step
+
+Patches with the labels 0 to 2 and 4 to 6 are concatenated, and one with 7 to 11 is added. A `cut(x=[[2, 9]])` of the two rows gives the labels 4 to 9 with the step 1.0 in dascore, though the labels are whole numbers, and the step 1 in dasrust. The samples, labels and contents agree.
+
+Test: `tests/core/test_deviations.py::TestPlanContents::test_the_step_of_whole_numbers_after_a_join`.
+
 ### A reversed snap of a fill states the end the fill stated
 
 The contents of a spool that `fill_gaps` filled along float32 labels state its patches' last label from the fill's grid, which can differ in the last digit from the label that the patch holds, in both. For patches at 2.45 and 2.8, and at 3.5 and 3.85, the row ends at 3.8499997 and the patch at 3.8499999. After `snap_coords("x", reverse=True)` dascore's contents state the patch's label, where dasrust's keep the fill's. The patches agree, and so do the contents for float64.

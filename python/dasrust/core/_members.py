@@ -177,8 +177,6 @@ def _cut_window(patch, dim, window, units, numeric, file):
 def trimmed(patch, dim, trims, windows, local, units, window, numeric, file):
     """Apply a loaded member's trims and units in the assembler's order."""
     patch = _trim_other(patch, trims, windows)
-    if local and _labelled(patch, dim) and dim in trims and dim in patch.dims:
-        patch = patch.select(**{dim: tuple(trims[dim])})
     patch = _convert_coord(patch, dim, units)
     if window is not None and _labelled(patch, dim):
         patch = _cut_window(patch, dim, window, units, numeric, file)

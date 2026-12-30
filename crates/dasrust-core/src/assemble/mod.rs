@@ -19,7 +19,7 @@ use crate::plan::along::Origin;
 use crate::plan::output::{Conflict, Member, Mode, Stretch};
 use crate::relation::codec::{self, Malformed, R, Read, W};
 use crate::relation::defs::{Bound, Terms};
-use crate::relation::{Family, Relation};
+use crate::relation::{CoordCol, Family, Relation};
 use crate::values::Erased;
 use crate::values::exact::gcd;
 use crate::values::tolerance::READ_PAD;
@@ -82,13 +82,26 @@ impl Merge {
 
 /// A member's range along one of its row's dimensions, as a read takes it
 /// for a hint or a load trims to: its ends, and whether ticks are
-/// absolute times (None for numbers and text).
+/// absolute times (None for numbers and text, whose ticks are whole
+/// numbers).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trim {
     pub dim: String,
     pub lo: Option<Bound>,
     pub hi: Option<Bound>,
     pub time: Option<bool>,
+}
+
+/// The last whole number, on the side `next` steps to, that rounds to the
+/// float `x`; None past int64.
+fn rounding(x: f64, next: fn(f64) -> f64) -> Option<i64> {
+    let (at, to) = (x as i128, next(x) as i128);
+    let half = at + (to - at) / 2;
+    let last = match half as f64 == x {
+        true => half,
+        false => half - (to - at).signum(),
+    };
+    i64::try_from(last).ok()
 }
 
 impl Planned {
@@ -104,7 +117,10 @@ impl Planned {
 
     /// A member's window as a load trims it, where its row was cut: a float
     /// bound known only to rounding widened by a tenth of a step
-    /// (`_row_bounds`); None of text, which no range cuts.
+    /// (`_row_bounds`), and one of whole-number labels past 2^53, with no
+    /// step, as the first or last whole number that rounds to it, in ticks:
+    /// the plan compared labels in float64, an even grid compares them
+    /// exactly. None of text, which no range cuts.
     pub fn window(&self, m: &Member) -> Option<(Bound, Bound)> {
         if !m.modified || matches!(m.lo, Bound::Str(_)) {
             return None;
@@ -113,11 +129,21 @@ impl Planned {
             (Bound::Num(_), Some(Bound::Num(s))) if !s.is_nan() => s.abs() * READ_PAD,
             _ => 0.0,
         };
-        let widened = |b: &Bound, by: f64| match b {
+        let ints = |c: &CoordCol| {
+            c.dtype.is_valid(m.row) && matches!(c.dtype.value(m.row), "int64" | "uint64")
+        };
+        let rounded = |x: f64| {
+            pad == 0.0 && x.abs() >= 2f64.powi(53) && self.rows.coords_named(&self.dim).any(ints)
+        };
+        let widened = |b: &Bound, by: f64, next| match b {
+            Bound::Num(x) if rounded(*x) => rounding(*x, next).map_or(b.clone(), Bound::Ticks),
             Bound::Num(x) => Bound::Num(x + by),
             other => other.clone(),
         };
-        Some((widened(&m.lo, -pad), widened(&m.hi, pad)))
+        Some((
+            widened(&m.lo, -pad, f64::next_down),
+            widened(&m.hi, pad, f64::next_up),
+        ))
     }
 
     /// A member's ranges along each of its row's dimensions where the row
@@ -604,6 +630,25 @@ mod tests {
         assert_eq!(trims.len(), 1);
         assert_eq!((trims[0].dim.as_str(), trims[0].time), ("distance", None));
         assert_eq!(plan.order(0), vec![1, 0]);
+    }
+
+    #[test]
+    fn the_last_whole_number_that_rounds_to_a_float() {
+        let ends = |x| (rounding(x, f64::next_down), rounding(x, f64::next_up));
+        let two = 2f64.powi(53);
+        assert_eq!(ends(two), (Some(1 << 53), Some((1 << 53) + 1)));
+        // a tie rounds to the even float, on either side of zero
+        let odd = (1 << 53) + 2;
+        assert_eq!(ends(two + 2.0), (Some(odd), Some(odd)));
+        assert_eq!(ends(-two - 2.0), (Some(-odd), Some(-odd)));
+        for x in [1.7e18, 1.7e18f64.next_up(), -1.7e18] {
+            let (Some(lo), Some(hi)) = ends(x) else {
+                panic!("in int64")
+            };
+            assert!(lo < hi && [lo, hi].iter().all(|&k| k as f64 == x));
+            assert!([lo - 1, hi + 1].iter().all(|&k| k as f64 != x));
+        }
+        assert_eq!(rounding(2f64.powi(63), f64::next_up), None);
     }
 
     #[test]

@@ -132,13 +132,16 @@ fn one_quantity(a: &str, b: &str) -> bool {
     }
 }
 
-/// A window's end as a range end: a time or a duration for ticks, a float
-/// for a number.
+/// A window's end as a range end: a time, a duration or a whole number for
+/// ticks, a float for a number.
 fn end(bound: Bound, time: Option<bool>) -> End {
     match bound {
         Bound::Num(x) => End::Float(x),
-        Bound::Ticks(t) if time == Some(true) => End::Time(t),
-        Bound::Ticks(t) => End::Duration(t),
+        Bound::Ticks(t) => match time {
+            Some(true) => End::Time(t),
+            Some(false) => End::Duration(t),
+            None => End::Int(t),
+        },
         Bound::Str(_) => unreachable!("the planner refuses chunking along text"),
     }
 }

@@ -556,6 +556,7 @@ fn cut(
     (lo, hi): (&Edge, &Edge),
 ) -> Option<(Arc<NumericCoord>, (i64, i64))> {
     let end = |b: &Edge| match b {
+        Edge::Ticks(t) if family == Family::Num => Some(End::Value(Num::PyInt((*t).into()))),
         Edge::Ticks(t) => Some(End::Value(Num::ns(*t, family == Family::Dur))),
         Edge::Num(x) => Some(End::Value(Num::PyFloat(*x))),
         Edge::Str(_) => None,

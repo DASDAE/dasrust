@@ -139,13 +139,17 @@ fn untrimmed(whole: &Relation, rows: &Relation, i: usize, last: &AtomicUsize) ->
     Some(at)
 }
 
-/// A trim's range: a time or a duration for ticks, a float for a number.
+/// A trim's range: a time, a duration or a whole number for ticks, a float
+/// for a number.
 fn trimmed(trim: &Trim) -> Range {
     let end = |bound: &Option<Bound>| match bound {
         None => End::Open,
         Some(Bound::Num(x)) => End::Float(*x),
-        Some(Bound::Ticks(t)) if trim.time == Some(true) => End::Time(*t),
-        Some(Bound::Ticks(t)) => End::Duration(*t),
+        Some(Bound::Ticks(t)) => match trim.time {
+            Some(true) => End::Time(*t),
+            Some(false) => End::Duration(*t),
+            None => End::Int(*t),
+        },
         Some(Bound::Str(_)) => End::Open,
     };
     Range::new(end(&trim.lo), end(&trim.hi))

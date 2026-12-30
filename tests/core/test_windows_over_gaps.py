@@ -81,6 +81,23 @@ def test_whole_numbers_a_float_rounds():
     assert [patch.data.tolist() for patch in windows] == [[0], [4], [4, 5]]
 
 
+@pytest.mark.parametrize("way", ["selected", "file"])
+@pytest.mark.parametrize(("step", "size"), [(10**7, 3), (500, 3), (200, 6)])
+def test_an_even_part_of_whole_numbers_a_float_rounds(tmp_path, way, step, size):
+    """A window whose own labels are even holds its first and last, once."""
+    held = np.r_[0:4, 7:13]
+    labels = held * step + 1_700_000_000 * 10**9
+    patch = dasrust.Patch(held, {"x": labels}, ("x",))
+    if way == "file":
+        patch.io.write(tmp_path / "gap.h5", "dasdae")
+        spool = dasrust.spool(tmp_path).update()
+    else:
+        spool = dasrust.spool(patch).select(x=(1, None), samples=True)
+        held = held[1:]
+    windows = spool.chunk(x=size * step, keep_partial=True)
+    assert [x for patch in windows for x in patch.data.tolist()] == held.tolist()
+
+
 @pytest.mark.parametrize("keep", [True, False])
 @pytest.mark.parametrize(
     ("size", "overlap", "what"),

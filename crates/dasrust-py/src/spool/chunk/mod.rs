@@ -128,7 +128,8 @@ pub(super) fn value_of<'py>(
         End::Num(x) => np.getattr("float64")?.call1((*x,))?,
         End::Ticks(t) => match time {
             Some(true) => np.getattr("datetime64")?.call1((*t, "ns"))?,
-            _ => np.getattr("timedelta64")?.call1((*t, "ns"))?,
+            None => np.getattr("int64")?.call1((*t,))?,
+            Some(false) => np.getattr("timedelta64")?.call1((*t, "ns"))?,
         },
         End::Str(s) => PyString::new(py, s).into_any(),
     })

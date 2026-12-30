@@ -104,6 +104,29 @@ fn rounding(x: f64, next: fn(f64) -> f64) -> Option<i64> {
     i64::try_from(last).ok()
 }
 
+/// Row `i`'s bound along a coordinate, `next` stepping out of its range:
+/// one of whole-number labels past 2^53 as the first or last whole number
+/// that rounds to it, in ticks. The plan holds labels in float64, an even
+/// grid compares them exactly.
+fn unrounded(c: &CoordCol, i: usize, bound: Bound, next: fn(f64) -> f64) -> Bound {
+    let ints = c.dtype.is_valid(i) && matches!(c.dtype.value(i), "int64" | "uint64");
+    match bound {
+        Bound::Num(x) if ints && x.abs() >= 2f64.powi(53) => {
+            rounding(x, next).map_or(bound, Bound::Ticks)
+        }
+        _ => bound,
+    }
+}
+
+/// Row `i`'s ends along a coordinate beside the plan's, as a load trims it
+/// to them.
+pub fn ends(c: &CoordCol, i: usize) -> (Option<Bound>, Option<Bound>) {
+    (
+        c.lo.get(i).map(|b| unrounded(c, i, b, f64::next_down)),
+        c.hi.get(i).map(|b| unrounded(c, i, b, f64::next_up)),
+    )
+}
+
 impl Planned {
     /// Whether a member's ticks along the dimension are absolute times;
     /// None where its ends are not ticks.
@@ -117,10 +140,8 @@ impl Planned {
 
     /// A member's window as a load trims it, where its row was cut: a float
     /// bound known only to rounding widened by a tenth of a step
-    /// (`_row_bounds`), and one of whole-number labels past 2^53, with no
-    /// step, as the first or last whole number that rounds to it, in ticks:
-    /// the plan compared labels in float64, an even grid compares them
-    /// exactly. None of text, which no range cuts.
+    /// (`_row_bounds`), and one with no step as `unrounded` has it. None of
+    /// text, which no range cuts.
     pub fn window(&self, m: &Member) -> Option<(Bound, Bound)> {
         if !m.modified || matches!(m.lo, Bound::Str(_)) {
             return None;
@@ -129,16 +150,11 @@ impl Planned {
             (Bound::Num(_), Some(Bound::Num(s))) if !s.is_nan() => s.abs() * READ_PAD,
             _ => 0.0,
         };
-        let ints = |c: &CoordCol| {
-            c.dtype.is_valid(m.row) && matches!(c.dtype.value(m.row), "int64" | "uint64")
-        };
-        let rounded = |x: f64| {
-            pad == 0.0 && x.abs() >= 2f64.powi(53) && self.rows.coords_named(&self.dim).any(ints)
-        };
-        let widened = |b: &Bound, by: f64, next| match b {
-            Bound::Num(x) if rounded(*x) => rounding(*x, next).map_or(b.clone(), Bound::Ticks),
-            Bound::Num(x) => Bound::Num(x + by),
-            other => other.clone(),
+        let held = self.rows.coords_named(&self.dim).find(|c| c.held(m.row));
+        let widened = |b: &Bound, by: f64, next| match (b, held) {
+            (Bound::Num(x), _) if pad != 0.0 => Bound::Num(x + by),
+            (b, Some(c)) => unrounded(c, m.row, b.clone(), next),
+            (b, None) => b.clone(),
         };
         Some((
             widened(&m.lo, -pad, f64::next_down),
@@ -192,11 +208,12 @@ impl Planned {
             if (&lo, &hi) == (&def.min, &def.max) || !told(dim)? {
                 continue;
             }
+            let (lo, hi) = ends(c, i);
             out.push(Trim {
                 dim: dim.into(),
                 lo,
                 hi,
-                time: Some(c.family == Family::Time),
+                time: (c.family != Family::Num).then_some(c.family == Family::Time),
             });
         }
         Ok(out)

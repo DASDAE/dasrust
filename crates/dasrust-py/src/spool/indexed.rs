@@ -534,7 +534,7 @@ fn size(planned: &Planned, m: &Member, read: Option<&CoordManager>) -> Option<Si
                 None => (whole, (0, n as i64)),
             }
         } else if read.is_some() && rel.rows.modified.value(i) {
-            match (col.lo.get(i), col.hi.get(i)) {
+            match dasrust_core::assemble::ends(col, i) {
                 (Some(lo), Some(hi)) => cut(&whole, col.family, (&lo, &hi))?,
                 _ => (whole, (0, n as i64)),
             }

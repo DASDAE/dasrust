@@ -105,6 +105,34 @@ def test_an_even_part_of_whole_numbers_a_float_rounds(tmp_path, way, step):
     assert np.array_equal(np.concatenate([p.get_array("x") for p in windows]), labels)
 
 
+@pytest.mark.parametrize("way", ["memory", "selected", "file"])
+@pytest.mark.parametrize("held", [np.arange(-1, 6), np.r_[-1:3, 5:8]])
+def test_windows_on_two_axes_of_whole_numbers_a_float_rounds(tmp_path, way, held):
+    """The window beside the plan's axis holds its first and last sample."""
+    start, step = 1_700_000_000 * 10**9 + 7, 10**6
+    held = held if way == "selected" else held[1:]
+    data = np.arange(3)[:, None] * 100 + held
+    patch = dasrust.Patch(data, {"x": range(3), "y": start + held * step}, ("x", "y"))
+    if way == "file":
+        patch.io.write(tmp_path / "axes.h5", "dasdae")
+        spool = dasrust.spool(tmp_path).update()
+    else:
+        spool = dasrust.spool(patch)
+    if way == "selected":
+        spool, held = spool.select(y=(1, None), samples=True), held[1:]
+    for first, last in ((0, 2), (1, 3), (2, 5), (0, 5)):
+        window = [start + int(held[first]) * step, start + int(held[last]) * step]
+        inner = held[first : last + 1]
+        ranged = spool.select(y=tuple(window)).chunk(x=None)
+        assert [out.data.tolist() for out in ranged] == [
+            (np.arange(3)[:, None] * 100 + inner).tolist()
+        ]
+        for verb in (spool.cut, spool.select):
+            (out,) = verb(x=[[1, 2]], y=[window])
+            assert out.data.tolist() == [(k * 100 + inner).tolist() for k in (1, 2)]
+            assert out.get_array("y").tolist() == (start + inner * step).tolist()
+
+
 @pytest.mark.parametrize("keep", [True, False])
 @pytest.mark.parametrize(
     ("size", "overlap", "what"),

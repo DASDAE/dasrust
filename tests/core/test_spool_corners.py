@@ -247,13 +247,6 @@ def _uneven(dc, values=None):
 
 
 CHUNK_REFUSALS = {
-    # numpy's arange: windows it cannot number, address or allocate
-    "more windows than numpy numbers": lambda dc: dc.spool([_uneven(dc)]).chunk(
-        distance=1e-17
-    ),
-    "more window bytes than numpy addresses": lambda dc: dc.spool([_uneven(dc)]).chunk(
-        distance=1e-16
-    ),
     "windows numpy cannot allocate": lambda dc: dc.spool([_uneven(dc)]).chunk(
         distance=1e-12
     ),
@@ -306,6 +299,17 @@ class TestChunkRefusals:
     def test_refused(self, case):
         """The call fails with dascore's class and message."""
         assert both(CHUNK_REFUSALS[case]).error is not None
+
+    @pytest.mark.parametrize(
+        ("length", "said"),
+        [(1e-17, "Maximum allowed size exceeded"), (1e-16, "array is too big")],
+    )
+    def test_finer_than_the_labels(self, length, said):
+        """Windows past numpy's count are named too fine (docs/deviations.md)."""
+        with pytest.raises(ValueError, match=said):
+            dascore.spool([_uneven(dascore)]).chunk(distance=length)
+        with pytest.raises(dascore.exceptions.ParameterError, match="is finer than"):
+            dasrust.spool([_uneven(dasrust)]).chunk(distance=length)
 
     def test_one_sample_past_the_size(self):
         """A size smaller than one sample warns as dascore's, a sample a patch."""

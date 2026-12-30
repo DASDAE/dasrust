@@ -401,7 +401,7 @@ fn plan_as<T: Label>(
         })
         .collect();
     if let Some((why, _)) = planned.deferred {
-        deferred = Some(why.error());
+        deferred = Some(why.error(name));
     }
     // police the partitions which produced outputs, the earlier first
     let row_part = &planner.parts.row_part[..n];

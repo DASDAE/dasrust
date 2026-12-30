@@ -488,6 +488,7 @@ impl<T: Label> Planner<T> {
                     keep,
                     Some(Num::PyInt((sign * (after - last)).into())),
                     false,
+                    false,
                 )?
                 else {
                     return Ok(None);
@@ -523,6 +524,7 @@ impl<T: Label> Planner<T> {
                     Some(Num::f64(step)),
                     keep,
                     None,
+                    false,
                     false,
                 )?
                 else {
@@ -995,6 +997,7 @@ impl<T: Label> Planner<T> {
                             keep,
                             cell,
                             self.kinds.time,
+                            self.kinds.label_f32,
                         )
                     });
                     match found {

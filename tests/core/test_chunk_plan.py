@@ -362,11 +362,14 @@ class TestRefused:
         assert both(chunked).error is not None
 
     def test_a_span_past_the_float(self):
-        """A chunk over labels spanning more than a float64 counts no length."""
+        """A chunk over labels past a float64's span is too fine for them."""
 
         def chunked(dc):
             patch = dc.get_example_patch()
             spread = np.linspace(-1e308, 1e308, patch.shape[0])
             return dc.spool([patch.update_coords(distance=spread)]).chunk(distance=1.0)
 
-        assert both(chunked).error is not None
+        with pytest.raises(ValueError, match="Maximum allowed size exceeded"):
+            chunked(dascore)
+        with pytest.raises(dascore.exceptions.ParameterError, match="is finer than"):
+            chunked(dasrust)

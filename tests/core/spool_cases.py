@@ -646,6 +646,56 @@ def _plan_accident(case, done, step) -> bool:
     return any(p["time"][0] == "timedelta64[ns]" for p in held)
 
 
+def _gapped(patch) -> bool:
+    """Whether a patch has times in floating point without a step."""
+    if "time" not in patch.dims:
+        return False
+    coord = patch.get_coord("time")
+    return coord.step is None and np.dtype(coord.dtype).kind == "f" and len(coord) > 2
+
+
+def _window(step):
+    """
+    The length and overlap in time of a chunk's windows, None where it
+    merges or takes a duration or a size of data.
+    """
+    if step[0] != "chunk":
+        return None
+    size, over = step[1].get("time"), step[2].get("overlap") or 0
+    if getattr(size, "units", None) == "second":
+        size = size.magnitude
+    numbers = all(isinstance(x, int | float) for x in (size, over))
+    return (size, over) if numbers else None
+
+
+def _gap_accident(step, spool) -> bool:
+    """
+    Whether a step cuts windows over a gap in times of floating point, whose
+    edges dascore adds up (docs/deviations.md).
+    """
+    return _window(step) is not None and any(_gapped(patch) for patch in spool)
+
+
+def _assert_windows(dc, spool, step):
+    """
+    Windows of each patch with a gap in its times are no longer than asked
+    and lose no sample; without overlap none is in two.
+    """
+    size, over = _window(step)
+    for patch in spool:
+        if not _gapped(patch):
+            continue
+        labels = np.sort(patch.get_array("time"))
+        for overlap in {None, over or None}:
+            plan = dc.spool(patch).chunk(time=size, overlap=overlap, keep_partial=True)
+            # a label can load with other last digits
+            held = [np.round(p.get_array("time"), 9) for p in plan]
+            assert all(np.ptp(x) < size for x in held)
+            found = np.concatenate(held)
+            found = np.sort(found) if overlap is None else np.unique(found)
+            assert found.tolist() == np.round(labels, 9).tolist()
+
+
 def _along(step) -> str | None:
     """
     The dimension a planning step (chunk, concatenate, fill, explicit
@@ -790,6 +840,16 @@ def run_spool_chain(dc, case, steps, root=None, unlike=None):
         ):
             out.append(_seen(spool, unlike_at(k + 1)))
             continue
+        if _gap_accident(step, spool):
+            _step(dc, spool, step, rng, root)  # what it refuses, both refuse
+            if dc is not dascore:
+                _assert_windows(dc, spool, step)
+            # the patches without a gap are cut as in dascore
+            stepped = np.array([not _gapped(patch) for patch in spool])
+            if not stepped.any():
+                out.append(_seen(spool, unlike_at(k + 1)))
+                continue
+            spool = spool[stepped]
         after, report = _step(dc, spool, step, rng, root)
         ran.append(step)
         spool = after

@@ -270,9 +270,12 @@ pub fn plan(
             float,
             stretch: None,
             dtype,
-            // that of times is their family's
-            coord_dtype: (read.coord_dtype[first].clone())
-                .filter(|_| float.is_some() || (grid.is_some() && !ticks)),
+            // whole numbers that count ticks are planned in them, as times are
+            coord_dtype: (read.coord_dtype[first].clone()).filter(|d| {
+                let alike = |&i: &usize| read.coord_dtype[i].as_ref() == Some(d);
+                let whole = d.contains("int") && along::counts_ticks(&read, rows);
+                float.is_some() || (whole && rows.iter().all(alike))
+            }),
             units,
             carried: (0..out.policed.len()).map(|c| keeps[c][o]).collect(),
             size,

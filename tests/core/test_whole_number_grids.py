@@ -12,6 +12,7 @@ import pytest
 import dasrust
 
 WINDOW = 3_906_250  # four samples
+FAR = [(2**53, 128), (2**60, 10000)]  # first label and step
 ROUNDED = {
     "nearest": lambda n: np.round(n * 1e9 / 1024).astype(np.int64),
     "down": lambda n: n * 10**9 // 1024,
@@ -161,3 +162,90 @@ def test_positions_of_joined_patches_off_one_grid(sign, kept):
     assert _held(joined) == [(numbers.tolist(), labels.tolist())]
     want = numbers[slice(*kept)][slice(*kept)]
     assert [data for data, _ in _held(again)] == [want.tolist()]
+
+
+def test_a_trim_after_a_range_of_a_chunk_off_the_grid():
+    """
+    A chunk of joined patches states a step only where it leads from its first
+    label to its last, so a range of it ends on labels.
+    """
+    parts = [np.arange(13, 6, -1), np.arange(32, 22, -1)]
+    spool = dasrust.spool(
+        [
+            dasrust.Patch(n * 1.0, {"x": np.round(n * 1e9 / 4096).astype(int)}, ("x",))
+            for n in parts
+        ]
+    )
+    inner = spool.select(x=(732_422, -732_422), relative=True)
+    ranged = (
+        inner.concatenate(x=None)
+        .chunk(x=None)
+        .select(x=(None, -488_281), relative=True)
+        .chunk(x=1_708_984, keep_partial=True)
+    )
+    assert _held(ranged) == [([27, 26], [6591797, 6347656])]
+    row = ranged.get_contents().iloc[0]
+    assert (row["x_min"], row["x_max"]) == (6347656, 6591797)
+    assert _held(ranged.select(x=(0, -1), samples=True)) == [([27], [6591797])]
+
+
+def test_two_trims_of_windows_off_the_grid():
+    """Windows of joined patches count the samples left through two plans."""
+    parts = [np.arange(2, -1, -1), np.array([51])]
+    spool = dasrust.spool(
+        [dasrust.Patch(n * 1.0, {"x": n * 10**9 // 1024}, ("x",)) for n in parts]
+    )
+    windows = (
+        spool.concatenate(x=None)
+        .select(x=(None, -976_562), relative=True)
+        .chunk(x=7_812_500, keep_partial=True)
+    )
+    once = windows.select(x=(1, None), samples=True).chunk(x=None)
+    assert _held(once) == [([1, 0], [976562, 0])]
+    assert _held(once.select(x=(1, None), samples=True)) == [([0], [0])]
+
+
+@pytest.mark.parametrize("dtype", ["int64", "datetime64[ns]"])
+class TestJoinedOffOneGrid:
+    """Whole numbers that no one step leads through, planned as times are."""
+
+    @staticmethod
+    def _spool(dtype, *parts):
+        """Patches of labels a rounded step apart."""
+        parts = [np.array(x) for x in parts]
+        return dasrust.spool(
+            [dasrust.Patch(x * 1.0, {"x": x.astype(dtype)}, ("x",)) for x in parts]
+        )
+
+    @staticmethod
+    def _labels(spool):
+        """The labels each patch's samples were given, and those it holds."""
+        return [(p.data.tolist(), p.get_array("x").astype(int).tolist()) for p in spool]
+
+    def test_a_fill_after_a_trim(self, dtype):
+        """There is no gap, so each sample stays, under its own label."""
+        spool = self._spool(dtype, [0, 10000], [20000, 30000, 39999])
+        trimmed = spool.concatenate(x=None).select(x=(3, None), samples=True)
+        filled = trimmed.fill_gaps(x=None)
+        assert self._labels(filled) == [([30000, 39999], [30000, 39999])]
+
+    def test_a_range_of_windows(self, dtype):
+        """Each window states its own first label, from which a range counts."""
+        spool = self._spool(dtype, [0, 22675, 45351, 68027, 90702], [136054, 158730])
+        unit = 1 if dtype == "int64" else np.timedelta64(1, "ns")
+        joined = spool.select(x=(None, -unit), relative=True).concatenate(x=None)
+        windows = joined.chunk(x=45351 * unit, keep_partial=True)
+        ranged = windows.select(x=(None, -22676 * unit), relative=True)
+        assert [x for x in self._labels(ranged) if x[0]] == [([45351], [45351])]
+
+    def test_labels_no_float_holds(self, dtype):
+        """Past 2**53 a trim's plans hold every sample too."""
+        near, far = (base + np.arange(4) * step for base, step in FAR)
+        joined = self._spool(dtype, near[:2], near[2:]).concatenate(x=None)
+        filled = joined.select(x=(1, None), samples=True).fill_gaps(x=None)
+        assert [x[1] for x in self._labels(filled)] == [near[1:].tolist()]
+        joined = self._spool(dtype, far[:2], far[2:]).concatenate(x=None)
+        trimmed = joined.select(x=(1, None), samples=True)
+        length = 20000 if dtype == "int64" else np.timedelta64(20000, "ns")
+        windows = self._labels(trimmed.chunk(x=length, keep_partial=True))
+        assert [x[1] for x in windows] == [far[1:3].tolist(), far[3:].tolist()]

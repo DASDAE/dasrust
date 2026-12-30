@@ -275,7 +275,7 @@ pub fn bound<'py>(
     {
         return obj(py, x);
     }
-    let null = !array
+    let null = single
         && (value.is(py.Ellipsis())
             || python!(py, "pandas", "isnull")?
                 .call1((&value,))?

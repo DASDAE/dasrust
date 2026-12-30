@@ -56,6 +56,23 @@ class TestInfiniteEnds:
 
         both(kept)
 
+    @pytest.mark.parametrize("relative", [False, True])
+    @pytest.mark.parametrize("missing", [np.nan, np.datetime64("NaT")], ids=str)
+    def test_beside_a_missing_end_in_an_array(self, labels, dtype, missing, relative):
+        """A patch takes a missing end in a 0-D array as open, as it does the scalar."""
+        if np.dtype(dtype).kind not in "mM" and missing is not np.nan:
+            pytest.skip("no number is a missing date")
+        patch = self._patch(dasrust, labels, dtype)
+        end = np.array(missing)
+        for limits, left in [
+            ((INF, end), []),
+            ((end, -INF), []),
+            ((-INF, end), patch.data.tolist()),
+            ((end, end), patch.data.tolist()),
+        ]:
+            query = {"time": limits, "relative": relative}
+            assert patch.select(**query).data.tolist() == left
+
     def test_beside_a_finite_end(self, labels, dtype):
         """The other end still trims, and absolute ends may come reversed."""
 

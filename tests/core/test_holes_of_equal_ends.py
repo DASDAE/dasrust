@@ -144,9 +144,9 @@ class TestPlansOverSums:
         ],
     )
     def test_two_patches(self, sums, y1, hole, name):
-        """Outputs of like holes join; others are planned each on its own."""
+        """Patches of like holes join; others are planned each on its own."""
         start = -4 if "joined" in name else 0
-        if hole == 4 and name in ("outputs", "joined and output"):
+        if hole == 4:
             whole = np.arange(start, 4.0 + y1).tolist()
             assert self._held(sums[name].chunk(y=None)) == [(whole, 3)]
             return
@@ -236,6 +236,60 @@ class TestLabelsOfEqualEnds:
         left = [1.0, 2.0, 4.0, 13.0]
         spool = cut([0, *left]).chunk(y=2) + cut([-1, 0, *left], 2).chunk(y=2)
         assert self._held(spool.chunk(y=None)) == [(left, [0, 1, 2, 3])]
+
+    @pytest.mark.parametrize(
+        "query", [{"x": (1, 13)}, {"x": (1, None), "samples": True}], ids=str
+    )
+    @pytest.mark.parametrize("planned", [False, True], ids=["views", "outputs cut"])
+    def test_rows_without_an_id(self, cut, query, planned):
+        """Rows of a sum which do not identify their labels are read for them."""
+        one, two = [1.0, 2.0, 4.0, 13.0], [1.0, 3.0, 4.0, 13.0]
+
+        def of(x, y0=0):
+            if planned:
+                return cut([0, *x], y0, x=(None, None)).chunk(y=2).select(**query)
+            return cut([0, *x], y0, **query)
+
+        spool = of(one) + of(two)
+        assert self._held(spool.chunk(y=2)) == [(one, [0, 1]), (two, [0, 1])]
+        out = (of(one) + of(one, 2)).chunk(y=None)
+        assert self._held(out) == [(one, [0, 1, 2, 3])]
+
+    @pytest.mark.parametrize(
+        "query", [{"x": (1, 13)}, {"x": (1, None), "samples": True}], ids=str
+    )
+    @pytest.mark.parametrize("planned", [False, True], ids=["view", "output"])
+    @pytest.mark.parametrize("flip", [False, True], ids=["first", "last"])
+    def test_rows_read_by_an_earlier_plan(self, cut, query, planned, flip):
+        """Such a plan's output joins a row which still states the uncut ends."""
+        x = [1.0, 2.0, 4.0, 13.0]
+        one = cut([0, *x], **query)
+        one = one.chunk(y=None) if planned else one
+        rows = cut([0, *x], 2, **query) + cut([0, *x], 4, **query)
+        two = rows.chunk(y=1).chunk(y=None)
+        spool = two + one if flip else one + two
+        out = self._held(spool.chunk(y=3))
+        assert out == [(x, [0, 1, 2]), (x, [3, 4, 5])]
+
+    def test_only_equal_ends_are_read(self, tmp_path):
+        """No file is opened where the ends tell the labels apart, or a step them."""
+
+        def view(name, x):
+            coords = {"x": np.array(x, dtype=float), "y": np.arange(2.0)}
+            patch = dasrust.Patch(np.zeros((len(x), 2)), coords, ("x", "y"))
+            path = tmp_path / name / "0.h5"
+            path.parent.mkdir()
+            dasrust.write(patch, path, "dasdae")
+            spool = dasrust.spool(path.parent).update()
+            return spool, path
+
+        cases = {"ends": ([0, 1, 5], [0, 1, 6]), "even": (range(4), range(4))}
+        for name, labels in cases.items():
+            views = [view(f"{name}{i}", x) for i, x in enumerate(labels)]
+            spool = views[0][0] + views[1][0].chunk(y=2)
+            for _, path in views:
+                path.unlink()
+            assert len(spool.chunk(y=1)) == (4 if name == "ends" else 2)
 
     def test_an_even_rest(self, cut):
         """An even stretch left of uneven labels is that of an even grid."""

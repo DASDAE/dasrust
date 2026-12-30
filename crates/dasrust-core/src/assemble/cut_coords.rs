@@ -14,8 +14,11 @@ use crate::catalog::live::definition;
 use crate::catalog::replay::{Sel, known};
 use crate::catalog::residual::Residuals;
 use crate::coords::Coord;
+use crate::coords::build::labelled;
 use crate::manager::CoordManager;
+use crate::plan::derived::JOINED;
 use crate::relation::coords::Envelope;
+use crate::relation::defs::Defs;
 use crate::relation::{Def, Relation, text_at};
 
 /// Rows holding equal coordinates along a dimension, which one selection
@@ -45,7 +48,65 @@ impl<P, S: Sources> Frames<P, S> {
     /// tells shares its identity only with the same cut of an equal source;
     /// a coordinate riding it is unknown to the plan then, for loading to
     /// compare; what the outputs state of one is their members' affair.
+    /// The labels of a plan's row which states no identity of them are read
+    /// then, where another row's have the same ends, which tell neither.
     pub fn beside(&mut self, planned: &str) -> Result<(), S::Error> {
+        self.cut_beside(planned)?;
+        if self.sources.shares()? {
+            return Ok(());
+        }
+        let rel = self.over.working.clone();
+        let (mut defs, mut told) = (rel.defs.clone(), vec![]);
+        for (c, col) in rel.coords.iter().enumerate() {
+            let there = |i: &usize| rel.has_dim(*i, &col.name) && col.only_labels(*i);
+            let nameless = |i: &usize| there(i) && rel.identity(c, *i).is_none();
+            let (n, name) = (rel.len(), &*col.name);
+            if name == planned || !(0..n).any(|i| nameless(&i)) {
+                continue;
+            }
+            let ends = |i: usize| {
+                format!(
+                    "{:?}",
+                    (&rel.rows.dims.value(i), col.lo.get(i), col.hi.get(i))
+                )
+            };
+            let mut rows: HashMap<String, usize> = HashMap::new();
+            for i in (0..n).filter(there) {
+                *rows.entry(ends(i)).or_default() += 1;
+            }
+            // those a plan joined are alike in whatever pieces it did
+            let mut alike: HashMap<Arc<str>, Arc<str>> = HashMap::new();
+            for row in (0..n).filter(|i| nameless(i) && rows[&ends(*i)] > 1) {
+                let read = self.read(row, name, true)?;
+                let Some(coord) = read.filter(|x| !no_labels(x)) else {
+                    continue;
+                };
+                let def = definition(&coord, usize::MAX)?;
+                let of = rel.defs.get(col.def.value(row));
+                let left = match &coord {
+                    Coord::Numeric(x) if of.key.starts_with(JOINED) => {
+                        let whole = labelled(x.labels()?, def.units.clone(), 1)?;
+                        let first = alike.entry(definition(&whole, 1)?.key);
+                        of.cut_to(first.or_insert_with(|| def.key.clone()))
+                    }
+                    _ => of.cut_to(&def.key),
+                };
+                told.push(Told {
+                    row,
+                    column: c,
+                    code: Arc::make_mut(&mut defs).own(left),
+                    left: None,
+                });
+            }
+        }
+        if !told.is_empty() {
+            self.state(&told, defs);
+        }
+        Ok(())
+    }
+
+    /// The coordinates the selections cut there, as `beside` states them.
+    fn cut_beside(&mut self, planned: &str) -> Result<(), S::Error> {
         let rel = self.over.working.clone();
         let axes = cut_axes(&rel, planned, &self.residuals);
         if axes.is_empty() {
@@ -98,17 +159,23 @@ impl<P, S: Sources> Frames<P, S> {
                 }
             }
         }
-        for rel in [&mut self.over.working, &mut self.over.rel] {
-            let rel = Arc::make_mut(rel);
-            rel.defs = defs.clone();
-            restate(rel, &dimensions);
-        }
+        self.state(&dimensions, defs);
         let working = Arc::make_mut(&mut self.over.working);
         restate(working, &riders);
         for (c, rows) in unknown.iter().enumerate() {
             working.forget(c, rows);
         }
         Ok(())
+    }
+
+    /// State these on the rows planned over and on those their members load
+    /// from.
+    fn state(&mut self, told: &[Told], defs: Arc<Defs>) {
+        for rel in [&mut self.over.working, &mut self.over.rel] {
+            let rel = Arc::make_mut(rel);
+            rel.defs = defs.clone();
+            restate(rel, told);
+        }
     }
 
     /// What row `i` loads of the coordinates in the columns `on`, all those
@@ -302,7 +369,6 @@ mod tests {
     use crate::assemble::over::presented;
     use crate::catalog::replay::Selection;
     use crate::catalog::residual::Given;
-    use crate::coords::build::labelled;
     use crate::error::{Error, Result as CoreResult};
     use crate::manager::build::of_coords;
     use crate::relation::codec::tests::numeric;
@@ -312,19 +378,24 @@ mod tests {
 
     /// The labels each row loads of `d` where its patch is at hand, and ten
     /// times those of `r`, which rides it.
-    struct Patches(Vec<Option<Vec<f64>>>);
+    struct Patches {
+        labels: Vec<Option<Vec<f64>>>,
+        /// Whether the rows are of no plan's, of which files may be read.
+        shares: bool,
+    }
 
     impl Sources for Patches {
         type Error = Error;
 
         fn coords(
             &mut self,
-            _: &Relation,
-            _: usize,
+            rel: &Relation,
+            i: usize,
             _: &str,
             _: bool,
         ) -> CoreResult<Option<Arc<CoordManager>>> {
-            unreachable!("no file is read")
+            assert!(!self.shares, "no file is read");
+            self.at_hand(rel, i)
         }
 
         fn at_hand(&mut self, _: &Relation, i: usize) -> CoreResult<Option<Arc<CoordManager>>> {
@@ -334,7 +405,7 @@ mod tests {
                 let held = vec![("d", None, coord(1.0)?), ("r", Some("d"), coord(10.0)?)];
                 of_coords(held, &["d"], 256).map(Arc::new)
             };
-            self.0[i].as_ref().map(of).transpose()
+            self.labels[i].as_ref().map(of).transpose()
         }
 
         fn cut_before(&self, rel: &Relation, _: &str) -> CoreResult<Vec<bool>> {
@@ -342,7 +413,7 @@ mod tests {
         }
 
         fn shares(&self) -> CoreResult<bool> {
-            Ok(true)
+            Ok(self.shares)
         }
     }
 
@@ -390,7 +461,9 @@ mod tests {
         let residuals = Residuals::new(vec![range("d", false)]);
         let rel = Arc::new(rel);
         let over = presented((rel.clone(), rel), &residuals, "t", ());
-        Frames::new(over, &residuals, Patches(at_hand))
+        let shares = true;
+        let labels = at_hand;
+        Frames::new(over, &residuals, Patches { labels, shares })
     }
 
     /// A selection of `name`, by samples or a range of values.
@@ -483,6 +556,34 @@ mod tests {
         let (id, unknown) = stated((20.0, 30.0));
         assert_eq!(&*id, "cut:fp:a|r=fp:rider of a");
         assert_eq!(unknown, [true]);
+    }
+
+    #[test]
+    fn labels_a_plan_does_not_identify_are_read() {
+        let sources = [(9.0, None, "a"); 4];
+        let (one, two) = (vec![2.0, 3.0, 5.0], vec![2.0, 4.0, 5.0]);
+        let labels = [one.clone(), two, one, vec![]].map(Some).to_vec();
+        let mut plan = frames(&sources, labels);
+        plan.residuals = Residuals::default();
+        let defs = |plan: &mut Frames<(), Patches>| {
+            for rel in [&mut plan.over.working, &mut plan.over.rel] {
+                for def in &mut Arc::make_mut(&mut Arc::make_mut(rel).defs).items {
+                    def.key = Arc::from(def.key.replace("fp:", "sum:"));
+                }
+            }
+        };
+        defs(&mut plan);
+        // of a view of no plan nothing is read
+        plan.beside("t").unwrap();
+        let id = |plan: &Frames<_, _>, i| plan.over.rel.identity(1, i);
+        assert_eq!(id(&plan, 0), None);
+        plan.sources.shares = false;
+        plan.beside("t").unwrap();
+        let found = [0, 1, 2].map(|i| id(&plan, i).unwrap());
+        assert!(found[0].starts_with("fp:") && found[0] == found[2] && found[0] != found[1]);
+        // one the selections emptied names none
+        assert_eq!(id(&plan, 3), None);
+        assert_eq!(id(&plan, 0), plan.over.working.identity(1, 0));
     }
 
     #[test]

@@ -25,6 +25,9 @@ use crate::values::ids::digest;
 /// The scheme of a plan's output rows' source paths.
 pub const SCHEME: &str = "plan://";
 
+/// What a key starts with that names the ends of labels a plan joined.
+pub const JOINED: &str = "joined:";
+
 /// An output coordinate as a plan states it.
 #[derive(Clone, Debug)]
 pub struct Stated {
@@ -722,6 +725,9 @@ fn planned(o: &Output, members: usize, trimmed: bool) -> Option<Def> {
             "sum:{}",
             digest(&[format!("{:?}", (&def.min, &def.max, &def.runs, &def.units)).as_bytes()])
         ));
+    }
+    if let Some(ends) = def.key.strip_prefix("sum:") {
+        def.key = Arc::from(format!("{JOINED}{ends}"));
     }
     Some(def)
 }

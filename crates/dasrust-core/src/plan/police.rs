@@ -41,7 +41,9 @@ pub fn column_values(rel: &Relation, column: &str, dim: &str, framed: bool) -> V
 /// holds unknown states what the first of its partition to state it does, as
 /// loading compares the labels, and where none does only that it is held
 /// (`_state_unknown_riders`). One value off the row's dimensions states no
-/// step: it has one only if it was cut from several (`_with_single_steps`).
+/// step: it has one only if it was cut from several (`_with_single_steps`). A
+/// dimension the row identifies is alike throughout its partition, whatever
+/// ends the row states.
 pub fn partition_codes(
     rel: &Relation,
     column: &str,
@@ -50,7 +52,9 @@ pub fn partition_codes(
 ) -> Vec<i64> {
     let values = column_values(rel, column, dim, false);
     let stepped = column.strip_suffix("_step");
-    let read = |&i: &usize| match stepped.is_some_and(|name| lone(rel, name, dim, i)) {
+    let known = |i| coordinate_of(column).is_some_and(|name| identified(rel, name, i));
+    let skip = |i| known(i) || stepped.is_some_and(|name| lone(rel, name, dim, i));
+    let read = |&i: &usize| match skip(i) {
         true => &Key::Missing,
         false => &values[i],
     };
@@ -92,6 +96,12 @@ fn lone(rel: &Relation, name: &str, dim: &str, i: usize) -> bool {
     let one =
         |c: &CoordCol| !c.lies_on(i, dim) && c.lo.get(i).is_some_and(|x| c.hi.get(i) == Some(x));
     !rel.has_dim(i, name) && rel.coords_named(name).any(|c| c.held(i) && one(c))
+}
+
+/// Whether `name` is a dimension of row `i` that states its labels' identity.
+fn identified(rel: &Relation, name: &str, i: usize) -> bool {
+    let told = |(c, col): (usize, &CoordCol)| *col.name == *name && rel.identity(c, i).is_some();
+    rel.has_dim(i, name) && rel.coords.iter().enumerate().any(told)
 }
 
 /// The coordinate an envelope column belongs to.
@@ -218,6 +228,24 @@ mod tests {
         let codes = |column: &str| partition_codes(&rel, column, "x", parts);
         assert_eq!(codes("r_min"), [0, 0, 1, 2]);
         assert_eq!(codes("r_max"), [0, 0, 1, 1]);
+    }
+
+    #[test]
+    fn ends_of_an_identified_dimension_do_not_conflict() {
+        let row = |lo: f64| [("x", 0.0, 9.0, 1.0, 10), ("r", lo, 7.0, 1.0, 3)];
+        let mut rel = numeric(&[(1, 0, &row(4.0)), (2, 1, &row(5.0))]);
+        rel.rows.dims = strings([Some("x,r"); 2]);
+        rel.coords[1].dims = strings([Some("r"); 2]);
+        let codes = |rel: &Relation| partition_codes(rel, "r_min", "x", (&[0, 1], &[0, 0]));
+        let key = |rel: &mut Relation, scheme: &str| {
+            for def in &mut std::sync::Arc::make_mut(&mut rel.defs).items {
+                def.key = std::sync::Arc::from(format!("{scheme}r"));
+            }
+        };
+        key(&mut rel, "sum:");
+        assert_eq!(codes(&rel), [0, 1]);
+        key(&mut rel, "fp:");
+        assert_eq!(codes(&rel), [0, 0]);
     }
 
     #[test]

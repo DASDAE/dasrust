@@ -792,6 +792,12 @@ dascore's pieces keep neither the runs nor the private data sizes of the rows th
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_size_chunk_of_pieces`.
 
+### Rows of a sum that do not identify their labels are read
+
+After a selection the rows of a sum, or of a selection over a plan's outputs, may state only the ends of a coordinate with no step. dascore's plan over them then takes equal ends for equal labels: `chunk(y=2)` of `a.select(x=(1, 13)) + b.select(x=(1, 13))`, with the labels 1, 2, 4, 13 in `a` and 1, 3, 4, 13 in `b`, leaves out `b` where both hold the same `y`. dasrust reads the labels of such a row where another row states the same ends, with the warning for files that planning read them, and joins those of equal labels alone. A row beside one which states its labels' id joins it too, where dascore leaves the two apart. Nothing is read where every row states an id or a step, or where the ends differ. So rows of equal labels, one cut by a range and one by samples, may stay apart, as in dascore, and windows over the sum leave out what is short on its own.
+
+Test: `tests/core/test_holes_of_equal_ends.py::TestLabelsOfEqualEnds::test_rows_without_an_id`, `::test_rows_read_by_an_earlier_plan`.
+
 ### Windows on a coordinate off the dimensions state its units and step
 
 Windows on a rider (`select(lat=[[3, 5]])`, a coordinate riding `distance`) cut the dimension it rides, in both. dascore's contents of the pieces then leave out the rider's `_units` column, and its `_step` column where no piece states a step, and place its envelope after every other column; dasrust's state both, in the coordinate's place, as its other views do. Later views differ the same way: a selection cutting the dimension keeps the rider's envelope in dascore's contents, where dasrust states it unknown, and a chunk refusing to join pieces names the rider's `_min` where dasrust may name its `_step`. Where the dimension has no step, dasrust's contents give the ends the windows on the rider leave of it, and dascore's its ends before them. The pieces, their data and coordinates agree.

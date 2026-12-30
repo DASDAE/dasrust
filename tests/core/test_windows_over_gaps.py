@@ -82,9 +82,9 @@ def test_whole_numbers_a_float_rounds():
 
 
 @pytest.mark.parametrize("way", ["selected", "file"])
-@pytest.mark.parametrize(("step", "size"), [(10**7, 3), (500, 3), (200, 6)])
-def test_an_even_part_of_whole_numbers_a_float_rounds(tmp_path, way, step, size):
-    """A window whose own labels are even holds its first and last, once."""
+@pytest.mark.parametrize("step", [10**7, 2000, 200])
+def test_an_even_part_of_whole_numbers_a_float_rounds(tmp_path, way, step):
+    """A window whose own labels are even holds its first and last."""
     held = np.r_[0:4, 7:13]
     labels = held * step + 1_700_000_000 * 10**9
     patch = dasrust.Patch(held, {"x": labels}, ("x",))
@@ -93,9 +93,16 @@ def test_an_even_part_of_whole_numbers_a_float_rounds(tmp_path, way, step, size)
         spool = dasrust.spool(tmp_path).update()
     else:
         spool = dasrust.spool(patch).select(x=(1, None), samples=True)
-        held = held[1:]
-    windows = spool.chunk(x=size * step, keep_partial=True)
-    assert [x for patch in windows for x in patch.data.tolist()] == held.tolist()
+        held, labels = held[1:], labels[1:]
+    size = max(3 * step, 1200)
+    windows = list(spool.chunk(x=size, keep_partial=True))
+    found = [patch.data.tolist() for patch in windows]
+    if step > 200:  # a window's edges are known to 1024
+        place = [(label - int(labels[0])) // size for label in labels.tolist()]
+        members = [held[np.equal(place, k)].tolist() for k in range(max(place) + 1)]
+        assert found == [samples for samples in members if samples]
+    assert np.array_equal(np.concatenate([p.data for p in windows]), held)
+    assert np.array_equal(np.concatenate([p.get_array("x") for p in windows]), labels)
 
 
 @pytest.mark.parametrize("keep", [True, False])

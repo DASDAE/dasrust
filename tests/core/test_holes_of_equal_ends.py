@@ -38,6 +38,25 @@ def _labels(spool, name):
     return [patch.get_array(name).tolist() for patch in spool]
 
 
+def test_concatenate_a_sum_of_pieces_cut_by_position():
+    """Rows of one identity join, whatever first label their cuts state."""
+
+    def rows(start):
+        x, y = np.array([0.0, 1.0, 2.0, 4.0]), np.arange(4.0) + start
+        patch = dasrust.Patch(100 * x[:, None] + y, {"x": x, "y": y}, ("x", "y"))
+        return dasrust.spool(patch)
+
+    def cut(spool):
+        return spool.select(x=(1, None), samples=True)
+
+    spool = cut(rows(0)).chunk(y=None) + cut(rows(4).chunk(y=2))
+    (out,) = spool.concatenate(y=None)
+    assert out.get_array("x").tolist() == [1.0, 2.0, 4.0]
+    assert out.get_array("y").tolist() == list(range(8))
+    expected = 100 * out.get_array("x")[:, None] + out.get_array("y")
+    np.testing.assert_array_equal(out.data, expected)
+
+
 class TestHolesOfEqualEnds:
     """A range over the outputs of a plan goes by the holes of each."""
 

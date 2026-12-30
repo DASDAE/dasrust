@@ -99,7 +99,7 @@ fn lone(rel: &Relation, name: &str, dim: &str, i: usize) -> bool {
 }
 
 /// Whether `name` is a dimension of row `i` that states its labels' identity.
-fn identified(rel: &Relation, name: &str, i: usize) -> bool {
+pub fn identified(rel: &Relation, name: &str, i: usize) -> bool {
     let told = |(c, col): (usize, &CoordCol)| *col.name == *name && rel.identity(c, i).is_some();
     rel.has_dim(i, name) && rel.coords.iter().enumerate().any(told)
 }

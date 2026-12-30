@@ -162,9 +162,8 @@ pub fn plan(
         let missing = Key::Missing;
         super::cells::factorized(perm.iter().map(|&k| {
             let i = present[k];
-            let on = blank.is_none_or(|x| {
-                rel.rows.dims.is_valid(i) && rel.rows.dims.value(i).split(',').any(|d| d == x)
-            });
+            // (one whose labels are identified is alike, whatever its ends)
+            let on = blank.is_none_or(|x| rel.has_dim(i, x) && !police::identified(rel, x, i));
             if on { &v[i] } else { &missing }
         }))
     };

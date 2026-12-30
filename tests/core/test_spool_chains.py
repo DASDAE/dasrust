@@ -19,7 +19,7 @@ class TestSpoolChains:
         """One spool case and up to six spool operations, through both."""
         case, steps = spool_chain(spool_seed)
         unlike = STATED_AS_LOADED.get(spool_seed)
-        both(run_spool_chain, case, steps, tmp_path, unlike)
+        both(run_spool_chain, case, steps, tmp_path, unlike, reads=True)
 
 
 # Seeds of the update chains, a fifth of the default spool chains.

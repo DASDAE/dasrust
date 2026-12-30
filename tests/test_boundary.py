@@ -106,6 +106,28 @@ class TestSame:
         """The same warnings in another order are the same."""
         assert_same(run(warn, "a", "b"), run(warn, "b", "a"), provenance=False)
 
+    def test_one_more_warning_of_a_reading(self):
+        """Only `reads` allows one, on the actual side, beside equal others."""
+        text = "Planning read the 'x', 'y' labels of {} file(s), since the index holds"
+        one, two = text.format(1), text.format(2)
+
+        def same(expected, actual, reads=True):
+            category = dascore.warnings.DASCoreWarning
+            said = [run(warn, *x, category=category) for x in (expected, actual)]
+            assert_same(*said, provenance=False, reads=reads)
+
+        same(["a"], [one, "a"])
+        same([one], [one, two])
+        for expected, actual, reads in [
+            (["a"], [one, "a"], False),
+            (["a"], [one, two, "a"], True),
+            ([one], [], True),
+            (["a"], [one], True),
+            (["a"], ["a", "b"], True),
+        ]:
+            with pytest.raises(AssertionError, match="warnings"):
+                same(expected, actual, reads)
+
     def test_lazy_data_by_value(self, file_spool):
         """Lazy data compare by value with the same data in memory."""
         lazy = file_spool.set_backend("lazy")[0].set_backend(None)

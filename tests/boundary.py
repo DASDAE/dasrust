@@ -95,6 +95,10 @@ DTYPED = frozenset(
 )
 # Incidental differences seen by passing comparisons, by kind.
 LEDGER: Counter[str] = Counter()
+# The warning of planning that reads labels.
+_READS = re.compile(
+    r"DASCoreWarning: Planning read the '\w+'(, '\w+')* labels of \d+ file\(s\), .*"
+)
 _short = reprlib.Repr(maxstring=60, maxother=60).repr
 
 
@@ -141,26 +145,33 @@ def assert_same(
     actual: Outcome,
     again: Callable[[], Outcome] | None = None,
     provenance: bool = True,
+    reads: bool = False,
 ) -> None:
     """
     Raise AssertionError naming the first path where two outcomes differ.
 
     `again` reruns the expected call, to tell ids from random roots; without
     it every id compares exactly. `provenance` checks that the actual side's
-    coordinates are dasrust's.
+    coordinates are dasrust's. `reads` allows the actual side one warning more,
+    that planning read labels (docs/deviations.md, "Rows of a sum that do not
+    identify their labels are read").
     """
     __tracebackhide__ = True
     comparer = _Comparer(provenance, again)
+    comparer.reads = reads
     comparer.outcomes(expected, actual)
     LEDGER.update(comparer.incidental)
 
 
-def both(fn: Callable, *args, **kwargs) -> Outcome:
-    """Run fn(dc, ...) with dc as dascore and as dasrust; compare the outcomes."""
+def both(fn: Callable, *args, reads: bool = False, **kwargs) -> Outcome:
+    """Run fn(dc, ...) with dc as dascore and as dasrust; compare the outcomes,
+    with `reads` as `assert_same` does.
+    """
     __tracebackhide__ = True
     expected = run(fn, dascore, *args, **kwargs)
     actual = run(fn, dasrust, *args, **kwargs)
-    assert_same(expected, actual, lambda: run(fn, dascore, *args, **kwargs))
+    again = lambda: run(fn, dascore, *args, **kwargs)  # noqa: E731
+    assert_same(expected, actual, again, reads=reads)
     return actual
 
 
@@ -296,6 +307,7 @@ class _Comparer:
         self._ids: dict[str, str] = {}
         self._ids_back: dict[str, str] = {}
         self.incidental: Counter[str] = Counter()
+        self.reads = False
 
     def outcomes(self, expected: Outcome, actual: Outcome) -> None:
         self._expected = expected
@@ -385,6 +397,10 @@ class _Comparer:
             sorted(f"{c.__name__}: {m}" for c, m in x if not _incidental(c, m))
             for x in (a, b)
         ]
+        more = list((Counter(said[1]) - Counter(said[0])).elements())
+        if self.reads and len(more) == 1 and _READS.fullmatch(more[0]):
+            said[1].remove(more[0])
+            self.incidental["labels read"] += 1
         self.compare(said[0], said[1], "warnings")
         for kind in (RuntimeWarning, DeprecationWarning, PandasChangeWarning):
             seen = [

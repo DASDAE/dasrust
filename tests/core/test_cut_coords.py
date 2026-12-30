@@ -101,7 +101,8 @@ class TestPlansOfACut:
             spool = spool.select(**SELECTIONS[selection](labels))
             return {x: _made(x, spool) for x in (*PLANS, *REPORTS)}
 
-        both(run)
+        # (chunked again, text cut by position is read)
+        both(run, reads=(source, selection, where) == ("text", "samples", "directory"))
 
     def test_made_alike(self, tmp_path):
         """Files of 12 and of 15 channels cut to the same five are joined."""
@@ -160,7 +161,7 @@ class TestPlansOfACut:
     @pytest.mark.parametrize("case", [x for x in range(90) if x != 77])
     def test_seeded(self, case, tmp_path):
         """Random channels, riders and selections, then two plans."""
-        both(run_cut_chain, *cut_chain(case), tmp_path)
+        both(run_cut_chain, *cut_chain(case), tmp_path, reads=True)
 
     def test_text_picked_by_position(self, tmp_path):
         """The contents state the last channel picked, where dascore's state

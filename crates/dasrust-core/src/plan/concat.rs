@@ -216,10 +216,7 @@ pub fn plan(
                         Some((.., s)) => s.map(Bound::Ticks),
                         None => (!e.step.is_nan()).then_some(Bound::Num(e.step)),
                     });
-                    // (numbers then keep the step their rows share)
-                    if grids[o].is_some() || !matches!(stated, Some(Bound::Num(_))) {
-                        step = grids[o].and(stated);
-                    }
+                    step = grids[o].and(stated);
                 }
                 grids[o]
             }

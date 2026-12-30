@@ -138,3 +138,26 @@ def test_positions_after_a_range_of_a_plan(rounded, reverse, patches, plan, ends
             assert out.get_contents()["x_max"].tolist() == [
                 labels[numbers == left.max()][0]
             ]
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("kept", [(1, None), (0, -1)])
+def test_positions_of_joined_patches_off_one_grid(sign, kept):
+    """
+    Two patches whose fractions of a nanosecond begin at other places lie on no
+    common grid: no one step leads through the joined labels, so the row states none.
+    """
+    numbers = np.arange(13, 23)[::sign]
+    labels = numbers * 10**9 // 4096
+    spool = dasrust.spool(
+        [
+            dasrust.Patch(numbers[p] * 1.0, {"x": labels[p]}, ("x",))
+            for p in np.split(np.arange(10), 2)
+        ]
+    )
+    joined = spool.concatenate(x=None)
+    trimmed = joined.select(x=kept, samples=True).chunk(x=None)
+    again = trimmed.select(x=kept, samples=True)
+    assert _held(joined) == [(numbers.tolist(), labels.tolist())]
+    want = numbers[slice(*kept)][slice(*kept)]
+    assert [data for data, _ in _held(again)] == [want.tolist()]
